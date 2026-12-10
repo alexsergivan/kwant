@@ -317,7 +317,30 @@ pub fn over_https(headers: &axum::http::HeaderMap) -> bool {
 /// the session cookie is the D1 one): the box names its own bot (tg-mini-app), or `pocket_telegram`
 /// is on and the page came over https. Plain http (Same Wi-Fi) never: Telegram opens https only.
 pub async fn telegram_allowed(db: &Database, https: bool) -> bool {
-    telegram_bot(db).await.is_some() || (https && telegram_on(db).await)
+    telegram_frame(db, https).await.is_some()
+}
+
+/// pocket-telegram relay: which page Telegram opens around a guest page, when it may
+/// ([`telegram_allowed`]). The box's own bot's Mini App URL is the box itself, so only Telegram's
+/// web client frames it; kwant's shared bot opens kwant.si/tg/, which shows the guest page in its
+/// own full-screen frame and relays the bridge (Telegram's web clients take bridge events only
+/// from the Mini App URL's origin), so kwant.si frames it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramFrame {
+    /// `pocket_telegram_bot` is set: web.telegram.org only.
+    OwnBot,
+    /// `pocket_telegram` on, over https: web.telegram.org and the kwant.si/tg/ launcher.
+    SharedBot,
+}
+
+pub async fn telegram_frame(db: &Database, https: bool) -> Option<TelegramFrame> {
+    if telegram_bot(db).await.is_some() {
+        Some(TelegramFrame::OwnBot)
+    } else if https && telegram_on(db).await {
+        Some(TelegramFrame::SharedBot)
+    } else {
+        None
+    }
 }
 
 /// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;

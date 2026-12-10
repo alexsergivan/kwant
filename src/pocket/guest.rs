@@ -5,7 +5,9 @@
 //! host key (cookie `kph_<code>`, or `Authorization: Bearer`) opens one pocket only, and neither
 //! is ever accepted on the main port. A host or screen link (pa1b, Pocket API v1.1) signs in
 //! through `host/signin {token}` and gets a session key in the same `kph_<code>` cookie; a
-//! screen session may only read `view=screen`.
+//! screen session may only read `view=screen`. pocket-telegram relay: a page whose browser keeps
+//! no third-party cookie (a Telegram frame on iOS) sends the same guest key as `X-Pocket-Key`
+//! ([`GUEST_KEY_HEADER`]), and opens its socket with a `kwnt-key.<key>` subprotocol ([`WS_KEY_PREFIX`]).
 
 use super::kits::{KitCtx, Viewer};
 use super::{keys, PResult, PocketError, Snapshot};
@@ -40,6 +42,22 @@ pub const CSP: &str =
 /// its iframe (the page then gets no X-Frame-Options). Its apps open the page in their own webview.
 pub const CSP_TELEGRAM: &str =
     "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors https://web.telegram.org; form-action 'self'; base-uri 'none'";
+/// pocket-telegram relay: [`CSP_TELEGRAM`] for kwant's shared bot ([`super::TelegramFrame::SharedBot`]):
+/// its Mini App is the kwant.si/tg/ launcher, which shows the guest page in a full-screen frame,
+/// so `https://kwant.si` may frame it too. Nothing else differs.
+pub const CSP_TELEGRAM_RELAY: &str =
+    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors https://web.telegram.org https://kwant.si; form-action 'self'; base-uri 'none'";
+/// pocket-telegram relay: the guest key sent as a header, for a page whose cookie the browser
+/// won't keep (a third-party frame in an iOS webview or Safari). Validated exactly like `kp_<code>`.
+/// The page gets the key in `session` from join/rejoin while Telegram is allowed and keeps it in its
+/// own storage. Never in a URL. (A host remote sends its key or link session as `Authorization: Bearer`.)
+pub const GUEST_KEY_HEADER: &str = "x-pocket-key";
+/// pocket-telegram relay: a browser can't add headers to a WebSocket, so a page without its cookie
+/// opens the socket with the subprotocols `[WS_PROTOCOL, WS_KEY_PREFIX + key]`; the box answers
+/// `WS_PROTOCOL` (the key is never echoed). The key is a guest key, or for `view=host|screen` the
+/// host key or link session. Keys are base64url, which a subprotocol token allows.
+pub const WS_PROTOCOL: &str = "kwnt-pocket";
+pub const WS_KEY_PREFIX: &str = "kwnt-key.";
 /// Request bodies on the guest port: names, PINs and small actions only.
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// Guest keys outlive any pocket's retention; the key dies with the pocket anyway.
@@ -105,10 +123,17 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
     let app_document = res.extensions().get::<AppDocument>().is_some();
     // tg-mini-app: a guest page (an HTML answer) may be framed by Telegram's web client while the
     // box names a Telegram bot, or (pocket-telegram) `pocket_telegram` is on and the page came over
-    // https; files, JSON and app documents keep their headers
-    let telegram = !app_document && is_html(&res) && super::telegram_allowed(&state.db, https).await;
+    // https; files, JSON and app documents keep their headers. pocket-telegram relay: the shared
+    // bot's launcher (kwant.si/tg/) frames the page too
+    let frame = if !app_document && is_html(&res) { super::telegram_frame(&state.db, https).await } else { None };
+    let telegram = frame.is_some();
+    let csp = match frame {
+        Some(super::TelegramFrame::OwnBot) => CSP_TELEGRAM,
+        Some(super::TelegramFrame::SharedBot) => CSP_TELEGRAM_RELAY,
+        None => CSP,
+    };
     let h = res.headers_mut();
-    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(if telegram { CSP_TELEGRAM } else { CSP }));
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(csp));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     if !app_document && !telegram {
@@ -336,17 +361,46 @@ fn signed_out() -> PocketError {
     PocketError::new(StatusCode::UNAUTHORIZED, "signed_out", "Join first, or open your page again with your name.")
 }
 
-/// The guest signed in with this pocket's cookie, if any.
-async fn guest(state: &AppState, code: &str, headers: &HeaderMap) -> PResult<Option<PlayerRow>> {
-    match cookie(headers, &guest_cookie(code)) {
-        Some(key) if !key.is_empty() => super::guest_for_key(state, code, key).await,
-        _ => Ok(None),
+/// pocket-telegram relay: the key a WebSocket handshake carries as a `kwnt-key.<key>` subprotocol
+/// ([`WS_KEY_PREFIX`]), only beside [`WS_PROTOCOL`] (the one the box answers, so the browser accepts).
+fn ws_key(headers: &HeaderMap) -> Option<&str> {
+    let offered: Vec<&str> = headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .collect();
+    if !offered.contains(&WS_PROTOCOL) {
+        return None;
     }
+    offered.into_iter().find_map(|p| p.strip_prefix(WS_KEY_PREFIX)).filter(|k| !k.is_empty())
 }
 
-/// The host key or a link session key, from the bearer or the `kph_<code>` cookie.
+/// The guest signed in with this pocket's cookie, if any; pocket-telegram relay: or with the key
+/// in [`GUEST_KEY_HEADER`] (or a socket's [`ws_key`]), for a page whose browser keeps no
+/// third-party cookie. Each is checked the same way, the page's own key first, then the cookie.
+async fn guest(state: &AppState, code: &str, headers: &HeaderMap) -> PResult<Option<PlayerRow>> {
+    Ok(guest_with_key(state, code, headers).await?.map(|(_, p)| p))
+}
+
+async fn guest_with_key(state: &AppState, code: &str, headers: &HeaderMap) -> PResult<Option<(String, PlayerRow)>> {
+    let header_key = headers.get(GUEST_KEY_HEADER).and_then(|v| v.to_str().ok()).map(str::trim);
+    for key in [ws_key(headers), header_key, cookie(headers, &guest_cookie(code))].into_iter().flatten() {
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(p) = super::guest_for_key(state, code, key).await? {
+            return Ok(Some((key.to_string(), p)));
+        }
+    }
+    Ok(None)
+}
+
+/// The host key or a link session key, from a socket's [`ws_key`], the bearer or the
+/// `kph_<code>` cookie.
 fn host_credential<'a>(code: &str, headers: &'a HeaderMap) -> Option<&'a str> {
-    bearer(headers).or_else(|| cookie(headers, &host_cookie(code))).filter(|k| !k.is_empty())
+    ws_key(headers).or_else(|| bearer(headers)).or_else(|| cookie(headers, &host_cookie(code))).filter(|k| !k.is_empty())
 }
 
 fn not_host() -> PocketError {
@@ -741,6 +795,17 @@ async fn info(State(state): State<AppState>, Path(code): Path<String>) -> PResul
     Ok(Json(v))
 }
 
+/// A sign-in's answer: the state and the session cookie. pocket-telegram relay: while Telegram may
+/// open the page (`telegram`), the key is in `session` too, so a page whose browser drops
+/// third-party cookies keeps it in its own storage and sends it back as [`GUEST_KEY_HEADER`] or
+/// `Authorization: Bearer` (host). Otherwise the answer is exactly today's.
+fn signed_in_as(mut state_json: Value, name: &str, key: &str, code: &str, headers: &HeaderMap, telegram: bool, status: StatusCode) -> Response {
+    if telegram {
+        state_json["session"] = json!(key);
+    }
+    signed_in(state_json, set_cookie(name, key, code, headers, telegram), status)
+}
+
 fn signed_in(state_json: Value, cookies: Vec<HeaderValue>, status: StatusCode) -> Response {
     let mut res = (status, Json(state_json)).into_response();
     for c in cookies {
@@ -782,7 +847,8 @@ async fn join(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_allowed(&state.db, super::over_https(&headers)).await), StatusCode::CREATED))
+    let telegram = super::telegram_allowed(&state.db, super::over_https(&headers)).await;
+    Ok(signed_in_as(body, &guest_cookie(&code), &key, &code, &headers, telegram, StatusCode::CREATED))
 }
 
 async fn rejoin(
@@ -798,7 +864,8 @@ async fn rejoin(
     let s = pocket(&state, &code).await?;
     let mut body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
     body["notices"] = Value::Array(notices);
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_allowed(&state.db, super::over_https(&headers)).await), StatusCode::OK))
+    let telegram = super::telegram_allowed(&state.db, super::over_https(&headers)).await;
+    Ok(signed_in_as(body, &guest_cookie(&code), &key, &code, &headers, telegram, StatusCode::OK))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -914,7 +981,8 @@ async fn host_signin(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &viewer, Utc::now());
-    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers, super::telegram_allowed(&state.db, super::over_https(&headers)).await), StatusCode::OK))
+    let telegram = super::telegram_allowed(&state.db, super::over_https(&headers)).await;
+    Ok(signed_in_as(body, &host_cookie(&code), &cookie_value, &code, &headers, telegram, StatusCode::OK))
 }
 
 fn host_viewer(q: &StateQuery) -> Viewer {
@@ -1106,8 +1174,7 @@ async fn ws(
             WsWho::Host { key: key.to_string(), screen: view == "screen" }
         }
         _ => {
-            let key = cookie(&headers, &guest_cookie(&code)).unwrap_or("").to_string();
-            let p = guest(&state, &code, &headers).await?.ok_or_else(signed_out)?;
+            let (key, p) = guest_with_key(&state, &code, &headers).await?.ok_or_else(signed_out)?;
             WsWho::Guest { key, id: p.id }
         }
     };
@@ -1117,7 +1184,9 @@ async fn ws(
         .take(&code, &who.slot_key())
         .ok_or_else(|| PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", super::limits::POCKET_BUSY).with(json!({ "limit": "sockets" })))?;
     // The slot moves into the socket's task (or drops with an upgrade that never completes)
-    Ok(upgrade.max_message_size(WS_MAX_MESSAGE).on_upgrade(move |socket| serve_ws(socket, state, code, who, slot)))
+    // pocket-telegram relay: a page that offered [`WS_PROTOCOL`] gets it back (never the key); one
+    // that offered none gets no subprotocol, as before
+    Ok(upgrade.protocols([WS_PROTOCOL]).max_message_size(WS_MAX_MESSAGE).on_upgrade(move |socket| serve_ws(socket, state, code, who, slot)))
 }
 
 fn ws_state(s: &Snapshot, viewer: &Viewer) -> Value {
@@ -1226,6 +1295,34 @@ mod tests {
             h.insert(*k, HeaderValue::from_str(v).unwrap());
         }
         h
+    }
+
+    /// pocket-telegram relay: a socket's key is a `kwnt-key.<key>` subprotocol, read only beside
+    /// `kwnt-pocket` (the one the box answers), in one header or several, with spaces or not.
+    #[test]
+    fn a_socket_key_is_read_from_the_subprotocols_only_beside_kwnt_pocket() {
+        let mut two = HeaderMap::new();
+        two.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("kwnt-key.abc_-9"));
+        two.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("kwnt-pocket"));
+        assert_eq!(ws_key(&two), Some("abc_-9"), "two headers");
+        for (raw, want) in [
+            ("kwnt-pocket, kwnt-key.abc", Some("abc")),
+            ("kwnt-key.abc,kwnt-pocket", Some("abc")),
+            ("chat, kwnt-pocket ,  kwnt-key.K3y", Some("K3y")),
+            ("kwnt-key.abc", None),
+            ("kwnt-pocket", None),
+            ("kwnt-pocket, kwnt-key.", None),
+            ("kwnt-pocketx, kwnt-key.abc", None),
+            ("kwnt-pocket, xkwnt-key.abc", None),
+            ("", None),
+        ] {
+            assert_eq!(ws_key(&fwd(&[("sec-websocket-protocol", raw)])), want, "{raw:?}");
+        }
+        assert_eq!(ws_key(&HeaderMap::new()), None);
+        // Constants the page (Iris's bridge) must use
+        assert_eq!((GUEST_KEY_HEADER, WS_PROTOCOL, WS_KEY_PREFIX), ("x-pocket-key", "kwnt-pocket", "kwnt-key."));
+        // A key is base64url: every character is allowed in a subprotocol token
+        assert!(keys::new_key().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
     }
 
     fn at(ip: &str) -> Option<SocketAddr> {

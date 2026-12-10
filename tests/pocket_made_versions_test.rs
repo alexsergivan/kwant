@@ -484,7 +484,7 @@ async fn telegram_by_default_over_https_changes_no_made_app_header() {
             let h: Headers = if https { vec![HTTPS] } else { vec![] };
             let (s, hd, _) = raw(&t.guest, "GET", uri, &h).await;
             let html = hd.get("content-type").is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
-            let (want_csp, want_xfo) = if html && https { (guest::CSP_TELEGRAM, None) } else { (guest::CSP, Some(b"DENY".as_slice())) };
+            let (want_csp, want_xfo) = if html && https { (guest::CSP_TELEGRAM_RELAY, None) } else { (guest::CSP, Some(b"DENY".as_slice())) };
             assert_eq!(hd.get_all("content-security-policy").iter().map(|v| v.as_bytes()).collect::<Vec<_>>(), vec![want_csp.as_bytes()], "{uri} {s} https={https}");
             assert_eq!(hd.get("x-frame-options").map(|v| v.as_bytes()), want_xfo, "{uri} {s} https={https}");
         }

@@ -85,6 +85,8 @@ struct Req<'a> {
     origin: Option<&'a str>,
     peer: Option<&'a str>,
     proto: Option<&'a str>,
+    /// pocket-telegram relay: the guest key as `X-Pocket-Key`
+    pocket_key: Option<&'a str>,
 }
 
 async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>, r: &Req<'_>) -> Res {
@@ -110,6 +112,9 @@ async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>, r: &Re
     }
     if let Some(p) = r.proto {
         req = req.header("x-forwarded-proto", p);
+    }
+    if let Some(k) = r.pocket_key {
+        req = req.header(guest::GUEST_KEY_HEADER, k);
     }
     let mut req = req.body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty)).unwrap();
     if let Some(p) = r.peer {
@@ -1313,11 +1318,12 @@ async fn telegram_is_on_by_default_for_guest_pages_over_https_only() {
     assert_eq!(t.state.db.get_setting(pocket::TELEGRAM_SETTING).await.unwrap(), None);
     assert_eq!(send(&t.main, "GET", "/api/settings", None, &local).await.body["pocket_telegram"], "on");
 
-    // Default on, over https: the page may be framed by web.telegram.org only; JSON keeps today's
+    // Default on, over https: the page may be framed by web.telegram.org and (relay) the shared
+    // bot's kwant.si/tg/ launcher only; JSON keeps today's
     for path in [page.as_str(), "/p/zzzzzz"] {
         let r = send(&t.guest, "GET", path, None, &https).await;
         assert_eq!(r.headers["content-type"], "text/html; charset=utf-8", "{path}");
-        assert_eq!(csp(&r), vec![guest::CSP_TELEGRAM.to_string()], "{path}");
+        assert_eq!(csp(&r), vec![guest::CSP_TELEGRAM_RELAY.to_string()], "{path}");
         assert!(r.headers.get("x-frame-options").is_none(), "{path}");
         assert_eq!((r.headers["x-content-type-options"].to_str().unwrap(), r.headers["referrer-policy"].to_str().unwrap()), ("nosniff", "no-referrer"));
     }
@@ -1358,7 +1364,170 @@ async fn telegram_is_on_by_default_for_guest_pages_over_https_only() {
     t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, "off").await.unwrap();
     let r = send(&t.main, "POST", "/api/settings", Some(json!({ "pocket_telegram": "on" })), &local).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(csp(&send(&t.guest, "GET", &page, None, &https).await), vec![guest::CSP_TELEGRAM.to_string()]);
+    assert_eq!(csp(&send(&t.guest, "GET", &page, None, &https).await), vec![guest::CSP_TELEGRAM_RELAY.to_string()]);
+}
+
+/// pocket-telegram relay: kwant's shared bot opens kwant.si/tg/, which shows the guest page in its
+/// own full-screen frame, so over https with the switch on the page's frame-ancestors are
+/// web.telegram.org and https://kwant.si, nothing else, and the rest of the CSP is byte for byte
+/// today's. The box's own bot opens the box itself: web.telegram.org only, even with the switch on.
+/// JSON, http and off never change.
+#[tokio::test]
+async fn the_shared_bot_launcher_may_frame_guest_pages_and_an_own_bot_keeps_web_telegram_only() {
+    let t = setup(true).await;
+    let (code, _) = make(&t, json!({ "title": "Quiz night" })).await;
+    let page = format!("/p/{code}");
+    let info = format!("/api/pocket/{code}/info");
+    fn csp(r: &Res) -> Vec<String> {
+        r.headers.get_all("content-security-policy").iter().map(|v| v.to_str().unwrap().to_string()).collect()
+    }
+    assert_eq!(
+        guest::CSP_TELEGRAM_RELAY,
+        guest::CSP.replace("frame-ancestors 'none'", "frame-ancestors https://web.telegram.org https://kwant.si"),
+        "only frame-ancestors differs"
+    );
+    assert!(!guest::CSP_TELEGRAM.contains("kwant.si"));
+    for (bot, shared, proto, want) in [
+        ("off", "on", Some("https"), Some(guest::CSP_TELEGRAM_RELAY)),
+        ("off", "on", None, None),
+        ("off", "on", Some("http"), None),
+        ("off", "off", Some("https"), None),
+        ("kwantSantaBot", "on", Some("https"), Some(guest::CSP_TELEGRAM)),
+        ("kwantSantaBot", "off", Some("https"), Some(guest::CSP_TELEGRAM)),
+        ("kwantSantaBot", "on", None, Some(guest::CSP_TELEGRAM)),
+    ] {
+        t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, bot).await.unwrap();
+        t.state.db.set_setting(pocket::TELEGRAM_SETTING, shared).await.unwrap();
+        let r = Req { proto, ..Default::default() };
+        for path in [page.as_str(), "/p/zzzzzz"] {
+            let res = send(&t.guest, "GET", path, None, &r).await;
+            assert_eq!(csp(&res), vec![want.unwrap_or(guest::CSP).to_string()], "{bot} {shared} {proto:?} {path}");
+            let xfo = res.headers.get_all("x-frame-options").iter().map(|v| v.to_str().unwrap().to_string()).collect::<Vec<_>>();
+            assert_eq!(xfo, if want.is_some() { vec![] } else { vec!["DENY".to_string()] }, "{bot} {shared} {proto:?} {path}");
+        }
+        let res = send(&t.guest, "GET", &info, None, &r).await;
+        assert_eq!((csp(&res), res.headers["x-frame-options"].to_str().unwrap()), (vec![guest::CSP.to_string()], "DENY"), "{bot} {shared} {proto:?} json");
+    }
+}
+
+/// pocket-telegram relay: inside kwant.si/tg/'s frame the session cookie is a third-party cookie.
+/// Over https with the switch on it is set `SameSite=None; Secure; Partitioned` (a browser with
+/// third-party cookies on keeps it, partitioned under the top page), and an iOS webview that keeps
+/// none still has the session: while Telegram is allowed, join/rejoin/host signin also answer the
+/// key in `session`, and the page sends it back as `X-Pocket-Key` (guest) or `Authorization: Bearer`
+/// (host), or as a `kwnt-key.` subprotocol on the socket. It is checked exactly like the cookie:
+/// another pocket's key, a made-up one or an empty one is signed out, the Origin check still
+/// refuses a foreign write, and it is never read from the URL. Off, or plain http with no own bot,
+/// the answers carry no `session`, as today.
+#[tokio::test]
+async fn a_guest_without_its_third_party_cookie_keeps_its_session_with_the_header_key() {
+    let t = setup(true).await;
+    let (code, host_key) = make(&t, json!({ "title": "Quiz night", "pin": true })).await;
+    let (other, _) = make(&t, json!({ "title": "Other" })).await;
+    let https = Some("https");
+    let join_as = |name: &str, proto: Option<&'static str>| {
+        let (t, code, name) = (&t, code.clone(), name.to_string());
+        async move {
+            let ip = fresh_ip();
+            send(&t.guest, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": name, "pin": "4821" })), &Req { ip: Some(&ip), proto, ..Default::default() }).await
+        }
+    };
+
+    // Shared bot (the default) over https: the D1 cookie and the same key in `session`
+    let r = join_as("Mia", https).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let key = r.cookie(&guest::guest_cookie(&code)).unwrap();
+    let last = r.headers.get_all("set-cookie").iter().last().unwrap().to_str().unwrap().to_string();
+    assert!(last.ends_with("; HttpOnly; SameSite=None; Secure; Partitioned"), "{last}");
+    assert_eq!(r.body["session"], json!(key), "{}", r.body);
+    let me = r.body["me"]["id"].clone();
+
+    // No cookie at all, the header only: state, action, notices and a second join (the same seat)
+    let hk = Req { pocket_key: Some(&key), proto: https, ..Default::default() };
+    let r = send(&t.guest, "GET", &format!("/api/pocket/{code}/state"), None, &hk).await;
+    assert_eq!((r.status, r.body["me"]["id"].clone()), (StatusCode::OK, me.clone()), "{}", r.body);
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/action"), Some(json!({ "name": "tap" })), &hk).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/notices/seen"), None, &hk).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let ip = fresh_ip();
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": "Mia again" })), &Req { ip: Some(&ip), ..hk.clone() }).await;
+    assert_eq!((r.status, r.body["me"]["id"].clone()), (StatusCode::OK, me.clone()), "already joined: no second seat");
+    assert!(r.headers.get("set-cookie").is_none());
+
+    // Checked like the cookie: a made-up key, an empty one, another pocket's, and the URL are signed out
+    let (_, other_key) = joined(&t, &other, "Ann").await;
+    let made_up = "A".repeat(43);
+    for bad in [made_up.as_str(), "", "   ", other_key.as_str()] {
+        let r = send(&t.guest, "GET", &format!("/api/pocket/{code}/state"), None, &Req { pocket_key: Some(bad), ..Default::default() }).await;
+        assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::UNAUTHORIZED, Some("signed_out")), "{bad:?}");
+    }
+    for q in ["key", "session", "pocket_key", "x-pocket-key"] {
+        let r = send(&t.guest, "GET", &format!("/api/pocket/{code}/state?{q}={key}"), None, &Req::default()).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "?{q}=");
+    }
+    // A stale stored key doesn't hide a cookie that works
+    let r = send(&t.guest, "GET", &format!("/api/pocket/{code}/state"), None, &Req { pocket_key: Some(&made_up), ..guest_req(&code, &key) }).await;
+    assert_eq!(r.status, StatusCode::OK);
+    // The header doesn't get a foreign write past the Origin check
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/action"), Some(json!({ "name": "tap" })), &Req { origin: Some("https://kwant.si"), ..hk.clone() }).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::FORBIDDEN, Some("bad_origin")));
+
+    // Rejoin (name + PIN) answers the key too
+    let ip = fresh_ip();
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/rejoin"), Some(json!({ "name": "Mia", "pin": "4821" })), &Req { ip: Some(&ip), proto: https, ..Default::default() }).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["session"], json!(r.cookie(&guest::guest_cookie(&code)).unwrap()));
+    // The host remote: its session in `session`, then the bearer alone
+    let ip = fresh_ip();
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/host/signin"), Some(json!({ "key": host_key })), &Req { ip: Some(&ip), proto: https, ..Default::default() }).await;
+    assert_eq!((r.status, r.body["session"].as_str()), (StatusCode::OK, Some(host_key.as_str())), "{}", r.body);
+    assert_eq!(send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state"), None, &host_req(&host_key)).await.status, StatusCode::OK);
+
+    // The socket: a `kwnt-key.` subprotocol beside `kwnt-pocket`; the box answers `kwnt-pocket` only
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
+    async fn ws_with(addr: SocketAddr, code: &str, protocols: &str, view: &str) -> Result<(Ws, Option<String>), String> {
+        let mut req = format!("ws://{addr}/api/pocket/{code}/ws{view}").into_client_request().unwrap();
+        req.headers_mut().insert("origin", format!("http://{addr}").parse().unwrap());
+        if !protocols.is_empty() {
+            req.headers_mut().insert("sec-websocket-protocol", protocols.parse().unwrap());
+        }
+        match tokio_tungstenite::connect_async(req).await {
+            Ok((ws, res)) => Ok((ws, res.headers().get("sec-websocket-protocol").map(|v| v.to_str().unwrap().to_string()))),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    let (mut ws, chosen) = ws_with(addr, &code, &format!("{}, {}{key}", guest::WS_PROTOCOL, guest::WS_KEY_PREFIX), "").await.expect("ws with the key");
+    assert_eq!(chosen.as_deref(), Some(guest::WS_PROTOCOL), "the key is never echoed");
+    assert_eq!(next_state(&mut ws).await["me"]["id"], me);
+    drop(ws);
+    let (mut ws, chosen) = ws_with(addr, &code, &format!("{}, {}{host_key}", guest::WS_PROTOCOL, guest::WS_KEY_PREFIX), "?view=host").await.expect("host ws with the key");
+    assert_eq!(chosen.as_deref(), Some(guest::WS_PROTOCOL));
+    next_state(&mut ws).await;
+    drop(ws);
+    // Without `kwnt-pocket` the key is ignored; a wrong key is signed out
+    for protocols in [format!("{}{key}", guest::WS_KEY_PREFIX), format!("{}, {}{made_up}", guest::WS_PROTOCOL, guest::WS_KEY_PREFIX)] {
+        let e = ws_with(addr, &code, &protocols, "").await.err().expect("refused");
+        assert!(e.contains("401"), "{protocols}: {e}");
+    }
+
+    // Off, and plain http with no own bot: no `session`, today's answer
+    for (shared, proto) in [("off", https), ("on", None)] {
+        t.state.db.set_setting(pocket::TELEGRAM_SETTING, shared).await.unwrap();
+        let r = join_as(&format!("Guest {shared}"), proto).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+        assert!(r.body.get("session").is_none(), "{shared} {proto:?}: {}", r.body);
+        let ip = fresh_ip();
+        let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/host/signin"), Some(json!({ "key": host_key })), &Req { ip: Some(&ip), proto, ..Default::default() }).await;
+        assert!(r.body.get("session").is_none(), "{shared} {proto:?}: {}", r.body);
+    }
+    // ...but the header still works there (it is the same key; nothing hands it out)
+    let r = send(&t.guest, "GET", &format!("/api/pocket/{code}/state"), None, &Req { pocket_key: Some(&key), ..Default::default() }).await;
+    assert_eq!(r.status, StatusCode::OK);
+    // The box's own bot (Telegram allowed even over http): `session` too
+    t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, "kwantSantaBot").await.unwrap();
+    let r = join_as("Own bot", None).await;
+    assert_eq!(r.body["session"], json!(r.cookie(&guest::guest_cookie(&code)).unwrap()), "{}", r.body);
 }
 
 /// pocket-telegram: the person's `join` block and a guest's `/info` carry the Telegram link. With
