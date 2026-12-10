@@ -397,6 +397,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/dev/backup", get(dev::routes::backup_state).post(dev::routes::take_backup))
         .route("/api/spaces/:id/dev/map", get(dev::map::draw::get_map))
         .route("/api/spaces/:id/dev/map/draw", post(dev::map::draw::draw))
+        .route("/api/spaces/:id/dev/map/linked", post(dev::map::linked::add))
+        .route("/api/spaces/:id/dev/map/linked/:folder_id", delete(dev::map::linked::remove))
         .route("/api/spaces/:id/dev/map/updates/:uid/undo", post(dev::map::update::undo))
         .route("/api/spaces/:id/dev/framework-offers/dismiss", post(dev::framework_offers::dismiss))
         .route("/api/spaces/:id/dev/framework-offers/use", post(dev::framework_offers::use_offer))

@@ -174,6 +174,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.0.** Smaller changes and fixes.
 - **New in 0.12.1.** Smaller changes and fixes.
 - **New in 0.12.2.** **Tabs on your phone**: Chats, Bots, Needs you, Pinned and More at the bottom of the screen. **Conversations name themselves** from the first thing you write. **Missed routines run late instead of never**, and a Mac stays awake while bots work.
+- **New in 0.12.3.** **A calmer Dev desk**: one main button per card, and a change that waits on you says so. **Import saved passwords from a browser**: Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari, read on the page and never uploaded.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 

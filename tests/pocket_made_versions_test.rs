@@ -175,9 +175,11 @@ async fn raw(app: &Router, method: &str, uri: &str, headers: &[(&str, &str)]) ->
 type Headers<'a> = Vec<(&'a str, &'a str)>;
 
 const IFRAME: (&str, &str) = ("sec-fetch-dest", "iframe");
+/// The guest page builds the frame itself; a navigation the sandboxed document starts arrives cross-site.
+const PAGE: (&str, &str) = ("sec-fetch-site", "same-origin");
 
 async fn doc(t: &T, code: &str, version: i64, surface: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    raw(&t.guest, "GET", &format!("/p/{code}/app/{version}/{surface}"), &[IFRAME]).await
+    raw(&t.guest, "GET", &format!("/p/{code}/app/{version}/{surface}"), &[IFRAME, PAGE]).await
 }
 
 fn vspec() -> Value {
@@ -352,9 +354,19 @@ async fn only_an_iframe_gets_the_live_version_everything_else_is_the_guest_404()
     assert_eq!(ok.0, StatusCode::OK);
     // Fetch metadata: only exactly `iframe`
     for dest in [None, Some("document"), Some("empty"), Some(""), Some("frame"), Some("object"), Some("embed"), Some("script"), Some("IFRAME"), Some("iframe ")] {
-        let h: Vec<(&str, &str)> = dest.map(|d| vec![("sec-fetch-dest", d)]).unwrap_or_default();
+        let mut h: Vec<(&str, &str)> = dest.map(|d| vec![("sec-fetch-dest", d)]).unwrap_or_default();
+        h.push(PAGE);
         let (s, hd, b) = raw(&t.guest, "GET", &format!("/p/{code}/app/{v2}/phone"), &h).await;
         assert!(is_guest_404(s, &hd, &b), "dest {dest:?}: {s}");
+    }
+    // ...and only one the guest page started: the frame sending itself somewhere is cross-site (made-frame-guards S1)
+    for site in [None, Some("cross-site"), Some("same-site"), Some("none"), Some(""), Some("SAME-ORIGIN"), Some("same-origin ")] {
+        let mut h: Vec<(&str, &str)> = vec![IFRAME];
+        if let Some(site) = site {
+            h.push(("sec-fetch-site", site));
+        }
+        let (s, hd, b) = raw(&t.guest, "GET", &format!("/p/{code}/app/{v2}/phone"), &h).await;
+        assert!(is_guest_404(s, &hd, &b), "site {site:?}: {s}");
     }
     // Not live, not a surface, not a version, not a pocket
     let paths = [
@@ -375,11 +387,11 @@ async fn only_an_iframe_gets_the_live_version_everything_else_is_the_guest_404()
         format!("/p/_a/app/{v2}/phone"),
     ];
     for p in &paths {
-        let (s, hd, b) = raw(&t.guest, "GET", p, &[IFRAME]).await;
+        let (s, hd, b) = raw(&t.guest, "GET", p, &[IFRAME, PAGE]).await;
         assert!(is_guest_404(s, &hd, &b), "{p}: {s} {}", String::from_utf8_lossy(&b));
     }
     // A write to the route is the guest 404 too (same origin, so the gate lets it through)
-    let (s, hd, b) = raw(&t.guest, "POST", &format!("/p/{code}/app/{v2}/phone"), &[IFRAME, ("origin", "http://pocket.example.net")]).await;
+    let (s, hd, b) = raw(&t.guest, "POST", &format!("/p/{code}/app/{v2}/phone"), &[IFRAME, PAGE, ("origin", "http://pocket.example.net")]).await;
     assert!(is_guest_404(s, &hd, &b), "POST: {s}");
     // "Make your own" off hides the made pocket's document like the pocket itself
     t.state.db.set_setting(pocket::MAKE_SETTING, "off").await.unwrap();
@@ -923,9 +935,9 @@ async fn two_guests_get_byte_identical_documents() {
     let (_, a) = joined(&t, &code, "Ann").await;
     let (_, b) = joined(&t, &code, "Bob").await;
     let uri = format!("/p/{code}/app/{v}/phone");
-    let ra = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={a}", guest::guest_cookie(&code)).as_str())]).await;
-    let rb = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={b}", guest::guest_cookie(&code)).as_str())]).await;
-    let rh = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={host}", guest::host_cookie(&code)).as_str())]).await;
+    let ra = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={a}", guest::guest_cookie(&code)).as_str())]).await;
+    let rb = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={b}", guest::guest_cookie(&code)).as_str())]).await;
+    let rh = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={host}", guest::host_cookie(&code)).as_str())]).await;
     assert_eq!(ra.0, StatusCode::OK);
     assert_eq!(ra.2, rb.2);
     assert_eq!(ra.2, rh.2);
@@ -948,7 +960,38 @@ fn the_prelude_buffers_the_last_state_acts_by_message_and_has_no_timer() {
     for banned in ["setTimeout", "setInterval", "requestAnimationFrame", "requestIdleCallback", "fetch(", "XMLHttpRequest", "WebSocket", "</script", "<!--"] {
         assert!(!p.contains(banned), "{banned}");
     }
-    assert_eq!(p.matches("postMessage").count(), 2, "act and the violation report only");
+    assert_eq!(p.matches("postMessage").count(), 3, "act, the violation report and the hello only");
+    // made-frame-guards: the hello is the last statement, before any app code
+    assert!(p.ends_with(&format!("{}}})();", versions::HELLO)));
+}
+
+/// made-frame-guards: a live version whose documents were made before the prelude said hello gets
+/// `"no_hello": true` in every viewer's `view.app`; one made now never has the key.
+#[tokio::test]
+async fn view_app_says_no_hello_only_for_a_document_made_before_the_hello() {
+    let t = setup(true).await;
+    let (code, host) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live_with(&t, &code, vspec(), "now", true, false).await;
+    let want = json!({ "version": v1, "custom": ["phone"] });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made now: no key");
+
+    // The same document as an older kwant stored it: no hello in its prelude
+    let (doc, h) = versions::document(versions::Surface::Phone, &screen("old", "phone")).unwrap();
+    let old = doc.replacen(versions::HELLO, "", 1);
+    assert!(!old.contains(versions::HELLO) && old != doc);
+    let spec = vspec().to_string();
+    let hashes = json!({ "phone": h.to_json() }).to_string();
+    let v2 = t
+        .state
+        .db
+        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion { code: &code, spec: &spec, phone_doc: Some(&old), screen_doc: None, hashes: &hashes, made_by: Some("k_maker"), now: chrono::Utc::now(), based_on: None })
+        .await
+        .unwrap();
+    pass(&t, &code, v2).await;
+    versions::go_live(&t.state, &code, v2).await.unwrap();
+    let want = json!({ "version": v2, "custom": ["phone"], "no_hello": true });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made before: no_hello");
 }
 
 #[tokio::test]

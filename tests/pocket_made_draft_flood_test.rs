@@ -179,6 +179,7 @@ async fn the_check_pocket_stays_out_of_the_persons_list_and_results() {
         .uri(format!("/p/{tw}/app/1/phone"))
         .header("host", GHOST)
         .header("sec-fetch-dest", "iframe")
+        .header("sec-fetch-site", "same-origin")
         .body(Body::empty())
         .unwrap();
     assert_eq!(t.guest.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
