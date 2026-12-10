@@ -752,13 +752,18 @@ fn body(b: Option<Json<Note>>) -> Note {
     b.map(|b| b.0).unwrap_or_default()
 }
 
-fn stale(paths: Vec<String>, message: &str) -> Response {
-    (StatusCode::CONFLICT, Json(json!({"error": message, "code": "stale", "message": message, "paths": paths}))).into_response()
+/// The §9.5 refusal. `rechecking`: kwant took it from here and checks the work again by itself
+/// (approve-clears-itself), so a new verdict follows without the person doing anything.
+fn stale(paths: Vec<String>, message: &str, rechecking: bool) -> Response {
+    let body = json!({"error": message, "code": "stale", "message": message, "paths": paths, "rechecking": rechecking});
+    (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
 /// Contract §9.5: `verdict_id` is this task's latest verdict, and the run it judged is still what
-/// the folder holds. Checked before anything is written: a refusal verifies nothing, touches no
-/// hold and records no overturn.
+/// the folder holds. Checked before anything is written: a refusal verifies nothing and records no
+/// overturn. When the work changed since (not merely a newer verdict), kwant starts a bounded
+/// re-check (`verifier::recheck`: a new hold, a fresh after_run and a new verdict) and the refusal
+/// says so.
 #[allow(clippy::result_large_err)]
 async fn fresh_verdict(state: &AppState, task_id: &str, verdict_id: &str) -> Result<(), Response> {
     let verdicts = state.db.verdicts_of(task_id).await.map_err(internal)?;
@@ -766,12 +771,33 @@ async fn fresh_verdict(state: &AppState, task_id: &str, verdict_id: &str) -> Res
         return Err((StatusCode::NOT_FOUND, Json(json!({"error": "no such verdict on this task", "code": "not_found"}))).into_response());
     };
     if verdicts.first().map(|l| l.id.as_str()) != Some(verdict_id) {
-        return Err(stale(vec![], "a newer verdict exists"));
+        // Not the work changing: the person approved an older verdict than the one on screen now.
+        // Its own code, so the screen reloads the item instead of saying the work changed.
+        let latest = verdicts.first().map(|l| l.id.clone());
+        let body = json!({"error": "a newer verdict exists", "code": "superseded", "message": "a newer verdict exists", "paths": [], "rechecking": false, "verdict_id": latest});
+        return Err((StatusCode::CONFLICT, Json(body)).into_response());
     }
     let Some(cid) = v.after_run_checkpoint_id.as_deref() else { return Ok(()) };
     match super::checkpoints::freshness(state, task_id, cid).await.map_err(internal)? {
         super::checkpoints::Freshness::Fresh => Ok(()),
-        super::checkpoints::Freshness::Stale(paths, why) => Err(stale(paths, why)),
+        super::checkpoints::Freshness::Stale(paths, why) => {
+            let rechecking = super::verifier::recheck(state, task_id, "approve").await;
+            Err(stale(paths, why, rechecking))
+        }
+    }
+}
+
+/// After Check again: when the latest verdict's work changed since (contract §9.5), kwant
+/// re-checks it by itself too, so Check again can't leave the Approve refused for good.
+async fn recheck_if_stale(state: &AppState, task: &Task) -> bool {
+    if task.state != "review" {
+        return false;
+    }
+    let Ok(Some(v)) = state.db.latest_verdict(&task.id).await else { return false };
+    let Some(cid) = v.after_run_checkpoint_id.as_deref() else { return false };
+    match super::checkpoints::freshness(state, &task.id, cid).await {
+        Ok(super::checkpoints::Freshness::Stale(..)) => super::verifier::recheck(state, &task.id, "check_again").await,
+        _ => false,
     }
 }
 
@@ -949,7 +975,9 @@ pub async fn run_task_checks(State(state): State<AppState>, RawQuery(q): RawQuer
     }
     let (checks, task) = checks::run_task_checks(&state, &id, None).await;
     let Some(task) = task else { return not_found("task") };
-    Json(json!({"checks": checks_json(&state, &task, &checks).await, "task": task_json(&state, &task).await})).into_response()
+    let rechecking = recheck_if_stale(&state, &task).await;
+    let task = if rechecking { state.db.get_task(&id).await.ok().flatten().unwrap_or(task) } else { task };
+    Json(json!({"checks": checks_json(&state, &task, &checks).await, "task": task_json(&state, &task).await, "rechecking": rechecking})).into_response()
 }
 
 pub async fn approve_check(State(state): State<AppState>, RawQuery(q): RawQuery, Path(id): Path<String>) -> Response {

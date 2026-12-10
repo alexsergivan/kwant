@@ -22,7 +22,7 @@
 .tk-empty { margin: 0; font-size: var(--kw-fs-meta); color: var(--t4); }
 .tk-group { display: grid; gap: 10px; }
 .tk-group-h { margin: 6px 0 0; font: 600 var(--kw-fs-meta)/16px Inter, sans-serif; color: var(--t4); }
-.kw-dv-tab-count[data-tone="needs"] { background: var(--kw-warn); color: rgb(var(--kw-panel-rgb)); }
+.kw-dv-tab .kw-dv-tab-count[data-tone="needs"] { color: var(--kw-warn); font-weight: 600; }
 
 /* ---------- 3. the ticket card ---------- */
 .tk { position: relative; padding: 16px; border-radius: 16px; min-width: 0; }
