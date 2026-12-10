@@ -1066,12 +1066,13 @@ impl Database {
         Ok(res.rows_affected())
     }
 
-    /// Enabled routines due by `now`, in every space that isn't archived; each runs in its own
-    /// space. An archived space's routines never run, even one switched back on by hand.
+    /// Enabled routines due by `now`, in every space that isn't archived or moved to another kwant;
+    /// each runs in its own space. An archived space's routines never run, even one switched back
+    /// on by hand, and a moved space's run where it went.
     pub async fn due_routines(&self, now: DateTime<Utc>) -> Result<Vec<RoutineRow>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRow>(&format!(
             "{ROUTINE_SELECT} WHERE r.enabled = 1 AND r.next_run_at IS NOT NULL AND r.next_run_at <= ? \
-             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY r.next_run_at"
+             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) ORDER BY r.next_run_at"
         ))
         .bind(now)
         .fetch_all(&self.pool)
@@ -1082,7 +1083,7 @@ impl Database {
     pub async fn next_routine_due(&self) -> Result<Option<DateTime<Utc>>, DbError> {
         let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
             "SELECT MIN(next_run_at) FROM routines WHERE enabled = 1 AND next_run_at IS NOT NULL \
-             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL)",
+             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL)",
         )
         .fetch_optional(&self.pool)
         .await?;
