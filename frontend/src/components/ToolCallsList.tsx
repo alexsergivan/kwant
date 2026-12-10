@@ -1,7 +1,7 @@
 import React from 'react';
 import { CheckCircle2, AlertCircle, Ban, ShieldCheck, ChevronRight, Wrench } from 'lucide-react';
 import { RecordedToolCall, formatArgs, humanizeToolName, parseToolCalls } from '../mcp';
-import { noteCallTitle } from '../toolLabel';
+import { isOwnServer, noteCallTitle } from '../toolLabel';
 
 const STATUS: Record<string, { icon: React.ReactNode; label: string; cls: string }> = {
   ok: { icon: <CheckCircle2 size={12} />, label: 'Done', cls: 'text-ok' },
@@ -28,7 +28,7 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall }> = ({ call }) => {
       ) : (
         <span className="text-zinc-200 font-medium truncate">{humanizeToolName(call.tool ?? call.name)}</span>
       )}
-      {call.server && !note && <span className="text-zinc-500 truncate">· {call.server}</span>}
+      {call.server && !note && !isOwnServer(call.server) && <span className="text-zinc-500 truncate">· {call.server}</span>}
       <span className="ml-auto flex items-center gap-2 flex-shrink-0 text-meta text-zinc-500">
         <span className={status.cls}>{status.label}</span>
         {typeof call.duration_ms === 'number' && <span className="font-mono">{call.duration_ms} ms</span>}

@@ -223,9 +223,16 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let id = SpaceId::new(&s.id);
     let (bots, paused) = state.db.space_counts(&id).await?;
     let ready = super::profile_turn::ready_accounts(state, &id).await;
-    let unread = super::away::unread_total(state, &id).await?;
+    // Read once for both counts: the approvals and watch items waiting in the space
+    let approvals_waiting = super::away::waiting_approvals(state, &id).await?.len();
+    let watch_waiting = super::missions::watch::waiting_items(state, &id).await.len();
+    let unread = super::away::unread_total_with(state, &id, approvals_waiting, watch_waiting).await?;
+    // space-needs-you-count: what waits on the person here (the Inbox's Waiting on you and the
+    // pre-push cards holding a push), for the rail's "needs you" dot; `unread` is unchanged
+    let needs_you = super::inbox::needs_you_count(state, &id, approvals_waiting, watch_waiting).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
+    let moved = state.db.space_moved_to(&id).await?;
     Ok(json!({
         "id": s.id,
         "name": s.name,
@@ -236,9 +243,11 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "archived_at": s.archived_at,
         "created_at": s.created_at,
         "general_channel_id": general,
-        "counts": { "bots": bots, "ready_accounts": ready, "unread": unread },
+        "counts": { "bots": bots, "ready_accounts": ready, "unread": unread, "needs_you": needs_you },
         "paused_routines": paused,
         "approvals": approvals,
+        // Away P1a: where the space runs now, once moved to a server (paused here)
+        "moved": moved,
     }))
 }
 
@@ -532,7 +541,7 @@ pub fn normalize(path: &std::path::Path) -> PathBuf {
 
 /// Whether one folder is, holds or sits in the other. Compared without case, since macOS's
 /// default file system ignores it; on Linux that refuses a few folders that only differ in case.
-fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
     let fold = |p: &std::path::Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     let (a, b) = (fold(a), fold(b));
     a.starts_with(&b) || b.starts_with(&a)
@@ -609,6 +618,32 @@ pub async fn folder_in_use(
         }
     }
     Ok(())
+}
+
+/// project-map-linked (B2a): the folders a Dev project of `space` may not link, as
+/// [`folder_in_use`] keeps teams out of them: every other space's work folders and its teams'
+/// folders, each with what it is ("team X in the space \"Y\""). Normalized.
+pub async fn other_spaces_folders(state: &AppState, space: &SpaceId) -> Result<Vec<(PathBuf, String)>, crate::db::DbError> {
+    let data_dir = normalize(&state.config.data_dir);
+    let mut out = Vec::new();
+    for s in state.db.list_spaces().await?.into_iter().filter(|s| s.id != space.as_str()) {
+        let other = SpaceId::new(&s.id);
+        for root in work_roots(&data_dir, &other) {
+            out.push((normalize(&root), format!("the work folder of the space \"{}\"", s.name)));
+        }
+        for t in state.db.list_teams(&other).await? {
+            let f = team_folder(&data_dir, &other, &t.name, t.workspace_path.as_deref(), t.repo_url.as_deref());
+            out.push((f, format!("team {} in the space \"{}\"", t.name, s.name)));
+        }
+    }
+    Ok(out)
+}
+
+/// project-map-linked (B2a): `space`'s own work folders, normalized. A linked folder inside
+/// kwant's data folder must be in one of them.
+pub fn own_work_roots(state: &AppState, space: &SpaceId) -> Vec<PathBuf> {
+    let data_dir = normalize(&state.config.data_dir);
+    work_roots(&data_dir, space).iter().map(|r| normalize(r)).collect()
 }
 
 fn collision(other: &SpaceId, spaces: &[Space], what: &str) -> Response {

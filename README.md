@@ -130,7 +130,7 @@ Download `kwant_X.Y.Z_windows_x64_beta_setup.exe` from the [latest release](http
 
 ### On your phone: iPhone and Android
 
-kwant has a phone app with no app store: you install it from the phone's browser, and it opens full screen from its own Home Screen icon. You need a kwant server your phone can reach over **https** (a [VPS or Docker](#self-hosting-on-a-vps) behind an HTTPS reverse proxy). The desktop apps run kwant at `127.0.0.1`, which a phone can't reach.
+kwant has a phone app with no app store: you install it from the phone's browser, and it opens full screen from its own Home Screen icon. You need a kwant server your phone can reach over **https** (a [VPS](#self-hosting-on-a-vps) with `kwnt serve --domain`, or a VPS or Docker behind an HTTPS reverse proxy). The desktop apps run kwant at `127.0.0.1`, which a phone can't reach.
 
 1. **Open kwant on the phone.** On a computer signed in to your kwant at its https address, open **Settings → All spaces → Signed-in devices → Add a phone or browser** and scan the QR code with the phone's camera. It opens your kwant and signs the phone in once. Or open your server's address on the phone, tap **Sign in from another device**, and approve the code it shows from a signed-in device.
 2. **Add it to the Home Screen.** iPhone and iPad: in Safari, tap **Share → Add to Home Screen**. Android: in Chrome, tap **⋮ → Add to Home screen** (or **Install app**).
@@ -169,17 +169,32 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 
 ---
 
-## New in 0.11
+## New in 0.12
 
-- **New in 0.11.0.** **A new look**: calmer colours, five text sizes, one kind of button and a Light theme. Theme starts on System, which follows your computer, so on a computer set to light kwant opens in Light; pick Dark, Light, Text size, Reduce motion and more in Settings › All spaces › Appearance. **Pixel buddies**: each bot is a small pixel buddy with a ring that shows what it's doing and one plain status line: Working, Waiting for you, Standing by, Done or Stuck. **A tidier sidebar**: Search, Needs you with one count, Pinned pages, Channels and Bots; each bot's row says what it's doing, each section has one +, and you drag the edge to resize it. **A Panel beside your chat**: on desktop, Panel (it replaces Bot browser) opens Browser, Terminal, Files and Side tasks next to the chat, and a chat with one bot also has Tools.
-- **New in 0.11.1.** **Rename a conversation** with the pencil next to its name.
-- **New in 0.11.2.** **Local Mistral and Gemma models** work in team chats.
+- **New in 0.12.0.** Smaller changes and fixes.
+- **New in 0.12.1.** Smaller changes and fixes.
+- **New in 0.12.2.** **Tabs on your phone**: Chats, Bots, Needs you, Pinned and More at the bottom of the screen. **Conversations name themselves** from the first thing you write. **Missed routines run late instead of never**, and a Mac stays awake while bots work.
+- **New in 0.12.3.** **A calmer Dev desk**: one main button per card, and a change that waits on you says so. **Import saved passwords from a browser**: Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari, read on the page and never uploaded.
 
-0.10 added Pocket apps on by default with Split costs and a Share sheet, ready-made teams for local services, estate agents, hiring, online shops, client work and posts, Pip, your guide to kwant, the Dev desk's Building and Map tabs with Frameworks for coding teams, your own model server, and dictation without an OpenAI key. Every change is in the [CHANGELOG](CHANGELOG.md).
+0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
 ---
 
 ## Self-hosting on a VPS
+
+### HTTPS by itself
+
+With a domain name, kwant gets its own free Let's Encrypt certificate and renews it before it runs out. You don't need a reverse proxy:
+
+```bash
+kwnt serve --domain kwant.example.com
+```
+
+1. Point the domain's DNS **A** record (and **AAAA**, for IPv6) at the server.
+2. Open ports **80** and **443** in the server's firewall. Let's Encrypt checks the domain on port 80, and port 80 also sends visitors on to `https://`.
+3. Let kwnt use those ports without root: `sudo setcap cap_net_bind_service=+ep $(command -v kwnt)`. Run this again after each update, because the update replaces the program. If you skip it, `kwnt serve` exits and prints this command.
+
+The address kwant prints at startup and its sign-in link use `https://kwant.example.com`, and that address is allowed without `KWNT_ALLOWED_ORIGINS`. Setting `KWNT_DOMAIN=kwant.example.com` in the environment (for example in `~/.kwnt/kwnt.env`) does the same as `--domain`; the one-line installer asks for it when you run it from a terminal. Until the first certificate arrives, port 80 shows why it hasn't yet, and kwant keeps trying, at most once every 30 minutes after a few failures. The certificate and keys are kept in `<data dir>/tls/<domain>/`, readable only by kwnt's user. Local use on `127.0.0.1:8799` keeps working for the bots, `kwnt signin-link` and an SSH tunnel. If you already run a reverse proxy such as Caddy, leave `--domain` off and keep that setup (below).
 
 ### The binary
 

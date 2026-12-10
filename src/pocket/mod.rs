@@ -748,7 +748,7 @@ pub fn seen_tag(out: &Value) -> String {
     Sha256::digest(v.to_string().as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?}`, the same for
+/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?, no_hello?}`, the same for
 /// every viewer. `custom` lists the surfaces the live version has a document for, phone then screen
 /// (the rule `made::versions::live_document` serves by).
 /// - A version the host's own bot made: `by` is the host's first name from the live spec, left out
@@ -756,13 +756,20 @@ pub fn seen_tag(out: &Value) -> String {
 /// - pa12 IM8: a version copied from an imported kit file: `"from": "file"` and never `by`, because
 ///   that spec's `host_name` was chosen by whoever wrote the file, not by the host (the page says
 ///   "From an app file the host added.").
+/// - made-frame-guards: `"no_hello": true` only when the live version has a document made before
+///   kwant's prelude said hello ([`made::versions::HELLO`]); the page then can't treat a missing
+///   hello as "couldn't load" or a second one as "navigated".
 pub fn app_json(app: crate::db::pocket::LiveAppRow, spec: &Value) -> Value {
     let custom: Vec<&str> = [(app.phone, "phone"), (app.screen, "screen")].into_iter().filter(|(has, _)| *has).map(|(_, s)| s).collect();
+    let has_custom = !custom.is_empty();
     let mut out = json!({ "version": app.version, "custom": custom });
     if app.imported {
         out["from"] = json!("file");
     } else if let Some(by) = made::spec::host_name(spec) {
         out["by"] = json!(by);
+    }
+    if app.no_hello && has_custom {
+        out["no_hello"] = json!(true);
     }
     out
 }
@@ -822,7 +829,18 @@ pub struct CreateRequest {
 }
 
 /// Makes a pocket; returns it and its host key (shown once, kept only as a hash).
-pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+pub async fn create(state: &AppState, req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+    create_as(state, req, false).await
+}
+
+/// pa12 DS8 (made-draft-flood): [`create`] for the browser check's throwaway made pocket. The spec
+/// is checked like any other, then stored with [`made::CHECK_RUN`] set, so the pocket is marked
+/// from its first moment and never shows in the person's list.
+pub(crate) async fn create_check_pocket(state: &AppState, req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+    create_as(state, req, true).await
+}
+
+async fn create_as(state: &AppState, mut req: CreateRequest, check_run: bool) -> PResult<(Arc<Snapshot>, String)> {
     let kit = kits::kit(&req.kit).ok_or_else(|| PocketError::new(StatusCode::BAD_REQUEST, "unknown_kit", format!("There's no kit called {:?}.", req.kit)))?;
     if kit.answer_bot() {
         fill_answer_bot(state, &mut req).await?;
@@ -844,6 +862,8 @@ pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Sn
         desk::check_spec_slots(&req.spec).map_err(kit_refusal)?;
     }
     kit.validate_spec(&req.spec).map_err(|m| PocketError::new(StatusCode::BAD_REQUEST, "bad_spec", m))?;
+    // made-draft-flood: the marker goes in after the validator, which refuses it from anyone else
+    let spec_text = if check_run && kit.id() == kits::MADE_ID { made::mark_check_run(&spec_text) } else { spec_text };
     if let (Some(o), Some(c)) = (req.opens_at, req.closes_at) {
         if c <= o {
             return Err(PocketError::new(StatusCode::BAD_REQUEST, "bad_times", "closes_at must be after opens_at."));
@@ -1418,14 +1438,43 @@ pub async fn notices_seen(state: &AppState, code: &str, player_id: &str) -> PRes
 
 /// A named action from a guest or the host, forwarded to the kit.
 pub async fn act(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Counted).await
+}
+
+/// [`act`] for the server's own dry run (`pocket_make check`): its host actions skip the host's
+/// lane, since one run sends up to some 70 of them as fast as the machine goes, on a throwaway
+/// pocket nobody else can reach. Its guests' actions count as in [`act`].
+pub(crate) async fn act_for_check(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value) -> PResult<()> {
+    act_in(state, code, actor, name, body, HostLane::Skipped).await
+}
+
+/// Whether a made pocket's host action takes from the host's lane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostLane {
+    Counted,
+    Skipped,
+}
+
+async fn act_in(state: &AppState, code: &str, actor: &Viewer, name: &str, body: &Value, host_lane: HostLane) -> PResult<()> {
     let lock = state.pocket.lock_for(code);
     let _g = lock.lock().await;
     let s = snapshot(state, code).await?.ok_or_else(PocketError::not_found)?;
     let kit = s.kit().ok_or_else(PocketError::not_found)?;
-    // pa12 L6: a made pocket also takes from one bucket for everyone (guests and the host), after
-    // the guest's own; same answer as the per-guest limit. Other kits keep only the per-guest one.
-    if kit.id() == kits::MADE_ID && !state.pocket.limits.pocket_action(code) {
-        return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+    // pa12 L6: a made pocket's guests also take from one bucket together, after each guest's own.
+    // made-host-lane (DS1): the host (its page, its link, the person's card) has a lane of its
+    // own, so 60 busy guests never take the host's Lock, Reveal or Next away. made-guest-share
+    // (DS2): while the guests' bucket is low, a guest above its fair share of it waits, so a few
+    // busy guests never lock the light ones out. Same answer as the per-guest limit either way.
+    // Other kits keep only the per-guest one.
+    if kit.id() == kits::MADE_ID {
+        let ok = match actor {
+            Viewer::Host => host_lane == HostLane::Skipped || state.pocket.limits.host_action(code),
+            Viewer::Guest(id) => state.pocket.limits.guest_pocket_action(code, id),
+            Viewer::BigScreen => state.pocket.limits.guest_pocket_action(code, limits::BIG_SCREEN_KEY),
+        };
+        if !ok {
+            return Err(PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", limits::POCKET_BUSY));
+        }
     }
     let rules = effective_rules(kit, &s.spec);
     let allowed = match actor {
