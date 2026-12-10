@@ -153,12 +153,12 @@ type Tone = 'needs' | 'ok' | 'bad' | 'plain';
 /** D8: every card button's name ends with the ticket key ("Stop TRAIL-101"), so a list of cards doesn't read "Stop, Stop, Skip". */
 const Btn: React.FC<{ primary?: boolean; onClick?: () => void; children: string; k: string }> = ({ primary, onClick, children, k }) =>
   onClick ? (
-    <button type="button" className={primary ? 'tk-btn primary' : 'tk-btn ghost'} onClick={onClick} aria-label={`${children} ${k}`}>
+    <button type="button" className={primary ? 'kw-button kw-button-primary' : 'kw-button kw-button-quiet kw-button-edge'} onClick={onClick} aria-label={`${children} ${k}`}>
       {children}
     </button>
   ) : null;
 
-const JiraLink: React.FC<{ t: Ticket; origins: readonly string[]; className?: string; children?: React.ReactNode }> = ({ t, origins, className = 'tk-btn ghost', children }) => {
+const JiraLink: React.FC<{ t: Ticket; origins: readonly string[]; className?: string; children?: React.ReactNode }> = ({ t, origins, className = 'kw-button kw-button-quiet kw-button-edge', children }) => {
   const url = onSite(t.url, origins);
   return url ? (
     <a className={className} href={url} target="_blank" rel="noreferrer noopener">
@@ -432,9 +432,9 @@ export const TicketCard: React.FC<TicketCardProps> = (props) => {
  <SiteOrigins.Provider value={origins}>
     <article className="tk kw-card" data-s={card} data-ticket={t.key} data-state={t.state} aria-labelledby={`tk-${t.key}-t`}>
       {t.state === 'landed' && earnsMatches(t) && (
-        <span className="tk-holo" role="img" aria-label="Earned: matches the ticket" data-holo>
-          <b aria-hidden="true">MATCHES</b>
-          <span aria-hidden="true">the ticket</span>
+        // new-look-devdesk: a plain ok chip. The Dev desk's one holo is "Tested" on a merged What landed card.
+        <span className="kw-chip kw-chip-ok mb-2" title="Every done-when line is met" data-matches-chip>
+          Matches the ticket
         </span>
       )}
       <header className="tk-head">

@@ -22,7 +22,7 @@ export const TagListInput: React.FC<{
   const [draft, setDraft] = useState('');
   const [typedError, setError] = useState<string | null>(null);
   const error = typedError ?? serverError ?? null;
-  const chip = tone === 'good' ? 'border-teal-400/30 bg-teal-400/10 text-teal-100' : 'border-amber-500/30 bg-amber-500/10 text-amber-100';
+  const chip = tone === 'good' ? 'border-ok/30 bg-ok/10 text-ok' : 'border-warn/30 bg-warn/10 text-warn';
   const splits = (s: string) => new RegExp(limits.split.source).test(s);
   const plain = limits !== PHRASE_LIMITS; // site names: no capitals or spell check
 
@@ -39,16 +39,16 @@ export const TagListInput: React.FC<{
 
   return (
     <div>
-      <label htmlFor={id} className="block text-xs font-medium text-zinc-400 mb-1">
-        {label} <span className="text-zinc-600 font-normal">· {hint}</span>
+      <label htmlFor={id} className="block text-meta font-medium text-zinc-400 mb-1">
+        {label} <span className="text-zinc-500 font-normal">· {hint}</span>
       </label>
       <div
         className={`flex flex-wrap items-center gap-1.5 w-full bg-zinc-950 border rounded-lg px-2 py-1.5 focus-within:border-sky-500 transition-colors ${
-          error ? 'border-rose-500/60' : 'border-zinc-800'
+          error ? 'border-bad/60' : 'border-zinc-800'
         }`}
       >
         {value.map((t) => (
-          <span key={t} className={`inline-flex items-center gap-1 max-w-full rounded-md border pl-2 pr-0.5 text-[11px] ${chip}`}>
+          <span key={t} className={`inline-flex items-center gap-1 max-w-full rounded-md border pl-2 pr-0.5 text-meta ${chip}`}>
             <span className="truncate">{t}</span>
             <button
               type="button"
@@ -92,11 +92,11 @@ export const TagListInput: React.FC<{
           disabled={value.length >= limits.max && !draft}
           autoCapitalize={plain ? 'off' : undefined}
           spellCheck={plain ? false : undefined}
-          className="flex-1 min-w-[8rem] bg-transparent py-0.5 text-xs text-zinc-100 placeholder-zinc-600 focus:outline-none"
+          className="flex-1 min-w-[8rem] bg-transparent py-0.5 text-meta text-zinc-100 placeholder-zinc-600 focus:outline-none"
         />
       </div>
       {error && (
-        <p id={`${id}-err`} role="alert" className="mt-1 text-[11px] text-rose-400">
+        <p id={`${id}-err`} role="alert" className="mt-1 text-meta text-bad">
           {error}
         </p>
       )}

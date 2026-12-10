@@ -52,7 +52,7 @@ a space without an enabled account answers "No Custom API account is on in this 
 
 **Your own models.** Start the server, then pick llama.cpp (`http://localhost:8080/v1`), vLLM
 (`http://localhost:8000/v1`) or LM Studio in the form and change the address if yours is another computer
-or port. A bot sends about 11,500 tokens with its first message, so give llama-server a context to match
+or port. A bot sends about 8,500 tokens with its first message, so give llama-server a context to match
 (`-c 32768` or more). vLLM answers tool calls only when started with `--enable-auto-tool-choice` and the
 model's `--tool-call-parser`. Port 8000 is also where kwant runs its own router, Laya: when another
 program has it, kwant puts Laya on a free port.
@@ -93,8 +93,8 @@ If a provider refuses the effort, kwant sends the request again without it.
 What a model thinks counts in its reply's tokens, so on an API account or your own server a bot at high effort
 gets at least 16,000 (Anthropic, OpenAI, xAI), 20,000 (OpenRouter) or 10,000 (the rest), or its own "max tokens"
 when that is more, or when the model or its context is too small for it. Low effort gets 4,096 at most. kwant
-waits 5 to 17 minutes for a reply from a provider, depending on that size, and at least 15 for one from your own
-server, which may have others to answer first. A reply that was all thinking is asked for once more; if
+waits about a minute per 1,200 tokens of that room for a reply from a provider (5 to 30 minutes), and 15 to 60
+minutes for one from your own server, which may have others to answer first. A reply that was all thinking is asked for once more; if
 nothing comes then, the turn fails and says so.
 
 The accounts need database schema version 2; if that change failed at start (see the log),

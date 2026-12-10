@@ -1,7 +1,8 @@
 //! The made kit's server actions (pa12 L4, plan section 2): `answer`, `vote`, `draw`,
 //! `timer_start`/`timer_stop`, `lock`/`unlock`, `turn_next`/`turn_skip`, `reveal`, `step` and
-//! `adjust`, beside L2's `put`/`take_back` in [`super::collections`]. A spec only configures
-//! these (its `actions` and `steps`); it can never name a new one.
+//! `adjust`, beside L2's `put`/`take_back` in [`super::collections`], and pa12-money's
+//! `split_add`/`settle`/`undo_paid` in [`super::money`]. A spec only configures these (its `actions` and
+//! `steps`); it can never name a new one.
 //!
 //! Everything that needs judgement is worked out on the box: an answer's score against the spec's
 //! `secrets` (toolkit `match_text`), a vote's tally (toolkit `count_one_pick`/`count_ranked`), a
@@ -18,6 +19,8 @@
 //! - `draw`: a guest sees only whom they drew; the host and the big screen see only that names
 //!   are drawn and how many.
 //! - `timer`, `turn` and `step`: the same for everyone.
+//! - `money` (only with `actions.split`): totals, balances, who pays whom and the payments, the
+//!   same for everyone, plus a guest's own shares ([`super::money::view`]).
 
 use super::super::kits::{spec_date, KitCtx, KitError, Player, Viewer};
 use super::super::toolkit::{self, Block, Outcome, Rng, TextMatch};
@@ -28,12 +31,12 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
 /// The actions a guest may send (beside L2's `put` and `take_back`).
-pub const GUEST: &[&str] = &["answer", "vote"];
+pub const GUEST: &[&str] = &["answer", "vote", "split_add", "settle", "undo_paid"];
 /// The actions the host may send (beside L2's `put`).
-pub const HOST: &[&str] = &["draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust"];
+pub const HOST: &[&str] = &["draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle", "undo_paid"];
 
 /// The spec's `actions` keys.
-pub const CONFIGS: &[&str] = &["answer", "vote", "draw", "timer", "turns", "reveal"];
+pub const CONFIGS: &[&str] = &["answer", "vote", "draw", "timer", "turns", "reveal", "split"];
 pub const STEP_KEYS: &[&str] = &["say", "open", "lock", "timer", "reveal"];
 pub const MAX_STEPS: usize = 50;
 pub const SAY_MAX: usize = 120;
@@ -70,7 +73,7 @@ fn config<'a>(spec: &'a Value, name: &str) -> Option<&'a Value> {
 
 /// The body must be an object (or nothing) with only these keys. A guest-sent `points`, `score`
 /// or `answer_key` is refused here, before anything else is read.
-fn only<'b>(body: &'b Value, keys: &[&str], action: &str) -> Result<&'b Map<String, Value>, KitError> {
+pub(super) fn only<'b>(body: &'b Value, keys: &[&str], action: &str) -> Result<&'b Map<String, Value>, KitError> {
     static EMPTY: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
     let o = match body {
         Value::Null => EMPTY.get_or_init(Map::new),
@@ -496,19 +499,18 @@ fn vote_view(spec: &Value, state: &Value, viewer: &Viewer, now: DateTime<Utc>) -
 
 // ---- draw ----
 
-fn name_key(s: &str) -> String {
-    s.trim().to_lowercase()
-}
-
-/// `apart(i, j)` over these players, from the draw config's pairs of names.
+/// `apart(i, j)` over these players, from the draw config's pairs of names. Names match by
+/// [`words::name_key`], the key a pocket's names are unique by, so a guest who joins as "Ａｎａ"
+/// or "Ana" with a zero-width space is still the "Ana" of a pair (pa12 SE8).
 fn apart_fn<'a>(spec: &'a Value, players: &'a [&'a Player]) -> impl Fn(usize, usize) -> bool + 'a {
     let pairs: Vec<(String, String)> = config(spec, "draw")
         .and_then(|d| d["apart"].as_array())
-        .map(|a| a.iter().filter_map(|p| Some((name_key(p.get(0)?.as_str()?), name_key(p.get(1)?.as_str()?)))).collect())
+        .map(|a| a.iter().filter_map(|p| Some((words::name_key(p.get(0)?.as_str()?), words::name_key(p.get(1)?.as_str()?)))).collect())
         .unwrap_or_default();
+    let keys: Vec<String> = players.iter().map(|p| words::name_key(&p.name)).collect();
     move |i: usize, j: usize| {
-        let (a, b) = (name_key(&players[i].name), name_key(&players[j].name));
-        pairs.iter().any(|(x, y)| (*x == a && *y == b) || (*x == b && *y == a))
+        let (a, b) = (&keys[i], &keys[j]);
+        pairs.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a))
     }
 }
 
@@ -568,12 +570,13 @@ pub fn on_join(ctx: &KitCtx, state: &mut Value, player: &Player) {
     }
 }
 
-/// After the draw, removing a player would change another player's match.
-pub fn may_remove(state: &Value) -> Result<(), KitError> {
+/// After the draw, removing a player would change another player's match; a player in a cost
+/// or a payment would change everyone's balances ([`super::money::may_remove`]).
+pub fn may_remove(spec: &Value, state: &Value, player_id: &str) -> Result<(), KitError> {
     if drawn(state) {
         return Err(not_now("The names are drawn, so removing someone would change another player's match."));
     }
-    Ok(())
+    super::money::may_remove(spec, state, player_id)
 }
 
 fn draw_view(state: &Value, players: &[Player], viewer: &Viewer) -> Value {
@@ -634,6 +637,27 @@ pub fn turn(ctx: &mut KitCtx, state: &mut Value, body: &Value, skip: bool) -> Re
     let round = state["turn"]["round"].as_u64().unwrap_or(0) + u64::from(!started || raw >= n as isize);
     state["turn"] = json!({ "order": order, "current": order[next], "at": next, "round": round, "skipped": skipped });
     Ok(())
+}
+
+/// SC5 (pa12 should-fix #13): what a guest hears when they play out of turn in a gated app.
+pub const NOT_YOUR_TURN: &str = "It's not your turn yet.";
+/// The guest actions `"turns": {"gate": true}` keeps to the player whose turn it is.
+pub const TURN_GATED: &[&str] = &["put", "take_back", "answer", "vote"];
+
+/// With `"turns": {"gate": true}` and a turn under way, a guest who isn't the current player
+/// can't `put`, `take_back`, `answer` or `vote`: a 409 `not_your_turn`, and nothing is kept. The
+/// host is never held. Before the first `turn_next` (no current player) everyone plays, as
+/// without the gate. A current player who left holds everyone until the host's next `turn_next`
+/// (the turn view shows nobody then). Without `gate`, or with `false`, nothing changes.
+pub fn turn_gate(spec: &Value, state: &Value, actor: &Viewer, name: &str) -> Result<(), KitError> {
+    let Viewer::Guest(me) = actor else { return Ok(()) };
+    if !TURN_GATED.contains(&name) || config(spec, "turns").and_then(|t| t["gate"].as_bool()) != Some(true) {
+        return Ok(());
+    }
+    match state["turn"]["current"].as_str() {
+        Some(current) if current != me => Err(KitError::Coded { status: 409, code: "not_your_turn", message: NOT_YOUR_TURN.into(), extra: json!({}) }),
+        _ => Ok(()),
+    }
 }
 
 fn turn_view(state: &Value, players: &[Player]) -> Value {
@@ -773,7 +797,7 @@ pub fn tick(ctx: &KitCtx, state: &mut Value) -> bool {
 // ---- views ----
 
 /// The parts of one viewer's view the actions add: `revealed`, `step`, `timer`, `turn`,
-/// `scores`, `vote` and `draw`.
+/// `scores`, `vote` and `draw`, and `money` when the app has `actions.split`.
 pub fn view_parts(spec: &Value, state: &Value, players: &[Player], viewer: &Viewer, now: DateTime<Utc>) -> Map<String, Value> {
     let mut revealed = Map::new();
     for g in shown(spec, state, now) {
@@ -798,6 +822,9 @@ pub fn view_parts(spec: &Value, state: &Value, players: &[Player], viewer: &View
     out.insert("scores".into(), scores(spec, state, players, now).unwrap_or(Value::Null));
     out.insert("vote".into(), vote_view(spec, state, viewer, now));
     out.insert("draw".into(), draw_view(state, players, viewer));
+    if let Some(m) = super::money::view(spec, state, players, viewer) {
+        out.insert("money".into(), m);
+    }
     out
 }
 
@@ -830,6 +857,7 @@ pub fn check_spec(spec: &Value) -> Result<(), String> {
     check_vote(spec)?;
     check_draw(spec)?;
     check_simple(spec)?;
+    super::money::check_split(spec)?;
     check_steps(spec)
 }
 
@@ -967,7 +995,11 @@ fn check_draw(spec: &Value) -> Result<(), String> {
         None | Some(Value::Null) => Ok(()),
         Some(Value::Array(a)) if a.len() <= MAX_APART => {
             for p in a {
-                let ok = p.as_array().is_some_and(|p| p.len() == 2 && p.iter().all(|n| n.as_str().is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 40)));
+                // Two names that are one name to a pocket ("Ana", "ＡＮＡ") aren't a pair (pa12 SE8)
+                let ok = p.as_array().is_some_and(|p| {
+                    let names: Vec<&str> = p.iter().filter_map(Value::as_str).collect();
+                    names.len() == 2 && p.len() == 2 && names.iter().all(|s| !s.trim().is_empty() && s.chars().count() <= 40) && words::name_key(names[0]) != words::name_key(names[1])
+                });
                 if !ok {
                     return Err("actions.draw: each apart entry is a pair of names, like [\"Ana\", \"Ben\"].".into());
                 }
@@ -986,9 +1018,12 @@ fn check_simple(spec: &Value) -> Result<(), String> {
         }
     }
     if let Some(t) = config(spec, "turns") {
-        keys_only(t, &["order"], "actions.turns")?;
+        keys_only(t, &["order", "gate"], "actions.turns")?;
         if !matches!(t.get("order"), None | Some(Value::Null)) && !matches!(t["order"].as_str(), Some("join" | "shuffled")) {
             return Err("actions.turns: order must be join or shuffled.".into());
+        }
+        if !matches!(t.get("gate"), None | Some(Value::Bool(_))) {
+            return Err("actions.turns: gate must be true or false.".into());
         }
     }
     if let Some(r) = config(spec, "reveal") {
@@ -1027,6 +1062,10 @@ fn check_steps(spec: &Value) -> Result<(), String> {
         if let Some(say) = o.get("say") {
             let t = say.as_str().ok_or_else(|| format!("{what}: say must be a text."))?;
             words::clean_text(t, SAY_MAX).map_err(|e| format!("{what}: say: {}", e.message()))?;
+            // HI7: a say block with from "step" shows this line to guests
+            if super::spec::sounds_like_kwant(t) {
+                return Err(format!("{what}: say {}", super::spec::NOT_KWANT));
+            }
         }
         for k in ["open", "lock"] {
             if let Some(c) = o.get(k) {

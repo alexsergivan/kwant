@@ -15,8 +15,9 @@
 //! - `POST   /api/pocket-kits/:id/pocket`   201 `{pocket: card, host_key, version}`: a new made pocket
 //!   (owned by the person) holding a copy of the kit as version 1, a draft. Nothing is live: the
 //!   card runs the full check (`POST /api/pockets/:code/app/check`) and only a version that passed
-//!   goes live (`POST /api/pockets/:code/app/live`). 404 `pocket_apps_off` while "Make your own" is
-//!   off
+//!   goes live (`POST /api/pockets/:code/app/live`). 404 `pocket_make_off` while pocket apps are
+//!   on and only "Make your own" is off (should-fix #16), 404 `pocket_apps_off` while `made` is off
+//!   for any other reason
 //!
 //! The kit file: `{"format": "made-kit/1", "spec": {...}, "screens": {"phone"|"screen": {html, css, js}}}`.
 //! An export replaces each secret's text with a placeholder ("‹secret 1›"), so a file passed on
@@ -422,7 +423,7 @@ async fn import(State(state): State<AppState>, body: axum::body::Bytes) -> PResu
 async fn make_pocket(State(state): State<AppState>, Path(id): Path<String>) -> PResult<Response> {
     host_api::on(&state).await?;
     if !super::super::enabled_for(&state.db, MADE_ID).await {
-        return Err(host_api::off());
+        return Err(host_api::made_refused(&state).await);
     }
     let k = kit_row(&state, &id).await?;
     let spec: Value = serde_json::from_str(&k.spec).unwrap_or(Value::Null);

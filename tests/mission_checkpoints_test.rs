@@ -948,9 +948,13 @@ async fn verify_refuses_a_stale_verdict_and_writes_nothing() {
     let (s, v) = call(&e.app, "POST", &uri, None, Some(json!({"verdict_id": "no-such-verdict"}))).await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")), "{v}");
     let (s, v) = call(&e.app, "POST", &uri, None, Some(json!({"verdict_id": old.id}))).await;
-    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("stale")), "{v}");
+    // approve-clears-itself: an older verdict is `superseded`, not `stale`, and names the newest
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("superseded")), "{v}");
     assert_eq!(v["paths"], json!([]), "{v}");
     assert_eq!(v["message"], "a newer verdict exists", "{v}");
+    assert_eq!(v["rechecking"], json!(false), "{v}");
+    assert_ne!(v["verdict_id"], json!(old.id), "{v}");
+    assert!(v["verdict_id"].is_string(), "{v}");
 
     std::fs::write(dir.join("a.txt"), "edited after the verdict").unwrap();
     let (s, v) = call(&e.app, "POST", &uri, None, Some(json!({"verdict_id": latest.id}))).await;
@@ -1208,4 +1212,286 @@ async fn the_verifier_is_on_unless_saved_off_and_holds_a_handed_in_task() {
     assert_eq!(hold.status, "passed", "{hold:?}");
     let by_verdict = e.state.db.verdicts_of(&tid).await.unwrap().iter().any(|v| v.verdict == "pass");
     assert!(by_verdict || hold.checked_by.as_deref() == Some("person"), "a pass verdict or the person finished the hold: {hold:?}");
+}
+
+// approve-clears-itself (Oleks, Dec 7): an Approve is never stuck on files a coding tool keeps
+// rewriting, and when real work files changed after the check kwant checks again by itself.
+
+/// A `needs_you` verdict of `tid` on the after_run checkpoint `after`, as the verifier leaves one.
+fn needs_you_on(tid: &str, after: &str) -> kwnt::db::verifier::NewVerdict {
+    kwnt::db::verifier::NewVerdict {
+        task_id: tid.into(),
+        round: 1,
+        verdict: "needs_you".into(),
+        confidence: "low".into(),
+        risk_tier: "low".into(),
+        risk_reasons: json!([]),
+        steps: json!([]),
+        findings: json!([]),
+        couldnt_verify: json!([]),
+        difference: "no_model_turn".into(),
+        next: "held_for_you".into(),
+        criteria_status: json!([]),
+        scope_status: json!([]),
+        after_run_checkpoint_id: Some(after.into()),
+        ..Default::default()
+    }
+}
+
+const WORK: &str = "scratch/backtester/round7repro/main.go";
+/// What the memory plugin of the engine on Oleks's Mac keeps rewriting (his screenshot).
+const TOOL_FILES: [&str; 7] = [
+    ".remember/logs/memory-2026-12-07.log",
+    ".remember/tmp/capture-alive",
+    ".remember/tmp/last-save-ts",
+    ".remember/tmp/last-save.json",
+    ".remember/tmp/save-session.pid",
+    ".remember/tmp/session-slug",
+    ".remember/tmp/unread-envelope.json",
+];
+
+fn write_all(dir: &Path, files: &[&str], body: &str) {
+    for f in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+}
+
+/// A task of the default bot whose run wrote [`WORK`] and every [`TOOL_FILES`] (plus `extra`), in
+/// review with a needs-you verdict on that run. Returns (task id, folder, verdict id).
+async fn judged_run(e: &Env, extra: &[&str]) -> (String, PathBuf, String) {
+    let (mid, ids) = mission(e, &e.bot.id, json!([{"title": "A", "owner": e.bot.id}])).await;
+    let dir = folder(e, &mid).await;
+    let tid = ids[0].clone();
+    let token = turn(e, &e.bot, &format!("t-{tid}")).await;
+    ok(e, &token, "task_claim", json!({"task_id": tid})).await;
+    write_all(&dir, &[WORK], "package main // v1");
+    write_all(&dir, &TOOL_FILES, "during the run");
+    write_all(&dir, extra, "during the run");
+    ok(e, &token, "task_update", json!({"task_id": tid, "status": "review"})).await;
+    // The after_run checkpoint lands after the move to review commits
+    for _ in 0..200 {
+        if !of_kind(&checkpoints(e, &tid).await, "after_run").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let after = id(of_kind(&checkpoints(e, &tid).await, "after_run")[0]);
+    assert_eq!(state_of(e, &tid).await, "review");
+    let v = e.state.db.add_verdict(&needs_you_on(&tid, &after)).await.unwrap();
+    (tid, dir, v.id)
+}
+
+async fn approve(e: &Env, tid: &str, verdict_id: &str) -> (StatusCode, Value) {
+    call(&e.app, "POST", &format!("/api/tasks/{tid}/verify"), None, Some(json!({"verdict_id": verdict_id}))).await
+}
+
+/// Waits (bounded) for a verdict of `tid` other than `old`; returns it.
+async fn next_verdict(e: &Env, tid: &str, old: &str) -> kwnt::db::verifier::TaskVerdict {
+    for _ in 0..400 {
+        if let Some(v) = e.state.db.latest_verdict(tid).await.unwrap().filter(|v| v.id != old) {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no new verdict on {tid}: {}", task(e, tid).await);
+}
+
+/// The verifier holds kwant added to re-check `tid` by itself.
+async fn rechecks(e: &Env, tid: &str) -> usize {
+    e.state.db.list_checks(tid).await.unwrap().iter().filter(|c| c.kind == "peer_review" && c.requested_by == "verifier" && c.spec_value()["recheck"].is_string()).count()
+}
+
+/// Oleks's screenshot: only the tool's own session files changed after the check. They were never
+/// the work, so the Approve goes through on the first press.
+#[tokio::test]
+async fn a_tools_session_files_rewritten_after_the_check_never_block_the_approve() {
+    let e = setup().await;
+    let (tid, dir, vid) = judged_run(&e, &[]).await;
+    write_all(&dir, &TOOL_FILES, "rewritten after the check");
+    let (s, v) = approve(&e, &tid, &vid).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(state_of(&e, &tid).await, "verified");
+}
+
+/// A file the folder's own .gitignore (or .git/info/exclude) ignores isn't the work either: it
+/// never blocks the Approve, and the Time Machine never puts it back.
+#[tokio::test]
+async fn files_the_folders_gitignore_ignores_never_block_the_approve_or_get_restored() {
+    let e = setup().await;
+    let (mid, ids) = mission(&e, &e.bot.id, json!([{"title": "A", "owner": e.bot.id}])).await;
+    let dir = folder(&e, &mid).await;
+    let tid = ids[0].clone();
+    write_all(&dir, &[".gitignore"], "*.log\nbuild/\n!keep.log\n");
+    write_all(&dir, &["web/.gitignore"], "cache/\n");
+    write_all(&dir, &[".git/info/exclude"], "/local.env\n");
+    let token = turn(&e, &e.bot, &format!("t-{tid}")).await;
+    ok(&e, &token, "task_claim", json!({"task_id": tid})).await;
+    let ignored = ["run.log", "build/out.bin", "web/cache/page.html", "local.env"];
+    write_all(&dir, &[WORK, "keep.log"], "work");
+    write_all(&dir, &ignored, "during the run");
+    ok(&e, &token, "task_update", json!({"task_id": tid, "status": "review"})).await;
+    for _ in 0..200 {
+        if !of_kind(&checkpoints(&e, &tid).await, "after_run").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let list = checkpoints(&e, &tid).await;
+    let (before, after) = (id(of_kind(&list, "before_run")[0]), id(of_kind(&list, "after_run")[0]));
+    // The Time Machine agrees: going back to before_run touches the work, never the ignored files
+    let p = preview(&e, &tid, &before).await;
+    let mut listed: Vec<&str> = p["changes"].as_array().unwrap().iter().map(|c| c["path"].as_str().unwrap()).collect();
+    listed.sort();
+    assert_eq!(listed, ["keep.log", WORK], "{p}");
+    let v = e.state.db.add_verdict(&needs_you_on(&tid, &after)).await.unwrap();
+    write_all(&dir, &ignored, "rewritten after the check");
+    let (s, r) = approve(&e, &tid, &v.id).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(state_of(&e, &tid).await, "verified");
+}
+
+/// A .gitignore a task's bot writes never hides that task's work: not one written in an earlier
+/// run of the task, and not one written during the run. Only what was ignored before the task's
+/// first run isn't the work.
+#[tokio::test]
+async fn a_gitignore_the_task_wrote_never_hides_its_work() {
+    let e = setup().await;
+    let (mid, ids) = mission(&e, &e.bot.id, json!([{"title": "A", "owner": e.bot.id}])).await;
+    let dir = folder(&e, &mid).await;
+    let tid = ids[0].clone();
+    async fn wait_runs(e: &Env, tid: &str, n: usize) {
+        for _ in 0..200 {
+            if of_kind(&checkpoints(e, tid).await, "after_run").len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no after_run #{n}");
+    }
+    // Run 1 ignores a folder it hasn't written to yet
+    let token = turn(&e, &e.bot, &format!("t1-{tid}")).await;
+    ok(&e, &token, "task_claim", json!({"task_id": tid})).await;
+    write_all(&dir, &[".gitignore"], "later/\n");
+    write_all(&dir, &["a.txt"], "run 1");
+    ok(&e, &token, "task_update", json!({"task_id": tid, "status": "review"})).await;
+    wait_runs(&e, &tid, 1).await;
+    person(&e, "POST", &format!("/api/tasks/{tid}/reject"), Some(json!({"reason": "go on"}))).await;
+    // Run 2 writes there, and ignores one more folder while it writes to that one too
+    let token = turn(&e, &e.bot, &format!("t2-{tid}")).await;
+    ok(&e, &token, "task_claim", json!({"task_id": tid})).await;
+    write_all(&dir, &[".gitignore"], "later/\nnow/\n");
+    write_all(&dir, &["later/main.go", "now/x.go"], "package main");
+    ok(&e, &token, "task_update", json!({"task_id": tid, "status": "review"})).await;
+    wait_runs(&e, &tid, 2).await;
+    let list = checkpoints(&e, &tid).await;
+    let after = id(of_kind(&list, "after_run").last().unwrap());
+    let v = e.state.db.add_verdict(&needs_you_on(&tid, &after)).await.unwrap();
+    write_all(&dir, &["later/main.go", "now/x.go"], "package main // edited after the check");
+    let (s, r) = approve(&e, &tid, &v.id).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["code"], "stale", "{r}");
+    let paths: Vec<&str> = r["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+    assert!(paths.contains(&"later/main.go") && paths.contains(&"now/x.go"), "both are the work: {r}");
+}
+
+/// A real work file changed after the check: the Approve is refused once, says which work file
+/// changed (never the tool's files) and that kwant is checking again, and kwant does: a fresh
+/// snapshot and a new verdict on it, which the person can approve.
+#[tokio::test]
+async fn a_work_file_changed_after_the_check_is_refused_once_then_rechecked_by_itself() {
+    let e = setup().await;
+    let (tid, dir, vid) = judged_run(&e, &[]).await;
+    person(&e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
+    let after_runs = of_kind(&checkpoints(&e, &tid).await, "after_run").len();
+    write_all(&dir, &[WORK], "package main // edited after the check");
+    write_all(&dir, &TOOL_FILES, "rewritten after the check");
+    let (s, v) = approve(&e, &tid, &vid).await;
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("stale")), "{v}");
+    assert_eq!(v["paths"], json!([WORK]), "only the work file is named: {v}");
+    assert_eq!(v["rechecking"], json!(true), "{v}");
+    // A refusal still verifies nothing
+    assert!(e.state.db.list_checks(&tid).await.unwrap().iter().all(|c| c.kind != "person"));
+    let fresh = next_verdict(&e, &tid, &vid).await;
+    assert_eq!(fresh.round, 1, "a re-check isn't a new round of the author's work");
+    let list = checkpoints(&e, &tid).await;
+    assert_eq!(of_kind(&list, "after_run").len(), after_runs + 1, "one fresh after_run snapshot");
+    assert_eq!(fresh.after_run_checkpoint_id.as_deref(), Some(id(of_kind(&list, "after_run").last().unwrap()).as_str()));
+    assert_eq!(state_of(&e, &tid).await, "review", "back in To review with the new verdict");
+    assert_eq!(rechecks(&e, &tid).await, 1);
+    // The old verdict is now simply not the latest: no second re-check
+    let (s, v) = approve(&e, &tid, &vid).await;
+    assert_eq!((s, v["code"].as_str(), &v["rechecking"]), (StatusCode::CONFLICT, Some("superseded"), &json!(false)), "{v}");
+    assert_eq!(v["verdict_id"], json!(fresh.id), "names the verdict to approve now: {v}");
+    let (s, v) = approve(&e, &tid, &fresh.id).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(state_of(&e, &tid).await, "verified");
+    assert_eq!(rechecks(&e, &tid).await, 1, "one re-check in all");
+}
+
+/// Check again after a stale refusal takes a fresh snapshot and gets a new verdict too, so it can
+/// never loop; pressing Approve again meanwhile never starts a second re-check.
+#[tokio::test]
+async fn check_again_after_a_stale_refusal_leads_to_an_approvable_verdict() {
+    let e = setup().await;
+    let (tid, dir, vid) = judged_run(&e, &[]).await;
+    person(&e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
+    write_all(&dir, &[WORK], "package main // edited after the check");
+    let r = person(&e, "POST", &format!("/api/tasks/{tid}/checks/run"), Some(json!({}))).await;
+    assert_eq!(r["rechecking"], json!(true), "{r}");
+    let (s, v) = approve(&e, &tid, &vid).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    let fresh = next_verdict(&e, &tid, &vid).await;
+    assert_eq!(rechecks(&e, &tid).await, 1, "Check again and the Approve meanwhile start one re-check");
+    let (s, v) = approve(&e, &tid, &fresh.id).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(state_of(&e, &tid).await, "verified");
+}
+
+/// Re-checks are bounded: at most three per run, then the refusal says kwant isn't checking again.
+#[tokio::test]
+async fn kwant_rechecks_a_run_at_most_three_times() {
+    let e = setup().await;
+    let (tid, dir, mut vid) = judged_run(&e, &[]).await;
+    person(&e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
+    for n in 1..=3 {
+        write_all(&dir, &[WORK], &format!("package main // edit {n}"));
+        let (s, v) = approve(&e, &tid, &vid).await;
+        assert_eq!((s, &v["rechecking"]), (StatusCode::CONFLICT, &json!(true)), "re-check {n}: {v}");
+        vid = next_verdict(&e, &tid, &vid).await.id;
+    }
+    write_all(&dir, &[WORK], "package main // edit 4");
+    let (s, v) = approve(&e, &tid, &vid).await;
+    assert_eq!((s, v["code"].as_str(), &v["rechecking"]), (StatusCode::CONFLICT, Some("stale"), &json!(false)), "{v}");
+    assert_eq!(rechecks(&e, &tid).await, 3);
+}
+
+/// No re-check by itself once the task left review: sent back, cancelled or verified.
+#[tokio::test]
+async fn no_recheck_once_the_task_is_sent_back_cancelled_or_verified() {
+    let e = setup().await;
+    for end in ["reject", "cancel", "verify"] {
+        person(&e, "POST", "/api/settings", Some(json!({"verifier": "off"}))).await;
+        let (tid, dir, vid) = judged_run(&e, &[]).await;
+        person(&e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
+        let body = if end == "reject" { json!({"reason": "redo the ADA rows"}) } else { json!({}) };
+        if end == "verify" {
+            let (s, v) = approve(&e, &tid, &vid).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        } else {
+            person(&e, "POST", &format!("/api/tasks/{tid}/{end}"), Some(body)).await;
+        }
+        let snapshots = of_kind(&checkpoints(&e, &tid).await, "after_run").len();
+        write_all(&dir, &[WORK], "package main // edited after it left review");
+        let (s, v) = approve(&e, &tid, &vid).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{end}: {v}");
+        assert_ne!(v["rechecking"], json!(true), "{end}: {v}");
+        let r = person(&e, "POST", &format!("/api/tasks/{tid}/checks/run"), Some(json!({}))).await;
+        assert_ne!(r["rechecking"], json!(true), "{end}: {r}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rechecks(&e, &tid).await, 0, "{end}");
+        assert_eq!(of_kind(&checkpoints(&e, &tid).await, "after_run").len(), snapshots, "{end}: no fresh snapshot");
+        assert_eq!(e.state.db.latest_verdict(&tid).await.unwrap().unwrap().id, vid, "{end}: no new verdict");
+    }
 }

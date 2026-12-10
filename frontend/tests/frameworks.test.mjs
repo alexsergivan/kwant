@@ -51,7 +51,7 @@ const m = await loadBundled(`
   export { createRoot } from 'react-dom/client';
   export * from './src/frameworks';
   export { FrameworkSettings, FrameworkSheet } from './src/components/FrameworkSettings';
-  export { devStore } from './src/devMode';
+  export { devStore, devTeamRefs } from './src/devMode';
 `);
 const { React, createRoot } = m;
 const h = React.createElement;
@@ -107,6 +107,30 @@ test('coding teams: from the Coding ready team or with a repo link', () => {
   assert.equal(m.isCodingTeam({ created_from_template: 'coding' }), true);
   assert.equal(m.isCodingTeam({ repo_url: 'https://github.com/a/b' }), true);
   assert.equal(m.isCodingTeam({ created_from_template: 'sales' }), false);
+});
+
+test('coding teams (#1786): the server says the team walks Framework steps, even with no template or repo link', () => {
+  assert.equal(m.isCodingTeam({ walks_framework_steps: true }), true, 'made through the API, on spec-kit');
+  assert.equal(m.isCodingTeam({ walks_framework_steps: false }), false);
+  assert.equal(m.isCodingTeam({ walks_framework_steps: false, repo_url: 'https://github.com/a/b' }), true, 'a repo link still counts');
+  assert.equal(m.isCodingTeam({ created_from_template: null, repo_url: null }), false, 'an older server without the flag: today\'s test');
+  const refs = m.devTeamRefs([{ id: 't9', name: 'api', walks_framework_steps: true }, { id: 't8', name: 'mail', walks_framework_steps: false }], []);
+  assert.deepEqual(refs.map((r) => r.coding), [true, false], 'Dev mode (the Building tab) agrees with the card');
+});
+
+test('card (#1786): a team made through the API is listed when the server says it walks Framework steps', async () => {
+  reset();
+  const api = { id: 't3', name: 'api-made', lead_kwant_id: 'b1', framework_id: 'bmad', stop_mode: 'before_build', hats: [], missing_roles: [], walks_framework_steps: true };
+  const plain = { id: 't4', name: 'mail', lead_kwant_id: 'b1', walks_framework_steps: false };
+  let host = await mount(h(m.FrameworkSettings, { spaceId: 'spc_demo', teams: [api, plain], bots }));
+  const rows = host.querySelectorAll('[data-framework-team]');
+  assert.equal(rows.length, 1, 'only the team that walks Framework steps');
+  assert.match(rows[0].textContent, /api-made.*BMad Method · Stops before building/);
+  assert.equal(host.querySelector('[data-framework-state="empty"]'), null);
+
+  reset();
+  host = await mount(h(m.FrameworkSettings, { spaceId: 'spc_demo', teams: [plain], bots, onNewTeam: () => {} }));
+  assert.match(host.querySelector('[data-framework-state="empty"]').textContent, /No coding teams yet/, 'the empty state when no team has it');
 });
 
 test('card: one row per coding team with its Framework and stop line, the select, nothing while Dev mode is off', async () => {

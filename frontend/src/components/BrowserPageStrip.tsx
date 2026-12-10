@@ -3,7 +3,7 @@ import React, { useId } from 'react';
 import { BrowserPage, PAGE_COPY, pageLabel, pageOwner, pageWhere } from '../browserPages';
 import { ScrollRow } from './ScrollRow';
 
-const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b8adff]';
+const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
 
 interface Props {
   pages: BrowserPage[];
@@ -42,13 +42,13 @@ export const BrowserPageStrip: React.FC<Props> = ({ pages, current, botName, onP
               aria-disabled={(disabled && !here) || undefined}
               aria-describedby={disabled && !here ? hintId : undefined}
               onClick={() => !disabled && !here && onPick(p.page)}
-              className={`shrink-0 inline-flex items-center gap-1.5 max-w-[11rem] ${narrow ? 'h-11' : 'h-7'} px-2.5 rounded-[10px] border text-[12px] transition-colors ${FOCUS} ${
+              className={`shrink-0 inline-flex items-center gap-1.5 max-w-[11rem] ${narrow ? 'h-11' : 'h-7'} px-2.5 rounded-[10px] border text-meta transition-colors ${FOCUS} ${
                 here
-                  ? 'border-[#b8adff] bg-[rgb(44_37_82/0.8)] text-zinc-100'
+                  ? 'border-accent-ink bg-overlay text-zinc-100'
                   : `border-zinc-800 bg-zinc-900 text-zinc-300 ${disabled ? 'opacity-60 cursor-not-allowed' : 'hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer'}`
               }`}
             >
-              {p.held && <span data-page-needs-you="" aria-hidden="true" className="shrink-0 h-2 w-2 rounded-full bg-[#fcd34d]" />}
+              {p.held && <span data-page-needs-you="" aria-hidden="true" className="shrink-0 h-2 w-2 rounded-full bg-warn" />}
               <span className="font-semibold truncate">{pageOwner(p, botName)}</span>
               <span className="text-zinc-400 truncate">{pageWhere(p)}</span>
             </button>
@@ -57,7 +57,7 @@ export const BrowserPageStrip: React.FC<Props> = ({ pages, current, botName, onP
       </ScrollRow>
       {disabled && (
         <span id={hintId} data-page-strip-hint=""
-          className={`text-[11px] text-zinc-400 ${narrow ? 'basis-full' : 'shrink-0 whitespace-nowrap'}`}
+          className={`text-meta text-zinc-400 ${narrow ? 'basis-full' : 'shrink-0 whitespace-nowrap'}`}
         >
           {PAGE_COPY.handBackFirst}
         </span>

@@ -380,6 +380,33 @@ async fn a_team_payload_carries_its_framework_stop_choice_and_hats() {
     assert_eq!(full["hats"][2], json!({ "bot_id": bots[2].id, "role_ids": ["qa"] }));
 }
 
+/// #1786: a team made through the API (no template, no repo link) set to spec-kit walks Framework
+/// steps, so Settings › Frameworks lists it; a plain team doesn't.
+#[tokio::test]
+async fn a_team_made_through_the_api_on_spec_kit_walks_framework_steps() {
+    let (app, state, _tmp) = setup().await;
+    let (team, _) = coding_team(&app, &state, "Apimade", false).await;
+    let id = team["id"].as_str().unwrap();
+    assert_eq!(team["walks_framework_steps"], json!(false), "a plain team: {team}");
+    let (_, one) = call(&app, "GET", &format!("/api/teams/{id}"), None, None).await;
+    assert_eq!(one["walks_framework_steps"], json!(false));
+
+    let (s, v) = call(&app, "PUT", &format!("/api/teams/{id}/framework"), Some(json!({ "framework_id": "spec-kit" })), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["walks_framework_steps"], json!(true), "{v}");
+    let (_, one) = call(&app, "GET", &format!("/api/teams/{id}"), None, None).await;
+    assert_eq!(one["walks_framework_steps"], json!(true));
+    let (_, all) = call(&app, "GET", "/api/teams", None, None).await;
+    let listed = all.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(listed["walks_framework_steps"], json!(true));
+
+    // Another plain team in the same list stays false
+    let (plain, _) = coding_team(&app, &state, "Apiplain", false).await;
+    let (_, all) = call(&app, "GET", "/api/teams", None, None).await;
+    let listed = all.as_array().unwrap().iter().find(|t| t["id"] == plain["id"]).unwrap();
+    assert_eq!(listed["walks_framework_steps"], json!(false));
+}
+
 #[tokio::test]
 async fn the_person_sets_a_teams_framework_and_bad_values_get_a_plain_400() {
     let (app, state, _tmp) = setup().await;

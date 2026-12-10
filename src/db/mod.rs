@@ -16,6 +16,7 @@ pub mod questions;
 pub mod skills;
 pub mod away;
 pub mod spaces;
+pub mod space_move;
 pub mod custom_api;
 pub mod mcp_suggestions;
 pub mod bot_actions;
@@ -51,6 +52,7 @@ pub mod reactions;
 pub mod routing;
 pub mod smart_results;
 pub mod dev_mode;
+pub mod dev_framework_files;
 pub mod dev_framework_offers;
 pub mod project_map;
 pub mod dev_ticket_briefs;
@@ -74,6 +76,7 @@ pub mod verifier;
 pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
+pub mod bot_email;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -257,6 +260,8 @@ impl Database {
         db.migrate_run_statuses().await?;
         // routine-retry-once: a run can have trigger `retry` (AutoFix's run; rebuilds once more)
         db.migrate_run_triggers().await?;
+        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after both rebuilds
+        db.migrate_run_cause().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)
@@ -271,6 +276,8 @@ impl Database {
             db.ensure_one_general().await?;
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
+            // away P1a: a space moved to another kwant (add-only)
+            db.migrate_space_move().await?;
             db.migrate_custom_api().await?;
             // 35a: Mistral API accounts (rebuilds `llm_profiles` once more)
             db.migrate_mistral_engine().await?;
@@ -345,8 +352,14 @@ impl Database {
         db.migrate_framework_changes().await?;
         // df7: the Framework offers the person dismissed, per space (add-only, no foreign key)
         db.migrate_dev_framework_offers().await?;
+        // df7b: the "Add {Framework} files" chats the person started (add-only, no foreign key)
+        db.migrate_dev_framework_files().await?;
         // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
         db.migrate_project_maps().await?;
+        // project-map-linked (B2a): the folders linked to a project (add-only, no foreign key)
+        db.migrate_linked_folders().await?;
+        // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
+        db.migrate_bot_email().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

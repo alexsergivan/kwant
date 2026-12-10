@@ -135,7 +135,7 @@ test('scorecards: plain rows, what holds it back in rose, and what it still need
   assert.match(text(ready), /From the board’s own records of the last 30 days/);
 
   const notYet = b.scorecardHtml({ card: card({ eligible: false, false_success: { k: 1, n: 5, rate: 0.2 }, missing: ['2 more verified task(s) (has 3, needs 5).', 'no false successes'] }) });
-  assert.match(notYet, /text-rose-300[^>]*>1 of 5/);
+  assert.match(notYet, /text-bad[^>]*>1 of 5/);
   assert.match(text(notYet), /Not yet ready for Sandbox: needs 2 more verified task\(s\) \(has 3, needs 5\); no false successes\./);
 
   assert.match(text(b.scorecardHtml({ card: card({ tier: 'act', next_tier: null, recent_denials: null }) })), /Act is the top tier: nothing more to earn here\./);

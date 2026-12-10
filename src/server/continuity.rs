@@ -609,6 +609,8 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     super::bot_files::LIST_DIR,
     "mcp_search",
     super::page_source::TOOL,
+    super::bot_email::TOOL_ADDRESS,
+    super::bot_email::TOOL_WAIT,
     "skill_get",
     BROWSER_CITE,
     "task_list",
@@ -998,6 +1000,7 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
         list.extend(super::page_source::tools());
         // kwant-help (kg2): every bot can ask the built-in kwant manual
         list.push(super::kwant_help::tool());
+        list.extend(super::bot_email::tools());
         if scope.offers_folder_tools() {
             list.extend(super::bot_files::tools());
         }
@@ -1151,7 +1154,9 @@ pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope,
         Value::Bool(b) => *b,
         _ => return (text("share must be true or false"), true),
     };
-    let ctrl = match super::routes::open_page_steady(state, target, state.job_pages.wait()).await {
+    let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
+    note_browser_down(state, scope, &opened);
+    let ctrl = match opened {
         Ok(ctrl) => ctrl,
         Err(refusal) => return (text(&page_refusal_text(state, refusal)), true),
     };
@@ -1211,6 +1216,15 @@ pub fn screenshot_name(url: &str) -> String {
     }
 }
 
+/// browser-outage-cause: how the turn's browser call found the browser, for the run it works for
+/// ([`super::browser_down`]): down when its page was refused as unavailable while nothing answers
+/// at the browser's address (the error, never the text); any other answer means it is there.
+fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, super::routes::PageRefusal>) {
+    let Some(turn) = scope.turn_id.as_deref() else { return };
+    let down = matches!(opened, Err(super::routes::PageRefusal::Unavailable)) && state.browser_service.down_since().is_some();
+    super::browser_down::note(turn, down);
+}
+
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
@@ -1229,6 +1243,7 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     // A browser that doesn't answer is retried here for up to a minute (VM mode), so the tool
     // below doesn't wait all over again
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
+    note_browser_down(state, scope, &opened);
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
@@ -1902,6 +1917,7 @@ async fn call_tool(
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
         super::connection_suggest::TOOL if scope.origin.is_some() => super::connection_suggest::tool_call(state, scope, args).await,
+        n if super::bot_email::handles(n) => super::bot_email::call(state, scope, n, args).await,
         n if super::bot_actions::handles(n) => super::bot_actions::call(state, scope, n, args).await,
         n if super::quizmaster_tools::handles(n) => super::quizmaster_tools::call(state, scope, n, args).await,
         n if super::santa_tool::handles(n) => super::santa_tool::call(state, scope, args).await,

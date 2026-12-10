@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Folder, ChevronRight, ArrowUp, Check, RefreshCw, FolderSearch, Home, Laptop } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
+import { useEscapeLayer } from '../escape';
 
 export interface FolderBrowserModalProps {
   isOpen: boolean;
@@ -61,6 +62,18 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
     }
   }, [isOpen, initialPath]);
 
+  // A dialog over the one that opened it: focus moves in, Tab stays inside, Escape closes only the picker, and focus
+  // goes back to the button that opened it. Browse… disables itself while it asks for the native chooser, which drops
+  // focus, so when the opener is lost focus goes to the last Browse… still on screen, else the dialog under the picker.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEscapeLayer(panelRef, isOpen, onClose, {
+    modal: true,
+    fallback: () => {
+      const live = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)].filter((el) => !el.closest('[inert]')).pop();
+      return live('[data-folder-browse]') ?? live('[data-escape-layer]');
+    },
+  });
+
   if (!isOpen) return null;
 
   const handleNavigate = (subDir: string) => {
@@ -87,20 +100,21 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
   const pathParts = currentPath.split('/').filter(Boolean);
 
   return (
-    <div className="kw-dialog fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-none animate-in fade-in duration-150">
-      <div className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full p-5 text-zinc-100 shadow-2xl flex flex-col max-h-[85vh]">
+    <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-center justify-center p-4 select-none animate-in fade-in duration-150">
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-label="Select folder" className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full p-5 text-zinc-100 shadow-2xl flex flex-col max-h-[85vh]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3 mb-3">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+            <div className="w-7 h-7 rounded-lg bg-warn/10 border border-warn/20 flex items-center justify-center text-warn">
               <FolderSearch size={15} />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-zinc-100">Select Folder</h3>
-              <p className="text-[11px] text-zinc-400">Choose a folder on this computer for your team</p>
+              <h3 className="text-ui font-semibold text-zinc-100">Select Folder</h3>
+              <p className="text-meta text-zinc-400">Choose a folder on this computer for your team</p>
             </div>
           </div>
           <button
+            aria-label="Close"
             onClick={() => {
               playSfx('click');
               onClose();
@@ -114,7 +128,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         {/* Quick Jump Locations */}
         {quickPaths.length > 0 && (
           <div className="mb-3">
-            <div className="text-[11px] font-medium text-zinc-400 mb-1.5 flex items-center gap-1">
+            <div className="text-meta font-medium text-zinc-400 mb-1.5 flex items-center gap-1">
               <span>Quick Jumps:</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -126,9 +140,9 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
                     playSfx('click');
                     fetchDirectories(qp.path);
                   }}
-                  className={`px-2 py-1 rounded-md text-[11px] font-mono border transition-all motion-reduce:transition-none flex items-center gap-1.5 ${
+                  className={`px-2 py-1 rounded-md text-meta font-mono border transition-all motion-reduce:transition-none flex items-center gap-1.5 ${
                     currentPath === qp.path
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
+                      ? 'bg-warn/20 text-warn border-warn/40 shadow-sm'
                       : 'bg-zinc-950 text-zinc-400 border-zinc-800 hover:border-zinc-700 hover:text-zinc-200'
                   }`}
                 >
@@ -145,12 +159,12 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         )}
 
         {/* Current Path Bar & Breadcrumbs */}
-        <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-2 mb-3 flex items-center justify-between gap-2 overflow-x-auto text-xs font-mono">
+        <div className="bg-zinc-950 border border-zinc-800 rounded-lg p-2 mb-3 flex items-center justify-between gap-2 overflow-x-auto text-meta font-mono">
           <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
             <button
               type="button"
               onClick={() => fetchDirectories('/')}
-              className="hover:text-amber-400 text-zinc-500 px-1 py-0.5 rounded transition-colors"
+              className="hover:text-warn text-zinc-500 px-1 py-0.5 rounded transition-colors"
             >
               /
             </button>
@@ -160,12 +174,12 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
 
               return (
                 <React.Fragment key={index}>
-                  <ChevronRight size={12} className="text-zinc-600 flex-shrink-0" />
+                  <ChevronRight size={12} className="text-zinc-500 flex-shrink-0" />
                   <button
                     type="button"
                     onClick={() => fetchDirectories(fullSegmentPath)}
                     className={`px-1 py-0.5 rounded transition-colors truncate max-w-[140px] ${
-                      isLast ? 'text-amber-400 font-semibold bg-amber-500/10' : 'text-zinc-400 hover:text-zinc-200'
+                      isLast ? 'text-warn font-semibold bg-warn/10' : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                     title={fullSegmentPath}
                   >
@@ -181,7 +195,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
               <button
                 type="button"
                 onClick={handleNavigateParent}
-                className="p-1 rounded bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-zinc-300 text-[11px] flex items-center gap-1 px-2 transition-colors"
+                className="p-1 rounded bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-zinc-300 text-meta flex items-center gap-1 px-2 transition-colors"
                 title="Go to parent directory"
               >
                 <ArrowUp size={12} />
@@ -200,7 +214,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         </div>
 
         {error && (
-          <div className="p-2 mb-3 bg-rose-500/10 border border-rose-500/20 rounded-lg text-rose-300 text-xs">
+          <div className="p-2 mb-3 bg-bad/10 border border-bad/20 rounded-lg text-bad text-meta">
             {error}
           </div>
         )}
@@ -208,13 +222,13 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
         {/* Directory List */}
         <div className="flex-1 overflow-y-auto border border-zinc-800 rounded-lg bg-zinc-950/60 p-1 min-h-[200px] max-h-[300px]">
           {loading ? (
-            <div className="flex items-center justify-center h-36 text-xs text-zinc-500 gap-2">
-              <RefreshCw size={14} className="animate-spin text-amber-400" />
+            <div className="flex items-center justify-center h-36 text-meta text-zinc-500 gap-2">
+              <RefreshCw size={14} className="animate-spin text-warn" />
               <span>Scanning directories...</span>
             </div>
           ) : directories.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-36 text-xs text-zinc-500">
-              <Folder size={24} className="text-zinc-600 mb-1 opacity-60" />
+            <div className="flex flex-col items-center justify-center h-36 text-meta text-zinc-500">
+              <Folder size={24} className="text-zinc-500 mb-1 opacity-60" />
               <span>No subdirectories in this folder</span>
             </div>
           ) : (
@@ -224,11 +238,11 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
                   key={dir}
                   type="button"
                   onClick={() => handleNavigate(dir)}
-                  className="flex items-center gap-2 p-2 rounded-lg text-left text-xs text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100 border border-transparent hover:border-zinc-700/60 transition-all motion-reduce:transition-none group"
+                  className="flex items-center gap-2 p-2 rounded-lg text-left text-meta text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100 border border-transparent hover:border-zinc-700/60 transition-all motion-reduce:transition-none group"
                 >
-                  <Folder size={15} className="text-amber-400/80 group-hover:text-amber-400 flex-shrink-0" />
+                  <Folder size={15} className="text-warn/80 group-hover:text-warn flex-shrink-0" />
                   <span className="truncate flex-1 font-mono">{dir}</span>
-                  <ChevronRight size={12} className="text-zinc-600 group-hover:text-zinc-400 flex-shrink-0" />
+                  <ChevronRight size={12} className="text-zinc-500 group-hover:text-zinc-400 flex-shrink-0" />
                 </button>
               ))}
             </div>
@@ -237,7 +251,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
 
         {/* Footer Actions */}
         <div className="flex items-center justify-between pt-3 mt-3 border-t border-zinc-800">
-          <div className="text-[11px] text-zinc-400 truncate max-w-xs font-mono">
+          <div className="text-meta text-zinc-400 truncate max-w-xs font-mono">
             Selected: <span className="text-zinc-200">{currentPath || 'None'}</span>
           </div>
           <div className="flex items-center gap-2">
@@ -247,7 +261,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
                 playSfx('click');
                 onClose();
               }}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+              className="px-3 py-1.5 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
             >
               Cancel
             </button>
@@ -255,7 +269,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
               type="button"
               onClick={handleSelectCurrent}
               disabled={!currentPath}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-medium transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-meta font-medium transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <Check size={13} />
               <span>Select Current Folder</span>
