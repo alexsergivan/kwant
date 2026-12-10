@@ -1,9 +1,11 @@
 // pocket-telegram (/home/maus/shared/ship-software-safely/pocket-telegram/spec.md): kwant.si/tg/ is the Main Mini App
 // of @kwantAppsBot, the one Telegram bot every kwant shares. A pocket's link is t.me/kwantAppsBot?startapp=k1<param>,
 // where <param> is base64url(host[:port] + "/" + join code) without padding. This page reads that start param, checks
-// it, and sends the tab to https://<host>/p/<code> with Telegram's launch hash, so the pocket's own bridge
-// (frontend/guest/src/tg/bridge.ts) sees a normal launch. Nothing is fetched, stored or logged here, and the Telegram
-// launch data only ever rides along in the hash to the pocket it names. Anything off shows a calm page instead.
+// it, and shows https://<host>/p/<code> with Telegram's launch hash in a full-screen frame. It stays the page Telegram
+// talks to, because Telegram's web clients only take bridge events from the Mini App URL's origin (Ada's spike, spec
+// "UPDATE Dec 10 10:5x"): it relays an allowlist of the pocket's events up to Telegram and Telegram's theme, viewport
+// and safe-area events down to the pocket, nothing else. Nothing is fetched, stored or logged here, and the Telegram
+// launch data only rides along in the frame's hash to the pocket it names. A bad link or no link shows a calm page.
 // Plain module, no build: the site CSP is default-src 'self'. The host rule is the same as bridge.ts plainHost, and
 // frontend/tests/tgLauncher.test.mjs runs both on the same cases.
 
@@ -43,7 +45,7 @@ export function startParam(search, hash) {
   return data ? new URLSearchParams(data).get('start_param') : null;
 }
 
-/** Where this launch goes: https://<host>/p/<code> + the launch hash, or null for the calm page. */
+/** The pocket to frame: https://<host>/p/<code> + the launch hash, or null for the calm page. */
 export function target(search, hash) {
   const k = k1Decode(startParam(search, hash) || '');
   if (!k) return null;
@@ -57,19 +59,94 @@ export function target(search, hash) {
   return u.href + (hash || '');
 }
 
-// Telegram's own bridge, only for ready, expand and the colours on the calm page (the pocket does its own).
-function post(type, data) {
-  const msg = JSON.stringify({ eventType: type, eventData: data ?? '' });
+/** What this page shows: the pocket in a frame, a broken link, or (opened from the bot's own chat) no link at all. */
+export function state(search, hash) {
+  const p = startParam(search, hash);
+  if (!p) return { kind: 'empty' };
+  const src = target(search, hash);
+  if (!src) return { kind: 'broken' };
+  const u = new URL(src);
+  return { kind: 'frame', src, host: u.host, origin: u.origin };
+}
+
+export const TG_ORIGIN = 'https://web.telegram.org';
+/** Pocket -> Telegram: only these, each with only the data it needs. */
+export const UP = ['web_app_ready', 'web_app_expand', 'web_app_set_header_color', 'web_app_set_background_color', 'web_app_open_tg_link', 'web_app_close', 'web_app_request_theme', 'web_app_request_viewport'];
+/** Telegram -> pocket. */
+export const DOWN = ['theme_changed', 'viewport_changed', 'safe_area_changed'];
+
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+
+/** A pocket's message, checked and rebuilt, or null to drop it. */
+export function upEvent(raw) {
+  let m;
   try {
-    if (window.TelegramWebviewProxy?.postEvent) window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data ?? ''));
-    else if (window.external && 'notify' in window.external) window.external.notify(msg);
-    else if (window.parent !== window) window.parent.postMessage(msg, 'https://web.telegram.org');
+    m = typeof raw === 'string' ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+  if (!m || typeof m !== 'object' || typeof m.eventType !== 'string' || !UP.includes(m.eventType)) return null;
+  const t = m.eventType;
+  const d = m.eventData && typeof m.eventData === 'object' ? m.eventData : {};
+  if (t === 'web_app_open_tg_link') {
+    return typeof d.path_full === 'string' && d.path_full.startsWith('/share/url?') && d.path_full.length <= 4096 ? { type: t, data: { path_full: d.path_full } } : null;
+  }
+  if (t === 'web_app_set_header_color' || t === 'web_app_set_background_color') {
+    return typeof d.color === 'string' && COLOR.test(d.color) ? { type: t, data: { color: d.color } } : null;
+  }
+  return { type: t, data: '' };
+}
+
+/** Telegram's message from web.telegram.org's frame, or null. */
+function downEvent(raw) {
+  let m;
+  try {
+    m = typeof raw === 'string' ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+  return m && typeof m === 'object' && typeof m.eventType === 'string' && DOWN.includes(m.eventType) ? { type: m.eventType, data: m.eventData ?? null } : null;
+}
+
+/** One event to Telegram: the app's proxy, else web.telegram.org's parent frame. */
+export function post(w, type, data) {
+  try {
+    if (w.TelegramWebviewProxy && typeof w.TelegramWebviewProxy.postEvent === 'function') w.TelegramWebviewProxy.postEvent(type, JSON.stringify(data ?? ''));
+    else if (w.external && typeof w.external.notify === 'function') w.external.notify(JSON.stringify({ eventType: type, eventData: data ?? '' }));
+    else if (w.parent && w.parent !== w) w.parent.postMessage(JSON.stringify({ eventType: type, eventData: data ?? '' }), TG_ORIGIN);
   } catch {
     // Outside Telegram: nothing to tell.
   }
 }
 
-function theme(hash) {
+/**
+ * The relay between Telegram and the framed pocket. `frame()` gives the pocket's window, `origin` its https origin.
+ * Returns the message listener and the app-side receiveEvent, so the page (and the tests) wire them up.
+ */
+export function relay(w, frame, origin) {
+  const down = (type, data) => {
+    if (!DOWN.includes(type)) return;
+    const f = frame();
+    if (f) f.postMessage(JSON.stringify({ eventType: type, eventData: data ?? null }), origin);
+  };
+  const onMessage = (e) => {
+    const f = frame();
+    if (f && e.source === f) {
+      if (e.origin !== origin) return;
+      const m = upEvent(e.data);
+      if (m) post(w, m.type, m.data);
+      return;
+    }
+    if (w.parent && w.parent !== w && e.source === w.parent && e.origin === TG_ORIGIN) {
+      const m = downEvent(e.data);
+      if (m) down(m.type, m.data);
+    }
+  };
+  return { onMessage, down };
+}
+
+/** Light or dark from Telegram's bg_color, or null. */
+export function theme(hash) {
   try {
     const h = hash.replace(/^#/, '');
     const raw = new URLSearchParams(h.includes('?') ? h.slice(h.indexOf('?') + 1) : h).get('tgWebAppThemeParams');
@@ -85,20 +162,40 @@ function theme(hash) {
 }
 
 if (typeof document !== 'undefined') {
-  const to = target(location.search, location.hash);
-  if (to) location.replace(to);
-  else {
-    const t = theme(location.hash);
-    if (t) document.documentElement.setAttribute('data-tg', t);
-    document.documentElement.setAttribute('data-state', 'broken');
+  const root = document.documentElement;
+  const s = state(location.search, location.hash);
+  const t = theme(location.hash);
+  if (t) root.setAttribute('data-tg', t);
+  root.setAttribute('data-state', s.kind === 'frame' ? 'opening' : s.kind);
+  if (s.kind === 'frame') {
+    document.getElementById('host').textContent = s.host;
+    const f = document.createElement('iframe');
+    f.className = 'frame';
+    f.title = 'kwant pocket app';
+    f.allow = 'clipboard-write';
+    f.referrerPolicy = 'no-referrer';
+    const r = relay(window, () => f.contentWindow, s.origin);
+    window.addEventListener('message', r.onMessage);
+    // The apps call these on the page Telegram opened; pass Telegram's own events down.
+    const on = (type, data) => r.down(type, data);
+    window.Telegram = window.Telegram || {};
+    window.Telegram.WebView = window.Telegram.WebView || {};
+    window.Telegram.WebView.receiveEvent = on;
+    window.TelegramGameProxy = { receiveEvent: on };
+    f.addEventListener('load', () => {
+      root.setAttribute('data-state', 'open');
+      f.focus();
+    }, { once: true });
+    f.src = s.src;
+    document.body.appendChild(f);
+  } else {
     const bg = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
     if (bg) {
       const hex = '#' + bg.slice(0, 3).map((x) => Number(x).toString(16).padStart(2, '0')).join('');
-      post('web_app_set_background_color', { color: hex });
-      post('web_app_set_header_color', { color: hex });
+      post(window, 'web_app_set_background_color', { color: hex });
+      post(window, 'web_app_set_header_color', { color: hex });
     }
-    post('web_app_ready');
-    post('web_app_expand');
-    document.getElementById('close')?.addEventListener('click', () => post('web_app_close'));
+    post(window, 'web_app_ready');
+    post(window, 'web_app_expand');
   }
 }

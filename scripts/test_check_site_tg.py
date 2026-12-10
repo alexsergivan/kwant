@@ -38,7 +38,7 @@ class CheckTg(unittest.TestCase):
         self.assertEqual(self.run_check(["https://kwant.si/"]), [])
 
     def test_headers_block(self):
-        self.assertIn("Content-Security-Policy: default-src 'self'; frame-ancestors https://web.telegram.org", check_site.tg_headers((SITE / "_headers").read_text()))
+        self.assertIn("Content-Security-Policy: default-src 'self'; frame-src https:; frame-ancestors https://web.telegram.org", check_site.tg_headers((SITE / "_headers").read_text()))
 
     def test_missing_detach(self):
         self.edit("_headers", "  ! X-Frame-Options\n", "")

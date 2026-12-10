@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-state="opening">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,19 +11,21 @@
 <script type="module" src="/tg/launch.js"></script>
 </head>
 <body>
-<main class="tgl" aria-live="polite">
-  <div class="tgl-wait" aria-label="Opening the app">
-    <span class="tgl-dot" aria-hidden="true"></span><span class="tgl-dot" aria-hidden="true"></span><span class="tgl-dot" aria-hidden="true"></span>
-    <p class="tgl-vh">Opening the app</p>
+<main class="launch">
+  <img class="char" src="/tg/kwant.svg" width="72" height="90" alt="">
+  <div class="st st-opening" role="status">
+    <h1>Opening the app…</h1>
+    <p class="host" id="host"></p>
   </div>
-  <section class="tgl-card" aria-labelledby="tgl-h">
-    <svg class="tgl-pix" viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="M3 1h6v1h1v1h1v6h-1v1h-1v1h-6v-1h-1v-1h-1v-6h1v-1h1z" class="b"/><path d="M4 4h1v2h-1zM7 4h1v2h-1zM4 8h4v1h-4z" class="f"/></svg>
-    <h1 id="tgl-h">This link isn't complete.</h1>
+  <div class="st st-broken" role="alert">
+    <h1>This link isn’t complete.</h1>
     <p>Ask for a new one.</p>
-    <button type="button" id="close" class="tgl-btn">Close</button>
-    <p class="tgl-foot">Pocket apps by <a href="https://kwant.si/" target="_blank" rel="noopener noreferrer">kwant</a></p>
-  </section>
+  </div>
+  <div class="st st-empty">
+    <p>Open a kwant app from a link someone shared with you.</p>
+    <p><a href="https://kwant.si/" target="_blank" rel="noopener noreferrer">Make your own at kwant.si</a></p>
+  </div>
 </main>
-<noscript><p class="tgl-ns">This link opens a kwant pocket app inside Telegram.</p></noscript>
+<noscript><p class="ns">This link opens a kwant pocket app inside Telegram.</p></noscript>
 </body>
 </html>

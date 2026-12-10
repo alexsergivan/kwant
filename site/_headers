@@ -15,12 +15,13 @@
 
 # pocket-telegram: kwant.si/tg/ is @kwantAppsBot's Main Mini App, so Telegram's web client may frame it. The site-wide
 # DENY and frame-ancestors 'none' are detached and set again for this path only (Cloudflare merges matching rules).
+# The page frames the pocket a k1 link names (any https host), so frame-src https:.
 # No analytics beacon, no referrer: the launch data in the hash never leaves the page except to the pocket it names.
 /tg/*
   ! X-Frame-Options
   ! Content-Security-Policy
   ! Referrer-Policy
-  Content-Security-Policy: default-src 'self'; frame-ancestors https://web.telegram.org
+  Content-Security-Policy: default-src 'self'; frame-src https:; frame-ancestors https://web.telegram.org
   Referrer-Policy: no-referrer
   Cache-Control: public, max-age=0, must-revalidate
 

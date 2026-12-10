@@ -48,6 +48,7 @@
 :root[data-tg='light'] .wall .newpill,
 :root[data-tg='light'] .rbtn.primary:not(:disabled),
 :root[data-tg='light'] .rbtn.next:not(:disabled),
+:root[data-tg='light'] .rbtn.next:not(:disabled) small,
 :root[data-tg='light'] .split .mbtn.primary:not(:disabled),
 :root[data-tg='light'] .tk.turn .stub .t b,
 :root[data-tg='light'] .tk.turn .stub .tside b,

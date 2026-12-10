@@ -237,7 +237,7 @@ def check_release_line(errors):
             errors.append(f"{page}: no link to {exe}, the latest Windows installer (run python3 scripts/build_site.py)")
 
 
-TG_CSP = "default-src 'self'; frame-ancestors https://web.telegram.org"
+TG_CSP = "default-src 'self'; frame-src https:; frame-ancestors https://web.telegram.org"
 
 
 def tg_headers(text):

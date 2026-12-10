@@ -155,10 +155,13 @@ test('proxy: Send in Telegram opens t.me/share/url through web_app_open_tg_link;
 
 // ---------- the stubbed parent frame (web.telegram.org) ----------
 
-test('iframe: events go to web.telegram.org\'s parent frame as {eventType, eventData}, to that origin only', () => {
+test('iframe: events go to the parent frame as {eventType, eventData}, named to web.telegram.org and the kwant.si launcher only', () => {
   const t = tgWin({ hash: launchHash({ version: '7.0' }), proxy: false, iframe: true });
   const r = m.startTelegram(t.w, 'k7xq2m');
-  assert.ok(t.sent.every((s) => s.origin === 'https://web.telegram.org'));
+  // pocket-telegram: each event goes out twice, once per origin; the browser drops the one that doesn't match the parent.
+  assert.deepEqual([...new Set(t.sent.map((s) => s.origin))], ['https://web.telegram.org', 'https://kwant.si']);
+  for (let i = 0; i < t.sent.length; i += 2) assert.equal(t.sent[i].data, t.sent[i + 1].data);
+  t.sent.splice(0, t.sent.length, ...t.sent.filter((s) => s.origin === 'https://web.telegram.org'));
   assert.deepEqual(t.sent.map((s) => JSON.parse(s.data)), [
     { eventType: 'web_app_set_background_color', eventData: { color: RAIL.dark } },
     { eventType: 'web_app_set_header_color', eventData: { color: RAIL.dark } },
@@ -181,6 +184,11 @@ test('iframe: theme_changed from the parent switches the scheme; another origin,
   assert.equal(t.html.getAttribute('data-tg'), 'dark');
   t.fire(light);
   assert.equal(t.html.getAttribute('data-tg'), 'light');
+  // pocket-telegram: the kwant.si/tg/ launcher relays Telegram's theme_changed down from its own origin.
+  t.fire(JSON.stringify({ eventType: 'theme_changed', eventData: { theme_params: THEME.dark } }), { origin: 'https://kwant.si' });
+  assert.equal(t.html.getAttribute('data-tg'), 'dark');
+  t.fire(light, { origin: 'https://kwant.si.evil.example' });
+  assert.equal(t.html.getAttribute('data-tg'), 'dark');
 });
 
 test('outside both (no proxy, not framed): nothing is posted and nothing throws', () => {

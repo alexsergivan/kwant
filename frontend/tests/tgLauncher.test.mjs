@@ -1,7 +1,8 @@
 // pocket-telegram (/home/maus/shared/ship-software-safely/pocket-telegram/spec.md): the kwant.si/tg/ launcher
-// (site/tg/launch.js) and the guest bridge's k1 side (guest/src/tg/bridge.ts). The launcher sends a valid
-// t.me/kwantAppsBot?startapp=k1... launch to https://<host>/p/<code> with Telegram's hash, and shows the calm page for
-// anything else: http, an odd host, a bad code, script in the param. Both sides read k1 the same way; the bridge's
+// (site/tg/launch.js) and the guest bridge's k1 side (guest/src/tg/bridge.ts). The launcher frames a valid
+// t.me/kwantAppsBot?startapp=k1... launch as https://<host>/p/<code> with Telegram's hash and relays an allowlist of
+// bridge events both ways; it shows the calm page for anything else: http, an odd host, a bad code, script in the
+// param, and a quiet "no link" page when opened without one. Both sides read k1 the same way; the bridge's
 // Send in Telegram builds a link the launcher opens. The browser half is guest/e2e/tg-apps.mjs.
 import './pinLocale.mjs';
 import assert from 'node:assert/strict';
@@ -157,4 +158,85 @@ test('k1 routing: the same host moves to its code; another host or a broken k1 i
   t = tgWin('/p/k7xq2m', k1('pocket.example.com/k7xq2m'));
   assert.equal(b.startTelegram(t.w, 'k7xq2m').routed, false, 'already there');
   assert.deepEqual(t.replaced, []);
+});
+
+test('state: no start param is the "no link" page, a bad one the broken page, a good one the frame', () => {
+  assert.deepEqual(launcher.state('', ''), { kind: 'empty' });
+  assert.deepEqual(launcher.state('', '#tgWebAppVersion=8.0'), { kind: 'empty' });
+  assert.deepEqual(launcher.state('?tgWebAppStartParam=k1zzzz', HASH), { kind: 'broken' });
+  assert.deepEqual(launcher.state(`?tgWebAppStartParam=${k1('pocket.example.com:8443/k7xq2m')}`, HASH), { kind: 'frame', src: `https://pocket.example.com:8443/p/k7xq2m${HASH}`, host: 'pocket.example.com:8443', origin: 'https://pocket.example.com:8443' });
+});
+
+test('relay up: only the allowlisted events, rebuilt with only the data each needs', () => {
+  const up = (eventType, eventData) => launcher.upEvent(JSON.stringify({ eventType, eventData }));
+  assert.deepEqual(up('web_app_ready'), { type: 'web_app_ready', data: '' });
+  assert.deepEqual(up('web_app_expand', { x: 1 }), { type: 'web_app_expand', data: '' });
+  assert.deepEqual(up('web_app_close'), { type: 'web_app_close', data: '' });
+  assert.deepEqual(up('web_app_set_header_color', { color: '#141029', extra: 1 }), { type: 'web_app_set_header_color', data: { color: '#141029' } });
+  assert.deepEqual(up('web_app_open_tg_link', { path_full: '/share/url?url=x&text=y', force_request: true }), { type: 'web_app_open_tg_link', data: { path_full: '/share/url?url=x&text=y' } });
+  for (const [t, d] of [
+    ['web_app_open_link', { url: 'https://evil.example' }],
+    ['web_app_request_phone', {}],
+    ['web_app_data_send', { data: 'x' }],
+    ['web_app_invoke_custom_method', {}],
+    ['web_app_open_tg_link', { path_full: '/kwantAppsBot?startapp=x' }],
+    ['web_app_open_tg_link', { path_full: '/share/urlevil' }],
+    ['web_app_open_tg_link', {}],
+    ['web_app_set_background_color', { color: 'red' }],
+    ['web_app_set_header_color', { color_key: 'bg_color' }],
+    ['__proto__', {}],
+  ]) assert.equal(up(t, d), null, t);
+  assert.equal(launcher.upEvent('{not json'), null);
+  assert.equal(launcher.upEvent({ eventType: 'web_app_ready' }), null, 'only strings');
+  assert.equal(launcher.upEvent('null'), null);
+});
+
+/** The launcher's window with a stubbed framed pocket and a stubbed Telegram (proxy or web.telegram.org parent). */
+function relayWin({ proxy }) {
+  const toTg = [];
+  const toFrame = [];
+  const frame = { postMessage: (data, origin) => toFrame.push({ data: JSON.parse(data), origin }) };
+  const parent = { postMessage: (data, origin) => toTg.push({ via: 'parent', data: JSON.parse(data), origin }) };
+  const w = { parent: proxy ? null : parent };
+  w.parent = proxy ? w : parent;
+  if (proxy) w.TelegramWebviewProxy = { postEvent: (type, data) => toTg.push({ via: 'proxy', data: { eventType: type, eventData: JSON.parse(data) } }) };
+  const r = launcher.relay(w, () => frame, 'https://pocket.example.com');
+  return { r, w, frame, parent, toTg, toFrame };
+}
+
+test('relay up: from the framed pocket at its own origin only, then to Telegram (app proxy or web.telegram.org)', () => {
+  for (const proxy of [true, false]) {
+    const t = relayWin({ proxy });
+    const share = JSON.stringify({ eventType: 'web_app_open_tg_link', eventData: { path_full: '/share/url?url=x' } });
+    t.r.onMessage({ source: t.frame, origin: 'https://evil.example', data: share });
+    t.r.onMessage({ source: t.frame, origin: 'http://pocket.example.com', data: share });
+    t.r.onMessage({ source: {}, origin: 'https://pocket.example.com', data: share });
+    t.r.onMessage({ source: t.frame, origin: 'https://pocket.example.com', data: JSON.stringify({ eventType: 'web_app_open_link', eventData: { url: 'https://evil.example' } }) });
+    assert.equal(t.toTg.length, 0, 'wrong origin, wrong source and unknown events are dropped');
+    t.r.onMessage({ source: t.frame, origin: 'https://pocket.example.com', data: share });
+    assert.equal(t.toTg.length, 1);
+    assert.equal(t.toTg[0].via, proxy ? 'proxy' : 'parent');
+    assert.deepEqual(t.toTg[0].data, { eventType: 'web_app_open_tg_link', eventData: { path_full: '/share/url?url=x' } });
+    if (!proxy) assert.equal(t.toTg[0].origin, 'https://web.telegram.org');
+    assert.equal(t.toFrame.length, 0, 'nothing echoes back down');
+  }
+});
+
+test('relay down: theme, viewport and safe area from Telegram reach the frame at the pocket\'s origin; nothing else', () => {
+  const t = relayWin({ proxy: false });
+  const theme = JSON.stringify({ eventType: 'theme_changed', eventData: { theme_params: { bg_color: '#ffffff' } } });
+  t.r.onMessage({ source: t.parent, origin: 'https://evil.example', data: theme });
+  t.r.onMessage({ source: {}, origin: 'https://web.telegram.org', data: theme });
+  t.r.onMessage({ source: t.parent, origin: 'https://web.telegram.org', data: JSON.stringify({ eventType: 'invoice_closed', eventData: {} }) });
+  t.r.onMessage({ source: t.frame, origin: 'https://pocket.example.com', data: theme });
+  assert.equal(t.toFrame.length, 0);
+  t.r.onMessage({ source: t.parent, origin: 'https://web.telegram.org', data: theme });
+  assert.deepEqual(t.toFrame, [{ data: { eventType: 'theme_changed', eventData: { theme_params: { bg_color: '#ffffff' } } }, origin: 'https://pocket.example.com' }]);
+  // The apps call receiveEvent on the launcher's window; the page passes those through the same allowlist.
+  const a = relayWin({ proxy: true });
+  a.r.down('viewport_changed', { height: 600 });
+  a.r.down('safe_area_changed', { top: 0 });
+  a.r.down('phone_requested', {});
+  assert.deepEqual(a.toFrame.map((x) => x.data.eventType), ['viewport_changed', 'safe_area_changed']);
+  assert.ok(a.toFrame.every((x) => x.origin === 'https://pocket.example.com'));
 });

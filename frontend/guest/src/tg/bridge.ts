@@ -8,7 +8,8 @@
 //   `start_param` inside tgWebAppData. tgWebAppData is itself a query string whose `user` is JSON.
 // - sending: `window.TelegramWebviewProxy.postEvent(type, JSON.stringify(data))` in the apps, else
 //   `window.parent.postMessage(JSON.stringify({eventType, eventData}), origin)` in web.telegram.org's iframe. Telegram's
-//   script posts to '*'; we name the origin.
+//   script posts to '*'; we name the origins: web.telegram.org, and kwant.si for the shared bot's launcher, which frames
+//   the pocket and relays (pocket-telegram spec, "UPDATE Dec 10 10:5x").
 // - receiving: the apps call `window.Telegram.WebView.receiveEvent(type, data)` (older ones
 //   `window.TelegramGameProxy.receiveEvent`); the iframe gets a `message` from the parent. We listen for
 //   `theme_changed` only.
@@ -24,6 +25,10 @@ import './tg.css';
 import { TG_KEY, Tg, TgInfo } from './launch';
 
 export const TG_ORIGIN = 'https://web.telegram.org';
+/** pocket-telegram: kwant.si/tg/, @kwantAppsBot's Main Mini App, frames the pocket and relays to Telegram (site/tg/launch.js). */
+export const LAUNCHER_ORIGIN = 'https://kwant.si';
+/** The parents we talk to: web.telegram.org's frame, or the launcher's. postMessage drops a mismatched targetOrigin silently. */
+export const PARENTS = [TG_ORIGIN, LAUNCHER_ORIGIN];
 export const TME = 'https://t.me';
 /** A box's join code (src/pocket/keys.rs CODE_ALPHABET, CODE_LEN 6). */
 const CODE = /^[abcdefghjkmnpqrstuvwxyz23456789]{6}$/;
@@ -219,7 +224,7 @@ export class Bridge {
     this.iframe = w.parent != null && w.parent !== w;
   }
 
-  /** One event to Telegram: the app's proxy, else web.telegram.org's parent frame. */
+  /** One event to Telegram: the app's proxy, else the parent frame (web.telegram.org's, or the kwant.si/tg/ launcher's). */
   post(type: string, data?: unknown): boolean {
     const proxy = this.w.TelegramWebviewProxy;
     if (proxy && typeof proxy.postEvent === 'function') {
@@ -228,7 +233,8 @@ export class Bridge {
     }
     if (this.iframe) {
       try {
-        (this.w.parent as Window).postMessage(JSON.stringify({ eventType: type, eventData: data ?? '' }), TG_ORIGIN);
+        const msg = JSON.stringify({ eventType: type, eventData: data ?? '' });
+        for (const o of PARENTS) (this.w.parent as Window).postMessage(msg, o);
         return true;
       } catch {
         return false;
@@ -278,7 +284,7 @@ export class Bridge {
     w.TelegramGameProxy.receiveEvent ??= on;
     if (this.iframe) {
       w.addEventListener('message', (e) => {
-        if (e.source !== w.parent || e.origin !== TG_ORIGIN || typeof e.data !== 'string') return;
+        if (e.source !== w.parent || !PARENTS.includes(e.origin) || typeof e.data !== 'string') return;
         const m = json(e.data) as { eventType?: unknown; eventData?: unknown } | undefined;
         if (m && typeof m.eventType === 'string') on(m.eventType, m.eventData);
       });
