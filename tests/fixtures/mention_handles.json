@@ -1,0 +1,29 @@
+{
+  "about": "names-and-handles (#1806): a bot name and the @handle it gets. The server (src/router/tags.rs mention_handle) and the frontend (frontend/src/mentionHandle.ts) both test against this table; change it only together with both. `legacy` is the handle the name had before, which the bot still answers to; absent when it is the same.",
+  "cases": [
+    { "name": "Growth", "handle": "Growth" },
+    { "name": "TechLead", "handle": "TechLead" },
+    { "name": "devops", "handle": "devops" },
+    { "name": "x", "handle": "x" },
+    { "name": "", "handle": "" },
+    { "name": "Shop helper", "handle": "ShopHelper" },
+    { "name": "data  bot", "handle": "dataBot" },
+    { "name": " Data Bot ", "handle": "DataBot" },
+    { "name": "my shop helper", "handle": "myShopHelper" },
+    { "name": "3D artist", "handle": "3DArtist" },
+    { "name": "qa_bot", "handle": "qaBot", "legacy": "qa_bot" },
+    { "name": "Ann-Marie", "handle": "AnnMarie", "legacy": "Ann-Marie" },
+    { "name": "R2-d2", "handle": "R2D2", "legacy": "R2-d2" },
+    { "name": "Zoë", "handle": "Zoe", "legacy": "Zoë" },
+    { "name": "Zoé bot", "handle": "ZoeBot", "legacy": "ZoéBot" },
+    { "name": "Café über", "handle": "CafeUber", "legacy": "CaféÜber" },
+    { "name": "Straße Bot", "handle": "StraeBot", "legacy": "StraßeBot" },
+    { "name": "日本 Bot", "handle": "Bot", "legacy": "日本Bot" },
+    { "name": "Customer Success & Ops 🚀", "handle": "CustomerSuccessOps", "legacy": "CustomerSuccess&Ops🚀" },
+    { "name": "🚀 Launch", "handle": "Launch", "legacy": "🚀Launch" },
+    { "name": "Ops🚀team", "handle": "OpsTeam", "legacy": "Ops🚀team" },
+    { "name": "Customer Success and Operations Lead", "handle": "CustomerSuccessAnd", "legacy": "CustomerSuccessAndOperationsLead" },
+    { "name": "Supercalifragilisticexpialidocious bot", "handle": "Supercalifragilisticexpi", "legacy": "SupercalifragilisticexpialidociousBot" },
+    { "name": "Помощник", "handle": "Помощник" }
+  ]
+}
