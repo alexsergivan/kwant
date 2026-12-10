@@ -5103,6 +5103,18 @@ async fn send_chat_routed(
             .router
             .route_team_query(&payload.prompt, &team, &members)
             .await;
+        // #1785: a new request in a team that walks Framework steps goes to its lead, who starts them
+        let lead_name = all_kwants.iter().find(|k| k.id == team.lead_kwant_id).map_or("", |k| k.name.as_str());
+        let team_decision = match (crate::router::team::to_lead_for_new_change(&team_decision, &team, lead_name), payload.channel_id.as_deref()) {
+            (Some(to_lead), Some(cid)) if from_person => {
+                if super::stage_engine::starts_change(&state, &team.id, cid, &payload.prompt).await {
+                    to_lead
+                } else {
+                    team_decision
+                }
+            }
+            _ => team_decision,
+        };
 
         match team_decision {
             TeamDecision::Direct { kwant_id, reason, basis, matched_terms } => {
@@ -5311,7 +5323,9 @@ async fn send_chat_routed(
                         .or_else(|| guide.clone().filter(|g| g.id == route.kwant_id))
                         .or(lead);
                     let removed = matches!(super::concierge::state(&state, &space, &all_kwants).await, super::concierge::State::Removed);
-                    match crate::router::team::settle(&route, general, !removed) {
+                    // #1796: a lead that takes everyday questions answers what nothing fits instead
+                    let everyday = super::concierge::everyday_lead(&state, &channel, &members).await;
+                    match crate::router::team::settle(&route, general, !removed || everyday.is_some()) {
                         crate::router::team::Settle::Concierge => {
                             if let Some(c) = super::concierge::for_no_match(&state, &space, &channel.id, &all_kwants).await {
                                 route.reason = format!(
@@ -5322,6 +5336,14 @@ async fn send_chat_routed(
                                 route.kwant_id = c.id.clone();
                                 similar = super::concierge::similar_requests(&state, &space, &saved_user_msg.id, &payload.prompt, &c.id).await;
                                 chosen = Some(c);
+                            } else if let Some(l) = everyday {
+                                route.reason = format!(
+                                    "Nothing in your message fits a specialist here, so {}, the lead for everyday questions, answers it",
+                                    l.name
+                                );
+                                route.basis = "lead".into();
+                                route.kwant_id = l.id.clone();
+                                chosen = Some(l);
                             }
                         }
                         crate::router::team::Settle::Ask(ids) => {
