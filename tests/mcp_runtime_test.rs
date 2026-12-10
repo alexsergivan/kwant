@@ -360,6 +360,7 @@ async fn claude_hooks_stop_the_fourth_identical_failing_call() {
 
 fn turn(mcp: Option<McpTurnContext>) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),

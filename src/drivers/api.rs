@@ -2481,6 +2481,7 @@ mod tests {
 
     fn turn(prompt: &str, history: Vec<crate::db::models::Message>) -> TurnInput {
         TurnInput {
+            linked_dirs: Vec::new(),
             continuity: "[Pinned]\nnotes for this turn".into(),
             skills: String::new(),
             person: Default::default(),
