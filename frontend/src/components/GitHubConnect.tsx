@@ -139,7 +139,7 @@ const GitHubConnectLayer: React.FC<{ req: GitHubConnectRequest; onClose: () => v
   if (phone)
     return createPortal(
       <div className="fixed inset-0 z-[70] flex flex-col justify-end" data-github-connect-sheet>
-        <button type="button" aria-label="Close" tabIndex={-1} onClick={close} className="absolute inset-0 bg-black/50 cursor-default" />
+        <button type="button" aria-label="Close" tabIndex={-1} onClick={close} className="absolute inset-0 bg-scrim cursor-default" />
         <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="kw-sheet outline-none relative max-h-[88vh] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-2xl">
           <div className="flex justify-center pt-1 pb-2" aria-hidden="true">
             <span className="w-9 h-1 rounded-sm bg-zinc-700" />

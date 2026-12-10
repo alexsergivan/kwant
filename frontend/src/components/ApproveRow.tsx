@@ -7,7 +7,7 @@ import { Check, PenLine } from 'lucide-react';
 import { waitingCaption } from '../approvalAsk';
 
 const ring = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-surface-main';
-const size = 'h-11 sm:h-8 w-full sm:w-auto px-3.5 rounded-[10px] text-[13px] font-semibold disabled:opacity-60 disabled:cursor-not-allowed';
+const size = 'h-11 sm:h-8 w-full sm:w-auto px-3.5 rounded-[10px] text-ui font-semibold disabled:opacity-60 disabled:cursor-not-allowed';
 
 export const ApproveRow: React.FC<{
   name: string;
@@ -18,7 +18,7 @@ export const ApproveRow: React.FC<{
   const caption = waitingCaption(name);
   return (
     <div role="group" aria-label={caption} data-approve-row="" className="mt-2.5 grid w-full max-w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
-      <p className="col-span-2 text-xs text-zinc-300 sm:mr-1">
+      <p className="col-span-2 text-meta text-zinc-300 sm:mr-1">
         <b className="font-semibold text-zinc-100">{name}</b> is waiting for your OK
       </p>
       <button

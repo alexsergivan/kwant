@@ -248,8 +248,8 @@ test('PX-2 (style-v2 §3/§4): header chip and subtitle, LED per status, Checked
   const { root } = await desk({ status: 'watching', repo: 'demo-org/demo-web', branch: 'trunk', sources: [SOURCES[0]] });
   const glyph = document.querySelector('.kw-dv-glyph');
   assert.equal(glyph.textContent.trim(), '</>');
-  const sub = [...document.querySelectorAll('[data-dev-desk] p')].find((p) => p.textContent === 'What landed and what needs a look');
-  assert.ok(sub && sub.classList.contains('hidden') && sub.classList.contains('sm:block'), 'subtitle hides under 640');
+  // new-look-devdesk M1a: with a status line below, the header carries no subtitle at all.
+  assert.equal(document.querySelector('[data-dev-desk-sub]'), null, 'no subtitle over the status line');
   const refresh = document.querySelector('[data-dev-refresh]');
   assert.equal(refresh.getAttribute('aria-label'), 'Refresh');
   assert.ok(refresh.classList.contains('max-sm:w-11') && refresh.classList.contains('max-sm:h-11'), 'icon-only 44x44 on phone');
@@ -708,9 +708,9 @@ test('B2 DOM: Use Bitwarden opens the existing Bitwarden form in place; a locked
   await click(document.querySelector('[data-save-first-bitwarden]'));
   assert.equal(document.querySelector('[data-save-first-bitwarden]'), null, 'the Bitwarden form replaces the buttons');
   const open = document.querySelector('[data-save-first]');
-  assert.match(open.className, /border-white\/10 bg-white\/\[0\.03\]/, 'S1: the open form is not on amber');
-  assert.doesNotMatch(open.className, /bg-amber-500/);
-  assert.match(open.querySelector('[data-bitwarden-form] > p').className, /text-xs font-medium text-zinc-100/, 'S1: a plain heading, not a link look');
+  assert.match(open.className, /border-ink\/10 bg-ink\/\[0\.03\]/, 'S1: the open form is not on amber');
+  assert.doesNotMatch(open.className, /bg-warn/);
+  assert.match(open.querySelector('[data-bitwarden-form] > p').className, /text-meta font-medium text-zinc-100/, 'S1: a plain heading, not a link look');
   assert.equal(open.querySelector('[data-save-first-scope]'), null, 'the scope line goes with its button');
   assert.ok(document.querySelector('[data-save-first] form, [data-save-first] input'), 'Bitwarden sign-in fields show');
   await frame();
@@ -956,9 +956,9 @@ test('fix 4: rollup actions stack full width on one line below 640 px, Draft rel
   });
 });
 
-test('first-run Got it: the same ghost style as the off note\'s Turn back on, 44 px on phone', async () => {
+test('first-run Got it: an A2 quiet small button (44 px on phone from .kw-button)', async () => {
   const { root } = await landedDesk({ cards: [], rollup: ZERO, last_tag: null }, { later: false });
   const b = document.querySelector('[data-dev-intro-close]');
-  for (const c of ['min-h-[44px]', 'sm:min-h-[28px]', 'text-sky-300', 'hover:bg-sky-500/10', 'rounded-lg', 'font-semibold']) assert.ok(b.className.includes(c), c);
+  for (const c of ['kw-button', 'kw-button-quiet', 'kw-button-sm']) assert.ok(b.classList.contains(c), c);
   root.unmount();
 });

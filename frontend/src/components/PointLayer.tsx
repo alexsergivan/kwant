@@ -368,7 +368,7 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
       onKeyDown={onKeyDown}
       className="absolute inset-0 z-10 cursor-crosshair rounded-xl ring-2 ring-inset ring-sky-500/70 focus:outline-none focus-visible:ring-[3px] focus-visible:ring-sky-300"
     >
-      <div className="absolute top-0 inset-x-0 z-[1] h-7 px-2.5 flex items-center justify-between gap-2 bg-[rgb(14_10_33/0.88)] text-[11.5px] text-zinc-100 pointer-events-none rounded-t-xl">
+      <div className="absolute top-0 inset-x-0 z-[1] h-7 px-2.5 flex items-center justify-between gap-2 bg-overlay/90 text-meta text-zinc-100 pointer-events-none rounded-t-xl">
         <span className="truncate font-semibold">{bar?.kind === 'waiting' ? bar.text : topText}</span>
         {!phone && <span className="shrink-0 text-zinc-400">{POINT_COPY.keys}</span>}
       </div>
@@ -378,15 +378,15 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
           <div
             data-point-outline=""
             className={`absolute pointer-events-none rounded-[3px] border-2 ${
-              teal ? 'border-teal-300 bg-teal-300/15' : 'border-sky-400 bg-sky-400/10'
+              teal ? 'border-ok bg-ok/15' : 'border-sky-400 bg-sky-400/10'
             } motion-safe:transition-[left,top,width,height] motion-safe:duration-75`}
             style={{ left: outline.x, top: outline.y, width: outline.width, height: outline.height }}
           />
           <span
             ref={tagRef}
             data-point-tag=""
-            className={`absolute pointer-events-none max-w-[calc(100%-8px)] truncate h-[18px] px-1.5 leading-[18px] rounded font-mono text-[11px] ${
-              teal ? 'bg-teal-300 text-teal-950' : 'bg-sky-600 text-white'
+            className={`absolute pointer-events-none max-w-[calc(100%-8px)] truncate h-[18px] px-1.5 leading-[18px] rounded font-mono text-meta ${
+              teal ? 'bg-ok-soft text-ok' : 'bg-sky-600 text-white'
             }`}
             style={{
               left: Math.max(4, Math.min(outline.x, size.width - 4 - tagW)),
@@ -402,8 +402,8 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
         <div
           role="alert"
           data-point-bar={bar.kind}
-          className={`absolute bottom-2 inset-x-2 px-2.5 py-1.5 rounded-lg text-xs pointer-events-none ${
-            bar.kind === 'fail' ? 'border border-rose-500/40 bg-rose-950/90 text-rose-200' : 'border border-white/15 bg-[rgb(14_10_33/0.92)] text-zinc-200'
+          className={`absolute bottom-2 inset-x-2 px-2.5 py-1.5 rounded-lg text-meta pointer-events-none ${
+            bar.kind === 'fail' ? 'border border-bad/40 bg-bad-soft/90 text-bad' : 'border border-ink/15 bg-overlay/90 text-zinc-200'
           }`}
         >
           {bar.text}
@@ -420,24 +420,24 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
           aria-label={sheet === 'added' ? POINT_COPY.added : tag}
           data-point-sheet={sheet}
           onClick={(e) => e.stopPropagation()}
-          className="fixed inset-x-0 bottom-0 z-[70] px-4 pt-3 pb-[calc(12px+env(safe-area-inset-bottom))] bg-[#14102b] border-t border-[#3f3868] rounded-t-2xl shadow-2xl cursor-default"
+          className="fixed inset-x-0 bottom-0 z-[70] px-4 pt-3 pb-[calc(12px+env(safe-area-inset-bottom))] bg-panel border-t border-zinc-700 rounded-t-2xl shadow-2xl cursor-default"
         >
           {sheet === 'select' && sel ? (
             <>
-              <p className="font-mono text-[12px] text-zinc-100 truncate">{tag}</p>
-              <p className="mt-0.5 text-[12px] text-zinc-400 truncate">{sheetLine(sel.text)}</p>
+              <p className="font-mono text-meta text-zinc-100 truncate">{tag}</p>
+              <p className="mt-0.5 text-meta text-zinc-400 truncate">{sheetLine(sel.text)}</p>
               <div className="mt-3 flex gap-2">
                 <button
                   type="button"
                   onClick={() => neighbour('parent')}
-                  className="flex-1 h-11 rounded-[10px] border border-[#3f3868] text-zinc-100 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="flex-1 h-11 rounded-[10px] border border-zinc-700 text-zinc-100 text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                 >
                   {POINT_COPY.wider}
                 </button>
                 <button
                   type="button"
                   onClick={() => pick(sel, false)}
-                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                 >
                   {POINT_COPY.add}
                 </button>
@@ -445,8 +445,8 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
             </>
           ) : (
             <>
-              <p className="text-sm font-semibold text-teal-200">{POINT_COPY.added}</p>
-              <p className="mt-0.5 text-[12px] text-zinc-300">{pickedCountText(sink.picks)}</p>
+              <p className="text-ui font-semibold text-ok">{POINT_COPY.added}</p>
+              <p className="mt-0.5 text-meta text-zinc-300">{pickedCountText(sink.picks)}</p>
               <div className="mt-3 flex gap-2">
                 <button
                   type="button"
@@ -454,14 +454,14 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
                     setSheet('none');
                     select(null, false);
                   }}
-                  className="flex-1 h-11 rounded-[10px] border border-[#3f3868] text-zinc-100 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="flex-1 h-11 rounded-[10px] border border-zinc-700 text-zinc-100 text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                 >
                   {POINT_COPY.keep}
                 </button>
                 <button
                   type="button"
                   onClick={() => (onBackToChat ?? onExit)()}
-                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
                 >
                   {POINT_COPY.back}
                 </button>

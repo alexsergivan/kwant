@@ -101,26 +101,26 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
   };
 
   const border =
-    installed && !removed ? 'border-teal-400/30' : view.status === 'dismissed' || removed ? 'border-zinc-800' : failure ? 'border-rose-500/40' : 'border-sky-500/35';
+    installed && !removed ? 'border-ok/30' : view.status === 'dismissed' || removed ? 'border-zinc-800' : failure ? 'border-bad/40' : 'border-sky-500/35';
 
   return (
     <section data-message-id={messageId} aria-labelledby={headingId} className={`flex items-start gap-3.5 w-full max-w-5xl rounded-xl ${flash ? 'kw-flash' : ''}`}>
       <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} />
       <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${border}`}>
         <div className="px-4 pt-3 pb-2 space-y-1.5">
-          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+          <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
             <Plug size={12} className="text-sky-300" aria-hidden="true" />
             <span className="text-zinc-200">{kwantName}</span> suggests a tool
           </span>
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <h3 id={headingId} className="text-sm font-semibold text-zinc-100 break-words leading-snug">
+            <h3 id={headingId} className="text-ui font-semibold text-zinc-100 break-words leading-snug">
               {view.title}
             </h3>
-            {view.version && <span className="text-[11px] text-zinc-500">v{view.version}</span>}
+            {view.version && <span className="text-meta text-zinc-500">v{view.version}</span>}
           </div>
-          {view.description && <p className="text-sm text-zinc-300 break-words leading-relaxed">{view.description}</p>}
+          {view.description && <p className="text-ui text-zinc-300 break-words leading-relaxed">{view.description}</p>}
           {view.reason && (
-            <p className="text-sm text-zinc-300 break-words leading-relaxed">
+            <p className="text-ui text-zinc-300 break-words leading-relaxed">
               <span className="text-zinc-500">Why: </span>
               {view.reason}
             </p>
@@ -128,9 +128,9 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
         </div>
 
         <div className="mx-4 mb-2 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-meta">
             {local ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-200">
+              <span className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-2 py-0.5 font-medium text-warn">
                 <Monitor size={11} aria-hidden="true" /> Runs on your computer
               </span>
             ) : (
@@ -150,10 +150,10 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
               </a>
             )}
           </div>
-          <p className="text-[11px] text-zinc-500">{local ? 'Installing runs this command:' : 'Installing connects to:'}</p>
-          <code className="block text-xs text-zinc-200 font-mono break-all whitespace-pre-wrap">{runs || 'Unknown'}</code>
+          <p className="text-meta text-zinc-500">{local ? 'Installing runs this command:' : 'Installing connects to:'}</p>
+          <code className="block text-meta text-zinc-200 font-mono break-all whitespace-pre-wrap">{runs || 'Unknown'}</code>
           {(view.fixed_env.length > 0 || view.fixed_headers.length > 0) && (
-            <p className="text-[11px] text-zinc-500 break-words">
+            <p className="text-meta text-zinc-500 break-words">
               Also sets: {[...view.fixed_env, ...view.fixed_headers].join(', ')}
             </p>
           )}
@@ -174,13 +174,13 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
               const { label, code, note } = inputLabel(i);
               return (
                 <div key={key} className="space-y-1">
-                  <label htmlFor={id} className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-300">
+                  <label htmlFor={id} className="flex flex-wrap items-center gap-1.5 text-meta text-zinc-300">
                     {i.secret && <KeyRound size={11} className="text-zinc-500" aria-hidden="true" />}
                     <span className={code ? 'font-mono' : 'font-medium'}>{label}</span>
                     {!i.required && <span className="text-zinc-500">(optional)</span>}
                   </label>
                   {(i.description || note) && (
-                    <p id={`${id}-hint`} className="text-[11px] text-zinc-500 break-words">
+                    <p id={`${id}-hint`} className="text-meta text-zinc-500 break-words">
                       {[i.description, note].filter(Boolean).join(' · ')}
                     </p>
                   )}
@@ -198,13 +198,13 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
                     value={values[key] ?? ''}
                     placeholder={i.placeholder && !i.secret ? i.placeholder : i.secret ? 'Paste it here' : ''}
                     onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
-                    className="w-full min-h-[40px] sm:min-h-[34px] rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-sky-500/60 disabled:opacity-60"
+                    className="w-full min-h-[40px] sm:min-h-[34px] rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-ui text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-sky-500/60 disabled:opacity-60"
                   />
                 </div>
               );
             })}
             {failure && (
-              <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200 break-words">
+              <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad break-words">
                 <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
                 <span>It didn’t install. {failureText(failure, view.inputs.length > 0)}</span>
               </p>
@@ -213,7 +213,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
               <button
                 type="submit"
                 disabled={busy !== null || installing}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-sm font-medium bg-sky-500 text-zinc-950 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-ui font-medium bg-sky-500 text-zinc-950 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
               >
                 {installing && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                 {installing ? 'Installing and testing…' : failure ? 'Try again' : 'Install'}
@@ -222,7 +222,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
                 type="button"
                 onClick={dismiss}
                 disabled={busy !== null || installing}
-                className="min-h-[40px] sm:min-h-[34px] px-3 rounded-xl text-sm text-zinc-300 border border-zinc-700 hover:bg-zinc-800 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-zinc-500"
+                className="min-h-[40px] sm:min-h-[34px] px-3 rounded-xl text-ui text-zinc-300 border border-zinc-700 hover:bg-zinc-800 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-zinc-500"
               >
                 {busy === 'dismiss' ? 'Saying no…' : 'Not now'}
               </button>
@@ -230,11 +230,11 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
           </form>
         ) : null}
 
-        <div className="px-4 pb-3 pt-0.5 text-[11px] space-y-1.5">
+        <div className="px-4 pb-3 pt-0.5 text-meta space-y-1.5">
           <p role="status" aria-live="polite" className="min-w-0">
             {view.status === 'installed' ? (
               needsSignIn ? (
-                <span className="inline-flex items-center gap-1.5 text-amber-200">
+                <span className="inline-flex items-center gap-1.5 text-warn">
                   <KeyRound size={13} aria-hidden="true" /> Installed. Sign in to {view.title} so {kwantName} can use it.
                 </span>
               ) : removed ? (
@@ -260,7 +260,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
             <SuggestionSignIn busy={busy === 'signin'} disabled={busy !== null} error={signInError} onSignIn={signIn} />
           )}
           {dismissError && (
-            <p role="alert" className="text-rose-300 break-words">
+            <p role="alert" className="text-bad break-words">
               {dismissError}
             </p>
           )}
@@ -283,7 +283,7 @@ export const SuggestionSignIn: React.FC<{
   if (error && typeof error !== 'string') {
     return (
       <div className="space-y-1">
-        <p role="alert" className="text-rose-300 break-words">
+        <p role="alert" className="text-bad break-words">
           {error.error}
         </p>
         <p className="text-zinc-400 break-words">{error.next}</p>
@@ -296,13 +296,13 @@ export const SuggestionSignIn: React.FC<{
         type="button"
         onClick={onSignIn}
         disabled={disabled}
-        className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-sm font-medium bg-amber-500 text-zinc-950 hover:bg-amber-400 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+        className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-ui font-medium bg-warn-soft text-warn hover:bg-warn/25 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-warn"
       >
         {busy && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
         {busy ? (inDesktopApp() ? 'Finish signing in in your browser…' : 'Waiting for sign-in…') : error ? 'Try signing in again' : 'Sign in'}
       </button>
       {error && (
-        <span role="alert" className="text-rose-300 break-words">
+        <span role="alert" className="text-bad break-words">
           {error}
         </span>
       )}

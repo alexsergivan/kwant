@@ -138,10 +138,10 @@ test('the landed card shows the holo sticker only when Verified', () => {
   const yes = html(m.LandedCard, { card: landed(fx.LANDED_289) });
   assert.match(yes, /data-verified="true"/);
   assert.match(yes, /kw-sticker[^"]*holo|holo/);
-  assert.match(yes, />Verified</);
+  assert.match(yes, />Tested</);
   const no = html(m.LandedCard, { card: landed(fx.LANDED_288) });
   assert.doesNotMatch(no, /data-verified/);
-  assert.doesNotMatch(no, />Verified</);
+  assert.doesNotMatch(no, />Tested</);
   assert.match(no, /1 follow-up open:/);
   assert.match(no, /#288 N3/);
 });
@@ -165,7 +165,7 @@ test('B1: a direct commit (pr null) parses and draws as a normal landed card nam
   assert.match(out, /<a href="https:\/\/github\.com\/alexsergivan\/kwant\/commit\/c0ffee1"/);
   assert.doesNotMatch(out, /PR #/);
   assert.match(out, /Committed 7:02\u00a0PM/);
-  assert.doesNotMatch(out, />Verified</);
+  assert.doesNotMatch(out, />Tested</);
   assert.doesNotMatch(out, /data-verified/);
   assert.doesNotMatch(out, /text-warn|kw-chip-warn|amber/, 'no warning tone: like an old merge with no reviewer');
   assert.match(out, /No bot review/);
@@ -630,7 +630,7 @@ test('B1: risk pills use the surface-main hex for their text, never text-surface
   for (const level of ['high', 'medium', 'low']) {
     const card = review(fx.REVIEW_294, { risk: { level, reasons: ['x'] } });
     const out = html(m.ReviewCard, { card, onFinding: async () => card });
-    assert.match(out, /class="inline-flex items-center gap-1 rounded-full px-2 py-0\.5 text-xs font-semibold bg-(rose|amber|teal)-300 text-\[#120e26\]"/, level);
+    assert.match(out, /class="inline-flex items-center gap-1 rounded-full px-2 py-0\.5 text-meta font-semibold bg-(bad|warn|ok) text-panel"/, level);
     assert.doesNotMatch(out, /text-surface-main/, level);
   }
 });
@@ -686,7 +686,7 @@ test('S1: a landed card with an open review finding never says Nothing to do', (
   const f = review(fx.REVIEW_294).findings;
   const one = html(m.LandedCard, { card, reviews: [review(fx.REVIEW_289, { findings: [f[0]] })] });
   assert.doesNotMatch(one, /Nothing to do for you/);
-  assert.match(one, /<span class="font-semibold text-amber-300">1 finding open<\/span><span class="text-zinc-400">in the review<\/span>/);
+  assert.match(one, /<span class="font-semibold text-warn">1 finding open<\/span><span class="text-zinc-400">in the review<\/span>/);
   assert.doesNotMatch(one, /Open review/, 'no link without a handler');
   const opened = [];
   const two = html(m.LandedCard, { card, reviews: [review(fx.REVIEW_289, { findings: [f[0], f[1], { ...f[2], state: 'dismissed' }] })], onOpenReview: (pr) => opened.push(pr) });
@@ -717,7 +717,7 @@ test('S4: each finding says its severity as a word, not only by colour', () => {
   const out = html(m.ReviewCard, { card: review(fx.REVIEW_294), onFinding: async () => review(fx.REVIEW_294) });
   const words = [...out.matchAll(/<span data-sev-word="(\w+)" class="([^"]+)">(\w+)<span class="sr-only">:<\/span><\/span>/g)].map((x) => [x[1], x[3], x[2]]);
   assert.deepEqual(words.map(([s, w]) => [s, w]), [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]);
-  for (const [, , cls] of words) assert.match(cls, /text-\[10px\] font-semibold uppercase tracking-wide text-(rose|amber|teal)-300/);
+  for (const [, , cls] of words) assert.match(cls, /text-meta font-semibold text-(bad|warn|ok)\b/);
 });
 
 test('the floor card shows why as its own sentence, never "This is runs …" (0.7.1)', () => {

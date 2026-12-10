@@ -226,20 +226,20 @@ test("A5: a direct bot chat on a phone has no Answers chip (it only repeats the 
 test("A6: tab bar uses the app palette, 56px tabs, a 24x3 active bar and an 18px amber badge", () => {
   const html = ui.tabBar(3);
   assert.doesNotMatch(html, /sky-/, "no sky blue left");
-  assert.match(html, /bg-\[#0e0a21\]/);
+  assert.match(html, /bg-canvas/);
   const doc = new JSDOM(html).window.document;
   const tabs = [...doc.querySelectorAll("[data-tab]")];
   assert.equal(tabs.length, 4);
   for (const t of tabs) assert.match(t.className, /\bh-14\b/);
   const active = doc.querySelector('[aria-current="page"]');
-  assert.match(active.className, /text-\[#e8e4ff\]/);
+  assert.match(active.className, /text-ink/);
   assert.ok(active.querySelector("[data-tab-active-bar]"));
-  assert.match(active.querySelector("[data-tab-active-bar]").className, /w-6 h-\[3px\].*bg-\[#9d8fff\]/);
-  assert.match(doc.querySelector('[data-tab="bots"]').className, /text-\[#a39dcc\]/);
+  assert.match(active.querySelector("[data-tab-active-bar]").className, /w-6 h-\[3px\].*bg-accent/);
+  assert.match(doc.querySelector('[data-tab="bots"]').className, /text-muted/);
   const badge = doc.querySelector("[data-tab-badge]");
   assert.equal(badge.textContent, "3");
   assert.match(badge.className, /h-\[18px\] min-w-\[18px\]/);
-  assert.match(badge.className, /bg-\[#fcd34d\] text-\[#1b1033\] text-\[11px\]/);
+  assert.match(badge.className, /bg-warn text-raised text-meta/);
   assert.equal(doc.querySelector('[data-tab="inbox"]').getAttribute("aria-label"), "Inbox, 3 waiting");
   assert.equal(new JSDOM(ui.tabBar(0)).window.document.querySelector("[data-tab-badge]"), null, "no badge at 0");
 });

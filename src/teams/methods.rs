@@ -36,6 +36,10 @@ pub const MAX_STAGE_TEXT_BYTES: usize = 6 * 1024;
 pub const MAX_ROLES: usize = 12;
 pub const MAX_STAGES: usize = 20;
 pub const MAX_NAME_CHARS: usize = 40;
+/// df7b: all of a Framework's `repo_files` together, in bytes.
+pub const MAX_REPO_FILES_BYTES: usize = 32 * 1024;
+/// df7b: the folder in a Framework that holds its `repo_files`, as they go into a repo.
+pub const REPO_DIR: &str = "repo";
 /// Who lets a stage's work go on: nobody (`auto`), the team's lead, or the person.
 pub const GATES: [&str; 3] = ["auto", "lead", "person"];
 /// How often a team stops for the person: at every `person` gate, only before building, never.
@@ -131,6 +135,9 @@ struct MethodFile {
     tracks: Tracks,
     #[serde(default)]
     detect: Vec<String>,
+    /// df7b: the Framework's own files a team's repo can get as a PR, each under `repo/`.
+    #[serde(default)]
+    repo_files: Vec<String>,
     files_line: String,
     source: Option<Source>,
     cost_line: Option<String>,
@@ -147,6 +154,8 @@ pub struct Method {
     pub stages: Vec<Stage>,
     pub tracks: Tracks,
     pub detect: Vec<String>,
+    /// df7b: repo paths (`_bmad/config.toml`); each one's bytes are `repo/<path>` in the Framework.
+    pub repo_files: Vec<String>,
     pub files_line: String,
     pub source: Option<Source>,
     pub cost_line: Option<String>,
@@ -351,7 +360,8 @@ pub fn hats(method: &Method, lead_id: &str, members: &[(String, String)]) -> (Ve
     (hats, missing)
 }
 
-/// Reads a Framework folder from disk and checks it (hidden entries skipped, links refused).
+/// Reads a Framework folder from disk and checks it (hidden entries skipped, except under `repo/`,
+/// whose files go into a repo as they are; links refused).
 pub fn check_dir(dir: &Path) -> Result<Method, Vec<String>> {
     let mut files = BTreeMap::new();
     let mut problems = Vec::new();
@@ -359,10 +369,61 @@ pub fn check_dir(dir: &Path) -> Result<Method, Vec<String>> {
         return Err(vec![format!("{} is not a folder", dir.display())]);
     }
     packs::read_dir_into(dir, dir, &mut files, &mut problems);
+    let repo = dir.join(REPO_DIR);
+    if repo.is_dir() {
+        read_repo_dir(dir, &repo, &mut files, &mut problems);
+    }
     if !problems.is_empty() {
         return Err(problems.into_iter().map(|p| p.replace("in the pack", "in the Framework").replace("a pack holds", "a Framework holds")).collect());
     }
     check_files(&files)
+}
+
+/// Adds the hidden files under `repo/` that [`packs::read_dir_into`] skips (`_bmad/custom/.gitignore`),
+/// with the same rules: plain files only, no links, the same size and count caps.
+fn read_repo_dir(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => return problems.push(format!("can't read {}: {e}", dir.display())),
+    };
+    let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(rel) = path.strip_prefix(root) else { continue };
+        let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) => {
+                problems.push(format!("can't read {rel}: {e}"));
+                continue;
+            }
+        };
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            read_repo_dir(root, &path, files, problems);
+        } else if files.contains_key(&rel) || !rel.split('/').any(|s| s.starts_with('.')) {
+            // Read (or refused) already by read_dir_into.
+        } else if meta.file_type().is_symlink() {
+            problems.push(format!("{rel} is a link; a Framework holds only plain files"));
+        } else if files.len() >= packs::MAX_FILES {
+            problems.push(format!("more than {} files in the Framework", packs::MAX_FILES));
+            return;
+        } else if meta.len() as usize > packs::MAX_FILE_BYTES {
+            problems.push(format!("{rel} is over {} KB", packs::MAX_FILE_BYTES / 1024));
+        } else {
+            match std::fs::read(&path) {
+                Ok(b) => {
+                    files.insert(rel, b);
+                }
+                Err(e) => problems.push(format!("can't read {rel}: {e}")),
+            }
+        }
+    }
+}
+
+/// Whether the repo path `path` lies at or under the detect marker `marker` (`_bmad/`).
+pub fn under_marker(path: &str, marker: &str) -> bool {
+    let m = marker.trim_end_matches('/');
+    !m.is_empty() && (path == m || path.strip_prefix(m).is_some_and(|rest| rest.starts_with('/')))
 }
 
 /// What `kwnt pack check <dir>` prints for a Framework folder, and whether it passed.
@@ -613,6 +674,45 @@ pub fn check_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Method, Vec<Stri
         }
     }
 
+    // df7b: repo files. Each is a plain repo path under a detect marker, present under repo/, text,
+    // listed once; nothing else sits under repo/, and all of them fit MAX_REPO_FILES_BYTES.
+    let mut listed = HashSet::new();
+    let mut repo_bytes = 0usize;
+    for r in &file.repo_files {
+        if !plain_relative(r) || r.ends_with('/') {
+            p.push(format!("repo_files {r:?} must be a relative file path in the repo, without .."));
+            continue;
+        }
+        if !listed.insert(r.as_str()) {
+            p.push(format!("repo_files names {r} twice"));
+            continue;
+        }
+        if !file.detect.iter().any(|d| under_marker(r, d)) {
+            p.push(format!("repo_files {r} isn't under one of the Framework's detect markers ({})", file.detect.join(", ")));
+        }
+        let Some(bytes) = files.get(&format!("{REPO_DIR}/{r}")) else {
+            p.push(format!("repo_files {r} is missing: add it as {REPO_DIR}/{r}"));
+            continue;
+        };
+        repo_bytes += bytes.len();
+        match std::str::from_utf8(bytes) {
+            Err(_) => p.push(format!("{REPO_DIR}/{r} is not UTF-8 text")),
+            Ok(t) if crate::import::scrub::scrub_text(t).1 > 0 => p.push(format!("{REPO_DIR}/{r} has what looks like a key, token or password; take it out")),
+            Ok(_) => {}
+        }
+    }
+    if repo_bytes > MAX_REPO_FILES_BYTES {
+        p.push(format!("repo_files come to {repo_bytes} bytes; together they must fit {} KB", MAX_REPO_FILES_BYTES / 1024));
+    }
+    let prefix = format!("{REPO_DIR}/");
+    for path in files.keys() {
+        if let Some(r) = path.strip_prefix(&prefix) {
+            if !listed.contains(r) {
+                p.push(format!("{path} isn't listed in repo_files; list it or take it out"));
+            }
+        }
+    }
+
     // Source.
     if let Some(src) = &file.source {
         if src.license.trim().is_empty() {
@@ -647,6 +747,7 @@ pub fn check_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Method, Vec<Stri
         stages,
         tracks: file.tracks,
         detect: file.detect,
+        repo_files: file.repo_files,
         files_line: file.files_line.trim().to_string(),
         source: file.source,
         cost_line: file.cost_line,

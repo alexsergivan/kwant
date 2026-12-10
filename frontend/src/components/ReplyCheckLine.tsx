@@ -10,8 +10,8 @@ export const ReplyCheckLine: React.FC<{ outcome: ReplyOutcome | null; onDetails:
   const text = checkLine(outcome);
   if (!text) return null;
   return (
-    <p data-reply-check={outcome!.kind} className="mt-1.5 flex max-w-full min-w-0 items-start gap-1.5 text-xs leading-5 text-zinc-400">
-      <CircleAlert size={13} aria-hidden="true" className={`mt-[3px] shrink-0 ${outcome!.kind === 'failed' ? 'text-rose-300' : 'text-amber-300'}`} />
+    <p data-reply-check={outcome!.kind} className="mt-1.5 flex max-w-full min-w-0 items-start gap-1.5 text-meta leading-5 text-zinc-400">
+      <CircleAlert size={13} aria-hidden="true" className={`mt-[3px] shrink-0 ${outcome!.kind === 'failed' ? 'text-bad' : 'text-warn'}`} />
       <span className="min-w-0 break-words">
         {text}{' '}
         <button
