@@ -1,12 +1,14 @@
 //! pa12 L6 (autonomy/pocket-apps/pa12/L6/brief.md, plan.md section 5): the limits and caps of a
 //! made pocket, one test per row of section 5's table that L6 owns or relies on: 60 guests at
-//! most; one bucket per pocket (60 a second, burst 120) beside each guest's own, for guests and
-//! the host alike; 3,000 rows per pocket; a 512 KB kit state (409 `full`, nothing saved); and one
+//! most; one bucket per pocket (60 a second, burst 120) beside each guest's own, for the guests
+//! together, and a lane of the host's own (10 a second, burst 20: made-host-lane, pa12 R2 DS1);
+//! a fair share of that bucket per guest key while it is low (made-guest-share, pa12 R2 DS2);
+//! 3,000 rows per pocket; a 512 KB kit state (409 `full`, nothing saved); and one
 //! viewer's view of at most 64 KB, a list of at most its newest 200 rows, with true counts.
 //!
-//! The bucket is tested on the limiter with a fixed clock, so no test depends on how fast CI
-//! runs; the HTTP tests empty a pocket's bucket with a clock 30 s ahead, which keeps it empty
-//! for the request that follows.
+//! The buckets are tested on the limiter with a fixed clock, so no test depends on how fast CI
+//! runs; the HTTP tests empty a pocket's bucket (or its host lane) with a clock 30 s ahead, which
+//! keeps it empty for the request that follows.
 
 use axum::{
     body::{to_bytes, Body},
@@ -21,9 +23,10 @@ use kwnt::{
     pocket::{
         self, guest,
         kits::{Kit, KitCtx, KitError, Player, Viewer},
-        limits::{Limits, POCKET_ACTIONS_BURST, POCKET_ACTIONS_PER_SEC, POCKET_BUSY},
+        limits::{Limits, BIG_SCREEN_KEY, HOST_ACTIONS_BURST, HOST_ACTIONS_PER_SEC, POCKET_ACTIONS_BURST, POCKET_ACTIONS_PER_SEC, POCKET_BUSY, SHARE_LOW},
         listener,
         made::{
+            dry_run,
             spec::{MAX_POCKET_ROWS, MAX_STATE_BYTES, MAX_VIEW_BYTES, MAX_VIEW_ROWS, ROWS_FULL, STATE_FULL},
             Made,
         },
@@ -166,6 +169,14 @@ fn empty_bucket(t: &T, code: &str) {
     }
 }
 
+/// Empties `code`'s host lane the same way.
+fn empty_host_lane(t: &T, code: &str) {
+    let later = Instant::now() + Duration::from_secs(30);
+    for _ in 0..(HOST_ACTIONS_BURST as usize + 1) {
+        t.state.pocket.limits.host_action_at(code, later);
+    }
+}
+
 fn small_spec() -> Value {
     json!({
         "format": "made/1",
@@ -234,11 +245,13 @@ fn the_pocket_bucket_holds_60_guests_at_10_a_second_to_60_a_second() {
     assert!(l.pocket_action_at("C", t0 + Duration::from_millis(70)), "the pocket still has tokens");
 }
 
-/// The server uses the pocket bucket for every made action, guests' and the host's, with the
-/// per-guest limit's 429 `slow_down` but its own sentence (the room is busy); nothing is saved. Another made pocket, and any other kit's
-/// pocket, is not held back by it.
+/// The server makes every guest action of a made pocket take from the pocket bucket, with the
+/// per-guest limit's 429 `slow_down` but its own sentence (the room is busy); nothing refused is
+/// saved. The host (its link and the person's card) is in its own lane, so a room that has spent
+/// the bucket still leaves the host in control. Another made pocket, and any other kit's pocket,
+/// is not held back by it.
 #[tokio::test]
-async fn a_made_pocket_out_of_actions_says_slow_down_to_guests_and_the_host_and_keeps_nothing() {
+async fn a_made_pocket_out_of_actions_says_slow_down_to_guests_and_the_host_keeps_its_own_lane() {
     let t = setup(true).await;
     let (code, host) = made(&t, small_spec()).await;
     let (other, _) = made(&t, small_spec()).await;
@@ -252,14 +265,16 @@ async fn a_made_pocket_out_of_actions_says_slow_down_to_guests_and_the_host_and_
     let r = act(&t, &code, &ana, "put", json!({ "collection": "shelf", "values": { "title": "Ulysses" } })).await;
     assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down"), Some(POCKET_BUSY)), "{}", r.body);
     assert_eq!(POCKET_BUSY, "Lots of taps at once. Try again in a moment.");
+    // The guests' bucket is still empty: the host's put and the person's card lock go through
     empty_bucket(&t, &code);
     let r = host_act(&t, &code, &host, "put", json!({ "collection": "shelf", "values": { "title": "Beloved" } })).await;
-    assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down"), Some(POCKET_BUSY)), "the host too: {}", r.body);
-    empty_bucket(&t, &code);
+    assert_eq!(r.status, StatusCode::OK, "the host has its own lane: {}", r.body);
     let r = send(&t.main, "POST", &format!("/api/pockets/{code}/action"), Some(json!({ "name": "lock", "body": { "collection": "shelf" } })), &local()).await;
-    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "the person's card too: {}", r.body);
+    assert_eq!(r.status, StatusCode::OK, "the person's card is the host too: {}", r.body);
+    let r = act(&t, &code, &ana, "put", json!({ "collection": "shelf", "values": { "title": "Ulysses" } })).await;
+    assert_eq!((r.status, r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some(POCKET_BUSY)), "the host's lane gave the guests nothing: {}", r.body);
     let v = host_view(&t, &code, &host).await;
-    assert_eq!((v["collections"]["shelf"]["count"].as_u64(), v["collections"]["shelf"]["locked"].as_bool()), (Some(1), Some(false)), "nothing refused was kept");
+    assert_eq!((v["collections"]["shelf"]["count"].as_u64(), v["collections"]["shelf"]["locked"].as_bool()), (Some(2), Some(true)), "Emma and the host's Beloved, locked; no Ulysses");
 
     // Another made pocket has its own bucket
     let r = act(&t, &other, &ben, "put", json!({ "collection": "shelf", "values": { "title": "Emma" } })).await;
@@ -273,6 +288,213 @@ async fn a_made_pocket_out_of_actions_says_slow_down_to_guests_and_the_host_and_
     empty_bucket(&t, &tap);
     let r = act(&t, &tap, &cy, "tap", json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "a test-kit pocket ignores the made bucket: {}", r.body);
+}
+
+/// made-host-lane: the host's own lane holds 20 at once, then 10 a second; past it the host gets
+/// the same 429 `slow_down` and POCKET_BUSY, and nothing is kept. The host link and the person's
+/// card share it; the guests don't, and their bucket is untouched by it.
+#[tokio::test]
+async fn a_host_past_its_own_20_gets_slow_down_and_nothing_is_kept() {
+    assert_eq!((HOST_ACTIONS_BURST, HOST_ACTIONS_PER_SEC), (20.0, 10.0));
+    let t = setup(true).await;
+    let (code, host) = made(&t, small_spec()).await;
+    let (_, ana) = joined(&t, &code, "Ana").await;
+
+    empty_host_lane(&t, &code);
+    let r = host_act(&t, &code, &host, "put", json!({ "collection": "shelf", "values": { "title": "Beloved" } })).await;
+    assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down"), Some(POCKET_BUSY)), "{}", r.body);
+    let r = send(&t.main, "POST", &format!("/api/pockets/{code}/action"), Some(json!({ "name": "lock", "body": { "collection": "shelf" } })), &local()).await;
+    assert_eq!((r.status, r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some(POCKET_BUSY)), "the person's card shares the host's lane: {}", r.body);
+    let r = act(&t, &code, &ana, "put", json!({ "collection": "shelf", "values": { "title": "Emma" } })).await;
+    assert_eq!(r.status, StatusCode::OK, "a guest doesn't wait on the host's lane: {}", r.body);
+    let v = host_view(&t, &code, &host).await;
+    assert_eq!((v["collections"]["shelf"]["count"].as_u64(), v["collections"]["shelf"]["locked"].as_bool()), (Some(1), Some(false)), "only Ana's Emma; nothing the host was refused");
+
+    // Over HTTP at full speed: the 20 burst goes through, then the lane refills at 10 a second
+    // (so a slow machine may get a few more); far fewer than the 120 of the guests' bucket
+    let (code, host) = made(&t, small_spec()).await;
+    let mut ok = 0;
+    for i in 0..40 {
+        let r = host_act(&t, &code, &host, "put", json!({ "collection": "shelf", "values": { "title": format!("Book {i}") } })).await;
+        if r.status == StatusCode::TOO_MANY_REQUESTS {
+            assert_eq!(r.body["message"].as_str(), Some(POCKET_BUSY), "{}", r.body);
+            break;
+        }
+        assert_eq!(r.status, StatusCode::OK, "put {i}: {}", r.body);
+        ok += 1;
+    }
+    assert!((20..40).contains(&ok), "the host's 21st-or-so action in a rush waits: {ok} went through");
+}
+
+/// made-host-lane on the limiter: 20 at once, one back every 100 ms, full again after 2 s; one
+/// lane per pocket; and the host's lane and the guests' bucket never take from each other.
+#[test]
+fn the_host_lane_refills_at_10_a_second_per_pocket_apart_from_the_guests() {
+    let l = Limits::default();
+    let t0 = Instant::now();
+    assert!((0..20).all(|_| l.host_action_at("A", t0)), "a burst of 20");
+    assert!(!l.host_action_at("A", t0), "the 21st at once waits");
+    assert!(!l.host_action_at("A", t0 + Duration::from_millis(50)), "not yet half a token");
+    assert!(l.host_action_at("A", t0 + Duration::from_millis(100)), "one back after 100 ms");
+    assert!(!l.host_action_at("A", t0 + Duration::from_millis(100)));
+    let t2 = t0 + Duration::from_millis(2_100);
+    assert_eq!((0..30).filter(|_| l.host_action_at("A", t2)).count(), 20, "full again, and never past 20");
+    // 10 a second, held: one every 100 ms always goes through
+    assert!((1..=50u64).all(|i| l.host_action_at("A", t2 + Duration::from_millis(i * 100))));
+
+    // Pocket A's lane doesn't touch pocket B's
+    assert!((0..20).all(|_| l.host_action_at("B", t0)) && !l.host_action_at("B", t0), "B has its own 20");
+
+    // The guests' bucket and the host's lane are apart, both ways
+    let l = Limits::default();
+    assert!((0..120).all(|_| l.pocket_action_at("C", t0)) && !l.pocket_action_at("C", t0), "the guests spend their 120");
+    assert!((0..20).all(|_| l.host_action_at("C", t0)), "the host still has its 20");
+    assert!((0..20).all(|_| l.host_action_at("D", t0)) && !l.host_action_at("D", t0), "D's host spends its 20");
+    assert!((0..120).all(|_| l.pocket_action_at("D", t0)), "and D's guests keep their 120");
+    // 60 guests at 10 a second all the while: the host's one tap a second always goes through
+    let l = Limits::default();
+    for slot in 0..50u64 {
+        for g in 0..60u64 {
+            let now = t0 + Duration::from_millis(slot * 100 + g);
+            l.pocket_action_at("E", now);
+        }
+        if slot % 10 == 5 {
+            assert!(l.host_action_at("E", t0 + Duration::from_millis(slot * 100 + 30)), "the host's tap at slot {slot}");
+        }
+    }
+}
+
+/// made-guest-share (pa12 R2 DS2, "one IP, seven names, 70/s"): seven guests at their own limit
+/// of 10 a second (70 a second together, more than the pocket's 60) and one light guest at 1 a
+/// second, for 20 s on the limiter, in the order the server checks. Every action of the light
+/// guest goes through; the busy ones meet `POCKET_BUSY` once the bucket is low, and settle at
+/// about their fair share, so the room still gets the pocket's whole 60 a second.
+#[test]
+fn seven_busy_guests_never_lock_out_a_light_one() {
+    assert_eq!(SHARE_LOW, POCKET_ACTIONS_BURST / 4.0);
+    let l = Limits::default();
+    let t0 = Instant::now();
+    let (mut busy_ok, mut busy_refused, mut light_ok) = (0usize, 0usize, 0usize);
+    for slot in 0..200u64 {
+        for g in 0..7u64 {
+            let now = t0 + Duration::from_millis(slot * 100 + g);
+            let guest = format!("busy{g}");
+            assert!(l.action_at("A", &guest, now), "10 a second is within each guest's own limit");
+            if l.guest_pocket_action_at("A", &guest, now) {
+                busy_ok += 1;
+            } else {
+                busy_refused += 1;
+            }
+        }
+        if slot % 10 == 3 {
+            let now = t0 + Duration::from_millis(slot * 100 + 50);
+            assert!(l.action_at("A", "light", now));
+            assert!(l.guest_pocket_action_at("A", "light", now), "the light guest's action at {} ms", slot * 100 + 50);
+            light_ok += 1;
+        }
+    }
+    assert_eq!(light_ok, 20);
+    assert!(busy_refused > 0, "the busy guests meet the pocket's limit");
+    // 120 at once plus 60 a second for ~20 s, less the light guest's 20 and the quarter kept back
+    let total = busy_ok + light_ok;
+    assert!((1_250..=1_320).contains(&total), "the room still gets about 60 a second: {total} in 20 s ({busy_refused} refused)");
+    // Each busy guest got about the same: nobody is starved, nobody hogs
+    let l2 = Limits::default();
+    let mut per = [0usize; 7];
+    for slot in 0..200u64 {
+        for (g, n) in per.iter_mut().enumerate() {
+            let now = t0 + Duration::from_millis(slot * 100 + g as u64);
+            if l2.guest_pocket_action_at("A", &format!("busy{g}"), now) {
+                *n += 1;
+            }
+        }
+    }
+    let (lo, hi) = (*per.iter().min().unwrap(), *per.iter().max().unwrap());
+    assert!(hi - lo <= 40, "the busy guests share alike: {per:?}");
+}
+
+/// made-guest-share: one guest alone at 10 a second is never refused, nor is any guest of a room
+/// where everyone keeps to its share; and the share counts only the guests active in the last
+/// few seconds, so a room that went quiet doesn't shrink the share of the guest still playing.
+#[test]
+fn a_lone_guest_at_10_a_second_is_never_refused() {
+    let l = Limits::default();
+    let t0 = Instant::now();
+    for i in 0..300u64 {
+        let now = t0 + Duration::from_millis(i * 100);
+        assert!(l.action_at("A", "ana", now) && l.guest_pocket_action_at("A", "ana", now), "action {i}");
+    }
+    // Six guests at 10 a second each (60 a second: the pocket's own rate): nobody is refused
+    let l = Limits::default();
+    for slot in 0..200u64 {
+        for g in 0..6u64 {
+            let now = t0 + Duration::from_millis(slot * 100 + g);
+            assert!(l.guest_pocket_action_at("B", &format!("g{g}"), now), "guest {g} at slot {slot}");
+        }
+    }
+    // Seven busy guests empty the bucket and leave; 6 s later the one left plays at 10 a second
+    let l = Limits::default();
+    for slot in 0..100u64 {
+        for g in 0..7u64 {
+            l.guest_pocket_action_at("C", &format!("busy{g}"), t0 + Duration::from_millis(slot * 100 + g));
+        }
+    }
+    let t1 = t0 + Duration::from_secs(16);
+    for i in 0..100u64 {
+        let now = t1 + Duration::from_millis(i * 100);
+        assert!(l.guest_pocket_action_at("C", "busy0", now), "the guest still playing, action {i}");
+    }
+}
+
+/// made-guest-share at the server: a guest far above its share of a low bucket gets the same
+/// 429 `slow_down` with `POCKET_BUSY` as an empty bucket gives, while another guest of the same
+/// pocket still goes through. Driven with a clock 30 s ahead, as `empty_bucket` is.
+#[tokio::test]
+async fn a_guest_above_its_share_of_a_low_bucket_says_slow_down_and_a_light_guest_goes_through() {
+    let t = setup(true).await;
+    let (code, host) = made(&t, small_spec()).await;
+    let (ana_id, ana) = joined(&t, &code, "Ana").await;
+    let (_, ben) = joined(&t, &code, "Ben").await;
+    let later = Instant::now() + Duration::from_secs(30);
+    // Ana alone takes 100 at once: her recent rate is 50 a second, and the bucket is down to 20
+    assert!((0..100).all(|_| t.state.pocket.limits.guest_pocket_action_at(&code, &ana_id, later)));
+    let r = act(&t, &code, &ben, "put", json!({ "collection": "shelf", "values": { "title": "Emma" } })).await;
+    assert_eq!(r.status, StatusCode::OK, "Ben is under his share: {}", r.body);
+    let r = act(&t, &code, &ana, "put", json!({ "collection": "shelf", "values": { "title": "Ulysses" } })).await;
+    assert_eq!((r.status, r.body["error"].as_str(), r.body["message"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("slow_down"), Some(POCKET_BUSY)), "{}", r.body);
+    let v = host_view(&t, &code, &host).await;
+    assert_eq!(v["collections"]["shelf"]["count"].as_u64(), Some(1), "Ben's Emma only; nothing refused is saved");
+    // The big screen has a share of its own, apart from any guest
+    assert!(t.state.pocket.limits.guest_pocket_action_at(&code, BIG_SCREEN_KEY, later));
+}
+
+/// A test-kit pocket's host is never held by the made host lane (other kits keep only the
+/// per-guest limit, and the host has none).
+#[tokio::test]
+async fn a_pocket_of_another_kit_never_meets_the_host_lane() {
+    let t = setup(true).await;
+    let r = send(&t.main, "POST", "/api/pockets", Some(json!({ "kit": "test", "spec": { "title": "Taps" } })), &local()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let tap = r.body["pocket"]["code"].as_str().unwrap().to_string();
+    let host = r.body["host_key"].as_str().unwrap().to_string();
+    empty_host_lane(&t, &tap);
+    for i in 0..(HOST_ACTIONS_BURST as usize + 5) {
+        let r = host_act(&t, &tap, &host, "advance", json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "advance {i}: {}", r.body);
+    }
+}
+
+/// The server's own dry run (`pocket_make check`) sends its host actions as fast as the machine
+/// goes: a spec with 40 steps (40 `step`s plus the rest) still passes, so the host lane never
+/// fails a check.
+#[tokio::test]
+async fn a_dry_run_with_more_host_actions_than_the_lane_holds_still_passes() {
+    let t = setup(true).await;
+    let mut spec = small_spec();
+    spec["steps"] = Value::Array((1..=40).map(|i| json!({ "say": format!("Round {i}") })).collect());
+    assert_eq!(Made.validate_spec(&spec), Ok(()));
+    let done = dry_run::run(&t.state, &spec).await.expect("the dry run passes");
+    assert!(done.iter().any(|d| d == "step"), "{done:?}");
 }
 
 /// Spec for the row cap: a guest_many shelf, and an answer action into a server collection.
@@ -356,15 +578,22 @@ fn big_values(n: usize) -> Value {
 /// Plan section 5, kit state: an action that would leave the serialized state over 512 KB gets a
 /// 409 `full` with one sentence and nothing of it is saved; actions that fit still work. Over
 /// HTTP, so the state checked is the one the core saved. The host's view of that state (some
-/// 500 KB of rows) is cut to 64 KB with true counts.
+/// 500 KB of rows) is cut to 64 KB with true counts. Filling it takes some 85 host puts, more than
+/// the host's lane holds at once (20, back at 10 a second), so the test waits for the lane to
+/// fill again before each 20th put: production limits unchanged, and a slower machine only means
+/// more tokens, never fewer.
 #[tokio::test]
 async fn a_state_over_512_kb_is_409_full_and_nothing_is_saved() {
     let t = setup(true).await;
     let spec = big_spec();
     assert_eq!(Made.validate_spec(&spec), Ok(()));
     let (code, host) = made(&t, spec).await;
+    let refill = Duration::from_secs_f64(HOST_ACTIONS_BURST / HOST_ACTIONS_PER_SEC) + Duration::from_millis(100);
     let mut refused_at = None;
     for i in 0..100 {
+        if i > 0 && i % (HOST_ACTIONS_BURST as usize) == 0 {
+            tokio::time::sleep(refill).await;
+        }
         let coll = if i < 50 { "big1" } else { "big2" };
         let r = host_act(&t, &code, &host, "put", json!({ "collection": coll, "values": big_values(i) })).await;
         if r.status == StatusCode::CONFLICT {

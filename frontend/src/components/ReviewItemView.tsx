@@ -31,7 +31,7 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import { type InboxItem, type ReviewItem, type HeldAction, type HeldStatus, type InboxCriterion, BEING_CHECKED_LINE, InboxError, approveState, inboxApi, isBeingChecked, reviewWord } from '../api/inbox';
+import { type InboxItem, type ReviewItem, type HeldAction, type HeldStatus, type InboxCriterion, BEING_CHECKED_LINE, RECHECKING_LINE, InboxError, approveState, filesText, inboxApi, isBeingChecked, isRechecking, reviewWord } from '../api/inbox';
 import { AwayError } from '../away';
 import { LOOKS_GOOD, noChecksSet, redoLabel, redoTitle, rollbackShown as rollbackFor } from '../doneAway';
 import { type Checkpoint, type RestorePreview, MissionError, RESTORE_ACTION_LABELS, conflictText, missionsApi, newIdempotencyKey, restoreErrorText } from '../missions';
@@ -62,6 +62,7 @@ import {
   stepDownText,
   tailLines,
   validReviewItem,
+  verdictLine,
 } from '../reviewItem';
 
 export type { ReviewDone, ReviewEntry } from '../reviewItem';
@@ -207,8 +208,21 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
   const [busy, setBusy] = useState<null | 'approve' | 'send' | 'check'>(null);
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'bad' | 'info'; undo?: string | null; copy?: string | null } | null>(null);
   const [done, setDone] = useState(false);
-  /** A stale 409 seen here, until the parent's copy of the item carries `stale` (drawn once either way, V1-4). */
-  const [staleHere, setStaleHere] = useState<string[] | null>(null);
+  /** A stale 409 (or Check again) seen here, until the parent's copy of the item carries `stale` (drawn once either way). */
+  const [staleHere, setStaleHere] = useState<{ paths: string[]; rechecking: boolean } | null>(null);
+  /** Files changed after the check: Looks good waits for a fresh verdict (approve-clears-itself part B 4). */
+  const staleNow = !!item.stale || !!staleHere || isRechecking(item);
+  // The parent's copy has caught up and carries neither: the server moved on (a new verdict, or a re-check whose
+  // fresh snapshot failed and kept the old verdict id), so the local copy goes too (approve-clears-itself part A).
+  const staleSeenOn = useRef<typeof item | null>(null);
+  useEffect(() => {
+    if (!staleHere) return;
+    if (staleSeenOn.current === null) staleSeenOn.current = item;
+    else if (item !== staleSeenOn.current && !item.stale && !isRechecking(item)) {
+      staleSeenOn.current = null;
+      setStaleHere(null);
+    }
+  }, [item, staleHere]);
   const [sendOpen, setSendOpen] = useState(false);
   const [note, setNote] = useState('');
   const [sendErr, setSendErr] = useState<string | null>(null);
@@ -231,7 +245,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
     (r: ReviewDone, tone: 'ok' | 'bad' | 'info', extra: { undo?: string | null; copy?: string | null } = {}) => {
       setDone(r.kind !== 'stale');
       // A stale approve is shown by the stale box below, not a second notice saying the same (V1-4).
-      if (r.kind === 'stale') setStaleHere(r.paths ?? []);
+      if (r.kind === 'stale') setStaleHere({ paths: r.paths ?? [], rechecking: !!r.rechecking });
       else setNotice({ text: r.text, tone, ...extra });
       onDone(r);
     },
@@ -271,7 +285,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 
   // ---- Approve ----
   const approve = async () => {
-    if (inFlight.current || done) return;
+    // Files changed after the check: Looks good is hidden until a fresh verdict, and A does nothing (part B 4).
+    if (inFlight.current || done || staleNow) return;
     if (blocked) {
       firstDenyRef.current?.focus();
       return;
@@ -286,11 +301,14 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       finish({ kind: 'approved', text: okText, task_id: item.task_id }, 'ok');
     } catch (e) {
       if (e instanceof InboxError && e.stale) {
-        // The paths go in the stale box and the list row, not in this text (the Inbox status line), V1-4.
-        const text = doneView
-          ? `Couldn’t save “${doneView.title}”. It’s back in Failed or stuck, and nothing was saved.`
-          : `Couldn’t approve “${item.title}”. It’s back in Failed or stuck, and nothing was approved.`;
-        finish({ kind: 'stale', text, task_id: item.task_id, paths: e.paths }, 'bad');
+        // approve-clears-itself part B: said once, in this pane's box; the task stays in Review, so nothing here
+        // says it went anywhere else. `text` is for the record only: the Inbox shows no status line for it.
+        const text = doneView ? 'Not saved: files changed after its check.' : 'Not approved: files changed after its check.';
+        finish({ kind: 'stale', text, task_id: item.task_id, paths: e.paths, rechecking: e.rechecking }, 'bad');
+      } else if (e instanceof InboxError && e.superseded) {
+        // The re-check already finished: the Inbox reloads and this pane shows the newer verdict.
+        setStaleHere(null);
+        onDone({ kind: 'refresh', text: 'It has a newer check.', task_id: item.task_id });
       } else {
         const why = e instanceof Error ? e.message.replace(/\.$/, '') : 'Something went wrong';
         setNotice({
@@ -311,8 +329,17 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
     setBusy('check');
     setNotice(null);
     try {
-      await api.runChecks(item.task_id);
-      setNotice({ text: 'Checking again. When the checks pass it goes back to To review.', tone: 'info' });
+      const r = await api.runChecks(item.task_id);
+      const paths = item.stale?.paths ?? staleHere?.paths ?? [];
+      if ((r as { rechecking?: boolean } | null)?.rechecking === true) {
+        // The box turns into the calm "checking again" line; no second notice says the same.
+        setStaleHere({ paths, rechecking: true });
+        onDone({ kind: 'stale', text: 'Checking again.', task_id: item.task_id, paths, rechecking: true });
+      } else {
+        // Nothing to re-check (the work didn't change, or it already left review): the reply is final; reload.
+        setStaleHere(null);
+        onDone({ kind: 'refresh', text: 'Checked.', task_id: item.task_id });
+      }
     } catch (e) {
       setNotice({ text: `Couldn’t run the checks. ${e instanceof Error ? e.message : ''}`.trim(), tone: 'bad' });
     } finally {
@@ -386,17 +413,21 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 
   const v = item.verdict;
   const checking = isBeingChecked(item);
-  const tone = checking ? BEING_CHECKED_TONE : VERDICT_TONE[v.result];
-  const stalePaths = item.stale ? item.stale.paths : staleHere;
+  const stalePaths = item.stale ? item.stale.paths : (staleHere?.paths ?? null);
+  // Part B 4: kwant checks again by itself (the server's flag, the 409's, or Check again here).
+  const rechecking = isRechecking(item) || !!staleHere?.rechecking;
+  const tone = rechecking || checking ? BEING_CHECKED_TONE : VERDICT_TONE[v.result];
   const VIcon = tone.icon;
-  const meta = checkerMeta(item);
-  const conf = confidenceText(v);
+  const meta = rechecking ? null : checkerMeta(item);
+  const why = verdictLine(v);
+  // Part B 5: "Needs you" and one plain line why; a line made here says the confidence, so the chip doesn't.
+  const conf = rechecking || (!why.ownWords && v.result === 'needs_you') ? null : confidenceText(v);
   const since = clock(item.in_review_since);
   const back = BACK_LABEL[entry];
   const lockAll = done || busy !== null;
   const changed = doneView ? doneView.changed : typeof item.changed === 'boolean' ? item.changed : null;
   const rollbackShown = rollbackFor(item, changed);
-  const showVerdict = checking || v.result !== 'none' || (!doneView && !checkBox);
+  const showVerdict = rechecking || checking || v.result !== 'none' || (!doneView && !checkBox);
   // The done layout (0.9.5 F) leaves out what has nothing to say: a low risk chip, no criteria, no evidence.
   const showRisk = !!item.risk.level && !(doneView && item.risk.level === 'low');
   const showCriteria = !doneView || (item.criteria.length > 0 && !doneView.hideCriteria);
@@ -460,15 +491,20 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 
       {/* Verdict */}
       {showVerdict && (
-        <div className={`rounded-2xl border px-4 py-3 space-y-1 ${tone.box}`} data-verdict={checking ? 'being_checked' : v.result}>
+        <div
+          className={`rounded-2xl border px-4 py-3 space-y-1 ${tone.box}`}
+          data-verdict={rechecking ? 'rechecking' : checking ? 'being_checked' : v.result}
+          role={rechecking ? 'status' : undefined}
+        >
           <p className="text-body font-semibold flex flex-wrap items-center gap-x-1.5">
             <VIcon size={17} className={tone.text} aria-hidden="true" />
-            <span className={tone.text}>{reviewWord(item)}</span>
+            <span className={tone.text}>{rechecking ? 'Checking again' : reviewWord(item)}</span>
             {conf && <span className="font-normal text-zinc-400">· {conf}</span>}
           </p>
           <p className="text-ui text-zinc-100 break-words" data-verdict-line>
-            {checking ? BEING_CHECKED_LINE : v.line}
+            {rechecking ? RECHECKING_LINE : checking ? BEING_CHECKED_LINE : why.text}
           </p>
+          {rechecking && stalePaths && stalePaths.length > 0 && <ChangedFiles paths={stalePaths} />}
           {meta && (
             <p className="flex items-start gap-1.5 text-meta text-zinc-400" data-checker-meta>
               <Eye size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -478,13 +514,14 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
         </div>
       )}
 
-      {/* Stale and approve_error, from the server */}
-      {stalePaths && (
-        <div className="rounded-xl border border-bad/30 bg-bad/[0.06] px-3 py-2 space-y-2" data-stale>
-          <p className="text-ui text-bad break-words">
-            <AlertTriangle size={14} className="inline -mt-0.5 mr-1" aria-hidden="true" />
-            Couldn’t approve: {item.title}. {stalePaths.length ? `${stalePaths.join(', ')} changed after its check.` : 'The work changed after its check.'}
+      {/* A refused approve (files changed after the check), said once, here (approve-clears-itself part B) */}
+      {stalePaths && !rechecking && (
+        <div className="rounded-xl border border-warn/30 bg-warn-soft/20 px-3 py-2 space-y-2" data-stale role="status">
+          <p className="text-ui text-zinc-100 break-words">
+            <AlertTriangle size={14} className="inline -mt-0.5 mr-1 text-warn" aria-hidden="true" />
+            Not approved yet: files changed after it was checked.
           </p>
+          {stalePaths.length > 0 && <ChangedFiles paths={stalePaths} />}
           <button type="button" onClick={() => void checkAgain()} disabled={lockAll} className={btnQuiet} data-check-again>
             {busy === 'check' ? <Loader2 size={14} className={spin} aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />} Check again
           </button>
@@ -517,6 +554,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
           </ol>
         )}
         <div className={phone ? 'grid grid-cols-2 gap-2' : 'flex flex-wrap items-center gap-2'}>
+          {/* Part B 4: no Looks good while files changed after the check; it comes back with the fresh verdict. */}
+          {!staleNow && (
           <button
             ref={approveRef}
             type="button"
@@ -530,6 +569,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
             {busy === 'approve' ? <Loader2 size={14} className={spin} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
             {busy === 'approve' ? 'Saving…' : LOOKS_GOOD}
           </button>
+          )}
           {phone && blocked && <BlockedLine id={`${uid}-blocked`} text={blocked} className="col-span-2" />}
           <button
             ref={sendBtnRef}
@@ -716,6 +756,47 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 };
 
 /** D7 "Being checked": neutral, a still icon (nothing spins, so reduced motion needs nothing). */
+/**
+ * approve-clears-itself part B 3: which files changed, at most two by name, then "and N more" with Show all.
+ * Paths come from the server and are shown as text only.
+ */
+const ChangedFiles: React.FC<{ paths: string[] }> = ({ paths }) => {
+  const [all, setAll] = useState(false);
+  const listId = useId();
+  const more = paths.length > 2;
+  return (
+    <div className="text-meta text-zinc-400 space-y-1 min-w-0" data-changed-files>
+      <p className="break-words">
+        Changed: {all ? `${paths.length} files` : <span className="font-mono text-zinc-300">{filesText(paths)}</span>}
+        {more && (
+          <>
+            {' '}
+            <button
+              type="button"
+              onClick={() => setAll((a) => !a)}
+              aria-expanded={all}
+              aria-controls={listId}
+              className="kw-focus rounded inline-flex items-center min-h-[44px] sm:min-h-0 text-sky-300 hover:text-sky-200 hover:underline underline-offset-2"
+              data-show-all-files
+            >
+              {all ? 'Show less' : 'Show all'}
+            </button>
+          </>
+        )}
+      </p>
+      {more && all && (
+        <ul id={listId} className="font-mono text-zinc-300 space-y-0.5 max-h-40 overflow-y-auto" data-all-files>
+          {paths.map((p) => (
+            <li key={p} className="break-all">
+              {p}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
 const BEING_CHECKED_TONE = { icon: Eye, text: 'text-zinc-200', box: 'border-hairline-strong bg-ink/[0.02]' } as const;
 
 const VERDICT_TONE = {

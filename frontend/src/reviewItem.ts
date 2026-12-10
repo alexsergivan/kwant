@@ -11,7 +11,8 @@ import { atClock, localClock } from './clock';
 
 /** What the item view hands back when an action is done (Pixel's pane removes the item, opens the next). */
 export interface ReviewDone {
-  kind: 'approved' | 'sent_back' | 'rolled_back' | 'stale';
+  /** refresh (approve-clears-itself): nothing happened here; the server has a newer word, so reload quietly. */
+  kind: 'approved' | 'sent_back' | 'rolled_back' | 'stale' | 'refresh';
   /** The status-line sentence, already worded. */
   text: string;
   task_id: string;
@@ -21,6 +22,8 @@ export interface ReviewDone {
   copy_task_id?: string | null;
   /** stale: the paths that changed after the check. */
   paths?: string[];
+  /** stale: the 409 said kwant is already checking again by itself (approve-clears-itself). */
+  rechecking?: boolean;
 }
 
 export type ReviewEntry = 'inbox' | 'board' | 'dev';
@@ -54,6 +57,27 @@ export function clock(iso: string | null | undefined, locale?: string, now: numb
 export function confidenceText(v: ReviewItem['verdict']): string | null {
   if (v.result === 'none' || !v.confidence) return null;
   return `${v.confidence} confidence`;
+}
+
+/** The server's verdict summary starts "Verifier: needs you." (verifier.rs `summary`): the box's word already says it. */
+const VERDICT_ECHO = /^\s*verifier:\s*(pass|fail|needs you)\.\s*/i;
+
+/** Why it needs the person, in one plain line, when the verifier said nothing beyond its verdict word. */
+const PLAIN_WHY: Record<'pass' | 'fail' | 'needs_you', (c: ReviewItem['verdict']['confidence']) => string> = {
+  pass: () => 'The verifier checked it and found nothing wrong.',
+  fail: () => 'The verifier found a problem with the work.',
+  needs_you: (c) => (c === 'low' ? 'The verifier couldn’t tell if this is right, so it’s your call.' : 'The verifier couldn’t decide this alone, so it’s your call.'),
+};
+
+/**
+ * approve-clears-itself part B 5: the verdict box's line, without repeating its own word. "Verifier: needs you."
+ * alone becomes one plain line that says why it needs the person; anything after the echo is kept as it is.
+ * `ownWords` is false when the line was made here (the box then leaves out "· low confidence", which it says).
+ */
+export function verdictLine(v: ReviewItem['verdict']): { text: string; ownWords: boolean } {
+  const rest = v.line.replace(VERDICT_ECHO, '').trim();
+  if (rest || v.result === 'none') return { text: rest || v.line, ownWords: true };
+  return { text: PLAIN_WHY[v.result](v.confidence), ownWords: false };
 }
 
 /**

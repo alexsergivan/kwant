@@ -1015,6 +1015,11 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 /// the body of an async fn on that path asks rustc to prove the turn's own future `Send` while
 /// it is still working that future out, which it can't (round 4, #1262). A plain fn's body isn't
 /// part of any future, so the cycle never forms.
+///
+/// handoff-after-signin: like any reply in a chat, the new turn's @mentions hand work on (a lead's
+/// "@PublishPrep, please upload Episode 9 now" after a sign-in's Done used to end there, because
+/// this turn never reached [`super::routes::run_handoffs`]). A delegation thread's turn doesn't:
+/// threads are one bot's own conversation, as for a late answer ([`super::questions`]).
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
@@ -1023,8 +1028,35 @@ pub(super) fn spawn_turn(
 ) {
     tokio::spawn(async move {
         let _job = job;
-        let _ = try_kwant_turn(&scope, &kwant, prompt, TurnOpts::default()).await;
+        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt.clone(), TurnOpts::default()).await else {
+            return;
+        };
+        if scope.thread_id.is_some() {
+            return;
+        }
+        let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
+        let asked = asked_besides_steps(&msgs).unwrap_or(prompt);
+        super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;
+        super::asks::consolidate(&scope).await;
     });
+}
+
+/// Whether `m` is the person's Done or Decline on a step card (`human_step_reply`), not something
+/// they asked.
+fn is_step_reply(m: &crate::db::models::Message) -> bool {
+    m.meta
+        .as_deref()
+        .and_then(|meta| serde_json::from_str::<Value>(meta).ok())
+        .is_some_and(|meta| meta["kind"] == "human_step_reply")
+}
+
+/// What a hand-off from a resumed turn passes on as the request (20b): what was asked in the chat,
+/// never the card's own "Done", which would become the teammate's task ("The user asked in the
+/// team channel: Done") and its title, so the teammate wouldn't know what was asked. `None` when
+/// nothing else was asked there.
+fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
+    let asked: Vec<crate::db::models::Message> = msgs.iter().filter(|m| !is_step_reply(m)).cloned().collect();
+    super::delegation::asked_text(&asked)
 }
 
 /// 22m: the person sent a file to `kwant` in `chat` ([`chat_key`]) while a turn of that bot waits
@@ -1088,6 +1120,41 @@ mod tests {
             "Ben needs you to enter the sign-in code for github.com in the browser panel, then it continues."
         );
         assert!(sign_in_reason(&"B".repeat(400), "sign_in", "x.com").chars().count() <= 300);
+    }
+
+    fn msg(role: &str, text: &str, meta: Option<&str>) -> crate::db::models::Message {
+        crate::db::models::Message {
+            id: uuid::Uuid::new_v4().to_string(),
+            channel_id: Some("team".into()),
+            direct_kwant_id: None,
+            sender_role: role.into(),
+            sender_id: role.into(),
+            text: text.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+            created_at: None,
+            thread_id: None,
+            meta: meta.map(String::from),
+            results: None,
+            reply_to_message_id: None,
+            reaction: None,
+            reply_to: None,
+        }
+    }
+
+    #[test]
+    fn a_hand_off_after_a_step_passes_on_what_was_asked_not_the_done() {
+        let done = r#"{"kind":"human_step_reply","human_step_id":"s1","status":"done"}"#;
+        let msgs = vec![
+            msg("user", "Publish episode 9 tonight", None),
+            msg("kwant", "Please sign in to RSS.com", None),
+            msg("user", "Done", Some(done)),
+        ];
+        assert_eq!(asked_besides_steps(&msgs).as_deref(), Some("Publish episode 9 tonight"));
+        // A bare Done isn't a greeting, so it wouldn't stop the hand-off: it would be its task
+        assert!(!super::super::routes::only_greets("Done"));
+        assert_eq!(asked_besides_steps(&msgs[1..]), None);
     }
 
     #[tokio::test]
