@@ -615,7 +615,7 @@ async fn each_folder_the_checks_refuse_gets_one_line() {
 
 // project-map-linked-deps -----------------------------------------------------------------------
 
-fn link<'a>(map: &'a Value, id: &str) -> Option<&'a Value> {
+fn link_opt<'a>(map: &'a Value, id: &str) -> Option<&'a Value> {
     map["deps"]["links"].as_array().unwrap().iter().find(|l| l["id"] == id)
 }
 
@@ -660,7 +660,7 @@ async fn a_linked_folders_own_manifests_reach_the_map_and_only_its_parts_use_the
     let map = w.get().await["map"].clone();
 
     // engine-core's own git dep: its folder on the line, its part uses it, no password kept
-    let pay = link(&map, "payments-sdk").expect("engine-core's dep is on the map");
+    let pay = link_opt(&map, "payments-sdk").expect("engine-core's dep is on the map");
     assert_eq!(pay["kind"], json!("git_repo"));
     assert_eq!(pay["where"], json!({"url": "github.com/you/payments-sdk", "ref": "v1", "copy_here": false}));
     assert_eq!(
@@ -669,11 +669,11 @@ async fn a_linked_folders_own_manifests_reach_the_map_and_only_its_parts_use_the
     );
     assert_eq!(pay["used_by"], json!(["core"]));
     // web-ui's, read from its git
-    let charts = link(&map, "charts").expect("web-ui's dep is on the map");
+    let charts = link_opt(&map, "charts").expect("web-ui's dep is on the map");
     assert_eq!((charts["declared_in"][0]["folder_id"].clone(), charts["used_by"].clone()), (json!("web-ui"), json!(["ui"])));
     // The repo's own link stays its own folder's; engine-core's path back into the repo is an arrow
-    assert_eq!(link(&map, "engine-core").unwrap()["used_by"], json!(["app"]));
-    assert!(link(&map, "app").is_none() && link(&map, "evil").is_none(), "{}", map["deps"]["links"]);
+    assert_eq!(link_opt(&map, "engine-core").unwrap()["used_by"], json!(["app"]));
+    assert!(link_opt(&map, "app").is_none() && link_opt(&map, "evil").is_none(), "{}", map["deps"]["links"]);
     assert!(map["deps"]["inside_links"].as_array().unwrap().iter().any(|i| i["folder_id"] == "engine-core" && i["note"] == deps::INTO_MAIN));
     // kwant's own flags reach a linked folder's part, from that folder's files
     let core = part(&map, "core").unwrap();
@@ -694,9 +694,9 @@ async fn a_linked_folders_own_manifests_reach_the_map_and_only_its_parts_use_the
     assert!(!is_error, "{line}");
     draw::after_turn(&w.state, &thread, None).await;
     let map = w.get().await["map"].clone();
-    assert!(link(&map, "payments-sdk").is_none(), "{}", map["deps"]["links"]);
-    assert!(link(&map, "charts").is_some(), "web-ui is still there");
-    let ec = link(&map, "engine-core").unwrap();
+    assert!(link_opt(&map, "payments-sdk").is_none(), "{}", map["deps"]["links"]);
+    assert!(link_opt(&map, "charts").is_some(), "web-ui is still there");
+    let ec = link_opt(&map, "engine-core").unwrap();
     assert_eq!((ec["can_add"].clone(), ec["why_not"].clone()), (json!(false), json!(linked::MISSING)));
 }
 
