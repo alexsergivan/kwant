@@ -185,6 +185,7 @@ import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApprova
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL } from './chatsTab';
+import { cardLines } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -4845,6 +4846,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         openedAt: page === 'chat' && !isChannel && selectedId ? { ...openedAt, [selectedId]: Date.now() } : openedAt,
       })
     : undefined;
+  // team-card-says-why: a team home's Stuck and Done cards say why, from the same lines the sidebar rows show.
+  const teamCardLines = cardLines(attention);
 
   // H3 + N3: the line under each held message of this space, keyed by the bubble's temp and saved ids.
   const tryAgainFor = (kwantId: string, name: string) => async (): Promise<string | void> => {
@@ -5239,6 +5242,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chat = (
         <ChatView
           spaceId={space.id}
+          cardLines={teamCardLines}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
           heldNotes={heldNotes}

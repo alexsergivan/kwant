@@ -3498,6 +3498,12 @@ async fn run_kwant_turn_inner(
             purpose: opts.purpose.clone(),
             every_call: opts.every_call,
         };
+        // project-map-linked (B2a): a team turn in its own folder also reads the folders the person
+        // linked to that team's Dev projects; kwant's tool checks refuse writing there
+        let linked_dirs = match (team_keys, &scope.workspace_dir) {
+            (Some((team_id, _)), Some(_)) => super::dev::map::linked::turn_dirs(state, &SpaceId::new(&target_kwant.space_id), team_id).await,
+            _ => Vec::new(),
+        };
         // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): inline, its
         // future (now with the chat's media sink) grew this turn's past the test thread's stack
         let mcp_turn = if opts.no_tools {
@@ -3513,6 +3519,11 @@ async fn run_kwant_turn_inner(
             ))
             .await
         };
+        if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
+            if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
+                session.linked = linked_dirs.clone();
+            }
+        }
         let mcp_ctx = mcp_turn.as_ref().map(|(ctx, _)| ctx.clone());
         // A turn where every call must ask but kwant can't see its calls runs with no tools at all
         let no_tools = opts.no_tools || (opts.every_call && mcp_ctx.is_none());
@@ -3624,6 +3635,8 @@ async fn run_kwant_turn_inner(
         // The reply's meta keeps the plan it was made with (`delivery_plan::META_KEY`)
         let delivery_meta = delivery.clone();
         let turn_input = TurnInput {
+            // Only a turn kwant checks gets them: nothing else would hold the bot to reading there
+            linked_dirs: if mcp_turn.is_some() { linked_dirs.clone() } else { Vec::new() },
             // The bot's own copy of the browser API, naming this chat (thread, channel or DM): a
             // CAPTCHA it meets is asked in the thread whose call met it. The same for every turn
             // of the thread, so the cached prompt tail doesn't change.
