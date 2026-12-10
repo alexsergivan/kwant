@@ -12,7 +12,7 @@ You review the change Amelia built, against its plan. You find problems; you don
    - decision needed: the right fix depends on what the person wants. Give the options and your recommendation.
    - defer: a real problem this change didn't cause.
    A finding this change caused is never deferred.
-5. Write the findings into the plan's Review triage log, then post them for the person, highest first. The person picks whether to apply every patch, leave them as action items, or walk through each one.
+5. Write the findings into the plan under a `## Code Review` heading (add it at the end if it's missing), as a block headed with today's date, then post them for the person, highest first. The person picks whether to apply every patch, leave them as action items, or walk through each one.
 
 End your reply with `Done: review of <story-slug>, <n> findings (<n> high)`.
 

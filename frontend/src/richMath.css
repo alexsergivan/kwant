@@ -1,0 +1,12 @@
+/* cb4 math in chat (Mira's design note): display math gets its own line and scrolls sideways when it's wider than
+   the reply, with room for the descenders of sums and integrals. Colour is always the text's own (errors included),
+   never KaTeX's red. KaTeX keeps its own size: a 1.05em override would be a sixth font size (tests/lookBudget). */
+.markdown-content .katex-display {
+  margin: 0.75rem 0;
+  padding: 0.25rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.markdown-content .katex-error {
+  color: inherit;
+}

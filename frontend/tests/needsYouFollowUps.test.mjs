@@ -77,7 +77,8 @@ test('(a) phone: the Inbox tab badge has a neutral tone (not amber) and App pick
   assert.equal(tabBar('neutral', 'new').querySelector('[data-tab="inbox"]').getAttribute('aria-label'), 'Inbox, 1 new');
   assert.equal(tabBar('amber').querySelector('[data-tab="inbox"]').getAttribute('aria-label'), 'Inbox, 1 waiting');
   assert.match(app, /const inboxAsk = realAskCount\(attention\) > 0;/);
-  assert.match(app, /id: 'inbox', label: 'Inbox'[^\n]*badgeTone: inboxAsk \? 'amber' : 'neutral', badgeNoun: inboxAsk \? undefined : 'new' \}/);
+  // new-look-phone-tabs: the Inbox tab is now Needs you, with the same count and tone rule
+  assert.match(app, /id: 'needs', label: NEEDS_YOU_LABEL[^\n]*badge: inboxCount, badgeTone: inboxAsk \? 'amber' : 'neutral', badgeNoun: inboxAsk \? undefined : 'new' \}/);
   assert.match(app, /onChat=\{page === 'chat'\}/);
 });
 

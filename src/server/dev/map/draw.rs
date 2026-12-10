@@ -10,6 +10,10 @@
 //! no parts); a turn that ends without a saved map leaves `{"kind":"draw_failed","why":…}` and
 //! keeps the old map. Either ending sends `dev_card {kind:"map", id:"map:<repo key>"}` (Ada's
 //! contract decision, brief.md).
+//!
+//! [`start`] is also how the third landed change since the last drawing redraws the map
+//! (project-map-cards, `update::after_landing`): `drawn.reason` is then `auto_redraw`,
+//! `drawn.after_changes` names those changes, and the start sends `dev_card` status `drawing`.
 
 use super::check::{self, MAX_FROM, MAX_SUMMARY};
 use super::deps::{self, Place, MAX_MANIFEST_BYTES};
@@ -81,8 +85,10 @@ pub struct Session {
     pub draw_id: String,
     /// The repo's folder on this machine, when it has one.
     pub root: Option<PathBuf>,
-    /// `first` or `by_hand`.
+    /// `first`, `by_hand` or `auto_redraw`.
     pub reason: String,
+    /// The landed changes an automatic redraw follows (`drawn.after_changes`), oldest first.
+    pub after_changes: Vec<String>,
     pub saves: usize,
     pub saved: bool,
     /// The project's linked folders (id, canonical path) still there when the drawing started:
@@ -126,7 +132,7 @@ pub fn card_id(repo_key: &str) -> String {
 }
 
 /// Sends `dev_card {kind:"map", id:"map:<repo key>", status}`: the Map tab re-reads on it.
-fn notify(state: &AppState, space_id: &str, repo_key: &str, status: &str) {
+pub(super) fn notify(state: &AppState, space_id: &str, repo_key: &str, status: &str) {
     let _ = state.event_sender.send(RuntimeEvent::DevCard { space_id: space_id.into(), id: card_id(repo_key), kind: "map".into(), status: status.into() });
 }
 
@@ -165,7 +171,7 @@ pub(super) async fn repo_row(state: &AppState, space: &SpaceId, q: &RepoQuery) -
     }
 }
 
-fn parse(text: Option<&str>) -> Value {
+pub(super) fn parse(text: Option<&str>) -> Value {
     text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null)
 }
 
@@ -251,26 +257,47 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
         Ok(r) => r,
         Err(r) => return r,
     };
-    let Some((team, lead)) = lead_for(&state, &space, &row).await else {
-        return coded(StatusCode::CONFLICT, "no_lead", "This space has no team lead to draw the map; add a team first.");
+    let (sp, key) = (space.as_str().to_string(), row.key.clone());
+    match start(&state, &space, &row, None).await {
+        Ok(Start::Started) => answer(&state, &sp, &key, StatusCode::ACCEPTED).await,
+        Ok(Start::Busy | Start::Failed) => answer(&state, &sp, &key, StatusCode::OK).await,
+        Ok(Start::NoLead) => coded(StatusCode::CONFLICT, "no_lead", "This space has no team lead to draw the map; add a team first."),
+        Err(e) => internal(e),
+    }
+}
+
+/// How [`start`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The drawing turn started (or, in tests, its ledger opened).
+    Started,
+    /// Another drawing holds the row; nothing happened.
+    Busy,
+    /// The space has no team lead.
+    NoLead,
+    /// It claimed the row but couldn't start; `stale` says why.
+    Failed,
+}
+
+/// Starts a drawing of `row` by its team lead. `after_changes`: an automatic redraw after
+/// those landed changes (project-map-cards, [`super::update::after_landing`]), whose `drawn` says
+/// `reason: "auto_redraw"` and lists them; `None` for a press.
+pub async fn start(state: &AppState, space: &SpaceId, row: &DevRepoRow, after_changes: Option<Vec<String>>) -> Result<Start, crate::db::DbError> {
+    let Some((team, lead)) = lead_for(state, space, row).await else {
+        return Ok(Start::NoLead);
     };
     let (sp, key) = (space.as_str().to_string(), row.key.clone());
-    let before = match state.db.project_map(&sp, &key).await {
-        Ok(m) => m,
-        Err(e) => return internal(e),
-    };
-    let root = folder_of(&row, Some(&team));
+    let before = state.db.project_map(&sp, &key).await?;
+    let root = folder_of(row, Some(&team));
     let linked_now: Vec<(String, PathBuf)> =
         state.db.linked_folders(space.as_str(), &row.key).await.unwrap_or_default().iter().filter_map(|l| linked::still_there(l).map(|p| (l.id.clone(), p))).collect();
     let draw_id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now();
     let retake = now - chrono::Duration::from_std(RETAKE_AFTER).unwrap_or_default();
     let stale = stale_drawing(&lead.id, now);
-    let empty = placeholder(project(&row, root.as_deref(), dirs::home_dir().as_deref()), parse(Some(&stale)));
-    match state.db.claim_project_map_draw(&sp, &key, &draw_id, &stale, &empty.to_string(), now, retake).await {
-        Ok(true) => {}
-        Ok(false) => return answer(&state, &sp, &key, StatusCode::OK).await,
-        Err(e) => return internal(e),
+    let empty = placeholder(project(row, root.as_deref(), dirs::home_dir().as_deref()), parse(Some(&stale)));
+    if !state.db.claim_project_map_draw(&sp, &key, &draw_id, &stale, &empty.to_string(), now, retake).await? {
+        return Ok(Start::Busy);
     }
     let fail = |why: &'static str| {
         let (state, sp, key, draw_id) = (state.clone(), sp.clone(), key.clone(), draw_id.clone());
@@ -278,7 +305,7 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
             if matches!(state.db.fail_project_map_draw(&sp, &key, &draw_id, why, Utc::now()).await, Ok(true)) {
                 notify(&state, &sp, &key, "failed");
             }
-            answer(&state, &sp, &key, StatusCode::OK).await
+            Ok(Start::Failed)
         }
     };
     if !matches!(state.db.take_dev_call(&sp).await, Ok(true)) {
@@ -294,7 +321,12 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
     };
     // A placeholder from a first press that failed has `drawn: null`: the next one is still the first
     let drawn_before = before.as_ref().is_some_and(|m| parse(m.map.as_deref())["drawn"].is_object());
-    let reason = if drawn_before { "by_hand" } else { "first" };
+    let reason = match (&after_changes, drawn_before) {
+        (_, false) => "first",
+        (Some(_), true) => "auto_redraw",
+        (None, true) => "by_hand",
+    };
+    let auto = after_changes.is_some();
     open(Session {
         space_id: sp.clone(),
         repo_key: key.clone(),
@@ -303,10 +335,15 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
         draw_id: draw_id.clone(),
         root: root.clone(),
         reason: reason.into(),
+        after_changes: after_changes.unwrap_or_default(),
         saves: 0,
         saved: false,
         linked: linked_now.clone(),
     });
+    // A press re-reads the answer it gets; an automatic redraw tells the Map tab itself
+    if auto {
+        notify(state, &sp, &key, "drawing");
+    }
     if !HOLD_TURNS.load(Ordering::SeqCst) {
         let text = prompt(&row.repo, root.as_deref(), &linked_now);
         let (state, thread_id) = (state.clone(), thread.id.clone());
@@ -315,7 +352,7 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
             after_turn(&state, &thread_id, result.err()).await;
         });
     }
-    answer(&state, &sp, &key, StatusCode::ACCEPTED).await
+    Ok(Start::Started)
 }
 
 /// `{map}` as GET shows it, with `status`.
@@ -360,6 +397,8 @@ async fn run_turn(state: &AppState, lead: &Kwant, thread_id: &str, prompt: Strin
     let mut opts = TurnOpts::default();
     opts.purpose = Some(MAP_PURPOSE.into());
     opts.quiet_finish = true;
+    // A failed drawing says so on the map (`after_turn`), and the Map tab offers Try again
+    opts.quiet_failure = true;
     tracing::info!(kwant_id = %lead.id, "dev: drawing a project map");
     tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, lead, prompt, opts)).await.unwrap_or_else(|_| Err("the drawing took longer than 15 minutes".into()))
 }
@@ -551,7 +590,7 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
         "version": VERSION,
         "project": project(&row, s.root.as_deref(), home.as_deref()),
         "drawn": {"at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "sha": read.sha, "by_bot_id": s.kwant_id,
-            "from": from, "reason": s.reason, "after_changes": []},
+            "from": from, "reason": s.reason, "after_changes": s.after_changes},
         "stale": null,
         "updates": [],
         "summary": summary,
