@@ -443,19 +443,54 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
   }
   await keep.close();
 
-  // The opening state, held: the pocket never answers.
-  {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  // The opening state, held: the pocket doesn't answer. The launcher says ready itself on first paint; after 15 s (the
+  // page clock, fast-forwarded) it shows the quiet "isn't answering" screen and keeps the frame; a late answer opens it.
+  for (const dark of [false, true]) {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: dark ? 'dark' : 'light' });
     await serve(ctx);
-    await ctx.route('https://pocket.localhost/**', () => {});
+    let release;
+    const held = new Promise((r) => (release = r));
+    await ctx.route('https://pocket.localhost/**', async (r) => {
+      await held;
+      // A late pocket: it says ready to the launcher, at its own origin, from its own frame.
+      r.fulfill({ status: 200, body: '<!doctype html><p>late pocket</p><script>parent.postMessage(JSON.stringify({eventType:"web_app_ready",eventData:""}),"https://kwant.si")</script>', headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "frame-ancestors https://kwant.si" } }).catch(() => {});
+    });
     const pg = await ctx.newPage();
+    await pg.addInitScript(() => {
+      window.__tg = [];
+      window.TelegramWebviewProxy = { postEvent: (t, d) => window.__tg.push([t, d]) };
+    });
+    await pg.clock.install();
     const start = `k1${b64('pocket.localhost/k7xq2m')}`;
-    await pg.goto(`https://kwant.si/tg/?tgWebAppStartParam=${start}${launch({ start })}`, { waitUntil: 'domcontentloaded' });
-    await pg.waitForTimeout(700);
-    const st = await pg.evaluate(() => ({ state: document.documentElement.getAttribute('data-state'), host: document.getElementById('host').textContent, op: getComputedStyle(document.querySelector('.st-opening')).opacity, role: document.querySelector('.st-opening').getAttribute('role') }));
-    if (st.state !== 'opening' || st.host !== 'pocket.localhost' || st.op !== '1' || st.role !== 'status') problems.push(`launcher-opening: ${JSON.stringify(st)}`);
-    await pg.screenshot({ path: path.join(out, 'launcher-opening-390-light.png') });
+    await pg.goto(`https://kwant.si/tg/?tgWebAppStartParam=${start}${launch({ start, dark })}`, { waitUntil: 'domcontentloaded' });
+    await pg.waitForFunction(() => document.documentElement.getAttribute('data-state') === 'opening' && window.__tg.length >= 4);
+    const ev = await pg.evaluate(() => window.__tg.map(([t]) => t));
+    if (ev.join() !== 'web_app_set_background_color,web_app_set_header_color,web_app_ready,web_app_expand') problems.push(`launcher-opening: first paint sent ${ev}`);
+    if (!dark) {
+      await pg.waitForTimeout(700);
+      const st = await pg.evaluate(() => ({ state: document.documentElement.getAttribute('data-state'), host: document.getElementById('host').textContent, op: getComputedStyle(document.querySelector('.st-opening')).opacity, role: document.querySelector('.st-opening').getAttribute('role') }));
+      if (st.state !== 'opening' || st.host !== 'pocket.localhost' || st.op !== '1' || st.role !== 'status') problems.push(`launcher-opening: ${JSON.stringify(st)}`);
+      await pg.screenshot({ path: path.join(out, 'launcher-opening-390-light.png') });
+      shots++;
+    }
+    await pg.clock.fastForward(14000);
+    if ((await pg.evaluate(() => document.documentElement.getAttribute('data-state'))) !== 'opening') problems.push('launcher-quiet: quiet before 15 s');
+    await pg.clock.fastForward(1100);
+    const file = `launcher-quiet-390-${dark ? 'dark' : 'light'}`;
+    const q = await pg.evaluate(() => ({ state: document.documentElement.getAttribute('data-state'), text: document.querySelector('.st-quiet').innerText, vis: getComputedStyle(document.querySelector('.st-quiet')).display, role: document.querySelector('.st-quiet').getAttribute('role'), frames: document.querySelectorAll('iframe').length, sw: document.documentElement.scrollWidth, ready: window.__tg.filter(([t]) => t === 'web_app_ready').length }));
+    if (q.state !== 'quiet' || q.vis !== 'flex' || q.role !== 'status' || q.frames !== 1 || q.sw > 390 || q.ready !== 1) problems.push(`${file}: ${JSON.stringify(q)}`);
+    if (q.text.replace(/\n+/g, '\n') !== 'This app isn’t answering right now.\nIts owner’s kwant may be asleep. Try again later.') problems.push(`${file}: copy ${JSON.stringify(q.text)}`);
+    await pg.screenshot({ path: path.join(out, `${file}.png`) });
     shots++;
+    // The pocket wakes up: its ready opens the frame and goes on to Telegram.
+    release();
+    try {
+      await pg.waitForFunction(() => document.documentElement.getAttribute('data-state') === 'open', null, { timeout: 5000 });
+    } catch {
+      problems.push(`${file}: a late answer did not open the frame`);
+    }
+    const after = await pg.evaluate(() => window.__tg.filter(([t]) => t === 'web_app_ready').length);
+    if (after !== 2) problems.push(`${file}: the pocket's late ready was not passed on (${after})`);
     await ctx.close();
   }
 

@@ -11,6 +11,7 @@
 <script type="module" src="/tg/launch.js"></script>
 </head>
 <body>
+<!-- Every word the launcher shows is here (launch.js only picks the state), so Mira can change the copy in one place. -->
 <main class="launch">
   <img class="char" src="/tg/kwant.svg" width="72" height="90" alt="">
   <div class="st st-opening" role="status">
@@ -20,6 +21,10 @@
   <div class="st st-broken" role="alert">
     <h1>This link isn’t complete.</h1>
     <p>Ask for a new one.</p>
+  </div>
+  <div class="st st-quiet" role="status">
+    <h1>This app isn’t answering right now.</h1>
+    <p>Its owner’s kwant may be asleep. Try again later.</p>
   </div>
   <div class="st st-empty">
     <p>Open a kwant app from a link someone shared with you.</p>

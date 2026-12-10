@@ -6,6 +6,7 @@
 // Send in Telegram builds a link the launcher opens. The browser half is guest/e2e/tg-apps.mjs.
 import './pinLocale.mjs';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
@@ -239,4 +240,72 @@ test('relay down: theme, viewport and safe area from Telegram reach the frame at
   a.r.down('phone_requested', {});
   assert.deepEqual(a.toFrame.map((x) => x.data.eventType), ['viewport_changed', 'safe_area_changed']);
   assert.ok(a.toFrame.every((x) => x.origin === 'https://pocket.example.com'));
+});
+
+/** The launcher page (site/tg/index.html's body) opened by Telegram's app, with fake timers. */
+async function launchPage(param, t) {
+  const html = fs.readFileSync(new URL('../../site/tg/index.html', import.meta.url), 'utf8').replace('<body>', '<body style="background: rgb(20, 16, 41)">').replace(/<script[^>]*><\/script>/, '');
+  const q = param === null ? '' : `?tgWebAppStartParam=${param}`;
+  const d = new JSDOM(html, { url: `https://kwant.si/tg/${q}${param === null ? '#tgWebAppVersion=8.0' : HASH}` });
+  const w = d.window;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  w.setTimeout = globalThis.setTimeout;
+  w.clearTimeout = globalThis.clearTimeout;
+  const toTg = [];
+  w.TelegramWebviewProxy = { postEvent: (type, data) => toTg.push([type, JSON.parse(data)]) };
+  launcher.start(w, w.document);
+  const root = w.document.documentElement;
+  const f = w.document.querySelector('iframe');
+  const say = (data, origin = 'https://pocket.example.com', source = f.contentWindow) => w.dispatchEvent(new w.MessageEvent('message', { data, origin, source }));
+  return { w, root, f, toTg, say, st: () => root.getAttribute('data-state'), shown: () => [...w.document.querySelectorAll('.st')].filter((e) => e.matches(`[data-state='${root.getAttribute('data-state')}'] .st-${root.getAttribute('data-state')}`)).map((e) => e.textContent.replace(/\s+/g, ' ').trim()) };
+}
+const READY = JSON.stringify({ eventType: 'web_app_ready', eventData: '' });
+
+test('frame state: the launcher says ready and expand on first paint, in its own colours, before the pocket says anything', async (t) => {
+  const p = await launchPage(k1('pocket.example.com/k7xq2m'), t);
+  assert.equal(p.st(), 'opening');
+  assert.equal(p.f.getAttribute('src'), `https://pocket.example.com/p/k7xq2m${HASH}`);
+  assert.deepEqual(p.toTg, [
+    ['web_app_set_background_color', { color: '#141029' }],
+    ['web_app_set_header_color', { color: '#141029' }],
+    ['web_app_ready', ''],
+    ['web_app_expand', ''],
+  ]);
+  // The pocket's own ready still goes up (a duplicate is harmless) and opens the frame.
+  p.say(READY);
+  assert.equal(p.st(), 'open');
+  assert.deepEqual(p.toTg.slice(4), [['web_app_ready', '']]);
+  t.mock.timers.tick(20000);
+  assert.equal(p.st(), 'open', 'no quiet screen once the pocket answered');
+});
+
+test('broken and no-link states also say ready on first paint, and frame nothing', async (t) => {
+  for (const param of ['k1zzzz', null]) {
+    const p = await launchPage(param, t);
+    assert.equal(p.st(), param ? 'broken' : 'empty');
+    assert.equal(p.f, null);
+    assert.deepEqual(p.toTg.map(([x]) => x), ['web_app_set_background_color', 'web_app_set_header_color', 'web_app_ready', 'web_app_expand']);
+    t.mock.timers.tick(20000);
+    assert.equal(p.st(), param ? 'broken' : 'empty', 'no quiet screen without a frame');
+    t.mock.timers.reset();
+  }
+});
+
+test('15 s without a word from the pocket shows the quiet screen; the frame stays, and a late answer opens it', async (t) => {
+  const p = await launchPage(k1('pocket.example.com/k7xq2m'), t);
+  // Noise does not count as an answer: another origin, another window, an event off the allowlist.
+  p.say(READY, 'https://evil.example');
+  p.say(READY, 'https://pocket.example.com', null);
+  p.say(JSON.stringify({ eventType: 'web_app_open_link', eventData: { url: 'https://evil.example' } }));
+  t.mock.timers.tick(14999);
+  assert.equal(p.st(), 'opening');
+  t.mock.timers.tick(1);
+  assert.equal(p.st(), 'quiet');
+  assert.deepEqual(p.shown(), ['This app isn’t answering right now. Its owner’s kwant may be asleep. Try again later.']);
+  assert.equal(p.w.document.querySelector('.st-quiet').getAttribute('role'), 'status');
+  assert.ok(p.f.isConnected, 'the frame stays');
+  assert.equal(p.toTg.filter(([x]) => x === 'web_app_ready').length, 1, 'only the launcher\'s own ready so far');
+  p.say(READY);
+  assert.equal(p.st(), 'open');
+  assert.equal(p.toTg.filter(([x]) => x === 'web_app_ready').length, 2);
 });

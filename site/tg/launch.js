@@ -121,9 +121,10 @@ export function post(w, type, data) {
 
 /**
  * The relay between Telegram and the framed pocket. `frame()` gives the pocket's window, `origin` its https origin.
+ * `answered()` runs on every allowlisted event the pocket sends (its first one is its ready).
  * Returns the message listener and the app-side receiveEvent, so the page (and the tests) wire them up.
  */
-export function relay(w, frame, origin) {
+export function relay(w, frame, origin, answered = () => {}) {
   const down = (type, data) => {
     if (!DOWN.includes(type)) return;
     const f = frame();
@@ -134,7 +135,10 @@ export function relay(w, frame, origin) {
     if (f && e.source === f) {
       if (e.origin !== origin) return;
       const m = upEvent(e.data);
-      if (m) post(w, m.type, m.data);
+      if (m) {
+        answered();
+        post(w, m.type, m.data);
+      }
       return;
     }
     if (w.parent && w.parent !== w && e.source === w.parent && e.origin === TG_ORIGIN) {
@@ -161,41 +165,65 @@ export function theme(hash) {
   }
 }
 
-if (typeof document !== 'undefined') {
-  const root = document.documentElement;
-  const s = state(location.search, location.hash);
-  const t = theme(location.hash);
+/** How long the pocket has to say anything before the quiet "isn't answering" screen (spec DECISIONS Dec 10 12:3x). */
+export const QUIET_MS = 15000;
+
+/** Tell Telegram the launcher is up, in its own colours, so Telegram drops its spinner for kwant's "Opening…". */
+function hello(w, doc) {
+  const bg = w.getComputedStyle(doc.body).backgroundColor.match(/\d+/g);
+  if (bg) {
+    const hex = '#' + bg.slice(0, 3).map((x) => Number(x).toString(16).padStart(2, '0')).join('');
+    post(w, 'web_app_set_background_color', { color: hex });
+    post(w, 'web_app_set_header_color', { color: hex });
+  }
+  post(w, 'web_app_ready');
+  post(w, 'web_app_expand');
+}
+
+/**
+ * Run the launcher on this page. The state is on <html data-state>: opening, quiet (no word from the pocket in
+ * QUIET_MS), open (the pocket answered: its frame shows), broken or empty. The words for every state are in
+ * index.html, so Mira can change them in one place. Every state says ready on first paint; the frame state also passes
+ * the pocket's own ready on (a duplicate is harmless). The frame stays through quiet, and a late answer still opens it.
+ */
+export function start(w, doc) {
+  const root = doc.documentElement;
+  const s = state(w.location.search, w.location.hash);
+  const t = theme(w.location.hash);
   if (t) root.setAttribute('data-tg', t);
   root.setAttribute('data-state', s.kind === 'frame' ? 'opening' : s.kind);
-  if (s.kind === 'frame') {
-    document.getElementById('host').textContent = s.host;
-    const f = document.createElement('iframe');
-    f.className = 'frame';
-    f.title = 'kwant pocket app';
-    f.allow = 'clipboard-write';
-    f.referrerPolicy = 'no-referrer';
-    const r = relay(window, () => f.contentWindow, s.origin);
-    window.addEventListener('message', r.onMessage);
-    // The apps call these on the page Telegram opened; pass Telegram's own events down.
-    const on = (type, data) => r.down(type, data);
-    window.Telegram = window.Telegram || {};
-    window.Telegram.WebView = window.Telegram.WebView || {};
-    window.Telegram.WebView.receiveEvent = on;
-    window.TelegramGameProxy = { receiveEvent: on };
-    f.addEventListener('load', () => {
-      root.setAttribute('data-state', 'open');
-      f.focus();
-    }, { once: true });
-    f.src = s.src;
-    document.body.appendChild(f);
-  } else {
-    const bg = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
-    if (bg) {
-      const hex = '#' + bg.slice(0, 3).map((x) => Number(x).toString(16).padStart(2, '0')).join('');
-      post(window, 'web_app_set_background_color', { color: hex });
-      post(window, 'web_app_set_header_color', { color: hex });
-    }
-    post(window, 'web_app_ready');
-    post(window, 'web_app_expand');
+  if (s.kind !== 'frame') {
+    hello(w, doc);
+    return;
   }
+  doc.getElementById('host').textContent = s.host;
+  const f = doc.createElement('iframe');
+  f.className = 'frame';
+  f.title = 'kwant pocket app';
+  f.allow = 'clipboard-write';
+  f.referrerPolicy = 'no-referrer';
+  let open = false;
+  const quiet = w.setTimeout(() => {
+    if (!open) root.setAttribute('data-state', 'quiet');
+  }, QUIET_MS);
+  const answered = () => {
+    if (open) return;
+    open = true;
+    w.clearTimeout(quiet);
+    root.setAttribute('data-state', 'open');
+    f.focus();
+  };
+  const r = relay(w, () => f.contentWindow, s.origin, answered);
+  w.addEventListener('message', r.onMessage);
+  // The apps call these on the page Telegram opened; pass Telegram's own events down.
+  const on = (type, data) => r.down(type, data);
+  w.Telegram = w.Telegram || {};
+  w.Telegram.WebView = w.Telegram.WebView || {};
+  w.Telegram.WebView.receiveEvent = on;
+  w.TelegramGameProxy = { receiveEvent: on };
+  f.src = s.src;
+  doc.body.appendChild(f);
+  hello(w, doc);
 }
+
+if (typeof document !== 'undefined' && typeof window !== 'undefined' && document.getElementById('host')) start(window, document);

@@ -1,6 +1,6 @@
 /* pocket-telegram: the kwant.si/tg/ launcher (Mira's design, pocket-telegram/design/design.md "Iris: item 3"). It frames
    the pocket full-screen and shows kwant's creature until the frame loads; two calm states for a broken link or no
-   link at all. Kit tokens from frontend/src/styles/look.json, dark by default, light from Telegram's theme (data-tg)
+   link at all, and a quiet "isn't answering" one when the pocket says nothing for 15 s. Kit tokens from frontend/src/styles/look.json, dark by default, light from Telegram's theme (data-tg)
    or, without one, the system. */
 @font-face { font-family: "Inter"; src: url("/assets/fonts/inter-var.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("/assets/fonts/jetbrains-mono.woff2") format("woff2"); font-display: swap; }
@@ -21,7 +21,7 @@ p, h1 { margin: 0; }
 .launch { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 32px; text-align: center; }
 .char { width: 72px; height: 90px; image-rendering: pixelated; }
 .st { display: none; flex-direction: column; align-items: center; gap: 16px; }
-:root[data-state='opening'] .st-opening, :root[data-state='broken'] .st-broken, :root[data-state='empty'] .st-empty { display: flex; }
+:root[data-state='opening'] .st-opening, :root[data-state='quiet'] .st-quiet, :root[data-state='broken'] .st-broken, :root[data-state='empty'] .st-empty { display: flex; }
 h1 { font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
 .st p { color: var(--kw-muted); max-width: 280px; }
 .host { font: 13px/20px "JetBrains Mono", ui-monospace, monospace; overflow-wrap: anywhere; }
