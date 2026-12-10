@@ -7,6 +7,13 @@
 //! routes) and answer `{map}` as GET does. A folder [`check`] refuses gets 422
 //! `{code: "cant_add", error: <the one line>}`, the same line the map shows as the link's `why_not`.
 //!
+//! project-map-clone (B2b step 1): `{"link_id"}` of a `git_repo` link (not a submodule) copies
+//! that repo, public only, into a folder kwant owns, `<data>/dev/<space>/linked/<id>-<8 hex>`
+//! ([`git::clone_linked`]: checked address, no hooks, no submodules, no LFS, depth 1, the mirror
+//! cap, 2 minutes), and links that folder like a local one, so bots read it the same way. A side
+//! file `<folder>.source.json` beside it keeps where it came from. Remove deletes that copy, and
+//! only a folder directly in that `linked` folder.
+//!
 //! Bots only read linked folders in B2a: Claude Code gets `--add-dir` for each and kwant's tool
 //! checks refuse any write there ([`crate::mcp::builtin_tools::linked_call`]); Codex is told
 //! they're read-only and its sandbox keeps writes in its own folder. Writing there needs its own
@@ -17,6 +24,7 @@ use super::MAIN_FOLDER;
 use crate::db::project_map::LinkedFolderRow;
 use crate::db::spaces::SpaceId;
 use crate::server::dev::routes::{coded, guard, internal};
+use crate::server::dev::git::{self, GitError};
 use crate::server::AppState;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -49,6 +57,24 @@ pub const HOLDS_LINKED: &str = "That folder holds a folder already linked to thi
 pub const KWANT_DATA: &str = "That folder is kwant's own data, not a project.";
 pub const TOO_MANY: &str = "A project links at most 8 folders; remove one first.";
 
+// The one line each git repo refusal gets (it becomes the link's `why_not` too)
+pub const COPY_HERE: &str = "That repo is a submodule inside this project; kwant doesn't add submodules yet.";
+pub const NOT_AN_ADDRESS: &str = "kwant copies a repo only from a web address, like github.com/you/lib.";
+pub const ON_THIS_COMPUTER: &str = "That address points at this computer or its cloud settings, so kwant doesn't copy from it.";
+pub const UNREACHABLE: &str = "kwant couldn't reach that repo's server. Check the address and try again.";
+pub const NEEDS_SIGN_IN: &str = "That repo needs a sign-in, or isn't at that address. kwant copies only public repos for now.";
+pub const TOO_BIG: &str = "That repo is too big for kwant to copy.";
+pub const TOO_SLOW: &str = "Copying that repo took more than 2 minutes, so kwant stopped. Try again later.";
+pub const REPO_NOT_FOUND: &str = "There's no repo at that address.";
+pub const REPO_LINKED_ALREADY: &str = "That repo is linked already.";
+pub const COPY_FAILED: &str = "kwant couldn't copy that repo. Try again.";
+
+/// What a ref that isn't in the repo (or isn't a name git takes) says.
+pub fn ref_line(r: &str) -> String {
+    let r: String = r.chars().filter(|c| !c.is_control()).take(80).collect();
+    format!("That repo has no branch, tag or commit called {r}.")
+}
+
 /// What a linked folder that is gone says (design.md "Folder missing").
 pub fn missing_line(shown: &str) -> String {
     format!("Linked from {shown}, which isn't there any more. Bots stopped working in it.")
@@ -67,6 +93,10 @@ pub struct Bounds {
     pub own_roots: Vec<PathBuf>,
     /// Every other space's folders, each with what it is.
     pub others: Vec<(PathBuf, String)>,
+    /// The folder kwant keeps this space's repo copies in (`<data>/dev/<space>/linked`,
+    /// canonical), set only when Add links one: a folder directly inside it isn't refused as a
+    /// system folder or kwant's data. Nothing else is let through.
+    pub clone_root: Option<PathBuf>,
 }
 
 /// `raw` with a leading `~` made the home folder.
@@ -171,7 +201,9 @@ pub fn check(asked: &Path, main: Option<&Path>, linked: &[PathBuf], b: &Bounds) 
         return Err(TOP_FOLDER.into());
     }
     let in_home = home.is_some_and(|h| real.starts_with(h));
-    if !in_home && !in_temp(&real) && system_folder(&real) {
+    // A repo copy kwant made itself: under its data folder, which can be in /var
+    let kwant_copy = b.clone_root.as_deref().is_some_and(|r| real.parent() == Some(r));
+    if !in_home && !in_temp(&real) && !kwant_copy && system_folder(&real) {
         return Err(SYSTEM.into());
     }
     if crate::mcp::builtin_tools::credential_place(&real) {
@@ -201,7 +233,7 @@ pub fn check(asked: &Path, main: Option<&Path>, linked: &[PathBuf], b: &Bounds) 
         }
     }
     let overlaps = crate::server::spaces::overlaps;
-    if !b.data_dir.as_os_str().is_empty() && overlaps(&real, &b.data_dir) {
+    if !kwant_copy && !b.data_dir.as_os_str().is_empty() && overlaps(&real, &b.data_dir) {
         let ours = b.own_roots.iter().any(|r| real.starts_with(r) && real != *r);
         if !ours {
             return Err(KWANT_DATA.into());
@@ -242,7 +274,91 @@ pub async fn bounds(state: &AppState, space: &SpaceId) -> Result<Bounds, crate::
         data_dir: crate::server::spaces::normalize(&state.config.data_dir),
         own_roots: crate::server::spaces::own_work_roots(state, space),
         others: crate::server::spaces::other_spaces_folders(state, space).await?,
+        clone_root: None,
     })
+}
+
+/// What Add copies for a `git_repo` link: where from, at which ref, into which folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloneOf {
+    /// The fetch URL ([`git::remote_url`]).
+    pub url: String,
+    pub git_ref: Option<String>,
+    /// [`git::linked_clone_dir`].
+    pub dest: PathBuf,
+}
+
+/// [`CloneOf`] for `git_repo` link `link` of project `key`, or the one line why kwant won't copy
+/// it, from what the link says alone (no network).
+pub fn clone_of(data_dir: &Path, space: &str, key: &str, link: &Value) -> Result<CloneOf, String> {
+    let place = &link["where"];
+    if place["copy_here"].as_bool().unwrap_or(false) {
+        return Err(COPY_HERE.into());
+    }
+    let shown = place["url"].as_str().unwrap_or("").trim();
+    // The map keeps the address without its scheme (deps.rs `clean_url`); kwant fetches it over
+    // https only (Rigel S2): any other scheme (ssh://, git://, http://, file://) is refused, so a
+    // copy never uses the person's ssh keys or skips the address pin
+    let full = match shown.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => format!("https://{rest}"),
+        Some(_) => return Err(NOT_AN_ADDRESS.into()),
+        None => format!("https://{shown}"),
+    };
+    if shown.is_empty() || git::fetch_url(&full).is_none() {
+        return Err(NOT_AN_ADDRESS.into());
+    }
+    let Some(url) = git::remote_url(&full).filter(|u| u.starts_with("https://")) else { return Err(ON_THIS_COMPUTER.into()) };
+    let git_ref = place["ref"].as_str().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
+    if let Some(r) = git_ref.as_deref().filter(|r| !git::ok_clone_ref(r)) {
+        return Err(ref_line(r));
+    }
+    let id = link["id"].as_str().unwrap_or("repo");
+    let dest = git::linked_clone_dir(data_dir, space, key, id, &url, git_ref.as_deref());
+    Ok(CloneOf { url, git_ref, dest })
+}
+
+/// The one line a failed copy gets.
+pub fn clone_line(e: GitError, git_ref: Option<&str>) -> String {
+    match e {
+        GitError::Unreachable => UNREACHABLE.into(),
+        GitError::Auth => NEEDS_SIGN_IN.into(),
+        GitError::TooBig | GitError::RepoTooBig => TOO_BIG.into(),
+        GitError::Timeout => TOO_SLOW.into(),
+        GitError::NotFound => git_ref.map_or_else(|| REPO_NOT_FOUND.into(), ref_line),
+        // The name resolved to this machine, link-local or a cloud metadata address
+        GitError::Refused => ON_THIS_COMPUTER.into(),
+        GitError::NoGit => e.to_string(),
+        GitError::Failed => COPY_FAILED.into(),
+    }
+}
+
+/// The note beside copy `dest` that says where it came from: `<dest>.source.json`.
+pub fn source_file(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".source.json");
+    dest.with_file_name(name)
+}
+
+/// The side note of a copy: `{link_id, name, url, ref}`.
+fn read_source(dest: &Path) -> Option<Value> {
+    let f = source_file(dest);
+    if std::fs::metadata(&f).ok()?.len() > 16 * 1024 {
+        return None;
+    }
+    serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()
+}
+
+/// Whether stored row `r` is the copy in `dest`.
+fn is_copy_at(data_dir: &Path, space: &str, r: &LinkedFolderRow, dest: &Path) -> bool {
+    let p = Path::new(&r.path);
+    p.file_name().is_some() && p.file_name() == dest.file_name() && git::is_linked_clone(data_dir, space, p)
+}
+
+/// Deletes copy `dir` and its side note, if it is one of `space`'s copies.
+async fn delete_copy(data_dir: &Path, space: &str, dir: &Path) {
+    if git::remove_linked_clone(data_dir, space, dir).await {
+        let _ = tokio::fs::remove_file(source_file(dir)).await;
+    }
 }
 
 /// A linked folder that is still there as it was linked: a folder at the same canonical path (a
@@ -301,13 +417,23 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
     let mut gone: Vec<String> = Vec::new();
     let mut rows_json: Vec<Value> = Vec::new();
     let mut linked: Vec<PathBuf> = Vec::new();
+    let data_dir = state.config.data_dir.clone();
     for r in &rows {
         let path = PathBuf::from(&r.path);
         let there = still_there(r).is_some();
         let shown_path = shown(&path, home.as_deref());
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.id.clone());
+        let source = git::is_linked_clone(&data_dir, sp, &path).then(|| read_source(&path)).flatten();
+        let name = source
+            .as_ref()
+            .and_then(|s| s["name"].as_str().map(str::to_string))
+            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| r.id.clone());
         let mut f = json!({"id": r.id, "name": name, "path": shown_path, "kind": "linked",
             "added_at": r.added_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "added_by": r.added_by, "exists": there});
+        if let Some(s) = &source {
+            // A copy kwant made of a git repo link: where it came from
+            f["repo"] = json!({"url": s["url"], "ref": s["ref"]});
+        }
         if !there {
             f["missing_why"] = json!(missing_line(&shown_path));
             gone.push(r.id.clone());
@@ -353,8 +479,20 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
         }
     }
 
-    // Links: Add is offered for a local folder that passes the checks now
+    // Links: Add is offered for a local folder that passes the checks now, and for a git repo
+    // whose address and ref kwant would copy (whether the copy works is known only by trying)
     let Some(links) = map.pointer_mut("/deps/links").and_then(Value::as_array_mut) else { return };
+    for l in links.iter_mut().filter(|l| l["kind"] == "git_repo") {
+        let (is_linked, can_add, why_not) = match clone_of(&data_dir, sp, key, l) {
+            Err(line) => (false, false, json!(line)),
+            Ok(c) if rows.iter().any(|r| is_copy_at(&data_dir, sp, r, &c.dest)) => (true, true, Value::Null),
+            Ok(_) if rows.len() >= MAX_LINKED => (false, false, json!(TOO_MANY)),
+            Ok(_) => (false, true, Value::Null),
+        };
+        l["linked"] = json!(is_linked);
+        l["can_add"] = json!(can_add);
+        l["why_not"] = why_not;
+    }
     if !links.iter().any(|l| l["kind"] == "local_folder") {
         return;
     }
@@ -414,10 +552,17 @@ pub async fn add(State(state): State<AppState>, headers: HeaderMap, UrlPath(id):
                 Ok(m) => m.and_then(|m| m.map).and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null),
                 Err(e) => return internal(e),
             };
-            let link = stored.pointer("/deps/links").and_then(Value::as_array).and_then(|ls| ls.iter().find(|l| l["id"] == link_id && l["kind"] == "local_folder")).cloned();
+            let link = stored
+                .pointer("/deps/links")
+                .and_then(Value::as_array)
+                .and_then(|ls| ls.iter().find(|l| l["id"] == link_id && (l["kind"] == "local_folder" || l["kind"] == "git_repo")))
+                .cloned();
             let Some(link) = link else {
                 return coded(StatusCode::NOT_FOUND, "not_found", "The map has no folder link with that id.");
             };
+            if link["kind"] == "git_repo" {
+                return add_repo(&state, &space, &row, &link).await;
+            }
             let path = link.pointer("/where/path").and_then(Value::as_str).unwrap_or("").to_string();
             (expand(&path, home.as_deref()), link["name"].as_str().unwrap_or(link_id).to_string())
         }
@@ -463,8 +608,85 @@ pub async fn add(State(state): State<AppState>, headers: HeaderMap, UrlPath(id):
     draw::answer(&state, sp, &row.key, StatusCode::OK).await
 }
 
+fn cant(line: impl Into<String>) -> Response {
+    coded(StatusCode::UNPROCESSABLE_ENTITY, "cant_add", line.into())
+}
+
+/// Add of `git_repo` link `link`: copies the repo into the folder kwant owns for it, then links
+/// that folder as [`add`] links a local one. A copy that can't be linked is deleted again.
+async fn add_repo(state: &AppState, space: &SpaceId, row: &crate::db::dev_mode::DevRepoRow, link: &Value) -> Response {
+    let sp = space.as_str();
+    let data_dir = state.config.data_dir.clone();
+    let c = match clone_of(&data_dir, sp, &row.key, link) {
+        Ok(c) => c,
+        Err(line) => return cant(line),
+    };
+    // A second press waits here, then finds the first one's copy linked
+    let _one = git::linked_lock(&c.dest).await;
+    let rows = match state.db.linked_folders(sp, &row.key).await {
+        Ok(r) => r,
+        Err(e) => return internal(e),
+    };
+    if rows.iter().any(|r| is_copy_at(&data_dir, sp, r, &c.dest)) {
+        return cant(REPO_LINKED_ALREADY);
+    }
+    if rows.len() >= MAX_LINKED {
+        return cant(TOO_MANY);
+    }
+    if let Err(e) = git::clone_linked(&c.dest, &c.url, c.git_ref.as_deref(), crate::server::dev::mirror_cap()).await {
+        tracing::info!(repo = %row.key, error = %e, "dev: a git repo link could not be copied");
+        return cant(clone_line(e, c.git_ref.as_deref()));
+    }
+    let name = link["name"].as_str().or(link["id"].as_str()).unwrap_or("repo").to_string();
+    let note = json!({"link_id": link["id"], "name": name, "url": link.pointer("/where/url"), "ref": c.git_ref});
+    if tokio::fs::write(source_file(&c.dest), note.to_string()).await.is_err() {
+        delete_copy(&data_dir, sp, &c.dest).await;
+        return cant(COPY_FAILED);
+    }
+    let mut b = match bounds(state, space).await {
+        Ok(b) => b,
+        Err(e) => {
+            delete_copy(&data_dir, sp, &c.dest).await;
+            return internal(e);
+        }
+    };
+    b.clone_root = std::fs::canonicalize(git::linked_root(&data_dir, sp)).ok();
+    let main = main_folder(state, space, row).await;
+    let all: Vec<PathBuf> = rows.iter().map(|r| PathBuf::from(&r.path)).collect();
+    let real = match check(&c.dest, main.as_deref(), &all, &b) {
+        Ok(r) => r,
+        Err(line) => {
+            delete_copy(&data_dir, sp, &c.dest).await;
+            return cant(line);
+        }
+    };
+    let taken: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    let new = LinkedFolderRow {
+        space_id: sp.to_string(),
+        repo_key: row.key.clone(),
+        id: folder_id(&name, &taken),
+        path: real.to_string_lossy().into_owned(),
+        added_at: Utc::now(),
+        added_by: ADDED_BY.into(),
+    };
+    match state.db.add_linked_folder(&new).await {
+        Ok(true) => tracing::info!(repo = %row.key, folder = %new.id, "dev: the person linked a copy of a git repo to a project"),
+        Ok(false) => {
+            delete_copy(&data_dir, sp, &c.dest).await;
+            return cant(REPO_LINKED_ALREADY);
+        }
+        Err(e) => {
+            delete_copy(&data_dir, sp, &c.dest).await;
+            return internal(e);
+        }
+    }
+    draw::answer(state, sp, &row.key, StatusCode::OK).await
+}
+
 /// `DELETE /api/spaces/:id/dev/map/linked/:folder_id?repo=<key>`: 200 `{map}` without it. Its
-/// parts leave the map at once; bots stop getting it from their next turn.
+/// parts leave the map at once; bots stop getting it from their next turn. A copy kwant made of a
+/// git repo link is deleted too (only a folder directly in `<data>/dev/<space>/linked`, and only
+/// when no other project of the space links it); a person's own folder never is.
 pub async fn remove(State(state): State<AppState>, headers: HeaderMap, UrlPath((id, folder)): UrlPath<(String, String)>, Query(q): Query<RepoQuery>) -> Response {
     let space = match guard(&state, &headers, &id).await {
         Ok(s) => s,
@@ -474,12 +696,29 @@ pub async fn remove(State(state): State<AppState>, headers: HeaderMap, UrlPath((
         Ok(r) => r,
         Err(r) => return r,
     };
-    match state.db.remove_linked_folder(space.as_str(), &row.key, &folder).await {
+    let sp = space.as_str();
+    let data_dir = state.config.data_dir.clone();
+    let path = match state.db.linked_folders(sp, &row.key).await {
+        Ok(rows) => rows.into_iter().find(|r| r.id == folder).map(|r| PathBuf::from(r.path)),
+        Err(e) => return internal(e),
+    };
+    let copy = path.filter(|p| git::is_linked_clone(&data_dir, sp, p));
+    let _one = match &copy {
+        Some(p) => Some(git::linked_lock(p).await),
+        None => None,
+    };
+    match state.db.remove_linked_folder(sp, &row.key, &folder).await {
         Ok(true) => tracing::info!(repo = %row.key, folder = %folder, "dev: the person unlinked a folder from a project"),
         Ok(false) => return coded(StatusCode::NOT_FOUND, "not_found", "This project has no linked folder with that id."),
         Err(e) => return internal(e),
     }
-    draw::answer(&state, space.as_str(), &row.key, StatusCode::OK).await
+    if let Some(p) = copy {
+        let still_used = state.db.linked_folders_of_space(sp).await.map_or(true, |all| all.iter().any(|r| Path::new(&r.path) == p));
+        if !still_used {
+            delete_copy(&data_dir, sp, &p).await;
+        }
+    }
+    draw::answer(&state, sp, &row.key, StatusCode::OK).await
 }
 
 #[cfg(test)]
@@ -507,6 +746,7 @@ mod tests {
             data_dir: root.join("data"),
             own_roots: vec![root.join("data/workspaces")],
             others: vec![(root.join("other/team"), "team Ops in the space \"Work\"".into())],
+            clone_root: None,
         };
         Place { main: root.join("home/dev/app"), root, b, _tmp: tmp }
     }
