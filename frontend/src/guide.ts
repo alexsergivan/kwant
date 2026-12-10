@@ -344,14 +344,14 @@ export function endShowMe(): void {
 
 /** Where a manual screen_id lives: Settings › All spaces pages, Settings › This space tabs, or a page. */
 export type ScreenTarget =
-  | { kind: 'app-settings'; page: 'general' | 'bots' | 'usage' | 'notifications' }
+  | { kind: 'app-settings'; page: 'general' | 'appearance' | 'bots' | 'usage' | 'notifications' }
   | { kind: 'space-settings'; tab: 'general' | 'apps' | 'bots' | 'teams' | 'docs' | 'skills' | 'routines' | 'import' }
   | { kind: 'page'; page: 'inbox' | 'board' | 'jar' }
   | null;
 
 export function screenTarget(screenId: string): ScreenTarget {
-  const app = /^settings\/app(?:\/(bots|usage|notifications))?$/.exec(screenId);
-  if (app) return { kind: 'app-settings', page: (app[1] as 'bots' | 'usage' | 'notifications' | undefined) ?? 'general' };
+  const app = /^settings\/app(?:\/(appearance|bots|usage|notifications))?$/.exec(screenId);
+  if (app) return { kind: 'app-settings', page: (app[1] as 'appearance' | 'bots' | 'usage' | 'notifications' | undefined) ?? 'general' };
   const space = /^settings\/(general|apps|bots|teams|docs|skills|routines|import)$/.exec(screenId);
   if (space) return { kind: 'space-settings', tab: space[1] as 'general' };
   if (screenId === 'inbox' || screenId === 'board' || screenId === 'jar') return { kind: 'page', page: screenId };

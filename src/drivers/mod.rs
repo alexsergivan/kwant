@@ -93,6 +93,12 @@ pub struct TurnInput {
     /// refuses it. Never retried without it.
     #[serde(default)]
     pub read_only: bool,
+    /// project-map-linked (B2a): the local folders the person linked to this team's Dev project,
+    /// canonical and existing. Bots only read them in B2a: claude gets `--add-dir` for each (its
+    /// every call goes through kwant's checks, which refuse writes there), codex a prompt line and
+    /// no extra writable root, every other engine nothing.
+    #[serde(default)]
+    pub linked_dirs: Vec<std::path::PathBuf>,
     /// How this turn should deliver its result (see [`crate::router::delivery`]); `None` when the
     /// turn can't act on an ask (no tools, read-only). The prompt carries its one-line
     /// "[What to deliver]" hint, and the delivery check reads it after the turn.
@@ -669,9 +675,20 @@ impl TurnInput {
         self.format_system_prompt_with(access)
     }
 
+    /// What stays the same between a chat's turns, so every engine reads it from its prompt cache.
+    /// What changes per turn or per minute goes after the history ([`Self::turn_prompt`]): with the
+    /// date in here, llama-server read all 12k tokens again whenever the minute changed (45 s on an
+    /// 8 GB card, 2 s without), and Claude Code's cached system block was written anew.
     pub fn format_system_prompt_with(&self, browser: BrowserAccess) -> String {
         let p = self.system_prompt_parts(browser);
-        format!("{}{}{}{}{}{}", p.head, p.date, p.team, self.continuity, self.turn_notes(), p.tail)
+        format!("{}{}{}{}", p.head, p.team, p.tail, self.continuity)
+    }
+
+    /// The last message of a turn: this turn's notes and the date, then the prompt.
+    pub fn turn_prompt(&self) -> String {
+        let date = person_date_block(chrono::Utc::now(), &self.person);
+        let now = format!("{}{date}", self.turn_notes());
+        format!("{}\n\n### Current User Request:\n{}", now.trim_start(), self.prompt)
     }
 
     /// The parts that can change every turn: the skills picked for this message and the
@@ -687,7 +704,7 @@ impl TurnInput {
 
     /// The system prompt split by how often each part changes, for callers that cache it: `head`,
     /// `team` and `tail` stay the same between turns, `date` changes every minute,
-    /// `self.continuity` when the bot's notes change and `self.skills` can change every turn. `format_system_prompt_with` joins them in order.
+    /// `self.continuity` when the bot's notes change and `self.skills` can change every turn.
     pub fn system_prompt_parts(&self, browser: BrowserAccess) -> SystemPromptParts {
         let mut base = format!(
             "{}\n\nYou are {}, {}.",
@@ -740,11 +757,10 @@ impl TurnInput {
                 "\n\n[Bot Browser]\n\
                 Your browser session is displayed live in the user's right panel; the user can browse in it too.\n\
                 Never open a host desktop browser (no `open <url>`, `xdg-open`, etc.) and don't use the shell or curl for it. Use ONLY your `{tools}` tools:\n\
-                - `browser_open` (url): open a page.\n\
-                - `browser_page` (optional find): read the page (url, title, text, clickable controls numbered like [3] button \"Add to cart\"; *[12] marks one that just appeared, e.g. an opened menu's options). It says \"unchanged\" if nothing changed since you last saw it; on a page with many controls, find (words for what you look for) lists the matching ones first. A file you downloaded shows as \"Download started: X (40%)\" then \"Downloaded X (size) to downloads/X in your folder.\"; a page's own file picker shows as a note starting \"A file picker opened\".\n\
-                - `browser_act` (action click + ref, hover + ref, type + text (+ ref), key + key, scroll + delta_y): click a control by its number from the clickable list, type into that field (or the focused one), press a key, scroll. If a ref is gone or covered, nothing is clicked and you get a fresh list. A control marked (on hover) shows only when the mouse is over its card (a tile's ⋮ button): click it as usual and the card is hovered first; action hover + ref or text only hovers and says what appeared.\n\
+                `browser_open`, `browser_page`, `browser_act` (their descriptions say how), and:\n\
+                - A file you downloaded shows in the page as \"Download started: X (40%)\" then \"Downloaded X (size) to downloads/X in your folder.\"; a page's own file picker shows as a note starting \"A file picker opened\".\n\
                 - `browser_screenshot` (optional width, e.g. 390 phone / 1280 desktop; share: true also posts it in the chat as you): see the page as a picture, for layout, colours and spacing. When the person asks to see something (a mockup, a page, a change), share the picture: describing it isn't enough.\n\
-                - `browser_cite` (text: the exact words from the page, or block: an id from `browser_page` with blocks): checks the quote is on the page word for word and once, and returns {{quote, url, link}}; the link opens the page with the quote highlighted. When you answer facts you read on the web, back each with its cite link. If a quote is refused, quote the page exactly or quote more; never quote from memory.\n\
+                - `browser_cite`: when you answer facts you read on the web, back each with its cite link.\n\
                 - `browser_upload` (files: one or more, each a path in your own folder, e.g. downloads/clip.mp4, or a chat attachment's id): answer a file picker the page has open. Refused if no picker is open. After you click the page's upload button, its result (or your next `browser_page`) has a note starting \"A file picker opened\"; then call browser_upload.\n\
                 - {ask_for_file}\n\
                 A download goes only into your own folder, under downloads/, never into the person's Downloads folder. Use the file only after the page state says \"Downloaded …\". \
@@ -1350,6 +1366,7 @@ pub(crate) mod tests {
 
     pub(crate) fn input() -> TurnInput {
         TurnInput {
+            linked_dirs: Vec::new(),
             thread_id: "t1".into(),
             kwant: Kwant {
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
@@ -1409,15 +1426,32 @@ pub(crate) mod tests {
 
     const ACCESSES: [BrowserAccess; 3] = [BrowserAccess::Tools, BrowserAccess::Shell, BrowserAccess::Unavailable];
 
-    /// The system prompt each engine gets: codex (`[System Context: …]`), grok (`--rules`) and the
+    /// The system prompt and the turn's last message each engine gets: codex (`[System Context: …]`), grok (`--rules`) and the
     /// API drivers use the shared prompt; claude adds its built-in tools block to it.
     fn engine_prompts(i: &TurnInput, access: BrowserAccess) -> [(&'static str, String); 3] {
-        let shared = i.format_system_prompt_with(access);
+        let system = i.format_system_prompt_with(access);
+        let shared = format!("{system}\n\n{}", i.turn_prompt());
         let api = {
             let p = i.system_prompt_parts(access);
             format!("{}{}{}{}{}{}", p.head, p.team, p.tail, i.continuity, i.turn_notes(), p.date)
         };
         [("codex/grok", shared.clone()), ("api", api), ("claude", super::cli::claude_system_prompt(&shared, i))]
+    }
+
+    /// What every engine's prompt cache reads again has nothing of this minute or this message; that
+    /// goes last, with the prompt.
+    #[test]
+    fn the_system_prompt_is_the_same_from_turn_to_turn() {
+        let mut i = input();
+        i.skills = "\n\n[Skill] Slides".into();
+        for access in ACCESSES {
+            let system = i.format_system_prompt_with(access);
+            assert!(!system.contains("[Current date]") && !system.contains("[Skill] Slides"), "{access:?}");
+        }
+        let last = i.turn_prompt();
+        let at = |s: &str| last.find(s).unwrap_or_else(|| panic!("{s}: {last}"));
+        assert!(at("[Skill] Slides") < at("[Current date]") && at("[Current date]") < at("### Current User Request:"));
+        assert!(last.ends_with(&i.prompt));
     }
 
     /// P1: with approvals off the bot does the work instead of offering it, on every engine; it is
@@ -1584,7 +1618,7 @@ pub(crate) mod tests {
             let prompt = input().format_system_prompt_with(access);
             let who = prompt.find("[Who you are]").unwrap_or_else(|| panic!("{access:?}: {prompt}"));
             // Right after the name, before team, memory and browser notes
-            assert!(who < prompt.find("[Current date]").unwrap(), "{access:?}");
+            assert!(who < prompt.find("[Bot Browser]").unwrap(), "{access:?}");
             assert!(prompt.contains("You are Wren, a bot in kwant"), "{access:?}");
             assert!(prompt.contains("you are not Claude Code, Codex or Grok"), "{access:?}");
             for feature in ["scheduler, cron, loop", "memory files", "remote or cloud sessions", "messaging other agents"] {

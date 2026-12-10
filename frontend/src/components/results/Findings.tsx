@@ -28,17 +28,17 @@ export function validFindings(raw: unknown): FindingsBlock | null {
 
 // Severity is always paired with its word, never colour alone; the dot is decorative.
 const DOT: Record<Severity, string> = {
-  critical: 'bg-rose-500',
-  high: 'bg-rose-300',
-  medium: 'bg-amber-500',
+  critical: 'bg-bad',
+  high: 'bg-bad',
+  medium: 'bg-warn',
   low: 'bg-sky-500',
   info: 'bg-zinc-500',
 };
 
 const STRIPE: Record<Severity, string> = {
-  critical: 'border-l-rose-500',
-  high: 'border-l-rose-300',
-  medium: 'border-l-amber-500',
+  critical: 'border-l-bad',
+  high: 'border-l-bad',
+  medium: 'border-l-warn',
   low: 'border-l-sky-500',
   info: 'border-l-zinc-500',
 };
@@ -51,7 +51,7 @@ export const Findings: React.FC<RendererProps<FindingsBlock>> = ({ block }) => {
 
   return (
     <div data-smart-result="findings" data-block-id={block.id} className="my-3.5 space-y-3">
-      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-400">
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-meta text-zinc-400">
         {groups.map((g) => (
           <span key={g.sev} className="flex items-center gap-1.5">
             <span className={`h-1.5 w-1.5 rounded-full ${DOT[g.sev]}`} aria-hidden="true" />
@@ -61,19 +61,19 @@ export const Findings: React.FC<RendererProps<FindingsBlock>> = ({ block }) => {
       </div>
       {groups.map((g) => (
         <div key={g.sev}>
-          <h4 className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+          <h4 className="mb-1.5 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
             <span className={`h-1.5 w-1.5 rounded-full ${DOT[g.sev]}`} aria-hidden="true" />
             {g.items[0].severity_text} ({g.items.length})
           </h4>
           <ul role="list" className="space-y-1.5">
             {g.items.map((item) => (
-              <li key={item.id} className={`rounded-xl border border-zinc-700/60 border-l-[3px] bg-zinc-900/60 p-3 text-xs shadow-[var(--kws-shadow)] ${STRIPE[g.sev]}`}>
+              <li key={item.id} className={`rounded-xl border border-zinc-700/60 border-l-[3px] bg-zinc-900/60 p-3 text-meta shadow-[var(--kws-shadow)] ${STRIPE[g.sev]}`}>
                 <div className="font-semibold leading-snug text-zinc-100 [overflow-wrap:anywhere]">{item.title}</div>
                 {item.detail.trim() !== '' && <p className="mt-1 leading-relaxed text-zinc-400 [overflow-wrap:anywhere]">{item.detail}</p>}
                 {item.refs.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {item.refs.map((r, i) => (
-                      <code key={i} className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
+                      <code key={i} className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-meta text-sky-300">
                         {refLabel(r)}
                       </code>
                     ))}

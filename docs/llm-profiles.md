@@ -52,7 +52,7 @@ a space without an enabled account answers "No Custom API account is on in this 
 
 **Your own models.** Start the server, then pick llama.cpp (`http://localhost:8080/v1`), vLLM
 (`http://localhost:8000/v1`) or LM Studio in the form and change the address if yours is another computer
-or port. A bot sends about 11,500 tokens with its first message, so give llama-server a context to match
+or port. A bot sends about 8,500 tokens with its first message, so give llama-server a context to match
 (`-c 32768` or more). vLLM answers tool calls only when started with `--enable-auto-tool-choice` and the
 model's `--tool-call-parser`. Port 8000 is also where kwant runs its own router, Laya: when another
 program has it, kwant puts Laya on a free port.

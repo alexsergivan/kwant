@@ -202,23 +202,23 @@ export function buildGroups(opts: { composioApps: ComposioRowApp[]; connections:
 // ── Look ─────────────────────────────────────────────────────────────────────────────────────
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 motion-reduce:transition-none';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 py-1 rounded-lg text-meta font-medium whitespace-nowrap transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 motion-reduce:transition-none';
 const quietBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${btn} border border-sky-600 bg-sky-600 text-white hover:bg-sky-700`;
 const linkBtn =
-  'inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] text-xs font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
-const chip = 'inline-flex items-center px-1.5 py-px rounded-md border border-zinc-700 text-[11px] text-zinc-300';
-const amberChip = 'inline-flex items-center px-1.5 py-px rounded-md border border-amber-500/40 text-[11px] text-amber-300';
-const keycap = 'inline-flex items-center justify-center h-[18px] min-w-[18px] px-1 rounded border border-zinc-700 border-b-2 bg-zinc-900 text-[10.5px] font-medium text-zinc-400';
+  'inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] text-meta font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
+const chip = 'inline-flex items-center px-1.5 py-px rounded-md border border-zinc-700 text-meta text-zinc-300';
+const amberChip = 'inline-flex items-center px-1.5 py-px rounded-md border border-warn/40 text-meta text-warn';
+const keycap = 'inline-flex items-center justify-center h-[18px] min-w-[18px] px-1 rounded border border-zinc-700 border-b-2 bg-zinc-900 text-meta font-medium text-zinc-400';
 const fade = 'motion-safe:animate-[findtool-in_160ms_ease-out]';
-const activeBg = 'bg-[#272050]';
-const activeBar = 'shadow-[inset_2px_0_0_#9d8fff]';
+const activeBg = 'bg-zinc-800';
+const activeBar = 'shadow-[inset_2px_0_0_rgb(var(--kw-accent-rgb))]';
 
 const Mark: React.FC<{ name: string; slug?: string }> = ({ name, slug }) => (
   <span
     aria-hidden="true"
-    className={`shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-lg border border-sky-400/20 text-[11px] font-semibold ${(slug && TINT[slug]) || 'text-sky-100'}`}
-    style={{ background: '#231d4b' }}
+    className={`shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-lg border border-sky-400/20 text-meta font-semibold ${(slug && TINT[slug]) || 'text-sky-100'}`}
+    style={{ background: 'rgb(var(--kw-overlay-rgb))' }}
   >
     {appInitials(name)}
   </span>
@@ -226,7 +226,7 @@ const Mark: React.FC<{ name: string; slug?: string }> = ({ name, slug }) => (
 
 /** The name with the typed letters bold, in one span so the row's gap can't split it. */
 const Name: React.FC<{ name: string; bold: [number, number] | null }> = ({ name, bold }) => (
-  <span className="text-sm font-medium text-zinc-100" data-row-name>
+  <span className="text-ui font-medium text-zinc-100" data-row-name>
     {bold ? (
       <>
         {name.slice(0, bold[0])}
@@ -248,7 +248,7 @@ const Spinner: React.FC = () => (
 
 /** Where a way to add an app comes from (design §1): plain chips, never holographic. */
 const SourceChip: React.FC<{ s: Source }> = ({ s }) => {
-  const base = 'shrink-0 inline-flex items-center gap-1 h-5 px-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap';
+  const base = 'shrink-0 inline-flex items-center gap-1 h-5 px-1.5 rounded-md border text-meta font-medium whitespace-nowrap';
   if (s.origin === 'official')
     return (
       <span className={`${base} border-sky-400/45 bg-sky-400/10 text-sky-200`} data-source-chip="official">
@@ -330,7 +330,7 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
       }}
     >
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id} className="text-xs font-medium text-zinc-200">
+        <label htmlFor={id} className="text-meta font-medium text-zinc-200">
           {label}
         </label>
         <button type="button" className={linkBtn} onClick={() => openKeyPage(keyUrl)} data-key-link>
@@ -353,8 +353,8 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
             aria-invalid={phase.s === 'refused' || undefined}
             aria-describedby={`${id}-help${err ? ` ${id}-err` : ''}`}
             className={`w-full h-10 pl-3 pr-11 rounded-[10px] bg-zinc-950 border text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25 ${
-              phone ? 'text-base h-11' : 'text-sm'
-            } ${phase.s === 'refused' ? 'border-rose-400' : checking ? 'border-sky-400' : 'border-zinc-700'}`}
+              phone ? 'text-body h-11' : 'text-ui'
+            } ${phase.s === 'refused' ? 'border-bad' : checking ? 'border-sky-400' : 'border-zinc-700'}`}
           />
           <button
             type="button"
@@ -382,7 +382,7 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
         )}
       </div>
       {err && (
-        <div id={`${id}-err`} role="alert" className="flex items-start gap-2 px-3 py-2 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200" data-key-error={err.s}>
+        <div id={`${id}-err`} role="alert" className="flex items-start gap-2 px-3 py-2 rounded-lg border border-bad/40 bg-bad/10 text-meta text-bad" data-key-error={err.s}>
           <AlertTriangle size={14} className="mt-px shrink-0" aria-hidden="true" />
           <span className="flex-1 min-w-0">
             {err.text}{' '}
@@ -399,7 +399,7 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
           </span>
         </div>
       )}
-      <p id={`${id}-help`} className="text-[11px] text-zinc-400">
+      <p id={`${id}-help`} className="text-meta text-zinc-400">
         {o.helper ?? (replace ? 'A key from another Composio project starts fresh there, so you’d connect your apps again.' : 'Free plan: 10,000 tool calls a month. Kept on this computer and never shown again.')}
       </p>
     </form>
@@ -882,12 +882,12 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     const how = howOf(s, row, other);
     const Icon = SIGN_IN_ICON[how.icon];
     return (
-      <span className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-zinc-300 min-w-0" data-how>
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-meta text-zinc-300 min-w-0" data-how>
         <SourceChip s={s} />
         {status && 'waiting' in status ? (
           <span className="text-zinc-300">Waiting for you to finish signing in, in the new tab.</span>
         ) : status ? (
-          <span className={status.ok ? 'text-zinc-300' : 'text-amber-300'} data-in-use>
+          <span className={status.ok ? 'text-zinc-300' : 'text-warn'} data-in-use>
             {status.ok && <Check size={13} className="inline-block align-[-2px] mr-1 text-ok" aria-hidden="true" />}
             {status.text}
           </span>
@@ -905,7 +905,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     const status = inUse(s);
     if (s.kind === 'directory' && s.connected)
       return (
-        <span className="inline-flex items-center gap-1 text-xs text-zinc-400 whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 text-meta text-zinc-400 whitespace-nowrap">
           <Check size={12} aria-hidden="true" /> Added
         </span>
       );
@@ -931,8 +931,8 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
 
   const keySetup = (app: { slug: string; name: string }) => (
     <div className={`mt-3 ${phone ? '' : 'pl-[42px]'} space-y-2`} data-composio-setup={app.slug}>
-      <p className="text-sm font-medium text-zinc-100">{app.name} and hundreds more apps through Composio</p>
-      <p className="text-[13px] text-zinc-300">
+      <p className="text-ui font-medium text-zinc-100">{app.name} and hundreds more apps through Composio</p>
+      <p className="text-ui text-zinc-300">
         Composio is a service with a free plan that signs your bots in to apps. Add your key once and your bots can use any app you connect.
       </p>
       <KeyField
@@ -984,7 +984,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
               <Name name={row.name} bold={row.match?.bold ?? null} />
               {slug === 'home-assistant' && <NewTag id="home-assistant" className="ml-1.5 align-middle" />}
               {description && (
-                <p className={`text-[13px] text-zinc-300 ${phone ? 'line-clamp-2' : 'truncate'}`} title={s.description}>
+                <p className={`text-ui text-zinc-300 ${phone ? 'line-clamp-2' : 'truncate'}`} title={s.description}>
                   {description}
                 </p>
               )}
@@ -1039,7 +1039,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
           <div className="flex-1 min-w-0">{howLine(src, row, true)}</div>
           <div className={phone ? '' : 'shrink-0'}>{sourceAction(src, row, { active: isActive, small: true, onClick: () => run(o) })}</div>
         </div>
-        {last && rest > 0 && <p className="ml-[42px] pl-3 pt-2 border-l border-zinc-700 text-xs text-zinc-400">{moreOtherWays(rest)}</p>}
+        {last && rest > 0 && <p className="ml-[42px] pl-3 pt-2 border-l border-zinc-700 text-meta text-zinc-400">{moreOtherWays(rest)}</p>}
       </li>
     );
   };
@@ -1058,7 +1058,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
         className={`px-3.5 ${phone ? 'py-3 pl-[56px]' : 'py-2.5 pl-[60px]'} cursor-pointer ${isActive ? `${activeBg} ${activeBar}` : ''}`}
         data-more="apps"
       >
-        <span className="text-xs font-medium text-sky-300">{o.name}</span>
+        <span className="text-meta font-medium text-sky-300">{o.name}</span>
       </li>
     );
   };
@@ -1071,7 +1071,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
       if (r.added)
         return (
           <span className={`flex items-center gap-3 ${phone ? 'w-full' : ''}`}>
-            <span className="inline-flex items-center gap-1 text-xs text-zinc-400 whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 text-meta text-zinc-400 whitespace-nowrap">
               <Check size={12} aria-hidden="true" /> Added
             </span>
             {main('Choose bots', () => run(o), { primary: !r.added.used_by.length })}
@@ -1083,7 +1083,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     if (r.app.connected)
       return (
         <span className={`flex items-center gap-3 ${phone ? 'w-full' : ''}`}>
-          <span className="inline-flex items-center gap-1 text-xs text-ok whitespace-nowrap">
+          <span className="inline-flex items-center gap-1 text-meta text-ok whitespace-nowrap">
             <Check size={12} aria-hidden="true" /> Connected
           </span>
           {main('Choose bots', () => run(o), { primary: !composioUsers().length })}
@@ -1103,7 +1103,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     if (r.kind === 'builtin') {
       if (r.added) {
         const who = r.added.used_by.map((u) => u.name);
-        return who.length ? <span className="text-xs text-zinc-400">{listNames(who)} can use it</span> : <span className="text-xs text-amber-300">No bot can use it yet.</span>;
+        return who.length ? <span className="text-meta text-zinc-400">{listNames(who)} can use it</span> : <span className="text-meta text-warn">No bot can use it yet.</span>;
       }
       if (r.group === 'connected') return null;
       return (
@@ -1115,9 +1115,9 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     }
     if (r.app.connected) {
       const who = composioUsers();
-      return who.length ? <span className="text-xs text-zinc-400">{listNames(who)} can use it</span> : <span className="text-xs text-amber-300">No bot can use it yet.</span>;
+      return who.length ? <span className="text-meta text-zinc-400">{listNames(who)} can use it</span> : <span className="text-meta text-warn">No bot can use it yet.</span>;
     }
-    if (appState[r.app.slug]?.s === 'waiting') return <span className="text-xs text-zinc-300">Waiting for you to finish signing in, in the new tab.</span>;
+    if (appState[r.app.slug]?.s === 'waiting') return <span className="text-meta text-zinc-300">Waiting for you to finish signing in, in the new tab.</span>;
     return null;
   };
 
@@ -1148,10 +1148,10 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
               <div className="flex flex-wrap items-baseline gap-x-1.5">
                 <Name name={r.name} bold={null} />
                 {slug === 'home-assistant' && <NewTag id="home-assistant" className="self-center" />}
-                <span className="text-xs text-zinc-400">{small}</span>
+                <span className="text-meta text-zinc-400">{small}</span>
               </div>
               {description && (
-                <p className="text-[13px] text-zinc-300 truncate" title={description}>
+                <p className="text-ui text-zinc-300 truncate" title={description}>
                   {description}
                 </p>
               )}
@@ -1183,7 +1183,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     );
     const down = (text: string, what: { composio: boolean; dir: boolean }) => (
       <>
-        <AlertTriangle size={14} className="shrink-0 text-amber-300" aria-hidden="true" />
+        <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
         <span className="min-w-0 flex-1">{text}</span>
         {tryAgain(what)}
       </>
@@ -1209,7 +1209,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     }
     if (!body) return null;
     return (
-      <div role="status" className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 ${phone ? 'py-1' : 'py-2'} text-xs text-zinc-300`} data-find-status={state}>
+      <div role="status" className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 ${phone ? 'py-1' : 'py-2'} text-meta text-zinc-300`} data-find-status={state}>
         {body}
       </div>
     );
@@ -1217,7 +1217,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
 
   const refusedAlert =
     typed && apps.s === 'refused' ? (
-      <div role="alert" className="px-3 py-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs text-rose-200 space-y-2" data-composio-state="refused">
+      <div role="alert" className="px-3 py-2.5 rounded-xl border border-bad/40 bg-bad/10 text-meta text-bad space-y-2" data-composio-state="refused">
         <p className="flex items-start gap-2">
           <AlertTriangle size={14} className="mt-px shrink-0" aria-hidden="true" />
           Composio didn’t accept your saved key, so its apps can’t be listed.
@@ -1271,7 +1271,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
         {ghost && (
           <div
             aria-hidden="true"
-            className={`absolute inset-y-0 left-0 right-0 flex items-center pl-[38px] pr-20 whitespace-pre overflow-hidden ${phone ? 'text-base' : 'text-sm'}`}
+            className={`absolute inset-y-0 left-0 right-0 flex items-center pl-[38px] pr-20 whitespace-pre overflow-hidden ${phone ? 'text-body' : 'text-ui'}`}
             onMouseDown={(e) => {
               e.preventDefault();
               accept();
@@ -1307,7 +1307,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
             const t = e.currentTarget;
             setCaretAtEnd(t.selectionStart === t.value.length && t.selectionEnd === t.value.length);
           }}
-          className={`relative w-full ${phone ? 'h-11 text-base' : 'h-11 sm:h-10 text-base sm:text-sm'} pl-[38px] pr-20 rounded-[10px] bg-transparent border border-zinc-700 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25`}
+          className={`relative w-full ${phone ? 'h-11 text-body' : 'h-11 sm:h-10 text-body sm:text-ui'} pl-[38px] pr-20 rounded-[10px] bg-transparent border border-zinc-700 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25`}
           style={{ backgroundColor: ghost ? 'transparent' : undefined }}
           data-find-input
         />
@@ -1336,7 +1336,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
         {live}
       </p>
       {notice && (
-        <p role="status" className="flex items-start gap-2 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-900/60 text-xs text-zinc-200" data-find-notice>
+        <p role="status" className="flex items-start gap-2 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-900/60 text-meta text-zinc-200" data-find-notice>
           {notice}
         </p>
       )}
@@ -1346,14 +1346,14 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
           groups.map((g) => (
             <section key={g.key} className="motion-safe:animate-[findtool-in_120ms_ease-out]" data-group={g.key}>
               <div className="flex items-baseline justify-between gap-2 px-0.5 mb-1.5">
-                <h4 id={`${uid}-g-${g.key}`} className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+                <h4 id={`${uid}-g-${g.key}`} className="text-meta font-semibold text-zinc-300">
                   {GROUP_LABEL[g.key]}
                 </h4>
               </div>
-              <ul role="listbox" aria-labelledby={`${uid}-g-${g.key}`} className="rounded-xl border border-zinc-800 bg-[#181335] divide-y divide-zinc-800 overflow-hidden">
+              <ul role="listbox" aria-labelledby={`${uid}-g-${g.key}`} className="rounded-xl border border-zinc-800 bg-raised divide-y divide-zinc-800 overflow-hidden">
                 {g.rows.map(renderRow)}
                 {g.rest ? (
-                  <li role="presentation" className="px-3.5 py-2.5 pl-[60px] text-xs text-zinc-400" data-connected-rest>
+                  <li role="presentation" className="px-3.5 py-2.5 pl-[60px] text-meta text-zinc-400" data-connected-rest>
                     {g.rest} more. Type to find them.
                   </li>
                 ) : null}
@@ -1362,7 +1362,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
           ))}
         {refusedAlert}
         {typedCard && (
-          <div className="rounded-xl border border-zinc-800 bg-[#181335] overflow-hidden" data-find-card>
+          <div className="rounded-xl border border-zinc-800 bg-raised overflow-hidden" data-find-card>
             {opts.length > 0 && (
               <ul role="listbox" aria-label={p.label ?? 'Find a tool'} className="divide-y divide-zinc-800" data-find-list>
                 {renderTyped()}
@@ -1372,7 +1372,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
           </div>
         )}
         {typed && (notes.composio || notes.community) && (
-          <div className="space-y-1 px-0.5 text-[11px] text-zinc-500" data-find-notes>
+          <div className="space-y-1 px-0.5 text-meta text-zinc-500" data-find-notes>
             {notes.composio && (
               <p className="flex items-start gap-1.5">
                 <Lock size={11} className="mt-[2px] shrink-0" aria-hidden="true" /> Through Composio: sign-ins stay on Composio’s servers.
@@ -1386,23 +1386,23 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
           </div>
         )}
         {nothing && (
-          <div className="flex flex-col items-center gap-1.5 px-4 py-5 rounded-xl border border-zinc-800 bg-[#181335] text-center" data-find-nothing>
-            <p className="text-sm text-zinc-100">Nothing found for “{query.trim()}”.</p>
-            <p className="text-xs text-zinc-300">Check the spelling, or add a tool by its address.</p>
+          <div className="flex flex-col items-center gap-1.5 px-4 py-5 rounded-xl border border-zinc-800 bg-raised text-center" data-find-nothing>
+            <p className="text-ui text-zinc-100">Nothing found for “{query.trim()}”.</p>
+            <p className="text-meta text-zinc-300">Check the spelling, or add a tool by its address.</p>
             {p.onAddByAddress && (
               <button type="button" className={`${quietBtn} mt-1.5`} onClick={p.onAddByAddress} data-add-by-address-inline>
                 <Plus size={14} aria-hidden="true" /> Add by address
               </button>
             )}
             {composioAdded && (
-              <p className="mt-1 text-xs text-zinc-400" data-not-listed>
+              <p className="mt-1 text-meta text-zinc-400" data-not-listed>
                 Not listed? Bots with Composio find its other apps themselves.
               </p>
             )}
           </div>
         )}
         {typed && !phone && optionCount > 0 && (
-          <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500" aria-hidden="true" data-find-legend>
+          <p className="flex flex-wrap items-center gap-1.5 text-meta text-zinc-500" aria-hidden="true" data-find-legend>
             <span className={keycap}>↑</span>
             <span className={keycap}>↓</span> move ·<span className={keycap}>↵</span> runs the button ·<span className={keycap}>Tab</span> fills in the name ·
             <span className={keycap}>→</span> other ways ·<span className={keycap}>Esc</span> clears
@@ -1413,7 +1413,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
       {p.browseWhenEmpty && !typed && p.children && (
         <section aria-labelledby={`${uid}-all`} data-browse>
           <div className="flex items-baseline justify-between gap-2 px-0.5 mb-1.5">
-            <h4 id={`${uid}-all`} className="text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
+            <h4 id={`${uid}-all`} className="text-meta font-semibold text-zinc-300">
               All built-in tools
             </h4>
           </div>

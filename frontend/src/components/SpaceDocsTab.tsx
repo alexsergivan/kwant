@@ -20,9 +20,9 @@ import { DocMark } from './DocMark';
 import { DocViewerOpen, DocViewerSheet } from './DocViewerSheet';
 
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
-const primaryBtn = `kw-btn-primary kw-focus px-3 rounded-lg text-xs motion-reduce:transition-none`;
-const quietBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 ${focusRing}`;
-const dangerBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-medium bg-rose-300/[.12] border border-rose-300/40 text-rose-100 hover:bg-rose-300/20 ${focusRing}`;
+const primaryBtn = `kw-btn-primary kw-focus px-3 rounded-lg text-meta motion-reduce:transition-none`;
+const quietBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 ${focusRing}`;
+const dangerBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium bg-bad/[.12] border border-bad/40 text-bad hover:bg-bad/20 ${focusRing}`;
 const tooBig = (size: number) => `It’s ${formatSize(size)}, over the 2 MB bots can read. Save a smaller copy or split it.`;
 
 /** A file the person chose: being added, or why it wasn't. */
@@ -194,16 +194,16 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
 
   const dropZone =
     !canEdit || !list || docs.length === 0 ? null : atLimit ? (
-      <div className="flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-[13px] text-zinc-300" data-docs-limit>
-        <AlertTriangle size={14} className="mt-[3px] shrink-0 text-amber-300" aria-hidden="true" />
+      <div className="flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-ui text-zinc-300" data-docs-limit>
+        <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
         <p>
           <strong className="font-semibold text-zinc-100">200 documents</strong>, the most bots can use in one space. Remove one to add another.
         </p>
       </div>
     ) : isPhone ? (
       <div className="space-y-2 p-4 rounded-xl border border-zinc-800 bg-zinc-900/50" data-docs-drop>
-        <p className="text-[13px] font-medium text-zinc-100">Add your files</p>
-        <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
+        <p className="text-ui font-medium text-zinc-100">Add your files</p>
+        <p className="text-meta text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
         {choose}
       </div>
     ) : (
@@ -216,8 +216,8 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
           <Upload size={18} className="text-info" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-medium text-zinc-100">Drop files here, or choose them</p>
-          <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
+          <p className="text-ui font-medium text-zinc-100">Drop files here, or choose them</p>
+          <p className="text-meta text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
         </div>
         {choose}
       </div>
@@ -233,12 +233,12 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       <span className="inline-flex items-center justify-center w-10 h-10 rounded-[10px] bg-zinc-900 border border-zinc-800" aria-hidden="true">
         <FileText size={18} className="text-info" />
       </span>
-      <p className="text-sm font-medium text-zinc-100">No documents yet</p>
-      <p className="max-w-[420px] text-[13px] text-zinc-300 leading-relaxed">
+      <p className="text-ui font-medium text-zinc-100">No documents yet</p>
+      <p className="max-w-[420px] text-ui text-zinc-300 leading-relaxed">
         Add your FAQ, returns policy or price list. Bots in this space quote them word for word, so answers come from your own papers, not from memory.
       </p>
       {canEdit && <div className={isPhone ? 'w-full mt-1' : 'mt-1'}>{choose}</div>}
-      <p className="text-xs text-zinc-400">
+      <p className="text-meta text-zinc-400">
         {canEdit && !isPhone ? 'or drop them here · ' : ''}.md, .txt, .csv or a PDF with text in it · up to 2 MB each
       </p>
     </div>
@@ -251,10 +251,10 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
         <li key={`p${p.id}`} className={`flex items-center gap-3 ${isPhone ? 'p-3' : 'px-3.5 py-3'}`} data-doc-pending="adding">
           <DocMark name={name} />
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-zinc-100 truncate" title={name}>
+            <p className="text-ui font-medium text-zinc-100 truncate" title={name}>
               {name}
             </p>
-            <p className="flex items-center gap-1 text-xs text-zinc-400">
+            <p className="flex items-center gap-1 text-meta text-zinc-400">
               <Loader2 size={12} className="motion-safe:animate-spin" aria-hidden="true" /> Adding…
             </p>
           </div>
@@ -272,15 +272,15 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
     );
     if (p.state === 'exists')
       return (
-        <li key={`p${p.id}`} className={`bg-amber-300/[.05] ${isPhone ? 'p-3' : 'px-3.5 py-3'}`} data-doc-pending="exists">
+        <li key={`p${p.id}`} className={`bg-warn/[.05] ${isPhone ? 'p-3' : 'px-3.5 py-3'}`} data-doc-pending="exists">
           <div className={isPhone ? 'space-y-2.5' : 'flex items-center gap-3'}>
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <DocMark name={name} />
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-zinc-100 truncate" title={name}>
+                <p className="text-ui font-medium text-zinc-100 truncate" title={name}>
                   {name} is already here
                 </p>
-                <p className="text-xs text-zinc-300">Replace it with the one you just chose?</p>
+                <p className="text-meta text-zinc-300">Replace it with the one you just chose?</p>
               </div>
             </div>
             <div className={isPhone ? 'grid grid-cols-2 gap-2' : 'flex shrink-0 gap-2'}>
@@ -296,14 +296,14 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       );
     const shownMark = docKind(name) ? name : `x.${markOf(name).toLowerCase()}`;
     return (
-      <li key={`p${p.id}`} className={`flex items-start gap-3 bg-amber-300/[.05] ${isPhone ? 'p-3' : 'px-3.5 py-3'}`} data-doc-pending="problem">
+      <li key={`p${p.id}`} className={`flex items-start gap-3 bg-warn/[.05] ${isPhone ? 'p-3' : 'px-3.5 py-3'}`} data-doc-pending="problem">
         <DocMark name={shownMark} />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-zinc-100 truncate" title={name}>
+          <p className="text-ui font-medium text-zinc-100 truncate" title={name}>
             {name} wasn’t added
           </p>
-          <p className="flex items-start gap-1 text-xs text-zinc-300">
-            <AlertTriangle size={12} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />
+          <p className="flex items-start gap-1 text-meta text-zinc-300">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
             <span>{p.text}</span>
           </p>
         </div>
@@ -315,7 +315,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
   const docRow = (d: SpaceDoc) => {
     if (confirm === d.name)
       return (
-        <li key={d.name} className={`bg-rose-300/[.06] ${isPhone ? 'p-3' : 'px-3.5 py-3'}`} data-doc-confirm={d.name}>
+        <li key={d.name} className={`bg-bad/[.06] ${isPhone ? 'p-3' : 'px-3.5 py-3'}`} data-doc-confirm={d.name}>
           <RemoveConfirm name={d.name} isPhone={isPhone} onCancel={() => setConfirm(null)} onRemove={() => remove(d.name)} />
         </li>
       );
@@ -331,16 +331,16 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
         >
           <DocMark name={d.name} />
           <span className="min-w-0 flex-1">
-            <span className="block text-sm font-medium text-zinc-100 truncate" title={d.name}>
+            <span className="block text-ui font-medium text-zinc-100 truncate" title={d.name}>
               {d.name}
             </span>
             {d.too_large ? (
-              <span className="flex items-start gap-1 text-xs text-amber-200">
-                <AlertTriangle size={12} className="mt-0.5 shrink-0 text-amber-300" aria-hidden="true" />
+              <span className="flex items-start gap-1 text-meta text-warn">
+                <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
                 <span>{formatSize(d.size)}, over the 2 MB bots can read. Save a smaller copy or split it.</span>
               </span>
             ) : (
-              <span className="block text-xs text-zinc-400 truncate">{docMeta(d)}</span>
+              <span className="block text-meta text-zinc-400 truncate">{docMeta(d)}</span>
             )}
           </span>
         </button>
@@ -369,7 +369,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
 
   return (
     <div ref={panelRef} className="relative" data-space-docs {...dragProps}>
-      <p className="text-[13px] text-zinc-300 leading-relaxed mb-3.5">
+      <p className="text-ui text-zinc-300 leading-relaxed mb-3.5">
         Your FAQ, policies and price lists. Bots in this space answer from these files and quote them word for word, and every quote is checked against the file.
       </p>
       <input
@@ -391,8 +391,8 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
             <Upload size={18} className="text-info" />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[13px] font-medium text-zinc-100">Drop files here, or choose them</p>
-            <p className="text-xs text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
+            <p className="text-ui font-medium text-zinc-100">Drop files here, or choose them</p>
+            <p className="text-meta text-zinc-400">.md, .txt, .csv or a PDF with text in it · up to 2 MB each</p>
           </div>
           {choose}
         </div>
@@ -403,16 +403,16 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       {(list === null || failed || count > 0 || pending.length > 0) && (
         <div className="mt-5">
           <div className="flex items-baseline justify-between gap-3 mb-2">
-            <p className="text-[11px] font-semibold tracking-[.08em] uppercase text-zinc-300" role={list === null && !failed ? 'status' : undefined}>
+            <p className="text-meta font-semibold text-zinc-300" role={list === null && !failed ? 'status' : undefined}>
               {list === null && !failed ? 'Loading documents…' : 'In this space'}
             </p>
-            {list && count > 0 && <p className="text-[11px] text-zinc-500">{count === 1 ? '1 document' : `${count} documents`}</p>}
+            {list && count > 0 && <p className="text-meta text-zinc-500">{count === 1 ? '1 document' : `${count} documents`}</p>}
           </div>
           <ul className="rounded-xl border border-zinc-800 bg-zinc-900/60 divide-y divide-zinc-800 overflow-hidden" aria-label="Documents in this space">
             {pending.map(pendingRow)}
             {failed ? (
-              <li className="flex flex-wrap items-center gap-2 px-3.5 py-3 text-[13px] text-zinc-300" data-docs-failed>
-                <AlertTriangle size={14} className="text-amber-300" aria-hidden="true" />
+              <li className="flex flex-wrap items-center gap-2 px-3.5 py-3 text-ui text-zinc-300" data-docs-failed>
+                <AlertTriangle size={14} className="text-warn" aria-hidden="true" />
                 Couldn’t load this space’s documents.
                 <button type="button" className={`${quietBtn} h-8`} onClick={() => load()}>
                   <RotateCw size={12} aria-hidden="true" /> Try again
@@ -433,7 +433,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
             )}
           </ul>
           {list?.more && (
-            <p className="mt-2 text-xs text-zinc-400" data-docs-more>
+            <p className="mt-2 text-meta text-zinc-400" data-docs-more>
               {list.more_count
                 ? `The folder has ${list.more_count} more files than this. Bots only see the first 200, by name.`
                 : 'The folder has more files than this. Bots only see the first 200, by name.'}
@@ -443,9 +443,9 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       )}
 
       {list && showsDocsFolder() && (
-        <p className="mt-4 text-xs text-zinc-400 leading-relaxed [overflow-wrap:anywhere]" data-docs-folder>
+        <p className="mt-4 text-meta text-zinc-400 leading-relaxed [overflow-wrap:anywhere]" data-docs-folder>
           Files you put in{' '}
-          <code className="rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-[11.5px] text-zinc-300" title={list.folder}>
+          <code className="rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 text-meta text-zinc-300" title={list.folder}>
             {shortFolder(list.folder)}
           </code>{' '}
           show here too.
@@ -461,7 +461,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       )}
       {list && isPhone && showsDocsFolder() && (
         <div className="mt-1">
-          <button type="button" onClick={copyFolder} className={`inline-flex items-center gap-1 h-11 -my-1.5 rounded text-xs text-info hover:text-sky-200 hover:underline ${focusRing}`}>
+          <button type="button" onClick={copyFolder} className={`inline-flex items-center gap-1 h-11 -my-1.5 rounded text-meta text-info hover:text-sky-200 hover:underline ${focusRing}`}>
             <Copy size={12} aria-hidden="true" /> {copied ? 'Copied' : 'Copy folder'}
           </button>
         </div>
@@ -493,10 +493,10 @@ const RemoveConfirm: React.FC<{ name: string; isPhone: boolean; onCancel: () => 
       <div className="flex items-center gap-3 min-w-0 flex-1">
         <DocMark name={name} />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium text-zinc-100 truncate" title={name}>
+          <p className="text-ui font-medium text-zinc-100 truncate" title={name}>
             Remove {name}?
           </p>
-          <p className="text-xs text-zinc-300">Bots can’t quote it after this. Replies that already quote it keep their words.</p>
+          <p className="text-meta text-zinc-300">Bots can’t quote it after this. Replies that already quote it keep their words.</p>
         </div>
       </div>
       <div className={isPhone ? 'grid grid-cols-2 gap-2' : 'flex shrink-0 gap-2'}>

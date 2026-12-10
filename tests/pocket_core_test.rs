@@ -971,3 +971,171 @@ fn field_names(v: &Value) -> Vec<String> {
         _ => vec![],
     }
 }
+
+// ---- pa12 SE4: a poll or a socket doesn't tell a guest when someone did something private ----
+
+/// One guest's poll and socket, around another guest's write only that guest can see (the test
+/// kit's `set_secret`): with `seen` the poll answers 204 and the socket stays quiet; a change both
+/// can see (a tap counts in `total_taps`) answers 200 with a new tag. A page that sends no `seen`
+/// gets today's answer by version (old pages keep working).
+#[tokio::test]
+async fn another_guests_private_write_is_not_news_to_a_poll_or_a_socket() {
+    let t = setup(true).await;
+    let (code, host) = make(&t, json!({ "title": "Quiet" })).await;
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
+    let (_, ana) = joined(&t, &code, "Ana").await;
+    let (_, ben) = joined(&t, &code, "Ben").await;
+    let first = guest_state(&t, &code, &ana).await.body;
+    let v = first["version"].as_i64().unwrap();
+    let tag = first["seen"].as_str().expect("the state carries seen").to_string();
+    assert_eq!(tag.len(), 16, "{tag}");
+    assert!(tag.chars().all(|c| c.is_ascii_hexdigit()), "{tag}");
+    assert_eq!(guest_state(&t, &code, &ana).await.body["seen"], tag.as_str(), "the same tag while nothing changed");
+    let mut ws = ws_connect(addr, &code, Some((guest::guest_cookie(&code), ana.clone())), None, None).await;
+    assert_eq!(next_state(&mut ws).await["seen"], tag.as_str());
+    let screen = send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state?view=screen"), None, &host_req(&host)).await.body;
+    let remote = send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state"), None, &host_req(&host)).await.body;
+
+    // Ben sets a secret: only Ben's view (and the host's count) shows it
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/action"), Some(json!({ "name": "set_secret", "body": { "secret": "blue" } })), &guest_req(&code, &ben)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body["version"].as_i64().unwrap() > v, "the write moved the version: {}", r.body);
+    let poll = |q: String| {
+        let (t, code, ana) = (&t, code.clone(), ana.clone());
+        async move { send(&t.guest, "GET", &format!("/api/pocket/{code}/state?{q}"), None, &guest_req(&code, &ana)).await }
+    };
+    let r = poll(format!("since={v}&seen={tag}")).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "nothing Ana can see changed: {}", r.body);
+    assert_eq!(poll(format!("seen={tag}")).await.status, StatusCode::NO_CONTENT, "seen alone works too");
+    // An old page (no seen) still hears of the new version, as before
+    let r = poll(format!("since={v}")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body["version"].as_i64().unwrap() > v);
+    assert_eq!(r.body["seen"], tag.as_str(), "Ana's view is the same");
+    // A tag that isn't Ana's current one gets the state
+    assert_eq!(poll(format!("since={v}&seen=0000000000000000")).await.status, StatusCode::OK);
+
+    // The host's state: the big screen shows no secrets (204), the remote counts them (200)
+    let q = |view: &str, s: &Value| format!("/api/pocket/{code}/host/state?{view}since={v}&seen={}", s["seen"].as_str().unwrap());
+    assert_eq!(send(&t.guest, "GET", &q("view=screen&", &screen), None, &host_req(&host)).await.status, StatusCode::NO_CONTENT);
+    let r = send(&t.guest, "GET", &q("", &remote), None, &host_req(&host)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["view"]["secrets_set"], 1);
+    assert_ne!(r.body["seen"], remote["seen"]);
+
+    // Ben taps: everyone sees total_taps, so Ana's poll and socket both get it, with a new tag.
+    // The socket's next frame is this one: the secret before it sent nothing.
+    let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/action"), Some(json!({ "name": "tap" })), &guest_req(&code, &ben)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let pushed = next_state(&mut ws).await;
+    assert_eq!(pushed["view"]["total_taps"], 1, "{pushed}");
+    let r = poll(format!("since={v}&seen={tag}")).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["view"]["total_taps"], 1);
+    assert_ne!(r.body["seen"], tag.as_str());
+    assert_eq!(r.body, pushed, "polling and the socket still agree");
+}
+
+/// The tag leaves out the version and the fields that move with the clock alone, and nothing else.
+#[test]
+fn the_seen_tag_ignores_the_version_and_clock_only_fields() {
+    let a = json!({ "api": 1, "version": 3, "me": null, "view": { "now": "2026-12-04T22:00:00Z", "timer": { "ends_at": "x", "seconds_left": 30 }, "time": { "remaining_ms": 9000 }, "round": 1 } });
+    let b = json!({ "api": 1, "version": 9, "me": null, "view": { "now": "2026-12-04T22:00:07Z", "timer": { "ends_at": "x", "seconds_left": 23 }, "time": { "remaining_ms": 2000 }, "round": 1 } });
+    assert_eq!(pocket::seen_tag(&a), pocket::seen_tag(&b));
+    let mut c = b.clone();
+    c["view"]["round"] = json!(2);
+    assert_ne!(pocket::seen_tag(&b), pocket::seen_tag(&c));
+    let mut d = b.clone();
+    d["view"]["timer"]["ends_at"] = json!("y");
+    assert_ne!(pocket::seen_tag(&b), pocket::seen_tag(&d), "a new deadline is news");
+    let mut e = b.clone();
+    e["seen"] = json!(pocket::seen_tag(&b));
+    assert_eq!(pocket::seen_tag(&b), pocket::seen_tag(&e), "the tag doesn't hash itself");
+}
+
+// ---- pa12 #14 (DS5): a cap on open sockets ----
+
+/// A socket the server refuses before the upgrade: (status, JSON body).
+async fn ws_refused(addr: SocketAddr, code: &str, cookie: (String, String)) -> (u16, Value) {
+    let mut req = format!("ws://{addr}/api/pocket/{code}/ws").into_client_request().unwrap();
+    req.headers_mut().insert("origin", format!("http://{addr}").parse().unwrap());
+    req.headers_mut().insert("cookie", format!("{}={}", cookie.0, cookie.1).parse().unwrap());
+    match tokio_tungstenite::connect_async(req).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(res)) => {
+            let body = res.body().as_deref().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or(Value::Null);
+            (res.status().as_u16(), body)
+        }
+        Err(e) => panic!("expected an HTTP refusal, got {e}"),
+        Ok(_) => panic!("expected an HTTP refusal, but the socket opened"),
+    }
+}
+
+/// Waits (at most 5 s) until `viewer` holds `n` open sockets on `code`.
+async fn open_sockets_become(t: &T, code: &str, viewer: &str, n: usize) {
+    for _ in 0..100 {
+        if t.state.pocket.sockets.open(code, viewer).1 == n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{viewer} still holds {:?} sockets on {code}, not {n}", t.state.pocket.sockets.open(code, viewer));
+}
+
+#[tokio::test]
+async fn a_fifth_socket_for_one_guest_is_refused_and_closing_one_frees_its_place() {
+    let t = setup(true).await;
+    let (code, host) = make(&t, json!({ "title": "Tabs" })).await;
+    let addr = t.state.pocket.listener.addr().expect("the guest listener runs");
+    let (id, key) = joined(&t, &code, "Mia").await;
+    // Ola joins before Mia's tabs open: a join pushes a roster frame to every open socket,
+    // which the tabs would otherwise read in place of the advance below
+    let (_, ola_key) = joined(&t, &code, "Ola").await;
+    let mia = (guest::guest_cookie(&code), key.clone());
+    let viewer = format!("g:{id}");
+    assert_eq!(pocket::sockets::PER_VIEWER, 4);
+    let mut tabs = Vec::new();
+    for _ in 0..pocket::sockets::PER_VIEWER {
+        let mut ws = ws_connect(addr, &code, Some(mia.clone()), None, None).await;
+        next_state(&mut ws).await;
+        tabs.push(ws);
+    }
+    assert_eq!(t.state.pocket.sockets.open(&code, &viewer), (4, 4));
+    // The fifth: 429 slow_down with the existing busy sentence, before any upgrade
+    let (status, body) = ws_refused(addr, &code, mia.clone()).await;
+    assert_eq!(status, 429, "{body}");
+    assert_eq!(body["error"], "slow_down", "{body}");
+    assert_eq!(body["message"], pocket::limits::POCKET_BUSY, "{body}");
+    assert_eq!(t.state.pocket.sockets.open(&code, &viewer), (4, 4), "a refused socket takes no place");
+    // Polling still answers her, as the page falls back to it
+    assert_eq!(guest_state(&t, &code, &key).await.status, StatusCode::OK);
+    // Another guest and the host have their own count
+    let mut ola = ws_connect(addr, &code, Some((guest::guest_cookie(&code), ola_key)), None, None).await;
+    next_state(&mut ola).await;
+    let mut hws = ws_connect(addr, &code, None, Some(host.as_str()), Some("host")).await;
+    next_state(&mut hws).await;
+    // The first four keep working
+    send(&t.guest, "POST", &format!("/api/pocket/{code}/host/action"), Some(json!({ "name": "advance" })), &host_req(&host)).await;
+    for ws in tabs.iter_mut() {
+        assert_eq!(next_state(ws).await["view"]["round"], 1);
+    }
+    // Closing one frees its place, and the next one opens
+    let mut first = tabs.remove(0);
+    first.send(Message::Close(None)).await.unwrap();
+    drop(first);
+    open_sockets_become(&t, &code, &viewer, 3).await;
+    let mut again = ws_connect(addr, &code, Some(mia.clone()), None, None).await;
+    assert_eq!(next_state(&mut again).await["view"]["round"], 1);
+    assert_eq!(ws_refused(addr, &code, mia.clone()).await.0, 429, "full again");
+    // A socket dropped without a close (a tab killed) frees its place too
+    drop(again);
+    open_sockets_become(&t, &code, &viewer, 3).await;
+    drop((tabs, ola, hws));
+    open_sockets_become(&t, &code, &viewer, 0).await;
+    for _ in 0..100 {
+        if t.state.pocket.sockets.open(&code, "").0 == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(t.state.pocket.sockets.open(&code, "").0, 0, "every place is free once all close");
+}

@@ -36,7 +36,7 @@ export const InboxPage: React.FC<{
           <ChevronLeft size={18} />
         </button>
       )}
-      <div role="tablist" aria-label="Inbox" className="flex items-end gap-1">
+      <div role="tablist" aria-label="Needs you" className="flex items-end gap-1">
         {TABS.map((t) => {
           const on = t.id === tab;
           return (
@@ -62,13 +62,13 @@ export const InboxPage: React.FC<{
                 requestAnimationFrame(() => document.getElementById(`inbox-tab-${next}`)?.focus());
               }}
               tabIndex={on ? 0 : -1}
-              className={`relative flex items-center gap-1.5 px-3 pb-2 pt-1.5 text-xs font-medium border-b-2 -mb-px transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+              className={`relative flex items-center gap-1.5 px-3 pb-2 pt-1.5 text-meta font-medium border-b-2 -mb-px transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                 on ? 'border-sky-400 text-zinc-100' : 'border-transparent text-zinc-400 hover:text-zinc-200'
               }`}
             >
               {t.label}
               {t.id === 'new' && count > 0 && (
-                <span className={`min-w-[16px] px-1 rounded-full ${inboxPillClass(ask)} text-[9px] font-semibold text-center`}>
+                <span className={`min-w-[16px] px-1 rounded-full ${inboxPillClass(ask)} text-meta font-semibold text-center`}>
                   {badgeText(count)}
                   <span className="sr-only"> new</span>
                 </span>

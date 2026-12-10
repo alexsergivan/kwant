@@ -396,11 +396,13 @@ test('screen.css: nothing under 32 px at 1920 (the sticker plate is drawn at 3.2
   const body = css.slice(css.indexOf('/* ---- stage'));
   assert.doesNotMatch(body, /#[0-9a-fA-F]{3,8}\b/);
   const modern = readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
-  const foil = modern.slice(modern.indexOf('.kw-sticker-holo::before {'));
-  const stops = [...foil.slice(0, foil.indexOf('}')).matchAll(/#[0-9a-f]{6}/g)].map((x) => x[0]).slice(0, 5);
+  const look = JSON.parse(readFileSync(new URL('../src/styles/look.json', import.meta.url), 'utf8'));
+  assert.match(modern, /\.kw-sticker-holo::before \{[^}]*background: var\(--kw-holo-foil\)/);
+  const stops = look.holo.foil.stops;
   const vars = Object.fromEntries([...css.matchAll(/--([a-z0-9-]+):\s*([^;]+);/g)].map((x) => [x[1], x[2].trim()]));
   assert.deepEqual([1, 2, 3, 4, 5].map((i) => vars[`holo-${i}`]), stops);
-  assert.match(modern, new RegExp(`background: ${vars['sticker-plate']};`));
+  assert.equal(vars['sticker-plate'], look.holo.plate.dark);
+  assert.match(modern, /\.kw-sticker \{[^}]*background: var\(--kw-holo-plate\)/);
   // The guest sticker is 12 px; at scale(3.2) that is 38.4 px on the TV.
   assert.match(css, /\.bigsticker \{[^}]*scale\(3\.2\)/);
 });

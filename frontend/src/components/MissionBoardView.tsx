@@ -181,42 +181,42 @@ import { ReceiptsDownload } from './ReceiptsDownload';
 import { waitLine } from '../waitingChecks';
 
 const TONES: Record<Tone, string> = {
-  emerald: 'border-teal-400/30 bg-teal-400/10 text-teal-200',
-  amber: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+  emerald: 'border-ok/30 bg-ok/10 text-ok',
+  amber: 'border-warn/30 bg-warn/10 text-warn',
   violet: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
-  rose: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  rose: 'border-bad/30 bg-bad/10 text-bad',
   sky: 'border-sky-500/30 bg-sky-500/10 text-sky-200',
   zinc: 'border-zinc-700 bg-zinc-800 text-zinc-300',
 };
 
 const actionBtn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[32px] px-3 py-1 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[32px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 /** A secondary action that shouldn't pull the eye: text only, same tap target. */
 const subtleBtn = `${actionBtn} -ml-3 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60 underline underline-offset-2 decoration-zinc-600`;
 const mainBtn = `${actionBtn} bg-sky-600 text-white hover:bg-sky-700`;
-const goodBtn = `${actionBtn} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`;
+const goodBtn = `${actionBtn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`;
 const reviewBtn = `${actionBtn} bg-sky-600 text-white hover:bg-sky-700`;
-const dangerBtn = `${actionBtn} border border-rose-500/30 text-rose-200 hover:bg-rose-500/10`;
+const dangerBtn = `${actionBtn} border border-bad/30 text-bad hover:bg-bad/10`;
 const card = 'rounded-xl border border-zinc-800 bg-zinc-900/40';
 // Card-sized buttons: compact on desktop, a full 40px tap target on the phone.
 const cardBtn =
-  'relative inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[28px] px-2.5 rounded-lg text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
-const cardGoodBtn = 'bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200';
+  'relative inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[28px] px-2.5 rounded-lg text-meta font-medium disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+const cardGoodBtn = 'bg-ok-soft text-ok font-semibold hover:bg-ok/25';
 const cardPlainBtn = 'border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700';
 const cardQuietBtn = 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800';
 const field =
-  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-sky-500';
+  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 
 export const Badge: React.FC<{ tone: Tone; children: React.ReactNode; title?: string }> = ({ tone, children, title }) => (
-  <span title={title} className={`inline-flex items-center gap-1 shrink-0 px-1.5 py-px rounded border text-[10px] font-semibold uppercase tracking-wide ${TONES[tone]}`}>
+  <span title={title} className={`inline-flex items-center gap-1 shrink-0 px-1.5 py-px rounded border text-meta font-semibold ${TONES[tone]}`}>
     {children}
   </span>
 );
 
 const Notice: React.FC<{ text: string; error?: boolean }> = ({ text, error = false }) => (
-  <p role={error ? 'alert' : 'status'} className={`px-3 py-2 rounded-lg border text-xs ${error ? 'border-amber-500/30 bg-amber-500/10 text-amber-200' : 'border-teal-400/30 bg-teal-400/10 text-teal-200'}`}>
+  <p role={error ? 'alert' : 'status'} className={`px-3 py-2 rounded-lg border text-meta ${error ? 'border-warn/30 bg-warn/10 text-warn' : 'border-ok/30 bg-ok/10 text-ok'}`}>
     {text}
   </p>
 );
@@ -233,7 +233,7 @@ const SpendBar: React.FC<{ spent: number; budget: number; label: string }> = ({ 
       aria-valuetext={costText(spent, budget)}
       className="h-1.5 rounded-full bg-zinc-800 overflow-hidden"
     >
-      <div className={`h-full rounded-full ${r >= 1 ? 'bg-rose-500' : r >= 0.8 ? 'bg-amber-500' : 'bg-sky-500'}`} style={{ width: `${Math.round(r * 100)}%` }} />
+      <div className={`h-full rounded-full ${r >= 1 ? 'bg-bad' : r >= 0.8 ? 'bg-warn' : 'bg-sky-500'}`} style={{ width: `${Math.round(r * 100)}%` }} />
     </div>
   );
 };
@@ -272,7 +272,7 @@ export const LimitEditor: React.FC<{
     onSet(n);
     close();
   };
-  const link = `inline-flex items-center min-h-[32px] rounded text-[11px] text-sky-300 hover:text-sky-200 hover:underline underline-offset-2 disabled:opacity-50 ${focusRing}`;
+  const link = `inline-flex items-center min-h-[32px] rounded text-meta text-sky-300 hover:text-sky-200 hover:underline underline-offset-2 disabled:opacity-50 ${focusRing}`;
   if (!open) {
     return (
       <span className="flex flex-wrap items-center gap-x-3" data-limit-editor="closed">
@@ -294,7 +294,7 @@ export const LimitEditor: React.FC<{
     );
   }
   const chip = (on: boolean) =>
-    `min-h-[40px] sm:min-h-[32px] px-2.5 rounded-lg border text-xs tabular-nums disabled:opacity-50 ${focusRing} ${
+    `min-h-[40px] sm:min-h-[32px] px-2.5 rounded-lg border text-meta tabular-nums disabled:opacity-50 ${focusRing} ${
       on ? 'border-sky-500 bg-sky-500/15 text-sky-100' : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
     }`;
   return (
@@ -341,7 +341,7 @@ export const LimitEditor: React.FC<{
           <button type="submit" disabled={disabled || !!err} className={quietBtn}>
             {saveLabel}
           </button>
-          <p id={hintId} className={`basis-full text-[11px] ${custom.trim() && err ? 'text-rose-300' : 'text-zinc-500'}`}>
+          <p id={hintId} className={`basis-full text-meta ${custom.trim() && err ? 'text-bad' : 'text-zinc-500'}`}>
             {custom.trim() && err ? err : 'In tokens, like 300k or 2M.'}
           </p>
         </form>
@@ -357,8 +357,8 @@ export const LimitEditor: React.FC<{
 const LimitReachedBox: React.FC<{ task: Task; busy: boolean; onContinue?: (budget: number) => void }> = ({ task: t, busy, onContinue }) => {
   const [raising, setRaising] = useState(false);
   return (
-    <div className="px-3 py-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 space-y-2" data-limit-reached>
-      <p className="text-xs text-rose-200">
+    <div className="px-3 py-2.5 rounded-lg border border-bad/30 bg-bad/10 space-y-2" data-limit-reached>
+      <p className="text-meta text-bad">
         It stopped at its {formatTokens(t.budget_tokens)} token limit after using {formatTokens(t.spent_tokens)}. Remove the limit to let it finish, or raise it.
       </p>
       {onContinue && !raising && (
@@ -462,15 +462,15 @@ export const InsightsStrip: React.FC<{
       sub: af.attempts > 0 ? `${formatTokens(af.tokens)} tokens on retries` : 'No retries this week',
     });
   }
-  const valueTone: Partial<Record<Tone, string>> = { emerald: 'text-ok', rose: 'text-rose-300', amber: 'text-amber-300' };
+  const valueTone: Partial<Record<Tone, string>> = { emerald: 'text-ok', rose: 'text-bad', amber: 'text-warn' };
   return (
     <section aria-label="This week" data-insights>
       <dl className={`grid grid-cols-2 sm:grid-cols-3 ${items.length > 5 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2`}>
         {items.map((it, i) => (
           <div key={it.label} title={it.hint} className={`${card} px-3 py-2 ${i === items.length - 1 && items.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''}`}>
-            <dt className="text-[11px] text-zinc-400 truncate">{it.label}</dt>
-            <dd className={`text-lg font-semibold tabular-nums ${it.tone ? valueTone[it.tone] ?? 'text-zinc-100' : 'text-zinc-100'}`}>{it.value}</dd>
-            {it.sub && <dd className="text-[10px] text-zinc-400 truncate">{it.sub}</dd>}
+            <dt className="text-meta text-zinc-400 truncate">{it.label}</dt>
+            <dd className={`text-title font-semibold tabular-nums ${it.tone ? valueTone[it.tone] ?? 'text-zinc-100' : 'text-zinc-100'}`}>{it.value}</dd>
+            {it.sub && <dd className="text-meta text-zinc-400 truncate">{it.sub}</dd>}
           </div>
         ))}
       </dl>
@@ -503,8 +503,8 @@ export const ThisWeek: React.FC<{ insights: Insights | null; needsYou?: number }
         data-this-week-toggle
       >
         {open ? <ChevronDown size={16} className="shrink-0 text-zinc-400" aria-hidden="true" /> : <ChevronRight size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />}
-        <span className="shrink-0 text-[13px] leading-4 font-semibold text-zinc-100">This week</span>
-        <span className="ml-auto min-w-0 truncate text-[13px] leading-4 text-zinc-400 tabular-nums" data-this-week-summary>
+        <span className="shrink-0 text-ui leading-4 font-semibold text-zinc-100">This week</span>
+        <span className="ml-auto min-w-0 truncate text-ui leading-4 text-zinc-400 tabular-nums" data-this-week-summary>
           {thisWeekSummary(insights)}
         </span>
       </button>
@@ -531,9 +531,9 @@ export const MeasuresPanel: React.FC<{ insights: Insights | null; timeZone?: str
       </h3>
       <div className="grid gap-3 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_minmax(0,12rem)] sm:items-end">
         <dl className="min-w-0" data-measure="per-week">
-          <dt className="text-[11px] text-zinc-400">Verified per active week</dt>
-          <dd className="text-lg font-semibold tabular-nums text-ok">{v.headline}</dd>
-          <dd className="text-[10px] text-zinc-400">{v.headlineSub}</dd>
+          <dt className="text-meta text-zinc-400">Verified per active week</dt>
+          <dd className="text-title font-semibold tabular-nums text-ok">{v.headline}</dd>
+          <dd className="text-meta text-zinc-400">{v.headlineSub}</dd>
         </dl>
 
         <figure className="min-w-0" data-measure="trend">
@@ -550,8 +550,8 @@ export const MeasuresPanel: React.FC<{ insights: Insights | null; timeZone?: str
                   className={`block w-full rounded-sm ${
                     w.verified > 0
                       ? n === v.weeks.length - 1
-                        ? 'bg-teal-300'
-                        : 'bg-teal-400/60'
+                        ? 'bg-ok'
+                        : 'bg-ok/60'
                       : w.active
                         ? 'bg-zinc-600'
                         : 'border-t border-dashed border-zinc-700'
@@ -561,20 +561,20 @@ export const MeasuresPanel: React.FC<{ insights: Insights | null; timeZone?: str
               </li>
             ))}
           </ol>
-          <figcaption className="mt-1 flex justify-between text-[10px] text-zinc-500" aria-hidden="true">
+          <figcaption className="mt-1 flex justify-between text-meta text-zinc-500" aria-hidden="true">
             <span>8 weeks ago</span>
             <span>This week</span>
           </figcaption>
         </figure>
 
         <dl className="min-w-0" data-measure="cost">
-          <dt className="text-[11px] text-zinc-400">Cost per verified result</dt>
-          <dd className={`text-lg font-semibold tabular-nums ${/^[<$]/.test(v.cost) ? 'text-zinc-100' : 'text-zinc-400'}`} data-cost={v.cost}>
+          <dt className="text-meta text-zinc-400">Cost per verified result</dt>
+          <dd className={`text-title font-semibold tabular-nums ${/^[<$]/.test(v.cost) ? 'text-zinc-100' : 'text-zinc-400'}`} data-cost={v.cost}>
             {v.cost}
           </dd>
-          <dd className="text-[10px] text-zinc-400">{v.costSub}</dd>
+          <dd className="text-meta text-zinc-400">{v.costSub}</dd>
           {v.costWarning && (
-            <dd className="mt-0.5 flex items-start gap-1 text-[10px] text-amber-300" data-cost-warning>
+            <dd className="mt-0.5 flex items-start gap-1 text-meta text-warn" data-cost-warning>
               <AlertTriangle size={11} className="mt-px shrink-0" aria-hidden="true" />
               <span>{v.costWarning}</span>
             </dd>
@@ -609,8 +609,8 @@ export const MissionSummary: React.FC<{
       <div className="flex flex-wrap items-start gap-2">
         <Target size={16} className="mt-0.5 shrink-0 text-sky-400" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-zinc-100 break-words">{m.title}</h3>
-          {typeof m.goal === 'string' && m.goal && <p className="mt-0.5 text-xs text-zinc-400 break-words">{m.goal}</p>}
+          <h3 className="text-ui font-semibold text-zinc-100 break-words">{m.title}</h3>
+          {typeof m.goal === 'string' && m.goal && <p className="mt-0.5 text-meta text-zinc-400 break-words">{m.goal}</p>}
           {goalLink && (
             <div className="mt-1">
               <GoalChip goal={goalLink} />
@@ -622,7 +622,7 @@ export const MissionSummary: React.FC<{
         {chip && <div className="basis-full sm:basis-auto min-w-0" data-watch-chip-slot>{chip}</div>}
       </div>
       <div className="space-y-1">
-        <div className="flex flex-wrap justify-between gap-x-3 text-[11px] text-zinc-400">
+        <div className="flex flex-wrap justify-between gap-x-3 text-meta text-zinc-400">
           <span>
             {m.counts.verified} of {total} task{total === 1 ? '' : 's'} verified
             {m.lead_name ? ` · Led by ${m.lead_name}` : ''}
@@ -638,11 +638,11 @@ export const MissionSummary: React.FC<{
           </div>
         )}
       </div>
-      {m.over_budget && <p className="text-[11px] text-rose-300">No new task starts until you raise or remove the mission’s token limit.</p>}
+      {m.over_budget && <p className="text-meta text-bad">No new task starts until you raise or remove the mission’s token limit.</p>}
       {report}
       {m.status === 'draft' && (
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <p className="text-xs text-amber-200 flex-1 min-w-[12rem]">{m.lead_name ?? 'A bot'} planned this. Nothing runs until you approve it.</p>
+          <p className="text-meta text-warn flex-1 min-w-[12rem]">{m.lead_name ?? 'A bot'} planned this. Nothing runs until you approve it.</p>
           <button type="button" disabled={busy} onClick={onApprove} className={mainBtn}>
             Approve mission
           </button>
@@ -740,13 +740,13 @@ export const TaskCard: React.FC<{
               <Badge tone="sky">{tierLabel(t.owner_tier)}</Badge>
             </span>
           )}
-          {showMission && t.mission_title && <span className="min-w-0 truncate text-[11px] text-zinc-500">{t.mission_title}</span>}
+          {showMission && t.mission_title && <span className="min-w-0 truncate text-meta text-zinc-500">{t.mission_title}</span>}
         </span>
-        <span className="flex items-start gap-2 text-sm font-medium text-zinc-100 break-words">
+        <span className="flex items-start gap-2 text-ui font-medium text-zinc-100 break-words">
           <span className="min-w-0 flex-1">{t.title}</span>
           {older.length > 0 && (
             <span
-              className="shrink-0 mt-0.5 px-1.5 rounded-md bg-zinc-800 border border-zinc-700 text-[11px] font-semibold tabular-nums text-zinc-300"
+              className="shrink-0 mt-0.5 px-1.5 rounded-md bg-zinc-800 border border-zinc-700 text-meta font-semibold tabular-nums text-zinc-300"
               title={`${older.length + 1} runs; the newest is shown`}
               data-repeat-count
             >
@@ -755,17 +755,17 @@ export const TaskCard: React.FC<{
           )}
         </span>
         {verdict && (
-          <span className="block text-[11px] text-zinc-300" data-card-verdict>
+          <span className="block text-meta text-zinc-300" data-card-verdict>
             {verdict}
           </span>
         )}
         {status && (
-          <span className={`block text-[11px] break-words line-clamp-2 ${t.state === 'needs_you' || t.held_at || (t.state === 'review' && (approvalHolds(t.checks_summary) || stoppedWaiting(t) > 0)) ? 'text-amber-200' : autofixLive ? 'text-sky-200' : t.state === 'blocked' || t.state === 'failed' ? 'text-rose-300' : 'text-zinc-400'}`}>
+          <span className={`block text-meta break-words line-clamp-2 ${t.state === 'needs_you' || t.held_at || (t.state === 'review' && (approvalHolds(t.checks_summary) || stoppedWaiting(t) > 0)) ? 'text-warn' : autofixLive ? 'text-sky-200' : t.state === 'blocked' || t.state === 'failed' ? 'text-bad' : 'text-zinc-400'}`}>
             {status}
           </span>
         )}
         {flags.length > 0 && (
-          <span className="flex items-start gap-1 text-[11px] text-amber-200 break-words" data-flag-line>
+          <span className="flex items-start gap-1 text-meta text-warn break-words" data-flag-line>
             <AlertTriangle size={11} className="mt-0.5 shrink-0" aria-hidden="true" />
             <span className="line-clamp-2">
               {flags[0].text}
@@ -774,8 +774,8 @@ export const TaskCard: React.FC<{
           </span>
         )}
         <CardWaitingChecks task={t} now={now} />
-        {t.forked_from && <span className="block text-[11px] text-zinc-500" data-forked-from>A copy, made to redo an earlier task</span>}
-        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-zinc-400">
+        {t.forked_from && <span className="block text-meta text-zinc-500" data-forked-from>A copy, made to redo an earlier task</span>}
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-zinc-400">
           {owner ? (
             <span className="inline-flex items-center gap-1 min-w-0">
               <OwnerAvatar kwantId={t.owner_kwant_id} name={owner} />
@@ -786,7 +786,7 @@ export const TaskCard: React.FC<{
           )}
           <span className="tabular-nums">{costText(t.spent_tokens, t.budget_tokens)}</span>
           {(t.state === 'review' || t.state === 'verified' || t.state === 'failed' || t.checks_summary.total > 0) && (
-            <span className={`inline-flex items-center gap-1 ${checks.tone === 'emerald' ? 'text-ok' : checks.tone === 'rose' ? 'text-rose-300' : checks.tone === 'amber' ? 'text-amber-200' : 'text-zinc-400'}`}>
+            <span className={`inline-flex items-center gap-1 ${checks.tone === 'emerald' ? 'text-ok' : checks.tone === 'rose' ? 'text-bad' : checks.tone === 'amber' ? 'text-warn' : 'text-zinc-400'}`}>
               {checks.tone === 'emerald' ? <CheckCircle2 size={11} aria-hidden="true" /> : checks.tone === 'rose' ? <XCircle size={11} aria-hidden="true" /> : <CircleDashed size={11} aria-hidden="true" />}
               {checks.text}
             </span>
@@ -852,7 +852,7 @@ export const TaskCard: React.FC<{
           }}
           data-card-send-back
         >
-          <label htmlFor={noteId} className="block text-[11px] text-zinc-400">
+          <label htmlFor={noteId} className="block text-meta text-zinc-400">
             What still needs doing? <span className="text-zinc-500">(optional)</span>
           </label>
           <textarea
@@ -865,7 +865,7 @@ export const TaskCard: React.FC<{
               if (e.key === 'Escape') setSending(false);
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
             }}
-            className={`${field} w-full resize-none text-xs`}
+            className={`${field} w-full resize-none text-meta`}
             placeholder="e.g. The links in section 2 are broken"
           />
           <div className="flex gap-1.5">
@@ -942,10 +942,10 @@ export const Board: React.FC<{
         </button>
       ) : null;
     if (!cards.length) {
-      if (compactEmpty) return more ?? <p className="px-2 py-3 text-center text-[11px] text-zinc-600" data-empty-column={key}>—</p>;
+      if (compactEmpty) return more ?? <p className="px-2 py-3 text-center text-meta text-zinc-500" data-empty-column={key}>—</p>;
       return (
         <div className="space-y-2">
-          <p className="px-3 py-6 rounded-xl border border-dashed border-zinc-800 text-center text-xs text-zinc-500" data-empty-column={key}>
+          <p className="px-3 py-6 rounded-xl border border-dashed border-zinc-800 text-center text-meta text-zinc-500" data-empty-column={key}>
             {key === 'verified' && hidden > 0 ? 'Nothing verified in the last 24 hours.' : meta.empty}
           </p>
           {more}
@@ -979,8 +979,8 @@ export const Board: React.FC<{
 
   const countPill = (key: Column, n: number | string, dark = false, tab = false) => (
     <span
-      className={`min-w-[18px] px-1 rounded-full ${tab ? 'text-[12px] leading-4' : 'text-[10px]'} text-center tabular-nums ${
-        key === 'needs_you' && Number(n) > 0 ? 'bg-amber-500 text-zinc-950' : dark ? 'bg-zinc-700/70 text-zinc-200' : 'bg-zinc-800 text-zinc-300'
+      className={`min-w-[18px] px-1 rounded-full ${tab ? 'text-meta leading-4' : 'text-meta'} text-center tabular-nums ${
+        key === 'needs_you' && Number(n) > 0 ? 'bg-warn-soft text-warn' : dark ? 'bg-zinc-700/70 text-zinc-200' : 'bg-zinc-800 text-zinc-300'
       }`}
     >
       {n}
@@ -999,15 +999,15 @@ export const Board: React.FC<{
       >
         {open ? <ChevronDown size={14} className="text-zinc-500" aria-hidden="true" /> : <ChevronRight size={14} className="text-zinc-500" aria-hidden="true" />}
         {groupBy === 'bot' && l.key !== '__no_owner__' ? <OwnerAvatar kwantId={l.key} name={l.label} size={18} /> : <Users size={14} className="text-zinc-400" aria-hidden="true" />}
-        <span className="min-w-0 truncate text-xs font-semibold text-zinc-100">{l.label}</span>
-        <span className="text-[11px] tabular-nums text-zinc-500">{key ? l.columns[key].length : l.total}</span>
+        <span className="min-w-0 truncate text-meta font-semibold text-zinc-100">{l.label}</span>
+        <span className="text-meta tabular-nums text-zinc-500">{key ? l.columns[key].length : l.total}</span>
         {l.needsYou > 0 && (
           <span className="ml-1" data-lane-needs-you={l.needsYou}>
             <Badge tone="amber">{l.needsYou} needs you</Badge>
           </span>
         )}
         {!open && key === null && (
-          <span className="ml-auto hidden lg:flex items-center gap-3 text-[11px] text-zinc-500 tabular-nums">
+          <span className="ml-auto hidden lg:flex items-center gap-3 text-meta text-zinc-500 tabular-nums">
             {COLUMNS.map((c) => (
               <span key={c.key}>
                 {c.label} {l.columns[c.key].length}
@@ -1038,7 +1038,7 @@ export const Board: React.FC<{
                 tabIndex={on ? 0 : -1}
                 onKeyDown={(e) => onTabKey(e, i)}
                 onClick={() => onColumn(c.key)}
-                className={`shrink-0 inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-[13px] leading-4 font-medium ${focusRing} ${
+                className={`shrink-0 inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-ui leading-4 font-medium ${focusRing} ${
                   on ? 'bg-zinc-800 text-zinc-100 border border-zinc-700' : 'text-zinc-400 border border-transparent hover:text-zinc-200'
                 }`}
               >
@@ -1049,7 +1049,7 @@ export const Board: React.FC<{
           })}
         </div>
         <div role="tabpanel" id={`${tabsId}-panel`} aria-labelledby={`${tabsId}-${column}`}>
-          <p className="mb-2 text-[11px] text-zinc-500">{COLUMNS.find((c) => c.key === column)!.hint}</p>
+          <p className="mb-2 text-meta text-zinc-500">{COLUMNS.find((c) => c.key === column)!.hint}</p>
           {lanes ? (
             <div className="space-y-3" data-lanes={groupBy}>
               {lanes.filter((l) => l.columns[column].length > 0).map((l) => (
@@ -1070,7 +1070,7 @@ export const Board: React.FC<{
         <div className="hidden lg:block space-y-2" data-board="lanes" data-lanes={groupBy}>
           <div className="grid grid-cols-5 gap-3 sticky top-0 z-10 -mx-1 px-1 py-1.5 bg-zinc-950/95 backdrop-blur-sm border-b border-zinc-800/80">
             {COLUMNS.map((c) => (
-              <h3 key={c.key} className="flex items-center gap-2 px-1 text-xs font-semibold text-zinc-200" data-column={c.key} title={c.hint}>
+              <h3 key={c.key} className="flex items-center gap-2 px-1 text-meta font-semibold text-zinc-200" data-column={c.key} title={c.hint}>
                 {c.label}
                 {countPill(c.key, countText(c.key))}
               </h3>
@@ -1096,11 +1096,11 @@ export const Board: React.FC<{
           {COLUMNS.map((c) => (
             <section key={c.key} aria-labelledby={`${tabsId}-h-${c.key}`} className="min-w-0 space-y-2" data-column={c.key}>
               <header className="px-1">
-                <h3 id={`${tabsId}-h-${c.key}`} className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+                <h3 id={`${tabsId}-h-${c.key}`} className="flex items-center gap-2 text-meta font-semibold text-zinc-200">
                   {c.label}
                   {countPill(c.key, countText(c.key))}
                 </h3>
-                <p className="text-[11px] text-zinc-500 truncate" title={c.hint}>
+                <p className="text-meta text-zinc-500 truncate" title={c.hint}>
                   {c.hint}
                 </p>
               </header>
@@ -1128,14 +1128,14 @@ export const LiveStrip: React.FC<{
   return (
     <section aria-label="Live now" className={`${card} px-3 py-2.5`} data-live={bots.length}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+        <span className="inline-flex items-center gap-1.5 text-meta font-semibold text-zinc-100">
           <span className="relative flex h-2 w-2" aria-hidden="true">
-            {!idle && <span className="absolute inline-flex h-full w-full rounded-full bg-teal-300 opacity-60 animate-ping motion-reduce:animate-none" />}
-            <span className={`relative inline-flex h-2 w-2 rounded-full ${idle ? 'bg-zinc-600' : 'bg-teal-300'}`} />
+            {!idle && <span className="absolute inline-flex h-full w-full rounded-full bg-ok opacity-60 animate-ping motion-reduce:animate-none" />}
+            <span className={`relative inline-flex h-2 w-2 rounded-full ${idle ? 'bg-zinc-600' : 'bg-ok'}`} />
           </span>
           Live now
         </span>
-        <span className="text-[11px] text-zinc-400" data-live-summary>
+        <span className="text-meta text-zinc-400" data-live-summary>
           {liveSummary(bots, workingCards)}
         </span>
       </div>
@@ -1148,7 +1148,7 @@ export const LiveStrip: React.FC<{
         >
           {groups.map((g) => (
             <div key={g.teamId} className="shrink-0 snap-start min-w-0" data-live-team={g.teamId}>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-500">{g.teamName}</p>
+              <p className="mb-1 text-meta font-semibold text-zinc-500">{g.teamName}</p>
               <ul className="flex gap-1.5">
                 {g.bots.map((b) => (
                   <li key={b.kwantId}>
@@ -1158,23 +1158,23 @@ export const LiveStrip: React.FC<{
                       disabled={!onOpen}
                       title={`${b.name}: ${(b.kind === 'audit' && b.title ? b.title : b.what).replace(/\.$/, '')}${b.more ? ` (+${b.more} more)` : ''}. ${b.kind === 'audit' ? 'Open the task.' : 'Open the conversation.'}`}
                       className={`group flex items-center gap-2 w-full max-w-[320px] sm:w-[240px] min-h-[44px] px-2 py-1.5 rounded-xl border text-left ${
-                        b.kind === 'task' || b.kind === 'audit' ? 'border-sky-500/30 bg-sky-500/5 hover:bg-sky-500/10' : 'border-teal-400/25 bg-teal-400/5 hover:bg-teal-400/10'
+                        b.kind === 'task' || b.kind === 'audit' ? 'border-sky-500/30 bg-sky-500/5 hover:bg-sky-500/10' : 'border-ok/25 bg-ok/5 hover:bg-ok/10'
                       } ${focusRing}`}
                       data-live-bot={b.kwantId}
                       data-live-kind={b.kind}
                     >
                       <span className="relative shrink-0">
                         <OwnerAvatar kwantId={b.kwantId} name={b.name} size={26} />
-                        <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-zinc-950 bg-teal-300" aria-hidden="true" />
+                        <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-zinc-950 bg-ok" aria-hidden="true" />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-baseline gap-1.5">
-                          <span className="truncate text-xs font-medium text-zinc-100">{b.name}</span>
-                          <span className="ml-auto shrink-0 text-[10px] tabular-nums text-zinc-400" data-live-elapsed>
+                          <span className="truncate text-meta font-medium text-zinc-100">{b.name}</span>
+                          <span className="ml-auto shrink-0 text-meta tabular-nums text-zinc-400" data-live-elapsed>
                             {elapsedText(b.since, now)}
                           </span>
                         </span>
-                        <span className="block truncate text-[11px] text-zinc-400">
+                        <span className="block truncate text-meta text-zinc-400">
                           {b.kind === 'task' && <span className="text-sky-300">Task · </span>}
                           {b.what}
                           {b.more > 0 && <span className="text-zinc-500"> · +{b.more}</span>}
@@ -1204,7 +1204,7 @@ export const BoardToolbar: React.FC<{
 }> = ({ groupBy, onGroupBy, teamChips, picked, onPick, oldReviews, onClearOld }) => (
   <div className="space-y-2" data-board-toolbar>
     <div className="flex flex-wrap items-center gap-2">
-      <span className="text-[11px] font-medium text-zinc-400" id="board-group-label">
+      <span className="text-meta font-medium text-zinc-400" id="board-group-label">
         Group
       </span>
       <div role="group" aria-labelledby="board-group-label" className="inline-flex rounded-lg border border-zinc-800 p-0.5" data-group-by={groupBy}>
@@ -1214,7 +1214,7 @@ export const BoardToolbar: React.FC<{
             type="button"
             aria-pressed={groupBy === g}
             onClick={() => onGroupBy(g)}
-            className={`min-h-[40px] sm:min-h-[30px] px-3 rounded-md text-xs font-medium ${focusRing} ${groupBy === g ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+            className={`min-h-[40px] sm:min-h-[30px] px-3 rounded-md text-meta font-medium ${focusRing} ${groupBy === g ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
           >
             {g === 'none' ? 'None' : g === 'team' ? 'Team' : 'Bot'}
           </button>
@@ -1224,7 +1224,7 @@ export const BoardToolbar: React.FC<{
         <button
           type="button"
           onClick={onClearOld}
-          className={`ml-auto inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[30px] px-3 rounded-lg text-xs text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 ${focusRing}`}
+          className={`ml-auto inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[30px] px-3 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 ${focusRing}`}
           data-clear-old={oldReviews}
         >
           <Trash2 size={12} aria-hidden="true" />
@@ -1238,7 +1238,7 @@ export const BoardToolbar: React.FC<{
           type="button"
           aria-pressed={picked.length === 0}
           onClick={() => onPick([])}
-          className={`shrink-0 min-h-[36px] sm:min-h-[28px] px-3 rounded-full text-xs border ${focusRing} ${picked.length === 0 ? 'bg-sky-500/15 border-sky-500/40 text-sky-100' : 'border-zinc-800 text-zinc-400 hover:text-zinc-200'}`}
+          className={`shrink-0 min-h-[36px] sm:min-h-[28px] px-3 rounded-full text-meta border ${focusRing} ${picked.length === 0 ? 'bg-sky-500/15 border-sky-500/40 text-sky-100' : 'border-zinc-800 text-zinc-400 hover:text-zinc-200'}`}
         >
           All teams
         </button>
@@ -1250,11 +1250,11 @@ export const BoardToolbar: React.FC<{
               type="button"
               aria-pressed={on}
               onClick={() => onPick(on ? picked.filter((p) => p !== c.id) : [...picked, c.id])}
-              className={`shrink-0 inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[28px] px-3 rounded-full text-xs border ${focusRing} ${on ? 'bg-sky-500/15 border-sky-500/40 text-sky-100' : 'border-zinc-800 text-zinc-400 hover:text-zinc-200'}`}
+              className={`shrink-0 inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[28px] px-3 rounded-full text-meta border ${focusRing} ${on ? 'bg-sky-500/15 border-sky-500/40 text-sky-100' : 'border-zinc-800 text-zinc-400 hover:text-zinc-200'}`}
               data-team-chip={c.id}
             >
               {c.name}
-              <span className="tabular-nums text-[10px] text-zinc-500">{c.count}</span>
+              <span className="tabular-nums text-meta text-zinc-500">{c.count}</span>
             </button>
           );
         })}
@@ -1268,8 +1268,8 @@ export const BoardToolbar: React.FC<{
 export const UndoToast: React.FC<{ text: string; onUndo: () => void; onClose: () => void }> = ({ text, onUndo, onClose }) => (
   <div className="kw-undo-toast fixed inset-x-0 z-40 flex justify-center px-4 pointer-events-none" data-undo-toast>
     <div role="status" aria-live="polite" className="pointer-events-auto flex items-center gap-3 max-w-md w-full sm:w-auto px-4 py-2.5 rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl shadow-black/50">
-      <span className="min-w-0 flex-1 text-xs text-zinc-100 break-words">{text}</span>
-      <button type="button" onClick={onUndo} className={`shrink-0 min-h-[36px] px-3 rounded-lg text-xs font-semibold text-sky-300 hover:bg-sky-500/10 ${focusRing}`} data-undo>
+      <span className="min-w-0 flex-1 text-meta text-zinc-100 break-words">{text}</span>
+      <button type="button" onClick={onUndo} className={`shrink-0 min-h-[36px] px-3 rounded-lg text-meta font-semibold text-sky-300 hover:bg-sky-500/10 ${focusRing}`} data-undo>
         Undo
       </button>
       <button type="button" onClick={onClose} aria-label="Close" className={`shrink-0 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
@@ -1285,11 +1285,11 @@ const statusIcon = (tone: Tone) =>
   tone === 'emerald' ? (
     <CheckCircle2 size={15} className="text-ok" aria-hidden="true" />
   ) : tone === 'rose' ? (
-    <XCircle size={15} className="text-rose-400" aria-hidden="true" />
+    <XCircle size={15} className="text-bad" aria-hidden="true" />
   ) : tone === 'violet' ? (
     <Loader2 size={15} className="text-info animate-spin motion-reduce:animate-none" aria-hidden="true" />
   ) : tone === 'amber' ? (
-    <Hand size={15} className="text-amber-300" aria-hidden="true" />
+    <Hand size={15} className="text-warn" aria-hidden="true" />
   ) : (
     <Circle size={15} className="text-zinc-500" aria-hidden="true" />
   );
@@ -1302,7 +1302,7 @@ const EvidenceItem: React.FC<{ e: Evidence; names: Record<string, string> }> = (
   const size = formatBytes(e.bytes);
   const by = e.captured_by === 'person' ? 'you' : e.captured_by === 'kwant' ? 'kwant' : names[e.captured_by] || 'a bot';
   return (
-    <li className="flex items-start gap-2 text-xs" data-evidence={e.id}>
+    <li className="flex items-start gap-2 text-meta" data-evidence={e.id}>
       <span className="mt-0.5 text-zinc-400">{evidenceIcon(e.kind)}</span>
       <div className="min-w-0 flex-1">
         {href ? (
@@ -1313,9 +1313,9 @@ const EvidenceItem: React.FC<{ e: Evidence; names: Record<string, string> }> = (
         ) : (
           <span className="text-zinc-200 break-words">{e.label}</span>
         )}
-        {e.path && <code className="block mt-0.5 text-[11px] text-zinc-400 break-all">{e.path}</code>}
-        {e.excerpt && <p className="mt-0.5 text-[11px] text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">{e.excerpt}</p>}
-        <p className="mt-0.5 text-[10px] text-zinc-500">
+        {e.path && <code className="block mt-0.5 text-meta text-zinc-400 break-all">{e.path}</code>}
+        {e.excerpt && <p className="mt-0.5 text-meta text-zinc-400 whitespace-pre-wrap break-words line-clamp-4">{e.excerpt}</p>}
+        <p className="mt-0.5 text-meta text-zinc-500">
           {[`Added by ${by}`, ago(e.captured_at), size, e.sha256 ? `SHA-256 ${e.sha256.slice(0, 12)}…` : null].filter(Boolean).join(' · ')}
         </p>
       </div>
@@ -1334,11 +1334,11 @@ export const EvidenceReceipt: React.FC<{
   owner?: string | null;
 }> = ({ receipt, names, busy = false, onApproveCheck, scopeWarnings = [], owner }) => (
   <section aria-labelledby="receipt-h" className="space-y-3" data-receipt>
-    <h4 id="receipt-h" tabIndex={-1} className="flex items-center focus:outline-none gap-1.5 text-xs font-semibold text-zinc-200">
+    <h4 id="receipt-h" tabIndex={-1} className="flex items-center focus:outline-none gap-1.5 text-meta font-semibold text-zinc-200">
       <ShieldCheck size={14} className="text-ok" aria-hidden="true" /> Evidence receipt
     </h4>
     {receipt.verifiedBy && (
-      <p className="px-3 py-2 rounded-lg border border-teal-400/30 bg-teal-400/10 text-xs text-teal-200" data-verified-by>
+      <p className="px-3 py-2 rounded-lg border border-ok/30 bg-ok/10 text-meta text-ok" data-verified-by>
         Verified: {checkKindLabel(receipt.verifiedBy.check.kind).toLowerCase()} passed
         {receipt.verifiedBy.by ? `, checked by ${receipt.verifiedBy.by}` : ''}
         {receipt.verifiedBy.check.finished_at ? ` ${ago(receipt.verifiedBy.check.finished_at)}` : ''}.
@@ -1347,7 +1347,7 @@ export const EvidenceReceipt: React.FC<{
     {scopeWarnings.length > 0 && (
       <ul className="space-y-1.5" aria-label="Changed paths it must not change" data-scope-warnings>
         {scopeWarnings.map((w) => (
-          <li key={w.id} className="flex items-start gap-1.5 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 break-words" data-scope-warning>
+          <li key={w.id} className="flex items-start gap-1.5 px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn break-words" data-scope-warning>
             <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
             <span className="min-w-0">
               {owner || 'The bot'} changed <code className="break-all">{w.path}</code>, which this task said must not change. It was still approved because the task is small.
@@ -1357,18 +1357,18 @@ export const EvidenceReceipt: React.FC<{
       </ul>
     )}
     {receipt.waitingOnYou && (
-      <p className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200" data-waiting-on-you>
+      <p className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn" data-waiting-on-you>
         Not verified yet. {receipt.waitingOnYou}. A check a bot adds runs and counts only after you allow it below.
       </p>
     )}
     {receipt.optionalWaiting && (
-      <p className="px-3 py-2 rounded-lg border border-zinc-800 text-xs text-zinc-400" data-optional-waiting>
+      <p className="px-3 py-2 rounded-lg border border-zinc-800 text-meta text-zinc-400" data-optional-waiting>
         {receipt.optionalWaiting}.{' '}
         {receipt.settledVerified ? 'The task is verified without it. You can still run it.' : 'It doesn’t hold the task: it can be verified without it.'}
       </p>
     )}
     {receipt.notChecked && (
-      <div className="px-3 py-2 rounded-lg border border-dashed border-zinc-700 text-xs" data-not-checked>
+      <div className="px-3 py-2 rounded-lg border border-dashed border-zinc-700 text-meta" data-not-checked>
         <p className="font-semibold text-zinc-200">Not checked</p>
         <p className="mt-0.5 text-zinc-400">
           No check has run on this task yet. It can’t be marked verified on a bot’s word: a check has to pass, a teammate has to review it with evidence, or you verify it yourself.
@@ -1382,30 +1382,30 @@ export const EvidenceReceipt: React.FC<{
             <div className="flex items-start gap-2">
               <span className="mt-px">{statusIcon(receipt.quietOptional(l.check) ? 'zinc' : l.status.tone)}</span>
               <div className="min-w-0 flex-1">
-                <p className="flex flex-wrap items-center gap-1.5 text-xs">
+                <p className="flex flex-wrap items-center gap-1.5 text-meta">
                   <span className="font-medium text-zinc-100">{checkKindLabel(l.check.kind)}</span>
                   {receipt.quietOptional(l.check) ? (
                     <Badge tone="zinc">Not run</Badge>
                   ) : (
                     <Badge tone={l.status.tone}>{l.status.label}</Badge>
                   )}
-                  {!l.check.required && <span className="text-[10px] text-zinc-500">Optional</span>}
+                  {!l.check.required && <span className="text-meta text-zinc-500">Optional</span>}
                 </p>
-                {l.target && <code className="block mt-1 text-[11px] text-zinc-300 break-all whitespace-pre-wrap">{l.target}</code>}
+                {l.target && <code className="block mt-1 text-meta text-zinc-300 break-all whitespace-pre-wrap">{l.target}</code>}
                 {waitLine(l.check) && (
                   <span className="block mt-1">
                     <WaitingCheckLine line={waitLine(l.check)!} />
                   </span>
                 )}
-                <p className="mt-1 text-[10px] text-zinc-500">
+                <p className="mt-1 text-meta text-zinc-500">
                   {[l.by ? `Checked by ${l.by}` : null, l.check.finished_at ? ago(l.check.finished_at) : null].filter(Boolean).join(' · ') || 'Hasn’t run yet'}
                 </p>
                 {l.notCounting && !l.ownClaim && !receipt.quietOptional(l.check) && !(receipt.settledVerified && !l.check.required) && (
-                  <p className="mt-1 text-[11px] text-amber-200" data-not-counting>
+                  <p className="mt-1 text-meta text-warn" data-not-counting>
                     {l.notCounting}
                   </p>
                 )}
-                {l.ownClaim && <p className="mt-1 text-[11px] text-amber-200">This is the owner’s own check, so it doesn’t count toward Verified.</p>}
+                {l.ownClaim && <p className="mt-1 text-meta text-warn">This is the owner’s own check, so it doesn’t count toward Verified.</p>}
               </div>
             </div>
             {onApproveCheck && receipt.quietOptional(l.check) ? (
@@ -1416,7 +1416,7 @@ export const EvidenceReceipt: React.FC<{
               </div>
             ) : l.check.status === 'needs_approval' && onApproveCheck && (
               <div className="flex flex-wrap items-center gap-2 pl-6">
-                <p className="text-[11px] text-amber-200 flex-1 min-w-[10rem]">{l.notCounting ? '' : 'A bot added this check. It runs only after you OK it.'}</p>
+                <p className="text-meta text-warn flex-1 min-w-[10rem]">{l.notCounting ? '' : 'A bot added this check. It runs only after you OK it.'}</p>
                 <button type="button" disabled={busy} onClick={() => onApproveCheck(l.check)} className={quietBtn}>
                   Allow this check
                 </button>
@@ -1424,8 +1424,8 @@ export const EvidenceReceipt: React.FC<{
             )}
             {(l.check.output_excerpt || l.output?.excerpt) && (
               <details className="pl-6 group">
-                <summary className={`cursor-pointer text-[11px] text-zinc-400 hover:text-zinc-200 rounded ${focusRing}`}>Show output</summary>
-                <pre className="mt-1 max-h-48 overflow-auto p-2 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] text-zinc-300 whitespace-pre-wrap break-words">
+                <summary className={`cursor-pointer text-meta text-zinc-400 hover:text-zinc-200 rounded ${focusRing}`}>Show output</summary>
+                <pre className="mt-1 max-h-48 overflow-auto p-2 rounded-lg bg-zinc-950 border border-zinc-800 text-meta text-zinc-300 whitespace-pre-wrap break-words">
                   {l.check.output_excerpt || l.output?.excerpt}
                 </pre>
               </details>
@@ -1435,7 +1435,7 @@ export const EvidenceReceipt: React.FC<{
       </ol>
     )}
     <div>
-      <h5 className="text-[11px] font-medium text-zinc-400 mb-1.5">Attached by the team</h5>
+      <h5 className="text-meta font-medium text-zinc-400 mb-1.5">Attached by the team</h5>
       {receipt.attachments.length ? (
         <ul className="space-y-2">
           {receipt.attachments.map((e) => (
@@ -1443,9 +1443,9 @@ export const EvidenceReceipt: React.FC<{
           ))}
         </ul>
       ) : (
-        <p className="text-[11px] text-zinc-500">Nothing attached.</p>
+        <p className="text-meta text-zinc-500">Nothing attached.</p>
       )}
-      <p className="mt-2 text-[10px] text-zinc-500">Attached files and links are evidence to look at. They never mark a task verified on their own.</p>
+      <p className="mt-2 text-meta text-zinc-500">Attached files and links are evidence to look at. They never mark a task verified on their own.</p>
     </div>
   </section>
 );
@@ -1465,9 +1465,9 @@ export const FlagBox: React.FC<{
   const hintId = useId();
   const off = opts.filter((o) => o.disabled);
   return (
-    <li className="px-3 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100 space-y-2" data-flag={flag.id} data-flag-cause={flag.cause ?? ''}>
+    <li className="px-3 py-2.5 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn space-y-2" data-flag={flag.id} data-flag-cause={flag.cause ?? ''}>
       <p className="flex items-start gap-1.5 break-words">
-        <AlertTriangle size={14} className="mt-px shrink-0 text-amber-300" aria-hidden="true" />
+        <AlertTriangle size={14} className="mt-px shrink-0 text-warn" aria-hidden="true" />
         <span>
           <span className="font-semibold">May be invalid: </span>
           {flag.text}.{' '}
@@ -1500,7 +1500,7 @@ export const FlagBox: React.FC<{
               </button>
             ))}
           </div>
-          <ul id={hintId} className="space-y-0.5 text-[11px] text-amber-100/80">
+          <ul id={hintId} className="space-y-0.5 text-meta text-warn/80">
             {opts
               .filter((o) => !o.disabled && o.hint)
               .map((o) => (
@@ -1524,9 +1524,9 @@ export const FlagBox: React.FC<{
 
 /** A task a restore put on hold: nothing picks it up until the person presses Run (D10). */
 export const HeldBox: React.FC<{ task: Task; busy?: boolean; now?: number; onRun?: () => void }> = ({ task, busy = false, now = Date.now(), onRun }) => (
-  <section aria-labelledby="held-h" className="px-3 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100 space-y-2" data-held>
+  <section aria-labelledby="held-h" className="px-3 py-2.5 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn space-y-2" data-held>
     <h4 id="held-h" className="flex items-center gap-1.5 font-semibold">
-      <PauseCircle size={14} className="shrink-0 text-amber-300" aria-hidden="true" />
+      <PauseCircle size={14} className="shrink-0 text-warn" aria-hidden="true" />
       On hold after restore
     </h4>
     <p>
@@ -1566,28 +1566,28 @@ export const FailureBox: React.FC<{
   const latest = failures[failures.length - 1];
   return (
     <section aria-labelledby="fail-h" className="space-y-2" data-failure>
-      <h4 id="fail-h" className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+      <h4 id="fail-h" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-200">
         <Wrench size={13} className="text-zinc-400" aria-hidden="true" />
         What went wrong
       </h4>
-      <div className={`${card} px-3 py-2.5 space-y-2 text-xs`}>
+      <div className={`${card} px-3 py-2.5 space-y-2 text-meta`}>
         {f && (
           <p className="flex flex-wrap items-start gap-1.5 break-words">
             <span data-failure-class={f.class}>
               <Badge tone={tone}>{failureClassLabel(f.class)}</Badge>
             </span>
             <span className="flex-1 min-w-[10rem] text-zinc-200">{f.summary}</span>
-            <span className="text-[11px] text-zinc-500">{ago(f.created_at, now)}</span>
+            <span className="text-meta text-zinc-500">{ago(f.created_at, now)}</span>
           </p>
         )}
         {fix && (
-          <p className="px-2.5 py-2 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-100" data-fix-needed>
+          <p className="px-2.5 py-2 rounded-md border border-warn/30 bg-warn/10 text-warn" data-fix-needed>
             <span className="font-medium">To fix: </span>
             {fix}
           </p>
         )}
         {latest?.excerpt && (
-          <details className="text-[11px]">
+          <details className="text-meta">
             <summary className={`cursor-pointer text-zinc-400 hover:text-zinc-200 rounded ${focusRing}`}>Show the output</summary>
             <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-950 p-2 text-zinc-300">{latest.excerpt}</pre>
           </details>
@@ -1619,7 +1619,7 @@ export const FailureBox: React.FC<{
           {recovery && <Fact label="Spent on retries">{recovery}</Fact>}
         </dl>
         {earlier.length > 0 && (
-          <details className="text-[11px]" data-earlier-failures>
+          <details className="text-meta" data-earlier-failures>
             <summary className={`cursor-pointer text-zinc-400 hover:text-zinc-200 rounded ${focusRing}`}>Earlier failures ({earlier.length})</summary>
             <ul className="mt-1 space-y-1.5">
               {earlier.map((x) => (
@@ -1650,19 +1650,19 @@ export const WorkflowChangeBox: React.FC<{
   const same = rows.filter((r) => !r.changed);
   const by = change ? (change.proposed_by === 'kwant' ? 'AutoFix' : change.proposed_by_name || names[change.proposed_by] || 'A bot') : null;
   const Cell: React.FC<{ label: string; value: string; tone: 'before' | 'after' }> = ({ label, value, tone }) => (
-    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-teal-400/10 text-teal-100'}`}>
-      <p className="text-[10px] uppercase tracking-wide opacity-70">{label}</p>
-      <p className="whitespace-pre-wrap break-words font-mono text-[11px]">{value}</p>
+    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok/10 text-ok'}`}>
+      <p className="text-meta opacity-70">{label}</p>
+      <p className="whitespace-pre-wrap break-words font-mono text-meta">{value}</p>
     </div>
   );
   return (
-    <li className="px-3 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100 space-y-2" data-workflow-change={item.id}>
+    <li className="px-3 py-2.5 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn space-y-2" data-workflow-change={item.id}>
       <p className="break-words">
         <span className="font-semibold">Proposed change{change ? ` to ${workflowTargetLabel(change.target).toLowerCase()}` : ''}: </span>
         {change ? change.reason : item.text}
       </p>
       {change && by && (
-        <p className="text-[11px] text-amber-100/70">
+        <p className="text-meta text-warn/70">
           {by} proposed it {ago(change.created_at, now)}.
         </p>
       )}
@@ -1670,7 +1670,7 @@ export const WorkflowChangeBox: React.FC<{
         <ul className="space-y-2" aria-label="What changes">
           {changed.map((r) => (
             <li key={r.key} className="space-y-1" data-change-row={r.key}>
-              <p className="text-[11px] font-medium text-amber-100">{r.label}</p>
+              <p className="text-meta font-medium text-warn">{r.label}</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 <Cell label="Now" value={r.before} tone="before" />
                 <Cell label="After" value={r.after} tone="after" />
@@ -1680,19 +1680,19 @@ export const WorkflowChangeBox: React.FC<{
         </ul>
       )}
       {same.length > 0 && (
-        <details className="text-[11px]">
-          <summary className={`cursor-pointer text-amber-100/70 hover:text-amber-100 rounded ${focusRing}`}>Unchanged ({same.length})</summary>
+        <details className="text-meta">
+          <summary className={`cursor-pointer text-warn/70 hover:text-warn rounded ${focusRing}`}>Unchanged ({same.length})</summary>
           <dl className="mt-1 space-y-1">
             {same.map((r) => (
               <div key={r.key} className="min-w-0">
-                <dt className="text-amber-100/70">{r.label}</dt>
+                <dt className="text-warn/70">{r.label}</dt>
                 <dd className="whitespace-pre-wrap break-words font-mono text-zinc-300">{r.before}</dd>
               </div>
             ))}
           </dl>
         </details>
       )}
-      {!change && <p className="text-[11px] text-amber-100/70">Loading the details…</p>}
+      {!change && <p className="text-meta text-warn/70">Loading the details…</p>}
       {onDecide && (
         <>
           <div className="flex flex-wrap gap-2" role="group" aria-label="Decide on this change">
@@ -1703,7 +1703,7 @@ export const WorkflowChangeBox: React.FC<{
               Reject
             </button>
           </div>
-          <p className="text-[11px] text-amber-100/70">Nothing changes until you approve.</p>
+          <p className="text-meta text-warn/70">Nothing changes until you approve.</p>
         </>
       )}
     </li>
@@ -1724,19 +1724,19 @@ export const RestorePreviewForm: React.FC<{
   const toggle = (p: string) => setForce((xs) => (xs.includes(p) ? xs.filter((x) => x !== p) : [...xs, p]));
   const nothing = preview.changes.length === 0 && force.length === 0;
   return (
-    <div className="space-y-3 text-xs" data-restore-preview>
+    <div className="space-y-3 text-meta" data-restore-preview>
       {checkpoint && (
         <p className="text-zinc-400">
           Back to: <span className="text-zinc-200">{checkpointLabel(checkpoint.kind)}</span>, try {checkpoint.attempt}
         </p>
       )}
       {preview.refused && (
-        <p className="px-3 py-2 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-200" data-restore-refused={preview.refused}>
+        <p className="px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 text-bad" data-restore-refused={preview.refused}>
           {preview.refused === 'running' ? 'A bot is working on it now. Restore once it stops.' : 'A verified task isn’t restored. Use “Redo as a copy” instead.'}
         </p>
       )}
       <section aria-label="Files that change" className="space-y-1">
-        <h5 className="text-[11px] font-semibold text-zinc-300">Files that change ({preview.changes.length})</h5>
+        <h5 className="text-meta font-semibold text-zinc-300">Files that change ({preview.changes.length})</h5>
         {preview.changes.length ? (
           <ul className="space-y-0.5 max-h-40 overflow-auto">
             {preview.changes.map((c) => (
@@ -1752,16 +1752,16 @@ export const RestorePreviewForm: React.FC<{
       </section>
       {preview.conflicts.length > 0 && (
         <fieldset className="space-y-1.5" data-restore-conflicts>
-          <legend className="text-[11px] font-semibold text-amber-200">Changed since then ({preview.conflicts.length})</legend>
-          <p className="text-[11px] text-zinc-400">These are left alone unless you tick them.</p>
+          <legend className="text-meta font-semibold text-warn">Changed since then ({preview.conflicts.length})</legend>
+          <p className="text-meta text-zinc-400">These are left alone unless you tick them.</p>
           <ul className="space-y-1">
             {preview.conflicts.map((c) => (
               <li key={c.path}>
                 <label className="flex items-start gap-2 min-h-[32px] cursor-pointer">
-                  <input type="checkbox" className="mt-0.5 shrink-0 accent-amber-500" checked={force.includes(c.path)} onChange={() => toggle(c.path)} data-force={c.path} />
+                  <input type="checkbox" className="mt-0.5 shrink-0 accent-warn" checked={force.includes(c.path)} onChange={() => toggle(c.path)} data-force={c.path} />
                   <span className="min-w-0">
                     <span className="block break-all font-mono text-zinc-200">{c.path}</span>
-                    <span className="block text-[11px] text-amber-200/80" data-conflict-by>
+                    <span className="block text-meta text-warn/80" data-conflict-by>
                       {conflictText(c, titleOf)}. Tick to put it back anyway.
                     </span>
                   </span>
@@ -1772,7 +1772,7 @@ export const RestorePreviewForm: React.FC<{
         </fieldset>
       )}
       {preview.skipped.length > 0 && (
-        <details className="text-[11px]">
+        <details className="text-meta">
           <summary className={`cursor-pointer text-zinc-400 hover:text-zinc-200 rounded ${focusRing}`}>Not restored ({preview.skipped.length})</summary>
           <ul className="mt-1 space-y-0.5">
             {preview.skipped.map((s) => (
@@ -1784,10 +1784,10 @@ export const RestorePreviewForm: React.FC<{
         </details>
       )}
       {(preview.external_not_undone.length > 0 || !preview.effects_known) && (
-        <section className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-100 space-y-1" data-not-undone>
+        <section className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-warn space-y-1" data-not-undone>
           <p className="font-medium">{preview.not_undone_note}</p>
           {preview.external_not_undone.length > 0 && (
-            <ul className="space-y-0.5 text-[11px]">
+            <ul className="space-y-0.5 text-meta">
               {preview.external_not_undone.map((x, i) => (
                 <li key={`${x.at}-${i}`} className="break-words">
                   {x.summary}
@@ -1795,11 +1795,11 @@ export const RestorePreviewForm: React.FC<{
               ))}
             </ul>
           )}
-          {!preview.effects_known && <p className="text-[11px]" data-effects-unknown>Side effects unknown: a run changed files without a logged tool call, so something else may have happened too.</p>}
+          {!preview.effects_known && <p className="text-meta" data-effects-unknown>Side effects unknown: a run changed files without a logged tool call, so something else may have happened too.</p>}
         </section>
       )}
       {preview.task_state_after && (
-        <p className="text-[11px] text-zinc-400">
+        <p className="text-meta text-zinc-400">
           The task goes back to {stateLabel(preview.task_state_after).label}. With “Restore”, it stays on hold until you press Run.
         </p>
       )}
@@ -1919,7 +1919,7 @@ export const RestoreSection: React.FC<{
 
   return (
     <section aria-labelledby="tm-h" className="space-y-2" data-restore-section>
-      <h4 id="tm-h" className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+      <h4 id="tm-h" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-200">
         <History size={13} className="text-zinc-400" aria-hidden="true" />
         Checkpoints
       </h4>
@@ -1930,11 +1930,11 @@ export const RestoreSection: React.FC<{
         </button>
       )}
       {blocked ? (
-        <p className="text-[11px] text-zinc-500">
+        <p className="text-meta text-zinc-500">
           {task.state === 'verified' ? 'A verified task isn’t restored. Use “Redo as a copy” to work on it again.' : 'A cancelled task isn’t restored.'}
         </p>
       ) : task.state === 'working' ? (
-        <p className="text-[11px] text-zinc-500">A bot is working on it now. You can restore once it stops.</p>
+        <p className="text-meta text-zinc-500">A bot is working on it now. You can restore once it stops.</p>
       ) : !open ? (
         <button
           type="button"
@@ -1962,12 +1962,12 @@ export const RestoreSection: React.FC<{
             }}
           />
         ) : (
-          <p className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+          <p className="flex items-center gap-1.5 text-meta text-zinc-400">
             <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Working out what would change…
           </p>
         )
       ) : list === null ? (
-        <p className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+        <p className="flex items-center gap-1.5 text-meta text-zinc-400">
           <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading checkpoints…
         </p>
       ) : (
@@ -1982,10 +1982,10 @@ export const RestoreSection: React.FC<{
                 className={`w-full text-left px-3 py-2 min-h-[44px] rounded-lg border border-zinc-800 bg-zinc-900/40 hover:border-zinc-600 disabled:opacity-50 disabled:hover:border-zinc-800 ${focusRing}`}
                 data-checkpoint={c.id}
               >
-                <span className="block text-xs text-zinc-200">
+                <span className="block text-meta text-zinc-200">
                   {checkpointLabel(c.kind)} · try {c.attempt}
                 </span>
-                <span className="block text-[11px] text-zinc-500">
+                <span className="block text-meta text-zinc-500">
                   {ago(c.created_at, now)} · {c.files} {c.files === 1 ? 'file' : 'files'}
                   {c.effects_after.external.length > 0 && ` · ${c.effects_after.external.length} outside actions after it`}
                   {!c.restorable && ' · can’t be restored'}
@@ -2011,8 +2011,8 @@ const OWN_SECTION = new Set<NeedsYouItem['kind']>(['may_be_invalid', 'autofix_su
 
 const Fact: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <div className="min-w-0">
-    <dt className="text-[11px] text-zinc-500">{label}</dt>
-    <dd className="text-xs text-zinc-200 break-words">{children}</dd>
+    <dt className="text-meta text-zinc-500">{label}</dt>
+    <dd className="text-meta text-zinc-200 break-words">{children}</dd>
   </div>
 );
 
@@ -2040,10 +2040,10 @@ const TaskClassEditor: React.FC<{ task: Task; disabled: boolean; onSetClass?: (c
         value={value}
         onChange={(e) => setValue(e.target.value)}
         data-task-class={current}
-        className="min-w-0 flex-1 bg-zinc-950 border border-zinc-800 rounded px-2 py-1 min-h-[32px] text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
+        className="min-w-0 flex-1 bg-zinc-950 border border-zinc-800 rounded px-2 py-1 min-h-[32px] text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
       />
       {slug !== current && (
-        <button type="submit" disabled={disabled || !validClass(slug)} className="px-2 py-1 min-h-[32px] rounded border border-zinc-700 text-[11px] hover:bg-zinc-800 disabled:opacity-50">
+        <button type="submit" disabled={disabled || !validClass(slug)} className="px-2 py-1 min-h-[32px] rounded border border-zinc-700 text-meta hover:bg-zinc-800 disabled:opacity-50">
           Save
         </button>
       )}
@@ -2199,11 +2199,11 @@ export const TaskDetailBody: React.FC<{
           )}
           {learned && <LessonsChip text={learned.text} title={learned.title} />}
           {t.priority >= 2 && <Badge tone={t.priority >= 3 ? 'rose' : 'amber'}>{priorityLabel(t.priority)}</Badge>}
-          {t.mission_title && <span className="text-[11px] text-zinc-500 break-words">{t.mission_title}</span>}
+          {t.mission_title && <span className="text-meta text-zinc-500 break-words">{t.mission_title}</span>}
         </div>
         {limitHit && <LimitReachedBox task={t} busy={busy} onContinue={onContinueWithLimit} />}
         {((t.state === 'blocked' && !limitHit) || t.state === 'failed') && (
-          <p className="px-3 py-2 rounded-lg border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200">{cardStatus(t, names, now)}</p>
+          <p className="px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 text-meta text-bad">{cardStatus(t, names, now)}</p>
         )}
         {shownNotice && <Notice text={shownNotice.text} error={shownNotice.error} />}
         {held && <HeldBox task={t} busy={busy} now={now} onRun={onRunHeld} />}
@@ -2234,7 +2234,7 @@ export const TaskDetailBody: React.FC<{
               onAction(asking, reason.trim());
             }}
           >
-            <label htmlFor={reasonId} className="block text-[11px] font-medium text-zinc-300">
+            <label htmlFor={reasonId} className="block text-meta font-medium text-zinc-300">
               {NEEDS_REASON[asking]}
             </label>
             <textarea id={reasonId} autoFocus rows={2} value={reason} onChange={(e) => setReason(e.target.value)} className={`${field} resize-y`} />
@@ -2250,7 +2250,7 @@ export const TaskDetailBody: React.FC<{
         )}
         {reviewHere && (
           <div className="flex flex-wrap items-center gap-2" data-drawer-review>
-            <p className="text-xs text-zinc-300 min-w-0" data-drawer-verdict>
+            <p className="text-meta text-zinc-300 min-w-0" data-drawer-verdict>
               {reviewItem ? (verdictShort(reviewItem.verdict) ?? 'Not checked yet') : 'Waiting for the reviewer'}
               {reviewItem?.verdict.line && <span className="text-zinc-400"> · {reviewItem.verdict.line}</span>}
             </p>
@@ -2274,11 +2274,11 @@ export const TaskDetailBody: React.FC<{
               onFork(forkReason.trim());
             }}
           >
-            <label htmlFor={forkId} className="block text-[11px] font-medium text-zinc-300">
+            <label htmlFor={forkId} className="block text-meta font-medium text-zinc-300">
               Why redo it?
             </label>
             <textarea id={forkId} autoFocus rows={2} maxLength={500} value={forkReason} onChange={(e) => setForkReason(e.target.value)} className={`${field} resize-y`} />
-            <p className="text-[11px] text-zinc-400">The copy starts running on its own. This task stays Verified, and tasks that build on it get a “May be invalid” flag.</p>
+            <p className="text-meta text-zinc-400">The copy starts running on its own. This task stays Verified, and tasks that build on it get a “May be invalid” flag.</p>
             <div className="flex flex-wrap gap-2">
               <button type="submit" disabled={busy || !forkReason.trim()} className={mainBtn}>
                 Make the copy
@@ -2294,7 +2294,7 @@ export const TaskDetailBody: React.FC<{
 
       {flags.length > 0 && (
         <section aria-labelledby="flag-h" className="space-y-2" data-flags>
-          <h4 id="flag-h" className="text-xs font-semibold text-amber-200">
+          <h4 id="flag-h" className="text-meta font-semibold text-warn">
             May be invalid
           </h4>
           <ul className="space-y-2">
@@ -2315,7 +2315,7 @@ export const TaskDetailBody: React.FC<{
 
       {changeItems.length > 0 && (
         <section aria-labelledby="wc-h" className="space-y-2" data-workflow-changes>
-          <h4 id="wc-h" className="text-xs font-semibold text-amber-200">
+          <h4 id="wc-h" className="text-meta font-semibold text-warn">
             Change to approve
           </h4>
           <ul className="space-y-2">
@@ -2329,7 +2329,7 @@ export const TaskDetailBody: React.FC<{
       <FailureBox task={t} failures={failures} fixText={fixText} busy={busy} now={now} onRetry={onRetryAutofix} onSkip={onSkipAutofix} />
 
       {(t.forked_from || copies.length > 0) && (
-        <section aria-label="Copies" className="space-y-1 text-xs" data-copies>
+        <section aria-label="Copies" className="space-y-1 text-meta" data-copies>
           {t.forked_from && (
             <p className="flex flex-wrap items-center gap-1.5 text-zinc-400" data-copied-from>
               <GitBranch size={13} aria-hidden="true" />
@@ -2362,13 +2362,13 @@ export const TaskDetailBody: React.FC<{
       )}
 
       <section aria-labelledby="acc-h" className="space-y-1">
-        <h4 id="acc-h" className="text-xs font-semibold text-zinc-200">
+        <h4 id="acc-h" className="text-meta font-semibold text-zinc-200">
           What done looks like
         </h4>
         {t.acceptance.trim() ? (
-          <p className="text-xs text-zinc-300 whitespace-pre-wrap break-words">{t.acceptance}</p>
+          <p className="text-meta text-zinc-300 whitespace-pre-wrap break-words">{t.acceptance}</p>
         ) : (
-          <p className="text-xs text-zinc-500">No acceptance criteria were written for this task.</p>
+          <p className="text-meta text-zinc-500">No acceptance criteria were written for this task.</p>
         )}
       </section>
 
@@ -2407,7 +2407,7 @@ export const TaskDetailBody: React.FC<{
             </Fact>
             <Fact label="Flight School tier">
               <span data-owner-tier={t.owner_tier}>{tierLabel(t.owner_tier)}</span>
-              <span className="block text-[11px] text-zinc-500">{TIER_HINTS[t.owner_tier]}</span>
+              <span className="block text-meta text-zinc-500">{TIER_HINTS[t.owner_tier]}</span>
             </Fact>
           </>
         )}
@@ -2420,7 +2420,7 @@ export const TaskDetailBody: React.FC<{
       )}
 
       {t.claim && (
-        <section aria-labelledby="live-h" className="px-3 py-2 rounded-lg border border-sky-500/30 bg-sky-500/10 text-xs" data-live>
+        <section aria-labelledby="live-h" className="px-3 py-2 rounded-lg border border-sky-500/30 bg-sky-500/10 text-meta" data-live>
           <h4 id="live-h" className="flex items-center gap-1.5 font-semibold text-sky-100">
             <span className="relative flex w-2 h-2" aria-hidden="true">
               <span className="absolute inline-flex w-full h-full rounded-full bg-sky-400 opacity-75 animate-ping motion-reduce:animate-none" />
@@ -2436,12 +2436,12 @@ export const TaskDetailBody: React.FC<{
 
       {others.length > 0 && (
         <section aria-labelledby="ny-h" className="space-y-2" data-needs-you>
-          <h4 id="ny-h" className="text-xs font-semibold text-amber-200">
+          <h4 id="ny-h" className="text-meta font-semibold text-warn">
             Waiting for you
           </h4>
           <ul className="space-y-1.5">
             {others.map((n) => (
-              <li key={n.id} className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-100">
+              <li key={n.id} className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 text-meta text-warn">
                 <span className="flex-1 min-w-[10rem] break-words">
                   <span className="font-medium">
                     {n.kind === 'fact_changed'
@@ -2469,7 +2469,7 @@ export const TaskDetailBody: React.FC<{
                   (() => {
                     const c = detail.checks.find((x) => x.id === n.id);
                     return c && c.status === 'needs_approval' ? (
-                      <button type="button" disabled={busy} onClick={() => onApproveCheck(c)} className="px-2 py-1 rounded border border-amber-500/40 hover:bg-amber-500/10 min-h-[32px] disabled:opacity-50">
+                      <button type="button" disabled={busy} onClick={() => onApproveCheck(c)} className="px-2 py-1 rounded border border-warn/40 hover:bg-warn/10 min-h-[32px] disabled:opacity-50">
                         Allow this check
                       </button>
                     ) : null;
@@ -2481,14 +2481,14 @@ export const TaskDetailBody: React.FC<{
                       type="button"
                       disabled={busy}
                       onClick={() => onWaitMore(n.id)}
-                      className="px-2 py-1 rounded border border-amber-500/40 hover:bg-amber-500/10 min-h-[44px] sm:min-h-[32px] disabled:opacity-50"
+                      className="px-2 py-1 rounded border border-warn/40 hover:bg-warn/10 min-h-[44px] sm:min-h-[32px] disabled:opacity-50"
                       data-wait-more
                     >
                       Wait {n.wait_more_hours ?? 24} h more
                     </button>
                   )
                 ) : onOpenChat && answerChat(t, n) && (
-                  <button type="button" onClick={() => onOpenChat(t, answerChat(t, n))} className="px-2 py-1 rounded border border-amber-500/40 hover:bg-amber-500/10 min-h-[32px]" data-answer-in-chat>
+                  <button type="button" onClick={() => onOpenChat(t, answerChat(t, n))} className="px-2 py-1 rounded border border-warn/40 hover:bg-warn/10 min-h-[32px]" data-answer-in-chat>
                     Answer in chat
                   </button>
                 )}
@@ -2511,14 +2511,14 @@ export const TaskDetailBody: React.FC<{
 
       {t.waiting_on.length > 0 && (
         <section aria-labelledby="wait-h" className="space-y-1">
-          <h4 id="wait-h" className="text-xs font-semibold text-zinc-200">
+          <h4 id="wait-h" className="text-meta font-semibold text-zinc-200">
             Waiting on
           </h4>
           <ul className="space-y-1">
             {t.waiting_on.map((id) => {
               const dep = tasksById[id];
               return (
-                <li key={id} className="text-xs">
+                <li key={id} className="text-meta">
                   {dep && onOpenTask ? (
                     <button type="button" onClick={() => onOpenTask(id)} className={`text-left text-sky-300 hover:underline rounded ${focusRing}`}>
                       {dep.title}
@@ -2540,18 +2540,18 @@ export const TaskDetailBody: React.FC<{
 
       {shownEvents.length > 0 && (
         <section aria-labelledby="ev-h" className="space-y-1.5">
-          <h4 id="ev-h" className="text-xs font-semibold text-zinc-200">
+          <h4 id="ev-h" className="text-meta font-semibold text-zinc-200">
             Activity
           </h4>
           <ol className="space-y-1 border-l border-zinc-800 pl-3">
             {events.map((e) => (
-              <li key={e.id} className="text-[11px] text-zinc-400 break-words">
-                {eventText(e, names)} <span className="text-zinc-600">· {ago(e.created_at, now)}</span>
+              <li key={e.id} className="text-meta text-zinc-400 break-words">
+                {eventText(e, names)} <span className="text-zinc-500">· {ago(e.created_at, now)}</span>
               </li>
             ))}
           </ol>
           {!showAll && shownEvents.length > events.length && (
-            <button type="button" onClick={() => setShowAll(true)} className={`text-[11px] text-sky-300 hover:underline rounded ${focusRing}`}>
+            <button type="button" onClick={() => setShowAll(true)} className={`text-meta text-sky-300 hover:underline rounded ${focusRing}`}>
               Show all {shownEvents.length}
             </button>
           )}
@@ -2584,10 +2584,10 @@ export const TaskPanel: React.FC<{
   }, []);
   return (
     <div className="fixed inset-0 z-40 flex justify-end" data-task-panel>
-      <button type="button" aria-label="Close task" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-black/50 cursor-default" />
+      <button type="button" aria-label="Close task" tabIndex={-1} onClick={onClose} className="absolute inset-0 bg-scrim cursor-default" />
       <div role="dialog" aria-modal="true" aria-labelledby={headingId} className="relative w-full sm:max-w-xl h-full flex flex-col bg-zinc-950 sm:border-l border-zinc-800 shadow-2xl">
         <div className="min-h-14 py-2 px-3 sm:px-5 border-b border-zinc-800/80 flex items-start gap-2 bg-zinc-900/30">
-          <h3 id={headingId} className="flex-1 min-w-0 pt-1.5 text-sm font-semibold text-zinc-100 break-words">
+          <h3 id={headingId} className="flex-1 min-w-0 pt-1.5 text-ui font-semibold text-zinc-100 break-words">
             {title}
           </h3>
           <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className={`shrink-0 p-2 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
@@ -2621,10 +2621,10 @@ export const WorkGraphView: React.FC<{
     <section aria-labelledby="graph-h" className="space-y-3" data-graph>
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1">
-          <h3 id="graph-h" className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+          <h3 id="graph-h" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-200">
             <GitBranch size={14} className="text-sky-400" aria-hidden="true" /> How the tasks connect
           </h3>
-          <p className="text-[11px] text-zinc-500">
+          <p className="text-meta text-zinc-500">
             {graph?.scanned_at ? `Files last checked for changes ${ago(graph.scanned_at, now)}` : 'Files haven’t been checked for changes yet'}
             {flagged > 0 ? ` · ${flagged} may be invalid` : ''}
           </p>
@@ -2637,23 +2637,23 @@ export const WorkGraphView: React.FC<{
         )}
       </div>
       {error && (
-        <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+        <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
           <span className="flex-1 min-w-0 break-words">Couldn’t load how the tasks connect. {error}</span>
           {onRetry && (
-            <button type="button" onClick={onRetry} className="shrink-0 px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 min-h-[32px]">
+            <button type="button" onClick={onRetry} className="shrink-0 px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 min-h-[32px]">
               Retry
             </button>
           )}
         </div>
       )}
       {!graph && loading && (
-        <p className="flex items-center gap-2 text-xs text-zinc-400">
+        <p className="flex items-center gap-2 text-meta text-zinc-400">
           <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
         </p>
       )}
-      {graph && graph.nodes.length === 0 && <p className="px-3 py-6 rounded-xl border border-dashed border-zinc-800 text-center text-xs text-zinc-500" data-graph-empty>This mission has no tasks yet.</p>}
+      {graph && graph.nodes.length === 0 && <p className="px-3 py-6 rounded-xl border border-dashed border-zinc-800 text-center text-meta text-zinc-500" data-graph-empty>This mission has no tasks yet.</p>}
       {graph && graph.scan_skipped.length > 0 && (
-        <p className="text-[11px] text-zinc-500" data-scan-skipped>
+        <p className="text-meta text-zinc-500" data-scan-skipped>
           {graph.scan_skipped.length === 1 ? '1 file wasn’t checked' : `${graph.scan_skipped.length} files weren’t checked`} (too big, too many, or outside the task folder). A file that isn’t checked never counts as changed.
         </p>
       )}
@@ -2661,7 +2661,7 @@ export const WorkGraphView: React.FC<{
         <ol className="grid gap-3 lg:grid-flow-col lg:auto-cols-[minmax(13rem,1fr)] lg:overflow-x-auto pb-1">
           {levels.map((lv) => (
             <li key={lv.step} className="min-w-0 space-y-2" data-graph-step={lv.step}>
-              <h4 className="px-1 text-[11px] font-medium text-zinc-500">{lv.step === 1 ? 'Step 1 · builds on nothing' : `Step ${lv.step}`}</h4>
+              <h4 className="px-1 text-meta font-medium text-zinc-500">{lv.step === 1 ? 'Step 1 · builds on nothing' : `Step ${lv.step}`}</h4>
               <ul className="space-y-2">
                 {lv.rows.map(({ node: n, after, notFlaggedText }) => {
                   const st = stateLabel(n.state);
@@ -2671,36 +2671,36 @@ export const WorkGraphView: React.FC<{
                       <button
                         type="button"
                         onClick={() => onOpenTask(n.id)}
-                        className={`${card} w-full text-left p-2.5 space-y-1 hover:border-zinc-700 hover:bg-zinc-900/70 ${focusRing} ${n.flags.length ? 'border-amber-500/40' : ''}`}
+                        className={`${card} w-full text-left p-2.5 space-y-1 hover:border-zinc-700 hover:bg-zinc-900/70 ${focusRing} ${n.flags.length ? 'border-warn/40' : ''}`}
                       >
                         <span className="flex flex-wrap items-center gap-1.5">
                           <Badge tone={st.tone}>{st.label}</Badge>
                           {n.flags.length > 0 && <Badge tone="amber">May be invalid</Badge>}
                         </span>
-                        <span className="block text-xs font-medium text-zinc-100 break-words">{n.title}</span>
+                        <span className="block text-meta font-medium text-zinc-100 break-words">{n.title}</span>
                         {after.length > 0 && (
-                          <span className="block text-[11px] text-zinc-400 break-words" data-graph-after>
+                          <span className="block text-meta text-zinc-400 break-words" data-graph-after>
                             After {after.map((a) => `“${a.title}”`).join(', ')}
                           </span>
                         )}
                         {n.forked_from && (
-                          <span className="block text-[11px] text-zinc-500 break-words" data-graph-forked>
+                          <span className="block text-meta text-zinc-500 break-words" data-graph-forked>
                             Copied from {titles[n.forked_from] ? `“${titles[n.forked_from]}”` : 'an earlier task'}
                           </span>
                         )}
                         {n.flags.map((f) => (
-                          <span key={f.id} className="flex items-start gap-1 text-[11px] text-amber-200 break-words" data-graph-flag={f.cause}>
+                          <span key={f.id} className="flex items-start gap-1 text-meta text-warn break-words" data-graph-flag={f.cause}>
                             <AlertTriangle size={11} className="mt-0.5 shrink-0" aria-hidden="true" />
                             {flagText(f)}
                           </span>
                         ))}
                         {notFlaggedText && (
-                          <span className="block text-[11px] text-zinc-500" data-graph-not-flagged>
+                          <span className="block text-meta text-zinc-500" data-graph-not-flagged>
                             {notFlaggedText}
                           </span>
                         )}
                         {owner && (
-                          <span className="flex items-center gap-1 min-w-0 text-[11px] text-zinc-500">
+                          <span className="flex items-center gap-1 min-w-0 text-meta text-zinc-500">
                             <OwnerAvatar kwantId={n.owner_kwant_id} name={owner} size={14} />
                             <span className="truncate">{owner}</span>
                           </span>
@@ -2881,15 +2881,15 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
           </button>
         )}
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-zinc-100 truncate">Mission board</h2>
-          <p className="text-[11px] text-zinc-400 truncate mt-0.5">Your team’s work, and proof it’s done</p>
+          <h2 className="text-ui font-semibold text-zinc-100 truncate">Mission board</h2>
+          <p className="text-meta text-zinc-400 truncate mt-0.5">Your team’s work, and proof it’s done</p>
         </div>
         <button
           type="button"
           onClick={onRefresh}
           disabled={loading || needsToken}
           aria-label="Refresh"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
         >
           <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
           <span className="hidden sm:inline">Refresh</span>
@@ -2899,23 +2899,23 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
       <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6" aria-busy={loading}>
         <div className="max-w-[1500px] mx-auto flex flex-col gap-4 lg:block lg:space-y-4" data-board-page>
           {needsToken && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 flex flex-wrap items-center gap-2 text-xs text-amber-100">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 flex flex-wrap items-center gap-2 text-meta text-warn">
               <span>Only you can change the board. Confirm it’s you to continue.</span>
-              <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/10 min-h-[32px]">
+              <button type="button" onClick={requestPersonToken} className="ml-auto px-2 py-0.5 rounded border border-warn/40 hover:bg-warn/10 min-h-[32px]">
                 Confirm it’s you
               </button>
             </div>
           )}
           {error && !needsToken && (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
               <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
               <span className="flex-1 min-w-0">
                 <span className="block font-medium">Couldn’t load the board.</span>
-                <span className="block mt-0.5 text-[11px] text-rose-300/70 break-words" data-error-detail>
+                <span className="block mt-0.5 text-meta text-bad/70 break-words" data-error-detail>
                   {error}
                 </span>
               </span>
-              <button type="button" onClick={onRefresh} className="shrink-0 px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 min-h-[32px]">
+              <button type="button" onClick={onRefresh} className="shrink-0 px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 min-h-[32px]">
                 Retry
               </button>
             </div>
@@ -2923,7 +2923,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
           {notice && <Notice text={notice.text} error={notice.error} />}
 
           {tasks === null && loading && (
-            <p className="flex items-center gap-2 text-xs text-zinc-400">
+            <p className="flex items-center gap-2 text-meta text-zinc-400">
               <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading the board…
             </p>
           )}
@@ -2953,14 +2953,14 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
 
               {visibleMissions.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <label htmlFor={selectId} className="text-[11px] font-medium text-zinc-400">
+                  <label htmlFor={selectId} className="text-meta font-medium text-zinc-400">
                     Show
                   </label>
                   <select
                     id={selectId}
                     value={missionId ?? ''}
                     onChange={(e) => onMission(e.target.value || null)}
-                    className="min-h-[40px] sm:min-h-[32px] max-w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
+                    className="min-h-[40px] sm:min-h-[32px] max-w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
                   >
                     <option value="">All work</option>
                     {visibleMissions.map((m) => (
@@ -2990,7 +2990,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                       type="button"
                       aria-pressed={view === v}
                       onClick={() => onView(v)}
-                      className={`min-h-[40px] sm:min-h-[32px] px-3 rounded-md text-xs font-medium ${focusRing} ${view === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+                      className={`min-h-[40px] sm:min-h-[32px] px-3 rounded-md text-meta font-medium ${focusRing} ${view === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
                     >
                       {v === 'board' ? 'Board' : 'How tasks connect'}
                     </button>
@@ -3020,8 +3020,8 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                 />
               )}
               {confirmClear && onClearOld && (
-                <div role="alertdialog" aria-labelledby="clear-old-title" className="px-3 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 flex flex-wrap items-center gap-2" data-clear-confirm={oldReviews.length}>
-                  <p id="clear-old-title" className="flex-1 min-w-[200px] text-xs text-amber-100">
+                <div role="alertdialog" aria-labelledby="clear-old-title" className="px-3 py-2.5 rounded-xl border border-warn/30 bg-warn/5 flex flex-wrap items-center gap-2" data-clear-confirm={oldReviews.length}>
+                  <p id="clear-old-title" className="flex-1 min-w-[200px] text-meta text-warn">
                     {oldReviews.length === 1 ? 'Dismiss 1 automatic card' : `Dismiss ${oldReviews.length} automatic cards`} (routine runs, worked-ahead and loose ends) that have been in Review for more than 7 days? They leave the board; your other cards stay.
                   </p>
                   <button
@@ -3060,8 +3060,8 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
               ) : empty ? (
                 <div className="py-12 flex flex-col items-center text-center gap-2" data-empty>
                   <Target size={28} className="text-sky-400" aria-hidden="true" />
-                  <p className="text-sm font-medium text-zinc-200">No tasks yet</p>
-                  <p className="text-xs text-zinc-500 max-w-sm">
+                  <p className="text-ui font-medium text-zinc-200">No tasks yet</p>
+                  <p className="text-meta text-zinc-500 max-w-sm">
                     When a lead plans a mission, hands work to a teammate, or a routine runs, the task shows up here. It reaches Verified only when a check passes.
                   </p>
                 </div>
@@ -3084,7 +3084,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                 />
               )}
               {!showGraph && !empty && shown.length === 0 && teamFilter.length > 0 && (
-                <p className="text-xs text-zinc-500" data-filter-empty>
+                <p className="text-meta text-zinc-500" data-filter-empty>
                   No cards for the picked teams.{' '}
                   <button type="button" onClick={() => onTeamFilter?.([])} className="underline underline-offset-2 hover:text-zinc-300">
                     Show all teams
@@ -3969,17 +3969,17 @@ export const MissionBoardPage: React.FC<{
               }}
             />
           ) : detailError ? (
-            <div role="alert" className="px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+            <div role="alert" className="px-3 py-2 rounded-lg border border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
               <span className="flex-1 min-w-0">
                 <span className="block font-medium">Couldn’t load this task.</span>
-                <span className="block mt-0.5 text-[11px] text-rose-300/70 break-words">{detailError}</span>
+                <span className="block mt-0.5 text-meta text-bad/70 break-words">{detailError}</span>
               </span>
-              <button type="button" onClick={() => loadDetail(openId)} className="shrink-0 px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 min-h-[32px]">
+              <button type="button" onClick={() => loadDetail(openId)} className="shrink-0 px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 min-h-[32px]">
                 Retry
               </button>
             </div>
           ) : (
-            <p className="flex items-center gap-2 text-xs text-zinc-400">
+            <p className="flex items-center gap-2 text-meta text-zinc-400">
               <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading…
             </p>
           )}

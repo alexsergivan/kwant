@@ -158,7 +158,8 @@ const rerender = async (props) => {
 };
 const goes = (fid) => $(`[data-finding="${fid}"] [data-goes-to]`);
 const fixBtn = (fid) => $(`[data-finding="${fid}"] [data-fix-it]`);
-const errLine = (fid) => $(`[data-finding="${fid}"] .text-bad`)?.textContent ?? null;
+// The severity word is text-bad too since the calm pass (rose -> bad), so pick the error line by its words.
+const errLine = (fid) => [...document.querySelectorAll(`[data-finding="${fid}"] .text-bad`)].map((e) => e.textContent).find((t) => /^Couldn’t send it/.test(t)) ?? null;
 
 test('1. the default line: wrote it, lead of Edge, and no default', async () => {
   sessionStorage.clear();
@@ -562,7 +563,7 @@ test('fix 2: no ring when the picker opens; with no default no row is active; ar
   await settle();
   const list = $('[data-recipient-picker] [role="listbox"]');
   const ringed = () => $$('[role="option"]').filter((o) => o.className.includes('outline-sky-400/60')).map((o) => o.dataset.bot);
-  const lit = () => $$('[role="option"]').filter((o) => o.className.includes('bg-white/[.07]')).map((o) => o.dataset.bot);
+  const lit = () => $$('[role="option"]').filter((o) => o.className.includes('bg-ink/[.07]')).map((o) => o.dataset.bot);
   assert.deepEqual(ringed(), []);
   assert.deepEqual(lit(), [], 'nothing preselected with no default');
   assert.equal(list.getAttribute('aria-activedescendant'), null);

@@ -435,7 +435,7 @@ export const NEEDS_STABLE =
   'A quick link takes up to 60 players, so this one needs an address that stays the same: your own https, Tailscale Funnel or Same Wi-Fi.';
 const noQuick = (join: PocketBlock['join'], mode: PocketJoinMode) => mode === 'anywhere' && join?.quick_tunnel === false;
 const StableOnly: React.FC = () => (
-  <p className="flex items-start gap-2 text-[13px] leading-5 text-zinc-300 sm:text-meta" data-needs-stable>
+  <p className="flex items-start gap-2 text-ui leading-5 text-zinc-300 sm:text-meta" data-needs-stable>
     <Info size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
     <span>{NEEDS_STABLE}</span>
   </p>
@@ -533,7 +533,7 @@ const PhoneLink: React.FC<{ join: PocketJoinInfo; ctl: PhoneLinkCtl }> = ({ join
   const state = join.tunnel?.state ?? 'off';
   if (ctl.busy || state === 'starting') {
     return (
-      <p role="status" className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5" data-phone-link="starting">
+      <p role="status" className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-phone-link="starting">
         <Loader2 size={15} className={`${ICON} text-sky-300 motion-safe:animate-spin`} aria-hidden="true" />
         <span>Making a link for phones. This takes up to a minute; the QR code and link show here when it's ready.</span>
       </p>
@@ -543,7 +543,7 @@ const PhoneLink: React.FC<{ join: PocketJoinInfo; ctl: PhoneLinkCtl }> = ({ join
   return (
     <div className="flex flex-col gap-2.5" data-phone-link={failed ? 'failed' : 'off'}>
       {failed && (
-        <p role="status" className="flex items-start gap-2 text-[15px] leading-[22px] text-zinc-200 sm:text-[13px] sm:leading-5">
+        <p role="status" className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
           <AlertTriangle size={15} className={`${ICON} text-warn`} aria-hidden="true" />
           <span className="min-w-0">{failed}</span>
         </p>
@@ -584,7 +584,7 @@ const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m:
         </div>
       ) : null}
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
-        <div id={labelId} className="text-[13px] font-semibold text-zinc-200 sm:text-meta">
+        <div id={labelId} className="text-ui font-semibold text-zinc-200 sm:text-meta">
           {copy.heading}
         </div>
         <div role="radiogroup" aria-labelledby={labelId} onKeyDown={onKey} className="inline-flex self-start rounded-xl border border-hairline-strong bg-surface-rail p-1">
@@ -612,15 +612,15 @@ const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m:
         </div>
         {onlyHere ? (
           // A 127.0.0.1 box on the Wi-Fi tab: one plain line instead of a Wi-Fi promise it can't keep (Mira D1).
-          <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body" data-no-link="this-computer-only">
+          <p className="text-body leading-[22px] text-zinc-100 sm:text-ui" data-no-link="this-computer-only">
             {ONLY_THIS_COMPUTER_LINE}
           </p>
         ) : (
           <>
-            <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">{copy.text[mode].body}</p>
-            {noQuick(join, mode) ? <StableOnly /> : <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta">{copy.text[mode].limit}</p>}
+            <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">{copy.text[mode].body}</p>
+            {noQuick(join, mode) ? <StableOnly /> : <p className="text-ui leading-5 text-zinc-400 sm:text-meta">{copy.text[mode].limit}</p>}
             {copy.hint && (
-              <p className="text-[13px] leading-5 text-zinc-400 sm:text-meta" data-join-hint>
+              <p className="text-ui leading-5 text-zinc-400 sm:text-meta" data-join-hint>
                 {copy.hint}
               </p>
             )}
@@ -647,7 +647,7 @@ const CompactJoin: React.FC<{ block: PocketBlock; phoneLink?: PhoneLinkCtl }> = 
     <div className="flex items-center gap-3.5 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-join="compact">
       {url && <Qr url={url} size="compact" name={block.name} />}
       <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="flex items-center gap-1.5 text-[13px] text-zinc-300 sm:text-meta">
+        <p className="flex items-center gap-1.5 text-ui text-zinc-300 sm:text-meta">
           <Icon size={14} className="shrink-0 text-sky-300" aria-hidden="true" />
           {JOIN_TEXT[shownMode].label}
           {url ? ' · late arrivals can still scan in' : ''}
@@ -682,10 +682,10 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
       role="alertdialog"
       aria-label={kind === 'end' ? (made ? `End ${block.name}?` : 'End the quiz?') : `Stop ${block.name}?`}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
-      className="kw-fade-in flex flex-col gap-3 rounded-xl border border-rose-300/35 bg-rose-300/[0.06] p-3.5"
+      className="kw-fade-in flex flex-col gap-3 rounded-xl border border-bad/35 bg-bad/[0.06] p-3.5"
       data-confirm={kind}
     >
-      <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+      <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
         <strong className="font-semibold">{kind === 'end' ? endQ : `Stop ${block.name}?`}</strong> {text}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
@@ -694,7 +694,7 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
           type="button"
           onClick={onYes}
           disabled={busy}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}`}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`}
         >
           {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
           {kind === 'end' ? (made ? 'End it' : 'End and show winners') : 'Stop the quiz'}
@@ -722,7 +722,7 @@ const Progress: React.FC<{ block: PocketBlock; verb: string }> = ({ block, verb 
   if (!p) return null;
   return (
     <div className="flex flex-col gap-2">
-      <p className="flex items-center gap-2 text-[15px] text-zinc-200 sm:text-[13px]">
+      <p className="flex items-center gap-2 text-body text-zinc-200 sm:text-ui">
         <Loader2 size={14} className="motion-safe:animate-spin text-sky-300" aria-hidden="true" />
         <span className="min-w-0">
           {verb} · <strong className="whitespace-nowrap font-semibold text-zinc-50">{num(p.done)} of {num(p.total)}</strong>
@@ -755,7 +755,7 @@ const Body: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: Po
               {block.rounds.map((r, i) => {
                 const s = roundStatus(r, i, block.rounds);
                 return (
-                  <li key={`${r.label}-${i}`} className="text-[15px] leading-[22px] sm:text-[13px] sm:leading-5">
+                  <li key={`${r.label}-${i}`} className="text-body leading-[22px] sm:text-ui sm:leading-5">
                     <div className="text-zinc-200">
                       <strong className="font-semibold text-zinc-50">{r.label}</strong>
                       {r.topic ? ` · ${r.topic}` : ''}
@@ -951,14 +951,14 @@ const LinkPanel: React.FC<{ id: string; link: Link; name: string; onOpenHere: ()
         <div className="flex items-start gap-2">
           <Lock size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
           <div className="min-w-0 flex-1">
-            <div className="text-[15px] font-semibold text-zinc-50 sm:text-[14px]">{t.title}</div>
-            <p className="text-[13px] leading-5 text-zinc-300 sm:text-meta" data-where>{phone ? t.wherePhone : t.where}</p>
+            <div className="text-body font-semibold text-zinc-50 sm:text-ui">{t.title}</div>
+            <p className="text-ui leading-5 text-zinc-300 sm:text-meta" data-where>{phone ? t.wherePhone : t.where}</p>
           </div>
-          <button type="button" onClick={onClose} className="-mr-1 -mt-1 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100 kw-focus sm:h-9 sm:w-9" aria-label={`Close ${t.title.toLowerCase()}`} data-link-close>
+          <button type="button" onClick={onClose} className="-mr-1 -mt-1 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/[0.05] hover:text-zinc-100 kw-focus sm:h-9 sm:w-9" aria-label={`Close ${t.title.toLowerCase()}`} data-link-close>
             <X size={16} aria-hidden="true" />
           </button>
         </div>
-        <p role="status" className={`text-[13px] leading-5 sm:text-meta ${link.phase === 'error' ? 'text-bad' : 'text-zinc-400'}`}>
+        <p role="status" className={`text-ui leading-5 sm:text-meta ${link.phase === 'error' ? 'text-bad' : 'text-zinc-400'}`}>
           {link.phase === 'busy'
             ? 'Making a fresh link…'
             : link.phase === 'ready'
@@ -1153,14 +1153,14 @@ const ResultsDeleteConfirm: React.FC<{ block: PocketBlock; busy: boolean; onYes:
       role="alertdialog"
       aria-label={RESULTS_DELETE.q}
       onKeyDown={(e) => e.key === 'Escape' && !busy && onNo()}
-      className="kw-fade-in relative flex flex-col gap-3 rounded-xl border border-rose-300/35 bg-rose-300/[0.06] p-3.5"
+      className="kw-fade-in relative flex flex-col gap-3 rounded-xl border border-bad/35 bg-bad/[0.06] p-3.5"
       data-confirm="delete"
     >
-      <p className="text-[15px] leading-[22px] text-zinc-100 sm:text-body">
+      <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
         <strong className="font-semibold">{RESULTS_DELETE.q}</strong> {RESULTS_DELETE.text(block)}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-60 kw-focus ${BTN}`} data-action="delete-yes">
+        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`} data-action="delete-yes">
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
           {RESULTS_DELETE.yes}
         </button>
@@ -1209,9 +1209,9 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
       <header className="relative flex items-start gap-3">
         <Tile kind="trophy" />
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · {kitLabel(block.kit, block.desk?.mode)} results</div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{block.name}</h3>
-          {block.when && <p className="text-[13px] text-zinc-300">{block.when}</p>}
+          <div className="text-meta font-semibold text-sky-300">Pocket app · {kitLabel(block.kit, block.desk?.mode)} results</div>
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{block.name}</h3>
+          {block.when && <p className="text-ui text-zinc-300">{block.when}</p>}
         </div>
       </header>
       <div className="relative flex flex-wrap items-center gap-3 rounded-2xl border border-sky-700 bg-sky-500/[0.08] px-3.5 py-3" data-winner>
@@ -1221,8 +1221,8 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
           ))}
         </span>
         <div className="min-w-[10rem] flex-1">
-          <p className="text-[17px] font-bold text-zinc-50">{win.name} win</p>
-          <p className="text-[13px] text-zinc-400 sm:text-meta">
+          <p className="text-body font-bold text-zinc-50">{win.name} win</p>
+          <p className="text-ui text-zinc-400 sm:text-meta">
             {win.members.length > 0 ? `${win.members.join(', ')} · ` : ''}
             {num(win.points)} points{results.margin !== null ? ` · ${num(results.margin)} ahead` : ''}
           </p>
@@ -1236,8 +1236,8 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
       </div>
       <div className="relative grid grid-cols-1 gap-5 sm:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <div className="min-w-0">
-          <h4 className="mb-1.5 text-[13px] font-semibold text-zinc-200 sm:text-meta">Scores</h4>
-          <table className="w-full text-[15px] sm:text-[13px]">
+          <h4 className="mb-1.5 text-ui font-semibold text-zinc-200 sm:text-meta">Scores</h4>
+          <table className="w-full text-body sm:text-ui">
             <thead>
               <tr className="border-b border-hairline text-left text-meta text-zinc-400">
                 <th className="w-7 py-1.5 font-medium">
@@ -1269,11 +1269,11 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
         <div className="flex min-w-0 flex-col gap-3">
           {results.missed.length > 0 && (
             <div>
-              <h4 className="mb-1.5 text-[13px] font-semibold text-zinc-200 sm:text-meta">Missed most</h4>
+              <h4 className="mb-1.5 text-ui font-semibold text-zinc-200 sm:text-meta">Missed most</h4>
               <ul className="flex flex-col gap-3">
                 {results.missed.map((m) => (
                   <li key={m.label} className="flex flex-col gap-1.5">
-                    <div className="flex items-start gap-3 text-[13px] text-zinc-200 sm:text-meta">
+                    <div className="flex items-start gap-3 text-ui text-zinc-200 sm:text-meta">
                       <span className="min-w-0 flex-1">
                         {m.label} · {m.question}
                         {m.answer ? ` (${m.answer})` : ''}
@@ -1300,7 +1300,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
         </div>
       </div>
       {done ? (
-        <p role="status" className={`relative flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+        <p role="status" className={`relative flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
           {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
           {done.text}
         </p>
@@ -1323,7 +1323,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
           <button
             type="button"
             onClick={() => setConfirm(true)}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-white/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 font-medium text-zinc-300 hover:bg-ink/[0.04] hover:text-zinc-100 kw-focus ${BTN} col-span-2 sm:ml-auto`}
             data-action="delete"
           >
             <Trash2 size={14} aria-hidden="true" />
@@ -1578,14 +1578,14 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
       <header className="relative flex items-start gap-3">
         <Tile kind="quiz" />
         <div className="min-w-0 flex-1">
-          <div className="text-2xs font-semibold text-sky-300">Pocket app · {kitLabel(block.kit, block.desk?.mode)}</div>
-          <h3 className="text-[20px] font-bold leading-[26px] text-zinc-50 sm:text-[19px]">{block.name}</h3>
+          <div className="text-meta font-semibold text-sky-300">Pocket app · {kitLabel(block.kit, block.desk?.mode)}</div>
+          <h3 className="text-title font-bold leading-[26px] text-zinc-50 sm:text-title">{block.name}</h3>
           {/* Phone: the state chip sits under the name, so a long name keeps the width. */}
           <span className="mt-1.5 block sm:hidden">
             {madeChips ?? <StateChip block={block} opens={opens} />}
           </span>
           {(block.state === 'live' ? block.live?.now ?? block.when : block.when) && (
-            <p className="text-[13px] text-zinc-300">{block.state === 'live' ? block.live?.now ?? block.when : block.when}</p>
+            <p className="text-ui text-zinc-300">{block.state === 'live' ? block.live?.now ?? block.when : block.when}</p>
           )}
         </div>
         <span className="hidden shrink-0 sm:block">
@@ -1594,7 +1594,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
       </header>
       <div className="relative flex flex-col gap-4">
         {block.notice && block.state !== 'ended' ? (
-          <p className="flex items-start gap-2 rounded-xl border border-sky-800/70 bg-sky-500/[0.06] px-3 py-2.5 text-[15px] leading-[22px] text-zinc-100 sm:text-[13px] sm:leading-5" data-notice>
+          <p className="flex items-start gap-2 rounded-xl border border-sky-800/70 bg-sky-500/[0.06] px-3 py-2.5 text-body leading-[22px] text-zinc-100 sm:text-ui sm:leading-5" data-notice>
             <Lock size={15} className={`${ICON} text-sky-300`} aria-hidden="true" />
             <span className="min-w-0">{block.notice}</span>
           </p>
@@ -1602,7 +1602,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
         <Body block={block} mode={mode} setMode={setMode} closed={done?.kind === 'ok'} phoneLink={phoneLink} gone={gone} />
         {made && !gone ? <MadeSection code={block.code} app={madeApp} ended={block.state === 'ended'} joinUrl={block.join && block.state === 'live' ? urlFor(block.join, mode) ?? urlFor(block.join, mode === 'wifi' ? 'anywhere' : 'wifi') : null} /> : null}
         {done ? (
-          <p role="status" className={`flex items-start gap-2 text-[15px] sm:text-[13px] ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
+          <p role="status" className={`flex items-start gap-2 text-body sm:text-ui ${done.kind === 'ok' ? 'text-ok' : 'text-bad'}`} data-done={done.kind}>
             {done.kind === 'ok' ? <Check size={15} className={ICON} aria-hidden="true" /> : <AlertTriangle size={15} className={ICON} aria-hidden="true" />}
             {done.text}
           </p>
@@ -1618,7 +1618,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
           <LinkPanel id={panelId} link={link} name={block.name} onOpenHere={() => void openHere(link.role)} onAgain={() => void showLink(link.role)} onClose={closeLink} />
         ) : null}
         {editOff && (
-          <p role="status" className="flex items-start gap-2 text-[15px] text-zinc-300 sm:text-[13px]" data-edit-off>
+          <p role="status" className="flex items-start gap-2 text-body text-zinc-300 sm:text-ui" data-edit-off>
             <AlertTriangle size={15} className={`${ICON} text-warn`} aria-hidden="true" />
             {editOff}
           </p>

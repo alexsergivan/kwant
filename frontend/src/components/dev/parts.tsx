@@ -50,7 +50,7 @@ export const OutLink: React.FC<{ href: string; children: React.ReactNode; classN
 );
 
 export const SectionHead: React.FC<{ icon?: React.ReactNode; children: React.ReactNode; extra?: React.ReactNode }> = ({ icon, children, extra }) => (
-  <h4 className="mb-2 flex flex-wrap items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider text-zinc-400">
+  <h4 className="mb-2 flex flex-wrap items-center gap-1.5 text-meta font-semibold text-zinc-400">
     {icon}
     <span>{children}</span>
     {extra}
@@ -68,7 +68,7 @@ export const CardFallback: React.FC<{ raw: unknown }> = ({ raw }) => {
   const links = (o.links && typeof o.links === 'object' ? o.links : {}) as Record<string, unknown>;
   const href = typeof links.pr === 'string' && /^https:\/\//.test(links.pr) ? links.pr : null;
   return (
-    <div data-dev-card="fallback" className="kw-card p-4 text-body text-zinc-300">
+    <div data-dev-card="fallback" className="kw-card p-4 text-ui text-zinc-300">
       <span className="[overflow-wrap:anywhere]">{pr !== null ? `PR #${pr}` : 'A card'}{title ? `: ${title}` : ''}</span>
       <span className="text-zinc-500"> · This card couldn’t be shown.</span>
       {href && (

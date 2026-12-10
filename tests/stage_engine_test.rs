@@ -590,6 +590,92 @@ async fn a_non_coding_team_gets_no_steps_and_no_record() {
     assert!(changes(&env, &team_id).await.is_empty(), "no change record");
 }
 
+// --- #1785: a new request in a coding team goes to its lead ---
+
+/// The request from #1785: a build request that says "tests", which QA's words match.
+const TODO_CLI: &str = "Build a small todo CLI with add, list and done commands. Add unit tests with unittest, plus tests.";
+
+/// A Coding pack team's bots (lead first), named `<p>Lead`, `<p>Fe`, `<p>Be` and `<p>QA`.
+fn coding_pack(p: &str) -> [(String, &'static str); 4] {
+    [(format!("{p}Lead"), "Tech Lead"), (format!("{p}Fe"), "Frontend Engineer"), (format!("{p}Be"), "Backend Engineer"), (format!("{p}QA"), "QA & Test Engineer")]
+}
+
+/// The person's message in the team chat as the app sends it: the chat and its team.
+async fn say_in_team(env: &Env, team_id: &str, channel: &str, prompt: &str) {
+    let body = json!({"channel_id": channel, "team_id": team_id, "prompt": prompt, "sender_id": "user"});
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// Sends `prompt`, waits for one of `bots` to get it and for the chat to settle, and returns who got it.
+async fn who_gets(env: &Env, team_id: &str, channel: &str, prompt: &str, bots: &[String]) -> Vec<String> {
+    let before: Vec<usize> = bots.iter().map(|b| prompts_of(b).len()).collect();
+    say_in_team(env, team_id, channel, prompt).await;
+    let got = || bots.iter().zip(&before).filter(|(b, n)| prompts_of(b).len() > **n).map(|(b, _)| b.clone()).collect::<Vec<_>>();
+    wait_for("a bot's turn", || async { !got().is_empty() }).await;
+    settle(env, channel).await;
+    got()
+}
+
+/// #1785: without Laya, the person's new request in a Coding pack team that names no bot and says
+/// "tests" goes to the lead, who starts the Framework steps, not to QA. A follow-up inside the open
+/// change keeps today's routing.
+#[tokio::test]
+async fn a_new_request_in_a_coding_team_without_laya_goes_to_the_lead() {
+    let env = setup().await;
+    let bots = coding_pack("Gl85");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "se-1785-lead", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    behave("Gl85Lead", "Plan: a small CLI and its tests.");
+
+    let got = who_gets(&env, &team_id, &channel, TODO_CLI, &names).await;
+    assert_eq!(got, ["Gl85Lead"], "the new request goes to the lead, not QA");
+    let tl = step_prompts("Gl85Lead");
+    assert!(tl.first().is_some_and(|p| p.contains("step \"Plan\"")), "the lead starts the steps: {tl:?}");
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert!(list[0]["closed_at"].is_null(), "the change is open");
+
+    // Inside the open change, the words route as before: more tests are QA's
+    let got = who_gets(&env, &team_id, &channel, "Add more tests for the empty list case", &names).await;
+    assert_eq!(got, ["Gl85QA"], "a follow-up in the open change keeps today's routing");
+    assert_eq!(changes(&env, &team_id).await.len(), 1, "no second change");
+}
+
+/// #1785: a bot the person names still gets the new request, @mentioned or by name.
+#[tokio::test]
+async fn a_named_bot_in_a_coding_team_still_gets_the_request() {
+    let env = setup().await;
+    let bots = coding_pack("Gl86");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "se-1785-named", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+
+    let got = who_gets(&env, &team_id, &channel, "@Gl86QA add unit tests for the parser", &names).await;
+    assert_eq!(got, ["Gl86QA"], "an @mentioned bot keeps the request");
+    let got = who_gets(&env, &team_id, &channel, "Gl86QA, run the tests and tell me what fails", &names).await;
+    assert_eq!(got, ["Gl86QA"], "a bot named without @ keeps it too");
+}
+
+/// #1785: a team that doesn't walk Framework steps keeps today's keyword routing: the same request
+/// goes to QA.
+#[tokio::test]
+async fn a_new_request_in_a_plain_team_keeps_its_keyword_pick() {
+    let env = setup().await;
+    let bots = coding_pack("Gl87");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "se-1785-plain", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, "Answer customers politely and keep replies short.").await.unwrap();
+
+    let got = who_gets(&env, &team_id, &channel, TODO_CLI, &names).await;
+    assert_eq!(got, ["Gl87QA"], "no Framework steps here, so the words pick QA as before");
+    assert!(changes(&env, &team_id).await.is_empty(), "no change record");
+}
+
 // --- df6c: "Steps for your next message" ---
 
 /// The person's message with `steps_path` set.

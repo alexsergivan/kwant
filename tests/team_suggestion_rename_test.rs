@@ -122,7 +122,7 @@ async fn a_suggested_coding_team_with_frontend_renamed_pixel_on_web_says_so() {
     let made = create(&e, &sug, json!({ "handle": "web", "rows": { "frontend": { "name": "Pixel" } } })).await;
     assert_eq!(made["team"]["name"], "web", "{made}");
     let texts = bot_texts(&e, &made).await;
-    assert_eq!(texts.len(), 4 * 2 + 2 * 2, "4 personas, 4 souls, 2 skills x2: {texts:?}");
+    assert_eq!(texts.len(), 4 * 2 + 3 * 2, "4 personas, 4 souls, 3 skills x2: {texts:?}");
 
     // Pixel's own persona names its team as saved
     let pixel = text(&texts, "Pixel persona");

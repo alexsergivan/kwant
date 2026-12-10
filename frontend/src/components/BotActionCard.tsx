@@ -30,7 +30,7 @@ export interface BotActionCardProps {
 type Busy = BotActionDecision | 'pause' | 'resume';
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-xl text-xs font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-xl text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2';
 const quiet = `${btn} text-zinc-200 border border-zinc-700 hover:bg-zinc-800 focus-visible:outline-zinc-500`;
 
 /**
@@ -76,7 +76,7 @@ export const BotActionCard: React.FC<BotActionCardProps> = (props) => {
   const reason = view.status === 'pending' && typeof view.details.reason === 'string' ? view.details.reason : '';
   const isRoutine = view.target_kind === 'routine';
   const resolved = view.status === 'undone' || view.status === 'declined';
-  const border = view.status === 'pending' ? 'border-amber-500/40' : resolved || gone ? 'border-zinc-800' : 'border-teal-400/25';
+  const border = view.status === 'pending' ? 'border-warn/40' : resolved || gone ? 'border-zinc-800' : 'border-ok/25';
   const Icon = view.status === 'pending' ? ShieldQuestion : isRoutine ? CalendarClock : Wrench;
 
   return (
@@ -84,18 +84,18 @@ export const BotActionCard: React.FC<BotActionCardProps> = (props) => {
       <ModernAvatar role={kwantName} name={kwantName} size={34} kwantId={kwantId} modelBadge={false} />
       <div className={`flex-1 min-w-0 max-w-2xl rounded-2xl rounded-tl-sm border bg-zinc-900/60 shadow-sm ${border}`}>
         <div className="px-4 pt-3 pb-2 space-y-1.5">
-          <span className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-            <Icon size={12} className={view.status === 'pending' ? 'text-amber-300' : 'text-sky-300'} aria-hidden="true" />
+          <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-400">
+            <Icon size={12} className={view.status === 'pending' ? 'text-warn' : 'text-sky-300'} aria-hidden="true" />
             <span id={headingId}>
               <span className="text-zinc-200">{kwantName}</span>
               {` ${actionVerb(view.action)}`}
             </span>
           </span>
-          <p className={`text-sm break-words leading-relaxed ${resolved ? 'text-zinc-400 line-through decoration-zinc-600' : 'text-zinc-100'}`}>
+          <p className={`text-ui break-words leading-relaxed ${resolved ? 'text-zinc-400 line-through decoration-zinc-600' : 'text-zinc-100'}`}>
             {sentence(summaryText(view, { dropSchedule: facts.some((f) => f.label === 'When') || routineDeleted })) || 'A change in the app.'}
           </p>
           {reason && (
-            <p className="text-sm text-zinc-300 break-words leading-relaxed">
+            <p className="text-ui text-zinc-300 break-words leading-relaxed">
               <span className="text-zinc-500">Why: </span>
               {reason}
             </p>
@@ -103,7 +103,7 @@ export const BotActionCard: React.FC<BotActionCardProps> = (props) => {
         </div>
 
         {facts.length > 0 && (
-          <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs">
+          <dl className="mx-4 mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-meta">
             {facts.map((f) => (
               <React.Fragment key={f.label}>
                 <dt className="text-zinc-500">{f.label}</dt>
@@ -114,9 +114,9 @@ export const BotActionCard: React.FC<BotActionCardProps> = (props) => {
         )}
 
         <div className="px-4 pb-3 pt-0.5 space-y-2">
-          <p role="status" aria-live="polite" className="text-[11px]">
+          <p role="status" aria-live="polite" className="text-meta">
             <span
-              className={`inline-flex items-center gap-1.5 ${state.tone === 'ok' ? 'text-ok' : state.tone === 'wait' ? 'text-amber-200' : 'text-zinc-400'}`}
+              className={`inline-flex items-center gap-1.5 ${state.tone === 'ok' ? 'text-ok' : state.tone === 'wait' ? 'text-warn' : 'text-zinc-400'}`}
             >
               {state.tone === 'ok' ? (
                 <CheckCircle2 size={13} aria-hidden="true" />
@@ -137,7 +137,7 @@ export const BotActionCard: React.FC<BotActionCardProps> = (props) => {
                     type="button"
                     onClick={() => decide('confirm')}
                     disabled={busy !== null}
-                    className={`${btn} bg-amber-500 text-zinc-950 hover:bg-amber-400 focus-visible:outline-amber-400`}
+                    className={`${btn} bg-warn-soft text-warn hover:bg-warn/25 focus-visible:outline-warn`}
                   >
                     {busy === 'confirm' && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                     {busy === 'confirm' ? 'Confirming…' : 'Confirm'}
@@ -178,7 +178,7 @@ export const BotActionCard: React.FC<BotActionCardProps> = (props) => {
           )}
 
           {error && (
-            <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200 break-words">
+            <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad break-words">
               <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </p>

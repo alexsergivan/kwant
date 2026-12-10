@@ -59,7 +59,7 @@ export const ReceiptsDownload: React.FC<{ download?: (days: number) => Promise<S
             onClick={start}
             aria-busy={isBusy}
             aria-describedby={captionId}
-            className={`inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[30px] px-3 rounded-lg text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 ${focusRing}`}
+            className={`inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[30px] px-3 rounded-lg text-meta font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 ${focusRing}`}
             data-receipts-download
           >
             {isBusy ? (
@@ -76,7 +76,7 @@ export const ReceiptsDownload: React.FC<{ download?: (days: number) => Promise<S
             id={selectId}
             value={days}
             onChange={(e) => setDays(Number(e.target.value) as ReceiptDays)}
-            className="min-h-[40px] sm:min-h-[30px] bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-zinc-100 focus:border-sky-500 focus:outline-none"
+            className="min-h-[40px] sm:min-h-[30px] bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none"
             data-receipts-range
           >
             {RECEIPT_RANGES.map((r) => (
@@ -86,24 +86,24 @@ export const ReceiptsDownload: React.FC<{ download?: (days: number) => Promise<S
             ))}
           </select>
         </div>
-        <p id={captionId} className="min-w-0 text-[11px] leading-4 text-zinc-500">
+        <p id={captionId} className="min-w-0 text-meta leading-4 text-zinc-500">
           CSV of finished tasks: who checked, how, the verdict and the evidence.
         </p>
       </div>
-      <div aria-live="polite" className="empty:hidden mt-1.5 space-y-1 text-[11px] leading-4" data-receipts-status>
+      <div aria-live="polite" className="empty:hidden mt-1.5 space-y-1 text-meta leading-4" data-receipts-status>
         {state.kind === 'done' && (
           <p className="text-zinc-400 break-all" data-receipts-saved>
             Saved {state.saved.name}
           </p>
         )}
         {state.kind === 'done' && state.saved.truncated && (
-          <p className="flex items-start gap-1 text-amber-300" data-receipts-truncated>
+          <p className="flex items-start gap-1 text-warn" data-receipts-truncated>
             <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
             <span>{RECEIPTS_TRUNCATED}</span>
           </p>
         )}
         {state.kind === 'error' && (
-          <p className="flex items-start gap-1 text-rose-300" data-receipts-error>
+          <p className="flex items-start gap-1 text-bad" data-receipts-error>
             <AlertTriangle size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
             <span>{state.text}</span>
           </p>
