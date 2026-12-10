@@ -117,21 +117,51 @@ pub async fn install(data_dir: &Path, log: &(dyn Fn(String) + Send + Sync)) -> R
         let _ = tokio::fs::remove_dir_all(&bin).await;
         tokio::fs::rename(&staging, &bin).await.map_err(fail)?;
     }
-    if model(data_dir).is_file() {
+    let (vad, model) = (vad(data_dir), model(data_dir));
+    let cli = cli(data_dir).ok_or("whisper-cli is missing")?;
+    if model.is_file() {
+        // Installed before kwant used the VAD: installing again adds it
+        if !vad.is_file() {
+            add_vad(&cli, &model, &vad, log).await;
+        }
         return Ok(());
     }
-    let vad = vad(data_dir);
-    tokio::fs::write(&vad, download(VAD_URL, VAD_SHA256, log).await?).await.map_err(fail)?;
     let bytes = download(MODEL_URL, MODEL_SHA256, log).await?;
     let part = dir.join(format!("{MODEL}.part"));
     tokio::fs::write(&part, bytes).await.map_err(fail)?;
-    let cli = cli(data_dir).ok_or("whisper-cli is missing")?;
     log("  trying it on a second of silence".into());
     // First without the VAD, which would keep the silence from ever reaching the model
-    for vad in [None, Some(vad.as_path())] {
-        run(&cli, &part, vad, &silence(), None).await.map_err(|e| format!("whisper-cli doesn't work on this computer: {e}"))?;
+    run(&cli, &part, None, &silence(), None).await.map_err(|e| format!("whisper-cli doesn't work on this computer: {e}"))?;
+    add_vad(&cli, &part, &vad, log).await;
+    tokio::fs::rename(&part, &model).await.map_err(fail)
+}
+
+/// Downloads the VAD and tries it. Dictation works without it (as before kwant used one), so a
+/// failure only logs and leaves no VAD behind: an older whisper-cli doesn't know `--vad`.
+async fn add_vad(cli: &Path, model: &Path, vad: &Path, log: &(dyn Fn(String) + Send + Sync)) {
+    let bytes = match download(VAD_URL, VAD_SHA256, log).await {
+        Ok(b) => b,
+        Err(e) => return log(format!("  dictation goes on without the VAD: {e}")),
+    };
+    // Through .part like the model: a cut VAD makes every recording fail
+    let part = vad.with_extension("part");
+    if let Err(e) = tokio::fs::write(&part, bytes).await.and(tokio::fs::rename(&part, vad).await) {
+        let _ = tokio::fs::remove_file(&part).await;
+        return log(format!("  dictation goes on without the VAD: couldn't write it: {e}"));
     }
-    tokio::fs::rename(&part, model(data_dir)).await.map_err(fail)
+    try_vad(cli, model, vad, log).await;
+}
+
+/// Keeps the VAD only if whisper-cli takes it on a second of silence.
+async fn try_vad(cli: &Path, model: &Path, vad: &Path, log: &(dyn Fn(String) + Send + Sync)) -> bool {
+    match run(cli, model, Some(vad), &silence(), None).await {
+        Ok(_) => true,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(vad).await;
+            log(format!("  dictation goes on without the VAD: whisper-cli refused it ({e})"));
+            false
+        }
+    }
 }
 
 /// One pinned file, whole in memory (the largest is 57 MB), refused unless its SHA-256 matches.
@@ -171,7 +201,14 @@ pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Resu
     let cli = cli(data_dir).ok_or("Dictation was removed from kwant's computer. Install it again in Apps & accounts.")?;
     // Not there when dictation was installed before kwant used it
     let vad = Some(vad(data_dir)).filter(|p| p.is_file());
-    run(&cli, &model(data_dir), vad.as_deref(), wav, lang).await.map_err(|e| {
+    let model = model(data_dir);
+    let mut out = run(&cli, &model, vad.as_deref(), wav, lang).await;
+    if let (Err(e), Some(_)) = (&out, &vad) {
+        // An older whisper-cli or a damaged VAD: dictation as before kwant used one
+        tracing::warn!(error = %e, "whisper-cli failed with the VAD; trying without it");
+        out = run(&cli, &model, None, wav, lang).await;
+    }
+    out.map_err(|e| {
         tracing::warn!(error = %e, "whisper-cli failed");
         "kwant's computer couldn't turn the recording into text."
     })
@@ -214,8 +251,12 @@ async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Opt
     };
     let both = async { tokio::join!(feed, child.wait_with_output()).1 };
     let out = tokio::time::timeout(TIMEOUT, both).await.map_err(|_| "it took too long")?.map_err(|e| e.to_string())?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    // whisper-cli exits 0 on an argument it doesn't know, with nothing on stdout
+    if let Some(line) = err.lines().find(|l| l.contains("error: unknown argument")) {
+        return Err(line.trim().to_string());
+    }
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{} {}", out.status, err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("")));
     }
     // One line per stretch of speech. A cough or a clock's tick comes back as "..."
@@ -236,4 +277,26 @@ fn silence() -> Vec<u8> {
     wav.extend_from_slice(&BYTES.to_le_bytes());
     wav.resize(44 + BYTES as usize, 0);
     wav
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// An older whisper-cli: exits 0 on `--vad` with only an error on stderr. The install keeps no VAD.
+    #[tokio::test]
+    async fn a_whisper_cli_without_vad_leaves_no_vad_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = tmp.path().join("whisper-cli");
+        std::fs::write(&cli, "#!/bin/sh\ncat >/dev/null\ncase \" $* \" in *\" --vad \"*) echo 'error: unknown argument: --vad' >&2;; *) echo ' words';; esac\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (model, vad) = (tmp.path().join("model"), tmp.path().join("vad.bin"));
+        std::fs::write(&model, b"m").unwrap();
+        std::fs::write(&vad, b"v").unwrap();
+        assert_eq!(run(&cli, &model, None, &silence(), None).await, Ok("words".into()));
+        assert!(run(&cli, &model, Some(&vad), &silence(), None).await.unwrap_err().contains("unknown argument"));
+        assert!(!try_vad(&cli, &model, &vad, &|_| {}).await);
+        assert!(!vad.exists(), "the VAD a whisper-cli refuses is removed");
+    }
 }
