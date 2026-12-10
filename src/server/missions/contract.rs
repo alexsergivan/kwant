@@ -887,7 +887,9 @@ mod tests {
         };
         let c = tests_pass();
         assert_eq!(c.criteria[0].needs.as_deref(), Some("check_output"));
-        let (c, _) = apply(c, &json!({"criteria": [{"id": "c1", "status": "met", "evidence": ["e2"]}]}), Role::Owner, &ev()).unwrap();
+        // c2 (no needs) is met by the same output, which is on the task in every case below, so
+        // c1 is the only criterion the check's status can change
+        let (c, _) = apply(c, &json!({"criteria": [{"id": "c1", "status": "met", "evidence": ["e2"]}, {"id": "c2", "status": "met", "evidence": ["e2"]}]}), Role::Owner, &ev()).unwrap();
         for status in ["failed", "error", "waiting"] {
             let on = on_task(&[out("e2", status)]);
             assert_eq!(on, [OnTask { id: "e2".into(), kind: "check_output".into(), passed: false }]);
@@ -900,8 +902,9 @@ mod tests {
         assert!(on[0].passed && !is_claim(&c.criteria[0], &on) && completeness(&c, &on).0 && pass_blocker(&c, &on).is_none());
         assert_eq!(view(&c, &on, "owner", chrono::Utc::now())["criteria"][0]["claim"].as_bool(), Some(false));
         // A failed run next to a passed one: the passed one backs it
-        let (c2, _) = apply(c.clone(), &json!({"criteria": [{"id": "c1", "evidence": ["e2", "e3"]}]}), Role::Owner, &ev()).unwrap();
-        assert!(!is_claim(&c2.criteria[0], &on_task(&[out("e2", "failed"), out("e3", "passed")])));
+        let both = on_task(&[out("e2", "failed"), out("e3", "passed")]);
+        let (c2, _) = apply(c.clone(), &json!({"criteria": [{"id": "c1", "evidence": ["e2", "e3"]}]}), Role::Owner, &both).unwrap();
+        assert!(!is_claim(&c2.criteria[0], &both) && completeness(&c2, &both).0);
         // Without needs, any linked evidence still counts, a failed check's output included
         let (n, _) = apply(Contract::default(), &json!({"criteria": [{"text": "ran it", "status": "met", "evidence": ["e2"]}]}), Role::Person, &ev()).unwrap();
         assert!(!is_claim(&n.criteria[0], &on_task(&[out("e2", "failed")])));
