@@ -25,6 +25,9 @@ const BAD = /\b(kwants?|kwnt|agents?)\b/i;
 // (it was "kwant bots") on the sign-in, update, install, phone and team screens, and kwant picks who answers.
 const PRODUCT_PW_A = /^\s*kwant\s*$|\b(?:[Oo]pen|[Oo]pens|Install|[Uu]se|[Aa]dd|Run|Put|Star|Download|Downloading|Updated to|What’s new in|find|signed in to|control of|this|its own|the user that runs|machine running|server) kwant\b|\bkwant (?:again|at|then opens|opens|server|runs|picks|printed|address|folder|icon|browser|on|from|behind|that way|to)\b|\bkwant’s shared folder\b/;
 const ALLOWED = new RegExp(/\bWelcome to kwant\b|\ballow kwant\.|\bkwant bots?\b|\bcoding agents?\b|\b(?:exec kwnt )?kwnt (?:token|signin-link)\b|~\/\.kwnt\/api-token/.source + '|' + PRODUCT_PW_A.source, 'gi');
+// Kwant Deploy card (kd3a): Mira's kd1-design/design.md "Copy" and "Tier wording" name kwant, the program that uploads,
+// switches, checks and asks, in these sentences; "project kwant-si" is a Cloudflare project name in sample data.
+const RULED_DEPLOY = /\bkwant (?:uploads|swaps two folder names|asks|stopped before the switch|can’t keep the server’s copies|ships files only)\b|\band kwant checks the result\b|\bthe release kwant kept\b|\bso kwant didn’t connect\b|\bproject kwant-si\b/g;
 const MAESTRO = /\bAgent Maestro\b|\bHermes Agent\b/g;
 // T/D preview sheet (0.7.7): Mira's review-396-397 must-fix 7 and Ada's deviation-4 ruling keep "kwant"
 // as the subject in these three sentences only.
@@ -80,7 +83,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_DEPLOY, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
