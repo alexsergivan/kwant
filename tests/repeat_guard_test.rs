@@ -248,6 +248,7 @@ fn tool_call(id: &str, name: &str, args: Value) -> Value {
 
 fn input(mcp: McpTurnContext) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),

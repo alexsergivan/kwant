@@ -468,6 +468,17 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   // Each action bumps this when it starts and again when it ends, so a read that started before or during it
   // can't paint over the newer state.
   const actSeq = useRef(0);
+  // Actions paint their own reply in the order the card sent them: a reply only paints when no action started
+  // after it has painted yet, so a slower, older reply can't bring back what a newer one changed (a removed
+  // ticket, say). An earlier reply that lands first still paints.
+  const started = useRef(0);
+  const painted = useRef(0);
+  const paintAction = useCallback((mine: number, next: QueueInfo | null | undefined) => {
+    if (next && mine > painted.current) {
+      painted.current = mine;
+      setFresh(next);
+    }
+  }, []);
   // Reads that failed in a row (polls back off), and a 404: the pocket is gone, so polling stops.
   const fails = useRef(0);
   const [gone, setGone] = useState(false);
@@ -486,12 +497,13 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
 
   const act = async (name: string, body?: Record<string, unknown>, ok?: string) => {
     actSeq.current += 1;
+    const mine = ++started.current;
     setBusy(true);
     setDone(null);
     let failed = false;
     try {
       const next = queueFromRead(q, await pocketApi.queueAction(code, name, body));
-      if (next) setFresh(next);
+      paintAction(mine, next);
       if (ok) setDone({ kind: 'ok', text: ok });
       return true;
     } catch (e) {
@@ -509,10 +521,13 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
   const sendRemove = useCallback(
     async (n: number) => {
       actSeq.current += 1;
+      const mine = ++started.current;
+      let failed = false;
       try {
         const next = queueFromRead(q, await pocketApi.queueAction(code, 'remove', { ticket: n }));
-        if (next) setFresh(next);
+        paintAction(mine, next);
       } catch (e) {
+        failed = true;
         if (!(e instanceof PocketApiError && e.code === 'no_such_ticket')) {
           setHidden((h) => h.filter((x) => x !== n));
           setDone({ kind: 'error', text: `Couldn't remove #${n}: ${errorLine(e)}` });
@@ -520,9 +535,11 @@ export const QueueCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       } finally {
         actSeq.current += 1;
         setHidden((h) => h.filter((x) => x !== n));
+        // Re-read after the bump, as act() does, so a reply this card dropped can't leave it stale.
+        if (failed) void refresh();
       }
     },
-    [code, q],
+    [code, q, paintAction, refresh],
   );
   const flush = useCallback(() => {
     const p = pending.current;

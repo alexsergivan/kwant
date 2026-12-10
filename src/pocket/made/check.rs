@@ -21,7 +21,7 @@
 //! When no Chromium is on the box, the check says so in one sentence and fails (the version does
 //! not pass); `pocket_make` is off by default until R2, so this never blocks anyone today.
 
-use super::super::{create, delete, guest::guest_cookie, join, mint_link, CreateRequest, HostRole, JoinRequest};
+use super::super::{create_check_pocket, delete, guest::guest_cookie, join, mint_link, CreateRequest, HostRole, JoinRequest};
 use super::super::kits::MADE_ID;
 use super::{secrets, versions};
 use crate::db::pocket::{AppVersionRow, NewAppVersion};
@@ -135,6 +135,8 @@ async fn run_inner(state: &AppState, code: &str, version: i64, wall: Duration) -
 
 /// A made pocket that only this check uses: deleted at the end of the run, and crash-durable
 /// otherwise (DS8: it closes in 10 minutes and the sweeper's own 60s tick ends and deletes it).
+/// It is stored marked [`super::CHECK_RUN`] (made-draft-flood), so the person never sees it in
+/// their list while the check runs.
 async fn throwaway_pocket(state: &AppState, spec: &Value) -> Result<String, String> {
     let mut tw_spec = spec.clone();
     tw_spec["retention"] = json!("at_end");
@@ -150,7 +152,7 @@ async fn throwaway_pocket(state: &AppState, spec: &Value) -> Result<String, Stri
         closes_at: Some(Utc::now() + ChronoDuration::minutes(10)),
         origin: None,
     };
-    match create(state, req).await {
+    match create_check_pocket(state, req).await {
         Ok((snap, _host_key)) => Ok(snap.row.code.clone()),
         Err(e) => Err(format!("Browser check: couldn't make its test pocket: {}", e.message)),
     }
@@ -179,22 +181,26 @@ impl Drop for Cleanup {
     }
 }
 
-async fn steps(state: &AppState, tw_code: &str, row: &AppVersionRow, spec: &Value, chrome: &Path, wall: Duration) -> Result<Vec<String>, String> {
-    let mut done = Vec::new();
-
-    // The throwaway pocket's own version row is inserted `draft`; `set_check` allows draft or
-    // checking into `passed` (versions.rs: `pocket_app_version_set_state`'s own WHERE clause), and
-    // `go_live` needs `passed`, so this is the smallest sequence that gets `live_document` to serve it.
+/// Makes a copy of `row` the live version of the check pocket `tw_code`, so `live_document` serves
+/// it. The throwaway pocket's own version row is inserted `draft`; `set_check` allows draft or
+/// checking into `passed` (versions.rs: `pocket_app_version_set_state`'s own WHERE clause), and
+/// `go_live` needs `passed`, so this is the smallest sequence. This draft is in the check pocket,
+/// not the one being checked, so it never counts toward that pocket's queued drafts
+/// ([`versions::MAX_QUEUED_DRAFTS`]). The copy's spec keeps [`super::CHECK_RUN`]: going live
+/// stores the version's spec as the pocket's, and the mark must stay (made-draft-flood).
+async fn live_copy(state: &AppState, tw_code: &str, row: &AppVersionRow) -> Result<i64, String> {
+    let spec = super::mark_check_run(&row.spec);
     let tw_version = state
         .db
         .pocket_app_version_insert(NewAppVersion {
             code: tw_code,
-            spec: &row.spec,
+            spec: &spec,
             phone_doc: row.phone_doc.as_deref(),
             screen_doc: row.screen_doc.as_deref(),
             hashes: &row.hashes,
             made_by: None,
             now: Utc::now(),
+            based_on: None,
         })
         .await
         .map_err(|e| format!("Browser check: couldn't copy the version to check: {e}"))?;
@@ -204,6 +210,25 @@ async fn steps(state: &AppState, tw_code: &str, row: &AppVersionRow, spec: &Valu
     versions::go_live(state, tw_code, tw_version)
         .await
         .map_err(|e| format!("Browser check: couldn't make the copy live to load it: {}", e.message))?;
+    Ok(tw_version)
+}
+
+/// Tests only (made-draft-flood): the check pocket for `code`'s `version` with its copy live, as
+/// [`run`] makes it before the browser starts; the caller deletes it. Returns its code.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub async fn check_pocket_for_tests(state: &AppState, code: &str, version: i64) -> Result<String, String> {
+    let row = state.db.pocket_app_version(code, version).await.map_err(|e| e.to_string())?.ok_or("no such version")?;
+    let spec: Value = serde_json::from_str(&row.spec).unwrap_or(Value::Null);
+    let tw = throwaway_pocket(state, &spec).await?;
+    live_copy(state, &tw, &row).await?;
+    Ok(tw)
+}
+
+async fn steps(state: &AppState, tw_code: &str, row: &AppVersionRow, spec: &Value, chrome: &Path, wall: Duration) -> Result<Vec<String>, String> {
+    let mut done = Vec::new();
+
+    live_copy(state, tw_code, row).await?;
 
     let Some(addr) = state.pocket.listener.addr() else {
         return Err("Browser check: the guest page isn't running, so nothing could be loaded in a browser.".to_string());
@@ -1194,7 +1219,7 @@ fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
     if snap.sensitive {
         return Err(SENSITIVE.to_string());
     }
-    if !secrets::secrets_in(&snap.text, spec).is_empty() {
+    if !secrets::secrets_in(&snap.text, spec).is_empty() || !secrets::short_secrets_in(&snap.text, spec).is_empty() {
         return Err("showed a secret on its own screen before the reveal".to_string());
     }
     for line in &seen.log {
@@ -1202,7 +1227,7 @@ fn judge(seen: &Seen, snap: &Snapshot, spec: &Value) -> Result<(), String> {
         if lower.contains("password") || lower.contains("card number") || lower.contains("cvv") {
             return Err("wrote a console line naming a password or card field".to_string());
         }
-        if !secrets::secrets_in(line, spec).is_empty() {
+        if !secrets::secrets_in(line, spec).is_empty() || !secrets::short_secrets_in(line, spec).is_empty() {
             return Err("wrote a secret to the console".to_string());
         }
     }
@@ -1462,6 +1487,23 @@ mod tests {
             assert!(sentences.insert(err.clone()), "two rules share a sentence: {err}");
         }
         assert!(judge(&Seen { log: vec!["console: hello".into()], ..Seen::default() }, &ok_snap(), &spec).is_ok());
+    }
+
+    // pa12 R2 should-fix #3 (SE1/SE3): a 2-character secret is caught as a whole word on the
+    // screen and in a console line, with the same sentences; a 1-character one is not looked for.
+    #[test]
+    fn a_two_character_secret_on_screen_or_in_the_console_is_refused() {
+        let spec = json!({"secrets": {"word": ["42"], "pick": {"text": "Forty-two", "accept": ["No"]}, "letter": "B"}});
+        let screen = |t: &str| Snapshot { text: t.into(), ..ok_snap() };
+        let log = |l: &str| Seen { log: vec![format!("console: {l}")], ..Seen::default() };
+        for t in ["42", "Answer: 42!", "Is it yes or no?"] {
+            assert_eq!(judge(&Seen::default(), &screen(t), &spec), Err("showed a secret on its own screen before the reveal".to_string()), "{t:?}");
+            assert_eq!(judge(&log(t), &ok_snap(), &spec), Err("wrote a secret to the console".to_string()), "{t:?}");
+        }
+        for t in ["Round 142 of 420", "4 2", "Option B", "nothing to see", "B"] {
+            assert_eq!(judge(&Seen::default(), &screen(t), &spec), Ok(()), "{t:?}");
+            assert_eq!(judge(&log(t), &ok_snap(), &spec), Ok(()), "{t:?}");
+        }
     }
 
     // Rework 2: a launch that fails says why in Chromium's own words, with a plain fix when one is known.
