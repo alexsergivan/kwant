@@ -630,7 +630,7 @@ const EmptyTerm: React.FC<{ out: string; title: string; line: string; data: stri
 // ---------------------------------------------------------------------------
 // Dialogs: a centred 520 px box on desktop, a bottom sheet on the phone. Focus is trapped; Esc closes.
 
-const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data }) => {
+export const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data }) => {
   const box = useRef<HTMLDivElement>(null);
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
