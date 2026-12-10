@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Fixed
-- The kwnt Docker image no longer piles up zombie processes until the server answers 500: kwnt was the container's first process and never cleaned up programs left behind by bot tool runs, which slowly filled the container's process limit. tini now runs first in the image, and the shipped Compose, CasaOS and Coolify files turn on Docker's init too (#1733)
+### Added
+- A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
 
 ## [Mac 0.12.3] - 2026-12-09
 
