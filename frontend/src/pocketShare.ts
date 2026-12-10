@@ -232,7 +232,7 @@ export const TELEGRAM_HINT_ON =
 export const TELEGRAM_HINT_OFF = 'Off: no Telegram links. Pocket apps still open in any browser.';
 export const OWN_BOT_HELP =
   'For a business that wants its own name in Telegram. Make a bot with @BotFather and set its Main Mini App to the address below. Leave it empty to use kwant’s shared bot, @kwantAppsBot.';
-export const OWN_BOT_BAD = 'That isn’t a bot username. It ends in “bot”, like yourshop_bot.';
+export const OWN_BOT_BAD = 'That isn’t a bot username. Use 5–32 letters, digits or _, ending in “bot”, like yourshop_bot.';
 export const OWN_BOT_NO_ADDRESS = 'Needs your own https address or Tailscale Funnel.';
 export const ownBotSaved = (bot: string): string => `Saved. New Telegram links open in @${bot}.`;
 

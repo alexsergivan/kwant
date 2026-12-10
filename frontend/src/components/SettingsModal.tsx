@@ -83,13 +83,17 @@ const SwitchRow: React.FC<{
   describedBy?: string;
   /** While a save is in flight (pocket-telegram). */
   disabled?: boolean;
-}> = ({ id, label, hint, checked, onToggle, children, describedBy, disabled }) => (
-  <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-control-id={id}>
+  /** Full-width content under the text and switch (pocket-telegram's own-bot fold, mock 12). */
+  below?: React.ReactNode;
+}> = ({ id, label, hint, checked, onToggle, children, describedBy, disabled, below }) => {
+  const text = (
     <div className="flex-1 min-w-0">
       <p id={`${id}-label`} className="text-meta font-medium text-zinc-200">{label}</p>
       <p id={`${id}-hint`} className="text-meta text-zinc-500">{hint}</p>
       {children}
     </div>
+  );
+  const sw = (
     <button
       type="button"
       role="switch"
@@ -108,8 +112,24 @@ const SwitchRow: React.FC<{
         <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${checked ? 'translate-x-4' : ''}`} />
       </span>
     </button>
-  </div>
-);
+  );
+  if (!below)
+    return (
+      <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-control-id={id}>
+        {text}
+        {sw}
+      </div>
+    );
+  return (
+    <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-control-id={id}>
+      <div className="flex items-start gap-3">
+        {text}
+        {sw}
+      </div>
+      {below}
+    </div>
+  );
+};
 
 /**
  * 0.10.0: Pocket apps for the whole kwant (`pocket_apps`, copy: release-0100/copy-pocket-default-on.md (a)).
@@ -265,13 +285,13 @@ export const TelegramSetting: React.FC<TelegramSettingProps> = ({ value, bot, pu
         disabled={busy}
         onToggle={() => void flip()}
         describedBy={error ? 'pocket-telegram-error' : undefined}
+        below={on ? <OwnBotFold bot={bot} publicUrl={publicUrl} /> : undefined}
       >
         {error && (
           <p id="pocket-telegram-error" role="alert" className="mt-1 text-meta text-bad">
             {error}
           </p>
         )}
-        {on && <OwnBotFold bot={bot} publicUrl={publicUrl} />}
       </SwitchRow>
     </div>
   );
@@ -322,10 +342,10 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
   const h = 'min-h-11 sm:min-h-9';
   return (
     <details className="group/own mt-2" data-own-bot>
-      <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded text-ui font-medium text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:min-h-0 sm:text-meta [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-1.5 rounded text-ui font-medium text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:min-h-0 sm:text-meta [&::-webkit-details-marker]:hidden">
         <ChevronRight size={14} aria-hidden="true" className="transition-transform group-open/own:rotate-90 motion-reduce:transition-none" />
-        Use your own Telegram bot
-        {saved && <span className="ml-1.5 text-zinc-400 no-underline" data-own-bot-name>@{saved}</span>}
+        <span className="whitespace-nowrap">Use your own Telegram bot</span>
+        {saved && <span className="min-w-0 break-all text-zinc-400 no-underline" data-own-bot-name>@{saved}</span>}
       </summary>
       {/* Inside Settings' own form: a div, and Enter in the field saves this field only (never the dialog). */}
       <div className="mt-2 space-y-2" data-own-bot-body>
@@ -334,7 +354,7 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
         </label>
         <div className="flex flex-wrap items-stretch gap-2">
           <div
-            className={`flex min-w-0 flex-1 basis-48 items-center rounded-lg border bg-surface-rail px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-focus ${h} ${
+            className={`flex min-w-0 flex-1 basis-32 items-center rounded-lg border bg-surface-rail px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-focus ${h} ${
               bad ? 'border-bad' : 'border-control-edge'
             }`}
           >
@@ -394,7 +414,7 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
         <p className="text-ui font-medium text-zinc-200 sm:text-meta">Main Mini App address</p>
         {address ? (
           <div className="flex flex-wrap items-stretch gap-2">
-            <code className={`flex min-w-0 flex-1 basis-48 items-center break-all rounded-lg border border-control-edge bg-surface-rail px-2.5 font-mono text-meta text-zinc-200 ${h}`} data-mini-app-address>
+            <code className={`flex min-w-0 flex-1 basis-32 items-center break-all rounded-lg border border-control-edge bg-surface-rail px-2.5 font-mono text-meta text-zinc-200 ${h}`} data-mini-app-address>
               {address}
             </code>
             <button
