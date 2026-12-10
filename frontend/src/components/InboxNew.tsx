@@ -265,6 +265,8 @@ interface RowProps {
   onRetryTask?: (i: InboxItem, taskId: string) => void;
   /** That Retry's outcome on this row: sent (until the row leaves the list) or the error line. */
   retried?: { sent: true } | { error: string; final?: boolean } | null;
+  /** The Inbox's clock, so "Worked later" names the day the same way the rest of the page does. */
+  now?: number;
 }
 
 /** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row.
@@ -346,7 +348,7 @@ const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boole
 
 const QueueRow: React.FC<RowProps> = (props) => (props.item.kind === 'pocket' ? <PocketRow item={props.item} selected={props.selected} focusable={props.focusable} onPick={props.onPick} /> : <AnyRow {...props} />);
 
-const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, onWall, doneSummary, place, onOpenConnections, onOpenTools, steps, onRetryTask, retried }) => {
+const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, onWall, doneSummary, place, onOpenConnections, onOpenTools, steps, onRetryTask, retried, now }) => {
   // 0.9.55 (#1262): a step fixed in Tools › MCP servers says so, from the item or else from the step's own record
   const stepId = raw.kind === 'stopped' ? (raw as AwayItem).human_step_id : null;
   const toolsFix = stepId ? toolsFixOf(raw as AwayItem) ?? toolsFixOf(steps?.[stepId]) : null;
@@ -375,7 +377,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
   const job = questionJob(item);
   const wall = wallNext(item);
   // needs-you-one-count R4: a failed hand-off a later run finished reads "Worked later", calm, no Retry.
-  const worked = isDoneGroup(item.group) ? workedLaterLine(item) : null;
+  const worked = isDoneGroup(item.group) ? workedLaterLine(item, now) : null;
   // Mira's design check fix 3: only the tapped wall button shows it is working; both stay disabled.
   const [wallTap, setWallTap] = useState<'approve' | 'hide' | null>(null);
   const wallBusy = busy === item.id ? wallTap : null;
@@ -1295,6 +1297,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                   retried={retried[i.id] ?? null}
                   onWall={onWall}
                   doneSummary={foldedLine(sections, i)}
+                  now={now}
                   place={i.link?.channel_id ? (placeName?.(i.link.channel_id) ?? null) : null}
                   onOpenConnections={onOpenConnections}
                   onOpenTools={onOpenTools}
