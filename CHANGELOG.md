@@ -115,6 +115,9 @@ kwant 0.12.0: smaller changes and fixes.
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
 
+### Added
+- Add a folder your project uses to the project from the Map tab: the team's bots on Claude Code and Codex can read it in the same turns, it shows as its own region on the map (Redraw the map fills it in), and Remove (with Undo) takes it off again without deleting anything
+
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
 
