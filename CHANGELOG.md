@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
+- A project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab comes next) (#1598)
 
 ## [Mac 0.12.3] - 2026-12-09
 

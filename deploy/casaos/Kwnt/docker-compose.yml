@@ -18,6 +18,7 @@ services:
   kwnt:
     image: ghcr.io/alexsergivan/kwnt:0.12.3@sha256:e3ec19bda2d9483fc973781f933fdc52c9ec326bdb2bf74889dab8523ddf5ab4
     container_name: kwnt
+    init: true
     depends_on:
       kwnt-init:
         condition: service_completed_successfully
