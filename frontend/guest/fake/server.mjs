@@ -55,7 +55,7 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
     let m = p.match(/^\/p\/([^/]+)\/app\/([^/]+)\/([^/]+)$/);
     if (m) {
       const b = /^(screen-|remote-)?made-/.test(m[1]) ? box(m[1]) : null;
-      const r = serveApp(b, m[2], m[3], req.headers['sec-fetch-dest']);
+      const r = serveApp(b, m[2], m[3], req.headers['sec-fetch-dest'], req.headers['sec-fetch-site']);
       return r ? send(res, 200, r.body, r.headers['Content-Type'], r.headers) : send(res, 404, { error: 'not_found' }, 'application/json', { 'Content-Security-Policy': CSP, 'X-Frame-Options': 'DENY' });
     }
     m = p.match(/^\/p\/([^/]+)$/);
