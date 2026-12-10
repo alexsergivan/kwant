@@ -34,6 +34,11 @@ use tokio::sync::broadcast::error::RecvError;
 /// to `default-src` can't widen what the page may frame (only its own app documents).
 pub const CSP: &str =
     "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+/// tg-mini-app: [`CSP`] while `pocket_telegram_bot` is set, for guest pages only: the same policy
+/// but `frame-ancestors https://web.telegram.org`, so Telegram's web client can open the page in
+/// its iframe (the page then gets no X-Frame-Options). Its apps open the page in their own webview.
+pub const CSP_TELEGRAM: &str =
+    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors https://web.telegram.org; form-action 'self'; base-uri 'none'";
 /// Request bodies on the guest port: names, PINs and small actions only.
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// Guest keys outlive any pocket's retention; the key dies with the pocket anyway.
@@ -96,16 +101,23 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
     // pa12 L5 (G1): only the app document brings its own policy and may be framed (by the page,
     // through its frame-ancestors 'self'); no other handler sets one, so every other answer is unchanged
     let app_document = res.extensions().get::<AppDocument>().is_some();
+    // tg-mini-app: a guest page (an HTML answer) may be framed by Telegram's web client while the
+    // box names a Telegram bot; files, JSON and app documents keep their headers
+    let telegram = !app_document && is_html(&res) && super::telegram_bot(&state.db).await.is_some();
     let h = res.headers_mut();
-    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(CSP));
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(if telegram { CSP_TELEGRAM } else { CSP }));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    if !app_document {
+    if !app_document && !telegram {
         h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     }
     // The page (no-cache) and its hashed files (immutable) set their own; everything else is no-store
     h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     res
+}
+
+fn is_html(res: &Response) -> bool {
+    res.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/html"))
 }
 
 /// Marks the one response that keeps its own CSP and gets no X-Frame-Options (see [`gate`]).
@@ -692,6 +704,10 @@ async fn info(State(state): State<AppState>, Path(code): Path<String>) -> PResul
     // santa-public: the box's "Made with kwant" line, on every guest page while it's on
     if let Some(m) = super::made_with(&state.db).await {
         v["made_with"] = m;
+    }
+    // tg-mini-app: the box's Telegram bot, for the page's "Send in Telegram" invite
+    if let Some(bot) = super::telegram_bot(&state.db).await {
+        v["telegram"] = json!({ "bot": bot });
     }
     Ok(Json(v))
 }

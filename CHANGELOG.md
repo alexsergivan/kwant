@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- A box can name its Telegram bot in a new setting, `pocket_telegram_bot` (off by default). While it's set, guest pages tell the page which bot opens them, and Telegram's web client may show them inside Telegram. Nothing else may frame them, and the owner app and bot-made apps keep their headers (tg-mini-app)
+
 ## [Mac 0.12.3] - 2026-12-09
 
 kwant 0.12.3: passwords imported from your browser.
