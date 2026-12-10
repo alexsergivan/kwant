@@ -53,8 +53,15 @@ pub fn chrome_fix(p: Platform) -> &'static str {
 /// How to make VM mode's browser available.
 pub fn vm_fix(p: Platform) -> &'static str {
     match p {
-        Platform::Mac => "Install and open Docker Desktop: brew install --cask docker",
-        Platform::Linux => "Install Docker: curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER   (then log in again), or set KWNT_BROWSER_CDP_URL to a private Chromium",
+        Platform::Mac => concat!(
+            "Docker is used for VM mode and the shared browser. It is optional in Local mode. ",
+            "Install and open Docker Desktop: brew install --cask docker, or download it from https://www.docker.com/products/docker-desktop/"
+        ),
+        Platform::Linux => concat!(
+            "Docker is used for VM mode and the shared browser. It is optional in Local mode. ",
+            "Install Docker: curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER ",
+            "(then log in again), or set KWNT_BROWSER_CDP_URL to a private Chromium"
+        ),
         Platform::Docker => "Set KWNT_BROWSER_CDP_URL=http://browser:9222 for kwnt and start the compose browser service: docker compose up -d browser",
     }
 }
@@ -514,10 +521,13 @@ mod tests {
         assert_eq!(by_name(&linux, "Browser (local)").status, Status::Fail);
         let fix = by_name(&linux, "Browser (VM)").fix.clone().unwrap();
         assert!(fix.contains("get.docker.com") && !fix.contains("Docker Desktop"));
+        assert!(fix.contains("VM mode and the shared browser") && fix.contains("optional in Local mode"));
         assert!(by_name(&linux, "Browser (local)").fix.as_deref().unwrap().contains("apt-get install -y chromium"));
 
         let mac = checks(&f, Platform::Mac);
-        assert!(by_name(&mac, "Browser (VM)").fix.as_deref().unwrap().contains("Docker Desktop"));
+        let fix = by_name(&mac, "Browser (VM)").fix.as_deref().unwrap();
+        assert!(fix.contains("Docker Desktop") && fix.contains("docker.com"));
+        assert!(fix.contains("VM mode and the shared browser") && fix.contains("optional in Local mode"));
         assert!(by_name(&mac, "Browser (local)").fix.as_deref().unwrap().contains("brew install --cask google-chrome"));
     }
 

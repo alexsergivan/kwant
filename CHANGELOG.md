@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - When the bot list can't load, the home screen no longer shows the first-run "Add your bots" card or says #general has "0 bots"; it waits for the Bots section's Retry
 
+### Fixed
+- When Docker is missing, `kwnt doctor` and `kwnt setup` explain that Docker is used for VM mode and the shared browser and is optional in Local mode (#1674).
+
 ## [Mac 0.12.3] - 2026-12-09
 
 kwant 0.12.3: passwords imported from your browser.
