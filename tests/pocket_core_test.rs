@@ -78,6 +78,7 @@ struct Req<'a> {
     ip: Option<&'a str>,
     origin: Option<&'a str>,
     peer: Option<&'a str>,
+    proto: Option<&'a str>,
 }
 
 async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>, r: &Req<'_>) -> Res {
@@ -100,6 +101,9 @@ async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>, r: &Re
     }
     if let Some(o) = r.origin {
         req = req.header("origin", o);
+    }
+    if let Some(p) = r.proto {
+        req = req.header("x-forwarded-proto", p);
     }
     let mut req = req.body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty)).unwrap();
     if let Some(p) = r.peer {
@@ -1216,4 +1220,42 @@ async fn a_telegram_bot_lets_telegram_web_frame_guest_pages_and_nothing_else() {
     assert_eq!(t.state.db.get_setting(pocket::TELEGRAM_BOT_SETTING).await.unwrap().as_deref(), Some("off"));
     off_checks(&t, &pages, &info, "off again").await;
     assert_eq!(owner_headers(&t).await, owner_off);
+}
+
+/// tg-mini-app D1: while the box names a Telegram bot, the guest and host session cookies set over
+/// https are `SameSite=None; Secure; Partitioned` (web.telegram.org's iframe drops a Lax one);
+/// over plain http, or with the setting off, they are exactly today's Lax cookie. A write from
+/// another site, Telegram's own included, is still refused by the Origin check.
+#[tokio::test]
+async fn a_telegram_bot_lets_the_session_cookies_into_a_telegram_frame_only_over_https() {
+    let t = setup(true).await;
+    let (code, host_key) = make(&t, json!({ "title": "Santa" })).await;
+    let path = format!("Path=/api/pocket/{code}; Max-Age=7776000; HttpOnly");
+    for (n, (bot, proto, tail)) in [
+        ("kwantSantaBot", Some("https"), "SameSite=None; Secure; Partitioned"),
+        ("kwantSantaBot", None, "SameSite=Lax"),
+        ("kwantSantaBot", Some("http"), "SameSite=Lax"),
+        ("off", Some("https"), "SameSite=Lax; Secure"),
+        ("off", None, "SameSite=Lax"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, bot).await.unwrap();
+        let ip = fresh_ip();
+        let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/join"), Some(json!({ "name": format!("Guest {n}") })), &Req { ip: Some(&ip), proto, ..Default::default() }).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{bot} {proto:?}: {}", r.body);
+        let key = r.cookie(&guest::guest_cookie(&code)).unwrap();
+        assert_eq!(r.headers.get_all("set-cookie").iter().count(), 1);
+        assert_eq!(r.headers["set-cookie"], format!("kp_{code}={key}; {path}; {tail}"), "{bot} {proto:?}");
+        let ip = fresh_ip();
+        let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/host/signin"), Some(json!({ "key": host_key })), &Req { ip: Some(&ip), proto, ..Default::default() }).await;
+        assert_eq!(r.status, StatusCode::OK, "{bot} {proto:?}: {}", r.body);
+        assert_eq!(r.headers["set-cookie"], format!("kph_{code}={host_key}; {path}; {tail}"), "{bot} {proto:?}");
+        // The cookie no longer stops a write from another site: the Origin check does
+        for (uri, body) in [("join", json!({ "name": "Frame" })), ("action", json!({})), ("host/signin", json!({ "key": host_key }))] {
+            let r = send(&t.guest, "POST", &format!("/api/pocket/{code}/{uri}"), Some(body), &Req { cookies: vec![(guest::guest_cookie(&code), key.clone())], origin: Some("https://web.telegram.org"), proto, ..Default::default() }).await;
+            assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::FORBIDDEN, Some("bad_origin")), "{uri} {bot} {proto:?}");
+        }
+    }
 }
