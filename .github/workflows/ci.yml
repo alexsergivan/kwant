@@ -346,6 +346,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The test build passes a --config override (dependencies at opt-level 1, see
+          # scripts/ci_docker_tests.sh) that the automatic key can't see; without this, a full key
+          # match would restore opt-level-0 dependencies, rebuild them every run and never save.
+          key: test-deps-o1
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       # apps/mac has its own Cargo.lock; mac.yml only runs on PRs touching apps/mac,
@@ -356,8 +361,34 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # cargo-nextest runs tests from every binary at once (cargo test runs one binary after
+      # another). A pinned release, checked against its sha256 before it runs.
+      - name: Install cargo-nextest
+        env:
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          tarball="$RUNNER_TEMP/cargo-nextest.tar.gz"
+          curl -sSfL --retry 3 -o "$tarball" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $tarball" | sha256sum -c -
+          tar -xzf "$tarball" -C "$HOME/.cargo/bin" cargo-nextest
+          cargo nextest --version
+      - name: Build tests
+        run: scripts/ci_docker_tests.sh rust-build
       - name: Tests
         run: scripts/ci_docker_tests.sh rust-tests
+      # nextest doesn't run doc tests
+      - name: Doc tests
+        run: scripts/ci_docker_tests.sh doc-tests
+      - name: Test results (JUnit)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-junit-${{ github.run_attempt }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
       # Proves the rule itself: a browser test with Chrome hidden fails with CI=true and skips without
       - name: Strict fails, local skips
         run: scripts/ci_docker_tests.sh both-ways
