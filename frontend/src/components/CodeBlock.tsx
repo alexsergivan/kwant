@@ -52,7 +52,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
   };
 
   return (
-    <div className="my-3.5 rounded-xl border border-zinc-800 bg-zinc-950 overflow-hidden shadow-md">
+    <div dir="ltr" className="my-3.5 rounded-xl border border-zinc-800 bg-zinc-950 overflow-hidden shadow-md">
       <div className="flex items-center justify-between px-3.5 py-1.5 bg-zinc-900/90 border-b border-zinc-800 text-meta font-mono text-zinc-400 select-none">
         <div className="flex items-center gap-1.5">
           {icon ?? <Terminal size={12} className="text-zinc-500" />}

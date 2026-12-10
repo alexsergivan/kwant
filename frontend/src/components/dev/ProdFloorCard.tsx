@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { Database, Folder, Target, X, Check, Terminal } from 'lucide-react';
+import { Database, Folder, X, Check, Terminal } from 'lucide-react';
+import { BlastRadius, FLOOR_AMBER, FLOOR_PLAIN, FLOOR_QUIET } from './floorParts';
 import type { BackupResult, FloorBackup, FloorResolveOpts, ProdFloor } from '../../dev/types';
 import { parseBackupResult, parseBackupState } from '../../dev/types';
 import { allowReady, floorLed, floorReducer, floorSentence, floorSubline, floorView, floorWho, initialFloorUi, type RowTone } from '../../dev/logic';
@@ -63,10 +64,9 @@ const ROW: Record<RowTone, string> = {
 };
 const LEAD: Record<RowTone, string> = { ok: 'text-ok', warn: 'text-warn', bad: 'text-bad', neutral: 'text-zinc-300', info: 'text-sky-200' };
 
-const BTN = 'flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-meta font-medium transition-colors min-h-[44px] sm:min-h-0 max-sm:w-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed';
-const AMBER = `${BTN} bg-warn-soft text-warn shadow-sm hover:bg-warn/25`;
-const PLAIN = `${BTN} bg-zinc-800 text-zinc-300 hover:bg-zinc-700`;
-const QUIET = `${BTN} text-zinc-300 hover:bg-ink/[.06] hover:text-zinc-100`;
+const AMBER = FLOOR_AMBER;
+const PLAIN = FLOOR_PLAIN;
+const QUIET = FLOOR_QUIET;
 const FIELD = 'w-full rounded-lg border border-ink/[0.14] bg-zinc-950/60 px-2.5 py-2 font-mono text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400/60 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 max-sm:text-body';
 
 /** "kwant.jumpin.games · production": the place, then a warn chip for the word "production". */
@@ -302,24 +302,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         </pre>
       </div>
 
-      {floor.blast.length > 0 && (
-        <section aria-label="Blast radius" className="mb-3 overflow-hidden rounded-xl border border-ink/[0.14]">
-          <h4 className="flex items-center gap-1.5 border-b border-ink/[0.14] bg-zinc-950/30 px-3 py-1.5 text-meta font-semibold text-zinc-400">
-            <Target size={12} aria-hidden="true" />
-            Blast radius
-          </h4>
-          <dl className="divide-y divide-ink/[0.08] text-meta">
-            {floor.blast.map(([label, value]) => (
-              <div key={label} className="grid grid-cols-1 gap-0.5 px-3 py-2 sm:grid-cols-[120px_1fr] sm:gap-3">
-                <dt className="text-zinc-400">{label}</dt>
-                <dd className="min-w-0 text-zinc-100 [overflow-wrap:anywhere]">
-                  <BlastValue label={label} value={value} />
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      )}
+      {floor.blast.length > 0 && <BlastRadius rows={floor.blast.map(([label, value]) => ({ key: label, label, value: <BlastValue label={label} value={value} /> }))} />}
 
       <div data-backup-row={view.case} aria-live="polite" className={`mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-meta ${ROW[view.tone]}`}>
         <span className="dv-led mt-[5px]" data-s={floorLed(view.tone, view.case)} data-backup-led aria-hidden="true" />
