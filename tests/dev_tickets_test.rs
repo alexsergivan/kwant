@@ -287,6 +287,33 @@ async fn a_brief_turn_can_only_read() {
     assert!(w.fixture.written.lock().unwrap().is_empty());
 }
 
+/// map-draw-quiet-failure: a brief turn whose engine dies fails the card, which says why and
+/// offers Try again; the brief's chat keeps no "Couldn't finish this reply" note and Needs you
+/// gets no card with nothing to answer.
+#[tokio::test]
+async fn a_brief_turn_whose_engine_dies_fails_the_card_and_leaves_no_needs_you_card() {
+    // FAILTURN: the fake CLI dies with no output, as a model that stops without an answer
+    let w = world("Dies", fixture("FAILTURN", "", ""), false).await;
+    w.start("TRAIL-101").await;
+    let b = w.state_is("TRAIL-101", &["failed", "working", "needs_answer"]).await;
+    assert_eq!(b["state"], "failed", "{b}");
+    assert!(b["note"].as_str().is_some_and(|n| n.starts_with("The brief turn failed: ")), "{b}");
+    assert!(!invocations_with("FAILTURN").is_empty(), "the bot's turn ran");
+    let (_, one) = call(&w.env.app, "GET", &format!("/api/spaces/{}/dev/tickets/TRAIL-101", w.space.as_str()), None).await;
+    assert_eq!(one["ticket"]["error"]["code"], "brief_failed", "the card says why: {one}");
+
+    let thread = b["thread_id"].as_str().expect("the brief's chat").to_string();
+    let notes: Vec<_> = messages(&w.env, &thread)
+        .await
+        .into_iter()
+        .filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("\"turn_failed\"")) || m.text.contains("Couldn't finish this reply"))
+        .map(|m| m.text)
+        .collect();
+    assert!(notes.is_empty(), "the card already says it failed: {notes:?}");
+    let asks: Vec<_> = w.env.state.db.list_waiting(None).await.unwrap().into_iter().filter(|i| i.thread_id.as_deref() == Some(thread.as_str())).collect();
+    assert!(asks.is_empty(), "Needs you has nothing to answer here: {asks:?}");
+}
+
 /// J8, J9 (amended): a conflict becomes one question; Ask on Jira shows a preview, posts once to
 /// the reporter, and a reply that maps to a choice answers it and starts the work.
 #[tokio::test]

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Copy, ExternalLink, Eye, EyeOff, Key, KeyRound, Loader2, Lock, LockOpen, Plus, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink, Eye, EyeOff, Import, Key, KeyRound, Loader2, Lock, LockOpen, Plus, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { PERSON_SIGNED_IN_EVENT, requestPersonToken } from '../auth';
+import { useFocusAfterRender } from '../focusAfterRender';
 import { playSfx } from '../audio/chiptune';
 import {
   PROBLEM_TEXT,
@@ -16,6 +17,7 @@ import {
   passwordsApi,
 } from '../savedPasswords';
 import { AutofillGapNote, ExposedBanner, PasswordStoreBar, PasswordStoreState, UnlockDialog } from './PasswordStorePanel';
+import { PasswordImportCard, PasswordImportCardProps, PixelGlyph } from './PasswordImportCard';
 
 export interface SavedPasswordsState {
   logins: SavedLogin[];
@@ -489,13 +491,36 @@ export const SavedPasswordsPanel: React.FC<{
   store?: PasswordStoreState;
   /** Some bot runs without asking: say plainly what autofill then exposes. */
   approvalsOff?: boolean;
-  /** Tests open the add form or the unlock dialog. */
+  /** Tests open the add form, the unlock dialog or the import card (in a stage). */
   initialAdding?: boolean;
   initialUnlocking?: boolean;
-}> = ({ sandboxId, state, pageUrl, onOpen, store, approvalsOff = false, initialAdding = false, initialUnlocking = false }) => {
+  initialImport?: PasswordImportCardProps['initial'];
+  importSend?: PasswordImportCardProps['send'];
+}> = ({ sandboxId, state, pageUrl, onOpen, store, approvalsOff = false, initialAdding = false, initialUnlocking = false, initialImport, importSend }) => {
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(initialAdding);
   const [unlocking, setUnlocking] = useState(initialUnlocking);
+  const [importOpen, setImportOpen] = useState(!!initialImport);
+  const [importBusy, setImportBusy] = useState(false);
+  const importBtnRef = useRef<HTMLButtonElement>(null);
+  const focusAfterRender = useFocusAfterRender();
+  const openImport = () => {
+    setAdding(false);
+    setImportOpen(true);
+  };
+  const closeImport = useCallback(
+    (imported: boolean) => {
+      setImportOpen(false);
+      setImportBusy(false);
+      if (imported) {
+        setQuery('');
+        state.reload();
+      }
+      // Back to where the person started: the Import button in the bar (or the empty list's).
+      focusAfterRender(() => importBtnRef.current);
+    },
+    [state, focusAfterRender],
+  );
   const shown = filterLogins(state.logins, query);
   const blocked = state.problem !== null;
   const bitwarden = store?.status?.store === 'bitwarden';
@@ -510,11 +535,28 @@ export const SavedPasswordsPanel: React.FC<{
 
   return (
     <div className="flex-1 flex flex-col p-3 gap-2 overflow-hidden bg-zinc-950" data-saved-passwords>
-      {store && state.problem !== 'needs-token' && <PasswordStoreBar store={store} onUnlock={openUnlock} onChanged={state.reload} />}
+      {store && state.problem !== 'needs-token' && (
+        <div className={importBusy ? 'opacity-50 pointer-events-none' : undefined} aria-disabled={importBusy || undefined} ref={(el) => el?.toggleAttribute('inert', importBusy)}>
+          <PasswordStoreBar store={store} onUnlock={openUnlock} onChanged={state.reload} />
+        </div>
+      )}
       {store && state.problem !== 'needs-token' && <ExposedBanner store={store} onApprovalsOn={state.reload} />}
-      {!blocked && (
+      {importOpen && !blocked && (
+        <PasswordImportCard
+          sandboxId={sandboxId}
+          saved={state.logins}
+          bitwarden={bitwarden}
+          locked={store?.status?.locked}
+          onClose={closeImport}
+          onUnlock={store ? openUnlock : undefined}
+          onBusy={setImportBusy}
+          initial={initialImport}
+          send={importSend}
+        />
+      )}
+      {!blocked && !importOpen && (
         <div className="flex items-center gap-1.5">
-          <label className="flex-1 flex items-center gap-1.5 px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta focus-within:border-sky-500">
+          <label className="flex-1 flex items-center gap-1.5 px-2 py-1.5 max-sm:h-11 bg-zinc-900 border border-zinc-800 rounded-lg text-meta focus-within:border-sky-500">
             <Search size={12} className="text-zinc-500 flex-shrink-0" aria-hidden="true" />
             <span className="sr-only">Search saved logins</span>
             <input
@@ -528,13 +570,28 @@ export const SavedPasswordsPanel: React.FC<{
           <button
             type="button"
             aria-expanded={adding}
-            onClick={() => setAdding((a) => !a)}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-meta font-medium transition-colors ${
+            onClick={() => {
+              setImportOpen(false);
+              setAdding((a) => !a);
+            }}
+            className={`flex items-center gap-1 px-2.5 py-1.5 max-sm:h-11 rounded-lg text-meta font-medium transition-colors ${
               adding ? 'bg-zinc-800 text-zinc-200' : 'bg-sky-500/10 text-sky-400 border border-sky-500/20 hover:bg-sky-500/20'
             }`}
           >
             <Plus size={12} aria-hidden="true" /> {adding ? 'Close' : 'Add'}
           </button>
+          {state.logins.length > 0 && (
+            <button
+              ref={importBtnRef}
+              type="button"
+              onClick={openImport}
+              aria-label="Import from a browser"
+              title="Import from a browser"
+              className="flex items-center justify-center gap-1 px-2.5 py-1.5 max-sm:h-11 rounded-lg text-meta font-medium transition-colors bg-sky-500/10 text-sky-400 border border-sky-500/20 hover:bg-sky-500/20"
+            >
+              <Import size={12} aria-hidden="true" /> Import
+            </button>
+          )}
         </div>
       )}
 
@@ -549,6 +606,7 @@ export const SavedPasswordsPanel: React.FC<{
         />
       )}
 
+      {!importOpen && (
       <div className="flex-1 overflow-y-auto pr-0.5">
         {state.problem ? (
           <PasswordsProblemNotice problem={state.problem} onRetry={state.reload} onUnlock={store ? openUnlock : undefined} />
@@ -558,12 +616,26 @@ export const SavedPasswordsPanel: React.FC<{
           </p>
         ) : shown.length === 0 ? (
           <div className="text-center py-10 px-4 text-zinc-500 text-meta">
-            <Lock size={28} className="mx-auto mb-2 opacity-30 text-zinc-400" aria-hidden="true" />
+            {state.logins.length === 0 ? (
+              <PixelGlyph name="key" size={36} className="mx-auto mb-2 text-sky-400" />
+            ) : (
+              <Lock size={28} className="mx-auto mb-2 opacity-30 text-zinc-400" aria-hidden="true" />
+            )}
             <p className="font-medium text-zinc-400">{state.logins.length === 0 ? 'No saved logins yet' : 'No logins match'}</p>
             {state.logins.length === 0 && (
-              <p className="text-meta text-zinc-500 mt-1 leading-relaxed">
-                When a bot signs in on a site, you’re asked whether to save that login. You can also add one here.
-              </p>
+              <>
+                <p className="text-meta text-zinc-500 mt-1 leading-relaxed">
+                  When a bot signs in on a site, you’re asked whether to save that login. You can also add one here.
+                </p>
+                <button
+                  ref={importBtnRef}
+                  type="button"
+                  onClick={openImport}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 max-sm:h-11 rounded-lg text-meta font-medium transition-colors bg-sky-500/10 text-sky-400 border border-sky-500/20 hover:bg-sky-500/20"
+                >
+                  <Import size={12} aria-hidden="true" /> Import from a browser
+                </button>
+              </>
             )}
           </div>
         ) : (
@@ -582,7 +654,9 @@ export const SavedPasswordsPanel: React.FC<{
           </ul>
         )}
       </div>
+      )}
 
+      {!importOpen && (
       <div className="p-2 rounded-lg bg-zinc-900/40 border border-zinc-800/60 space-y-1.5 text-meta text-zinc-400">
         <div className="flex items-start gap-2">
           <ShieldCheck size={14} className="text-ok flex-shrink-0 mt-0.5" aria-hidden="true" />
@@ -593,6 +667,7 @@ export const SavedPasswordsPanel: React.FC<{
         {/* The exposed banner above already says it. */}
         {(approvalsOff || store?.status?.approvals_off) && !store?.status?.exposed && <AutofillGapNote status={store?.status} />}
       </div>
+      )}
       {unlocking && store && (
         <UnlockDialog
           status={store.status}

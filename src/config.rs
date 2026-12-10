@@ -93,6 +93,11 @@ pub struct Config {
     /// Nothing listens there unless the `pocket_apps` setting is on (the default) and a pocket exists.
     #[serde(default)]
     pub pocket_port: Option<u16>,
+
+    /// `kwnt serve --domain`: kwant gets and renews its own Let's Encrypt certificate for this name
+    /// and serves HTTPS on 443 (and the redirect on 80). Env: `KWNT_DOMAIN`. Unset: plain HTTP only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 /// Server limits for isolated Claude replies. Env overrides: `KWNT_AGENT_REQUEST_LIMIT`,
@@ -138,6 +143,7 @@ impl Default for Config {
             browser_cdp_url: None,
             agents_in_vm: AgentsInVmConfig::default(),
             pocket_port: None,
+            domain: None,
         }
     }
 }
@@ -206,6 +212,12 @@ impl Config {
         if let Ok(port) = std::env::var("KWNT_POCKET_PORT") {
             if let Ok(port) = port.trim().parse::<u16>() {
                 self.pocket_port = Some(port);
+            }
+        }
+        if let Ok(domain) = std::env::var("KWNT_DOMAIN") {
+            let domain = domain.trim();
+            if !domain.is_empty() {
+                self.domain = Some(domain.to_string());
             }
         }
         if let Ok(dir) = std::env::var("KWNT_DATA_DIR") {

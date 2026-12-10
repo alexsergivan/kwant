@@ -36,7 +36,7 @@ All endpoints are JSON. Errors use the status code plus `{"error": "<message>"}`
 | `env` | object<string,string> | `stdio` only. Extra environment variables for the process. Keys `[A-Za-z_][A-Za-z0-9_]*`. |
 | `headers` | object<string,string> | `http` only. Extra request headers, e.g. `Authorization`. |
 | `enabled` | bool | Disabled servers are kept but never offered to any kwant. Default `true`. |
-| `timeout_secs` | int | Per-request timeout (initialize, list, call), 1–600. Default `30`. |
+| `timeout_secs` | int | Per-request timeout (initialize, list, call), 1–1800 (30 minutes). Default `30`. |
 | `created_at` | string \| null | RFC 3339. |
 | `oauth` | object | Read-only sign-in status (see [Sign-in](#sign-in-oauth)): `connected` bool, `expires_at` RFC 3339 or null. Never contains tokens. Always `{"connected": false, …}` for stdio servers. |
 

@@ -8,7 +8,7 @@ import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
 import { statusOf, type BotStatus } from '../botStatus';
-import { rowLabelText, rowStatus, statusLineText } from '../statusLine';
+import { listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -21,6 +21,7 @@ import { approvalsOff } from '../approvalMode';
 import { teamChannelOf } from '../teamChannel';
 import { layaRoutes } from '../channels';
 import { PhoneAppTip } from './PhoneAppTip';
+import { useMoreBelow } from './ScrollRow';
 import { trapFocusTarget } from '../imports';
 import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel } from '../chatsTab';
 import { askAction, askKind, askLine, isAsk } from '../askHere';
@@ -109,6 +110,51 @@ export interface Team {
 /** What the sidebar shows: everything, or one phone tab. */
 export type SidebarSection = 'all' | 'chats' | 'bots';
 
+/** While a first-load list is failed, notes whether its Retry has focus; once it loads, focus goes to the first match
+ * of `next` in the Bots list (or its first button) instead of dropping to the page. */
+function useRetryFocus(failed: boolean, next: string) {
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const hadFocus = useRef(false);
+  if (failed) hadFocus.current = !!ref.current && document.activeElement === ref.current;
+  useEffect(() => {
+    if (failed || !hadFocus.current) return;
+    hadFocus.current = false;
+    const list = document.querySelector('[data-bot-list]');
+    (list?.querySelector<HTMLElement>(next) ?? list?.querySelector<HTMLElement>('button'))?.focus();
+  }, [failed, next]);
+  return ref;
+}
+
+/** "Couldn't load bots. Retry" / "Couldn't load teams. Retry": a quiet line in the Bots section. */
+function RetryLine({ what, buttonRef, retrying, onRetry, ...data }: {
+  what: 'bots' | 'teams';
+  buttonRef: React.MutableRefObject<HTMLButtonElement | null>;
+  retrying: boolean;
+  onRetry?: () => void;
+  'data-bots-failed'?: boolean;
+  'data-teams-failed'?: boolean;
+}) {
+  return (
+    <div {...data} role="status" className="px-2.5 py-1 text-meta text-zinc-500">
+      Couldn't load {what}.{' '}
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => {
+          if (retrying || !onRetry) return;
+          onRetry();
+        }}
+        // aria-disabled, not disabled: a disabled button drops keyboard focus to the page (Mira)
+        aria-disabled={retrying || !onRetry || undefined}
+        aria-busy={retrying || undefined}
+        className="relative ml-0.5 after:absolute after:-inset-x-2 after:-inset-y-3.5 [@media(max-width:767px)_and_(pointer:coarse)]:after:inset-y-0 after:content-[''] font-medium text-zinc-300 underline underline-offset-2 rounded hover:text-zinc-100 aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
 export interface SidebarProps {
   /** kg5: this space's guide (Pip). It leaves the BOTS list; its DM is reached from the nook, its menu or Settings › Bots. */
   guideId?: string | null;
@@ -123,6 +169,10 @@ export interface SidebarProps {
   onOpenSpaceSettings: () => void;
   /** The phone tip: Settings › All spaces, at "Use kwant bots on your phone". */
   onOpenPhoneApp?: () => void;
+  /** new-look-phone-tabs: the phone top bar's right side (working pill, + New, search), next to the space chip. */
+  phoneTop?: React.ReactNode;
+  /** new-look-phone-tabs: a phone tab of its own (Pinned, More) under the space chip, instead of the lists. */
+  phoneBody?: React.ReactNode;
   onOpenArchived: () => void;
   onOpenSearch: () => void;
   /** Phones show one tab at a time, full width. */
@@ -131,6 +181,14 @@ export interface SidebarProps {
   kwants: Kwant[];
   channels: Channel[];
   teams: Team[];
+  /** /api/teams kept failing on the first load: the Bots section says so, with Retry, instead of showing no teams. */
+  teamsFailed?: boolean;
+  teamsRetrying?: boolean;
+  onRetryTeams?: () => void;
+  /** /api/kwants kept failing on the first load: "Couldn't load bots. Retry", never "No bots yet". */
+  kwantsFailed?: boolean;
+  kwantsRetrying?: boolean;
+  onRetryKwants?: () => void;
   selectedId: string;
   isChannel: boolean;
   selectedTeamId?: string | null;
@@ -253,6 +311,14 @@ export function botGroups(teams: Team[], kwants: Kwant[]): Array<{ team: Team | 
   return groups;
 }
 
+/**
+ * #1796: the "No team" heading over the bots in no team, shown only when there are teams to set them apart from and
+ * they aren't just the Concierge (the space's generalist for #general, named as in src/server/concierge.rs), which
+ * reads as a mistake under that heading on its own.
+ */
+export const showNoTeamHeading = (teams: Team[], teamless: Kwant[]): boolean =>
+  teams.length > 0 && !(teamless.length === 1 && teamless[0].name === 'Concierge');
+
 /** 31c: a real ask is rank 1–2 (a question, an approval, a browser step, a failed or stuck bot). The pinned heading,
  *  the Inbox pill and the phone's Inbox badge all go amber only when there is one. */
 export const realAskCount = (rows?: AttentionRow<Kwant>[]): number => (rows ?? []).filter((a) => a.rank <= 2).length;
@@ -266,6 +332,14 @@ export const inboxPillClass = (ask: boolean) => (ask ? 'bg-warn-soft text-warn' 
  * attention line those blocks copied), and the chat's WorkingStrip stays until the monitor pill (B2).
  */
 
+/** new-look-phone-tabs: the Chats tab's "who waits" line, names only (the count lives on the Needs you tab). */
+export const waitLine = (names: string[]): string => {
+  if (names.length === 0) return '';
+  if (names.length === 1) return `${names[0]} is waiting for you`;
+  const shown = names.length > 3 ? [...names.slice(0, 2), 'others'] : names;
+  return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]} are waiting for you`;
+};
+
 export const Sidebar: React.FC<SidebarProps> = ({
   space,
   spaces,
@@ -275,6 +349,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenPhoneApp,
   onOpenArchived,
   onOpenSearch,
+  phoneTop,
+  phoneBody,
   section = 'all',
   phone = false,
   guideId = null,
@@ -283,6 +359,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   kwants,
   channels,
   teams = [],
+  teamsFailed = false,
+  teamsRetrying = false,
+  onRetryTeams,
+  kwantsFailed = false,
+  kwantsRetrying = false,
+  onRetryKwants,
   selectedId,
   isChannel,
   selectedTeamId,
@@ -352,6 +434,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Cancel, Escape or Remove: focus goes back to the member's ✕ (or ⋯ on phones), or to the bot's
   // row when it has left the team.
   const asideRef = React.useRef<HTMLElement>(null);
+  const listRef = React.useRef<HTMLDivElement>(null);
+  useMoreBelow(listRef);
   const memberReturn = React.useRef<{ team: string; kwant: string } | null>(null);
   const closeMemberMenu = () => {
     if (memberMenu) memberReturn.current = { team: memberMenu.team?.id ?? 'none', kwant: memberMenu.kwant.id };
@@ -395,6 +479,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     : [];
   const directBots = chatsTab && attention ? directIds(kwants, new Set(attention.filter((a) => a.rank < 7).map((a) => a.kwant.id))) : directBotsOld;
   const inboxAsk = realAskCount(attention) > 0;
+  const waitingNames = chatsTab ? (attention ? byRank(1).map((a) => a.kwant) : needsRows.map((r) => kwants.find((k) => k.id === r.kwant_id)!).filter(Boolean)) : [];
   // new-look-shell B1: no pinned copies. A bot's own row in Bots carries its attention line (ranks 1–4: what it
   // asks, what broke, what waits for review, what finished) and opens where that happened, as the copy did.
   const attOf = new Map((attention ?? []).filter((a) => a.rank <= PINNED_RANK).map((a) => [a.kwant.id, a]));
@@ -525,7 +610,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const botRow = (k: Kwant, team?: Team, chat?: { needs?: NeedsYouRow; att?: AttentionRow<Kwant> }, pin?: { att: AttentionRow<Kwant>; alsoIn?: string }) => {
     // Phones never light a row: the list is a launcher, and coming back to it shows no stale selection
     const active = !phone && onChat && !isChannel && selectedId === k.id;
-    const listAtt = !pin && !chat ? attOf.get(k.id) : undefined;
+    // A working bot's list row says Working, like its chat header; its review stays in the Inbox and the team's count (statusLine.ts listRowAttention)
+    const listAtt = !pin && !chat ? listRowAttention(attOf.get(k.id), busyKwants[k.id]) : undefined;
     const att = pin?.att ?? chat?.att ?? listAtt;
     // One bot can be in two teams, so its row (and tooltip) is keyed by both
     const rowKey = `${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`;
@@ -918,7 +1004,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const addMember = (t: Team) => {
     const memberIds = memberIdsOf(t);
     const candidates = kwants.filter((k) => !memberIds.includes(k.id));
-    if (!onUpdateTeamMembers) return null;
+    // Bots failed to load: the team isn't empty, its members just aren't here, so no "Add member" over an empty picker (Mira).
+    if (!onUpdateTeamMembers || kwantsFailed) return null;
     if (addingTo !== t.id) {
       return (
         <button
@@ -978,9 +1065,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Pip isn't one of the person's bots: BOTS counts and lists only their own (kg5, A.2).
   const ownBots = withoutGuide(kwants, guideId);
   const groups = botGroups(teams, ownBots);
+  // "Couldn't load teams/bots. Retry": when Retry worked while focused, the line goes, so focus moves to what loaded
+  // (the first team, or the first bot) instead of dropping to the page.
+  const retryTeamsRef = useRetryFocus(teamsFailed, '[data-team-group] [data-team-row] button');
+  const retryKwantsRef = useRetryFocus(kwantsFailed, '[data-bot-row] button');
   // new-look-shell B1: one "+" per section, and every one opens the same "+ New" menu (Bot, Team, Channel, Team from
   // a template). Channel is offered once the space has a bot to answer in it.
-  const newMenu = (section: string) => (
+  const newMenu = (section: string) => phone && phoneTop ? null : (
     <NewMenu
       section={section}
       phone={phone}
@@ -1063,15 +1154,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title={space.name}
             aria-haspopup="menu"
             aria-expanded={switcherOpen}
-            className="w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/60 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+            className={`${phoneTop ? 'flex-1 min-w-0 min-h-11' : 'w-full'} flex items-center gap-2.5 px-1.5 py-1.5 rounded-lg text-left hover:bg-zinc-800/60 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`}
           >
-            <SpaceTile space={space} size={32} dev={false} />
+            <SpaceTile space={space} size={phoneTop ? 24 : 32} dev={false} />
             <span className="flex-1 min-w-0">
               <span className="block text-ui font-semibold text-zinc-50 truncate">{space.name}</span>
-              <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
+              {!phoneTop && <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />}
             </span>
             <ChevronDown size={14} className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
+          {phoneTop}
           </div>
         ) : (
           <div className="flex items-center gap-2.5 px-1.5 py-1.5" data-space-header>
@@ -1109,8 +1201,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      <div className={`flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`}>
-        {showChats && (
+      {phone && phoneBody ? (
+        <div className={`flex-1 overflow-y-auto ${pipPad ? 'pb-[64px]' : ''}`} data-phone-tab-body>
+          {phoneBody}
+        </div>
+      ) : (
+      /* #1801: fades at the bottom while more is below (Channels under the fold) */
+      <div ref={listRef} className={`kw-fade-bottom flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`} data-sidebar-list>
+        {/* new-look-phone-tabs: Chats opens with who waits for you, by name; the number is on the Needs you tab only */}
+        {chatsTab && phoneTop && waitingNames.length > 0 && (
+          <button type="button" onClick={onOpenInbox} data-who-waits className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-warn-soft text-ui font-medium text-zinc-100 text-left kw-focus">
+            <Hand size={16} className="shrink-0 text-warn" aria-hidden="true" />
+            <span className="flex-1 min-w-0">{waitLine(waitingNames.map((k) => k.name))}</span>
+            <span className="shrink-0 flex -space-x-1.5" aria-hidden="true">
+              {waitingNames.slice(0, 3).map((k) => (
+                <ModernAvatar key={k.id} role={k.avatar_sprite} name={k.name} size={22} kwantId={k.id} />
+              ))}
+            </span>
+            <ChevronDown size={14} className="shrink-0 -rotate-90 text-zinc-500" aria-hidden="true" />
+          </button>
+        )}
+        {showChats && !(phone && phoneTop) && (
         <div className="space-y-0.5" data-utility-rows>
           <button type="button" onClick={onOpenSearch} className={navRow(false)} data-search-row>
             <Search size={15} className="text-zinc-500" aria-hidden="true" />
@@ -1139,7 +1250,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         )}
 
-        {showChats && (
+        {showChats && !(phone && phoneTop) && (
         <section data-pinned-section aria-labelledby="kw-pinned-head">
           <h2 id="kw-pinned-head" className={sectionHead}>Pinned</h2>
           <div ref={utilityRows} className="mt-1 space-y-0.5">
@@ -1199,22 +1310,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* H5 phone Chats tab: Needs you, Stuck, Finished, Working, Waiting; an empty section is not drawn */}
-        {phoneSections.map(
+        {/* Phone tabs: the who-waits line already names who needs you, so its section isn't repeated (Mira #1690 item 5) */}
+        {phoneSections.filter((sec) => !(phoneTop && waitingNames.length > 0 && sec.key === 'needs')).map(
           (sec) =>
             sec.rows.length > 0 && (
               <section key={sec.key} data-chats-section={sec.key} aria-labelledby={`chats-${sec.key}-head`}>
                 <h2 id={`chats-${sec.key}-head`} className={`${sectionHead} ${sec.tone}`}>
-                  {sec.head} · {sec.rows.length}
+                  {sec.head}
+                  {!phoneTop && ` · ${sec.rows.length}`}
                 </h2>
                 <div className="mt-1 space-y-0.5">{sec.rows.map((a) => botRow(a.kwant, undefined, { att: a, needs: a.needs }))}</div>
               </section>
             ),
         )}
         {/* Phones' Chats tab: who needs you, then who is working, above the channels */}
-        {!attOn && needsRows.length > 0 && (
+        {!attOn && needsRows.length > 0 && !(phoneTop && waitingNames.length > 0) && (
           <section data-chats-section="needs" aria-labelledby="chats-needs-head">
             <h2 id="chats-needs-head" className={`${sectionHead} !text-meta !leading-4 !tracking-[0.06em] !text-warn`}>
-              {NEEDS_YOU_LABEL} · {needsRows.length}
+              {NEEDS_YOU_LABEL}
+              {!phoneTop && ` · ${needsRows.length}`}
             </h2>
             <div className="mt-1 space-y-0.5">
               {needsRows.map((r) => botRow(kwants.find((k) => k.id === r.kwant_id)!, undefined, { needs: r }))}
@@ -1236,7 +1350,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {newMenu('Bots')}
           </div>
           <div className="mt-1 space-y-2">
-            {ownBots.length === 0 && teams.length === 0 && (
+            {kwantsFailed && (
+              <RetryLine what="bots" data-bots-failed buttonRef={retryKwantsRef} retrying={kwantsRetrying} onRetry={onRetryKwants} />
+            )}
+            {teamsFailed && (
+              <RetryLine what="teams" data-teams-failed buttonRef={retryTeamsRef} retrying={teamsRetrying} onRetry={onRetryTeams} />
+            )}
+            {ownBots.length === 0 && teams.length === 0 && !teamsFailed && !kwantsFailed && (
               <div className="px-2.5 py-1.5 text-meta text-zinc-500">No bots in {space.name} yet.</div>
             )}
             {groups.map((g) =>
@@ -1253,7 +1373,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 g.bots.length > 0 && (
                   <div key="no-team" data-team-group="none">
-                    {teams.length > 0 && (
+                    {showNoTeamHeading(teams, g.bots) && (
                       <div className="px-2 pt-1 pb-0.5 text-meta font-semibold text-zinc-500">No team</div>
                     )}
                     <div className="space-y-0.5">{g.bots.map((k) => botRow(k))}</div>
@@ -1327,15 +1447,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </section>
         )}
 
-        {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later */}
-        {section === 'all' && onOpenPhoneApp && <PhoneAppTip className={navRow(false)} onOpen={onOpenPhoneApp} />}
       </div>
+      )}
+
+      {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later.
+          #1801: in its own slot above Pip, out of the scroll area, so it is never cut off or scrolled under the nook. */}
+      {section === 'all' && onOpenPhoneApp && <PhoneAppTip slot="mx-2 mt-2 shrink-0" className={navRow(false)} onOpen={onOpenPhoneApp} />}
 
       {nook}
 
       {/* Footer: what this space's bots run on, from the real checks */}
       {/* On the phone's Chats tab only while nothing can run, so setup is never hidden there */}
-      {engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
+      {!(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
         <div className="p-3 border-t border-hairline bg-surface-rail/60 text-meta text-zinc-400">
           <button
             type="button"
