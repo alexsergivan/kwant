@@ -10,7 +10,7 @@ import { JSDOM } from 'jsdom';
 import { readFileSync } from 'node:fs';
 import { loadBundled } from './bundle.mjs';
 import { CSP } from '../guest/fake/views.mjs';
-import { appDocument, serveApp, PRELUDE } from '../guest/fake/made-app.mjs';
+import { appDocument, serveApp, PRELUDE, HELLO } from '../guest/fake/made-app.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/p/made-custom' });
 for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'SVGElement', 'MessageEvent']) {
@@ -18,7 +18,8 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'N
 }
 const m = await loadBundled(`
   export { madeFrom } from './guest/src/made/view';
-  export { stateFor, messageSize, FRAME_ATTRS, AppFrame, MAX_MESSAGE, MAX_PER_SECOND, phoneStrip, screenStrip, stoppedPanel, updatedLine } from './guest/src/made/frame';
+  export { stateFor, messageSize, FRAME_ATTRS, AppFrame, MAX_MESSAGE, MAX_PER_SECOND, LOAD_MS, phoneStrip, screenStrip, stoppedPanel, failedPanel, updatedLine } from './guest/src/made/frame';
+  export { RETRY_SECS } from './guest/src/made/app';
 `);
 const rs = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 
@@ -77,7 +78,7 @@ test('bridge: message size is bounded before any stringify (P1/qa.md F1)', () =>
 });
 
 test('frame: built with exactly the three attributes, src set last; destroy removes it', () => {
-  const f = new m.AppFrame('/p/c/app/3/phone', 'phone', 'Book swap', { act: async () => null, stopped: () => {}, opened: () => {} });
+  const f = new m.AppFrame('/p/c/app/3/phone', 'phone', 'Book swap', { act: async () => null, stopped: () => {}, opened: () => {}, failed: () => {} });
   const names = [...f.el.attributes].map((a) => a.name);
   assert.deepEqual(names, ['sandbox', 'allow', 'referrerpolicy', 'title', 'class', 'src']);
   assert.ok(!f.el.getAttribute('sandbox').includes('same-origin'));
@@ -108,9 +109,122 @@ test('fake app document: versions.rs prelude and hash-only policy; only for an i
   assert.ok(csp.includes(`'sha256-${sha}'`));
   assert.ok(!/unsafe|\*/.test(csp));
   const box = { appLive: { version: 3, custom: ['phone'] } };
-  assert.ok(serveApp(box, '3', 'phone', 'iframe'));
-  assert.equal(serveApp(box, '3', 'phone', 'document'), null);
-  assert.equal(serveApp(box, '2', 'phone', 'iframe'), null);
-  assert.equal(serveApp(box, '3', 'screen', 'iframe'), null);
-  assert.equal(serveApp(box, '03', 'phone', 'iframe'), null);
+  assert.ok(serveApp(box, '3', 'phone', 'iframe', 'same-origin'));
+  assert.equal(serveApp(box, '3', 'phone', 'iframe', 'cross-site'), null, 'a navigation the frame started (S1)');
+  assert.equal(serveApp(box, '3', 'phone', 'iframe'), null);
+  assert.equal(serveApp(box, '3', 'phone', 'document', 'same-origin'), null);
+  assert.equal(serveApp(box, '2', 'phone', 'iframe', 'same-origin'), null);
+  assert.equal(serveApp(box, '3', 'screen', 'iframe', 'same-origin'), null);
+  assert.equal(serveApp(box, '03', 'phone', 'iframe', 'same-origin'), null);
+});
+
+// made-frame-guards (pa12 should-fix #7, #12, #15 and IM8 note 3).
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A frame in the page, its hooks' calls, and a way to post as the frame's window. */
+function rig(opts = {}) {
+  const calls = { act: [], stopped: [], opened: 0, failed: 0 };
+  const f = new m.AppFrame('/p/c/app/3/phone', 'phone', 'Book swap', {
+    act: async (name) => (calls.act.push(name), null),
+    stopped: (what) => calls.stopped.push(what),
+    opened: () => calls.opened++,
+    failed: () => calls.failed++,
+  }, { loadMs: 40, ...opts });
+  document.body.append(f.el);
+  const from = (data, source = f.el.contentWindow) => window.dispatchEvent(new MessageEvent('message', { data, origin: 'null', source }));
+  return { f, calls, from };
+}
+const act = { type: 'act', name: 'vote', body: {} };
+
+test('guard: one hello opens the frame; a second hello is a new document and ends it before its act', async () => {
+  const { f, calls, from } = rig();
+  from({ type: 'hello' });
+  assert.equal(calls.opened, 1);
+  from(act);
+  assert.deepEqual(calls.act, ['vote'], 'the first document acts');
+  from({ type: 'hello' });
+  from(act);
+  assert.deepEqual(calls.stopped, ['navigate']);
+  assert.deepEqual(calls.act, ['vote'], 'nothing from the second document');
+  assert.equal(f.alive, false);
+  await sleep(60);
+  assert.equal(calls.failed, 0, 'a stopped frame never also fails');
+});
+
+test('guard: nothing is taken before the hello, and a hello after anything else ends the frame', () => {
+  const { f, calls, from } = rig();
+  from(act);
+  assert.deepEqual(calls.act, [], 'an act before the hello is dropped');
+  from({ type: 'hello' });
+  assert.deepEqual(calls.stopped, ['navigate']);
+  assert.equal(calls.opened, 0);
+  f.destroy();
+});
+
+test('guard: a hello from another window counts for nothing', () => {
+  const { f, calls, from } = rig();
+  from({ type: 'hello' }, window);
+  from({ type: 'hello' });
+  assert.equal(calls.opened, 1);
+  assert.deepEqual(calls.stopped, []);
+  f.destroy();
+});
+
+test('guard: a version from before the hello opens on load and acts without one; a hello after its act ends it', () => {
+  const { f, calls, from } = rig({ noHello: true });
+  f.el.dispatchEvent(new Event('load'));
+  assert.equal(calls.opened, 1);
+  from(act);
+  assert.deepEqual(calls.act, ['vote']);
+  from({ type: 'hello' });
+  assert.deepEqual(calls.stopped, ['navigate'], 'a document with the new prelude after an old one is a navigation');
+});
+
+test('load failure: no hello in time is "failed", the frame is gone; a load alone (an error page) does not count', async () => {
+  const { f, calls } = rig();
+  f.el.dispatchEvent(new Event('load'));
+  assert.equal(calls.opened, 0, 'an error page loads too');
+  await sleep(80);
+  assert.equal(calls.failed, 1);
+  assert.equal(f.alive, false);
+  assert.equal(f.el.isConnected, false);
+  const ok = rig();
+  ok.from({ type: 'hello' });
+  await sleep(80);
+  assert.equal(ok.calls.failed, 0);
+  ok.f.destroy();
+  const old = rig({ noHello: true });
+  await sleep(80);
+  assert.equal(old.calls.failed, 1, 'from before the hello: fails only when not even load came');
+});
+
+test('load failure: the panel words, its role and the button; the back-off', () => {
+  assert.equal(m.LOAD_MS, 8000);
+  assert.deepEqual([...m.RETRY_SECS], [2, 5, 15]);
+  let taps = 0;
+  const p = m.failedPanel(5, () => taps++);
+  assert.equal(p.getAttribute('role'), 'alert');
+  assert.equal(p.textContent, "Couldn't load the app.Trying again in 5 s.Try now");
+  const b = p.querySelector('button');
+  assert.equal(b.getAttribute('type'), 'button');
+  b.click();
+  assert.equal(taps, 1);
+  assert.equal(m.failedPanel(null, () => {}).textContent, "Couldn't load the app.Check your signal and try again. If it still won't open, tell the host.Try again", 'after the last automatic try');
+  assert.equal(p.querySelector('svg').getAttribute('aria-hidden'), 'true');
+});
+
+test('view: no_hello is read only when true', () => {
+  const env = (app) => ({ api: 'pocket/1', version: 1, viewer: 'guest', pocket: { kit: 'made' }, view: { title: 'T', blocks: [], app } });
+  assert.equal(m.madeFrom(env({ version: 3, custom: ['phone'], no_hello: true })).view.noHello, true);
+  assert.equal(m.madeFrom(env({ version: 3, custom: ['phone'] })).view.noHello, false);
+  assert.equal(m.madeFrom(env({ version: 3, custom: ['phone'], no_hello: 'yes' })).view.noHello, false);
+});
+
+test('fake app document: the prelude ends with the hello; an old one has none', () => {
+  assert.ok(PRELUDE.endsWith(`${HELLO}})();`));
+  assert.equal(HELLO, 'P.postMessage({type:"hello"},"*")');
+  const now = appDocument('phone').doc;
+  const old = appDocument('phone', undefined, { old: true }).doc;
+  assert.ok(now.indexOf(HELLO) > 0 && now.indexOf(HELLO) < 4096, 'in the head the server looks at');
+  assert.ok(!old.includes(HELLO));
 });
