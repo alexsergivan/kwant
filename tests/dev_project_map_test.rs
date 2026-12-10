@@ -28,7 +28,7 @@ use kwnt::{
         auth::{ApiToken, Require},
         continuity::{SelfScope, TurnOrigin},
         create_router,
-        dev::map::draw,
+        dev::map::{draw, linked},
         mcp_runtime, AppState,
     },
     tools::ToolRunner,
@@ -62,12 +62,23 @@ async fn setup() -> (Router, AppState, TempDir) {
 }
 
 async fn call(app: &Router, method: &str, uri: &str, bearer: Option<&str>) -> (StatusCode, Value) {
+    call_with(app, method, uri, bearer, None).await
+}
+
+async fn call_with(app: &Router, method: &str, uri: &str, bearer: Option<&str>, json: Option<Value>) -> (StatusCode, Value) {
     let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
     let mut b = Request::builder().method(method).uri(uri).header("host", "127.0.0.1:8799");
     if let Some(t) = bearer {
         b = b.header("authorization", format!("Bearer {t}"));
     }
-    let mut req = b.body(Body::empty()).unwrap();
+    let body = match json {
+        Some(v) => {
+            b = b.header("content-type", "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let mut req = b.body(body).unwrap();
     req.extensions_mut().insert(ConnectInfo(peer));
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
@@ -76,6 +87,10 @@ async fn call(app: &Router, method: &str, uri: &str, bearer: Option<&str>) -> (S
 }
 
 async fn turn_token(state: &AppState, bot: &Kwant) -> String {
+    turn_token_in(state, bot, None).await
+}
+
+async fn turn_token_in(state: &AppState, bot: &Kwant, cwd: Option<std::path::PathBuf>) -> String {
     let turn = format!("turn-{}", bot.id);
     let scope = SelfScope {
         kwant_id: bot.id.clone(),
@@ -86,7 +101,7 @@ async fn turn_token(state: &AppState, bot: &Kwant) -> String {
         sandbox_target: Some(bot.id.clone()),
         ..Default::default()
     };
-    mcp_runtime::prepare_turn_with_self(state, bot, Some(turn), None, Some(scope)).await.unwrap().1
+    mcp_runtime::prepare_turn_with_self(state, bot, Some(turn), cwd, Some(scope)).await.unwrap().1
 }
 
 async fn bot(state: &AppState, name: &str) -> Kwant {
@@ -190,6 +205,9 @@ struct World {
     head: String,
     key: String,
     q: String,
+    /// The repo's folder, `tmp/app`.
+    dir: std::path::PathBuf,
+    team_id: String,
     _tmp: TempDir,
 }
 
@@ -212,7 +230,7 @@ impl World {
         let team_id = state.db.create_team(&SpaceId::default_space(), &team).await.unwrap().id;
         state.db.add_dev_repo_git(SpaceId::default_space().as_str(), key, Some(&team_id), key, None, "main", &dir.to_string_lossy(), "team").await.unwrap();
         let q = format!("?repo={}", key.replace('/', "%2F"));
-        World { app, state, lead, head, key: key.into(), q, _tmp: tmp }
+        World { app, state, lead, head, key: key.into(), q, dir, team_id, _tmp: tmp }
     }
 
     async fn get(&self) -> Value {
@@ -329,7 +347,9 @@ async fn get_is_null_until_a_drawing_saves_and_draw_runs_once_at_a_time() {
     assert_eq!(links[0]["where"]["exists"], json!(true));
     assert_eq!(links[0]["declared_in"], json!([{"file": "Cargo.toml", "line": 6, "text": "engine-core = { path = \"../engine-core\" }"}]));
     assert_eq!(links[0]["used_by"], json!(["app"]));
-    assert_eq!((links[0]["linked"].clone(), links[0]["can_add"].clone(), links[0]["why_not"].clone()), (json!(false), json!(false), json!("Adding it to this project comes in a later version.")));
+    // project-map-linked: ../engine-core passes the folder checks, so Add is offered
+    assert_eq!((links[0]["linked"].clone(), links[0]["can_add"].clone(), links[0]["why_not"].clone()), (json!(false), json!(true), Value::Null));
+    assert_eq!((links[1]["can_add"].clone(), links[1]["why_not"].clone()), (json!(false), json!("Adding it to this project comes in a later version.")), "cloning a repo is B2b");
     assert_eq!(links[1]["kind"], json!("git_repo"));
     assert_eq!(links[1]["where"], json!({"url": "github.com/you/indicators", "ref": "v0.4", "copy_here": false}));
     assert!(!links[1]["declared_in"][0]["text"].as_str().unwrap().contains("tok@"), "no password in a stored line");
@@ -387,6 +407,254 @@ async fn a_first_drawing_that_ends_without_a_save_leaves_the_placeholder_failed(
     assert_eq!(again["map"]["stale"]["kind"], json!("drawing"));
     assert_eq!(again["map"]["drawn"], Value::Null);
     assert_eq!(draw::peek(&w.thread()).unwrap().reason, "first");
+}
+
+// project-map-linked (B2a) ------------------------------------------------------------------------
+
+/// Draws and saves the map of [`map_args`], whose Cargo.toml links `../engine-core`.
+async fn drawn(w: &World) {
+    let (status, body) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let thread = w.thread();
+    let good = map_args(json!([{"from": "app", "to": "signin", "kind": "calls"}]));
+    let (line, is_error) = draw::call(&w.state, &thread, draw::SAVE_TOOL, &good).await;
+    assert!(!is_error, "{line}");
+    draw::after_turn(&w.state, &thread, None).await;
+}
+
+impl World {
+    async fn add(&self, body: Value, bearer: Option<&str>) -> (StatusCode, Value) {
+        call_with(&self.app, "POST", &uri(&format!("dev/map/linked{}", self.q)), bearer, Some(body)).await
+    }
+
+    async fn remove(&self, id: &str, bearer: Option<&str>) -> (StatusCode, Value) {
+        call(&self.app, "DELETE", &uri(&format!("dev/map/linked/{id}{}", self.q)), bearer).await
+    }
+
+    fn tmp(&self) -> std::path::PathBuf {
+        self.dir.parent().unwrap().canonicalize().unwrap()
+    }
+
+    async fn turn_dirs(&self) -> Vec<std::path::PathBuf> {
+        linked::turn_dirs(&self.state, &SpaceId::default_space(), &self.team_id).await
+    }
+}
+
+fn folder<'a>(map: &'a Value, id: &str) -> Option<&'a Value> {
+    map["project"]["folders"].as_array().unwrap().iter().find(|f| f["id"] == id)
+}
+
+fn part<'a>(map: &'a Value, id: &str) -> Option<&'a Value> {
+    map["parts"].as_array().unwrap().iter().find(|p| p["id"] == id)
+}
+
+#[tokio::test]
+async fn a_linked_folder_is_added_by_the_person_drawn_on_the_map_read_by_turns_and_removed() {
+    let w = World::new("you/linked").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    drawn(&w).await;
+    let engine = w.tmp().join("engine-core");
+    let link = &w.get().await["map"]["deps"]["links"][0];
+    assert_eq!((link["id"].clone(), link["can_add"].clone()), (json!("engine-core"), json!(true)));
+
+    // A bot's turn token can't add (or remove) a folder
+    let bearer = turn_token(&w.state, &w.lead).await;
+    assert_eq!(w.add(json!({"link_id": "engine-core"}), Some(&bearer)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.remove("engine-core", Some(&bearer)).await.0, StatusCode::FORBIDDEN);
+    assert!(w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap().is_empty(), "a bot's press changed nothing");
+    assert!(w.turn_dirs().await.is_empty());
+
+    // The person's Add: 200 {map} with the folder linked
+    let (status, body) = w.add(json!({"link_id": "engine-core"}), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let map = &body["map"];
+    let f = folder(map, "engine-core").expect("a linked row");
+    assert_eq!((f["kind"].clone(), f["name"].clone(), f["exists"].clone(), f["added_by"].clone()), (json!("linked"), json!("engine-core"), json!(true), json!("person")));
+    assert!(f.get("missing_why").is_none(), "{f}");
+    assert_eq!(folder(map, "main").unwrap()["kind"], json!("main"));
+    let link = &map["deps"]["links"][0];
+    assert_eq!((link["linked"].clone(), link["can_add"].clone(), link["why_not"].clone()), (json!(true), json!(true), Value::Null));
+    assert_eq!(w.get().await, body, "GET shows the same");
+    let rows = w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].id.as_str(), rows[0].path.as_str(), rows[0].added_by.as_str()), ("engine-core", engine.to_str().unwrap(), "person"));
+    // Twice: refused with one line, nothing added
+    let (status, again) = w.add(json!({"path": engine.display().to_string()}), None).await;
+    assert_eq!((status, again["code"].clone(), again["error"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("cant_add"), json!(linked::LINKED_ALREADY)));
+    assert_eq!(w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap().len(), 1);
+
+    // The team's turns get it; the next drawing reads it and may put parts in it
+    assert_eq!(w.turn_dirs().await, vec![engine.clone()]);
+    write(&engine, "src/lib.rs", "pub fn core() {}\n");
+    let (status, _) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let thread = w.thread();
+    assert_eq!(draw::peek(&thread).unwrap().linked, vec![("engine-core".to_string(), engine.clone())]);
+    let mut args = map_args(json!([{"from": "app", "to": "core", "kind": "calls"}]));
+    let parts = args["parts"].as_array_mut().unwrap();
+    parts.push(json!({"id": "core", "name": "Engine core", "does": "Does the sums", "icon": "cpu", "where": "inside", "folder_id": "engine-core", "rank": 0, "order": 0, "paths": ["src/"]}));
+    let mut ghost = args.clone();
+    ghost["parts"][5]["folder_id"] = json!("ghost");
+    let (line, is_error) = draw::call(&w.state, &thread, draw::SAVE_TOOL, &ghost).await;
+    assert!(is_error && line.contains("isn't one of this project's folders (main, engine-core)"), "{line}");
+    let (line, is_error) = draw::call(&w.state, &thread, draw::SAVE_TOOL, &args).await;
+    assert!(!is_error, "{line}");
+    draw::after_turn(&w.state, &thread, None).await;
+    let map = w.get().await["map"].clone();
+    assert_eq!(part(&map, "core").unwrap()["folder_id"], json!("engine-core"));
+    assert_eq!(part(&map, "app").unwrap()["folder_id"], json!("main"));
+    assert!(part(&map, "core").unwrap().get("folder_missing").is_none());
+    assert_eq!(map["deps"]["links"][0]["used_by"], json!(["app"]), "the repo's manifests are its own folder's");
+
+    // Deleted on disk: shown as missing, its parts say so, turns stop getting it
+    std::fs::remove_dir_all(&engine).unwrap();
+    let map = w.get().await["map"].clone();
+    let f = folder(&map, "engine-core").unwrap();
+    assert_eq!(f["exists"], json!(false));
+    assert_eq!(f["missing_why"], json!(linked::missing_line(f["path"].as_str().unwrap())));
+    assert!(f["missing_why"].as_str().unwrap().ends_with("which isn't there any more. Bots stopped working in it."));
+    assert_eq!(part(&map, "core").unwrap()["folder_missing"], json!(true));
+    assert!(w.turn_dirs().await.is_empty());
+
+    // Remove: its row and its parts go (with their arrows); the turns' list no longer has it
+    std::fs::create_dir_all(&engine).unwrap();
+    assert_eq!(w.turn_dirs().await, vec![engine.clone()], "back where it was");
+    let (status, body) = w.remove("engine-core", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let map = &body["map"];
+    assert!(folder(map, "engine-core").is_none());
+    assert!(part(map, "core").is_none());
+    assert!(map["edges"].as_array().unwrap().iter().all(|e| e["to"] != "core"), "{}", map["edges"]);
+    assert_eq!(map["deps"]["links"][0]["linked"], json!(false));
+    assert!(w.turn_dirs().await.is_empty());
+    assert_eq!(w.remove("engine-core", None).await.0, StatusCode::NOT_FOUND);
+
+    // Dev mode off: turns get none even when linked
+    assert_eq!(w.add(json!({"link_id": "engine-core"}), None).await.0, StatusCode::OK);
+    assert_eq!(w.turn_dirs().await, vec![engine.clone()]);
+    w.state.db.set_dev_mode(space.as_str(), false, None, None).await.unwrap();
+    assert!(w.turn_dirs().await.is_empty());
+}
+
+#[tokio::test]
+async fn each_folder_the_checks_refuse_gets_one_line() {
+    let w = World::new("you/refusals").await;
+    let tmp = w.tmp();
+    std::fs::write(tmp.join("notes.txt"), "").unwrap();
+    std::fs::create_dir_all(tmp.join("other")).unwrap();
+    // Another space's team folder
+    let other = w
+        .state
+        .db
+        .create_space(&kwnt::db::spaces::NewSpace { name: "Work".into(), icon: "briefcase".into(), color: None, this_machine_enabled: false })
+        .await
+        .unwrap();
+    let work = SpaceId::new(&other.id);
+    let ops_lead = NewKwant {
+        name: "Opsie".into(),
+        title: "Ops Lead".into(),
+        persona_prompt: "Works.".into(),
+        soul: String::new(),
+        avatar_sprite: "ben".into(),
+        driver_type: "api".into(),
+        preferred_model: "auto".into(),
+    };
+    // A team's lead must be a bot of its own space.
+    let ops_lead = w.state.db.create_kwant(&work, &ops_lead).await.unwrap();
+    let ops = NewTeam {
+        name: "Ops".into(),
+        description: None,
+        icon: None,
+        lead_kwant_id: ops_lead.id.clone(),
+        member_kwants: vec![],
+        workspace_path: Some(tmp.join("other").to_string_lossy().to_string()),
+        repo_url: None,
+    };
+    w.state.db.create_team(&work, &ops).await.unwrap();
+
+    let refused = |path: String| {
+        let w = &w;
+        async move {
+            let (status, body) = w.add(json!({"path": path}), None).await;
+            assert_eq!((status, body["code"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("cant_add")), "{path}: {body}");
+            body["error"].as_str().unwrap().to_string()
+        }
+    };
+    let at = |rel: &str| tmp.join(rel).display().to_string();
+    assert_eq!(refused(at("nothing-here")).await, linked::MISSING);
+    assert_eq!(refused(at("notes.txt")).await, linked::NOT_A_FOLDER);
+    assert_eq!(refused(at("app/src")).await, linked::IN_MAIN);
+    assert_eq!(refused(at("app")).await, linked::IS_MAIN);
+    assert_eq!(refused("engine-core".into()).await, linked::NOT_FULL_PATH);
+    assert_eq!(refused("/".into()).await, linked::TOP_FOLDER);
+    if let Some(home) = dirs::home_dir().filter(|h| h.is_dir()) {
+        assert_eq!(refused(home.display().to_string()).await, linked::TOP_FOLDER);
+        assert_eq!(refused("~".into()).await, linked::TOP_FOLDER);
+    }
+    // Outside the folder bounds the host allows for Dev projects
+    assert_eq!(refused(at("data")).await, linked::KWANT_DATA);
+    assert_eq!(refused(at("other")).await, "That folder overlaps team Ops in the space \"Work\"; spaces never share a folder.");
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(tmp.join("side")).unwrap();
+        std::os::unix::fs::symlink(tmp.join("other"), tmp.join("side/escape")).unwrap();
+        assert_eq!(refused(at("side/escape")).await, linked::SHORTCUT);
+    }
+    // Neither which folder, nor a link the map doesn't have
+    assert_eq!(w.add(json!({}), None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(w.add(json!({"link_id": "ghost"}), None).await.0, StatusCode::NOT_FOUND);
+    assert!(w.state.db.linked_folders(SpaceId::default_space().as_str(), &w.key).await.unwrap().is_empty(), "nothing was linked");
+    // And the map's own link says why too, when it can't be added
+    std::fs::remove_dir_all(tmp.join("engine-core")).unwrap();
+    drawn(&w).await;
+    let link = &w.get().await["map"]["deps"]["links"][0];
+    assert_eq!((link["can_add"].clone(), link["why_not"].clone()), (json!(false), json!(linked::MISSING)));
+}
+
+/// What kwnt answers claude's permission prompt for `tool` in a turn whose linked folders are
+/// `linked`: `(allowed, message)`.
+async fn ask(w: &World, linked_dirs: Vec<std::path::PathBuf>, tool: &str, input: Value) -> (bool, String) {
+    let token = turn_token_in(&w.state, &w.lead, Some(w.dir.clone())).await;
+    w.state.mcp_sessions.lock().await.get_mut(&token).unwrap().linked = linked_dirs;
+    let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "approve",
+        "arguments": {"tool_name": tool, "input": input, "tool_use_id": "tu_1"}}});
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call_with(&w.app, "POST", &format!("/api/mcp/permission/{token}"), None, Some(rpc)),
+    )
+    .await
+    .expect("answered without a card");
+    mcp_runtime::finish_turn(&w.state, &token).await;
+    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+    let text: Value = serde_json::from_str(answer.1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    (text["behavior"] == "allow", text["message"].as_str().unwrap_or_default().to_string())
+}
+
+#[tokio::test]
+async fn a_bot_reads_a_linked_folder_but_never_writes_there() {
+    let w = World::new("you/readonly").await;
+    let engine = w.tmp().join("engine-core");
+    write(&engine, "src/lib.rs", "pub fn core() {}\n");
+    let file = engine.join("src/lib.rs").display().to_string();
+    let linked_dirs = vec![engine.clone()];
+
+    assert!(ask(&w, linked_dirs.clone(), "Read", json!({"file_path": file})).await.0, "reading runs");
+    for (tool, input) in [
+        ("Write", json!({"file_path": file, "content": "x"})),
+        ("Edit", json!({"file_path": file, "old_string": "core", "new_string": "x"})),
+        ("Bash", json!({"command": format!("rm -rf {}", engine.display())})),
+    ] {
+        assert_eq!(ask(&w, linked_dirs.clone(), tool, input.clone()).await, (false, kwnt::mcp::builtin_tools::LINKED_READ_ONLY.to_string()), "{tool} {input}");
+    }
+    // git never runs there, even to read: it gets its own line that says what to use instead
+    for command in [
+        format!("git -C {} status", engine.display()),
+        format!("cd {} && git commit -am x && git push", engine.display()),
+    ] {
+        assert_eq!(ask(&w, linked_dirs.clone(), "Bash", json!({"command": command})).await, (false, kwnt::mcp::builtin_tools::LINKED_NO_GIT.to_string()), "{command}");
+    }
+    assert_eq!(std::fs::read_to_string(engine.join("src/lib.rs")).unwrap(), "pub fn core() {}\n");
 }
 
 #[tokio::test]

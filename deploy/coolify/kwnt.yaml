@@ -7,7 +7,7 @@
 
 services:
   kwnt:
-    image: "ghcr.io/alexsergivan/kwnt:0.12.2"
+    image: "ghcr.io/alexsergivan/kwnt:0.12.3"
     environment:
       - SERVICE_URL_KWNT_8799
       # The sign-in token: Coolify makes it, and shows it in this service's Environment Variables.

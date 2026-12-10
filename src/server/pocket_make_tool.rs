@@ -188,7 +188,8 @@ and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the
 or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
   split {\"collection\": c}: shared costs. Usually remix the split kit instead; use this only inside a bigger custom app. c has write \
 server, read everyone and the fields \"amount\" (money), \"paid_by\" (people, max 1), \"split\" (people) and optionally \"what\" (text). \
-Guests send split_add {amount, split, paid_by?, what?, id?} and settle {from, to, cents}; kwant works out every share, balance and \
+Guests send split_add {amount, split, paid_by?, what?, id?}, settle {from, to, cents} and undo_paid {payment_id} (whoever marked a \
+payment, or the host, takes it back; s.view.money.payments[i].mine is true where this viewer may); kwant works out every share, balance and \
 who pays whom (s.view.money), and nobody pays through kwant.
 - secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec. \
 The check can't spot a secret shorter than 4 letters or digits, so take extra care with those.
@@ -227,7 +228,7 @@ or imports of its own, no position: fixed, no z-index above 10, and motion only 
   kwant.onState(function (s) { draw(s); });           // called with every new state, first call right after load
   kwant.act('vote', { collection: 'picks', value: id }); // phone only; fire and forget
   s.view has collections[name].rows/count/locked/tally, players[{id,name,avatar}], step, timer, turn, scores and revealed; \
-s.faces[id] is a player's face. Guest actions are put, take_back, answer, vote, split_add and settle. Put guests' words in only through textContent, \
+s.faces[id] is a player's face. Guest actions are put, take_back, answer, vote, split_add, settle and undo_paid. Put guests' words in only through textContent, \
 value, alt or aria-*, build with document.createElement and replaceChildren(), and wire events only with addEventListener. No \
 fetch, storage, innerHTML, .style, eval, a timer given a string, location, parent, top or alert (a variable named top is refused too, so \
 call it something else, like best).
@@ -1000,7 +1001,7 @@ mod tests {
         for ty in crate::pocket::made::spec::TYPES {
             assert!(RULES.contains(&format!("{{\"type\": \"{ty}\"")), "field type {ty} in {RULES}");
         }
-        for a in ["split {", "split_add {", "settle {"] {
+        for a in ["split {", "split_add {", "settle {", "undo_paid {", "undo_paid."] {
             assert!(RULES.contains(a), "{a} in {RULES}");
         }
         assert!(!RULES.contains("can't make a custom app"), "{RULES}");
