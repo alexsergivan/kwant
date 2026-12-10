@@ -314,6 +314,142 @@ fn denied_place(path: &Path) -> Option<&'static str> {
     (credential_text(&p) || system_secret(&p)).then_some("{} can hold passwords or keys")
 }
 
+/// Whether `path` (absolute) is live system data or names a credential folder or file:
+/// project-map-linked never links one.
+pub fn credential_place(path: &Path) -> bool {
+    denied_place(path).is_some()
+}
+
+/// project-map-linked (B2a): what a built-in tool call does to the turn's linked folders, which
+/// bots only read in B2a.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkedCall {
+    /// It names no linked folder: the ordinary checks decide.
+    None,
+    /// A read inside linked folder `.0` that names no credential: like a read in the bot's folder.
+    Read(PathBuf),
+    /// A write, or a shell command that names linked folder `.0` and doesn't only read there:
+    /// refused without a card, at every approval level.
+    Write(PathBuf),
+    /// A shell command that names linked folder `.0` and runs git: refused like a write, with
+    /// [`LINKED_NO_GIT`]. A repo's own config (`core.fsmonitor`, hooks, aliases) can run commands
+    /// even on `git status`, and that repo is the person's, not the bot's.
+    Git(PathBuf),
+}
+
+/// What the bot is told when a call would change a linked folder.
+pub const LINKED_READ_ONLY: &str = "Linked folders are read-only for bots in this version of kwant: read and search \
+them, but change files only in your own folder. Nothing ran.";
+
+/// What the bot is told when a shell command would run git in a linked folder.
+pub const LINKED_NO_GIT: &str = "git doesn't run in linked folders in this version: look at files there with Read, \
+Glob or Grep. Nothing ran.";
+
+/// [`LinkedCall`] of `tool` with `input`, run in `folder` (canonical) with `linked` (canonical,
+/// existing). A read tool aiming inside one is a read; a write tool is a write. Bash is a write
+/// when its text names a linked folder (its full path, its `~` or `$HOME` form, or its own name)
+/// and it doesn't pass [`super::shell_risk::reads_only`] in that folder; that also refuses a
+/// `git push` or `git commit` run there. A command that names one and runs git at all is
+/// [`LinkedCall::Git`], read-only subcommands included. Best effort for Bash, like the folder checks it sits
+/// next to: a command that reaches a linked folder without naming it isn't caught.
+pub fn linked_call(tool: &str, input: &Value, folder: Option<&Path>, linked: &[PathBuf]) -> LinkedCall {
+    if linked.is_empty() {
+        return LinkedCall::None;
+    }
+    let home = dirs::home_dir();
+    if tool == "Bash" {
+        let command = input.get("command").and_then(Value::as_str).unwrap_or("");
+        for l in linked {
+            if !names_folder(command, l, home.as_deref()) {
+                continue;
+            }
+            if runs_git(command) {
+                return LinkedCall::Git(l.clone());
+            }
+            if !super::shell_risk::reads_only(command, l) {
+                return LinkedCall::Write(l.clone());
+            }
+        }
+        return LinkedCall::None;
+    }
+    let writes = WRITE_TOOLS.contains(&tool);
+    if !writes && !READ_TOOLS.contains(&tool) {
+        return LinkedCall::None;
+    }
+    let base = folder.map(Path::to_path_buf).unwrap_or_default();
+    let mut targets: Vec<PathBuf> = Vec::new();
+    if let Some(p) = target_path(input) {
+        let p = match (p.strip_prefix("~/"), &home) {
+            (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
+            _ => p,
+        };
+        targets.push(absolute(&base, &p));
+    }
+    if tool == "Glob" {
+        let pattern = input.get("pattern").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let Some(patterns) = expand_braces(pattern) else { return LinkedCall::None };
+        let root = targets.first().cloned().unwrap_or_else(|| base.clone());
+        for pattern in patterns {
+            if pattern.contains("..") || pattern.starts_with('~') {
+                return LinkedCall::None;
+            }
+            targets.push(root.join(glob_root(Path::new(&pattern))));
+        }
+    }
+    let Some(first) = targets.first() else { return LinkedCall::None };
+    let Some(hit) = linked.iter().find(|l| is_inside(l, &first.to_string_lossy())) else { return LinkedCall::None };
+    if writes {
+        return LinkedCall::Write(hit.clone());
+    }
+    // Every place a read names is in that folder, and none is a credential
+    let all_inside = targets.iter().all(|t| is_inside(hit, &t.to_string_lossy()));
+    let real = targets.iter().filter_map(|t| resolve(t)).collect::<Vec<_>>();
+    if all_inside && real.len() == targets.len() && real.iter().all(|r| denied_place(r).is_none()) {
+        LinkedCall::Read(hit.clone())
+    } else {
+        LinkedCall::None
+    }
+}
+
+/// Whether any simple command in `command` runs git: the first word of a part between `&&`, `||`,
+/// `;`, `|`, `&`, a new line, `(`, `)`, a backtick or `$(`, after `VAR=value` words and a
+/// wrapper such as `env`, `sudo`, `command`, `exec`, `time`, `nice`, `nohup` or `xargs`, is
+/// `git` (or a path ending in `/git`, or `git.exe`). Best effort, like [`names_folder`].
+fn runs_git(command: &str) -> bool {
+    const WRAPPERS: &[&str] = &["env", "sudo", "command", "exec", "time", "nice", "nohup", "xargs", "builtin"];
+    command
+        .split(['&', '|', ';', '\n', '(', ')', '`'])
+        .map(|part| part.trim_start_matches('$'))
+        .any(|part| {
+            let first = part
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c| c == '"' || c == '\''))
+                .find(|w| !w.is_empty() && !w.contains('=') && !w.starts_with('-') && !WRAPPERS.contains(&w.to_lowercase().as_str()));
+            first.is_some_and(|w| {
+                let w = w.to_lowercase();
+                let name = w.rsplit(['/', '\\']).next().unwrap_or(&w);
+                name == "git" || name == "git.exe"
+            })
+        })
+}
+
+/// Whether `command` names `folder`: its full path, its `~/` or `$HOME/` form, or its last part
+/// (three characters or more), compared without case.
+fn names_folder(command: &str, folder: &Path, home: Option<&Path>) -> bool {
+    let text = command.to_lowercase();
+    let full = folder.to_string_lossy().to_lowercase();
+    if text.contains(&full) {
+        return true;
+    }
+    if let Some(rest) = home.and_then(|h| folder.strip_prefix(h).ok()) {
+        let rest = rest.to_string_lossy().to_lowercase();
+        if ["~/", "$home/", "${home}/"].iter().any(|h| text.contains(&format!("{h}{rest}"))) {
+            return true;
+        }
+    }
+    folder.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| n.chars().count() >= 3 && text.contains(&n))
+}
+
 /// `path` as lowercase text with `/` between its parts, the form the name checks read. On
 /// Windows `\` becomes `/` and the `\\?\` and drive prefixes go, so `C:\Users\x\.ssh` reads as
 /// `/users/x/.ssh` (a UNC share `\\host\share` as `//host/share`).
@@ -849,5 +985,81 @@ mod tests {
         let (_tmp, ws) = folder();
         assert_eq!(decide("Bash", &json!({"command": "ls"}), Some(&ws)), BuiltinDecision::Ask { outside_folder: false });
         assert_eq!(decide("SomeFutureTool", &json!({}), Some(&ws)), BuiltinDecision::Ask { outside_folder: false });
+    }
+
+    // Unix paths in shell text (shell_risk reads a backslash as an escape)
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_is_read_like_the_folder_and_never_written() {
+        let (tmp, ws) = folder();
+        let linked = tmp.path().join("engine-core");
+        std::fs::create_dir_all(linked.join("src")).unwrap();
+        std::fs::write(linked.join("src/lib.rs"), "").unwrap();
+        let linked = linked.canonicalize().unwrap();
+        let l = std::slice::from_ref(&linked);
+        let at = |rel: &str| linked.join(rel).display().to_string();
+        let read = LinkedCall::Read(linked.clone());
+        let write = LinkedCall::Write(linked.clone());
+
+        assert_eq!(linked_call("Read", &json!({"file_path": at("src/lib.rs")}), Some(&ws), l), read);
+        assert_eq!(linked_call("Grep", &json!({"pattern": "fn", "path": at("src")}), Some(&ws), l), read);
+        assert_eq!(linked_call("Glob", &json!({"pattern": format!("{}/**/*.rs", linked.display())}), Some(&ws), l), read);
+        assert_eq!(linked_call("Read", &json!({"file_path": "../engine-core/src/lib.rs"}), Some(&ws), l), read, "relative to the bot's folder");
+        assert_eq!(linked_call("Read", &json!({"file_path": at(".env")}), Some(&ws), l), LinkedCall::None, "a credential still asks");
+        assert_eq!(linked_call("Read", &json!({"file_path": ws.join("src/a.rs").display().to_string()}), Some(&ws), l), LinkedCall::None);
+        assert_eq!(linked_call("Read", &json!({"file_path": at("src/lib.rs")}), Some(&ws), &[]), LinkedCall::None, "not linked");
+
+        for tool in ["Write", "Edit", "MultiEdit", "NotebookEdit"] {
+            assert_eq!(linked_call(tool, &json!({"file_path": at("src/lib.rs"), "notebook_path": at("a.ipynb")}), Some(&ws), l), write, "{tool}");
+        }
+        assert_eq!(linked_call("Write", &json!({"file_path": ws.join("src/new.rs").display().to_string()}), Some(&ws), l), LinkedCall::None);
+
+        let bash = |c: String| linked_call("Bash", &json!({"command": c}), Some(&ws), l);
+        assert_eq!(bash(format!("cat {}", at("src/lib.rs"))), LinkedCall::None, "a read-only command there runs as before");
+        assert_eq!(bash(format!("rm {}", at("src/lib.rs"))), write);
+        let git = LinkedCall::Git(linked.clone());
+        assert_eq!(bash(format!("cd {} && git push origin main", linked.display())), git);
+        assert_eq!(bash(format!("cd {} && git commit -am x", linked.display())), git);
+        assert_eq!(bash("cd ../engine-core && touch x".into()), write, "named by its own name");
+        assert_eq!(bash("cargo build".into()), LinkedCall::None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_never_runs_in_a_linked_folder_even_to_read() {
+        let (tmp, ws) = folder();
+        let linked = tmp.path().join("engine-core");
+        std::fs::create_dir_all(&linked).unwrap();
+        let linked = linked.canonicalize().unwrap();
+        let l = std::slice::from_ref(&linked);
+        let bash = |c: String| linked_call("Bash", &json!({"command": c}), Some(&ws), l);
+        let git = LinkedCall::Git(linked.clone());
+        let at = linked.display();
+
+        // A repo's own config can run commands on any git call, so reading with git is refused too
+        for command in [
+            format!("git -C {at} status"),
+            format!("git -C {at} log --oneline"),
+            format!("cd {at} && git diff"),
+            format!("cd {at}; GIT_PAGER=cat git show HEAD"),
+            format!("(cd {at} && /usr/bin/git status)"),
+            format!("env LC_ALL=C git -C {at} status"),
+            format!("echo $(git -C {at} rev-parse HEAD)"),
+            "git -C ../engine-core status".to_string(),
+        ] {
+            assert_eq!(bash(command.clone()), git, "{command}");
+        }
+        // The plain write line stays for writes that don't run git
+        assert_eq!(bash(format!("rm -rf {at}")), LinkedCall::Write(linked.clone()));
+        // git in the bot's own folder, naming no linked folder, is left to the ordinary checks
+        assert_eq!(bash("git status".into()), LinkedCall::None);
+        assert_eq!(bash("git log --oneline -5".into()), LinkedCall::None);
+        // A word that only contains "git" isn't git
+        assert!(!runs_git(&format!("ls {at}/digits")));
+        assert!(!runs_git("cat .gitignore"));
+        assert!(runs_git("ls && git status"));
+        assert!(runs_git("sudo git status"));
+        assert!(runs_git("C:\\Git\\bin\\git.exe status"));
+        assert_eq!(LINKED_NO_GIT, "git doesn't run in linked folders in this version: look at files there with Read, Glob or Grep. Nothing ran.");
     }
 }
