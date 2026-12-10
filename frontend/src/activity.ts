@@ -19,6 +19,8 @@ export interface ActivityStep {
   /** The thinking step's whole text (set once it ends; live text is in `LiveActivity.thinking`). */
   text?: string;
   ref_id?: string;
+  /** run-details-once (#1810): a tool step's engine id for its call, the one its recorded call carries (server 0.12.1+). */
+  call_id?: string;
   /** A browser open/navigate step: the title the page reported once it loaded (server 0.9.8+, optional). */
   page_title?: string;
   started_at: string;
@@ -67,6 +69,7 @@ export function parseStep(raw: unknown): ActivityStep | null {
     ended_at: str(s.ended_at),
     duration_ms: typeof s.duration_ms === 'number' ? s.duration_ms : undefined,
     ...(outcome ? { outcome } : {}),
+    ...(str(s.call_id) ? { call_id: str(s.call_id) } : {}),
   };
 }
 

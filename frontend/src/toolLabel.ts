@@ -124,9 +124,13 @@ function known(tool: string, builtIn: boolean): Verb | undefined {
 /** `mcp__github__create_pull_request` → the tool and its server; other names as given. */
 function split(name: string, server?: string | null): { tool: string; server: string | null } {
   const m = /^mcp__(.+?)__(.+)$/.exec(name ?? '');
-  if (m) return { tool: m[2], server: server || m[1] };
-  return { tool: name ?? '', server: server || null };
+  const s = (server || m?.[1]) ?? null;
+  // run-details-once (#1810): kwant's own tools read as built-ins, never "(kwnt_tools)".
+  return { tool: m ? m[2] : name ?? '', server: s && isOwnServer(s) ? null : s };
 }
+
+/** kwant's own MCP servers (the server's SELF_SERVER_NAME and the names it reads as built-ins, activity.rs summarize). */
+export const isOwnServer = (server: string | null | undefined): boolean => !!server && NOTE_SERVERS.includes(server.toLowerCase());
 
 // ---- bot-remembers-minors: kwant's own note tools in words ----
 
