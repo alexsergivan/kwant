@@ -174,14 +174,17 @@ impl Asked {
 /// A request that failed isn't sent again once the turn has waited this long for it.
 const RETRY_FOR: Duration = Duration::from_secs(900);
 
+/// The longest a turn waits for one reply, so a mis-set "max tokens" can't hold it for hours.
+const MAX_WAIT: Duration = Duration::from_secs(3600);
+
 /// How long to wait for a reply of up to `max_tokens`. A server of one's own writes 10 or so a second and
 /// often takes one request at a time, so there the wait for the others counts too: it gets all of
 /// [`RETRY_FOR`] at once, as starting over would put it at the end of the line again.
 fn reply_timeout(url: &str, max_tokens: i64) -> Duration {
     let tokens = max_tokens.max(0) as u64;
     match provider_name(url).as_str() {
-        "Anthropic" | "OpenAI" | "xAI" | "OpenRouter" | "Mistral" => Duration::from_secs((tokens / 20).max(300)),
-        _ => Duration::from_secs(tokens / 10).max(RETRY_FOR),
+        "Anthropic" | "OpenAI" | "xAI" | "OpenRouter" | "Mistral" => Duration::from_secs((tokens / 20).clamp(300, 1800)),
+        _ => Duration::from_secs(tokens / 10).clamp(RETRY_FOR, MAX_WAIT),
     }
 }
 
@@ -1500,7 +1503,8 @@ impl ApiDriver {
             record_call(request, crate::db::usage::PURPOSE_REPLY, usage, &body).await;
             return Ok((text, usage.map_or(45, |u| u.tokens() as usize), true));
         }
-        for round in 0..max_calls {
+        // A bot without tools has one call; a second is only for the reply it ran out of room to write
+        for round in 0..max_calls.max(2) {
             let (trimmed, saved) = results.age(&mut messages);
             if trimmed > 0 {
                 tracing::info!("API turn: trimmed {trimmed} older tool results ({saved} bytes) before model call {}", round + 1);
@@ -1557,7 +1561,7 @@ impl ApiDriver {
                 let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking.clone())).await;
             }
             if only_thought(&reply) {
-                if told_to_write || round + 1 == max_calls {
+                if told_to_write || round + 1 >= max_calls.max(2) {
                     return Ok((NO_ROOM_LEFT.into(), tokens, false));
                 }
                 told_to_write = true;
@@ -1578,7 +1582,7 @@ impl ApiDriver {
                     false,
                 ));
             };
-            if round + 1 == max_calls {
+            if round + 1 >= max_calls {
                 let note = format!("{CALL_CAP_NOTE}{max_calls} model calls for MCP tools this turn.)");
                 let text = match content.filter(|c| !c.trim().is_empty()) {
                     Some(c) => format!("{c}\n\n{note}"),
@@ -2119,7 +2123,7 @@ mod tests {
             assert_eq!(reply_room(url, effort, own), want, "{url} {effort} {own}");
         }
         // Ten tokens a second fit in the wait, and behind others' requests it is as long as three tries were
-        for (url, tokens, want) in [(local, 4096, 900), (local, 10_000, 1_000), (claude, 4096, 300), (claude, 16_000, 800)] {
+        for (url, tokens, want) in [(local, 4096, 900), (local, 10_000, 1_000), (claude, 4096, 300), (claude, 16_000, 800), (claude, 64_000, 1800), (local, 200_000, 3600)] {
             assert_eq!(reply_timeout(url, tokens).as_secs(), want, "{url} {tokens}");
         }
     }
