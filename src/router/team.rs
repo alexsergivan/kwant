@@ -1184,6 +1184,25 @@ fn direct(pick: Option<Pick<'_>>, team: &Team) -> TeamDecision {
     }
 }
 
+/// #1785: the person's new request in a team that walks Framework steps goes to the lead, who
+/// starts the steps: its words alone ("…plus tests") don't hand it to QA, with Laya or without. A
+/// bot the message names or @mentions still answers it, and a discussion stays one. `None` keeps
+/// `decision`; the caller checks that the message starts a new change (`stage_engine::starts_change`).
+pub fn to_lead_for_new_change(decision: &TeamDecision, team: &Team, lead_name: &str) -> Option<TeamDecision> {
+    let TeamDecision::Direct { kwant_id, reason, .. } = decision else {
+        return None;
+    };
+    if team.lead_kwant_id.is_empty() || *kwant_id == team.lead_kwant_id || [NAMED, AT_MENTIONED].iter().any(|n| reason.contains(n)) {
+        return None;
+    }
+    Some(TeamDecision::Direct {
+        kwant_id: team.lead_kwant_id.clone(),
+        reason: format!("A new request in this team starts with its team lead, {lead_name}, who starts the Framework steps"),
+        basis: "lead".into(),
+        matched_terms: vec![],
+    })
+}
+
 /// A clear single-role code request, or a message addressed to one bot, goes straight to that bot even
 /// when it reads like a discussion ("Create a new test simple strategy" used to start one). So does a
 /// message whose only discussion word is an everyday one ("plan"), whose own words point to one
@@ -2051,5 +2070,40 @@ mod fit_tests {
         let mut history = vec![crate::drivers::tests::said("user", asked)];
         crate::drivers::drop_current_message(&mut history, &format!("{asked}\n\n{TEAM_BUILDING_NOTE}"));
         assert!(history.is_empty(), "the prompt carries the message once");
+    }
+
+    /// #1785: without Laya, a Coding pack team's new request that says "tests" picks QA by its
+    /// words; in a team that walks Framework steps it goes to the lead instead. A named or
+    /// @mentioned bot keeps it, and so does a pick that already is the lead or a discussion.
+    #[test]
+    fn a_new_request_in_a_coding_team_goes_to_the_lead_not_qa() {
+        let members = vec![
+            bot("k-tl", "TechLead", "Tech Lead", ""),
+            bot("k-fe", "Frontend", "Frontend Engineer", ""),
+            bot("k-be", "Backend", "Backend Engineer", ""),
+            bot("k-qa", "QA", "QA & Test Engineer", ""),
+        ];
+        let team = Team { lead_kwant_id: "k-tl".into(), ..super::tests::make_test_fixture().0 };
+        let prompt = "Build a small todo CLI with add, list and done commands. Add unit tests with unittest, plus tests.";
+        let words = heuristic_team_decision(prompt, &team, &members);
+        let TeamDecision::Direct { kwant_id, .. } = &words else { panic!("not direct: {words:?}") };
+        assert_eq!(kwant_id, "k-qa", "the words alone pick QA (the bug's cause)");
+        let Some(TeamDecision::Direct { kwant_id, reason, basis, matched_terms }) = to_lead_for_new_change(&words, &team, "TechLead") else {
+            panic!("a keyword pick of QA goes to the lead")
+        };
+        assert_eq!((kwant_id.as_str(), basis.as_str()), ("k-tl", "lead"));
+        assert!(reason.contains("TechLead") && matched_terms.is_empty(), "{reason}");
+
+        for named in ["@QA add unit tests for the parser", "QA, add unit tests for the parser"] {
+            let d = heuristic_team_decision(named, &team, &members);
+            assert!(matches!(&d, TeamDecision::Direct { kwant_id, .. } if kwant_id == "k-qa"), "{named}: {d:?}");
+            assert!(to_lead_for_new_change(&d, &team, "TechLead").is_none(), "{named}: the named bot keeps it");
+        }
+        let lead = TeamDecision::Direct { kwant_id: "k-tl".into(), reason: "r".into(), basis: "several".into(), matched_terms: vec![] };
+        assert!(to_lead_for_new_change(&lead, &team, "TechLead").is_none());
+        let talk = TeamDecision::Discuss { turns: 2, speakers: vec!["k-qa".into(), "k-tl".into()], plan: vec![] };
+        assert!(to_lead_for_new_change(&talk, &team, "TechLead").is_none());
+        let leaderless = Team { lead_kwant_id: String::new(), ..team };
+        assert!(to_lead_for_new_change(&words, &leaderless, "").is_none());
     }
 }
