@@ -2547,8 +2547,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         />
       );
     // team-needs-you-closed-chip: kwnt closed a step for the person. The same quiet past-tense line as its card, once,
-    // never a card or a new ask.
+    // never a card or a new ask. Right under that step's own card the card already says it (Mira fix 1), so nothing;
+    // further down the chat it stays, so the end of the chat still says the step closed.
     const closedNote = msg.sender_role === 'system' && msg.meta ? parseHumanStepClosedNote(msg.meta) : null;
+    if (closedNote && prev?.meta && parseHumanStepMeta(prev.meta)?.human_step_id === closedNote.human_step_id) return null;
     const closedText = closedNote ? closedReasonLine(closedNote.closed_reason, closedNote.closed_at ?? msg.created_at) : null;
     if (closedText)
       return (

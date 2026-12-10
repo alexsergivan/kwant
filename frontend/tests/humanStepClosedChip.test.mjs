@@ -125,8 +125,19 @@ function mount(messages) {
   return { host, done: () => { root.unmount(); host.remove(); } };
 }
 
-test('chat: kwnt\'s closed line renders once as the quiet line; the card above reads it too', () => {
+test('chat: right under its own card, kwnt\'s line adds nothing; the card says it once (Mira fix 1)', () => {
   const { host, done } = mount(chat([kwntLine]));
+  assert.equal(host.querySelectorAll('[data-hs-closed-note]').length, 0, 'no second line under the card');
+  assert.equal(host.querySelectorAll('[data-system-notice]').length, 0, 'and no plain notice either');
+  const card = host.querySelector('section[data-message-id="m1"]');
+  assert.match(card.querySelector('[data-hs-closed-for]').textContent, /Closed: signed in for EpisodeLead (at|on) .*9:01/, 'the card reads the reason from kwnt\'s line');
+  assert.equal(host.textContent.match(/Closed: signed in for EpisodeLead/g).length, 1);
+  done();
+});
+
+test('chat: kwnt\'s closed line further down renders once as the quiet line; the card above reads it too', () => {
+  const between = { id: 'a9', sender_role: 'kwant', sender_id: 'Writer', text: 'Still waiting on RSS.com.', created_at: '2026-12-09T08:55:00Z', tokens_used: 0 };
+  const { host, done } = mount(chat([between, kwntLine]));
   const notes = host.querySelectorAll('[data-hs-closed-note]');
   assert.equal(notes.length, 1, 'one quiet line for kwnt\'s message');
   assert.equal(notes[0].getAttribute('data-message-id'), 's1');

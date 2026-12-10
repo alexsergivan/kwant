@@ -217,6 +217,6 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
  *  kwnt's line in the chat. Zinc, a small sign-in glyph, no green and no buttons (22p). */
 export const HumanStepClosedLine: React.FC<{ text: string }> = ({ text }) => (
   <span data-hs-closed-for="" className="inline-flex items-start gap-1.5 text-zinc-400">
-    <LogIn size={13} className="shrink-0 mt-[3px] text-zinc-500" aria-hidden="true" /> <span className="min-w-0 break-words">{text}</span>
+    <LogIn size={13} className="shrink-0 mt-[3px]" aria-hidden="true" /> <span className="min-w-0 break-words">{text}</span>
   </span>
 );
