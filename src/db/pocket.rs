@@ -115,6 +115,9 @@ pub struct LiveAppRow {
     pub phone: bool,
     pub screen: bool,
     pub imported: bool,
+    /// made-frame-guards: the live document is from before the prelude said hello
+    /// (`versions::HELLO` isn't in its head), so the page can't use the hello to tell it loaded.
+    pub no_hello: bool,
 }
 
 /// pa12 L8: a saved kit: a copy of one app version (spec, documents, hashes) that stays when the
@@ -1086,10 +1089,12 @@ impl Database {
     /// from an imported kit file (`IS`, so a version with no `made_by` is `false`, never NULL).
     pub async fn pocket_app_live_surfaces(&self, code: &str) -> Result<Option<LiveAppRow>, DbError> {
         Ok(sqlx::query_as(
-            "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen, made_by IS ? AS imported \
+            "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen, made_by IS ? AS imported, \
+             instr(substr(COALESCE(phone_doc, screen_doc, ''), 1, 4096), ?) = 0 AS no_hello \
              FROM pocket_app_versions WHERE pocket_code = ? AND state = 'live'",
         )
         .bind(crate::pocket::made::kits_api::IMPORTED_BY)
+        .bind(crate::pocket::made::versions::HELLO)
         .bind(code)
         .fetch_optional(&self.pool)
         .await?)
