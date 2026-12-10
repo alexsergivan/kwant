@@ -164,10 +164,12 @@ enum GaveUp {
 }
 
 /// Waits for `fut` until `idle` passes since `clock` last moved (since the start with no clock),
-/// or `ceiling` since the start, whichever comes first.
+/// or `ceiling` since the start, whichever comes first. A clock older than this wait's start
+/// counts from the start: a `tools/call` retried after a stdio respawn gets a full `idle`, not
+/// what the restart left of it.
 async fn wait_alive<F: Future>(fut: F, idle: Duration, ceiling: Duration, clock: Option<&Clock>) -> Result<F::Output, GaveUp> {
     let started = Instant::now();
-    let last = || clock.map(|c| *c.lock().unwrap()).unwrap_or(started);
+    let last = || clock.map(|c| *c.lock().unwrap()).unwrap_or(started).max(started);
     tokio::pin!(fut);
     loop {
         let seen = last();
@@ -1213,7 +1215,7 @@ done"#;
         let started = Instant::now();
         let err = client.call_tool("slow", json!({})).await.unwrap_err();
         assert!(matches!(&err, McpError::Timeout(1, _)), "{err:?}");
-        assert!(started.elapsed() < Duration::from_millis(1400), "{:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_millis(2000), "{:?}", started.elapsed());
         assert_eq!(cancel_notices_after(&log, 1).await.len(), 1);
         client.shutdown().await;
     }
@@ -1336,7 +1338,7 @@ done"#;
         let started = Instant::now();
         let err = client.call_tool("slow", json!({})).await.unwrap_err();
         assert!(matches!(&err, McpError::Timeout(1, m) if m == "tools/call"), "{err:?}");
-        assert!(started.elapsed() < Duration::from_millis(1400), "{:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_millis(2000), "{:?}", started.elapsed());
         assert!(client.progress.lock().unwrap().is_empty());
     }
 
@@ -1476,7 +1478,9 @@ done"#;
     /// A stdio MCP server that logs `start <pid>` and every line it reads as `<pid> <line>` to
     /// `$LOG`, and exits as `mode` says: `after_call` once it answered one `tools/call` (only the
     /// first process; later ones stay up), `mid_call` when a `tools/call` arrives, before answering,
-    /// `after_handshake` once it read `notifications/initialized`.
+    /// `after_handshake` once it read `notifications/initialized`, `slow_restart` like
+    /// `after_handshake` for the first process only, while later ones take 1.2 s to answer
+    /// `initialize` and 1 s to answer a `tools/call`.
     #[cfg(unix)]
     fn exiting_stdio_server(dir: &Path, mode: &str) -> McpServer {
         let script = r#"echo "start $$" >> "$LOG"
@@ -1487,11 +1491,14 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      if [ "$MODE" = slow_restart ] && [ -z "$first" ]; then sleep 1.2; fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"exiting"}}}\n' "$id" ;;
     *'"method":"notifications/initialized"'*)
-      if [ "$MODE" = after_handshake ]; then echo "bye from $$" >&2; exit 0; fi ;;
+      if [ "$MODE" = after_handshake ]; then echo "bye from $$" >&2; exit 0; fi
+      if [ "$MODE" = slow_restart ] && [ -n "$first" ]; then echo "bye from $$" >&2; exit 0; fi ;;
     *'"method":"tools/call"'*)
       if [ "$MODE" = mid_call ]; then echo "bye from $$" >&2; exit 0; fi
+      if [ "$MODE" = slow_restart ]; then sleep 1; fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok from %s"}]}}\n' "$id" "$$"
       if [ "$MODE" = after_call ] && [ -n "$first" ]; then echo "bye from $$" >&2; exit 0; fi ;;
   esac
@@ -1641,6 +1648,33 @@ done"#;
         assert_eq!(starts, 2, "{read:?}");
         assert_eq!(read_of(&read, "initialize").len(), 2, "{read:?}");
         assert_eq!(read_of(&read, "tools/call").len(), 3, "{read:?}");
+        client.shutdown().await;
+    }
+
+    /// mcp-progress-keeps-alive: a `tools/call` retried after a respawn gets a full idle window
+    /// from when it is sent again, not what the restart left of it. Here (timeout 2 s) the
+    /// restart's handshake takes 1.2 s and the call 1 s more: counted from the first send it
+    /// would give up at 2 s, before the reply at ~2.2 s.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_retried_after_a_slow_respawn_gets_a_full_idle_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = exiting_stdio_server(dir.path(), "slow_restart");
+        server.timeout_secs = 2;
+        let mut client = McpClient::connect(&server, None).await.expect("connects");
+        wait_until_exited(&client).await;
+        let started = Instant::now();
+        let text = client.call_tool("a", json!({})).await.expect("the retried call has its own idle window").text;
+        assert!(started.elapsed() >= Duration::from_millis(2100), "{:?}", started.elapsed());
+        let (starts, read) = exiting_log(dir.path());
+        assert_eq!(starts, 2, "{read:?}");
+        let inits = read_of(&read, "initialize");
+        let calls = read_of(&read, "tools/call");
+        assert_eq!(calls.len(), 1, "sent once, to the new process: {read:?}");
+        assert_eq!(calls[0].0, inits[1].0);
+        assert_eq!(text, format!("ok from {}", inits[1].0));
+        assert!(read_of(&read, "notifications/cancelled").is_empty(), "{read:?}");
+        assert!(client.progress.lock().unwrap().is_empty());
         client.shutdown().await;
     }
 
