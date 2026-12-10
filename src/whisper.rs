@@ -162,6 +162,14 @@ async fn try_vad(cli: &Path, model: &Path, vad: &Path, log: &(dyn Fn(String) + S
             false
         }
     }
+
+    #[test]
+    fn the_language_heard_is_read_from_whisper_cpp() {
+        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: it (p = 0.981)\n").as_deref(), Some("it"));
+        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: zh (p = 0.7)").as_deref(), Some("zh"));
+        assert_eq!(heard_lang("nothing here"), None);
+        assert_eq!(heard_lang("auto-detected language: xx (p = 1)"), None);
+    }
 }
 
 /// One pinned file, whole in memory (the largest is 57 MB), refused unless its SHA-256 matches.
@@ -193,20 +201,35 @@ async fn download(url: &str, sha256: &str, log: &(dyn Fn(String) + Send + Sync))
     Ok(out)
 }
 
-/// 4 seconds of 16 kHz mono 16-bit sound: from here on Whisper hears the language itself.
-const HINT_BYTES: usize = 4 * 32_000;
+/// Told Chinese, Whisper writes traditional or simplified characters as it likes; a prompt in
+/// simplified ones keeps it to those.
+pub const ZH_PROMPT: &str = "以下是普通话的句子，使用简体中文。";
 
-/// The words in a WAV recording. `lang`: an ISO-639-1 hint for a short one; else whisper.cpp listens for it.
-pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Result<String, &'static str> {
+/// What a recording said, and the language it was in (as given, or as Whisper heard it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    pub text: String,
+    pub lang: Option<String>,
+}
+
+/// The words in a WAV recording, written in the language spoken, never translated. `lang`: the
+/// language the person chose, or the one heard earlier in the same recording; else whisper.cpp listens for it.
+pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Result<Heard, &'static str> {
     let cli = cli(data_dir).ok_or("Dictation was removed from kwant's computer. Install it again in Apps & accounts.")?;
     // Not there when dictation was installed before kwant used it
     let vad = Some(vad(data_dir)).filter(|p| p.is_file());
     let model = model(data_dir);
+    let mut vad = vad;
     let mut out = run(&cli, &model, vad.as_deref(), wav, lang).await;
     if let (Err(e), Some(_)) = (&out, &vad) {
         // An older whisper-cli or a damaged VAD: dictation as before kwant used one
         tracing::warn!(error = %e, "whisper-cli failed with the VAD; trying without it");
+        vad = None;
         out = run(&cli, &model, None, wav, lang).await;
+    }
+    // Heard as Chinese: once more, told so, for simplified characters
+    if lang.is_none() && out.as_ref().is_ok_and(|h| h.lang.as_deref() == Some("zh")) {
+        out = run(&cli, &model, vad.as_deref(), wav, Some("zh")).await;
     }
     out.map_err(|e| {
         tracing::warn!(error = %e, "whisper-cli failed");
@@ -214,10 +237,10 @@ pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Resu
     })
 }
 
-async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Option<&str>) -> Result<String, String> {
-    // Told the wrong language Whisper translates, and people don't always speak their browser's. So the hint
-    // only counts for a recording too short for Whisper to tell
-    let lang = lang.filter(|l| wav.len() < HINT_BYTES && LANGS.contains(&format!(" {l} "))).unwrap_or("auto");
+async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Option<&str>) -> Result<Heard, String> {
+    // Told the wrong language Whisper translates into it, so only the person's choice or what Whisper
+    // heard itself is given, never a guess such as the browser's language
+    let lang = lang.filter(|l| LANGS.contains(&format!(" {l} "))).unwrap_or("auto");
     let mut cmd = tokio::process::Command::new(cli);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -225,14 +248,18 @@ async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Opt
         // A second on each side of a voice stays: with whisper.cpp's own 30 ms a first word can get lost
         cmd.arg("--vad").arg("-vm").arg(vad).args(["-vsd", "1000", "-vp", "1000"]);
     }
+    if lang == "zh" {
+        cmd.args(["--prompt", ZH_PROMPT]);
+    }
     let mut child = cmd
         .arg("-m")
         .arg(model)
         // Only the words, no "[music]". With the recording on stdin, whisper.cpp makes stdout its output
         // file and stops printing the words there, so -otxt asks for them, without times. Not -nt: it
         // makes Whisper jump 30 s ahead after each stretch, and what was said in between is lost.
-        // -mc 0: a mistake in one stretch doesn't carry over into the next
-        .args(["-l", lang, "-mc", "0", "-np", "-sns", "-otxt", "-f", "-"])
+        // -mc 0: a mistake in one stretch doesn't carry over into the next. No -np: it also hides the
+        // language Whisper heard, which the rest of the recording keeps
+        .args(["-l", lang, "-mc", "0", "-sns", "-otxt", "-f", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -261,7 +288,16 @@ async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Opt
     }
     // One line per stretch of speech. A cough or a clock's tick comes back as "..."
     let text = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
-    Ok(if text.contains(char::is_alphanumeric) { text } else { String::new() })
+    let text = if text.contains(char::is_alphanumeric) { text } else { String::new() };
+    let heard = if lang == "auto" { heard_lang(&err) } else { Some(lang.to_string()) };
+    Ok(Heard { text, lang: heard })
+}
+
+/// The language whisper.cpp says it heard: "…: auto-detected language: it (p = 0.98)".
+fn heard_lang(stderr: &str) -> Option<String> {
+    let (_, rest) = stderr.split_once("auto-detected language: ")?;
+    let code: String = rest.chars().take_while(char::is_ascii_lowercase).collect();
+    LANGS.contains(&format!(" {code} ")).then_some(code)
 }
 
 /// A second of silence as 16 kHz mono 16-bit WAV.
@@ -294,9 +330,17 @@ mod tests {
         let (model, vad) = (tmp.path().join("model"), tmp.path().join("vad.bin"));
         std::fs::write(&model, b"m").unwrap();
         std::fs::write(&vad, b"v").unwrap();
-        assert_eq!(run(&cli, &model, None, &silence(), None).await, Ok("words".into()));
+        assert_eq!(run(&cli, &model, None, &silence(), None).await.map(|h| h.text), Ok("words".into()));
         assert!(run(&cli, &model, Some(&vad), &silence(), None).await.unwrap_err().contains("unknown argument"));
         assert!(!try_vad(&cli, &model, &vad, &|_| {}).await);
         assert!(!vad.exists(), "the VAD a whisper-cli refuses is removed");
+    }
+
+    #[test]
+    fn the_language_heard_is_read_from_whisper_cpp() {
+        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: it (p = 0.981)\n").as_deref(), Some("it"));
+        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: zh (p = 0.7)").as_deref(), Some("zh"));
+        assert_eq!(heard_lang("nothing here"), None);
+        assert_eq!(heard_lang("auto-detected language: xx (p = 1)"), None);
     }
 }

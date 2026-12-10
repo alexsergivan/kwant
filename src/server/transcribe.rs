@@ -24,6 +24,7 @@
 //! The key never appears in an answer or a log line, and neither does OpenAI's own error text
 //! (its 401 quotes part of the key).
 
+use crate::whisper::Heard;
 use super::openai_key::{self, NoKey};
 use super::AppState;
 use crate::db::spaces::SpaceId;
@@ -291,14 +292,15 @@ pub async fn transcribe(
     };
     let size = audio.len();
     match send(&source, audio, file_name, lang.as_deref()).await {
-        Ok((text, model)) => {
+        Ok((heard, model)) => {
             // While the person speaks, a local recording comes here about once a second
             if local {
                 tracing::debug!(space = %space, bytes = size, model, "dictation transcribed");
             } else {
                 tracing::info!(space = %space, bytes = size, model, "dictation transcribed");
             }
-            Json(json!({"text": text, "source": source.name()})).into_response()
+            // The language the rest of the recording keeps (the person's choice, or what Whisper heard)
+            Json(json!({"text": heard.text, "lang": heard.lang, "source": source.name()})).into_response()
         }
         Err(why) => {
             tracing::warn!(space = %space, bytes = size, why, "dictation failed");
@@ -350,16 +352,17 @@ fn too_large() -> Response {
 /// Sends the recording with [`MODEL`], then [`FALLBACK_MODEL`] if OpenAI says the first doesn't
 /// exist; or turns it into text here. `Ok((text, model))`, or a plain reason that never has the key
 /// or OpenAI's own words.
-pub async fn send(source: &TranscribeSource, audio: Bytes, file_name: &str, lang: Option<&str>) -> Result<(String, &'static str), &'static str> {
+pub async fn send(source: &TranscribeSource, audio: Bytes, file_name: &str, lang: Option<&str>) -> Result<(Heard, &'static str), &'static str> {
     if let TranscribeSource::Local { data_dir } = source {
-        return crate::whisper::transcribe(data_dir, &audio, lang).await.map(|text| (text, "whisper-base"));
+        return crate::whisper::transcribe(data_dir, &audio, lang).await.map(|heard| (heard, "whisper-base"));
     }
+    let heard = |text: String| Heard { text, lang: lang.map(str::to_string) };
     match send_one(source, &audio, file_name, lang, MODEL).await.and_then(plain_text) {
         Err(Upstream::ModelMissing) => match send_one(source, &audio, file_name, lang, FALLBACK_MODEL).await.and_then(plain_text) {
-            Ok(text) => Ok((text, FALLBACK_MODEL)),
+            Ok(text) => Ok((heard(text), FALLBACK_MODEL)),
             Err(e) => Err(e.why()),
         },
-        Ok(text) => Ok((text, MODEL)),
+        Ok(text) => Ok((heard(text), MODEL)),
         Err(e) => Err(e.why()),
     }
 }
@@ -443,6 +446,9 @@ fn multipart(boundary: &str, audio: &Bytes, file_name: &str, lang: Option<&str>,
     }
     if let Some(l) = lang {
         field("language", l);
+        if l == "zh" {
+            field("prompt", crate::whisper::ZH_PROMPT);
+        }
     }
     head.push_str(&format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"

@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab comes next) (#1598)
 
 ### Fixed
+- **Dictation writes what you say in the language you say it, never translated.** The mic sent your browser's language, and Whisper, told another language than the one spoken, translated into it. Now you can pick the language in Settings › Apps & accounts › Dictation (English, Deutsch, Français, Español, Italiano, Русский, Polski, Português, Nederlands, 简体中文, 日本語), or leave it to Whisper, and the language it hears holds for the rest of the recording. Chinese is written in simplified characters
 - Dictation on kwant's computer hears which language you speak from 4 seconds on. Before, speaking another language than your browser's gave a translation
 - Dictation on kwant's computer no longer makes up words in silence or background noise, and long dictations no longer lose sentences. If you installed it before, install it again to leave out the silence. With an older whisper-cli that has no VAD, dictation works as before
 - Linux app: dictation can use the microphone, for the kwant on this computer

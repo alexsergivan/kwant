@@ -688,8 +688,18 @@ async fn dictation_on_this_computer_beats_the_key_until_it_is_removed() {
     let before = files(tmp.path());
     let (code, v) = call(&app, audio_post(DEF, "?lang=IT", "audio/wav", vec![1; 300_000])).await;
     assert_eq!(code, StatusCode::OK, "{v}");
-    // Over 4 seconds Whisper hears the language itself: the browser's may not be the one spoken
-    assert_eq!(v, json!({"text": "got 300000 bytes -l auto -mc 0 -np -sns -otxt -f -", "source": "local"}));
+    // The language the person chose holds for any length: Whisper told another one would translate
+    assert_eq!(v, json!({"text": "got 300000 bytes -l it -mc 0 -sns -otxt -f -", "lang": "it", "source": "local"}));
+    // No language: Whisper listens for it, and says which it heard, for the rest of the recording
+    fake_whisper(tmp.path(), r#"cat >/dev/null; echo 'whisper_full_with_state: auto-detected language: de (p = 0.97)' >&2; echo ' Guten Tag.'"#);
+    let (_, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 300_000])).await;
+    assert_eq!(v, json!({"text": "Guten Tag.", "lang": "de", "source": "local"}));
+    // Heard as Chinese: asked again in Chinese, with the prompt for simplified characters
+    fake_whisper(tmp.path(), r#"cat >/dev/null; case " $* " in *" -l zh "*) echo " $*";; *) echo 'auto-detected language: zh (p = 0.9)' >&2; echo ' 繁體';; esac"#);
+    let (_, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 10])).await;
+    assert!(v["text"].as_str().unwrap().contains(&format!("--prompt {}", kwnt::whisper::ZH_PROMPT)), "{v}");
+    assert_eq!(v["lang"], "zh");
+    fake_whisper(tmp.path(), r#"n=$(wc -c); echo; echo "  got $n bytes "; shift 2; echo " $*""#);
     let (_, v) = call(&app, audio_post(DEF, "?lang=IT", "audio/wav", vec![1; 10])).await;
     assert!(v["text"].as_str().unwrap().contains("-l it"), "{v}");
     // whisper.cpp stops on a code it doesn't know, such as a Norwegian browser's nb

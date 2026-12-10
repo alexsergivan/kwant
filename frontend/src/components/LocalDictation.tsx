@@ -2,7 +2,7 @@
 // too, and its card in Settings › This space › Apps & accounts.
 import React, { useEffect, useReducer, useState } from 'react';
 import { personFetch } from '../auth';
-import { cachedAvailability, getAvailability, onDictationChange, refreshDictation } from '../dictation';
+import { DICTATION_LANGS, cachedAvailability, dictationLang, getAvailability, onDictationChange, refreshDictation, setDictationLang } from '../dictation';
 import { EngineInstall } from './EngineInstall';
 
 const DOCS = 'https://github.com/alexsergivan/kwant/blob/main/docs/dictation.md#on-this-computer';
@@ -37,6 +37,7 @@ export const LocalDictationSetting: React.FC<{ spaceId: string }> = ({ spaceId }
   const [, changed] = useReducer((x: number) => x + 1, 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lang, setLang] = useState(() => dictationLang() ?? 'auto');
   useEffect(() => onDictationChange(changed), []);
   useEffect(() => void getAvailability(spaceId), [spaceId]);
   const now = cachedAvailability(spaceId);
@@ -56,6 +57,29 @@ export const LocalDictationSetting: React.FC<{ spaceId: string }> = ({ spaceId }
       <h4 id="kw-local-dictation" className="m-0 text-meta font-medium text-zinc-200">
         Dictation
       </h4>
+      {now.available && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="kw-dictation-lang" className="text-meta text-zinc-400">
+            Language you speak
+          </label>
+          <select
+            id="kw-dictation-lang"
+            value={lang}
+            onChange={(e) => {
+              setLang(e.target.value);
+              setDictationLang(e.target.value);
+            }}
+            className="kw-focus min-h-[28px] rounded-md border border-zinc-700 bg-zinc-900 px-2 text-meta text-zinc-200"
+          >
+            {DICTATION_LANGS.map(([code, name]) => (
+              <option key={code} value={code}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <p className="m-0 w-full text-meta text-zinc-500">The words are written in this language, never translated. In this browser, for every space.</p>
+        </div>
+      )}
       {now.source === 'local' ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="m-0 text-meta text-zinc-400">The mic uses Whisper on the computer kwant runs on, in every space.</p>

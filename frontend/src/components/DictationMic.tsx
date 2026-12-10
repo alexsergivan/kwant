@@ -22,7 +22,8 @@ import {
   clock,
   getAvailability,
   insertDictated,
-  langHint,
+  dictationLang,
+  LANG_LOCK_BYTES,
   micErrorText,
   micHidden,
   micVisible,
@@ -130,6 +131,8 @@ export function useDictation(o: DictationOptions): Dictation {
   const recRef = useRef<Rec | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const blobRef = useRef<{ blob: Blob; seconds: number } | null>(null);
+  /** The recording's language: the person's choice, else the one Whisper heard in it so far. */
+  const langRef = useRef<string | null>(null);
   const insertAtRef = useRef(0);
   const genRef = useRef(0);
   const phaseRef = useRef<DictPhase>('idle');
@@ -230,7 +233,7 @@ export function useDictation(o: DictationOptions): Dictation {
     setLine({ kind: 'transcribing', seconds });
     let r;
     try {
-      r = await transcribe(sid, blob, langHint(typeof navigator === 'undefined' ? null : navigator.language), abort.signal);
+      r = await transcribe(sid, blob, langRef.current, abort.signal);
     } catch {
       return; // cancelled
     }
@@ -291,8 +294,12 @@ export function useDictation(o: DictationOptions): Dictation {
       if (recRef.current !== rec || pcm.length === sent) continue;
       sent = pcm.length;
       try {
-        const r = await transcribe(sid, wavBlob(pcm.slice(-LIVE_PIECES)), langHint(navigator.language), rec.live.signal);
-        if (recRef.current === rec && r.ok && r.text.trim()) setHeard((sent > LIVE_PIECES ? '… ' : '') + r.text.trim());
+        const piece = wavBlob(pcm.slice(-LIVE_PIECES));
+        const r = await transcribe(sid, piece, langRef.current, rec.live.signal);
+        if (recRef.current !== rec || !r.ok) continue;
+        // Heard in a long enough piece, the language holds for the rest, the final text too
+        if (!langRef.current && r.lang && piece.size >= LANG_LOCK_BYTES) langRef.current = r.lang;
+        if (r.text.trim()) setHeard((sent > LIVE_PIECES ? '… ' : '') + r.text.trim());
       } catch {
         return; // stopped
       }
@@ -308,6 +315,7 @@ export function useDictation(o: DictationOptions): Dictation {
     const v = valueRef.current;
     insertAtRef.current = ta && touchedRef.current ? Math.min(ta.selectionEnd ?? v.length, v.length) : v.length;
     const gen = ++genRef.current;
+    langRef.current = dictationLang();
     setPhase('asking');
     setLine({ kind: 'asking' });
     let stream: MediaStream;
