@@ -3098,6 +3098,10 @@ async fn run_kwant_turn_inner(
     tag: &crate::drivers::events::TurnTag,
 ) -> Result<String, String> {
     let state = &scope.state;
+    // Away P1a: a moved space's bots take turns on the server, never here as well
+    if let Ok(Some(to)) = state.db.space_moved_to(&SpaceId::new(&target_kwant.space_id)).await {
+        return Err(format!("This space runs on {} now, so this bot doesn't start turns here.", to.server_url));
+    }
     let event_broadcast = TurnEvents {
         sender: state.event_sender.clone(),
         tag: tag.clone(),
@@ -4638,6 +4642,17 @@ pub async fn send_chat(
         ],
     };
     if let Err(r) = super::spaces::ids_guard(&state, query.as_deref(), &rows).await {
+        return r;
+    }
+    // Away P1a: a space moved to a server runs there; nothing new starts in the copy here
+    let space = match payload.thread_id.as_deref() {
+        Some(t) => state.db.space_of_thread(t).await.map(|s| s.unwrap_or_else(SpaceId::default_space)),
+        None => chat_space(&state, &payload).await,
+    };
+    if let Some(r) = match space {
+        Ok(s) => super::space_move::refuse_if_moved(&state, &s).await,
+        Err(e) => Some(db_error(&e, "")),
+    } {
         return r;
     }
     if let Err((status, msg)) = super::reactions::check_reply_target(&state, &payload).await {
