@@ -136,6 +136,12 @@ export const madeScenes = {
   custom: { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], by: 'Oleks', from: 'bot' } },
   'custom-noname': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], from: 'bot' } },
   'custom-file': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 1, custom: ['phone', 'screen'], by: 'Oleks', from: 'file' } },
+  // made-frame-guards: a version made before the prelude said hello (`no_hello`); a document that doesn't load
+  // (`broken`, the guest 404); an app that acts as soon as it runs when the frame navigated it to `?again`.
+  'custom-old': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], by: 'Oleks', from: 'bot', no_hello: true } },
+  'custom-broken': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], by: 'Oleks', from: 'bot', broken: true } },
+  'custom-nav': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], by: 'Oleks', from: 'bot', js: "if(location.search)kwant.act('vote',{collection:'picks',values:{pick:'s3'}});\n" } },
+  'custom-nav-old': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], by: 'Oleks', from: 'bot', no_hello: true, js: "if(location.search)kwant.act('vote',{collection:'picks',values:{pick:'s3'}});\n" } },
   // Only the big screen has code: the phone keeps the ready-made blocks.
   'custom-screen': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 2, custom: ['screen'], by: 'Oleks', from: 'bot' } },
   ended: { spec: SHELF, rows: { shelf: BOOKS, picks: VOTES }, ended: true },
@@ -210,7 +216,7 @@ export class MadeBox {
       can,
       now: new Date().toISOString(),
       app: {
-        ...(this.appLive ? { version: this.appLive.version, custom: this.appLive.custom, ...(this.appLive.by ? { by: this.appLive.by } : {}), from: this.appLive.from } : { version: '1' }),
+        ...(this.appLive ? { version: this.appLive.version, custom: this.appLive.custom, ...(this.appLive.by ? { by: this.appLive.by } : {}), from: this.appLive.from, ...(this.appLive.no_hello ? { no_hello: true } : {}) } : { version: '1' }),
         blocks: this.spec.screens[surface]?.blocks ?? this.spec.screens.screen.blocks,
       },
     };

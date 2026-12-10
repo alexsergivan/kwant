@@ -349,6 +349,8 @@ fn demo_reduce_motion() -> bool {
 
 fn main() {
     fix_path();
+    #[cfg(target_os = "linux")]
+    fix_nvidia_wayland();
     if std::env::args().any(|a| a == "--check") {
         std::process::exit(check());
     }
@@ -550,6 +552,17 @@ fn fix_path() {
     let appdata = std::env::var("APPDATA").unwrap_or_default();
     let home = dirs::home_dir().unwrap_or_default();
     std::env::set_var("PATH", startup::windows_path(&current, &appdata, &home.display().to_string()));
+}
+
+/// With NVIDIA's driver on Wayland, a recent WebKitGTK ends the app at start ("Error 71 (Protocol error)
+/// dispatching to Wayland display"). Without the driver's explicit sync it runs, still on the GPU.
+/// Runs before any thread exists, like [`fix_path`]. A value the person set stays.
+#[cfg(target_os = "linux")]
+fn fix_nvidia_wayland() {
+    const VAR: &str = "__NV_DISABLE_EXPLICIT_SYNC";
+    if std::path::Path::new("/proc/driver/nvidia/version").exists() && std::env::var_os(VAR).is_none() {
+        std::env::set_var(VAR, "1");
+    }
 }
 
 /// Starts kwant on its own runtime thread; the returned handle stops it.
@@ -850,6 +863,15 @@ fn make_window<R: Runtime>(app: &AppHandle<R>, place: &Place, goto: Goto, visibl
     // Ctrl+Shift+O opens the place picker (macOS has the Window menu's ⌘⇧O)
     #[cfg(not(target_os = "macos"))]
     let builder = builder.initialization_script(switcher::SHORTCUT_SCRIPT);
+    // Dictation: WebKitGTK refuses the microphone unless the app answers. Only for the kwant on this
+    // computer: there is no prompt here, so a server's page doesn't get it.
+    #[cfg(target_os = "linux")]
+    let this_computer = matches!(place, Place::ThisMac);
+    #[cfg(target_os = "linux")]
+    let builder = builder.on_permission_request(move |_, kind| match kind {
+        tauri::webview::PermissionKind::Microphone if this_computer => tauri::webview::PermissionResponse::Allow,
+        _ => tauri::webview::PermissionResponse::Default,
+    });
     let window = match builder
         .title(title)
         .visible(visible)
