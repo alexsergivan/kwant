@@ -1,6 +1,6 @@
 // team-needs-you-closed-chip (brief: autonomy/team-needs-you-closed-chip/brief.md; server contract #1901): a sign-in
 // step kwnt closed for the person (another step's Done for the same site, or the page check) reads quietly in the
-// past tense, "Closed: signed in for EpisodeLead at 9:01 AM", on the card and as kwnt's chat line. Never the green
+// past tense, "Closed: you signed in for EpisodeLead at 9:01 AM", on the card and as kwnt's chat line. Never the green
 // "Done. <bot> is carrying on" and never a new ask. Without closed_reason nothing changes.
 process.env.TZ = 'UTC';
 import assert from 'node:assert/strict';
@@ -28,11 +28,13 @@ const rec = (over = {}) => ({
   created_at: '2026-12-09T08:50:00Z', closed_at: null, ...over,
 });
 const props = (over = {}) => ({ meta: h.parseHumanStepMeta(meta()), messageId: 'm1', kwantName: 'Writer', waiting: false, onOpenBrowser: () => {}, onDone: async () => {}, onSkip: async () => {}, ...over });
-const closedLive = rec({ status: 'done', closed_at: AT, closed_reason: 'Signed in for EpisodeLead' });
+const closedLive = rec({ status: 'done', closed_at: AT, closed_reason: 'You signed in for EpisodeLead' });
 
 test('the line: the server reason read on after "Closed:", with the time in the person\'s zone', () => {
   assert.equal(h.closedReasonLine('Signed in for EpisodeLead', AT, NOW, 'en-US'), 'Closed: signed in for EpisodeLead at 9:01\u00a0AM.');
   assert.equal(h.closedReasonLine('Signed in for EpisodeLead', AT, NOW, 'en-GB'), 'Closed: signed in for EpisodeLead at 09:01.');
+  // #1901's wording (src/server/human_steps.rs:982): the person did it, so "You" is lowered after "Closed:".
+  assert.equal(h.closedReasonLine('You signed in for EpisodeLead', AT, NOW, 'en-US'), 'Closed: you signed in for EpisodeLead at 9:01\u00a0AM.');
   assert.equal(h.closedReasonLine("The sign-in page is gone in Writer's browser", AT, NOW, 'en-US'), "Closed: the sign-in page is gone in Writer's browser at 9:01\u00a0AM.");
   // another day says the day; no time at all just drops "at"
   assert.equal(h.closedReasonLine('Signed in for EpisodeLead', '2026-12-08T22:10:00Z', NOW, 'en-US'), 'Closed: signed in for EpisodeLead on Dec 8 at 10:10\u00a0PM.');
@@ -45,23 +47,23 @@ test('the line: the server reason read on after "Closed:", with the time in the 
 test('the live record and kwnt\'s chat line carry the reason onto the card; the person\'s own Done never does', () => {
   const v = h.humanStepView(h.parseHumanStepMeta(meta()), closedLive);
   assert.equal(v.status, 'done');
-  assert.equal(v.closed_reason, 'Signed in for EpisodeLead');
+  assert.equal(v.closed_reason, 'You signed in for EpisodeLead');
   assert.equal(v.closed_at, AT);
   assert.equal(h.humanStepView(h.parseHumanStepMeta(meta()), rec({ status: 'done', closed_at: AT })).closed_reason, null);
 
-  const note = h.parseHumanStepClosedNote(JSON.stringify({ kind: 'human_step_reply', human_step_id: 'hs1', status: 'done', closed_reason: 'Signed in for EpisodeLead', closed_at: AT, closed_by_step: 'hs0', closed_by_kwant: 'lead' }));
-  assert.deepEqual(note, { human_step_id: 'hs1', closed_reason: 'Signed in for EpisodeLead', closed_at: AT });
+  const note = h.parseHumanStepClosedNote(JSON.stringify({ kind: 'human_step_reply', human_step_id: 'hs1', status: 'done', closed_reason: 'You signed in for EpisodeLead', closed_at: AT, closed_by_step: 'hs0', closed_by_kwant: 'lead' }));
+  assert.deepEqual(note, { human_step_id: 'hs1', closed_reason: 'You signed in for EpisodeLead', closed_at: AT });
   assert.equal(h.parseHumanStepClosedNote({ kind: 'human_step_reply', human_step_id: 'hs1', status: 'done' }), null, 'the person\'s Done has no reason');
   assert.equal(h.parseHumanStepClosedNote({ kind: 'human_step', human_step_id: 'hs1', closed_reason: 'x' }), null);
   const withNote = h.withClosedNote(h.parseHumanStepMeta(meta({ status: 'done' })), note);
-  assert.equal(withNote.closed_reason, 'Signed in for EpisodeLead');
+  assert.equal(withNote.closed_reason, 'You signed in for EpisodeLead');
   assert.equal(h.withClosedNote(h.parseHumanStepMeta(meta({ human_step_id: 'other' })), note).closed_reason, null, 'another step\'s note is ignored');
 });
 
 test('card: done with closed_reason reads quietly in the past tense with the time, not the green Done', () => {
   const html = ui.render(props({ live: closedLive }));
   assert.match(html, /data-hs-closed-for/);
-  assert.match(html, /Closed: signed in for EpisodeLead (at|on) /);
+  assert.match(html, /Closed: you signed in for EpisodeLead (at|on) /);
   assert.match(html, /9:01/);
   assert.doesNotMatch(html, /Done\. Writer is carrying on/);
   assert.doesNotMatch(html, /text-ok/, 'no green');
@@ -110,8 +112,8 @@ const chat = (extra) => [
   { id: 'm1', sender_role: 'kwant', sender_id: 'Writer', text: 'Sign in needed', created_at: '2026-12-09T08:50:00Z', tokens_used: 0, meta: JSON.stringify(meta({ status: 'done' })) },
   ...extra,
 ];
-const kwntLine = { id: 's1', sender_role: 'system', sender_id: 'kwnt', text: 'Signed in for EpisodeLead', created_at: AT, tokens_used: 0,
-  meta: JSON.stringify({ kind: 'human_step_reply', human_step_id: 'hs1', status: 'done', closed_reason: 'Signed in for EpisodeLead', closed_at: AT, closed_by_step: 'hs0', closed_by_kwant: 'lead' }) };
+const kwntLine = { id: 's1', sender_role: 'system', sender_id: 'kwnt', text: 'You signed in for EpisodeLead', created_at: AT, tokens_used: 0,
+  meta: JSON.stringify({ kind: 'human_step_reply', human_step_id: 'hs1', status: 'done', closed_reason: 'You signed in for EpisodeLead', closed_at: AT, closed_by_step: 'hs0', closed_by_kwant: 'lead' }) };
 
 function mount(messages) {
   const host = document.createElement('div');
@@ -130,8 +132,8 @@ test('chat: right under its own card, kwnt\'s line adds nothing; the card says i
   assert.equal(host.querySelectorAll('[data-hs-closed-note]').length, 0, 'no second line under the card');
   assert.equal(host.querySelectorAll('[data-system-notice]').length, 0, 'and no plain notice either');
   const card = host.querySelector('section[data-message-id="m1"]');
-  assert.match(card.querySelector('[data-hs-closed-for]').textContent, /Closed: signed in for EpisodeLead (at|on) .*9:01/, 'the card reads the reason from kwnt\'s line');
-  assert.equal(host.textContent.match(/Closed: signed in for EpisodeLead/g).length, 1);
+  assert.match(card.querySelector('[data-hs-closed-for]').textContent, /Closed: you signed in for EpisodeLead (at|on) .*9:01/, 'the card reads the reason from kwnt\'s line');
+  assert.equal(host.textContent.match(/Closed: you signed in for EpisodeLead/g).length, 1);
   done();
 });
 
@@ -141,7 +143,7 @@ test('chat: kwnt\'s closed line further down renders once as the quiet line; the
   const notes = host.querySelectorAll('[data-hs-closed-note]');
   assert.equal(notes.length, 1, 'one quiet line for kwnt\'s message');
   assert.equal(notes[0].getAttribute('data-message-id'), 's1');
-  assert.match(notes[0].textContent, /^\s*Closed: signed in for EpisodeLead (at|on) .*9:01/);
+  assert.match(notes[0].textContent, /^\s*Closed: you signed in for EpisodeLead (at|on) .*9:01/);
   assert.equal(host.querySelectorAll('[data-system-notice]').length, 0, 'not the plain notice');
   assert.equal(host.querySelectorAll('section[aria-labelledby]').length, 1, 'only the original card is a card');
   const card = host.querySelector('section[data-message-id="m1"]');
