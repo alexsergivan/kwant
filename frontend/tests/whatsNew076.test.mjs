@@ -110,19 +110,20 @@ test('All changes is only that version’s CHANGELOG section', () => {
 // ---------- show once: the rules ----------
 
 test('show-once: an upgrade (a newer version than this device saw) shows it', () => {
-  assert.equal(s.decideOnLoad('0.7.5', '0.7.6', null), 'show', "doesn't wait on the account check");
-  assert.equal(s.decideOnLoad('0.7.5', '0.7.6', false), 'show');
+  assert.equal(s.decideOnLoad('0.7.5', '0.7.6', null), 'show', "doesn't wait on the first-version check");
+  assert.equal(s.decideOnLoad('0.7.5', '0.7.6', '0.7.6'), 'show');
 });
 
-test('show-once: a brand-new person never sees it; the version is recorded silently', () => {
-  assert.equal(s.decideOnLoad(null, '0.7.6', false), 'record');
+test('show-once: a brand-new install never sees it; the version is recorded silently', () => {
+  assert.equal(s.decideOnLoad(null, '0.7.6', '0.7.6'), 'record', 'first version matches the newest bundled entry');
+  assert.equal(s.decideOnLoad(null, '0.7.6', '0.7.7'), 'record', 'first version is even newer');
   const store = memStore();
   s.markSeen('0.7.6', store);
-  assert.equal(s.decideOnLoad(s.seenVersion(store), '0.7.6', true), 'none', 'and not later either');
+  assert.equal(s.decideOnLoad(s.seenVersion(store), '0.7.6', '0.7.5'), 'none', 'and not later either');
 });
 
-test('show-once: an existing person with no key yet (upgrading from 0.7.5) does see it', () => {
-  assert.equal(s.decideOnLoad(null, '0.7.6', true), 'show');
+test('show-once: an install whose first version predates the newest bundled entry does see it', () => {
+  assert.equal(s.decideOnLoad(null, '0.7.6', '0.7.5'), 'show');
   assert.equal(s.decideOnLoad(null, '0.7.6', null), 'wait', 'until the space has loaded');
 });
 
@@ -130,11 +131,11 @@ test('show-once: once per version, per device; the stored version never moves ba
   const store = memStore();
   s.markSeen('0.7.6', store);
   assert.equal(store.m.get('kwant:whatsnew:seen'), '0.7.6');
-  assert.equal(s.decideOnLoad(s.seenVersion(store), '0.7.6', true), 'none');
+  assert.equal(s.decideOnLoad(s.seenVersion(store), '0.7.6', '0.7.5'), 'none');
   s.markSeen('0.7.5', store);
   assert.equal(store.m.get('kwant:whatsnew:seen'), '0.7.6', 'an older tab cannot reset it');
-  assert.equal(s.decideOnLoad(s.seenVersion(store), '0.7.7', true), 'show', 'the next version shows again');
-  assert.equal(s.decideOnLoad('0.7.6', null, true), 'none', 'nothing bundled');
+  assert.equal(s.decideOnLoad(s.seenVersion(store), '0.7.7', '0.7.5'), 'show', 'the next version shows again');
+  assert.equal(s.decideOnLoad('0.7.6', null, '0.7.5'), 'none', 'nothing bundled');
 });
 
 test('otherDialogOpen sees modals, alerts and open <dialog>s, but not the sheet itself', () => {
@@ -178,32 +179,32 @@ const click = async (el) => {
 
 test('host: an upgrade shows "What’s new in kwant 0.7.6" once, "Updated from 0.7.5", and stores the version', async () => {
   localStorage.setItem(ui.SEEN_KEY, '0.7.5');
-  await host({ established: null });
+  await host({ firstVersion: null });
   assert.equal(sheet()?.querySelector('h2')?.textContent, 'What’s new in kwant 0.7.6');
   assert.match(document.querySelector('[data-whats-new-eyebrow]').textContent, /^Updated from 0\.7\.5 · Nov 14$/);
   assert.equal(localStorage.getItem(ui.SEEN_KEY), '0.7.6');
   assert.equal(document.activeElement, sheet(), 'focus moves into the sheet');
   await click(document.querySelector('[data-whats-new-done]'));
   assert.equal(sheet(), null, 'Got it closes it');
-  await host({ established: true });
+  await host({ firstVersion: '0.7.5' });
   assert.equal(sheet(), null, 'and the next load shows nothing');
 });
 
-test('host: a brand-new person never sees it, and the version is recorded', async () => {
-  const render = await host({ established: null });
+test('host: a brand-new install never sees it, and the version is recorded', async () => {
+  const render = await host({ firstVersion: null });
   assert.equal(sheet(), null, 'waits while unknown');
   assert.equal(localStorage.getItem(ui.SEEN_KEY), null);
-  await render({ established: false });
+  await render({ firstVersion: '0.7.6' });
   assert.equal(sheet(), null);
   assert.equal(localStorage.getItem(ui.SEEN_KEY), '0.7.6');
-  await render({ established: true });
-  assert.equal(sheet(), null, 'adding an account later does not bring it up');
+  await render({ firstVersion: '0.7.5' });
+  assert.equal(sheet(), null, 'a first version from before this binary does not bring it up once recorded');
 });
 
-test('host: an existing person with no key sees it, with "Updated" and no earlier version named', async () => {
-  const render = await host({ established: null });
+test('host: an install whose first version predates the newest entry sees it, with "Updated" and no earlier version named', async () => {
+  const render = await host({ firstVersion: null });
   assert.equal(sheet(), null);
-  await render({ established: true });
+  await render({ firstVersion: '0.7.5' });
   assert.ok(sheet());
   assert.match(document.querySelector('[data-whats-new-eyebrow]').textContent, /^Updated · Nov 14$/);
 });
@@ -214,7 +215,7 @@ test('host: waits while another dialog is open, then opens when it closes', asyn
   other.setAttribute('role', 'dialog');
   other.setAttribute('aria-modal', 'true');
   document.body.append(other);
-  await host({ established: true });
+  await host({ firstVersion: '0.7.5' });
   assert.equal(sheet(), null, 'not on top of a dialog');
   assert.equal(localStorage.getItem(ui.SEEN_KEY), '0.7.5', 'not counted as seen yet');
   const alert = document.createElement('div');
@@ -232,7 +233,7 @@ test('host: waits while another dialog is open, then opens when it closes', asyn
 test('host: the banner and Settings open a version by hand; Show me opens the place and closes the sheet', async () => {
   localStorage.setItem(ui.SEEN_KEY, '0.7.6');
   const opened = [];
-  await host({ established: true, onOpen: (v) => opened.push(v) });
+  await host({ firstVersion: '0.7.5', onOpen: (v) => opened.push(v) });
   assert.equal(sheet(), null);
   await act(async () => ui.openWhatsNew('0.7.5'));
   await settle();
@@ -330,7 +331,7 @@ test('Settings › kwant: What’s new in the running version opens its sheet; a
   assert.match(html, /All releases on GitHub/);
 
   localStorage.setItem(ui.SEEN_KEY, '0.7.6');
-  await host({ established: true });
+  await host({ firstVersion: '0.7.5' });
   const el = document.createElement('div');
   document.body.append(el);
   const root = createRoot(el);
