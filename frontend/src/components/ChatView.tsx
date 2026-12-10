@@ -19,7 +19,7 @@ import { agentSenderLabel, messageAbout, otherSenderLabel, senderLetter } from '
 import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash, PanelRight } from 'lucide-react';
 import { ModernAvatar, creatureFor, useKwantWorking, useModelBadge } from './ModernAvatar';
 import { StatusLine } from './StatusLine';
-import { statusLineText, type StatusLineValue } from '../statusLine';
+import { statusLineText, type CardLine, type StatusLineValue } from '../statusLine';
 import { replyThreadStyle } from './replyThread';
 import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
@@ -502,6 +502,8 @@ export interface ChatViewProps {
   onSendToOtherBot?: (question: ChatMessage, kwantId: string) => Promise<string | void>;
   /** Opens Space settings → Accounts; turns a "nothing can run" reply into a card with a button. */
   onOpenAccounts?: () => void;
+  /** team-card-says-why: each bot's rank 2 / rank 4 attention line (cardLines), for the team home's Stuck and Done cards. */
+  cardLines?: Record<string, CardLine>;
   /** The space's real id (spc_…): the dictation mic asks it whether it can turn speech into text. */
   spaceId?: string;
   /** A short notice at the corner of the window (dictation stopped because you left the chat). */
@@ -816,6 +818,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   rerouteTargets = NO_REROUTE_TARGETS,
   onSendToOtherBot,
   onOpenAccounts,
+  cardLines,
   spaceId,
   onToast,
   onOpenRoutineHistory,
@@ -2736,15 +2739,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   : undefined
               }
             >
-              {/* What the reply did: "12 steps · 41s", opening to the steps (tool calls go inside) */}
+              {/* What the reply did: "12 steps · 41s", opening to the steps; each tool call opens inside its step (#1810) */}
               {savedActivity && (
-                <SavedActivityList activity={savedActivity} idBase={`act-${msg.id}`} openRequest={detailsAsk[msg.id]} focusStep={outcome?.stepId ?? null} who={displayName}>
-                  {msg.tool_calls && (
-                    <div className="border-t border-zinc-800/60 p-2">
-                      <ToolCallsList raw={msg.tool_calls} />
-                    </div>
-                  )}
-                </SavedActivityList>
+                <SavedActivityList activity={savedActivity} idBase={`act-${msg.id}`} openRequest={detailsAsk[msg.id]} focusStep={outcome?.stepId ?? null} who={displayName} toolCalls={msg.tool_calls} />
               )}
 
               {/* Collapsible Reasoning Disclosure (the steps above already hold the thinking when they have it) */}
@@ -3585,6 +3582,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onPick={handlePromptSuggestion}
               accountCard={accountCard}
               onOpenAccounts={onOpenAccounts}
+              cardLines={cardLines}
             />
           </div>
         )}

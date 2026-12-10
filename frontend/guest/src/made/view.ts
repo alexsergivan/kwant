@@ -63,6 +63,8 @@ export interface MadeView {
   /** Who the strip names: the host's first name (`view.app.by`), and whether a bot made it or a file brought it. */
   by: string | null;
   from: 'bot' | 'file';
+  /** made-frame-guards: the live version's documents are from before kwant's prelude said hello (`view.app.no_hello`). */
+  noHello: boolean;
   ended: boolean;
 }
 
@@ -236,6 +238,7 @@ export function madeFrom(json: unknown): { view: MadeView; version?: number } | 
     custom: (['phone', 'screen'] as const).filter((x) => arr(app?.custom).includes(x)),
     by: str(app?.by, 40) ?? null,
     from: app?.from === 'file' ? 'file' : 'bot',
+    noHello: app?.no_hello === true,
     ended: p?.state === 'ended',
   };
   return { view, version: int(s.version) };

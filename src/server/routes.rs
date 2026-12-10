@@ -3098,6 +3098,10 @@ async fn run_kwant_turn_inner(
     tag: &crate::drivers::events::TurnTag,
 ) -> Result<String, String> {
     let state = &scope.state;
+    // Away P1a: a moved space's bots take turns on the server, never here as well
+    if let Ok(Some(to)) = state.db.space_moved_to(&SpaceId::new(&target_kwant.space_id)).await {
+        return Err(format!("This space runs on {} now, so this bot doesn't start turns here.", to.server_url));
+    }
     let event_broadcast = TurnEvents {
         sender: state.event_sender.clone(),
         tag: tag.clone(),
@@ -3498,6 +3502,12 @@ async fn run_kwant_turn_inner(
             purpose: opts.purpose.clone(),
             every_call: opts.every_call,
         };
+        // project-map-linked (B2a): a team turn in its own folder also reads the folders the person
+        // linked to that team's Dev projects; kwant's tool checks refuse writing there
+        let linked_dirs = match (team_keys, &scope.workspace_dir) {
+            (Some((team_id, _)), Some(_)) => super::dev::map::linked::turn_dirs(state, &SpaceId::new(&target_kwant.space_id), team_id).await,
+            _ => Vec::new(),
+        };
         // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): inline, its
         // future (now with the chat's media sink) grew this turn's past the test thread's stack
         let mcp_turn = if opts.no_tools {
@@ -3513,6 +3523,11 @@ async fn run_kwant_turn_inner(
             ))
             .await
         };
+        if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
+            if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
+                session.linked = linked_dirs.clone();
+            }
+        }
         let mcp_ctx = mcp_turn.as_ref().map(|(ctx, _)| ctx.clone());
         // A turn where every call must ask but kwant can't see its calls runs with no tools at all
         let no_tools = opts.no_tools || (opts.every_call && mcp_ctx.is_none());
@@ -3624,6 +3639,8 @@ async fn run_kwant_turn_inner(
         // The reply's meta keeps the plan it was made with (`delivery_plan::META_KEY`)
         let delivery_meta = delivery.clone();
         let turn_input = TurnInput {
+            // Only a turn kwant checks gets them: nothing else would hold the bot to reading there
+            linked_dirs: if mcp_turn.is_some() { linked_dirs.clone() } else { Vec::new() },
             // The bot's own copy of the browser API, naming this chat (thread, channel or DM): a
             // CAPTCHA it meets is asked in the thread whose call met it. The same for every turn
             // of the thread, so the cached prompt tail doesn't change.
@@ -4627,6 +4644,17 @@ pub async fn send_chat(
     if let Err(r) = super::spaces::ids_guard(&state, query.as_deref(), &rows).await {
         return r;
     }
+    // Away P1a: a space moved to a server runs there; nothing new starts in the copy here
+    let space = match payload.thread_id.as_deref() {
+        Some(t) => state.db.space_of_thread(t).await.map(|s| s.unwrap_or_else(SpaceId::default_space)),
+        None => chat_space(&state, &payload).await,
+    };
+    if let Some(r) = match space {
+        Ok(s) => super::space_move::refuse_if_moved(&state, &s).await,
+        Err(e) => Some(db_error(&e, "")),
+    } {
+        return r;
+    }
     if let Err((status, msg)) = super::reactions::check_reply_target(&state, &payload).await {
         return super::reactions::error(status, msg);
     }
@@ -5323,7 +5351,9 @@ async fn send_chat_routed(
                         .or_else(|| guide.clone().filter(|g| g.id == route.kwant_id))
                         .or(lead);
                     let removed = matches!(super::concierge::state(&state, &space, &all_kwants).await, super::concierge::State::Removed);
-                    match crate::router::team::settle(&route, general, !removed) {
+                    // #1796: a lead that takes everyday questions answers what nothing fits instead
+                    let everyday = super::concierge::everyday_lead(&state, &channel, &members).await;
+                    match crate::router::team::settle(&route, general, !removed || everyday.is_some()) {
                         crate::router::team::Settle::Concierge => {
                             if let Some(c) = super::concierge::for_no_match(&state, &space, &channel.id, &all_kwants).await {
                                 route.reason = format!(
@@ -5334,6 +5364,14 @@ async fn send_chat_routed(
                                 route.kwant_id = c.id.clone();
                                 similar = super::concierge::similar_requests(&state, &space, &saved_user_msg.id, &payload.prompt, &c.id).await;
                                 chosen = Some(c);
+                            } else if let Some(l) = everyday {
+                                route.reason = format!(
+                                    "Nothing in your message fits a specialist here, so {}, the lead for everyday questions, answers it",
+                                    l.name
+                                );
+                                route.basis = "lead".into();
+                                route.kwant_id = l.id.clone();
+                                chosen = Some(l);
                             }
                         }
                         crate::router::team::Settle::Ask(ids) => {
