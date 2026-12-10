@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
+- **Your own Ollama models per effort.** Name one in `OLLAMA_MODEL_FAST` or `OLLAMA_MODEL_DEEP` and light or hard work runs on it
 - A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
 - A project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab comes next) (#1598)
 
@@ -18,7 +19,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
 
 ### Changed
-- **Your own Ollama models per effort.** Name one in `OLLAMA_MODEL_FAST` or `OLLAMA_MODEL_DEEP` and light or hard work runs on it
 - **A larger model plans, a smaller one does the work.** A team's lead runs on the deepest model at high effort when it plans work for its teammates (xhigh when the work is hard), and says what each part needs: "@Ann (fast, high): …" runs on the small model with more effort, "(deep, low)" on the deepest with little. Without it a planned part runs on the balanced model. Before, a hand-off was rated by its whole prompt and usually ran on the deepest. A model you pinned on a bot still wins. Without a Claude key for the analyzer, a lead plans every message of more than 12 words that isn't a question, so team chats on API accounts can cost more than before
 - Accounts with a Claude, OpenAI, xAI or OpenRouter key now get the effort kwant picked. Before, only the length of the reply changed
 - **Room to think.** On an API account or your own model server, a bot that plans has at least 10,000 tokens for thinking and its reply, and kwant waits longer for it. Before it had 4,096, and a local model could use them all up thinking and send an empty reply; now it is asked once more to write it. At low effort a reply is no longer cut off at 512 tokens: it has up to 4,096
