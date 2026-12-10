@@ -93,6 +93,12 @@ pub struct TurnInput {
     /// refuses it. Never retried without it.
     #[serde(default)]
     pub read_only: bool,
+    /// project-map-linked (B2a): the local folders the person linked to this team's Dev project,
+    /// canonical and existing. Bots only read them in B2a: claude gets `--add-dir` for each (its
+    /// every call goes through kwant's checks, which refuse writes there), codex a prompt line and
+    /// no extra writable root, every other engine nothing.
+    #[serde(default)]
+    pub linked_dirs: Vec<std::path::PathBuf>,
     /// How this turn should deliver its result (see [`crate::router::delivery`]); `None` when the
     /// turn can't act on an ask (no tools, read-only). The prompt carries its one-line
     /// "[What to deliver]" hint, and the delivery check reads it after the turn.
@@ -1360,6 +1366,7 @@ pub(crate) mod tests {
 
     pub(crate) fn input() -> TurnInput {
         TurnInput {
+            linked_dirs: Vec::new(),
             thread_id: "t1".into(),
             kwant: Kwant {
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
