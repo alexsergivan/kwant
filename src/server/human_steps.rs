@@ -18,7 +18,7 @@
 //! signin-clears-siblings: every page of one bot browser shares one cookie jar (a job page is a
 //! page in its team page's browser context, `sandbox::service`), so once the person signs in for
 //! one step, every other open sign-in for the same site in that browser is done too. Done on a
-//! sign-in step closes those as done with why (`closed_reason`, "Signed in for EpisodeLead"), and
+//! sign-in step closes those as done with why (`closed_reason`, "You signed in for EpisodeLead"), and
 //! each one's bot carries on like after its own Done ([`close_signed_in_siblings`]). At startup,
 //! asks an older kwnt left open after such a Done close the same way, without a new turn
 //! ([`heal_left_behind_sign_ins`]).
@@ -979,7 +979,7 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
 /// The one line a sign-in step closed for another step's sign-in carries: who it was signed in
 /// for. The time is the step's `closed_at`, which the app shows in the person's own time zone.
 pub fn signed_in_reason(for_bot: &str) -> String {
-    format!("Signed in for {for_bot}").chars().take(crate::db::human_steps::MAX_REASON_CHARS).collect()
+    format!("You signed in for {for_bot}").chars().take(crate::db::human_steps::MAX_REASON_CHARS).collect()
 }
 
 /// Whether `other` asks for the same sign-in as `done`: both browser sign-in steps (never a
@@ -1458,7 +1458,7 @@ mod tests {
         }
         let tools = HumanStep { fix_in: Some("tools".into()), ..step("i", "sign_in", Some("team"), rss) };
         assert!(!same_browser_sign_in(&done, &tools), "a tools step");
-        assert_eq!(signed_in_reason("EpisodeLead"), "Signed in for EpisodeLead");
+        assert_eq!(signed_in_reason("EpisodeLead"), "You signed in for EpisodeLead");
     }
 
     #[test]

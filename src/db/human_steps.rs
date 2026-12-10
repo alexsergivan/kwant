@@ -70,7 +70,7 @@ pub struct HumanStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools_server_id: Option<String>,
     /// signin-clears-siblings: why kwnt closed the step rather than the person, in one line
-    /// ("Signed in for EpisodeLead"). Left out of the JSON when the person (or the bot's own
+    /// ("You signed in for EpisodeLead"). Left out of the JSON when the person (or the bot's own
     /// turn) closed it.
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -766,9 +766,9 @@ mod tests {
         assert_eq!(db.open_browser_sign_ins(Some("t")).await.unwrap().len(), 1);
         assert!(db.open_browser_sign_ins(Some("other")).await.unwrap().is_empty());
         assert_eq!(db.open_browser_sign_ins(None).await.unwrap().len(), 1);
-        assert!(db.close_human_step_with_reason("old", "done", Some("Signed in for Ann")).await.unwrap());
+        assert!(db.close_human_step_with_reason("old", "done", Some("You signed in for Ann")).await.unwrap());
         let old = serde_json::to_value(db.get_human_step("old").await.unwrap().unwrap()).unwrap();
-        assert_eq!((old["status"].as_str(), old["closed_reason"].as_str()), (Some("done"), Some("Signed in for Ann")));
+        assert_eq!((old["status"].as_str(), old["closed_reason"].as_str()), (Some("done"), Some("You signed in for Ann")));
         assert_eq!(db.done_browser_sign_ins("t").await.unwrap().len(), 1);
         let place = HumanStepPlace { kwant_id: "k".into(), turn_id: Some("t2".into()), sandbox_target: Some("t".into()), ..Default::default() };
         let (s, ..) = db.create_human_step_with_card(&place, "sign_in", "Log in", Some("https://rss.com/"), None, "bot", |_| None).await.unwrap();

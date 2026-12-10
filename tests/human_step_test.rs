@@ -632,7 +632,7 @@ async fn done_on_a_sign_in_closes_the_same_sites_sign_in_in_the_same_browser() {
     assert_eq!(v["closed_siblings"], json!([sibling]), "{v}");
     let sib = step(&env, &sibling).await["step"].clone();
     assert_eq!(sib["status"], "done");
-    assert_eq!(sib["closed_reason"], format!("Signed in for {lead}"));
+    assert_eq!(sib["closed_reason"], format!("You signed in for {lead}"));
     assert!(step(&env, &done).await["step"].get("closed_reason").is_none(), "the person's own Done has no reason");
 
     // Its chat says why, as a step reply, and its card reads closed
@@ -642,7 +642,7 @@ async fn done_on_a_sign_in_closes_the_same_sites_sign_in_in_the_same_browser() {
     assert_eq!(meta["kind"], "human_step_reply");
     assert_eq!(meta["human_step_id"], sibling.as_str());
     assert_eq!(meta["closed_by_step"], done.as_str());
-    assert_eq!(why.text, format!("Signed in for {lead}"));
+    assert_eq!(why.text, format!("You signed in for {lead}"));
     assert_eq!(why.sender_role, "system");
     let card = msgs.iter().find(|m| m.text.starts_with("Sign in needed")).unwrap();
     let card: Value = serde_json::from_str(card.meta.as_deref().unwrap()).unwrap();
@@ -654,7 +654,7 @@ async fn done_on_a_sign_in_closes_the_same_sites_sign_in_in_the_same_browser() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let turns = invocations_with("Step: SIB_RSS_PUBLISHPREP");
     assert_eq!(turns.len(), 1, "one turn");
-    assert!(turns[0].contains(&format!("Why: Signed in for {lead}")) && turns[0].contains("Look at the browser page again"), "{}", turns[0]);
+    assert!(turns[0].contains(&format!("Why: You signed in for {lead}")) && turns[0].contains("Look at the browser page again"), "{}", turns[0]);
     let (_, open) = call(&env.app, "GET", "/api/human-steps?status=open", None).await;
     assert_eq!(open.as_array().unwrap().len(), 0, "nothing needs the person: {open}");
 }
@@ -729,7 +729,7 @@ async fn startup_closes_a_sign_in_left_open_after_the_same_sign_in_was_done() {
 
     assert_eq!(kwnt::server::human_steps::heal_left_behind_sign_ins(&env.state).await, 1);
     let healed = step(&env, &orphan).await["step"].clone();
-    assert_eq!((healed["status"].as_str(), healed["closed_reason"].as_str()), (Some("done"), Some(format!("Signed in for {lead}").as_str())));
+    assert_eq!((healed["status"].as_str(), healed["closed_reason"].as_str()), (Some("done"), Some(format!("You signed in for {lead}").as_str())));
     assert!(messages(&env, &env.b).await.iter().any(|m| m.meta.as_deref().is_some_and(|m| m.contains("closed_reason") && m.contains(&orphan))));
     for id in [&lone, &after] {
         assert_eq!(step(&env, id).await["step"]["status"], "open");
