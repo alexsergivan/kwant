@@ -145,6 +145,7 @@ async fn run_up_to(url: String, model: &str, max_tool_iterations: usize) -> Resu
 
 fn tests_turn(prompt: &str) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         continuity: String::new(),
         skills: String::new(),
         person: Default::default(),

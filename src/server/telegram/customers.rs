@@ -182,6 +182,10 @@ async fn may_listen(state: &AppState, link: &CustomerLink) -> bool {
     if link.state != db::ON || link.kwant_id.is_none() {
         return false;
     }
+    // Away P1a: a space moved to a server answers its customers there, not here as well
+    if let Ok(Some(_)) = state.db.space_moved_to(&crate::db::spaces::SpaceId::new(&link.space_id)).await {
+        return false;
+    }
     !same_as_persons_bot(state, &link.space_id, link.bot_id).await
 }
 
@@ -745,9 +749,7 @@ pub async fn put_token(State(state): State<AppState>, headers: HeaderMap, Scope(
     };
     let bot = match me {
         Ok(b) => b,
-        Err(api::TgError::Unauthorized) => return fail(StatusCode::BAD_REQUEST, "token_rejected", "Telegram didn't accept that token. Copy it again from BotFather."),
-        Err(api::TgError::TooMany { .. }) => return fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Telegram asked kwant to slow down. Try again in a minute."),
-        Err(_) => return fail(StatusCode::BAD_GATEWAY, "telegram_unreachable", "kwant couldn't reach Telegram. Check the connection and try again."),
+        Err(e) => return super::routes::token_check_failed(e),
     };
     if same_as_persons_bot(&state, &space, Some(bot.id)).await {
         return fail(

@@ -6,7 +6,8 @@
 //! L2 is the data part: collections of rows with one read rule and one write rule each
 //! ([`collections`]), the guest and host action `put`, and the guest action `take_back`. L4 adds
 //! the other server actions ([`actions`]: answer, vote, draw, timer, lock, turns, reveal, step,
-//! adjust); the app document and its versions come in L5. L7 adds [`secrets`]: the scan for the
+//! adjust); the app document and its versions come in L5. pa12-money adds [`money`]: the `money`
+//! and `people` fields and the `split_add`/`settle`/`undo_paid` actions, with the Split kit's maths. L7 adds [`secrets`]: the scan for the
 //! spec's secrets in any text, the redacted spec the builder sees, and the check that no public
 //! string of the spec gives a secret away.
 //!
@@ -20,6 +21,7 @@ pub mod collections;
 pub mod dry_run;
 pub mod kits_api;
 pub mod lint;
+pub mod money;
 pub mod secrets;
 pub mod spec;
 pub mod versions;
@@ -34,10 +36,34 @@ const RETENTION_DAYS: i64 = 7;
 
 pub struct Made;
 
+/// pa12 DS8 (made-draft-flood): the key that marks the browser check's own throwaway pocket in its
+/// stored spec (`"check_run": true`). Only [`check`] sets it, through [`super::create_check_pocket`]
+/// and the copy it makes live; [`spec::validate`] refuses it as a key `made/1` doesn't know, so no
+/// bot's spec, draft or import can carry it and hide a real pocket. Marked pockets stay out of the
+/// person's list and the results posts; their guest page keeps working for the check.
+pub const CHECK_RUN: &str = "check_run";
+
+/// The pocket is the browser check's throwaway (a `made` pocket whose stored spec has
+/// [`CHECK_RUN`] set to `true`).
+pub fn is_check_pocket(kit: &str, spec: &Value) -> bool {
+    kit == MADE_ID && spec.get(CHECK_RUN) == Some(&Value::Bool(true))
+}
+
+/// `spec` (stored text) with [`CHECK_RUN`] set; text that isn't a JSON object comes back as it is.
+pub fn mark_check_run(spec: &str) -> String {
+    match serde_json::from_str::<Value>(spec) {
+        Ok(Value::Object(mut o)) => {
+            o.insert(CHECK_RUN.into(), Value::Bool(true));
+            Value::Object(o).to_string()
+        }
+        _ => spec.to_string(),
+    }
+}
+
 /// L2's `put`/`take_back`, then [`actions::GUEST`].
-pub const GUEST_ACTIONS: &[&str] = &["put", "take_back", "answer", "vote"];
+pub const GUEST_ACTIONS: &[&str] = &["put", "take_back", "answer", "vote", "split_add", "settle", "undo_paid"];
 /// L2's `put`, then [`actions::HOST`].
-pub const HOST_ACTIONS: &[&str] = &["put", "draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust"];
+pub const HOST_ACTIONS: &[&str] = &["put", "draw", "timer_start", "timer_stop", "lock", "unlock", "turn_next", "turn_skip", "reveal", "step", "adjust", "split_add", "settle", "undo_paid"];
 
 /// The spec's `words`, each cleaned as the validator checked it; one that no longer passes is left out.
 fn clean_words(spec: &Value) -> Value {
@@ -52,13 +78,18 @@ fn clean_words(spec: &Value) -> Value {
     Value::Object(out)
 }
 
-/// The action by name, unchecked for size ([`Made::act`] checks that).
+/// The action by name, unchecked for size ([`Made::act`] checks that). A gated turn
+/// ([`actions::turn_gate`]) is checked first, so a guest out of turn changes nothing.
 fn act(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, name: &str, body: &Value) -> Result<(), KitError> {
+    actions::turn_gate(ctx.spec, state, actor, name)?;
     match name {
         "put" => collections::put(ctx, state, actor, body),
         "take_back" => collections::take_back(ctx, state, actor, body),
         "answer" => actions::answer(ctx, state, actor, body),
         "vote" => actions::vote(ctx, state, actor, body),
+        "split_add" => money::split_add(ctx, state, actor, body),
+        "settle" => money::settle(ctx, state, actor, body),
+        "undo_paid" => money::undo_paid(ctx, state, actor, body),
         // The core lets only the host send these (HOST_ACTIONS)
         "draw" => actions::draw(ctx, state, body),
         "timer_start" => actions::timer_start(ctx, state, body),
@@ -99,15 +130,15 @@ impl Kit for Made {
     }
 
     fn init(&self, _spec: &Value) -> Value {
-        json!({ "rows": {}, "locked": {}, "revealed": false, "secrets_shown": [], "timer": null, "turn": null, "step": null, "draw": null, "ballots": {}, "vote_locked": false, "adjust": [] })
+        json!({ "rows": {}, "locked": {}, "revealed": false, "secrets_shown": [], "timer": null, "turn": null, "step": null, "draw": null, "ballots": {}, "vote_locked": false, "adjust": [], "payments": [] })
     }
 
     fn on_join(&self, ctx: &mut KitCtx, state: &mut Value, player: &Player) {
         actions::on_join(ctx, state, player);
     }
 
-    fn may_remove(&self, _ctx: &KitCtx, state: &Value, _player_id: &str) -> Result<(), KitError> {
-        actions::may_remove(state)
+    fn may_remove(&self, ctx: &KitCtx, state: &Value, player_id: &str) -> Result<(), KitError> {
+        actions::may_remove(ctx.spec, state, player_id)
     }
 
     fn on_remove(&self, _ctx: &mut KitCtx, state: &mut Value, player_id: &str) {

@@ -51,6 +51,11 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
         if link.state == db::REJECTED {
             return;
         }
+        // Away P1a: a space moved to a server polls Telegram there, not here as well
+        if let Ok(Some(_)) = state.db.space_moved_to(&crate::db::spaces::SpaceId::new(&runner.space)).await {
+            super::stop(&state, &runner.space);
+            return;
+        }
         let got = tokio::select! {
             _ = runner.cancel.cancelled() => return,
             r = runner.client.get_updates(link.update_offset, api::POLL_SECS) => r,
@@ -61,8 +66,12 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
                 if runner.set_status(Status::Listening) {
                     emit_status(&state, &runner.space);
                 }
-                if link.last_error.is_some() {
+                // A blocked bot stays blocked until the paired person writes to it again (Restart in
+                // Telegram): a stranger's message, a group's or a tap from someone else doesn't clear it
+                let blocked = link.last_error.as_deref() == Some("blocked");
+                if link.last_error.is_some() && (!blocked || updates.iter().any(|u| from_the_person(&link, u))) {
                     let _ = state.db.telegram_set_error(&runner.space, None).await;
+                    emit_status(&state, &runner.space);
                 }
                 for u in updates {
                     let Some(id) = u["update_id"].as_i64() else { continue };
@@ -103,6 +112,19 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
             }
         }
     }
+}
+
+/// The update is the paired person's own message or button tap in their chat with the bot, by the
+/// same check handle_update and handle_callback use to answer it.
+fn from_the_person(link: &TelegramLink, u: &Value) -> bool {
+    let (from, chat) = if let Some(cb) = u.get("callback_query") {
+        (cb["from"]["id"].as_i64(), cb["message"]["chat"]["id"].as_i64())
+    } else if let Some(msg) = u.get("message") {
+        (msg["from"]["id"].as_i64(), msg["chat"]["id"].as_i64())
+    } else {
+        return false;
+    };
+    link.is_paired() && from.is_some() && from == link.user_id && chat == link.chat_id
 }
 
 /// Telegram said the token no longer works: stop, keep the token for the person to replace, and

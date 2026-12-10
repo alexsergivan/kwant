@@ -82,6 +82,7 @@ async fn test_mock_driver_streaming() {
     };
 
     let input = TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),
@@ -152,6 +153,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
 
     // 1. Without team context
     let input_solo = TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),
@@ -186,9 +188,10 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
     assert!(!solo_prompt.contains("Active Team Alignment"));
     assert!(!solo_prompt.contains("[Teammates in this chat]"));
     assert!(!solo_prompt.contains("Your soul"));
-    assert!(solo_prompt.contains("[Current date]"));
+    // With the prompt, so the system prompt stays cached from one minute to the next
+    assert!(!solo_prompt.contains("[Current date]"));
     let year = chrono::Local::now().format("%Y").to_string();
-    assert!(solo_prompt.contains(&year));
+    assert!(input_solo.turn_prompt().contains("[Current date]") && input_solo.turn_prompt().contains(&year));
 
     let mut with_soul = input_solo.clone();
     with_soul.kwant.soul = "  Calm and wry; loves a good diagram.  ".into();
@@ -205,6 +208,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
 
     // 2. With team context
     let input_team = TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),
@@ -243,6 +247,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
 
     // 3. With team context including workspace and repo URL
     let input_workspace = TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),

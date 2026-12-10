@@ -86,7 +86,7 @@ const type = async (el, value) => {
 
 test('every fixture parses and maps to Mira\'s phase', () => {
   const want = {
-    PP_CHECKING: 'P1', PP_NO_CHANGE: 'P0', PP_CLEAR: 'P2', PP_BLOCKED: 'P3', PP_NEEDS_YOU: 'P4', PP_MANY: 'P3', PP_NEEDS_YOU_SEMGREP: 'P4',
+    PP_CHECKING: 'P1', PP_NO_CHANGE: 'P0', PP_CLEAR: 'P2', PP_BLOCKED: 'P3', PP_NEEDS_YOU: 'P4', PP_MANY: 'P3', PP_SEMGREP_ERROR: 'P2',
     PP_FAILED: 'P7', PP_REVIEW_ERROR: 'P7', PP_FAILED_NEEDS_YOU: 'P4', PP_OVERRIDDEN: 'P6', PP_RETRIED: 'RT',
   };
   for (const [k, phase] of Object.entries(want)) assert.equal(m.phaseOf(card(fx[k])), phase, k);
@@ -149,7 +149,7 @@ test('a check that could not run never reads as passed', () => {
   }
   const out = html(m.PrepushCard, { card: card(fx.PP_FAILED), bot: 'Pixel' });
   assert.doesNotMatch(out, /data-state="pass"/);
-  assert.equal((out.match(/could not run:/g) || []).length, 6);
+  assert.equal((out.match(/could not run:/g) || []).length, 7);
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -166,7 +166,7 @@ test('P0 nothing to push: one grey status line, no checks', () => {
 test('P1 running: every row runs with a static LED, the chip alone is live', () => {
   const out = html(m.PrepushCard, { card: card(fx.PP_CHECKING), bot: 'Pixel' });
   assert.match(out, /Before Pixel pushes/);
-  assert.equal((out.match(/data-state="running"/g) || []).length, 6);
+  assert.equal((out.match(/data-state="running"/g) || []).length, 7);
   assert.equal((out.match(/aria-live="polite"/g) || []).length, 1, 'only the status chip is live');
   assert.match(out, /data-prepush-chip[^>]*aria-live="polite"/);
   assert.match(out, /dv-led dv-led-still/);
@@ -188,7 +188,7 @@ test('P2 clear: a card seen live shows Clear, then folds to P2b after about 2 s;
   assert.match(text(hist.host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed · 2:02\u00a0PM/);
   await click(button(hist.host, 'Show checks'));
   assert.equal(hist.host.querySelector('[data-prepush-phase]').dataset.prepushPhase, 'P2');
-  assert.equal(hist.host.querySelectorAll('[data-check]').length, 6);
+  assert.equal(hist.host.querySelectorAll('[data-check]').length, 7);
 });
 
 test('P3 blocked: rose chip, the bot is fixing, a plain Push anyway, no amber', () => {
@@ -210,7 +210,7 @@ test('P4 needs you: amber box with role=alert, retry first, amber-outline Push a
   assert.match(text(box), /Pixel couldn't clear 1 finding after 2 tries\. The push is waiting for you\. It's also in your Inbox\./);
   const btns = [...box.querySelectorAll('button')].map(text);
   assert.deepEqual(btns, ['Ask Pixel to try again', 'Push anyway…']);
-  assert.match(box.querySelectorAll('button')[1].className, /border-amber-400/);
+  assert.match(box.querySelectorAll('button')[1].className, /border-warn/);
   for (const b of box.querySelectorAll('button')) assert.match(b.className, /min-h-11/, '44 px on phone');
   await click(button(host, 'Ask Pixel to try again'));
   assert.deepEqual(calls, [['retry', 'pp_needs']]);
@@ -232,13 +232,13 @@ test('P5 push anyway: required, autofocused, labelled; disabled under 10 charact
   const area = form.querySelector('textarea');
   assert.equal(document.activeElement, area, 'autofocused');
   assert.ok(area.required);
-  assert.match(area.className, /text-base/, 'no iOS zoom');
+  assert.match(area.className, /text-body/, 'no iOS zoom');
   assert.equal(form.querySelector(`label[for="${area.id}"]`).textContent, 'Your reason');
   const hint = document.getElementById(area.getAttribute('aria-describedby'));
   assert.match(hint.textContent, /at least 10 characters\. This push only; next time the checks run again\./);
   assert.doesNotMatch(text(form), /pull request/, 'the reason is not copied into the PR yet (contract q10)');
   const go = [...form.querySelectorAll('button')].find((b) => text(b) === 'Push anyway');
-  assert.match(go.className, /bg-amber-500 text-zinc-950/); // dark ink on amber (26g-2): 8.76:1
+  assert.match(go.className, /bg-warn-soft text-warn/); // A2: the soft warn pair (warn text on warnSoft), like every status button
   assert.equal(go.disabled, true);
   await type(area, '   short   ');
   assert.equal(go.disabled, true, '"short" trimmed is under 10');
@@ -789,7 +789,7 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   const moved = card({ ...fx.PP_NEEDS_YOU_REVIEW, blockers: [{ ...fx.PP_NEEDS_YOU_REVIEW.blockers[0], line: 10 }] });
   assert.equal(m.findingHolds(moved, 'review', { ...g.holds[0], severity: 'medium' }), false, 'another line is another finding');
   assert.equal(m.findingHolds(c, 'review', { ...g.holds[0], severity: 'medium' }), true, 'in blockers holds whatever the severity');
-  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), true, 'an open high semgrep finding holds, like the server');
+  assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), false, 'an open high semgrep finding never holds: semgrep is optional');
   assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep', severity: 'low' }), false, 'a low one not in blockers does not');
   assert.equal(m.findingHolds(c, 'risk', g.holds[0]), false, 'risk never holds');
   const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
@@ -799,9 +799,9 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   assert.match(text(items[0]), /^Holds the push: Live config changed before the review ?docs\/deploy-notes\.md:9/);
   assert.match(text(items[1]), /^Holds the push: Two flags now fail closed/);
   for (const li of items.slice(2)) assert.equal(li.querySelector('[data-holds]'), null, 'a noted finding has no tag');
-  // Mira (design-check #1572): noted titles at zinc-300, no brighter than the rose titles that hold the push.
+  // Mira (design-check #1572): noted titles at zinc-300, no brighter than the bad (rose) titles that hold the push.
   for (const li of items.slice(2)) assert.ok(li.querySelector('span.text-zinc-300'), 'noted title is zinc-300');
-  assert.ok(items[0].querySelector('span.text-rose-300'));
+  assert.ok(items[0].querySelector('span.text-bad'));
   const head = row.querySelector('[data-noted-head]');
   assert.equal(text(head), "Also noted, doesn't hold the push");
   assert.ok(head.compareDocumentPosition(items[2]) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'the heading sits above the noted ones');
@@ -897,32 +897,38 @@ test('not P4: nothing starts open; the move into P4 opens the holding rows only'
   assert.equal(expanded(host, 'tests'), 'false');
 });
 
-// prepush-semgrep-holds (Rigel, prepush-last-try qa.md:15; Ada: the card follows the server). blockers() has no
-// source filter and parse_semgrep maps ERROR to high, so an open semgrep ERROR holds the push. The card says so.
-test('a semgrep error the server lists in blockers holds the push: the row blocks and has no "doesn\'t block"', async () => {
-  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
-  assert.equal(m.rowBlocks(c, 'semgrep'), true);
-  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+// prepush-semgrep-never-blocks (Ada, Dec 5; Rigel, prepush-last-try qa.md finding 1). Semgrep is optional: the
+// server never lists a semgrep finding in blockers, not even an ERROR (sent as high), so the card stays clear,
+// the row says it doesn't block and Show only notes the findings.
+test('a semgrep error never holds the push: the card is clear and the row says it doesn\'t block', async () => {
+  const c = card(fx.PP_SEMGREP_ERROR);
+  assert.equal(c.status, 'clear');
+  assert.equal(m.phaseOf(c), 'P2');
+  assert.equal(m.rowBlocks(c, 'semgrep'), false);
+  assert.equal(m.openCount(c), 0);
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant' });
+  assert.match(text(host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed/, 'the same clear card as with no semgrep hit');
+  await click(button(host, 'Show checks'));
   const row = host.querySelector('[data-check="semgrep"]');
-  assert.equal(row.querySelector('[data-soft]'), null, 'no "doesn\'t block"');
-  assert.doesNotMatch(text(row), /doesn't block/);
-  assert.ok(row.querySelector('p.text-rose-300, .text-rose-300'), 'the row text takes the hit tone');
-  assert.equal(row.querySelector('button').getAttribute('aria-expanded'), 'true', 'Show starts open when the card needs the person');
+  assert.equal(row.dataset.state, 'hit');
+  assert.ok(row.querySelector('[data-soft]'), 'the row is soft');
+  assert.match(text(row), /doesn't block/);
 });
 
-test('the semgrep error sits under the holds group with its "Holds the push" tag; the warning is only noted', async () => {
-  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
+test('Show lists the semgrep error and the warning as noted, with no "Holds the push" tag', async () => {
+  const c = card(fx.PP_SEMGREP_ERROR);
   const g = m.rowFindingGroups(c, 'semgrep');
-  assert.deepEqual(g.holds.map((f) => f.id), ['s1']);
-  assert.deepEqual(g.noted.map((f) => f.id), ['s2']);
-  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  assert.deepEqual(g.holds, [], 'not even the error sent as high');
+  assert.deepEqual(g.noted.map((f) => f.id), ['s1', 's2']);
+  // Even a server that still listed it (an older one) can't make a semgrep finding hold on the card
+  const listed = card({ ...fx.PP_SEMGREP_ERROR, blockers: [{ source: 'semgrep', severity: 'high', title: g.noted[0].title, file: g.noted[0].file, line: g.noted[0].line }] });
+  assert.equal(m.findingHolds(listed, 'semgrep', g.noted[0]), false);
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant' });
+  await click(button(host, 'Show checks'));
   const row = host.querySelector('[data-check="semgrep"]');
-  const items = [...row.querySelectorAll('[data-finding]')];
-  assert.deepEqual(items.map((li) => li.dataset.finding), ['holds', 'noted']);
-  assert.match(text(items[0]), /^Holds the push: Semgrep rule no-inner-html ?frontend\/src\/components\/InboxPage\.tsx:120/);
-  assert.equal(items[1].querySelector('[data-holds]'), null);
-  assert.equal(text(row.querySelector('[data-noted-head]')), "Also noted, doesn't hold the push");
-  assert.equal(host.querySelectorAll('[data-holds]').length, m.openCount(c), 'tags match the open count the lead uses');
+  await click(row.querySelector('button'));
+  assert.deepEqual([...row.querySelectorAll('[data-finding]')].map((li) => li.dataset.finding), ['noted', 'noted']);
+  assert.equal(host.querySelectorAll('[data-holds]').length, 0);
 });
 
 test('a semgrep low finding not in blockers stays noted and the row keeps "doesn\'t block"', async () => {
@@ -938,8 +944,48 @@ test('a semgrep low finding not in blockers stays noted and the row keeps "doesn
   assert.equal(row.querySelectorAll('[data-holds]').length, 0);
 });
 
-test('semgrep is still never a required check, even when its error holds the push', () => {
-  const c = card(fx.PP_NEEDS_YOU_SEMGREP);
+test('semgrep is never a required check, even with an error', () => {
+  const c = card(fx.PP_SEMGREP_ERROR);
   assert.equal(c.checks.find((k) => k.key === 'semgrep').required, false);
   assert.equal(m.requiredPassed(c), 5);
+});
+
+// 0.11 prepush-design-check (Juno): the optional design row, from Hallmark's sloplint on the changed lines.
+test('design row: optional, says it never blocks, Show lists the tells with their fix, the card stays clear', async () => {
+  const c = card(fx.PP_DESIGN);
+  assert.equal(c.status, 'clear');
+  const row = c.checks.find((k) => k.key === 'design');
+  assert.equal(row.required, false, 'design never counts as required');
+  assert.equal(card({ ...fx.PP_DESIGN, checks: fx.PP_DESIGN.checks.map((k) => (k.key === 'design' ? { ...k, required: true } : k)) }).checks.find((k) => k.key === 'design').required, false, 'even when a server says so');
+  assert.equal(m.requiredPassed(c), 5, 'the design row is never one of the passed checks');
+  assert.equal(m.rowBlocks(c, 'design'), false);
+  assert.deepEqual(m.rowFindings(c, 'design').map((f) => [f.source, f.line]), [['design', 14], ['design', 22]]);
+  const g = m.rowFindingGroups(c, 'design');
+  assert.equal(g.holds.length, 0, 'a design tell never holds the push');
+  assert.equal(m.findingHolds(c, 'design', { ...g.noted[0], severity: 'high' }), false, 'not even one sent as high');
+  assert.equal(m.CHECK_NAME.design, 'Screen design');
+  assert.equal(m.toolLine('design', c), 'Hallmark sloplint · optional');
+  assert.equal(m.FOLD_TOOL.design, 'design');
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Pixel' });
+  assert.match(text(host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed/, 'a clear card folds as before');
+  await click(button(host, 'Show checks'));
+  const el = host.querySelector('[data-check="design"]');
+  assert.equal(el.dataset.state, 'hit');
+  assert.match(text(el), /Screen design.*Hallmark sloplint · optional.*2 AI-design tells to look at · doesn't block/);
+  await click(el.querySelector('button'));
+  assert.match(text(el), /An eyebrow label over a heading/);
+  assert.match(text(el), /Name the properties you animate/);
+  assert.match(text(el), /InboxEmpty\.tsx:22/);
+  assert.doesNotMatch(text(el), /Holds the push/);
+});
+
+test('design row: no screen files or no node is dim and hidden on phone; an old card without it still reads', async () => {
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_CLEAR), bot: 'Pixel' });
+  await click(button(host, 'Show checks'));
+  const el = host.querySelector('[data-check="design"]');
+  assert.equal(el.dataset.state, 'not_installed');
+  assert.match(el.className, /max-sm:hidden/);
+  const old = card({ ...fx.PP_CLEAR, checks: fx.PP_CLEAR.checks.filter((k) => k.key !== 'design') });
+  assert.ok(old, 'a card from before 0.11 has no design row and still parses');
+  assert.equal(old.checks.some((k) => k.key === 'design'), false);
 });

@@ -22,13 +22,16 @@ import {
   thinkingText,
 } from '../activity';
 import { plainShellTitle, readableStepTitle, shellCommandText } from '../toolLabel';
+import { RecordedToolCall, formatArgs } from '../mcp';
+import { matchStepCalls } from '../stepCalls';
+import { ToolCallsList } from './ToolCallsList';
 
 /** "Running `cargo test`" with the quoted part in mono. */
 const Title: React.FC<{ text: string }> = ({ text }) => (
   <>
     {text.split(/(`[^`]*`)/g).map((part, i) =>
       part.startsWith('`') && part.endsWith('`') && part.length > 1 ? (
-        <code key={i} className="font-mono text-[11px] px-1 py-px rounded bg-zinc-800/80 text-zinc-100 [overflow-wrap:anywhere] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]">
+        <code key={i} className="font-mono text-meta px-1 py-px rounded bg-zinc-800/80 text-zinc-100 [overflow-wrap:anywhere] [box-decoration-break:clone] [-webkit-box-decoration-break:clone]">
           {part.slice(1, -1)}
         </code>
       ) : (
@@ -49,12 +52,12 @@ const StatusIcon: React.FC<{ step: ActivityStep; retried?: boolean }> = ({ step,
           <Loader2 size={13} className="text-sky-300 animate-spin motion-reduce:animate-none" />
         );
       case 'waiting':
-        return step.kind === 'approval' ? <ShieldQuestion size={13} className="text-amber-300" /> : <Hand size={13} className="text-amber-300" />;
+        return step.kind === 'approval' ? <ShieldQuestion size={13} className="text-warn" /> : <Hand size={13} className="text-warn" />;
       case 'ok':
       case 'done':
         return step.kind === 'thinking' ? <Brain size={13} className="text-sky-300/80" /> : <Check size={13} className="text-ok" />;
       case 'failed':
-        return <X size={13} className="text-rose-300" />;
+        return <X size={13} className="text-bad" />;
       // 36a: the bot went on past it, so it is grey, not rose.
       case 'retried':
         return <RotateCcw size={13} className="text-zinc-400" />;
@@ -63,7 +66,7 @@ const StatusIcon: React.FC<{ step: ActivityStep; retried?: boolean }> = ({ step,
       case 'stopped':
         return <CircleSlash size={13} className="text-zinc-400" />;
       case 'unanswered':
-        return <TimerOff size={13} className="text-amber-300" />;
+        return <TimerOff size={13} className="text-warn" />;
       case 'rehearsed':
         return <CircleDashed size={13} className="text-zinc-400" />;
     }
@@ -110,7 +113,7 @@ const ThinkingBox: React.FC<{ text: string; live: boolean; id: string }> = ({ te
         const el = e.currentTarget;
         stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
       }}
-      className="mt-1 max-h-56 overflow-y-auto rounded-lg bg-zinc-950/80 border border-zinc-800 px-3 py-2 text-xs text-zinc-300 whitespace-pre-wrap break-words leading-relaxed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+      className="mt-1 max-h-56 overflow-y-auto rounded-lg bg-zinc-950/80 border border-zinc-800 px-3 py-2 text-meta text-zinc-300 whitespace-pre-wrap break-words leading-relaxed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
       aria-label="Thinking"
     >
       {text || <span className="text-zinc-400 italic">Nothing shared yet…</span>}
@@ -119,10 +122,10 @@ const ThinkingBox: React.FC<{ text: string; live: boolean; id: string }> = ({ te
 };
 
 const STEP_MARK: Partial<Record<ShownStatus, string>> = {
-  failed: 'text-rose-300 border-rose-500/30',
+  failed: 'text-bad border-bad/30',
   // 36a (Mira, simplify-review "States for engineers"): zinc-300 words, hairline-strong border, no fill, never holo.
   retried: 'text-zinc-300 border-hairline-strong',
-  unanswered: 'text-amber-300 border-amber-500/30',
+  unanswered: 'text-warn border-warn/30',
   // 28a: a call the person said no to says so in words too, neutral (their choice, not a failure).
   declined: 'text-zinc-300 border-zinc-500/40',
 };
@@ -171,7 +174,7 @@ const ShowCommand: React.FC<{ cmd: string; id: string }> = ({ cmd, id }) => {
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        className="inline-flex items-center gap-1 rounded px-1 -ml-1 text-[11px] leading-4 text-zinc-400 hover:text-zinc-200 underline decoration-zinc-600 underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-[44px] [@media(max-width:767px)_and_(pointer:coarse)]:text-xs"
+        className="inline-flex items-center gap-1 rounded px-1 -ml-1 text-meta leading-4 text-zinc-400 hover:text-zinc-200 underline decoration-zinc-600 underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-[44px] [@media(max-width:767px)_and_(pointer:coarse)]:text-meta"
       >
         {open ? 'Hide command' : 'Show command'}
       </button>
@@ -180,7 +183,7 @@ const ShowCommand: React.FC<{ cmd: string; id: string }> = ({ cmd, id }) => {
           id={id}
           tabIndex={0}
           aria-label="Command"
-          className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-zinc-800 bg-zinc-950/80 px-2 py-1.5 max-h-40 overflow-y-auto font-mono text-[11px] text-zinc-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+          className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-zinc-800 bg-zinc-950/80 px-2 py-1.5 max-h-40 overflow-y-auto font-mono text-meta text-zinc-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
         >
           {cmd}
         </pre>
@@ -201,7 +204,9 @@ const StepRow: React.FC<{
   retried?: boolean;
   /** 36a: who tried again, for a retried step's title ("…so Quant tried again"). */
   who?: string;
-}> = ({ step, live, now, listId, opened = false, answer, reason, retried = false, who }) => {
+  /** run-details-once (#1810): the recorded call behind this step; the row opens to its Input and Result. */
+  call?: RecordedToolCall;
+}> = ({ step, live, now, listId, opened = false, answer, reason, retried = false, who, call }) => {
   const time = stepTime(step, now);
   const running = step.kind === 'thinking' && step.status === 'running';
   const text = step.kind === 'thinking' ? thinkingText(step, live) : '';
@@ -213,7 +218,7 @@ const StepRow: React.FC<{
 
   if (step.kind === 'note')
     return (
-      <li className="flex items-start gap-2 px-3 py-1.5 text-xs text-zinc-400">
+      <li className="flex items-start gap-2 px-3 py-1.5 text-meta text-zinc-400">
         <Info size={13} className="mt-px flex-shrink-0 text-zinc-400" aria-hidden="true" />
         <span className="min-w-0 break-words">{step.title}</span>
       </li>
@@ -228,6 +233,19 @@ const StepRow: React.FC<{
   // 29x: the reason the person gave with their no, from the card folded into this row, is a second line under
   // "You said no; nothing ran" in the same box. The saved detail stays as it is (readDenials matches it exactly).
   const detail = reason ? (ownDetail ? `${ownDetail}\n${reason}` : reason) : ownDetail;
+  // #1810: the call's Input and Result, once each; a result that only repeats the step's own detail (a failed call's
+  // error) isn't drawn twice. Its status word and time are the step's, never the call's.
+  const same = (a?: string) => !!a && !!detail && a.trim() === detail.trim();
+  const input = call ? formatArgs(call.arguments) : '';
+  // Mira's #1863 check: a detail that is the call's result (a retried call's error) or its input moves into that
+  // labelled part, so every call opens to Input, then Result, and the text is still drawn once.
+  const detailIsResult = !!call?.result && same(call.result);
+  const detailIsInput = !detailIsResult && same(input);
+  const topDetail = detailIsResult || detailIsInput ? undefined : detail;
+  const callInput = detailIsInput ? detail! : input && !same(input) ? input : '';
+  const callResult = detailIsResult ? detail! : call?.result && !same(call.result) ? call.result : '';
+  const tone: 'bad' | 'plain' = step.status === 'failed' && !retried ? 'bad' : 'plain';
+  const hasBody = !!detail || !!callInput || !!callResult;
   // 26d: a step that failed or wasn't approved in time says so in words, not only by its icon, even when a later
   // step worked. The icon's label already names it for screen readers, so the mark is hidden from them.
   // The approval row keeps its icon only: the mark belongs on the command the person said no to.
@@ -235,7 +253,7 @@ const StepRow: React.FC<{
   const head = (
     <>
       <StatusIcon step={step} retried={retried} />
-      <span className={`min-w-0 flex-1 break-words ${step.status === 'stopped' ? 'text-zinc-400' : waiting ? 'text-amber-100' : 'text-zinc-200'}`}>
+      <span className={`min-w-0 flex-1 break-words ${step.status === 'stopped' ? 'text-zinc-400' : waiting ? 'text-warn' : 'text-zinc-200'}`}>
         {step.kind === 'thinking' ? (
           running ? 'Thinking…' : 'Thought'
         ) : shell ? (
@@ -249,20 +267,20 @@ const StepRow: React.FC<{
         <span
           aria-hidden="true"
           data-step-mark={mark.kind}
-          className={`flex-shrink-0 rounded border px-1 text-[10px] leading-4 font-medium ${mark.cls}`}
+          className={`flex-shrink-0 rounded border px-1 text-meta leading-4 font-medium ${mark.cls}`}
           data-answer={answer}
         >
           {mark.text}
         </span>
       )}
-      {time && <span className="flex-shrink-0 font-mono text-[10px] text-zinc-400 tabular-nums">{time}</span>}
+      {time && <span className="flex-shrink-0 font-mono text-meta text-zinc-400 tabular-nums">{time}</span>}
     </>
   );
 
   if (step.kind === 'thinking') {
     const boxId = `${listId}-${step.id}-text`;
     return (
-      <li className="px-3 py-1.5 text-xs">
+      <li className="px-3 py-1.5 text-meta">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
@@ -286,9 +304,9 @@ const StepRow: React.FC<{
       id={`${listId}-${step.id}`}
       tabIndex={-1}
       data-step-status={step.status}
-      className={`px-3 py-1.5 text-xs focus:outline-none focus-visible:bg-zinc-800/60 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 ${waiting ? 'bg-amber-500/[0.06]' : ''}`}
+      className={`px-3 py-1.5 text-meta focus:outline-none focus-visible:bg-zinc-800/60 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 ${waiting ? 'bg-warn/[0.06]' : ''}`}
     >
-      {detail ? (
+      {hasBody ? (
         // 29e: on a touch phone the 44 px summary takes in the li's py-1.5 (-my-1.5 py-1.5), so a row with › is 44 px
         // like the rows without, not 56, and its tap area stays 44 px. 29i: there its ring sits inside (-outline-offset-2,
         // like the li's), so the list's overflow-hidden doesn't clip it and it doesn't cross an open row's output.
@@ -299,14 +317,18 @@ const StepRow: React.FC<{
             {head}
             <ChevronRight size={13} className="mt-px flex-shrink-0 text-zinc-400 transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true" />
           </summary>
-          <pre
-            className={`mt-1 ml-5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto ${
-              // 28a: the person's no is a sentence, not output, so it isn't set in mono.
-              step.status === 'declined' ? 'font-sans text-xs' : 'font-mono text-[11px]'
-            } ${step.status === 'failed' && !retried ? 'text-rose-200 bg-rose-950/30 border-rose-500/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'}`}
-          >
-            <StepDetail text={detail} path={isFileStep(step) && !reason} />
-          </pre>
+          {topDetail && (
+            <pre
+              className={`mt-1 ml-5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto ${
+                // 28a: the person's no is a sentence, not output, so it isn't set in mono.
+                step.status === 'declined' ? 'font-sans text-meta' : 'font-mono text-meta'
+              } ${step.status === 'failed' && !retried ? 'text-bad bg-bad-soft/30 border-bad/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'}`}
+            >
+              <StepDetail text={topDetail} path={isFileStep(step) && !reason} />
+            </pre>
+          )}
+          {callInput && <CallPart label="Input" text={callInput} id={`${listId}-${step.id}-in`} tone={detailIsInput ? tone : 'plain'} />}
+          {callResult && <CallPart label="Result" text={callResult} id={`${listId}-${step.id}-out`} tone={detailIsResult ? tone : 'plain'} />}
         </details>
       ) : (
         <div className="flex items-start gap-2">{head}</div>
@@ -315,6 +337,24 @@ const StepRow: React.FC<{
     </li>
   );
 };
+
+/** #1810: one labelled part of a step's call (Input or Result), drawn as text, never as HTML. */
+/** `tone` 'bad' is the red box, only for a failed step nobody went on past; the label stays grey either way. */
+const CallPart: React.FC<{ label: string; text: string; id: string; tone?: 'bad' | 'plain' }> = ({ label, text, id, tone = 'plain' }) => (
+  <div className="mt-1.5 ml-5" data-call-part={label.toLowerCase()} data-tone={tone}>
+    <p id={id} className="text-meta leading-4 text-zinc-400 mb-0.5">
+      {label}
+    </p>
+    <pre
+      aria-labelledby={id}
+      className={`whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto font-mono text-meta ${
+        tone === 'bad' ? 'text-bad bg-bad-soft/30 border-bad/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'
+      }`}
+    >
+      {text}
+    </pre>
+  </div>
+);
 
 /**
  * 29i: a path detail may break after each "/" (<wbr>), so the file name stays whole; any other detail is plain text.
@@ -326,14 +366,16 @@ const StepDetail: React.FC<{ text: string; path: boolean }> = ({ text, path }) =
   return <>{parts.map((p, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{p}</React.Fragment>)}</>;
 };
 
-export const Steps: React.FC<{ steps: ActivityStep[]; live?: LiveActivity; dropped?: number; id: string; openStep?: string | null; who?: string }> = ({
-  steps,
-  live,
-  dropped = 0,
-  id,
-  openStep = null,
-  who,
-}) => {
+export const Steps: React.FC<{
+  steps: ActivityStep[];
+  live?: LiveActivity;
+  dropped?: number;
+  id: string;
+  openStep?: string | null;
+  who?: string;
+  /** #1810: each step's recorded call (a saved reply's `tool_calls`), by step id. */
+  calls?: ReadonlyMap<string, RecordedToolCall>;
+}> = ({ steps, live, dropped = 0, id, openStep = null, who, calls }) => {
   const now = useNow(steps.some(isOpenStep));
   // 28s: one row per answer. A settled card folds into its command row; draw time only.
   const { rows, answers, foldedInto, reasons } = useMemo(() => foldAnswers(steps), [steps]);
@@ -354,10 +396,11 @@ export const Steps: React.FC<{ steps: ActivityStep[]; live?: LiveActivity; dropp
           reason={reasons.get(s.id)}
           retried={retried.has(s.id)}
           who={who}
+          call={calls?.get(s.id)}
         />
       ))}
       {dropped > 0 && (
-        <li className="px-3 py-1.5 text-xs text-zinc-400">
+        <li className="px-3 py-1.5 text-meta text-zinc-400">
           {dropped} more {dropped === 1 ? 'step' : 'steps'} not kept
         </li>
       )}
@@ -370,7 +413,7 @@ export const Steps: React.FC<{ steps: ActivityStep[]; live?: LiveActivity; dropp
 // Below sm the three children (icon, text, chevron) are a one-row grid centred in the 44 px touch box (content-center),
 // so a one-line row still sits 14/14 and a two-line row fills the box (Mira, 28z round 2).
 export const STEPS_ROW_BUTTON =
-  'max-w-full min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900/70 hover:bg-zinc-800/70 border border-zinc-700/60 hover:border-zinc-600/80 transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:content-center max-sm:items-start';
+  'max-w-full min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl text-meta text-zinc-400 hover:text-zinc-200 bg-zinc-900/70 hover:bg-zinc-800/70 border border-zinc-700/60 hover:border-zinc-600/80 transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 max-sm:grid max-sm:grid-cols-[auto_minmax(0,1fr)_auto] max-sm:content-center max-sm:items-start';
 /** The list the steps row opens to. */
 export const STEPS_ROW_LIST = 'mt-1.5 w-full max-w-2xl rounded-xl border border-zinc-700/60 bg-zinc-900/60 overflow-hidden shadow-[var(--kws-shadow)]';
 
@@ -420,7 +463,7 @@ export const LiveActivityList: React.FC<{
             aria-expanded={open}
             aria-controls={open ? listId : undefined}
             disabled={work === 0}
-            className="min-w-0 flex-1 flex items-center gap-2 min-h-[44px] px-3 text-left text-sm text-zinc-300 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#b8adff]"
+            className="min-w-0 flex-1 flex items-center gap-2 min-h-[44px] px-3 text-left text-ui text-zinc-300 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink"
           >
             <ListTree size={14} className="shrink-0 text-sky-400/80" aria-hidden="true" />
             <span className="truncate">
@@ -444,7 +487,7 @@ export const LiveActivityList: React.FC<{
               aria-expanded={noteOpen}
               aria-controls={noteOpen ? noteId : undefined}
               aria-label="About this AI’s steps"
-              className="shrink-0 inline-flex items-center justify-center w-11 h-11 text-zinc-400 hover:text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#b8adff]"
+              className="shrink-0 inline-flex items-center justify-center w-11 h-11 text-zinc-400 hover:text-zinc-200 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink"
             >
               <Info size={16} aria-hidden="true" />
             </button>
@@ -452,7 +495,7 @@ export const LiveActivityList: React.FC<{
         </div>
         {announce}
         {noteOpen && notes.length > 0 && (
-          <div id={noteId} className="border-t border-zinc-700/40 px-3 py-2 space-y-1 text-xs leading-5 text-zinc-400">
+          <div id={noteId} className="border-t border-zinc-700/40 px-3 py-2 space-y-1 text-meta leading-5 text-zinc-400">
             {notes.map((n) => (
               <p key={n.id} className="break-words">{n.title}</p>
             ))}
@@ -495,7 +538,7 @@ export const LiveActivityList: React.FC<{
   }
   return (
     <section aria-label="What the bot is doing" className="mb-2 w-full max-w-2xl rounded-xl border border-zinc-700/60 bg-zinc-900/60 overflow-hidden shadow-[var(--kws-shadow)]">
-      <p className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-zinc-400">
+      <p className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-meta font-medium text-zinc-400">
         <ListTree size={11} className="text-sky-400/80" aria-hidden="true" />
         Working
         <span className="normal-case tracking-normal font-normal">
@@ -525,7 +568,12 @@ export const SavedActivityList: React.FC<{
   defaultOpen?: boolean;
   /** 36a: the bot that replied, for a retried step's title ("…so Quant tried again"). */
   who?: string;
-}> = ({ activity, idBase, children, openRequest, focusStep = null, defaultOpen = false, who }) => {
+  /**
+   * run-details-once (#1810): the reply's recorded calls (`msg.tool_calls`). Each one opens inside its step, so a call
+   * is listed once; only a call no step took (its step wasn't kept) is listed under the steps.
+   */
+  toolCalls?: unknown;
+}> = ({ activity, idBase, children, openRequest, focusStep = null, defaultOpen = false, who, toolCalls }) => {
   const [open, setOpen] = useState(defaultOpen);
   const [asked, setAsked] = useState<string | null>(defaultOpen ? focusStep : null);
   const listId = `${idBase}-steps`;
@@ -545,6 +593,7 @@ export const SavedActivityList: React.FC<{
   const retried = retriedSteps(activity.steps, false);
   const failed = activity.steps.some((s) => s.status === 'failed' && !retried.has(s.id));
   const unanswered = activity.steps.some((s) => s.status === 'unanswered');
+  const calls = useMemo(() => matchStepCalls(activity.steps, toolCalls), [activity.steps, toolCalls]);
   return (
     <div className="mb-2 max-w-full">
       <button
@@ -554,7 +603,7 @@ export const SavedActivityList: React.FC<{
         aria-controls={open ? listId : undefined}
         className={STEPS_ROW_BUTTON}
       >
-        <ListTree size={13} className={`flex-shrink-0 max-sm:mt-[1.5px] ${unanswered ? 'text-amber-300' : failed ? 'text-rose-300' : 'text-sky-400/80'}`} aria-hidden="true" />
+        <ListTree size={13} className={`flex-shrink-0 max-sm:mt-[1.5px] ${unanswered ? 'text-warn' : failed ? 'text-bad' : 'text-sky-400/80'}`} aria-hidden="true" />
         {/* 28z: on a phone two lines at most, left-aligned, and a line only breaks between " · " parts ("you said no to 1" stays whole). */}
         <span className="min-w-0 text-left break-words max-sm:line-clamp-2 sm:truncate" data-steps-summary="">
           {activitySummary(activity).split(' · ').map((part, i) => (
@@ -565,7 +614,12 @@ export const SavedActivityList: React.FC<{
       </button>
       {open && (
         <div className={STEPS_ROW_LIST}>
-          <Steps steps={activity.steps} dropped={activity.dropped} id={listId} openStep={asked} who={who} />
+          <Steps steps={activity.steps} dropped={activity.dropped} id={listId} openStep={asked} who={who} calls={calls.byStep} />
+          {calls.rest.length > 0 && (
+            <div className="border-t border-zinc-800/60 p-2">
+              <ToolCallsList raw={calls.rest} />
+            </div>
+          )}
           {children}
         </div>
       )}

@@ -375,6 +375,123 @@ fn bmad_steps_follow_the_pinned_order_and_ask_the_person_where_bmad_does() {
     }
 }
 
+// #1878: the tickets the BMad steps write carry BMad's own frontmatter, so BMad's tickets.py reads the tree.
+// scripts/bmad_tree_check.sh runs BMad's tickets.py on a real output; this guards the texts and the fixture offline.
+
+/// The `key: value` lines of a file's leading `---` block, values unquoted.
+fn frontmatter_of(text: &str) -> BTreeMap<String, String> {
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("---"), "no frontmatter: {text}");
+    lines
+        .take_while(|l| *l != "---")
+        .filter_map(|l| l.split_once(": "))
+        .map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string()))
+        .collect()
+}
+
+/// The ids in a `["FR-01", "FR-02"]` or `[1]` list.
+fn id_list(value: &str) -> Vec<String> {
+    value.trim_matches(['[', ']']).split(',').map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+#[test]
+fn bmad_ticket_steps_write_the_frontmatter_bmad_reads() {
+    let bmad = get("bmad").unwrap();
+    let text = |id: &str| bmad.stages.iter().find(|s| s.id == id).unwrap().text.as_str();
+    // Without these BMad's `tickets.py status` refuses the tree ("type None is not one of program, initiative, epic")
+    // and `trace` reports requirements uncovered and plans missing their ids.
+    for (id, needles) in [
+        (
+            "stories",
+            &[
+                "type: epic", "sources: [", "refined: true", "`## Requirements`", "Parked: <FR id>", "id: 1", "type: story",
+                "parent: epic-<slug>", "covers: [", "`description`", "`verify`", "`covers`", "`risk`",
+            ][..],
+        ),
+        ("story-plan", &["ticket: 1", "context: [", "**Traces:** FR-01"][..]),
+        ("review", &["`## Code Review`"][..]),
+        ("build", &["the `_bmad-output/` files this change wrote"][..]),
+    ] {
+        for needle in needles {
+            assert!(text(id).contains(needle), "{id} lost {needle:?}");
+        }
+    }
+    // The pin stays at v7.1.0 here; moving it is its own change.
+    assert_eq!(bmad.source.as_ref().unwrap().version, "v7.1.0");
+    assert!(!text("review").contains("Review triage log"));
+}
+
+#[test]
+fn the_bmad_fixture_tree_follows_the_step_texts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bmad-ticket-tree/_bmad-output/epic-csv-export");
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+
+    let epic = read("epic-csv-export.md");
+    let fm = frontmatter_of(&epic);
+    for key in ["type", "title", "sources", "after", "refined", "risk"] {
+        assert!(fm.contains_key(key), "epic lacks {key}");
+    }
+    assert_eq!(fm["type"], "epic");
+    for source in id_list(&fm["sources"]) {
+        assert!(root.join("../..").join(&source).is_file(), "epic source {source} is missing");
+    }
+    let requirements = epic.split("\n## Requirements\n").nth(1).expect("epic has ## Requirements");
+    let requirements = requirements.split("\n## ").next().unwrap();
+    let declared: Vec<&str> = requirements.lines().filter_map(|l| l.strip_prefix("- **")?.split(' ').next()).collect();
+    assert_eq!(declared, ["FR-01", "FR-02", "FR-03"]);
+    let parked: Vec<&str> = epic.lines().filter_map(|l| l.strip_prefix("- Parked: ")?.split(' ').next()).collect();
+
+    let entries: toml::Value = toml::from_str(&read("tickets/tickets.toml")).unwrap();
+    let entries = entries["entry"].as_array().unwrap();
+    let mut covered = HashSet::new();
+    let mut stories = 0;
+    for entry in entries {
+        for key in ["id", "type", "title", "description", "verify", "covers", "after", "risk"] {
+            assert!(entry.get(key).is_some(), "entry lacks {key}: {entry}");
+        }
+        let id = entry["id"].as_integer().unwrap().to_string();
+        let covers: Vec<String> = entry["covers"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+        covered.extend(covers.clone());
+        // Exactly one story file per entry, with the entry's id, covers and after
+        let mut matched = 0;
+        for file in std::fs::read_dir(root.join("tickets")).unwrap() {
+            let name = file.unwrap().file_name().into_string().unwrap();
+            if !name.starts_with("story-") || name.ends_with("-plan.md") {
+                continue;
+            }
+            let fm = frontmatter_of(&read(&format!("tickets/{name}")));
+            if fm.get("id") != Some(&id) {
+                continue;
+            }
+            matched += 1;
+            assert_eq!(fm["type"], "story", "{name}");
+            assert_eq!(fm["parent"], "epic-csv-export", "{name}");
+            assert_eq!(id_list(&fm["covers"]), covers, "{name}");
+            let after: Vec<String> = entry["after"].as_array().unwrap().iter().map(|a| a.to_string()).collect();
+            assert_eq!(id_list(&fm["after"]), after, "{name}");
+            for key in ["title", "hitl", "risk", "refined"] {
+                assert!(fm.contains_key(key), "{name} lacks {key}");
+            }
+        }
+        assert_eq!(matched, 1, "entry {id}");
+        stories += 1;
+    }
+    assert_eq!(stories, 2);
+    for id in &declared {
+        assert!(covered.contains(*id) || parked.contains(id), "{id} is neither covered nor parked");
+    }
+
+    let plan = read("tickets/story-download-orders-csv-plan.md");
+    let fm = frontmatter_of(&plan);
+    assert_eq!((fm["ticket"].as_str(), fm["status"].as_str()), ("1", "draft"));
+    for path in id_list(&fm["context"]) {
+        assert!(root.join("../..").join(&path).is_file(), "plan context {path} is missing");
+    }
+    let frozen = plan.split("<frozen-after-approval>").nth(1).unwrap().split("</frozen-after-approval>").next().unwrap();
+    assert!(frozen.contains("**Traces:** FR-01\n"), "{frozen}");
+    assert!(plan.contains("\n## Code Review\n"));
+}
+
 // df8a: the OpenSpec adapter, pinned to v2.2.0.
 
 #[test]
@@ -634,6 +751,154 @@ fn kwnt_pack_check_reports_a_broken_framework_folder() {
     assert!(!ok);
     assert!(lines[0].starts_with("problem: stage plan: gate \"boss\""), "{lines:?}");
     assert_eq!(lines.last().unwrap(), "1 problem; the Framework can't be used until they are fixed");
+}
+
+// df7b: repo_files, the Framework's own files a repo can get as a PR.
+
+fn with_repo_files(m: &mut Value, f: &mut BTreeMap<String, Vec<u8>>) {
+    m["repo_files"] = json!(["docs/config.toml", "docs/custom/.gitignore"]);
+    f.insert("repo/docs/config.toml".into(), b"[core]\n".to_vec());
+    f.insert("repo/docs/custom/.gitignore".into(), b"*.user.toml\n".to_vec());
+}
+
+#[test]
+fn repo_files_under_a_marker_and_present_pass() {
+    let (mut m, mut f) = good();
+    with_repo_files(&mut m, &mut f);
+    let method = check(&m, &f).unwrap();
+    assert_eq!(method.repo_files, ["docs/config.toml", "docs/custom/.gitignore"]);
+    // None is the default.
+    let (m, f) = good();
+    assert!(check(&m, &f).unwrap().repo_files.is_empty());
+}
+
+#[test]
+fn refuses_a_repo_file_outside_the_markers() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docs/config.toml", "src/main.rs"]);
+            f.insert("repo/src/main.rs".into(), b"fn main() {}".to_vec());
+            f.remove("repo/docs/custom/.gitignore");
+        },
+        "repo_files src/main.rs isn't under one of the Framework's detect markers (docs/)",
+    );
+    // A marker is a folder, not a name prefix: docsx/ isn't under docs/.
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docsx/a.md"]);
+            f.retain(|k, _| !k.starts_with("repo/"));
+            f.insert("repo/docsx/a.md".into(), b"x".to_vec());
+        },
+        "repo_files docsx/a.md isn't under one of the Framework's detect markers",
+    );
+    assert!(under_marker("_bmad/config.toml", "_bmad/") && under_marker("_bmad", "_bmad/") && !under_marker("_bmadx/a", "_bmad/"));
+    assert!(!under_marker("a", "") && !under_marker("a", "/"));
+}
+
+#[test]
+fn refuses_a_repo_file_missing_under_repo() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.remove("repo/docs/config.toml");
+        },
+        "repo_files docs/config.toml is missing: add it as repo/docs/config.toml",
+    );
+}
+
+#[test]
+fn refuses_repo_files_that_arent_plain_or_are_listed_twice_or_left_out() {
+    for bad in ["../docs/x", "docs/../x", "/docs/x", "docs\\x", "C:docs/x", "docs/", "", "docs/./x"] {
+        refused(
+            |m, f| {
+                with_repo_files(m, f);
+                m["repo_files"] = json!([bad]);
+                f.retain(|k, _| !k.starts_with("repo/"));
+            },
+            "must be a relative file path in the repo, without ..",
+        );
+    }
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            m["repo_files"] = json!(["docs/config.toml", "docs/config.toml", "docs/custom/.gitignore"]);
+        },
+        "repo_files names docs/config.toml twice",
+    );
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/extra.md".into(), b"x".to_vec());
+        },
+        "repo/docs/extra.md isn't listed in repo_files",
+    );
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/config.toml".into(), vec![0xff, 0xfe]);
+        },
+        "repo/docs/config.toml is not UTF-8 text",
+    );
+}
+
+#[test]
+fn refuses_repo_files_over_32_kb() {
+    refused(
+        |m, f| {
+            with_repo_files(m, f);
+            f.insert("repo/docs/config.toml".into(), vec![b'#'; MAX_REPO_FILES_BYTES]);
+        },
+        "together they must fit 32 KB",
+    );
+}
+
+#[test]
+fn bmad_ships_its_repo_files_and_only_bmad_does() {
+    let bmad = get("bmad").unwrap();
+    assert_eq!(bmad.repo_files, ["_bmad/config.toml", "_bmad/custom/.gitignore", "_bmad/render/.gitignore"]);
+    let (_, files) = BUILTIN_METHODS.iter().find(|(id, _)| *id == "bmad").unwrap();
+    let bytes = |p: &str| files.iter().find(|(f, _)| *f == format!("repo/{p}")).map(|(_, b)| *b).unwrap();
+    assert_eq!(bytes("_bmad/custom/.gitignore"), b"*.user.toml\n");
+    assert_eq!(bytes("_bmad/render/.gitignore"), b"*\n!.gitignore\n");
+    assert_eq!(
+        std::str::from_utf8(bytes("_bmad/config.toml")).unwrap(),
+        "[core]\noutput_folder = \"{project-root}/_bmad-output\"\n\n[modules.core-tools]\ndesign_system = \"\"\n\n[modules.method]\nrepo_topology = \"monorepo\"\n"
+    );
+    let total: usize = bmad.repo_files.iter().map(|p| bytes(p).len()).sum();
+    assert_eq!(total, 165);
+    for id in ["kwant", "openspec", "spec-kit", "superpowers"] {
+        assert!(get(id).unwrap().repo_files.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn kwnt_pack_check_reads_hidden_repo_files_but_no_other_hidden_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, mut f) = good();
+    with_repo_files(&mut m, &mut f);
+    for (path, bytes) in &f {
+        let p = dir.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    std::fs::write(dir.path().join(METHOD_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
+    // A hidden file outside repo/ stays skipped, as before.
+    std::fs::write(dir.path().join(".DS_Store"), [0u8, 1, 2]).unwrap();
+    let (lines, ok) = packs::check_report(dir.path());
+    assert!(ok, "{lines:?}");
+    // A hidden file under repo/ that isn't listed is refused, like any other.
+    std::fs::write(dir.path().join("repo/docs/.env"), b"X=1").unwrap();
+    let (lines, ok) = packs::check_report(dir.path());
+    assert!(!ok && lines[0] == "problem: repo/docs/.env isn't listed in repo_files; list it or take it out", "{lines:?}");
+    std::fs::remove_file(dir.path().join("repo/docs/.env")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc/passwd", dir.path().join("repo/docs/.link")).unwrap();
+        let (lines, ok) = packs::check_report(dir.path());
+        assert!(!ok && lines[0] == "problem: repo/docs/.link is a link; a Framework holds only plain files", "{lines:?}");
+    }
 }
 
 #[test]

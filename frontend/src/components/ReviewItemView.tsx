@@ -31,7 +31,7 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import { type InboxItem, type ReviewItem, type HeldAction, type HeldStatus, type InboxCriterion, BEING_CHECKED_LINE, InboxError, approveState, inboxApi, isBeingChecked, reviewWord } from '../api/inbox';
+import { type InboxItem, type ReviewItem, type HeldAction, type HeldStatus, type InboxCriterion, BEING_CHECKED_LINE, RECHECKING_LINE, InboxError, approveState, filesText, inboxApi, isBeingChecked, isRechecking, reviewWord } from '../api/inbox';
 import { AwayError } from '../away';
 import { LOOKS_GOOD, noChecksSet, redoLabel, redoTitle, rollbackShown as rollbackFor } from '../doneAway';
 import { type Checkpoint, type RestorePreview, MissionError, RESTORE_ACTION_LABELS, conflictText, missionsApi, newIdempotencyKey, restoreErrorText } from '../missions';
@@ -62,6 +62,7 @@ import {
   stepDownText,
   tailLines,
   validReviewItem,
+  verdictLine,
 } from '../reviewItem';
 
 export type { ReviewDone, ReviewEntry } from '../reviewItem';
@@ -130,10 +131,10 @@ const BACK_LABEL: Record<ReviewEntry, string | null> = { inbox: null, board: 'Ba
 const btnBase =
   'inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[36px] max-md:min-h-[44px] text-meta font-semibold transition-colors kw-focus disabled:cursor-not-allowed';
 const btnApprove = `${btnBase} bg-accent-gradient kw-hover-deepen text-white aria-disabled:opacity-[.42] aria-disabled:cursor-not-allowed`;
-const btnQuiet = `${btnBase} border border-hairline-strong bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50`;
-const btnRose = `${btnBase} border border-rose-400/40 bg-rose-500/[0.06] text-rose-200 hover:bg-rose-500/[0.12] disabled:opacity-50`;
-const btnRoseFill = `${btnBase} bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50`;
-const btnAllow = `${btnBase} bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200 disabled:opacity-50`;
+const btnQuiet = `${btnBase} border border-hairline-strong bg-ink/[0.03] text-zinc-200 hover:bg-ink/[0.08] disabled:opacity-50`;
+const btnRose = `${btnBase} border border-bad/40 bg-bad/[0.06] text-bad hover:bg-bad/[0.12] disabled:opacity-50`;
+const btnRoseFill = `${btnBase} bg-bad-soft text-bad hover:bg-bad/25 disabled:opacity-50`;
+const btnAllow = `${btnBase} bg-ok-soft text-ok font-semibold hover:bg-ok/25 disabled:opacity-50`;
 const spin = 'motion-safe:animate-spin';
 
 // ---- Folds: open or closed per section for the session (Mira §3.5), not per item ----
@@ -170,8 +171,8 @@ const typingIn = (t: EventTarget | null) => {
 /** The plain card for an item the view can't draw (not a review, or a field missing): title and summary as text. */
 const FallbackCard: React.FC<{ item: InboxItem }> = ({ item }) => (
   <section role="region" aria-label={item.title || 'Inbox item'} className="kw-card p-4 space-y-1" data-review-fallback>
-    <h2 className="text-[16px] font-semibold text-zinc-100 break-words">{item.title}</h2>
-    {item.summary && <p className="text-body text-zinc-300 whitespace-pre-wrap break-words">{item.summary}</p>}
+    <h2 className="text-body font-semibold text-zinc-100 break-words">{item.title}</h2>
+    {item.summary && <p className="text-ui text-zinc-300 whitespace-pre-wrap break-words">{item.summary}</p>}
   </section>
 );
 
@@ -207,8 +208,21 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
   const [busy, setBusy] = useState<null | 'approve' | 'send' | 'check'>(null);
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'bad' | 'info'; undo?: string | null; copy?: string | null } | null>(null);
   const [done, setDone] = useState(false);
-  /** A stale 409 seen here, until the parent's copy of the item carries `stale` (drawn once either way, V1-4). */
-  const [staleHere, setStaleHere] = useState<string[] | null>(null);
+  /** A stale 409 (or Check again) seen here, until the parent's copy of the item carries `stale` (drawn once either way). */
+  const [staleHere, setStaleHere] = useState<{ paths: string[]; rechecking: boolean } | null>(null);
+  /** Files changed after the check: Looks good waits for a fresh verdict (approve-clears-itself part B 4). */
+  const staleNow = !!item.stale || !!staleHere || isRechecking(item);
+  // The parent's copy has caught up and carries neither: the server moved on (a new verdict, or a re-check whose
+  // fresh snapshot failed and kept the old verdict id), so the local copy goes too (approve-clears-itself part A).
+  const staleSeenOn = useRef<typeof item | null>(null);
+  useEffect(() => {
+    if (!staleHere) return;
+    if (staleSeenOn.current === null) staleSeenOn.current = item;
+    else if (item !== staleSeenOn.current && !item.stale && !isRechecking(item)) {
+      staleSeenOn.current = null;
+      setStaleHere(null);
+    }
+  }, [item, staleHere]);
   const [sendOpen, setSendOpen] = useState(false);
   const [note, setNote] = useState('');
   const [sendErr, setSendErr] = useState<string | null>(null);
@@ -231,7 +245,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
     (r: ReviewDone, tone: 'ok' | 'bad' | 'info', extra: { undo?: string | null; copy?: string | null } = {}) => {
       setDone(r.kind !== 'stale');
       // A stale approve is shown by the stale box below, not a second notice saying the same (V1-4).
-      if (r.kind === 'stale') setStaleHere(r.paths ?? []);
+      if (r.kind === 'stale') setStaleHere({ paths: r.paths ?? [], rechecking: !!r.rechecking });
       else setNotice({ text: r.text, tone, ...extra });
       onDone(r);
     },
@@ -271,7 +285,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 
   // ---- Approve ----
   const approve = async () => {
-    if (inFlight.current || done) return;
+    // Files changed after the check: Looks good is hidden until a fresh verdict, and A does nothing (part B 4).
+    if (inFlight.current || done || staleNow) return;
     if (blocked) {
       firstDenyRef.current?.focus();
       return;
@@ -286,11 +301,14 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       finish({ kind: 'approved', text: okText, task_id: item.task_id }, 'ok');
     } catch (e) {
       if (e instanceof InboxError && e.stale) {
-        // The paths go in the stale box and the list row, not in this text (the Inbox status line), V1-4.
-        const text = doneView
-          ? `Couldn’t save “${doneView.title}”. It’s back in Failed or stuck, and nothing was saved.`
-          : `Couldn’t approve “${item.title}”. It’s back in Failed or stuck, and nothing was approved.`;
-        finish({ kind: 'stale', text, task_id: item.task_id, paths: e.paths }, 'bad');
+        // approve-clears-itself part B: said once, in this pane's box; the task stays in Review, so nothing here
+        // says it went anywhere else. `text` is for the record only: the Inbox shows no status line for it.
+        const text = doneView ? 'Not saved: files changed after its check.' : 'Not approved: files changed after its check.';
+        finish({ kind: 'stale', text, task_id: item.task_id, paths: e.paths, rechecking: e.rechecking }, 'bad');
+      } else if (e instanceof InboxError && e.superseded) {
+        // The re-check already finished: the Inbox reloads and this pane shows the newer verdict.
+        setStaleHere(null);
+        onDone({ kind: 'refresh', text: 'It has a newer check.', task_id: item.task_id });
       } else {
         const why = e instanceof Error ? e.message.replace(/\.$/, '') : 'Something went wrong';
         setNotice({
@@ -311,8 +329,17 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
     setBusy('check');
     setNotice(null);
     try {
-      await api.runChecks(item.task_id);
-      setNotice({ text: 'Checking again. When the checks pass it goes back to To review.', tone: 'info' });
+      const r = await api.runChecks(item.task_id);
+      const paths = item.stale?.paths ?? staleHere?.paths ?? [];
+      if ((r as { rechecking?: boolean } | null)?.rechecking === true) {
+        // The box turns into the calm "checking again" line; no second notice says the same.
+        setStaleHere({ paths, rechecking: true });
+        onDone({ kind: 'stale', text: 'Checking again.', task_id: item.task_id, paths, rechecking: true });
+      } else {
+        // Nothing to re-check (the work didn't change, or it already left review): the reply is final; reload.
+        setStaleHere(null);
+        onDone({ kind: 'refresh', text: 'Checked.', task_id: item.task_id });
+      }
     } catch (e) {
       setNotice({ text: `Couldn’t run the checks. ${e instanceof Error ? e.message : ''}`.trim(), tone: 'bad' });
     } finally {
@@ -386,17 +413,21 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 
   const v = item.verdict;
   const checking = isBeingChecked(item);
-  const tone = checking ? BEING_CHECKED_TONE : VERDICT_TONE[v.result];
-  const stalePaths = item.stale ? item.stale.paths : staleHere;
+  const stalePaths = item.stale ? item.stale.paths : (staleHere?.paths ?? null);
+  // Part B 4: kwant checks again by itself (the server's flag, the 409's, or Check again here).
+  const rechecking = isRechecking(item) || !!staleHere?.rechecking;
+  const tone = rechecking || checking ? BEING_CHECKED_TONE : VERDICT_TONE[v.result];
   const VIcon = tone.icon;
-  const meta = checkerMeta(item);
-  const conf = confidenceText(v);
+  const meta = rechecking ? null : checkerMeta(item);
+  const why = verdictLine(v);
+  // Part B 5: "Needs you" and one plain line why; a line made here says the confidence, so the chip doesn't.
+  const conf = rechecking || (!why.ownWords && v.result === 'needs_you') ? null : confidenceText(v);
   const since = clock(item.in_review_since);
   const back = BACK_LABEL[entry];
   const lockAll = done || busy !== null;
   const changed = doneView ? doneView.changed : typeof item.changed === 'boolean' ? item.changed : null;
   const rollbackShown = rollbackFor(item, changed);
-  const showVerdict = checking || v.result !== 'none' || (!doneView && !checkBox);
+  const showVerdict = rechecking || checking || v.result !== 'none' || (!doneView && !checkBox);
   // The done layout (0.9.5 F) leaves out what has nothing to say: a low risk chip, no criteria, no evidence.
   const showRisk = !!item.risk.level && !(doneView && item.risk.level === 'low');
   const showCriteria = !doneView || (item.criteria.length > 0 && !doneView.hideCriteria);
@@ -414,7 +445,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       <header className="flex items-start gap-3 min-w-0">
         {!hideTitle && <ModernAvatar role={item.kwant_name} name={item.kwant_name} size={34} kwantId={item.kwant_id} />}
         <div className="min-w-0 flex-1 space-y-1">
-          <h2 id={titleId} className={hideTitle ? 'sr-only' : 'text-[16px] leading-snug font-[650] text-zinc-50 break-words'}>
+          <h2 id={titleId} className={hideTitle ? 'sr-only' : 'text-body leading-snug font-[650] text-zinc-50 break-words'}>
             {doneView ? doneView.title : item.title}
           </h2>
           {doneView && (
@@ -460,15 +491,20 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 
       {/* Verdict */}
       {showVerdict && (
-        <div className={`rounded-2xl border px-4 py-3 space-y-1 ${tone.box}`} data-verdict={checking ? 'being_checked' : v.result}>
-          <p className="text-[15px] font-semibold flex flex-wrap items-center gap-x-1.5">
+        <div
+          className={`rounded-2xl border px-4 py-3 space-y-1 ${tone.box}`}
+          data-verdict={rechecking ? 'rechecking' : checking ? 'being_checked' : v.result}
+          role={rechecking ? 'status' : undefined}
+        >
+          <p className="text-body font-semibold flex flex-wrap items-center gap-x-1.5">
             <VIcon size={17} className={tone.text} aria-hidden="true" />
-            <span className={tone.text}>{reviewWord(item)}</span>
+            <span className={tone.text}>{rechecking ? 'Checking again' : reviewWord(item)}</span>
             {conf && <span className="font-normal text-zinc-400">· {conf}</span>}
           </p>
-          <p className="text-body text-zinc-100 break-words" data-verdict-line>
-            {checking ? BEING_CHECKED_LINE : v.line}
+          <p className="text-ui text-zinc-100 break-words" data-verdict-line>
+            {rechecking ? RECHECKING_LINE : checking ? BEING_CHECKED_LINE : why.text}
           </p>
+          {rechecking && stalePaths && stalePaths.length > 0 && <ChangedFiles paths={stalePaths} />}
           {meta && (
             <p className="flex items-start gap-1.5 text-meta text-zinc-400" data-checker-meta>
               <Eye size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -478,20 +514,21 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
         </div>
       )}
 
-      {/* Stale and approve_error, from the server */}
-      {stalePaths && (
-        <div className="rounded-xl border border-rose-400/30 bg-rose-500/[0.06] px-3 py-2 space-y-2" data-stale>
-          <p className="text-body text-rose-200 break-words">
-            <AlertTriangle size={14} className="inline -mt-0.5 mr-1" aria-hidden="true" />
-            Couldn’t approve: {item.title}. {stalePaths.length ? `${stalePaths.join(', ')} changed after its check.` : 'The work changed after its check.'}
+      {/* A refused approve (files changed after the check), said once, here (approve-clears-itself part B) */}
+      {stalePaths && !rechecking && (
+        <div className="rounded-xl border border-warn/30 bg-warn-soft/20 px-3 py-2 space-y-2" data-stale role="status">
+          <p className="text-ui text-zinc-100 break-words">
+            <AlertTriangle size={14} className="inline -mt-0.5 mr-1 text-warn" aria-hidden="true" />
+            Not approved yet: files changed after it was checked.
           </p>
+          {stalePaths.length > 0 && <ChangedFiles paths={stalePaths} />}
           <button type="button" onClick={() => void checkAgain()} disabled={lockAll} className={btnQuiet} data-check-again>
             {busy === 'check' ? <Loader2 size={14} className={spin} aria-hidden="true" /> : <RotateCcw size={14} aria-hidden="true" />} Check again
           </button>
         </div>
       )}
       {item.approve_error && (
-        <p className="rounded-xl border border-rose-400/30 bg-rose-500/[0.06] px-3 py-2 text-body text-rose-200 break-words" data-approve-error={item.approve_error.code}>
+        <p className="rounded-xl border border-bad/30 bg-bad/[0.06] px-3 py-2 text-ui text-bad break-words" data-approve-error={item.approve_error.code}>
           <AlertTriangle size={14} className="inline -mt-0.5 mr-1" aria-hidden="true" />
           {item.approve_error.message}
         </p>
@@ -517,6 +554,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
           </ol>
         )}
         <div className={phone ? 'grid grid-cols-2 gap-2' : 'flex flex-wrap items-center gap-2'}>
+          {/* Part B 4: no Looks good while files changed after the check; it comes back with the fresh verdict. */}
+          {!staleNow && (
           <button
             ref={approveRef}
             type="button"
@@ -530,6 +569,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
             {busy === 'approve' ? <Loader2 size={14} className={spin} aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
             {busy === 'approve' ? 'Saving…' : LOOKS_GOOD}
           </button>
+          )}
           {phone && blocked && <BlockedLine id={`${uid}-blocked`} text={blocked} className="col-span-2" />}
           <button
             ref={sendBtnRef}
@@ -562,8 +602,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       <div role="status" aria-live="polite" className="empty:hidden" data-review-status>
         {notice && (
           <p
-            className={`rounded-xl border px-3 py-2 text-body break-words ${
-              notice.tone === 'bad' ? 'border-rose-400/30 bg-rose-500/[0.06] text-rose-200' : notice.tone === 'ok' ? 'border-teal-400/25 bg-teal-400/[0.05] text-zinc-100' : 'border-hairline-strong bg-white/[0.03] text-zinc-200'
+            className={`rounded-xl border px-3 py-2 text-ui break-words ${
+              notice.tone === 'bad' ? 'border-bad/30 bg-bad/[0.06] text-bad' : notice.tone === 'ok' ? 'border-ok/25 bg-ok/[0.05] text-zinc-100' : 'border-hairline-strong bg-ink/[0.03] text-zinc-200'
             }`}
             data-notice={notice.tone}
           >
@@ -608,7 +648,7 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
           </Sheet>
         ) : (
           <div className="rounded-2xl border border-sky-400/40 bg-surface-raised p-4 space-y-3 kw-fade-in" data-send-panel>
-            <h3 className="flex items-center gap-2 text-body font-semibold text-zinc-100">
+            <h3 className="flex items-center gap-2 text-ui font-semibold text-zinc-100">
               <CornerUpLeft size={15} aria-hidden="true" /> {redoTitle(item.kwant_name)}
             </h3>
             <SendBackForm item={item} note={note} setNote={setNote} err={sendErr} busy={busy === 'send'} openHeld={openHeld.length} noChecks={noChecks} onSend={() => void sendBack()} onCancel={closeSend} />
@@ -621,10 +661,10 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
       {/* Couldn't check: open whenever it isn't empty */}
       {item.couldnt_verify.length > 0 && (
         <section aria-labelledby={`${uid}-cc`} className="space-y-2" data-couldnt-check>
-          <h3 id={`${uid}-cc`} className="flex items-center gap-1.5 text-meta font-semibold uppercase tracking-wide text-zinc-300">
+          <h3 id={`${uid}-cc`} className="flex items-center gap-1.5 text-meta font-semibold text-zinc-300">
             <EyeOff size={14} aria-hidden="true" /> Couldn’t check <span className="font-normal text-zinc-500">{item.couldnt_verify.length}</span>
           </h3>
-          <ul className="rounded-xl border border-dashed border-hairline-strong px-4 py-2.5 space-y-1 list-disc pl-8 text-body">
+          <ul className="rounded-xl border border-dashed border-hairline-strong px-4 py-2.5 space-y-1 list-disc pl-8 text-ui">
             {item.couldnt_verify.map((c, i) => (
               <li key={i} className="break-words text-zinc-100">
                 {c.what}
@@ -641,8 +681,8 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
           <Fold id={`${uid}-dec`} icon={GitBranch} label="Decisions" summary={decisionsSummaryText(item.decisions)} open={folds.decisions} onToggle={() => toggleFold('decisions')}>
             <ul className="space-y-2">
               {item.decisions.top.map((d) => (
-                <li key={d.index} className="rounded-xl border border-hairline bg-white/[0.02] px-3 py-2 flex items-start gap-3" data-decision={d.index}>
-                  <div className="min-w-0 flex-1 text-body">
+                <li key={d.index} className="rounded-xl border border-hairline bg-ink/[0.02] px-3 py-2 flex items-start gap-3" data-decision={d.index}>
+                  <div className="min-w-0 flex-1 text-ui">
                     <p className="font-semibold text-zinc-100 break-words">{d.question}</p>
                     <p className="text-zinc-300 break-words">
                       Picked: <span className="font-semibold text-zinc-100">{d.picked}</span>
@@ -716,17 +756,58 @@ const ReviewBody: React.FC<ReviewItemViewProps & { item: ReviewItem }> = ({
 };
 
 /** D7 "Being checked": neutral, a still icon (nothing spins, so reduced motion needs nothing). */
-const BEING_CHECKED_TONE = { icon: Eye, text: 'text-zinc-200', box: 'border-hairline-strong bg-white/[0.02]' } as const;
+/**
+ * approve-clears-itself part B 3: which files changed, at most two by name, then "and N more" with Show all.
+ * Paths come from the server and are shown as text only.
+ */
+const ChangedFiles: React.FC<{ paths: string[] }> = ({ paths }) => {
+  const [all, setAll] = useState(false);
+  const listId = useId();
+  const more = paths.length > 2;
+  return (
+    <div className="text-meta text-zinc-400 space-y-1 min-w-0" data-changed-files>
+      <p className="break-words">
+        Changed: {all ? `${paths.length} files` : <span className="font-mono text-zinc-300">{filesText(paths)}</span>}
+        {more && (
+          <>
+            {' '}
+            <button
+              type="button"
+              onClick={() => setAll((a) => !a)}
+              aria-expanded={all}
+              aria-controls={listId}
+              className="kw-focus rounded inline-flex items-center min-h-[44px] sm:min-h-0 text-sky-300 hover:text-sky-200 hover:underline underline-offset-2"
+              data-show-all-files
+            >
+              {all ? 'Show less' : 'Show all'}
+            </button>
+          </>
+        )}
+      </p>
+      {more && all && (
+        <ul id={listId} className="font-mono text-zinc-300 space-y-0.5 max-h-40 overflow-y-auto" data-all-files>
+          {paths.map((p) => (
+            <li key={p} className="break-all">
+              {p}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+const BEING_CHECKED_TONE = { icon: Eye, text: 'text-zinc-200', box: 'border-hairline-strong bg-ink/[0.02]' } as const;
 
 const VERDICT_TONE = {
-  pass: { icon: CheckCircle2, text: 'text-ok', box: 'border-teal-400/25 bg-teal-400/[0.05]' },
-  fail: { icon: XCircle, text: 'text-bad', box: 'border-rose-400/30 bg-rose-500/[0.06]' },
-  needs_you: { icon: Hand, text: 'text-warn', box: 'border-amber-500/[0.32] bg-amber-950/[0.24]' },
-  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-hairline-strong bg-white/[0.02]' },
+  pass: { icon: CheckCircle2, text: 'text-ok', box: 'border-ok/25 bg-ok/[0.05]' },
+  fail: { icon: XCircle, text: 'text-bad', box: 'border-bad/30 bg-bad/[0.06]' },
+  needs_you: { icon: Hand, text: 'text-warn', box: 'border-warn/[0.32] bg-warn-soft/[0.24]' },
+  none: { icon: MinusCircle, text: 'text-zinc-400', box: 'border-hairline-strong bg-ink/[0.02]' },
 } as const;
 
 const BlockedLine: React.FC<{ id: string; text: string; className?: string }> = ({ id, text, className = '' }) => (
-  <p id={id} className={`flex items-center gap-1.5 text-[11.5px] text-warn ${className}`} data-approve-blocked>
+  <p id={id} className={`flex items-center gap-1.5 text-meta text-warn ${className}`} data-approve-blocked>
     <Hand size={13} aria-hidden="true" /> {text}
   </p>
 );
@@ -744,10 +825,10 @@ const HeldBox: React.FC<{
   const at = atClock(st.at ?? null);
   const box =
     st.state === 'allowed'
-      ? 'border-teal-400/30 bg-teal-400/[0.05]'
+      ? 'border-ok/30 bg-ok/[0.05]'
       : st.state === 'open'
-        ? 'border-amber-500/[0.32] bg-amber-950/[0.24]'
-        : 'border-hairline-strong bg-white/[0.02]';
+        ? 'border-warn/[0.32] bg-warn-soft/[0.24]'
+        : 'border-hairline-strong bg-ink/[0.02]';
   const head =
     st.state === 'allowed' ? (
       <span className="text-ok">
@@ -774,12 +855,12 @@ const HeldBox: React.FC<{
         {!phone && <span className="shrink-0 font-normal text-zinc-400">{GATE_TEXT[h.gate]}</span>}
       </div>
       {st.state !== 'expired' && (
-        <pre className="font-mono text-[12.5px] leading-5 text-zinc-100 whitespace-pre-wrap break-words" data-held-args>
+        <pre className="font-mono text-meta leading-5 text-zinc-100 whitespace-pre-wrap break-words" data-held-args>
           {h.args_display}
         </pre>
       )}
       {st.state === 'allowed' && st.ran && <p className="text-meta text-zinc-300">{st.ran}</p>}
-      {st.error && <p className="text-meta text-rose-200">{st.error}</p>}
+      {st.error && <p className="text-meta text-bad">{st.error}</p>}
       {st.state === 'open' && (
         <div className={phone ? 'grid grid-cols-2 gap-2' : 'flex gap-2'}>
           <button ref={denyRef} type="button" onClick={() => onResolve('deny')} disabled={st.busy || lock} className={btnQuiet} data-held-deny>
@@ -837,13 +918,13 @@ const SendBackForm: React.FC<{
           }
         }}
         rows={3}
-        className="block w-full min-h-[76px] rounded-xl border border-sky-400/40 bg-surface-main px-3 py-2 text-body text-zinc-100 placeholder:text-zinc-500 kw-focus"
+        className="block w-full min-h-[76px] rounded-xl border border-sky-400/40 bg-surface-main px-3 py-2 text-ui text-zinc-100 placeholder:text-zinc-500 kw-focus"
         data-send-note
       />
       {!empty && (
         <div className="flex flex-col sm:flex-row sm:items-start gap-1.5 sm:gap-3" data-becomes>
           <span className="shrink-0 text-meta text-zinc-400 sm:pt-2">Becomes criterion {nextCriterionIndex(item.criteria)}:</span>
-          <p className="min-w-0 flex-1 rounded-xl border border-dashed border-sky-400/40 px-3 py-2 text-body text-zinc-100 break-words whitespace-pre-wrap">
+          <p className="min-w-0 flex-1 rounded-xl border border-dashed border-sky-400/40 px-3 py-2 text-ui text-zinc-100 break-words whitespace-pre-wrap">
             {note.trim()}{' '}
             <span className="kw-chip border-sky-400/40 bg-sky-500/15 text-sky-200 !py-0 align-middle">Your note</span>
           </p>
@@ -855,7 +936,7 @@ const SendBackForm: React.FC<{
         ))}
       </ul>
       {err && (
-        <p className="text-meta text-rose-200" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {err}
         </p>
       )}
@@ -867,7 +948,7 @@ const SendBackForm: React.FC<{
           Cancel
         </button>
         {!phone && (
-          <span className="ml-auto text-[11px] text-zinc-500" aria-hidden="true">
+          <span className="ml-auto text-meta text-zinc-500" aria-hidden="true">
             <kbd className="rounded border border-hairline-strong px-1">⌘ Enter</kbd> send · <kbd className="rounded border border-hairline-strong px-1">Esc</kbd> cancel
           </span>
         )}
@@ -885,11 +966,11 @@ const RoundBox: React.FC<{ item: ReviewItem }> = ({ item }) => {
   );
   return (
     <section className="rounded-2xl border border-sky-400/40 bg-surface-raised px-4 py-3 space-y-2" aria-label={`Round ${item.round.n}, what changed since round ${item.round.n - 1}`} data-round-box>
-      <h3 className="flex items-center gap-1.5 text-body font-semibold text-zinc-100">
+      <h3 className="flex items-center gap-1.5 text-ui font-semibold text-zinc-100">
         <RotateCcw size={14} aria-hidden="true" /> Round {item.round.n} · what changed since round {item.round.n - 1}
       </h3>
       <p className="text-meta text-zinc-400">You sent it back{at ? ` ${at}` : ''}:</p>
-      <blockquote className="border-l-2 border-sky-400/60 bg-white/[0.03] px-3 py-2 text-body text-zinc-100 break-words whitespace-pre-wrap">{p.note}</blockquote>
+      <blockquote className="border-l-2 border-sky-400/60 bg-ink/[0.03] px-3 py-2 text-ui text-zinc-100 break-words whitespace-pre-wrap">{p.note}</blockquote>
       <ul className="list-disc pl-5 space-y-0.5 text-meta text-zinc-300">
         {mine && (
           <li>
@@ -943,7 +1024,7 @@ const Fold: React.FC<{
       className="flex w-full items-center gap-2.5 min-h-[40px] max-md:min-h-[44px] px-3 text-left rounded-xl kw-focus"
     >
       <Icon size={15} className="shrink-0 text-zinc-300" aria-hidden="true" />
-      <span className="shrink-0 text-body font-semibold text-zinc-100">{label}</span>
+      <span className="shrink-0 text-ui font-semibold text-zinc-100">{label}</span>
       <span className={`min-w-0 flex-1 truncate text-meta ${summaryBad ? 'text-bad' : 'text-zinc-400'}`}>{summary}</span>
       <ChevronDown size={16} className={`shrink-0 text-zinc-400 ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
@@ -967,12 +1048,12 @@ const CriterionRow: React.FC<{ c: InboxCriterion }> = ({ c }) => {
     <li className="flex items-start gap-2.5 px-3 py-2" data-criterion={c.index} data-status={c.status}>
       <Icon size={14} className={`mt-1 shrink-0 ${s.cls}`} aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <p className="text-body text-zinc-100 break-words">
+        <p className="text-ui text-zinc-100 break-words">
           {c.text}{' '}
           {c.source === 'person_note' && (
-            <span className="kw-chip border-sky-400/40 bg-sky-500/15 text-sky-200 !py-0 align-middle text-[11px]">Your note · round {c.round_added}</span>
+            <span className="kw-chip border-sky-400/40 bg-sky-500/15 text-sky-200 !py-0 align-middle text-meta">Your note · round {c.round_added}</span>
           )}
-          {c.source === 'must_not_change' && <span className="kw-chip !py-0 align-middle text-[11px]">Must not change</span>}
+          {c.source === 'must_not_change' && <span className="kw-chip !py-0 align-middle text-meta">Must not change</span>}
         </p>
         {c.evidence ? (
           <p className="text-meta text-zinc-400 break-words">
@@ -1005,13 +1086,13 @@ const Evidence: React.FC<{ item: ReviewItem }> = ({ item }) => {
                 ref={(el) => (thumbs.current[i] = el)}
                 type="button"
                 onClick={() => setViewing(i)}
-                className="block overflow-hidden rounded-lg border border-hairline-strong bg-black/30 kw-focus"
+                className="block overflow-hidden rounded-lg border border-hairline-strong bg-sunken kw-focus"
                 aria-label={`Open screenshot ${s.caption || i + 1}`}
                 data-shot
               >
                 <img src={s.url} alt="" width={120} height={72} className="block h-[72px] w-[120px] object-cover" loading="lazy" />
               </button>
-              {s.caption && <p className="mt-0.5 w-[120px] truncate text-[11px] text-zinc-400">{s.caption}</p>}
+              {s.caption && <p className="mt-0.5 w-[120px] truncate text-meta text-zinc-400">{s.caption}</p>}
             </li>
           ))}
         </ul>
@@ -1033,12 +1114,12 @@ const Evidence: React.FC<{ item: ReviewItem }> = ({ item }) => {
           href={e.pr.url}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center gap-3 rounded-xl border border-hairline bg-white/[0.02] px-3 py-2 hover:bg-white/[0.05] kw-focus"
+          className="flex items-center gap-3 rounded-xl border border-hairline bg-ink/[0.02] px-3 py-2 hover:bg-ink/[0.05] kw-focus"
           data-pr-card
         >
           <GitPullRequest size={16} className="shrink-0 text-info" aria-hidden="true" />
           <span className="min-w-0 flex-1">
-            <span className="block text-body font-semibold text-zinc-100 truncate">
+            <span className="block text-ui font-semibold text-zinc-100 truncate">
               {e.pr.repo} #{e.pr.number}
             </span>
             <span className="block text-meta text-zinc-400">
@@ -1068,7 +1149,7 @@ const CheckOutput: React.FC<{ c: ReviewItem['evidence']['checks'][number] }> = (
         </span>
       </p>
       {c.output_tail && (
-        <pre className="max-h-72 overflow-auto rounded-lg border border-hairline bg-black/30 px-3 py-2 font-mono text-[12px] leading-[18px] text-zinc-200 whitespace-pre-wrap break-words" tabIndex={0} aria-label={`${c.name} output`}>
+        <pre className="max-h-72 overflow-auto rounded-lg border border-hairline bg-sunken px-3 py-2 font-mono text-meta leading-[18px] text-zinc-200 whitespace-pre-wrap break-words" tabIndex={0} aria-label={`${c.name} output`}>
           {all ? c.output_tail : t.lines}
         </pre>
       )}
@@ -1121,7 +1202,7 @@ const Modal: React.FC<{ title: string; titleIcon?: React.ReactNode; phone: boole
     return () => document.removeEventListener('keydown', onKey, true);
   }, []);
   return (
-    <div className={`fixed inset-0 z-[150] flex bg-black/60 ${phone ? 'items-end' : 'items-center justify-center p-4'}`} onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={`fixed inset-0 z-[150] flex bg-scrim ${phone ? 'items-end' : 'items-center justify-center p-4'}`} onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={box}
         role="dialog"
@@ -1136,11 +1217,11 @@ const Modal: React.FC<{ title: string; titleIcon?: React.ReactNode; phone: boole
         {phone && <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" aria-hidden="true" />}
         <div className="flex items-center gap-2 px-4 pt-3 pb-2">
           {titleIcon}
-          <h2 id={`${id}-t`} className="min-w-0 flex-1 text-[15px] font-semibold text-zinc-50 break-words">
+          <h2 id={`${id}-t`} className="min-w-0 flex-1 text-body font-semibold text-zinc-50 break-words">
             {title}
           </h2>
           {!phone && (
-            <button type="button" onClick={onClose} aria-label="Close" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/[0.06] kw-focus">
+            <button type="button" onClick={onClose} aria-label="Close" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-ink/[0.06] kw-focus">
               <X size={16} aria-hidden="true" />
             </button>
           )}
@@ -1261,9 +1342,9 @@ const RollBackDialog: React.FC<{
 
   return (
     <Modal title={title} titleIcon={<RotateCcw size={16} className="text-zinc-200" aria-hidden="true" />} phone={phone} onClose={onClose} footer={footer}>
-      <div className="space-y-3 text-body" data-rollback-body>
+      <div className="space-y-3 text-ui" data-rollback-body>
         {err && (
-          <p className="flex items-start gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/[0.08] px-3 py-2 text-rose-200" role="alert" data-rollback-error>
+          <p className="flex items-start gap-1.5 rounded-xl border border-bad/30 bg-bad/[0.08] px-3 py-2 text-bad" role="alert" data-rollback-error>
             <AlertTriangle size={14} className="mt-1 shrink-0" aria-hidden="true" /> {err}
           </p>
         )}
@@ -1276,7 +1357,7 @@ const RollBackDialog: React.FC<{
         {preview && (
           <>
             {refused && (
-              <p className="flex items-start gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/[0.08] px-3 py-2 text-rose-200" data-rollback-refused={refused}>
+              <p className="flex items-start gap-1.5 rounded-xl border border-bad/30 bg-bad/[0.08] px-3 py-2 text-bad" data-rollback-refused={refused}>
                 <AlertTriangle size={14} className="mt-1 shrink-0" aria-hidden="true" />
                 {refused === 'running' ? 'A bot is working on it now. Roll back once it stops.' : restoreErrorText(new MissionError('', 409, refused))}
               </p>
@@ -1302,12 +1383,12 @@ const RollBackDialog: React.FC<{
               </>
             )}
             {step && (
-              <p className="rounded-xl border border-amber-500/40 px-3 py-2 text-zinc-100" data-step-down>
+              <p className="rounded-xl border border-warn/40 px-3 py-2 text-zinc-100" data-step-down>
                 {item.kwant_name} moves down one Flight School tier for <strong>{step.cls}</strong>: <strong>{step.from} → {step.to}</strong>.
               </p>
             )}
             <section aria-labelledby="rb-files" className="space-y-1.5">
-              <h3 id="rb-files" className="flex items-center gap-1.5 text-meta font-semibold uppercase tracking-wide text-zinc-300">
+              <h3 id="rb-files" className="flex items-center gap-1.5 text-meta font-semibold text-zinc-300">
                 <FolderOpen size={13} aria-hidden="true" /> Files{' '}
                 <span className="font-normal normal-case tracking-normal text-zinc-500">
                   {preview.changes.length} {preview.changes.length === 1 ? 'change' : 'changes'}
@@ -1342,13 +1423,13 @@ const RollBackDialog: React.FC<{
               )}
             </section>
             {nu ? (
-              <section className="rounded-xl border border-rose-400/35 bg-rose-500/[0.07] px-3 py-2 space-y-1" data-not-undone={preview.effects_known ? 'known' : 'unknown'}>
-                <p className="flex items-center gap-1.5 font-semibold text-rose-100">
+              <section className="rounded-xl border border-bad/35 bg-bad/[0.07] px-3 py-2 space-y-1" data-not-undone={preview.effects_known ? 'known' : 'unknown'}>
+                <p className="flex items-center gap-1.5 font-semibold text-bad">
                   <AlertTriangle size={14} aria-hidden="true" /> {nu}
                 </p>
                 {preview.effects_known ? (
                   <>
-                    <p className="text-meta text-rose-100/90">{preview.not_undone_note || 'These can’t be undone from here. Check them yourself.'}</p>
+                    <p className="text-meta text-bad/90">{preview.not_undone_note || 'These can’t be undone from here. Check them yourself.'}</p>
                     <ul className="list-disc pl-5 text-meta text-zinc-200 space-y-0.5">
                       {preview.external_not_undone.map((x, i) => (
                         <li key={`${x.at}-${i}`} className="break-words">
@@ -1359,11 +1440,11 @@ const RollBackDialog: React.FC<{
                     </ul>
                   </>
                 ) : (
-                  <p className="text-meta text-rose-100/90">{NOT_UNDONE_UNKNOWN}</p>
+                  <p className="text-meta text-bad/90">{NOT_UNDONE_UNKNOWN}</p>
                 )}
               </section>
             ) : (
-              <p className="flex items-center gap-1.5 rounded-xl border border-hairline bg-white/[0.02] px-3 py-2 text-meta text-zinc-400" data-not-undone="none">
+              <p className="flex items-center gap-1.5 rounded-xl border border-hairline bg-ink/[0.02] px-3 py-2 text-meta text-zinc-400" data-not-undone="none">
                 <ShieldCheck size={13} aria-hidden="true" /> Nothing left this computer. Everything this task did is undone.
               </p>
             )}

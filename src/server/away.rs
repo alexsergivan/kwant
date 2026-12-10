@@ -264,6 +264,10 @@ pub(super) fn item(row: AwayRow) -> Value {
         // routine-run-again-id: a routine run's routine (Run again posts to it), else null
         "routine_id": row.routine_id,
     });
+    if let Some(cause) = row.cause.as_deref() {
+        // browser-outage-cause: why the run stopped, from an error kwnt saw (`browser_down`)
+        v["cause"] = json!(cause);
+    }
     if row.kind == "approval" {
         // The live `approval_required` event's fields, so an approval opened from here renders
         // like one that arrived over SSE; secret values are masked, as everywhere in the feed.
@@ -305,10 +309,17 @@ pub(super) async fn last_seen(state: &AppState, space: &SpaceId) -> Result<Optio
 /// The space's unread badge: what waits on the user plus what finished or failed since they
 /// last looked, as `unseen.total` of `GET /api/away?space=` counts it.
 pub async fn unread_total(state: &AppState, space: &SpaceId) -> Result<i64, crate::db::DbError> {
+    let watch = crate::server::missions::watch::waiting_items(state, space).await.len();
+    let approvals = waiting_approvals(state, space).await?.len();
+    unread_total_with(state, space, approvals, watch).await
+}
+
+/// [`unread_total`] with how many approvals and watch items wait in the space already read (the
+/// space view shares them with its `needs_you` count).
+pub(super) async fn unread_total_with(state: &AppState, space: &SpaceId, approvals: usize, watch: usize) -> Result<i64, crate::db::DbError> {
     let now = Utc::now();
     let since = last_seen(state, space).await?.unwrap_or(now - Duration::days(DEFAULT_LOOKBACK_DAYS));
-    let watch = crate::server::missions::watch::waiting_items(state, space).await.len() as i64;
-    let waiting = state.db.away_count_open_questions(space).await? + waiting_approvals(state, space).await?.len() as i64 + watch;
+    let waiting = state.db.away_count_open_questions(space).await? + approvals as i64 + watch as i64;
     let (finished, failed) = state.db.away_counts(space, since, now - Duration::minutes(STUCK_AFTER_MINUTES)).await?;
     // pa4c: posted pocket results count as finished work
     let pockets = super::inbox_pockets::unread(state, space, since).await?;
@@ -532,6 +543,11 @@ pub(super) async fn annotate(state: &AppState, items: &mut [Value]) {
         add_hand_off_task(&state.db, v).await;
         v["action"] = json!(action_of(v));
         v["dismissable"] = json!(dismissable(v));
+        if v["cause"].as_str() == Some(crate::sandbox::service::BROWSER_DOWN_CAUSE) {
+            // browser-outage-cause: since when the browser hasn't answered, null once it answers
+            // again (the client hides the item while it is set and shows Run again after)
+            v["browser_down_since"] = json!(state.browser_service.down_since().map(rfc3339));
+        }
         let Some(thread_id) = v["link"]["thread_id"].as_str().map(str::to_string) else { continue };
         if !owners.contains_key(&thread_id) {
             let owner = state.db.get_thread(&thread_id).await.ok().flatten().map(|t| t.kwant_id);
@@ -768,6 +784,7 @@ mod tests {
             fallback: None,
             job_title: None,
             job_lead: None,
+            cause: None,
         };
         let limit = item(row("You've hit your session limit · resets 3am (Europe/Berlin)"));
         assert_eq!(limit["summary"], "Finished");
@@ -803,6 +820,7 @@ mod tests {
             fallback: None,
             job_title: job.map(Into::into),
             job_lead: lead.map(Into::into),
+            cause: None,
         };
         let v = item(row("question", Some("Compare three caterers"), Some("Planner")));
         assert_eq!((v["job_title"].clone(), v["job_lead"].clone()), (json!("Compare three caterers"), json!("Planner")));

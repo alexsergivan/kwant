@@ -148,6 +148,50 @@ async fn a_late_done_starts_a_new_turn() {
     assert_eq!(invocations_with("Step: LATE_STEP log in").len(), 1);
 }
 
+/// handoff-after-signin: a team lead's turn that a late Done starts (the card outlived its wait)
+/// ends with "@Teammate, please …": that hands the work on, as it does after any other reply in
+/// the team chat. It used to end there, so the teammate never started (kwant.jumpin.games, Dec 7:
+/// EpisodeLead's "@PublishPrep, please upload and publish Episode 9 now" after an RSS.com sign-in).
+#[tokio::test]
+async fn a_hand_off_in_the_turn_a_late_done_starts_reaches_the_teammate() {
+    use base64::Engine as _;
+    let env = setup().await;
+    env.state.human_steps.set_wait(Duration::from_millis(300));
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "pods", "lead_kwant_id": env.a, "member_kwants": [env.a, env.b]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == "team-pods").unwrap()["id"].as_str().unwrap().to_string();
+    let a_name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let b_name = env.state.db.get_kwant(&env.b).await.unwrap().unwrap().name;
+
+    // The resumed turn's prompt quotes the step's reason, so the reason says what that turn replies
+    let after_done = format!("Signed in to RSS.com, thanks.\n\n@{b_name}, please upload and publish HANDOFF_AFTER_SIGNIN_E09 now.");
+    let reason = format!(
+        "Please sign in to RSS.com. REPLYTEXT:{}",
+        base64::engine::general_purpose::STANDARD.encode(after_done.as_bytes())
+    );
+    let ask = format!("@{a_name} publish episode 9 {} REPLYTAG:hs_lead", step_marker("sign_in", &reason));
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": ask, "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let reply = wait_reply(&env, &channel, "answer hs_lead").await;
+    assert!(reply.text.contains("hasn't done the step yet"), "{}", reply.text);
+    let step = open_step(&env, &channel).await;
+    let id = step["id"].as_str().unwrap();
+    assert_eq!(step["kwant_id"], env.a.as_str(), "{step}");
+    let handed = || async {
+        env.state.db.list_delegations(Some(&env.a), None, 50).await.unwrap().into_iter().any(|d| d.specialist_kwant_id == env.b)
+    };
+    assert!(!handed().await, "nothing was handed on before the Done");
+
+    let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{id}/done"), None).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v["resumed"], "new_turn");
+    wait_reply(&env, &channel, "HANDOFF_AFTER_SIGNIN_E09").await;
+    wait_for("the hand-off to the teammate named after the Done", handed).await;
+    let d = env.state.db.list_delegations(Some(&env.a), None, 50).await.unwrap().into_iter().find(|d| d.specialist_kwant_id == env.b).unwrap();
+    assert!(d.task.contains("HANDOFF_AFTER_SIGNIN_E09"), "the teammate gets the lead's ask: {}", d.task);
+}
+
 #[tokio::test]
 async fn input_and_routes_are_checked() {
     let env = setup().await;

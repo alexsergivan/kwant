@@ -25,7 +25,7 @@ import { ChatView, ChatMessage, DiscussionState, RoutingState, QueuedState, Send
 import { DropPillHost } from './components/DropLayer';
 import { ReactResult, Reaction, optimisticReplyRef, reactionOf, saveReaction, senderLabel } from './reactReply';
 import { PhoneTabBar, type PhoneTabItem } from './components/PhoneTabBar';
-import { ThreadBar, ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
+import { ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
 import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
 import { APPROVALS_CHANGED_EVENT, approvalsOff } from './approvalMode';
@@ -82,10 +82,11 @@ import { ParallelPage } from './components/ParallelUniverseView';
 import { ConnectionsPage } from './components/ConnectionsView';
 import { IdeaJarView, deleteIdea, dropIdea, emitIdeaUpdated, isIdeaCommand, onIdeaUpdated, useIdeaJarBadge } from './components/ideas';
 import { ideasApi, takeArrivedText } from './ideas';
-import { JarIcon } from './components/JarIcon';
 import { IdeaDropToast, type IdeaDropToastState } from './components/IdeaDropToast';
 import { JAR_DROPPED, JAR_SEND_FAILED, ideaSendOutcome, useJarWobble, wobbleJar } from './ideaShell';
-import { Bot, HelpCircle, Inbox, ListChecks, Loader2, MessageSquare, Settings } from 'lucide-react';
+import { Hand, HelpCircle, ListChecks, Loader2, MessageSquare, MoreHorizontal, Pin, Search, Users } from 'lucide-react';
+import { NewMenu } from './components/NewMenu';
+import { PhoneMore, PhonePinned } from './components/PhoneTabs';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
@@ -96,7 +97,7 @@ import { SpaceReadyCard } from './components/SpaceReadyCard';
 import { afterNewBot, generalOf, phoneFirstView } from './firstBot';
 import { NewChannelModal } from './components/NewChannelModal';
 import type { NewChannelBody } from './channels';
-import { channelBotIds } from './channels';
+import { channelBotIds, channelSubtitle } from './channels';
 import { ManageTeamModal } from './components/ManageTeamModal';
 import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
@@ -180,10 +181,13 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
-import { askAction, asksHere, closedId, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows } from './chatsTab';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL } from './chatsTab';
+import { cardLines } from './statusLine';
+import { monitorRows, type MonitorRow } from './monitor';
+import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { canRunNow, isUsable } from './engines';
 import { useEngines } from './useEngines';
@@ -217,17 +221,20 @@ import { DevModeSuggestion, SUGGEST_HIDDEN } from './components/DevModeSuggestio
 import { dismissSuggest, ensureDevState, suggestDismissed, suggestShows } from './devSuggest';
 import { DEV_CARD_EVENT, DevDeskView, type DevCardEvent } from './components/DevDesk';
 import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/TicketsTab';
-import { PrepushNeedsYou, PrepushThread, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
+import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
-import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, usePipPad } from './components/PipHome';
+import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
 import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden, withoutGuide } from './guide';
 import { latestWhatsNew } from './whatsNewContent';
 import { openWhatsNew, otherDialogOpen } from './whatsNewSheet';
 import type { FloorResolveOpts } from './dev/types';
+import type { FrameworkTeam } from './components/FrameworkSettings';
+import { stepsBody } from './stepsPath';
+import { fetchListRetrying } from './firstLoad';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
 // so both load right after start-up and opening them never waits.
@@ -293,7 +300,8 @@ const fetchChannelList = async (): Promise<Channel[]> => {
   return normalizeChannels<Channel>(await cRes.json());
 };
 
-type PhoneTab = 'chats' | 'bots' | 'jar' | 'inbox' | 'space';
+// new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
+type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
 type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
@@ -325,7 +333,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         ? 'chat'
         : 'list',
   );
-  const [phoneTab, setPhoneTab] = useState<PhoneTab>(() => (initialView?.kind === 'jar' ? 'jar' : 'chats'));
+  const [phoneTab, setPhoneTab] = useState<PhoneTab>(() => (initialView?.kind === 'jar' ? 'pinned' : 'chats'));
   const [loaded, setLoaded] = useState(false);
   const [kwants, setKwants] = useState<Kwant[]>([]);
   // Whether the bot list is as new as the last bot change seen. Until then cards can't tell a
@@ -338,6 +346,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [botIds, space.id]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  /** The first load's /api/teams kept failing: the Bots section says so rather than showing no teams. */
+  const [teamsFailed, setTeamsFailed] = useState(false);
+  // The bot list still failed after the first load's retries: the Bots section says so instead of "No bots yet".
+  const [kwantsFailed, setKwantsFailed] = useState(false);
+  // How many whole team / bot lists have landed (first load, roster event, Retry, delete-bot reload). A load notes the
+  // count when it starts and applies its answer, or its failure, only if none landed since: a late first-load answer
+  // never puts "Couldn't load" over a list a roster event loaded, nor swaps it for an older list (Rigel R1/R4, #1735).
+  const teamsLandedRef = useRef(0);
+  const kwantsLandedRef = useRef(0);
   const [selectedId, setSelectedId] = useState<string>('');
   const [isChannel, setIsChannel] = useState(true);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
@@ -594,6 +611,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     onSpacesChanged();
   };
   const [isMcpOpen, setIsMcpOpen] = useState(false);
+  // B2c: goes up when Edit bot or the servers screen closes, so Panel › Tools loads this bot's switches again
+  const [toolsRefresh, setToolsRefresh] = useState(0);
   // Connections' "+ Add connection" opens Tools straight on adding a server.
   const [mcpStartAdding, setMcpStartAdding] = useState(false);
   // Add a tool opened from Apps & accounts' Find a tool, straight on that tool's form.
@@ -641,7 +660,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (next === 'inbox') setInboxTab(tab);
     if (spaceSettingsTab) closeSpaceSettings();
     // Phones keep the tab bar under the jar (it's a tab, spec §2.2); every other page covers the list.
-    if (next === 'jar' && isPhoneRef.current) setPhoneTab('jar');
+    if (next === 'jar' && isPhoneRef.current) setPhoneTab('pinned');
     setPhoneView(isPhoneRef.current ? phoneViewForPage(next) : 'chat');
   };
   const isPhoneRef = useRef(isPhone);
@@ -668,7 +687,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // The screen Pip is asked about: a manual screen_id plus its real labels.
   const guideScreen: GuideScreen = (() => {
     if (spaceSettingsTab) return settingsScreen(settingsScope, spaceSettingsTab, appSettingsPage);
-    if (page === 'inbox') return { id: 'inbox', path: ['Inbox'] };
+    if (page === 'inbox') return { id: 'inbox', path: ['Needs you'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
     if (isChannel) {
@@ -1053,12 +1072,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           fetch('/api/teams').then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
         if (seq !== rosterSeqRef.current || !Array.isArray(kRes)) return;
+        kwantsLandedRef.current++;
         setKwants(kRes);
         setRosterFresh(true);
+        setKwantsFailed(false);
         // The space header counts bots too.
         onSpacesChangedRef.current();
         if (Array.isArray(tRes)) {
+          teamsLandedRef.current++;
           setTeams(normalizeTeams<Team>(tRes));
+          setTeamsFailed(false);
         }
       } catch {
         // The next change or a reload tries again; the list on screen stays as it was.
@@ -1316,6 +1339,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [newAgentTeam, setNewAgentTeam] = useState<Team | null>(null);
   const [isNewTeamOpen, setIsNewTeamOpen] = useState(false);
   const [isNewChannelOpen, setIsNewChannelOpen] = useState(false);
+  // #1805 / D2: the channel home's "Add a bot" opens the same picker for that channel's bots
+  const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   const [editingTeam, setEditingTeam] = useState<Team | null>(null);
   const [editingTeamFocusWs, setEditingTeamFocusWs] = useState<boolean | 'folder'>(false);
   useEffect(() => {
@@ -1416,27 +1441,34 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [browserError, setBrowserError] = useState<string | null>(null);
   const [terminalLogs, setTerminalLogs] = useState<Array<{ command: string; output: string; timestamp?: string }>>([]);
 
-  // Load initial Kwants, Channels, and Teams
+  // Load initial Kwants, Channels, and Teams. A 500 or a non-list answer is a failure, retried with backoff
+  // (firstLoad.ts): it never becomes the list, and teams that still can't load say so in the Bots section.
   useEffect(() => {
+    let live = true;
+    const alive = () => live;
+    // The chat the first load opened, when it's a channel: its team is picked once teams are in.
+    let initialChannel: Channel | null = null;
     async function loadInitialData() {
+      const teamsAt = teamsLandedRef.current;
+      const kwantsAt = kwantsLandedRef.current;
+      const teamsP = fetchListRetrying('/api/teams', alive);
       try {
-        const [kRes, cRes, tRes] = await Promise.all([
-          fetch('/api/kwants').then((r) => r.json()),
-          fetch('/api/channels').then((r) => r.json()),
-          fetch('/api/teams')
-            .then((r) => (r.ok ? r.json() : []))
-            .catch(() => []),
-        ]);
-
-        const normalizedTeams: Team[] = normalizeTeams<Team>(tRes);
-
-        setKwants(kRes);
-        if (Array.isArray(kRes)) setRosterFresh(true);
-        setChannels(normalizeChannels<Channel>(cRes));
-        setTeams(normalizedTeams);
-
+        const [kList, cList] = await Promise.all([fetchListRetrying('/api/kwants', alive), fetchListRetrying('/api/channels', alive)]);
+        if (!live) return;
+        const kRes = (kList ?? []) as Kwant[];
+        const firstChannels = normalizeChannels<Channel>(cList ?? []);
+        // Still failing after the retries: the lists stay empty (the next roster event or a reload fills them).
+        // A bot list a roster event loaded meanwhile is newer than either answer, so it stays as it is.
+        if (kwantsLandedRef.current === kwantsAt) {
+          if (kList) {
+            kwantsLandedRef.current++;
+            setKwants(kRes);
+            setRosterFresh(true);
+          } else setKwantsFailed(true);
+        }
+        if (cList) setChannels(firstChannels);
         // The chat asked for (a link, a reload, a notification, the last one open here) if it still exists.
-        const first = pickInitialChat(initialTarget, Array.isArray(kRes) ? (kRes as Kwant[]) : [], Array.isArray(cRes) ? (cRes as Channel[]) : [], space.general_channel_id);
+        const first = pickInitialChat(initialTarget, kRes, firstChannels as Channel[], space.general_channel_id);
         if (first?.kind === 'bot') {
           setSelectedId(first.bot.id);
           selectedIdRef.current = first.bot.id;
@@ -1451,8 +1483,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           selectedIdRef.current = init.id;
           setIsChannel(true);
           isChannelRef.current = true;
-          const matchedTeam = teamOfChannel(normalizedTeams, init);
-          setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
+          setSelectedTeamId(null);
+          initialChannel = init;
         }
         // 0.8.1 F6: and shows the approval's card it names, when that chat opened
         const landed = first?.kind === 'bot' ? initialTarget?.botId === first.bot.id : first?.kind === 'channel' && initialTarget?.channelId === first.channel.id;
@@ -1460,12 +1492,57 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       } catch (err) {
         console.error('Failed to load initial data:', err);
       } finally {
-        setLoaded(true);
+        if (live) setLoaded(true);
+      }
+      const tList = await teamsP;
+      if (!live || teamsLandedRef.current !== teamsAt) return;
+      if (!tList) {
+        setTeamsFailed(true);
+        return;
+      }
+      const normalizedTeams: Team[] = normalizeTeams<Team>(tList);
+      teamsLandedRef.current++;
+      setTeams(normalizedTeams);
+      setTeamsFailed(false);
+      const ch = initialChannel;
+      if (ch && selectedIdRef.current === ch.id) {
+        const matchedTeam = teamOfChannel(normalizedTeams, ch);
+        setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
       }
     }
     loadInitialData();
     refreshProfiles();
+    return () => {
+      live = false;
+    };
   }, [refreshProfiles]);
+
+  // "Couldn't load teams. Retry" in the Bots section: one more round of tries.
+  const [teamsRetrying, setTeamsRetrying] = useState(false);
+  const retryTeams = useCallback(async () => {
+    setTeamsRetrying(true);
+    const at = teamsLandedRef.current;
+    const tList = await fetchListRetrying('/api/teams');
+    setTeamsRetrying(false);
+    if (!tList || teamsLandedRef.current !== at) return;
+    teamsLandedRef.current++;
+    setTeams(normalizeTeams<Team>(tList));
+    setTeamsFailed(false);
+  }, []);
+
+  // "Couldn't load bots. Retry" in the Bots section: the same, for the bot list.
+  const [kwantsRetrying, setKwantsRetrying] = useState(false);
+  const retryKwants = useCallback(async () => {
+    setKwantsRetrying(true);
+    const at = kwantsLandedRef.current;
+    const kList = await fetchListRetrying('/api/kwants');
+    setKwantsRetrying(false);
+    if (!kList || kwantsLandedRef.current !== at) return;
+    kwantsLandedRef.current++;
+    setKwants(kList as Kwant[]);
+    setRosterFresh(true);
+    setKwantsFailed(false);
+  }, []);
 
   // The open chat (channel, direct chat or thread): show what's cached, then load the latest.
   useEffect(() => {
@@ -2327,7 +2404,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           threadId
-            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}) }
+            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath) }
             : {
                 channel_id: isTargetChannel ? targetId : null,
                 kwant_id: !isTargetChannel ? targetId : null,
@@ -2336,6 +2413,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 sender_id: 'PlayerHero',
                 attachment_ids,
                 ...(reply_to_message_id ? { reply_to_message_id } : {}),
+                // steps-path-chip: "all" | "fewer" only when the person picked one; Lead picks sends nothing.
+                ...stepsBody(opts.stepsPath),
               },
         ),
       });
@@ -2932,6 +3011,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     } catch (err) {
       return `Couldn't ${archived ? 'archive' : 'unarchive'} it: ${errText(err)}`;
+    }
+  };
+
+  const handleRenameThread = async (t: Thread, title: string): Promise<string | void> => {
+    try {
+      const next = await threadsApi.patch(t.id, { title });
+      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
+    } catch (err) {
+      return `Couldn't rename it: ${errText(err)}`;
     }
   };
 
@@ -3576,6 +3664,28 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  /** The channel home's "Add a bot": PATCH the channel's bots (the server keeps the lead in). */
+  const handleSaveChannelMembers = async (channel: Channel, members: string[]): Promise<string | null> => {
+    try {
+      const res = await fetch(`/api/channels/${encodeURIComponent(channel.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member_kwants: members }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        return typeof data?.error === 'string' ? data.error : `Could not save the bots (HTTP ${res.status}).`;
+      }
+      // The PATCH answer is one channel, not a /api/channels load; still normalized (member_kwants may be a string)
+      const [saved] = normalizeChannels([(await res.json()) as Channel]) as Channel[];
+      setChannels((prev) => prev.map((c) => (c.id === saved.id ? saved : c)));
+      setEditingChannel(null);
+      return null;
+    } catch {
+      return 'Could not reach the server.';
+    }
+  };
+
   const handleCreateTeam = async (teamData: {
     name: string;
     description?: string;
@@ -3894,8 +4004,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
-      ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
-      : currentTeam?.description || currentChannel?.description || `A team in ${space.name}`;
+      ? kwantsFailed
+        ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
+        : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
+      : currentTeam
+        ? currentTeam.description || `A team in ${space.name}`
+        : // #1805 / D2: a channel is never called a team; what it's for lives in its home
+          channelSubtitle(currentChannel ? channelBotIds(currentChannel).length : 0);
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts
   const idsOf = (v: string[] | string | undefined): string[] => {
@@ -4166,11 +4281,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           else if (t.context_id === t.kwant_id) openDirectChat();
           else openTarget({ channel_id: t.context_id, kwant_id: null });
         }}
-        className="inline-flex items-center gap-1.5 min-w-0 max-w-[16rem] sm:max-w-xs px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-[11px] text-sky-200 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="inline-flex items-center gap-1.5 min-w-0 max-w-[16rem] sm:max-w-xs px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-meta text-sky-200 hover:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         title={elsewhere.map((t) => (t.audit ? auditTurnLine(t.audit, kwantNames, { subject: false }) : describeContext(t.context_id, t.kwant_id))).join(', ')}
       >
         {awaitingTurns.has(elsewhere[0].turn_id) ? (
-          <HelpCircle size={10} className="shrink-0 text-amber-300" aria-hidden="true" />
+          <HelpCircle size={10} className="shrink-0 text-warn" aria-hidden="true" />
         ) : (
           <Loader2 size={10} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         )}
@@ -4194,7 +4309,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <button
         type="button"
         onClick={() => openAgentSettings(currentKwant, 'skills')}
-        className="inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-200 hover:bg-amber-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400"
+        className="inline-flex items-center gap-1 shrink-0 px-2 py-0.5 rounded-full border border-warn/30 bg-warn/10 text-meta text-warn hover:bg-warn/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
       >
         <ListChecks size={11} aria-hidden="true" />
         {pendingHere === 1 ? '1 skill to review' : `${pendingHere} skills to review`}
@@ -4418,7 +4533,24 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             ),
           },
         }
-      : { kind: isGeneral ? 'general' : 'channel' };
+      : !isGeneral && currentChannel && !currentChannel.name.startsWith('team-')
+        ? {
+            kind: 'channel',
+            channel: {
+              name: currentChannel.name,
+              purpose: currentChannel.description,
+              leadId: currentChannel.lead_kwant_id,
+              members: channelBotIds(currentChannel)
+                .map((id) => kwants.find((k) => k.id === id))
+                .filter((k): k is Kwant => !!k),
+              onOpenBot: (id: string) => {
+                const k = kwants.find((b) => b.id === id);
+                if (k) handleSelectKwant(k);
+              },
+              onAddBot: () => setEditingChannel(currentChannel),
+            },
+          }
+        : { kind: isGeneral ? 'general' : 'channel' };
 
   // Delete is off while the bot runs anywhere, the open chat included.
   const workingKwants = new Set(Object.values(turns).map((t) => t.kwant_id));
@@ -4461,7 +4593,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         }
       }
       // /api/teams sends member_kwants as a JSON string: stored raw, the next render threw and blanked the page.
-      if (tRes.ok) setTeams(normalizeTeams<Team>(await tRes.json()));
+      const tList: unknown = tRes.ok ? await tRes.json() : null;
+      if (Array.isArray(tList)) {
+        teamsLandedRef.current++;
+        setTeams(normalizeTeams<Team>(tList));
+      }
     } catch {
       /* the next refresh picks it up */
     }
@@ -4474,12 +4610,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   shownMessagesRef.current = viewingHistory ? historyWindow.messages : messages;
   const errorBar = messagesError ? (
-    <div role="alert" className="px-3 sm:px-6 py-2 border-b border-rose-500/20 bg-rose-500/5 flex items-center gap-2 text-xs text-rose-300">
+    <div role="alert" className="px-3 sm:px-6 py-2 border-b border-bad/20 bg-bad/5 flex items-center gap-2 text-meta text-bad">
       <span>{messagesError}</span>
       <button
         type="button"
         onClick={() => refreshContext(openCtx)}
-        className="px-2 py-0.5 rounded border border-rose-500/30 hover:bg-rose-500/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-500"
+        className="px-2 py-0.5 rounded border border-bad/30 hover:bg-bad/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
       >
         Retry
       </button>
@@ -4504,10 +4640,31 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onRetry: () => loadThreads(currentKwant.id),
       }
     : null;
-  // Phone: the conversations live in the header's second line (ThreadPicker), not in a bar of their own
+  // new-look B2b: on desktop the conversations live in the Panel's Side tasks tab (the thread bar is gone);
+  // on a phone in the header's second line (ThreadPicker) until B3
+  const sideTasks = threadBarProps
+    ? { ...threadBarProps, onStop: (t: Thread) => handleStopThread(t), onArchive: (t: Thread, archived: boolean) => handleArchiveThread(t, archived) }
+    : null;
+  // new-look B2c: Panel › Tools, in a chat with one bot only (team tools are B2d's call)
+  const panelTools =
+    currentKwant && !currentTeam
+      ? {
+          kwantId: currentKwant.id,
+          botName: currentKwant.name,
+          avatar: currentKwant.avatar_sprite,
+          model: currentKwant.preferred_model,
+          approvalsOff: approvalsOff(currentKwant),
+          save: (id: string, ids: string[]) => saveKwantMcpServers(id, ids),
+          onManageServers: () => setIsMcpOpen(true),
+          onAddServer: () => {
+            setMcpStartAdding(true);
+            setIsMcpOpen(true);
+          },
+          refreshKey: toolsRefresh,
+        }
+      : null;
   const subHeader = currentKwant ? (
     <>
-      {!isPhone && threadBarProps && <ThreadBar {...threadBarProps} />}
       {shownThread && (
         <ThreadHeader
           thread={shownThread}
@@ -4525,6 +4682,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onBack={openDirectChat}
           onStop={() => handleStopThread(shownThread)}
           onArchive={(archived) => handleArchiveThread(shownThread, archived)}
+          onRename={(title) => handleRenameThread(shownThread, title)}
         />
       )}
       {errorBar}
@@ -4543,7 +4701,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       discussionState.teamId === selectedTeamId ||
       (isChannel && currentTeam && discussionState.teamId === currentTeam.id));
 
-  const needsSetup = loaded && kwants.length === 0;
+  // No bots *loaded* is not no bots: while the bot list failed (sidebar "Couldn't load bots. Retry"), never the
+  // first-run "Get {space} ready / Add your bots" card under a header that says "4 bots".
+  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed;
   const readyAccounts = space.counts?.ready_accounts ?? 0;
   // The space has bots but nothing can run them (a fresh install's starter bots): the checklist's
   // first step, kept above the chat until an account works.
@@ -4619,12 +4779,68 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
 
+  // new-look-monitor B2a: the header's "N working · View" pill. Same busy lines and the same needs-you set as the
+  // sidebar rows and the phone Chats "Working" section, so they agree; a bot waiting on the person is not listed.
+  const monitorNeeds = new Set([
+    ...needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant).map((r) => r.kwant_id),
+    ...needsYouNow,
+  ]);
+  const runningRows = monitorRows(kwants, busyKwants, busyTitles, monitorNeeds, Object.values(turns));
+  const openRunning = (r: MonitorRow<Kwant>) => {
+    const t = r.turn;
+    if (t?.thread_id) return openThread(r.kwant.id, t.thread_id);
+    const ch = t && t.context_id !== r.kwant.id ? channels.find((c) => c.id === t.context_id) : undefined;
+    if (ch) handleSelectChannel(ch);
+    else handleSelectKwant(r.kwant);
+  };
+  const stopRunning = async (r: MonitorRow<Kwant>): Promise<string | void> => {
+    const t = r.turn;
+    // B2b (Rigel N3): busy with no turn yet means the reply hasn't started, not that it ended
+    if (!t) return "Couldn't stop it yet: its reply hasn't started. Try again in a moment.";
+    // A side task (or delegation): the chat's own thread Stop.
+    if (t.thread_id) {
+      const th = threadsByKwant[t.kwant_id]?.find((x) => x.id === t.thread_id) ?? ({ id: t.thread_id, delegation: null } as unknown as Thread);
+      return handleStopThread(th);
+    }
+    // A direct chat or a channel: the composer's own Stop request (handleCancelDiscussion), for that chat.
+    const direct = t.context_id === t.kwant_id;
+    const ch = direct ? undefined : channels.find((c) => c.id === t.context_id);
+    const team = ch ? teamOfChannel(teams, ch) : null;
+    try {
+      const res = await fetch('/api/chat/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(direct ? { kwant_id: t.context_id, turn_id: t.turn_id } : { channel_id: t.context_id, team_id: team?.id ?? null }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      return `Couldn't stop it: ${errText(err)}`;
+    }
+    const ctx = t.context_id;
+    // Rigel N1: the open chat's composer goes back to "send", as with its own Stop.
+    if (ctx === streamingContextIdRef.current) {
+      discussionInProgressRef.current = false;
+      setDiscussionState({ inProgress: false });
+      setRoutingState(null);
+      streamingContextIdRef.current = null;
+    }
+    // Rigel S1 (stuck-getting-started, as the composer's Stop): re-read the running turns, so a turn whose end the
+    // app missed leaves the pill, and a bot's next turn shows up with a fresh Stop.
+    refreshContext(ctx)
+      .then(() => rereadTurns(true))
+      .catch(() => undefined)
+      .then(() => {
+        if (turnsIn(turnsRef.current, ctx).length === 0) clearLive(ctx);
+      });
+  };
+  const monitorPill = <WorkingMonitor rows={runningRows} onOpen={openRunning} onStop={stopRunning} />;
+
   // H5: every bot in the one attention order. Not computed until the Inbox's first fetch lands, so the
   // pinned block never flashes empty-then-full. The open chat counts as read while it is open.
   const attention = awayDone
     ? attentionRows({
         kwants,
-        needs: needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
+        needs: needsYouRows(markHolds(awayItems, devOn ? prepush.cards : []), needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant),
         failed: awayFailed,
         finished: awayDone.finished,
         busy: busyKwants,
@@ -4634,6 +4850,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         openedAt: page === 'chat' && !isChannel && selectedId ? { ...openedAt, [selectedId]: Date.now() } : openedAt,
       })
     : undefined;
+  // team-card-says-why: a team home's Stuck and Done cards say why, from the same lines the sidebar rows show.
+  const teamCardLines = cardLines(attention);
 
   // H3 + N3: the line under each held message of this space, keyed by the bubble's temp and saved ids.
   const tryAgainFor = (kwantId: string, name: string) => async (): Promise<string | void> => {
@@ -4674,8 +4892,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       />
     );
   };
-  const sidebar = (section: 'all' | 'chats' | 'bots') => (
+  const sidebar = (section: 'all' | 'chats' | 'bots', tab?: { top?: React.ReactNode; body?: React.ReactNode }) => (
     <Sidebar
+      phoneTop={isPhone ? tab?.top : undefined}
+      phoneBody={isPhone ? tab?.body : undefined}
       space={space}
       spaces={spaces}
       onSwitchSpace={onSwitchSpace}
@@ -4699,6 +4919,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       kwants={kwants}
       channels={channels}
       teams={teams}
+      teamsFailed={teamsFailed}
+      teamsRetrying={teamsRetrying}
+      onRetryTeams={retryTeams}
+      kwantsFailed={kwantsFailed}
+      kwantsRetrying={kwantsRetrying}
+      onRetryKwants={retryKwants}
       selectedId={selectedId}
       isChannel={isChannel}
       selectedTeamId={selectedTeamId}
@@ -4804,13 +5030,32 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const askHere: Here | null =
     page !== 'chat' || !selectedId ? null : openThreadId ? { thread: openThreadId, kwant: selectedId } : isChannel ? { channel: selectedId } : { direct: selectedId };
   // A failed hand-off or run also shows on its thread's strip (#700: Retry with a board task, else Done only).
-  const asks = asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere);
+  // errors-said-once B3: an ask about a push its pre-push card is holding only points at that card.
+  const asks = markHolds(asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere), devOn ? prepush.cards : []);
   // failed-handoff-retry: the thread's failed hand-off with a board task; its chat notice's Retry reruns that task.
+  // Mira's fix 1: the strip's one ask is a held push, so it steps aside while that card's buttons are on screen.
+  const stripHoldCard = onlyHeldPush(asks);
+  const stripHoldCardData = stripHoldCard ? prepush.cards.find((c) => c.id === stripHoldCard) : undefined;
+  const stripHoldKey = stripHoldCardData ? `${stripHoldCardData.id}:${stripHoldCardData.status}:${stripHoldCardData.needs_you}` : '';
   const handOffTaskId = asks.map(handOffRetryTask).find((id): id is string => !!id) ?? null;
   const askHereKey = !askHere ? '' : 'thread' in askHere ? `t:${askHere.thread}` : 'channel' in askHere ? `c:${askHere.channel}` : `d:${askHere.direct}`;
   const runAsk = async (item: AwayItem, action: AskAction) => {
     playSfx('click');
     if (action === 'answer' || action === 'decide') return findAsk(item);
+    if (action === 'check') {
+      const card = prepush.cards.find((c) => c.id === item.prepush_hold?.card);
+      if (!card) throw new Error('its check card isn’t here anymore');
+      // Mira's fix 2: from the keyboard, focus lands on the card itself (never its buttons, so a second Enter can't
+      // push); a tap or click doesn't move focus.
+      // The strip only shows this chat's asks, so the card is normally on screen already: jump there now (no timer).
+      const from = document.activeElement;
+      const keyboard = from instanceof HTMLElement && from.matches(':focus-visible');
+      const here = document.getElementById(`prepush-${card.id}`);
+      if (!here) return openPrepush(card);
+      jumpToCard(card.id);
+      if (keyboard) here.focus({ preventScroll: true });
+      return;
+    }
     if (action === 'tools') return openToolsAt(item.tools_server_id ?? null, item.tools_server ?? null);
     if (action === 'browser') {
       const st = item.human_step_id ? humanStepsRef.current[item.human_step_id] : undefined;
@@ -5001,6 +5246,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chat = (
         <ChatView
           spaceId={space.id}
+          cardLines={teamCardLines}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
           heldNotes={heldNotes}
@@ -5058,6 +5304,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onCancelDiscussion={handleCancelDiscussion}
           teamMembers={currentTeamMembers}
           teamLeadId={currentTeam?.lead_kwant_id ?? null}
+          frameworkTeam={currentTeam ? (currentTeam as FrameworkTeam) : null}
           teamId={activeSandboxId}
           teamName={activeSandboxName}
           workspacePath={currentTeam?.workspace_path}
@@ -5103,6 +5350,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onVmTouch={markPaneTouched}
           onVmUsage={setPaneUsage}
           vmClosing={paneClosing}
+          vmOpenedByBot={paneOpenedBy?.by === 'bot'}
+          sideTasks={sideTasks}
+          panelTools={panelTools}
           vmShowOnceBot={currentKwant && !currentTeam ? { id: currentKwant.id, name: currentKwant.name } : undefined}
           pinned={pinned}
           onEditInstructions={
@@ -5130,6 +5380,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           needsYouOpen={asks.length > 0}
           stripQuestionBots={asks.filter((a) => askAction(a) === 'answer').map((a) => a.kwant_id)}
           stripOnlyApproval={onlyLiveApproval(asks)}
+          stripHoldCard={stripHoldCard}
+          stripHoldKey={stripHoldKey}
           stripHasApproval={stripHasLiveApproval(asks)}
           subHeader={subHeader}
           threadLine={isPhone && threadBarProps ? <ThreadPicker {...threadBarProps} /> : undefined}
@@ -5211,6 +5463,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           deciding={decidingHere ? { botName: kwantName(decidingHere.kwantId) ?? chatTitle, consulted: decidingHere.consulted } : null}
           onChangeDecision={handleChangeDecision}
           helpButton={<GuideHelpButton guide={guide} phone={isPhone} />}
+          monitor={monitorPill}
           guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
           guideId={guide.id}
         />
@@ -5282,7 +5535,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const mainPane = needsSetup ? setupChecklist : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
-    <main className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+    <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
   ) : liveGate === 'miss' ? (
@@ -5293,31 +5546,85 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onBack={isPhone ? () => { setLiveGate(null); setPhoneView('list'); } : undefined}
     />
   ) : liveGate === 'pending' ? (
-    <main className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+    <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening the live page…
     </main>
   ) : chat;
 
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
-    { id: 'bots', label: 'Bots', icon: <Bot size={20} aria-hidden="true" /> },
+    { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
+    // The one count on the phone (D3): what Inbox counted. Amber only when something really asks (31c).
+    { id: 'needs', label: NEEDS_YOU_LABEL, icon: <Hand size={20} aria-hidden="true" />, badge: inboxCount, badgeTone: inboxAsk ? 'amber' : 'neutral', badgeNoun: inboxAsk ? undefined : 'new' },
     {
-      id: 'jar',
-      label: 'Jar',
+      id: 'pinned',
+      label: 'Pinned',
       icon: (
-        <span key={jarWobble} className={`inline-flex ${jarWobble ? 'kw-jar-wobble' : ''}`}>
-          <JarIcon size={20} />
+        <span key={jarWobble} className={`flex h-5 w-5 items-center justify-center ${jarWobble ? 'kw-jar-wobble' : ''}`}>
+          <Pin size={20} aria-hidden="true" />
         </span>
       ),
-      badge: ideaJarCount,
-      badgeTone: 'violet',
-      badgeNoun: ideaJarCount === 1 ? 'take ready' : 'takes ready',
     },
-    // 31c: amber "waiting" only when something really needs you (rank 1–2), as the sidebar's pill and heading;
-    // otherwise a neutral count read as "Inbox, 1 new", like the desktop pill
-    { id: 'inbox', label: 'Inbox', icon: <Inbox size={20} aria-hidden="true" />, badge: inboxCount, badgeTone: inboxAsk ? 'amber' : 'neutral', badgeNoun: inboxAsk ? undefined : 'new' },
-    { id: 'space', label: 'Space', icon: <Settings size={20} aria-hidden="true" /> },
+    { id: 'more', label: 'More', icon: <MoreHorizontal size={20} aria-hidden="true" /> },
   ];
+  const guideBot = kwants.find((k) => k.id === guide.id);
+  const phoneTop = (withNew: boolean) => (
+    <div className="shrink-0 flex items-center gap-0.5" data-phone-top>
+      {monitorPill}
+      {withNew && (
+        <NewMenu
+          section="top bar"
+          phone
+          sheet
+          onBot={() => {
+            setNewAgentTeam(null);
+            setIsNewAgentOpen(true);
+            playSfx('click');
+          }}
+          onTeam={() => {
+            setIsNewTeamOpen(true);
+            playSfx('click');
+          }}
+          onChannel={kwants.length > 0 ? () => { setIsNewChannelOpen(true); playSfx('click'); } : undefined}
+        />
+      )}
+      <button type="button" onClick={() => setIsSearchOpen(true)} aria-label={`Search ${space.name}`} data-phone-search className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] kw-focus">
+        <Search size={20} aria-hidden="true" />
+      </button>
+    </div>
+  );
+  const phonePinned = (
+    <PhonePinned
+      spaceId={space.id}
+      ideaJarCount={ideaJarCount}
+      onOpenIdeaJar={() => showPage('jar')}
+      devOn={!!devOn}
+      onOpenDevDesk={() => showPage('dev')}
+      devTeams={devTeamRefs(teams, kwants)}
+      onOpenPocketApps={() => showPage('pocket')}
+      onOpenRoutines={() => {
+        setRoutineFocus(null);
+        openSpaceSettings('routines');
+      }}
+      onOpenMissions={missionBoard ? () => showPage('board') : undefined}
+      onOpenParallel={() => showPage('parallel')}
+    />
+  );
+  const phoneMore = (
+    <PhoneMore
+      spaceName={space.name}
+      // Nothing can run yet: the fix is in Accounts, so start there (as the old Space tab did)
+      onOpenSpaceSettings={() => (canRun === false ? openSpaceSettings('apps', 'accounts') : openSpaceSettings('general'))}
+      onOpenAppSettings={(pg) => openAppSettings(pg)}
+      guide={guideBot ? { id: guideBot.id, name: guideBot.name, avatar_sprite: guideBot.avatar_sprite } : null}
+      onAskPip={guideBot ? openPipChat : undefined}
+      onShowMeAround={() => openGuidePanel('help')}
+      onThisPhone={() => {
+        openAppSettings();
+        focusPhoneApp();
+      }}
+    />
+  );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
   // What's new after an update: only for someone who has used kwant (they've written here, or an account
   // works and Get started isn't showing). A brand-new person gets Get started instead (F-1); unknown until
@@ -5364,10 +5671,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                       </>
                     )}
                   </>
-                ) : phoneTab === 'jar' ? (
+                ) : phoneTab === 'pinned' && page === 'jar' ? (
                   <main id="main-pane" tabIndex={-1} className="flex-1 min-h-0 flex focus:outline-none" data-main-pane>{jarPage}</main>
+                ) : phoneTab === 'pinned' ? (
+                  sidebar('chats', { top: phoneTop(false), body: phonePinned })
+                ) : phoneTab === 'more' ? (
+                  sidebar('chats', { top: phoneTop(false), body: phoneMore })
                 ) : (
-                  sidebar(phoneTab === 'bots' ? 'bots' : 'chats')
+                  sidebar(phoneTab === 'bots' ? 'bots' : 'chats', { top: phoneTop(true) })
                 )}
               </div>
             ) : (
@@ -5384,17 +5695,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 active={phoneTab}
                 onSelect={(id) => {
                   playSfx('click');
-                  if (id === 'inbox') {
+                  // Needs you is today's Inbox page, opened over the list as before
+                  if (id === 'needs') {
                     showPage('inbox');
-                    return;
-                  }
-                  if (id === 'space') {
-                    // Nothing can run yet: the fix is in Accounts, so start there
-                    canRun === false ? openSpaceSettings('apps', 'accounts') : openSpaceSettings('general');
-                    return;
-                  }
-                  if (id === 'jar') {
-                    showPage('jar');
                     return;
                   }
                   if (page === 'jar') setPage('chat');
@@ -5456,6 +5759,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onClose={() => {
             setEditingKwant(null);
             setFocusNoteId(null);
+            setToolsRefresh((n) => n + 1);
           }}
           onOpenTask={
             missionBoard
@@ -5494,11 +5798,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       </Suspense>
 
       <NewChannelModal
-        isOpen={isNewChannelOpen}
-        onClose={() => setIsNewChannelOpen(false)}
+        isOpen={isNewChannelOpen || !!editingChannel}
+        onClose={() => {
+          setIsNewChannelOpen(false);
+          setEditingChannel(null);
+        }}
         kwants={kwants}
         channels={channels}
+        teams={teams}
+        spaceLeadId={generalOf(channels, space.general_channel_id)?.lead_kwant_id}
         onCreate={handleCreateChannel}
+        editing={editingChannel}
+        onSaveMembers={handleSaveChannelMembers}
       />
 
       {/* New Team Modal */}
@@ -5560,7 +5871,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           appSettings={(page) => (
             <Suspense
               fallback={
-                <p className="flex items-center gap-2 text-xs text-zinc-400">
+                <p className="flex items-center gap-2 text-meta text-zinc-400">
                   <Loader2 size={13} className="animate-spin motion-reduce:animate-none" /> Loading…
                 </p>
               }
@@ -5594,7 +5905,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           startWith={mcpStartWith}
           focusServer={mcpFocus}
           onFocusShown={() => setMcpFocus(null)}
-          onClose={() => { setIsMcpOpen(false); setMcpStartAdding(false); setMcpStartWith(null); setMcpFocus(null); }}
+          onClose={() => { setIsMcpOpen(false); setMcpStartAdding(false); setMcpStartWith(null); setMcpFocus(null); setToolsRefresh((n) => n + 1); }}
           kwants={kwants}
           onOpenConnections={() => {
             setIsMcpOpen(false);

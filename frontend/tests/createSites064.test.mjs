@@ -134,9 +134,14 @@ const submit = async () => {
   editor().querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await settle();
 };
+// new-look-shell B1: "New bot" lives in the one "+ New" menu on the Bots heading
+const openNewBot = async () => {
+  await click(q('[data-new-menu-opener="Bots"]'));
+  await click(q('[data-new-item="bot"]'));
+};
 const openCreate = async () => {
   await mountSpace();
-  await click(button('New bot') ?? button('New bot in Default'));
+  await openNewBot();
   assert.ok(editor(), 'the create form is open');
   await type(q('#agent-name'), 'Foodie');
 };
@@ -249,7 +254,7 @@ test('create: a 400 naming covers shows next to Good for, takes focus there, and
 test('create: typing a phrase and pressing Escape keeps the form open (it counts as unsaved)', async () => {
   reset();
   await mountSpace();
-  await click(button('New bot') ?? button('New bot in Default'));
+  await openNewBot();
   await addTag(inputFor('Good for'), 'taxes');
   inputFor('Good for').blur();
   await key('Escape', editor());

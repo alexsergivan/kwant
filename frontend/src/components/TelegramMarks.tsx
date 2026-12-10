@@ -29,7 +29,7 @@ export const SentToTelegram: React.FC = () => (
  * from Telegram". No time: kwant stores none, so the line reads the same live and after a reload.
  */
 export const AllowedFromTelegram: React.FC<{ lead: string }> = ({ lead }) => (
-  <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-xs text-zinc-400" data-resolved-via="telegram">
+  <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-meta text-zinc-400" data-resolved-via="telegram">
     <ShieldCheck size={14} className="mt-0.5 shrink-0 text-info" aria-hidden="true" />
     <p className="min-w-0 break-words leading-5">
       {lead} · <b className="font-semibold text-zinc-100">{ALLOWED_FROM_TELEGRAM}</b>
@@ -45,7 +45,7 @@ export const ALLOWED_IN_APP = '✓ You allowed once';
  * ✓ You allowed once". No time, so it reads the same live and after a reload.
  */
 export const AllowedInApp: React.FC<{ lead: string }> = ({ lead }) => (
-  <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-xs text-zinc-400" data-resolved-via="app">
+  <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-meta text-zinc-400" data-resolved-via="app">
     <ShieldCheck size={14} className="mt-0.5 shrink-0 text-info" aria-hidden="true" />
     <p className="min-w-0 break-words leading-5">
       {lead} · <b className="font-semibold text-zinc-100">{ALLOWED_IN_APP}</b>
@@ -63,7 +63,7 @@ export const DENIED_IN_APP = '✕ You said no';
  * ends at "You said no". A plain row: the person's no is not an error.
  */
 export const DeniedInApp: React.FC<{ lead: string; reason?: string | null }> = ({ lead, reason }) => (
-  <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-xs text-zinc-400" data-resolved-via="app" data-answer="denied">
+  <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-meta text-zinc-400" data-resolved-via="app" data-answer="denied">
     <ShieldX size={14} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />
     <div className="min-w-0 flex-1 leading-5">
       <p className="break-words">
@@ -85,7 +85,7 @@ export const DeniedInApp: React.FC<{ lead: string; reason?: string | null }> = (
 export const ResolvedViaTelegram: React.FC<{ kind: 'question' | 'approval'; lead: string; outcome: string; at?: string | null }> = ({ kind, lead, outcome, at }) => {
   const time = localClock(at ?? null);
   return (
-    <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-xs text-zinc-400" data-resolved-via="telegram">
+    <div className="tg-done flex items-start gap-2 ml-0 sm:ml-[50px] max-w-3xl px-3 py-2 rounded-xl border border-zinc-800 bg-zinc-900/50 text-meta text-zinc-400" data-resolved-via="telegram">
       {kind === 'question' ? (
         <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
       ) : (
