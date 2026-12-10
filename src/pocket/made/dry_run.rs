@@ -13,7 +13,8 @@
 //! 2. Each guest writable collection gets a row from both guests, and each host collection one
 //!    from the host, filled with sample values; a collection whose `row` field points at another
 //!    waits until that one has rows.
-//! 3. `answer` (if configured), `vote` from both guests (if configured), and one `take_back`.
+//! 3. `answer` (if configured), `vote` from both guests (if configured), `split_add` from both
+//!    guests and one `settle` (if `actions.split` is configured), and one `take_back`.
 //! 4. Before anything is revealed, no viewer's view, and no text the screens or steps show, holds
 //!    a secret.
 //! 5. The host: `lock`/`unlock`, `timer_start`/`timer_stop` (if configured), `turn_next`/
@@ -27,7 +28,7 @@
 
 use super::super::kits::{Viewer, MADE_ID};
 use super::super::{act_for_check as act, create, delete, join, snapshot, view_json, CreateRequest, JoinRequest, PocketError};
-use super::{actions, blocks, collections};
+use super::{actions, blocks, collections, money};
 use crate::server::AppState;
 use chrono::{Duration, Utc};
 use serde_json::{json, Map, Value};
@@ -177,6 +178,9 @@ async fn steps(state: &AppState, code: &str, spec: &Value) -> Result<Vec<String>
             run.guest(who, "vote", body).await?;
         }
     }
+    if money::split_coll(spec).is_some() {
+        split(&mut run).await?;
+    }
     take_back_one(&mut run).await?;
     leak_check(&run).await?;
     host_actions(&mut run).await?;
@@ -188,6 +192,31 @@ async fn steps(state: &AppState, code: &str, spec: &Value) -> Result<Vec<String>
         }
     }
     Ok(run.done)
+}
+
+/// pa12-money: each guest adds a cost for everyone (one in whole cents, one as a text amount),
+/// then the payer of the first who-pays-whom line marks it paid.
+async fn split(run: &mut Run<'_>) -> Result<(), String> {
+    let coll = money::split_coll(run.spec).unwrap_or("").to_string();
+    let has_what = run.spec["collections"][coll.as_str()]["fields"].get("what").is_some();
+    let cur = money::currency(run.spec);
+    let everyone = run.guests.clone();
+    for who in 0..run.guests.len() {
+        // 10.00 and 12.35 (or 1000 and 1235 in a currency with no cents)
+        let amount = if who % 2 == 0 { json!(10i64.pow(cur.minor) * 10) } else { json!(if cur.minor == 0 { "1235".to_string() } else { "12,35".to_string() }) };
+        let mut body = json!({ "amount": amount, "split": everyone });
+        if has_what {
+            body["what"] = json!(format!("Check {}", who + 1));
+        }
+        run.guest(who, "split_add", body).await?;
+    }
+    let Ok(Some(s)) = snapshot(run.state, run.code).await else { return Ok(()) };
+    let view = money::view(run.spec, &s.kit_state, &s.players, &Viewer::Host).unwrap_or(Value::Null);
+    let Some(line) = view["settle"].get(0) else { return Ok(()) };
+    let from = line["from"].as_str().unwrap_or("");
+    let Some(who) = run.guests.iter().position(|g| g == from) else { return Ok(()) };
+    let body = json!({ "from": line["from"], "to": line["to"], "cents": line["cents"] });
+    run.guest(who, "settle", body).await
 }
 
 /// Who puts into a collection: both guests, the host, or nobody (`server`: only answer writes it).
@@ -221,7 +250,7 @@ async fn fill(run: &mut Run<'_>) -> Result<(), String> {
         for (n, who) in actors.into_iter().enumerate() {
             let st = run.kit_state().await;
             let viewer = who.map_or(Viewer::Host, |w| Viewer::Guest(run.guests[w].clone()));
-            let values = sample(spec, &c, &st, &viewer, n)?;
+            let values = sample(spec, &c, &st, &viewer, n, &run.guests)?;
             let body = json!({ "collection": c.name, "values": values });
             match who {
                 Some(w) => run.guest(w, "put", body).await?,
@@ -236,7 +265,7 @@ async fn fill(run: &mut Run<'_>) -> Result<(), String> {
 }
 
 /// Sample values for every field of `c`, as `viewer` would send them.
-fn sample(spec: &Value, c: &collections::Coll, st: &Value, viewer: &Viewer, n: usize) -> Result<Map<String, Value>, String> {
+fn sample(spec: &Value, c: &collections::Coll, st: &Value, viewer: &Viewer, n: usize, guests: &[String]) -> Result<Map<String, Value>, String> {
     let mut out = Map::new();
     let now = Utc::now();
     for (f, def) in c.fields.into_iter().flatten() {
@@ -251,6 +280,19 @@ fn sample(spec: &Value, c: &collections::Coll, st: &Value, viewer: &Viewer, n: u
             }
             "choice" => def["of"].get(n % def["of"].as_array().map_or(1, |a| a.len().max(1))).cloned().unwrap_or(Value::Null),
             "bool" => json!(n.is_multiple_of(2)),
+            // pa12-money: whole cents, or the same amount as a text every other row
+            "money" => {
+                let cur = money::currency(spec);
+                if n.is_multiple_of(2) {
+                    json!(10i64.pow(cur.minor) * 5)
+                } else {
+                    json!("5")
+                }
+            }
+            "people" => {
+                let max = money::people_max(def).min(guests.len()).max(1);
+                json!(guests.iter().cycle().skip(n % guests.len().max(1)).take(max).collect::<Vec<_>>())
+            }
             "time" => json!((now + Duration::days(1)).format("%Y-%m-%d").to_string()),
             "row" => {
                 let target = def["of"].as_str().and_then(|t| collections::find(spec, t));
@@ -288,7 +330,7 @@ async fn take_back_one(run: &mut Run<'_>) -> Result<(), String> {
     let st = run.kit_state().await;
     let mine_before = collections::rows(&st, c.name).iter().filter(|r| r["owner"].as_str() == Some(me.as_str())).count();
     if c.write == "guest_one" || mine_before < c.max_per_guest {
-        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 2)?;
+        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 2, &run.guests)?;
         run.guest(0, "put", json!({ "collection": c.name, "values": values })).await?;
     }
     let st = run.kit_state().await;
@@ -297,7 +339,7 @@ async fn take_back_one(run: &mut Run<'_>) -> Result<(), String> {
     if c.write == "guest_one" {
         // Put the one row back, so the host's steps still find something
         let st = run.kit_state().await;
-        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 0)?;
+        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 0, &run.guests)?;
         run.guest(0, "put", json!({ "collection": c.name, "values": values })).await?;
     }
     Ok(())
@@ -442,7 +484,7 @@ async fn out_of_turn(run: &mut Run<'_>) -> Result<(), String> {
     let Some(other) = run.guests.iter().find(|g| g.as_str() != current).cloned() else { return Ok(()) };
     let viewer = Viewer::Guest(other);
     let (name, body) = if let Some(c) = collections::all(spec).into_iter().find(|c| writers(c.write) == Some(true)) {
-        let values = sample(spec, &c, &st, &viewer, 0)?;
+        let values = sample(spec, &c, &st, &viewer, 0, &run.guests)?;
         ("put", json!({ "collection": c.name, "values": values }))
     } else if let Some(a) = config(spec, "answer") {
         let mut body = json!({ "text": "check guess" });
