@@ -153,6 +153,7 @@ async fn claude_turn_gets_browser_tools_that_drive_its_own_panel() {
 
     // The prompt tells a tools turn to use them, not curl through a shell it doesn't have
     let input = TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         thread_id: "t".into(),

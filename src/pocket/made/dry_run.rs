@@ -5,26 +5,31 @@
 //! It makes a throwaway check pocket from the version's spec (retention `at_end`, no owner, no
 //! chat to post to; its code is never shown), joins pretend guests and sends one of each action
 //! the spec can use through the normal [`crate::pocket::act`] path, as the guests and the host
-//! would. The check pocket is deleted when the run ends, whatever happened.
+//! would (its host actions skip the host's rate lane, through `pocket::act_for_check`). The
+//! check pocket is deleted when the run ends, whatever happened.
 //!
 //! In order:
 //! 1. Two guests join (three when the spec has a draw, so the draw can run), at most max_players.
 //! 2. Each guest writable collection gets a row from both guests, and each host collection one
 //!    from the host, filled with sample values; a collection whose `row` field points at another
 //!    waits until that one has rows.
-//! 3. `answer` (if configured), `vote` from both guests (if configured), and one `take_back`.
+//! 3. `answer` (if configured), `vote` from both guests (if configured), `split_add` from both
+//!    guests, one `settle` and the same guest's `undo_paid` of it (if `actions.split` is
+//!    configured), and one `take_back`.
 //! 4. Before anything is revealed, no viewer's view, and no text the screens or steps show, holds
 //!    a secret.
 //! 5. The host: `lock`/`unlock`, `timer_start`/`timer_stop` (if configured), `turn_next`/
 //!    `turn_skip` (if configured), `adjust`, `draw` (if configured), `reveal`, then every step.
+//!    When the turns are gated (`"gate": true`), a guest out of turn tries one action right after
+//!    `turn_skip` and must be refused with `not_your_turn`.
 //!
 //! A guest action must work. A host action may answer "not now" (409: the names are drawn
 //! already, that step was the last); any other refusal fails the run. The answer is the list of
 //! actions that ran, or one plain sentence saying which action failed and why.
 
 use super::super::kits::{Viewer, MADE_ID};
-use super::super::{act, create, delete, join, snapshot, view_json, CreateRequest, JoinRequest, PocketError};
-use super::{actions, blocks, collections};
+use super::super::{act_for_check as act, create, delete, join, snapshot, view_json, CreateRequest, JoinRequest, PocketError};
+use super::{actions, blocks, collections, money};
 use crate::server::AppState;
 use chrono::{Duration, Utc};
 use serde_json::{json, Map, Value};
@@ -174,6 +179,9 @@ async fn steps(state: &AppState, code: &str, spec: &Value) -> Result<Vec<String>
             run.guest(who, "vote", body).await?;
         }
     }
+    if money::split_coll(spec).is_some() {
+        split(&mut run).await?;
+    }
     take_back_one(&mut run).await?;
     leak_check(&run).await?;
     host_actions(&mut run).await?;
@@ -185,6 +193,43 @@ async fn steps(state: &AppState, code: &str, spec: &Value) -> Result<Vec<String>
         }
     }
     Ok(run.done)
+}
+
+/// pa12-money: each guest adds a cost for everyone (one in whole cents, one as a text amount),
+/// then the payer of the first who-pays-whom line marks it paid, then undoes that (money-undo),
+/// and the who-pays-whom list must be what it was before the mark.
+async fn split(run: &mut Run<'_>) -> Result<(), String> {
+    let coll = money::split_coll(run.spec).unwrap_or("").to_string();
+    let has_what = run.spec["collections"][coll.as_str()]["fields"].get("what").is_some();
+    let cur = money::currency(run.spec);
+    let everyone = run.guests.clone();
+    for who in 0..run.guests.len() {
+        // 10.00 and 12.35 (or 1000 and 1235 in a currency with no cents)
+        let amount = if who % 2 == 0 { json!(10i64.pow(cur.minor) * 10) } else { json!(if cur.minor == 0 { "1235".to_string() } else { "12,35".to_string() }) };
+        let mut body = json!({ "amount": amount, "split": everyone });
+        if has_what {
+            body["what"] = json!(format!("Check {}", who + 1));
+        }
+        run.guest(who, "split_add", body).await?;
+    }
+    let Ok(Some(s)) = snapshot(run.state, run.code).await else { return Ok(()) };
+    let view = money::view(run.spec, &s.kit_state, &s.players, &Viewer::Host).unwrap_or(Value::Null);
+    let Some(line) = view["settle"].get(0) else { return Ok(()) };
+    let from = line["from"].as_str().unwrap_or("");
+    let Some(who) = run.guests.iter().position(|g| g == from) else { return Ok(()) };
+    let body = json!({ "from": line["from"], "to": line["to"], "cents": line["cents"] });
+    let before = view["settle"].clone();
+    run.guest(who, "settle", body).await?;
+    let st = run.kit_state().await;
+    let paid = st["payments"].as_array().and_then(|a| a.last()).and_then(|p| p["id"].as_str()).map(str::to_string);
+    let paid = paid.ok_or_else(|| "Dry run: the payment a guest just marked paid isn't in the app.".to_string())?;
+    run.guest(who, "undo_paid", json!({ "payment_id": paid })).await?;
+    let Ok(Some(s)) = snapshot(run.state, run.code).await else { return Ok(()) };
+    let after = money::view(run.spec, &s.kit_state, &s.players, &Viewer::Host).unwrap_or(Value::Null);
+    if after["settle"] != before {
+        return Err("Dry run: undoing a payment didn't put its line back in who pays whom.".into());
+    }
+    Ok(())
 }
 
 /// Who puts into a collection: both guests, the host, or nobody (`server`: only answer writes it).
@@ -218,7 +263,7 @@ async fn fill(run: &mut Run<'_>) -> Result<(), String> {
         for (n, who) in actors.into_iter().enumerate() {
             let st = run.kit_state().await;
             let viewer = who.map_or(Viewer::Host, |w| Viewer::Guest(run.guests[w].clone()));
-            let values = sample(spec, &c, &st, &viewer, n)?;
+            let values = sample(spec, &c, &st, &viewer, n, &run.guests)?;
             let body = json!({ "collection": c.name, "values": values });
             match who {
                 Some(w) => run.guest(w, "put", body).await?,
@@ -233,7 +278,7 @@ async fn fill(run: &mut Run<'_>) -> Result<(), String> {
 }
 
 /// Sample values for every field of `c`, as `viewer` would send them.
-fn sample(spec: &Value, c: &collections::Coll, st: &Value, viewer: &Viewer, n: usize) -> Result<Map<String, Value>, String> {
+fn sample(spec: &Value, c: &collections::Coll, st: &Value, viewer: &Viewer, n: usize, guests: &[String]) -> Result<Map<String, Value>, String> {
     let mut out = Map::new();
     let now = Utc::now();
     for (f, def) in c.fields.into_iter().flatten() {
@@ -248,6 +293,19 @@ fn sample(spec: &Value, c: &collections::Coll, st: &Value, viewer: &Viewer, n: u
             }
             "choice" => def["of"].get(n % def["of"].as_array().map_or(1, |a| a.len().max(1))).cloned().unwrap_or(Value::Null),
             "bool" => json!(n.is_multiple_of(2)),
+            // pa12-money: whole cents, or the same amount as a text every other row
+            "money" => {
+                let cur = money::currency(spec);
+                if n.is_multiple_of(2) {
+                    json!(10i64.pow(cur.minor) * 5)
+                } else {
+                    json!("5")
+                }
+            }
+            "people" => {
+                let max = money::people_max(def).min(guests.len()).max(1);
+                json!(guests.iter().cycle().skip(n % guests.len().max(1)).take(max).collect::<Vec<_>>())
+            }
             "time" => json!((now + Duration::days(1)).format("%Y-%m-%d").to_string()),
             "row" => {
                 let target = def["of"].as_str().and_then(|t| collections::find(spec, t));
@@ -285,7 +343,7 @@ async fn take_back_one(run: &mut Run<'_>) -> Result<(), String> {
     let st = run.kit_state().await;
     let mine_before = collections::rows(&st, c.name).iter().filter(|r| r["owner"].as_str() == Some(me.as_str())).count();
     if c.write == "guest_one" || mine_before < c.max_per_guest {
-        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 2)?;
+        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 2, &run.guests)?;
         run.guest(0, "put", json!({ "collection": c.name, "values": values })).await?;
     }
     let st = run.kit_state().await;
@@ -294,7 +352,7 @@ async fn take_back_one(run: &mut Run<'_>) -> Result<(), String> {
     if c.write == "guest_one" {
         // Put the one row back, so the host's steps still find something
         let st = run.kit_state().await;
-        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 0)?;
+        let values = sample(run.spec, c, &st, &Viewer::Guest(me.clone()), 0, &run.guests)?;
         run.guest(0, "put", json!({ "collection": c.name, "values": values })).await?;
     }
     Ok(())
@@ -406,6 +464,7 @@ async fn host_actions(run: &mut Run<'_>) -> Result<(), String> {
     if config(spec, "turns").is_some() {
         run.host("turn_next", json!({})).await?;
         run.host("turn_skip", json!({})).await?;
+        out_of_turn(run).await?;
     }
     let player = run.guests[0].clone();
     run.host("adjust", json!({ "player": player, "points": 1 })).await?;
@@ -420,6 +479,47 @@ async fn host_actions(run: &mut Run<'_>) -> Result<(), String> {
         run.host("step", json!({})).await?;
     }
     Ok(())
+}
+
+/// What the report lists when a gated app refused a guest out of turn.
+const OUT_OF_TURN: &str = "out of turn refused";
+
+/// SC5: when the spec gates turns (`"turns": {"gate": true}`), a guest whose turn it isn't tries
+/// one of their actions after the host's turn_next and must get 409 `not_your_turn`. The guests'
+/// own actions above all ran before the first turn, when everyone plays, so they aren't held.
+async fn out_of_turn(run: &mut Run<'_>) -> Result<(), String> {
+    let spec = run.spec;
+    if config(spec, "turns").and_then(|t| t["gate"].as_bool()) != Some(true) {
+        return Ok(());
+    }
+    let st = run.kit_state().await;
+    let Some(current) = st["turn"]["current"].as_str() else { return Ok(()) };
+    let Some(other) = run.guests.iter().find(|g| g.as_str() != current).cloned() else { return Ok(()) };
+    let viewer = Viewer::Guest(other);
+    let (name, body) = if let Some(c) = collections::all(spec).into_iter().find(|c| writers(c.write) == Some(true)) {
+        let values = sample(spec, &c, &st, &viewer, 0, &run.guests)?;
+        ("put", json!({ "collection": c.name, "values": values }))
+    } else if let Some(a) = config(spec, "answer") {
+        let mut body = json!({ "text": "check guess" });
+        if a["collection"].as_str().and_then(|c| spec["collections"][c]["fields"].get("q")).is_some() {
+            body["q"] = json!(0);
+        }
+        ("answer", body)
+    } else if let Some(v) = config(spec, "vote") {
+        let ids: Vec<String> = collections::rows(&st, v["collection"].as_str().unwrap_or("")).iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+        let Some(first) = ids.first() else { return Ok(()) };
+        ("vote", if v["count"].as_str() == Some("ranked") { json!({ "ranking": ids }) } else { json!({ "pick": first }) })
+    } else {
+        return Ok(());
+    };
+    match act(run.state, run.code, &viewer, name, &body).await {
+        Err(e) if e.code == "not_your_turn" => {
+            run.note(OUT_OF_TURN);
+            Ok(())
+        }
+        Ok(()) => Err(format!("Dry run: a guest whose turn it wasn't could still {name}, though turns has gate on.")),
+        Err(e) => Err(refused("an out-of-turn guest's", name, &body, &e)),
+    }
 }
 
 #[cfg(test)]

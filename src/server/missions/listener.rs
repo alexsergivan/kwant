@@ -446,7 +446,7 @@ pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegati
     );
     // V3: the hand-off's contract, each criterion with its status; a claim without evidence bounces
     if let Some((c, _, _)) = super::contract::load(state, &t.id).await {
-        let ids = super::contract::evidence_ids(state, &t.id).await;
+        let ids = super::contract::evidence_on_task(state, &t.id).await;
         note.push_str(&format!(
             "\n(Its contract. A criterion marked CLAIM has no evidence: a pass is refused until every criterion is met with evidence, so \
             send a claim back with a fail that asks for the evidence.)\n{}",

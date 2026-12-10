@@ -93,13 +93,16 @@ const SYNONYMS: &[&[&str]] = &[
     &["backup", "export"],                          // How do I back up my data?
 ];
 
-/// Lower-case words of `s` (a version like `0.10.1` stays one word), `'s` dropped, not stemmed.
+/// Lower-case words of `s` (a version like `0.10.1` or `v0.10.1` stays one word, without the `v`),
+/// `'s` dropped, not stemmed.
 fn raw_words(s: &str) -> Vec<String> {
     let lower = s.to_lowercase().replace(['’', '‘'], "'");
     lower
         .split(|c: char| !(c.is_alphanumeric() || c == '.' || c == '\''))
         .map(|w| w.trim_matches(|c| c == '.' || c == '\''))
         .map(|w| w.strip_suffix("'s").unwrap_or(w))
+        // "v0.10.5" (as tags and release notes write it) is the version 0.10.5
+        .map(|w| w.strip_prefix('v').filter(|rest| is_version(rest)).unwrap_or(w))
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
@@ -475,7 +478,12 @@ fn version_question(lower: &str) -> VersionAsk {
     let has = |w: &str| raw.iter().any(|r| r == w);
     let named: Vec<(usize, &str)> = raw.iter().enumerate().filter(|(_, w)| is_version(w)).map(|(i, w)| (i, w.as_str())).collect();
     let fixes = raw.iter().any(|w| ["fix", "fixed", "fixes", "bug", "bugs", "bugfix", "bugfixes"].contains(&w.as_str()));
-    let news = NEWS.iter().any(|p| lower.contains(p)) || (fixes && (has("update") || has("release") || has("version") || !named.is_empty()));
+    // "what was added in 0.10.3", "what did 0.10.5 add": an add word counts only next to a named
+    // version (NEWS itself stays strict for questions with no version)
+    let added = !named.is_empty() && raw.iter().any(|w| ["add", "added", "adds", "brought", "bring", "brings"].contains(&w.as_str()));
+    let news = NEWS.iter().any(|p| lower.contains(p)) || added || (fixes && (has("update") || has("release") || has("version") || !named.is_empty()));
+    // "between 0.10.3 and now": the named version and everything newer
+    let open_ended = has("now") || has("today");
     // "the last 3 versions", "the last few updates", "recent updates"
     let mut last_n: Option<usize> = None;
     for (i, w) in raw.iter().enumerate() {
@@ -522,6 +530,7 @@ fn version_question(lower: &str) -> VersionAsk {
         match before {
             "since" | "after" => all.iter().filter(|e| key(e) > k).copied().collect(),
             "from" => all.iter().filter(|e| key(e) >= k).copied().collect(),
+            _ if open_ended => all.iter().filter(|e| key(e) >= k).copied().collect(),
             _ => all.iter().filter(|e| key(e) == k).copied().collect(),
         }
     } else if let Some(n) = last_n {
@@ -531,7 +540,7 @@ fn version_question(lower: &str) -> VersionAsk {
         all.iter().filter(|e| e.version == Some(v)).copied().collect()
     };
     let single_version = match (named.len(), last_n) {
-        (1, _) if !has("since") && !has("after") && !has("from") => Some(named[0].1.to_string()),
+        (1, _) if !has("since") && !has("after") && !has("from") && !open_ended => Some(named[0].1.to_string()),
         (0, None) => Some(this_version().to_string()),
         (0, Some(1)) => pick.first().and_then(|e| e.version).map(str::to_string),
         _ => None,
@@ -866,6 +875,61 @@ mod tests {
         }
         // not a version question
         assert!(!matches!(find("How do I pause a routine?", None, |_| true), Answer::Versions(_)));
+    }
+
+    #[test]
+    fn a_v_before_a_version_is_that_version() {
+        // Rigel's pip-smarter QA D1: "v0.10.5" was one word that is_version rejects, so Pip
+        // answered about the running version instead
+        assert_eq!(listed(&versions("what's new in v0.10.5")), ["0.10.5"]);
+        assert_eq!(listed(&versions("What's new in kwant V0.10.5?")), ["0.10.5"]);
+        assert_eq!(versions("what's new in v0.10.4").single.map(|e| e.version), Some(Some("0.10.4")));
+        for (q, bare) in [
+            ("what's new since v0.10.3", "what's new since 0.10.3"),
+            ("what's new between v0.10.2 and v0.10.4", "what's new between 0.10.2 and 0.10.4"),
+            ("what changed from v0.10.4", "what changed from 0.10.4"),
+            ("what was fixed in v0.10.5", "what was fixed in 0.10.5"),
+        ] {
+            assert_eq!(listed(&versions(q)), listed(&versions(bare)), "{q}");
+        }
+        // no stripping without a full version after the v
+        assert_eq!(raw_words("v vision v1 v.2 v0. vv0.1"), ["v", "vision", "v1", "v.2", "v0", "vv0.1"]);
+        assert_eq!(raw_words("v0.10.5's notes"), ["0.10.5", "notes"]);
+    }
+
+    #[test]
+    fn version_questions_with_add_and_an_open_end() {
+        // Rigel's D2 (pip-smarter qa.md): "added"/"add" with a version is a release question
+        let in_ = |v: &str| versions(&format!("what's new in {v}")).single.map(|e| (e.kind, e.version));
+        for (q, v) in [("what was added in 0.10.3", "0.10.3"), ("what did 0.10.5 add", "0.10.5"), ("What did 0.10.4 bring?", "0.10.4")] {
+            let a = versions(q);
+            assert_eq!(listed(&a), [v], "{q}");
+            assert_eq!(a.single.map(|e| (e.kind, e.version)), in_(v), "{q}");
+            assert!(a.single.is_some() && !a.fixes, "{q}");
+        }
+        // "between X and now/today" is X and everything newer, like "from X"
+        let at = |q: &str| listed(&versions(&eval::relative(q))).join(",");
+        assert_eq!(at("what's new between @3 and now"), eval::relative("@0,@1,@2,@3"));
+        assert_eq!(at("what's new between @3 and now"), at("what's new from @3"));
+        assert_eq!(at("what changed between @2 and today?"), at("what changed from @2"));
+        for q in ["what's new between @3 and now", "what changed between @2 and today?"] {
+            assert!(versions(&eval::relative(q)).single.is_none(), "{q}");
+        }
+        // unchanged answers
+        assert_eq!(at("what's new since @3"), eval::relative("@0,@1,@2"));
+        assert_eq!(at("what changed after @2"), eval::relative("@0,@1"));
+        assert_eq!(at("what's new from @2"), eval::relative("@0,@1,@2"));
+        assert_eq!(at("what's new since @2 until now"), eval::relative("@0,@1"));
+        let one = versions("what's new in 0.10.5");
+        assert_eq!((listed(&one), one.single.map(|e| e.version)), (vec!["0.10.5"], Some(Some("0.10.5"))));
+        assert_eq!(listed(&versions("what's new between 0.10.3 and 0.10.5")), ["0.10.5", "0.10.4", "0.10.3"]);
+        assert!(matches!(version_question("when did split costs arrive?"), VersionAsk::Which(_)));
+        assert!(matches!(version_question("which version added split costs?"), VersionAsk::Which(_)));
+        // "add" with no version is not a version question
+        for q in ["How do I add a bot?", "what did the bot add to my project?", "Can I add a file now?"] {
+            assert!(matches!(version_question(&q.to_lowercase()), VersionAsk::No), "{q}");
+            assert!(!matches!(find(q, None, |_| true), Answer::Versions(_)), "{q}");
+        }
     }
 
     #[test]

@@ -721,3 +721,31 @@ test('desk-cap-row: a failed set_cap keeps the row and says why in the server’
   assert.equal(err.textContent, 'Couldn’t raise the limit: No such guest');
   assert.equal(act(v, 'raise-cap').textContent.trim(), 'Raise the limit to 60', 'Raise stays, so the host can try again');
 });
+
+// pocket-action-races (autonomy/pocket-action-races/brief.md): a chat that changes guest starts fresh, so the old
+// guest's slow read can't land on the new guest's screen.
+test('switching guest while a chat is open: the old guest’s late read never shows under the new guest', async () => {
+  stub();
+  const base = g.fetch;
+  let releaseTom;
+  g.fetch = (url, init) =>
+    String(url).includes('view=guest%3Ag-tom') && !releaseTom
+      ? new Promise((r) => (releaseTom = () => r(base(url, init))))
+      : base(url, init);
+  const v = await deskCard('live', { open: null });
+  await click(v.host.querySelector('[data-guest="g-tom"]'));
+  assert.ok(v.host.querySelector('[data-conversation="g-tom"]'));
+  assert.ok(releaseTom, "Tom's read is out, slowly");
+  // Stop asks first because Emma still waits; "Answer Emma" goes straight to her chat.
+  await click(act(v, 'stop'));
+  await click(act(v, 'answer-first'));
+  const chat = () => v.host.querySelector('[data-conversation]');
+  assert.equal(chat().dataset.conversation, 'g-emma');
+  assert.match(chat().textContent, /fresh fish/);
+  releaseTom();
+  await settle();
+  assert.equal(chat().dataset.conversation, 'g-emma');
+  assert.equal(chat().getAttribute('aria-label'), 'Chat with Emma');
+  assert.match(chat().textContent, /fresh fish/, "Emma's messages stay");
+  assert.doesNotMatch(chat().textContent, /Wi-Fi password|parking/, "Tom's messages never show under Emma");
+});

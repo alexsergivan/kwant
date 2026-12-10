@@ -68,27 +68,27 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
     <div className={`flex items-start gap-3.5 w-full max-w-5xl rounded-xl ${flash ? 'kw-flash' : ''}`} data-setup-card={meta.reason}>
       <div
         className={`w-[34px] h-[34px] flex-shrink-0 rounded-full flex items-center justify-center border ${
-          fixed ? 'bg-teal-400/10 border-teal-400/40' : 'bg-amber-500/10 border-amber-500/40'
+          fixed ? 'bg-ok/10 border-ok/40' : 'bg-warn/10 border-warn/40'
         }`}
         aria-hidden="true"
       >
-        {fixed ? <CheckCircle2 size={16} className="text-ok" /> : <AlertTriangle size={16} className="text-amber-300" />}
+        {fixed ? <CheckCircle2 size={16} className="text-ok" /> : <AlertTriangle size={16} className="text-warn" />}
       </div>
       <div
         role="status"
         className={`min-w-0 flex-1 max-w-xl rounded-2xl rounded-tl-sm border p-4 ${
-          fixed ? 'border-zinc-800 bg-zinc-900/60' : 'border-amber-500/30 bg-amber-500/5'
+          fixed ? 'border-zinc-800 bg-zinc-900/60' : 'border-warn/30 bg-warn/5'
         }`}
       >
-        <p className="text-sm font-medium text-zinc-100">{fixed ? `${botName} can answer now` : `${botName} can't answer yet`}</p>
-        <p className="mt-1 text-xs text-zinc-400 leading-relaxed">{detail}</p>
+        <p className="text-ui font-medium text-zinc-100">{fixed ? `${botName} can answer now` : `${botName} can't answer yet`}</p>
+        <p className="mt-1 text-meta text-zinc-400 leading-relaxed">{detail}</p>
         {!fixed && recheck && (
           <button
             type="button"
             onClick={onRecheck}
             disabled={rechecking}
             data-setup-recheck
-            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
+            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
           >
             <RefreshCw size={13} aria-hidden="true" className={rechecking ? 'animate-spin motion-reduce:animate-none' : undefined} />
             {rechecking ? 'Checking…' : 'Re-check'}
@@ -98,7 +98,7 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
           <button
             type="button"
             onClick={onOpenAccounts}
-            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
+            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
           >
             <KeyRound size={13} aria-hidden="true" />
             Add an account

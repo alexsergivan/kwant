@@ -147,11 +147,11 @@ export function useComputerMode(enabled: boolean): ComputerModeApi {
 const ICONS: Record<ComputerMode, typeof Laptop> = { local: Laptop, vm: Box };
 
 export const ComputerModeError: React.FC<{ error: string; onDismiss?: () => void }> = ({ error, onDismiss }) => (
-  <div role="alert" className="flex items-start gap-2 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[11px]">
+  <div role="alert" className="flex items-start gap-2 px-3 py-2 rounded-lg bg-bad/10 border border-bad/20 text-bad text-meta">
     <AlertTriangle size={13} className="shrink-0 mt-px" aria-hidden="true" />
     <span className="flex-1">{error}</span>
     {onDismiss && (
-      <button type="button" onClick={onDismiss} aria-label="Dismiss" className="shrink-0 text-rose-300/70 hover:text-rose-200">
+      <button type="button" onClick={onDismiss} aria-label="Dismiss" className="shrink-0 text-bad/70 hover:text-bad">
         <X size={12} />
       </button>
     )}
@@ -206,20 +206,20 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
                     : 'border-zinc-800 bg-zinc-950/60 hover:border-sky-500/40'
               } ${state.pending && !saving ? 'opacity-60' : ''}`}
             >
-              <span className={`flex items-center gap-2 text-xs font-medium ${reason ? 'text-zinc-500' : 'text-zinc-100'}`}>
+              <span className={`flex items-center gap-2 text-meta font-medium ${reason ? 'text-zinc-500' : 'text-zinc-100'}`}>
                 {saving ? <Loader2 size={14} className="animate-spin text-sky-400" aria-hidden="true" /> : <Icon size={14} className={checked ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />}
                 {label}
                 {saving && <span className="sr-only">(switching)</span>}
               </span>
-              <span id={`computer-mode-${id}-hint`} className="block mt-1 text-[11px] leading-snug">
-                <span className={reason ? 'text-zinc-600' : 'text-zinc-500'}>{hint}</span>
+              <span id={`computer-mode-${id}-hint`} className="block mt-1 text-meta leading-snug">
+                <span className={reason ? 'text-zinc-500' : 'text-zinc-500'}>{hint}</span>
                 {note && (
                   <>
                     {' '}
-                    <span className={`block mt-1 ${reason ? 'text-zinc-600' : 'text-zinc-400'}`}>{note}</span>
+                    <span className={`block mt-1 ${reason ? 'text-zinc-500' : 'text-zinc-400'}`}>{note}</span>
                   </>
                 )}
-                {reason && <span className="block mt-1 text-amber-300/90">Unavailable: {reason}</span>}
+                {reason && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
               </span>
             </button>
           );
@@ -254,9 +254,9 @@ export const ComputerModeChip: React.FC<{ api: ComputerModeApi }> = ({ api }) =>
       aria-busy={!!state.pending || undefined}
       title={title}
       aria-label={title}
-      className={`flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10px] font-semibold transition-colors disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+      className={`flex items-center gap-1 px-1.5 py-1 rounded-md border text-meta font-semibold transition-colors disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
         current === 'local'
-          ? 'border-amber-500/30 bg-amber-500/10 text-amber-200 enabled:hover:bg-amber-500/20'
+          ? 'border-warn/30 bg-warn/10 text-warn enabled:hover:bg-warn/20'
           : 'border-sky-500/30 bg-sky-500/10 text-sky-200 enabled:hover:bg-sky-500/20'
       }`}
     >
@@ -285,7 +285,7 @@ export const OpenWindowButton: React.FC<{ api: ComputerModeApi; label?: boolean 
       className="flex items-center gap-1 p-1.5 rounded-md text-zinc-400 enabled:hover:text-zinc-100 enabled:hover:bg-zinc-800 disabled:opacity-50 disabled:cursor-not-allowed"
     >
       {api.windowPending ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <AppWindow size={13} aria-hidden="true" />}
-      {label && <span className="text-[10px] font-semibold whitespace-nowrap">Open as window</span>}
+      {label && <span className="text-meta font-semibold whitespace-nowrap">Open as window</span>}
     </button>
   );
 };
@@ -298,7 +298,7 @@ export const OpenWindowButton: React.FC<{ api: ComputerModeApi; label?: boolean 
 export const SignInLine: React.FC<{ signIn: { text: string; action: string | null } | null; api?: ComputerModeApi }> = ({ signIn, api }) => {
   if (!signIn) return null;
   return (
-    <div role="status" data-signin-line className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-2 rounded-lg border border-amber-400/30 bg-amber-950/40 text-xs text-amber-200">
+    <div role="status" data-signin-line className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-2 rounded-lg border border-warn/30 bg-warn-soft/40 text-meta text-warn">
       <span>{signIn.text}</span>
       {signIn.action && api && (
         <button
@@ -306,7 +306,7 @@ export const SignInLine: React.FC<{ signIn: { text: string; action: string | nul
           onClick={() => api.setWindow(true, true)}
           disabled={api.windowPending}
           aria-busy={api.windowPending || undefined}
-          className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 text-amber-100 enabled:hover:text-white disabled:opacity-60"
+          className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 text-warn enabled:hover:text-ink disabled:opacity-60"
         >
           {api.windowPending ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <AppWindow size={12} aria-hidden="true" />}
           {signIn.action}
@@ -320,16 +320,16 @@ export const SignInLine: React.FC<{ signIn: { text: string; action: string | nul
 export const LocalBrowserNote: React.FC<{ api?: ComputerModeApi }> = ({ api }) => (
   <div className="flex-1 flex items-center justify-center p-6 rounded-xl border border-zinc-800 bg-zinc-950 text-center">
     <div className="max-w-xs space-y-2">
-      <Laptop size={28} className="mx-auto text-amber-300/80" aria-hidden="true" />
-      <p className="text-xs font-medium text-zinc-200">{LOCAL_BROWSER_NOTE}</p>
-      <p className="text-[11px] text-zinc-500">Sign in or finish what you need there. Closing the window, or the button below, brings it back here.</p>
+      <Laptop size={28} className="mx-auto text-warn/80" aria-hidden="true" />
+      <p className="text-meta font-medium text-zinc-200">{LOCAL_BROWSER_NOTE}</p>
+      <p className="text-meta text-zinc-500">Sign in or finish what you need there. Closing the window, or the button below, brings it back here.</p>
       {api && (
         <button
           type="button"
           onClick={() => api.setWindow(false)}
           disabled={api.windowPending}
           aria-busy={api.windowPending || undefined}
-          className="inline-flex items-center gap-1.5 mt-1 px-3 py-1.5 rounded-lg text-[11px] font-semibold border border-sky-500/30 bg-sky-500/10 text-sky-200 enabled:hover:bg-sky-500/20 disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 mt-1 px-3 py-1.5 rounded-lg text-meta font-semibold border border-sky-500/30 bg-sky-500/10 text-sky-200 enabled:hover:bg-sky-500/20 disabled:opacity-60"
         >
           {api.windowPending ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <PanelRight size={12} aria-hidden="true" />}
           Show it here instead

@@ -20,12 +20,12 @@ import {
 } from '../skills';
 
 const smallBtn =
-  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
-const goBtn = `${smallBtn} border-teal-300/40 bg-teal-300 text-zinc-950 font-semibold hover:bg-teal-200`;
-const dangerBtn = `${smallBtn} border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20`;
+const goBtn = `${smallBtn} border-ok/40 bg-ok-soft text-ok font-semibold hover:bg-ok/25`;
+const dangerBtn = `${smallBtn} border-bad/30 bg-bad/10 text-bad hover:bg-bad/20`;
 const inputClass =
-  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
+  'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'That failed.');
 
@@ -57,7 +57,7 @@ export const SkillForm: React.FC<{
   return (
     <form onSubmit={submit} className="space-y-2" aria-label={submitLabel}>
       <div>
-        <label htmlFor={`${idPrefix}-name`} className="block text-[11px] font-medium text-zinc-400 mb-1">
+        <label htmlFor={`${idPrefix}-name`} className="block text-meta font-medium text-zinc-400 mb-1">
           Name
         </label>
         <input
@@ -72,7 +72,7 @@ export const SkillForm: React.FC<{
         />
       </div>
       <div>
-        <label htmlFor={`${idPrefix}-desc`} className="block text-[11px] font-medium text-zinc-400 mb-1">
+        <label htmlFor={`${idPrefix}-desc`} className="block text-meta font-medium text-zinc-400 mb-1">
           When to use it
         </label>
         <input
@@ -85,7 +85,7 @@ export const SkillForm: React.FC<{
         />
       </div>
       <div>
-        <label htmlFor={`${idPrefix}-body`} className="block text-[11px] font-medium text-zinc-400 mb-1">
+        <label htmlFor={`${idPrefix}-body`} className="block text-meta font-medium text-zinc-400 mb-1">
           Steps (Markdown)
         </label>
         <textarea
@@ -95,12 +95,12 @@ export const SkillForm: React.FC<{
           onChange={(e) => setD({ ...d, body: e.target.value })}
           className={`${inputClass} font-mono resize-y`}
         />
-        <span className={`block text-right text-[10px] font-mono ${d.body.length > SKILL_LIMITS.body ? 'text-rose-400' : 'text-zinc-500'}`}>
+        <span className={`block text-right text-meta font-mono ${d.body.length > SKILL_LIMITS.body ? 'text-bad' : 'text-zinc-500'}`}>
           {d.body.length}/{SKILL_LIMITS.body}
         </span>
       </div>
       {error && (
-        <p className="text-[11px] text-rose-400" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error}
         </p>
       )}
@@ -132,14 +132,14 @@ const SkillChanges: React.FC<{ skill: Skill }> = ({ skill }) => {
 
   if (!skill.replaces_id) {
     return (
-      <pre className="max-h-64 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap break-words font-mono">
+      <pre className="max-h-64 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-meta leading-relaxed text-zinc-300 whitespace-pre-wrap break-words font-mono">
         {skill.body}
       </pre>
     );
   }
   if (error) {
     return (
-      <div className="flex items-center justify-between gap-2 text-[11px] text-rose-300" role="alert">
+      <div className="flex items-center justify-between gap-2 text-meta text-bad" role="alert">
         <span>Couldn't load the changes: {error}</span>
         <button type="button" onClick={load} className={quietBtn}>
           <RefreshCw size={11} aria-hidden="true" /> Retry
@@ -149,7 +149,7 @@ const SkillChanges: React.FC<{ skill: Skill }> = ({ skill }) => {
   }
   if (!diff) {
     return (
-      <p className="flex items-center gap-2 text-[11px] text-zinc-400" role="status">
+      <p className="flex items-center gap-2 text-meta text-zinc-400" role="status">
         <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading changes…
       </p>
     );
@@ -158,12 +158,12 @@ const SkillChanges: React.FC<{ skill: Skill }> = ({ skill }) => {
   const removed = diff.lines.filter((l) => l.op === 'del').length;
   return (
     <div className="space-y-1">
-      <p className="text-[10px] text-zinc-500">
-        <span className="text-ok">+{added}</span> <span className="text-rose-300">−{removed}</span> lines
+      <p className="text-meta text-zinc-500">
+        <span className="text-ok">+{added}</span> <span className="text-bad">−{removed}</span> lines
         {diff.description_changed && diff.base && <> · description was “{diff.base.description}”</>}
       </p>
       <div
-        className="max-h-64 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 py-1.5 text-[11px] leading-relaxed font-mono"
+        className="max-h-64 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 py-1.5 text-meta leading-relaxed font-mono"
         role="region"
         aria-label={`Changes to ${skill.name}`}
         tabIndex={0}
@@ -172,7 +172,7 @@ const SkillChanges: React.FC<{ skill: Skill }> = ({ skill }) => {
           <div
             key={i}
             className={`px-2.5 whitespace-pre-wrap break-words ${
-              l.op === 'add' ? 'bg-teal-400/10 text-teal-200' : l.op === 'del' ? 'bg-rose-500/10 text-rose-200 line-through decoration-rose-400/40' : 'text-zinc-400'
+              l.op === 'add' ? 'bg-ok/10 text-ok' : l.op === 'del' ? 'bg-bad/10 text-bad line-through decoration-bad/40' : 'text-zinc-400'
             }`}
           >
             <span className="select-none inline-block w-3 text-zinc-500" aria-hidden="true">
@@ -188,11 +188,11 @@ const SkillChanges: React.FC<{ skill: Skill }> = ({ skill }) => {
 };
 
 const Badge: React.FC<{ tone: string; children: React.ReactNode }> = ({ tone, children }) => (
-  <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${tone}`}>{children}</span>
+  <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-meta font-medium border ${tone}`}>{children}</span>
 );
 
 const SkillMeta: React.FC<{ skill: Skill; replaces?: Skill }> = ({ skill, replaces }) => (
-  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+  <div className="flex flex-wrap items-center gap-1.5 text-meta text-zinc-500">
     {shownOf(skill) ? (
       <ShownBadge />
     ) : skill.source === 'agent' ? (
@@ -209,7 +209,7 @@ const SkillMeta: React.FC<{ skill: Skill; replaces?: Skill }> = ({ skill, replac
         <Globe2 size={10} aria-hidden="true" /> Every bot in this space
       </Badge>
     )}
-    {skill.replaces_id && <Badge tone="bg-amber-500/10 text-amber-300 border-amber-500/20">Update to {replaces?.name ?? 'an enabled skill'}</Badge>}
+    {skill.replaces_id && <Badge tone="bg-warn/10 text-warn border-warn/20">Update to {replaces?.name ?? 'an enabled skill'}</Badge>}
     <span>{formatWhen(skill.status === 'pending' ? skill.created_at : skill.updated_at)}</span>
   </div>
 );
@@ -269,7 +269,7 @@ export const PendingSkill: React.FC<{ skill: Skill; replaces?: Skill; initialPen
     );
 
   return (
-    <li className="p-3 rounded-lg border border-amber-500/25 bg-amber-500/[0.04] space-y-2">
+    <li className="p-3 rounded-lg border border-warn/25 bg-warn/[0.04] space-y-2">
       <div className="flex items-start gap-2">
         <button
           type="button"
@@ -282,8 +282,8 @@ export const PendingSkill: React.FC<{ skill: Skill; replaces?: Skill; initialPen
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         </button>
         <div className="min-w-0 flex-1 space-y-1">
-          <h5 className="text-xs font-semibold font-mono text-zinc-100 break-all">{skill.name}</h5>
-          {skill.description && <p className="text-[11px] text-zinc-400 break-words">{skill.description}</p>}
+          <h5 className="text-meta font-semibold font-mono text-zinc-100 break-all">{skill.name}</h5>
+          {skill.description && <p className="text-meta text-zinc-400 break-words">{skill.description}</p>}
           <SkillMeta skill={skill} replaces={replaces} />
         </div>
       </div>
@@ -331,7 +331,7 @@ export const PendingSkill: React.FC<{ skill: Skill; replaces?: Skill; initialPen
           </>
         )}
         {(error ?? rejection.error) && (
-          <p className="text-[11px] text-rose-400" role="alert">
+          <p className="text-meta text-bad" role="alert">
             {error ?? `Couldn’t reject it: ${rejection.error}`}
           </p>
         )}
@@ -386,8 +386,8 @@ export const TrialWaitsCard: React.FC<{ skillId: string; kwantId: string; onOpen
   };
   const label = `${skill.name} still waits for you`;
   return (
-    <section className="so-trialcard w-full max-w-3xl sm:ml-[48px] p-3 rounded-lg border border-amber-500/25 bg-amber-500/[0.04] space-y-2" aria-label={label}>
-      <p className="text-xs text-zinc-200 break-words">
+    <section className="so-trialcard w-full max-w-3xl sm:ml-[48px] p-3 rounded-lg border border-warn/25 bg-warn/[0.04] space-y-2" aria-label={label}>
+      <p className="text-meta text-zinc-200 break-words">
         <code className="font-mono font-semibold text-zinc-100 break-all">{skill.name}</code> still waits for you.
       </p>
       {mode === 'edit' ? (
@@ -427,7 +427,7 @@ export const TrialWaitsCard: React.FC<{ skillId: string; kwantId: string; onOpen
         </div>
       )}
       {(error ?? rejection.error) && (
-        <p className="text-[11px] text-rose-400" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error ?? `Couldn’t reject it: ${rejection.error}`}
         </p>
       )}
@@ -471,12 +471,12 @@ export const ActiveSkill: React.FC<{ skill: Skill; initialPending?: boolean }> =
           aria-expanded={open}
           className="min-w-0 flex-1 text-left rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
         >
-          <span className="flex items-center gap-1.5 text-xs font-mono font-semibold text-zinc-100 break-all">
+          <span className="flex items-center gap-1.5 text-meta font-mono font-semibold text-zinc-100 break-all">
             {open ? <ChevronDown size={12} className="shrink-0 text-zinc-500" aria-hidden="true" /> : <ChevronRight size={12} className="shrink-0 text-zinc-500" aria-hidden="true" />}
             {skill.name}
             {skill.kwant_id === null && <Globe2 size={11} className="shrink-0 text-zinc-500" aria-label="Every bot in this space" />}
           </span>
-          {skill.description && <span className="block mt-0.5 pl-[18px] text-[11px] text-zinc-400 break-words">{skill.description}</span>}
+          {skill.description && <span className="block mt-0.5 pl-[18px] text-meta text-zinc-400 break-words">{skill.description}</span>}
         </button>
         <button
           type="button"
@@ -495,7 +495,7 @@ export const ActiveSkill: React.FC<{ skill: Skill; initialPending?: boolean }> =
       {shownOf(skill) && !editing && <ShownLine skill={skill} shown={shownOf(skill)!} />}
       {open && !editing && (
         <div className="pl-[18px] space-y-1.5">
-          <pre className="max-h-56 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap break-words font-mono">
+          <pre className="max-h-56 overflow-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-meta leading-relaxed text-zinc-300 whitespace-pre-wrap break-words font-mono">
             {skill.body}
           </pre>
           <div className="flex items-center gap-2">
@@ -528,7 +528,7 @@ export const ActiveSkill: React.FC<{ skill: Skill; initialPending?: boolean }> =
         />
       )}
       {(error ?? removal.error) && (
-        <p className="text-[11px] text-rose-400" role="alert">
+        <p className="text-meta text-bad" role="alert">
           {error ?? `Couldn’t delete it: ${removal.error}`}
         </p>
       )}
@@ -614,7 +614,7 @@ export const SkillsPanel: React.FC<{
 
   return (
     <div className="space-y-3">
-      <p className="text-[11px] text-zinc-500 leading-relaxed">
+      <p className="text-meta text-zinc-500 leading-relaxed">
         Written steps {kwantName} follows when a request fits one. {kwantName} can propose new ones; nothing is used until you approve it. Skills
         are instructions only and never give a bot new tools.
       </p>
@@ -687,7 +687,7 @@ export const SkillsPanel: React.FC<{
       )}
 
       {loadError && (
-        <div className="flex items-center justify-between gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-300 px-3 py-2 rounded-lg text-xs" role="alert">
+        <div className="flex items-center justify-between gap-2 bg-bad/10 border border-bad/20 text-bad px-3 py-2 rounded-lg text-meta" role="alert">
           <span>Couldn't load skills: {loadError}</span>
           <button type="button" onClick={reload} className={quietBtn}>
             <RefreshCw size={12} aria-hidden="true" /> Retry
@@ -695,7 +695,7 @@ export const SkillsPanel: React.FC<{
         </div>
       )}
       {!skills && !loadError && (
-        <p className="flex items-center gap-2 text-xs text-zinc-400" role="status">
+        <p className="flex items-center gap-2 text-meta text-zinc-400" role="status">
           <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading skills…
         </p>
       )}
@@ -704,9 +704,9 @@ export const SkillsPanel: React.FC<{
         <>
           {groups.pending.length > 0 && (
             <section aria-labelledby="skills-pending" className="space-y-1.5">
-              <h4 id="skills-pending" className="flex items-center gap-1.5 text-xs font-medium text-amber-200">
+              <h4 id="skills-pending" className="flex items-center gap-1.5 text-meta font-medium text-warn">
                 To review
-                <span className="px-1.5 rounded-full bg-amber-500/20 text-amber-200 text-[10px]">{groups.pending.length}</span>
+                <span className="px-1.5 rounded-full bg-warn/20 text-warn text-meta">{groups.pending.length}</span>
               </h4>
               <ul className="space-y-2">
                 {groups.pending.map((s) => (
@@ -717,11 +717,11 @@ export const SkillsPanel: React.FC<{
           )}
 
           <section aria-labelledby="skills-active" className="space-y-1.5">
-            <h4 id="skills-active" className="text-xs font-medium text-zinc-300">
+            <h4 id="skills-active" className="text-meta font-medium text-zinc-300">
               In use
             </h4>
             {groups.active.length === 0 ? (
-              <p className="text-xs text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center">
+              <p className="text-meta text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center">
                 No skills yet. When {kwantName} works out a procedure worth repeating, ask it to propose a skill, or write one yourself.
               </p>
             ) : (
@@ -739,7 +739,7 @@ export const SkillsPanel: React.FC<{
                 type="button"
                 onClick={() => setShowHistory((v) => !v)}
                 aria-expanded={showHistory}
-                className="flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+                className="flex items-center gap-1 text-meta text-zinc-500 hover:text-zinc-300 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
               >
                 {showHistory ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
                 Rejected and replaced ({groups.history.length})
@@ -747,7 +747,7 @@ export const SkillsPanel: React.FC<{
               {showHistory && (
                 <ul className="space-y-1">
                   {groups.history.map((s) => (
-                    <li key={s.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-800/70 text-[11px] text-zinc-500">
+                    <li key={s.id} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-800/70 text-meta text-zinc-500">
                       <span className="font-mono text-zinc-400 break-all">{s.name}</span>
                       <span>{s.status === 'rejected' ? 'rejected' : 'replaced'}</span>
                       <span className="ml-auto shrink-0">{formatWhen(s.reviewed_at ?? s.updated_at)}</span>

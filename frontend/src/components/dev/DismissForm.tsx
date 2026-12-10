@@ -42,7 +42,7 @@ export const DismissForm: React.FC<{
   const { draft, send, submit } = d;
   if (!draft.open) return null;
   return (
-    <form id={id} onSubmit={submit} aria-label={`Dismiss: ${title}`} data-dismiss-form className={`${className} rounded-lg border border-hairline bg-surface-main p-2.5 text-xs`}>
+    <form id={id} onSubmit={submit} aria-label={`Dismiss: ${title}`} data-dismiss-form className={`${className} rounded-lg border border-hairline bg-surface-main p-2.5 text-meta`}>
       <fieldset disabled={draft.sending} className="min-w-0">
         <legend className="text-meta text-zinc-200">Why dismiss? Rigel learns from this.</legend>
         <div role="radiogroup" aria-label="Reason" className="mt-2 flex flex-wrap gap-1.5">
@@ -56,21 +56,21 @@ export const DismissForm: React.FC<{
                 aria-checked={on}
                 data-reason={r.id}
                 onClick={() => send({ type: 'reason', reason: r.id })}
-                className={`kw-focus min-h-[44px] rounded-full border px-3 text-xs sm:min-h-[28px] ${on ? 'border-sky-400 bg-sky-500/15 text-zinc-50' : 'border-hairline text-zinc-300 hover:border-hairline-strong'}`}
+                className={`kw-focus min-h-[44px] rounded-full border px-3 text-meta sm:min-h-[28px] ${on ? 'border-sky-400 bg-sky-500/15 text-zinc-50' : 'border-hairline text-zinc-300 hover:border-hairline-strong'}`}
               >
                 {r.label}
               </button>
             );
           })}
         </div>
-        <label className="mt-2 block text-2xs text-zinc-400">
+        <label className="mt-2 block text-meta text-zinc-400">
           Note (optional)
           <textarea
             value={draft.note}
             onChange={(e) => send({ type: 'note', note: e.target.value })}
             rows={2}
             maxLength={500}
-            className="kw-focus mt-1 block w-full resize-y rounded-lg border border-hairline bg-surface-main px-2 py-1.5 text-xs text-zinc-100"
+            className="kw-focus mt-1 block w-full resize-y rounded-lg border border-hairline bg-surface-main px-2 py-1.5 text-meta text-zinc-100"
           />
         </label>
         {draft.error && (
@@ -79,10 +79,10 @@ export const DismissForm: React.FC<{
           </p>
         )}
         <div className="mt-2 flex flex-wrap gap-2">
-          <button type="submit" disabled={!draft.reason} aria-busy={draft.sending || undefined} className="kw-btn-primary min-h-[44px] px-2.5 py-1 text-xs sm:min-h-0">
+          <button type="submit" disabled={!draft.reason} aria-busy={draft.sending || undefined} className="kw-btn-primary min-h-[44px] px-2.5 py-1 text-meta sm:min-h-0">
             {draft.sending ? 'Dismissing…' : submitLabel}
           </button>
-          <button type="button" onClick={() => send({ type: 'cancel' })} className="kw-btn-ghost min-h-[44px] px-2.5 py-1 text-xs sm:min-h-0">
+          <button type="button" onClick={() => send({ type: 'cancel' })} className="kw-btn-ghost min-h-[44px] px-2.5 py-1 text-meta sm:min-h-0">
             Cancel
           </button>
         </div>

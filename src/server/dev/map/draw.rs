@@ -10,10 +10,14 @@
 //! no parts); a turn that ends without a saved map leaves `{"kind":"draw_failed","why":…}` and
 //! keeps the old map. Either ending sends `dev_card {kind:"map", id:"map:<repo key>"}` (Ada's
 //! contract decision, brief.md).
+//!
+//! [`start`] is also how the third landed change since the last drawing redraws the map
+//! (project-map-cards, `update::after_landing`): `drawn.reason` is then `auto_redraw`,
+//! `drawn.after_changes` names those changes, and the start sends `dev_card` status `drawing`.
 
 use super::check::{self, MAX_FROM, MAX_SUMMARY};
 use super::deps::{self, Place, MAX_MANIFEST_BYTES};
-use super::{flags, Edge, Part, MAIN_FOLDER, VERSION};
+use super::{flags, linked, Edge, Part, MAIN_FOLDER, VERSION};
 use crate::db::dev_mode::DevRepoRow;
 use crate::db::models::{Kwant, Team};
 use crate::db::project_map::{stale_drawing, ProjectMapRow};
@@ -22,7 +26,7 @@ use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{ApprovalOutcome, ToolApprovalRequest, ToolApprover, SELF_SERVER_NAME};
 use crate::server::continuity::SelfScope;
 use crate::server::dev::git::Repo;
-use crate::server::dev::routes::{coded, guard, internal};
+use crate::server::dev::routes::{coded, first_repo, guard, internal};
 use crate::server::dev::tickets::tools::READ_BUILTINS;
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
 use crate::server::AppState;
@@ -81,10 +85,15 @@ pub struct Session {
     pub draw_id: String,
     /// The repo's folder on this machine, when it has one.
     pub root: Option<PathBuf>,
-    /// `first` or `by_hand`.
+    /// `first`, `by_hand` or `auto_redraw`.
     pub reason: String,
+    /// The landed changes an automatic redraw follows (`drawn.after_changes`), oldest first.
+    pub after_changes: Vec<String>,
     pub saves: usize,
     pub saved: bool,
+    /// The project's linked folders (id, canonical path) still there when the drawing started:
+    /// the bot reads them and may put parts in them (project-map-linked B2a).
+    pub linked: Vec<(String, PathBuf)>,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Default::default);
@@ -123,7 +132,7 @@ pub fn card_id(repo_key: &str) -> String {
 }
 
 /// Sends `dev_card {kind:"map", id:"map:<repo key>", status}`: the Map tab re-reads on it.
-fn notify(state: &AppState, space_id: &str, repo_key: &str, status: &str) {
+pub(super) fn notify(state: &AppState, space_id: &str, repo_key: &str, status: &str) {
     let _ = state.event_sender.send(RuntimeEvent::DevCard { space_id: space_id.into(), id: card_id(repo_key), kind: "map".into(), status: status.into() });
 }
 
@@ -148,10 +157,12 @@ pub struct RepoQuery {
 }
 
 #[allow(clippy::result_large_err)]
-async fn repo_row(state: &AppState, space: &SpaceId, q: &RepoQuery) -> Result<DevRepoRow, Response> {
+pub(super) async fn repo_row(state: &AppState, space: &SpaceId, q: &RepoQuery) -> Result<DevRepoRow, Response> {
     let key = q.repo.as_deref().map(str::trim).unwrap_or_default();
+    // No `?repo=`: the space's first repo, as the other Dev desk routes do. The Map tab sends none
+    // when the space watches one repo.
     if key.is_empty() {
-        return Err(coded(StatusCode::BAD_REQUEST, "bad_request", "Say which repo: ?repo=<key>"));
+        return first_repo(state, space).await.ok_or_else(|| coded(StatusCode::CONFLICT, "no_repo", "Dev mode watches no repo in this space yet"));
     }
     match state.db.dev_repo(space.as_str(), key).await {
         Ok(Some(row)) => Ok(row),
@@ -160,7 +171,7 @@ async fn repo_row(state: &AppState, space: &SpaceId, q: &RepoQuery) -> Result<De
     }
 }
 
-fn parse(text: Option<&str>) -> Value {
+pub(super) fn parse(text: Option<&str>) -> Value {
     text.and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null)
 }
 
@@ -204,13 +215,17 @@ pub async fn get_map(State(state): State<AppState>, headers: HeaderMap, UrlPath(
         Err(r) => return r,
     };
     match state.db.project_map(space.as_str(), &row.key).await {
-        Ok(m) => Json(body(m.as_ref())).into_response(),
+        Ok(m) => {
+            let mut b = body(m.as_ref());
+            linked::decorate(&state, &space, &row.key, &mut b).await;
+            Json(b).into_response()
+        }
         Err(e) => internal(e),
     }
 }
 
 /// The repo's team and its lead: the row's own team, else the space's first.
-async fn lead_for(state: &AppState, space: &SpaceId, row: &DevRepoRow) -> Option<(Team, Kwant)> {
+pub(super) async fn lead_for(state: &AppState, space: &SpaceId, row: &DevRepoRow) -> Option<(Team, Kwant)> {
     let own = match &row.team {
         Some(id) => state.db.get_team(id).await.ok().flatten().filter(|t| t.space_id == space.as_str()),
         None => None,
@@ -224,7 +239,7 @@ async fn lead_for(state: &AppState, space: &SpaceId, row: &DevRepoRow) -> Option
 }
 
 /// The repo's folder on this machine: a local row's own folder, else its team's folder.
-fn folder_of(row: &DevRepoRow, team: Option<&Team>) -> Option<PathBuf> {
+pub(super) fn folder_of(row: &DevRepoRow, team: Option<&Team>) -> Option<PathBuf> {
     if let Some(f) = row.git_url.as_deref().filter(|u| u.starts_with('/')) {
         return Some(PathBuf::from(f));
     }
@@ -242,24 +257,47 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
         Ok(r) => r,
         Err(r) => return r,
     };
-    let Some((team, lead)) = lead_for(&state, &space, &row).await else {
-        return coded(StatusCode::CONFLICT, "no_lead", "This space has no team lead to draw the map; add a team first.");
+    let (sp, key) = (space.as_str().to_string(), row.key.clone());
+    match start(&state, &space, &row, None).await {
+        Ok(Start::Started) => answer(&state, &sp, &key, StatusCode::ACCEPTED).await,
+        Ok(Start::Busy | Start::Failed) => answer(&state, &sp, &key, StatusCode::OK).await,
+        Ok(Start::NoLead) => coded(StatusCode::CONFLICT, "no_lead", "This space has no team lead to draw the map; add a team first."),
+        Err(e) => internal(e),
+    }
+}
+
+/// How [`start`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// The drawing turn started (or, in tests, its ledger opened).
+    Started,
+    /// Another drawing holds the row; nothing happened.
+    Busy,
+    /// The space has no team lead.
+    NoLead,
+    /// It claimed the row but couldn't start; `stale` says why.
+    Failed,
+}
+
+/// Starts a drawing of `row` by its team lead. `after_changes`: an automatic redraw after
+/// those landed changes (project-map-cards, [`super::update::after_landing`]), whose `drawn` says
+/// `reason: "auto_redraw"` and lists them; `None` for a press.
+pub async fn start(state: &AppState, space: &SpaceId, row: &DevRepoRow, after_changes: Option<Vec<String>>) -> Result<Start, crate::db::DbError> {
+    let Some((team, lead)) = lead_for(state, space, row).await else {
+        return Ok(Start::NoLead);
     };
     let (sp, key) = (space.as_str().to_string(), row.key.clone());
-    let before = match state.db.project_map(&sp, &key).await {
-        Ok(m) => m,
-        Err(e) => return internal(e),
-    };
-    let root = folder_of(&row, Some(&team));
+    let before = state.db.project_map(&sp, &key).await?;
+    let root = folder_of(row, Some(&team));
+    let linked_now: Vec<(String, PathBuf)> =
+        state.db.linked_folders(space.as_str(), &row.key).await.unwrap_or_default().iter().filter_map(|l| linked::still_there(l).map(|p| (l.id.clone(), p))).collect();
     let draw_id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now();
     let retake = now - chrono::Duration::from_std(RETAKE_AFTER).unwrap_or_default();
     let stale = stale_drawing(&lead.id, now);
-    let empty = placeholder(project(&row, root.as_deref(), dirs::home_dir().as_deref()), parse(Some(&stale)));
-    match state.db.claim_project_map_draw(&sp, &key, &draw_id, &stale, &empty.to_string(), now, retake).await {
-        Ok(true) => {}
-        Ok(false) => return answer(&state, &sp, &key, StatusCode::OK).await,
-        Err(e) => return internal(e),
+    let empty = placeholder(project(row, root.as_deref(), dirs::home_dir().as_deref()), parse(Some(&stale)));
+    if !state.db.claim_project_map_draw(&sp, &key, &draw_id, &stale, &empty.to_string(), now, retake).await? {
+        return Ok(Start::Busy);
     }
     let fail = |why: &'static str| {
         let (state, sp, key, draw_id) = (state.clone(), sp.clone(), key.clone(), draw_id.clone());
@@ -267,7 +305,7 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
             if matches!(state.db.fail_project_map_draw(&sp, &key, &draw_id, why, Utc::now()).await, Ok(true)) {
                 notify(&state, &sp, &key, "failed");
             }
-            answer(&state, &sp, &key, StatusCode::OK).await
+            Ok(Start::Failed)
         }
     };
     if !matches!(state.db.take_dev_call(&sp).await, Ok(true)) {
@@ -283,7 +321,12 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
     };
     // A placeholder from a first press that failed has `drawn: null`: the next one is still the first
     let drawn_before = before.as_ref().is_some_and(|m| parse(m.map.as_deref())["drawn"].is_object());
-    let reason = if drawn_before { "by_hand" } else { "first" };
+    let reason = match (&after_changes, drawn_before) {
+        (_, false) => "first",
+        (Some(_), true) => "auto_redraw",
+        (None, true) => "by_hand",
+    };
+    let auto = after_changes.is_some();
     open(Session {
         space_id: sp.clone(),
         repo_key: key.clone(),
@@ -292,34 +335,52 @@ pub async fn draw(State(state): State<AppState>, headers: HeaderMap, UrlPath(id)
         draw_id: draw_id.clone(),
         root: root.clone(),
         reason: reason.into(),
+        after_changes: after_changes.unwrap_or_default(),
         saves: 0,
         saved: false,
+        linked: linked_now.clone(),
     });
+    // A press re-reads the answer it gets; an automatic redraw tells the Map tab itself
+    if auto {
+        notify(state, &sp, &key, "drawing");
+    }
     if !HOLD_TURNS.load(Ordering::SeqCst) {
-        let text = prompt(&row.repo, root.as_deref());
+        let text = prompt(&row.repo, root.as_deref(), &linked_now);
         let (state, thread_id) = (state.clone(), thread.id.clone());
         tokio::spawn(async move {
             let result = run_turn(&state, &lead, &thread_id, text).await;
             after_turn(&state, &thread_id, result.err()).await;
         });
     }
-    answer(&state, &sp, &key, StatusCode::ACCEPTED).await
+    Ok(Start::Started)
 }
 
 /// `{map}` as GET shows it, with `status`.
-async fn answer(state: &AppState, sp: &str, key: &str, status: StatusCode) -> Response {
+pub(super) async fn answer(state: &AppState, sp: &str, key: &str, status: StatusCode) -> Response {
     match state.db.project_map(sp, key).await {
-        Ok(m) => (status, Json(body(m.as_ref()))).into_response(),
+        Ok(m) => {
+            let mut b = body(m.as_ref());
+            linked::decorate(state, &SpaceId::new(sp), key, &mut b).await;
+            (status, Json(b)).into_response()
+        }
         Err(e) => internal(e),
     }
 }
 
 /// The drawing turn's one fixed instruction.
-pub fn prompt(repo: &str, folder: Option<&Path>) -> String {
-    let at = match folder {
+pub fn prompt(repo: &str, folder: Option<&Path>, linked: &[(String, PathBuf)]) -> String {
+    let mut at = match folder {
         Some(f) => format!(" Its files are in {}.", f.display()),
         None => String::new(),
     };
+    if !linked.is_empty() {
+        let list: Vec<String> = linked.iter().map(|(id, p)| format!("\"{id}\" at {}", p.display())).collect();
+        at.push_str(&format!(
+            " The person linked these folders to the project, read only: {}. Parts in one of them get its id as folder_id and \
+paths from that folder's top; parts in the repo's own folder get folder_id \"{MAIN_FOLDER}\".",
+            list.join(", ")
+        ));
+    }
     format!(
         "Draw the project map for the repo \"{repo}\".{at} Read only: its top folders, entry points, manifests \
 (Cargo.toml, package.json, pyproject.toml, go.mod…), compose, Docker and env file names (never their values), the \
@@ -336,6 +397,8 @@ async fn run_turn(state: &AppState, lead: &Kwant, thread_id: &str, prompt: Strin
     let mut opts = TurnOpts::default();
     opts.purpose = Some(MAP_PURPOSE.into());
     opts.quiet_finish = true;
+    // A failed drawing says so on the map (`after_turn`), and the Map tab offers Try again
+    opts.quiet_failure = true;
     tracing::info!(kwant_id = %lead.id, "dev: drawing a project map");
     tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, lead, prompt, opts)).await.unwrap_or_else(|_| Err("the drawing took longer than 15 minutes".into()))
 }
@@ -480,6 +543,15 @@ async fn read_repo(state: &AppState, s: &Session) -> RepoRead {
     out
 }
 
+/// A linked folder's files at its git HEAD, for kwant's flags on its parts; none when it isn't a
+/// git repo (its parts then carry only the bot's own flags).
+async fn linked_head_files(state: &AppState, folder: &Path) -> Vec<String> {
+    let Ok(repo) = Repo::local(folder, &state.config.data_dir).await else { return Vec::new() };
+    let Ok(sha) = repo.head().await else { return Vec::new() };
+    let Ok((listing, _more)) = repo.tree(&sha, MAX_TREE_BYTES, GIT_TIMEOUT).await else { return Vec::new() };
+    crate::teams::discover::parse_tree(&listing).into_iter().take(MAX_FILES).map(|e| e.path).collect()
+}
+
 /// Checks the bot's map, adds kwant's flags and deps, fills `drawn`, and stores it.
 async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, String> {
     let a: SaveArgs = serde_json::from_value(args.clone()).map_err(|e| {
@@ -492,14 +564,24 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
     }
     let mut parts = a.parts;
     check::from_bot(&mut parts);
-    check::check(&parts, &a.edges, &[MAIN_FOLDER])?;
+    let mut folders: Vec<&str> = vec![MAIN_FOLDER];
+    folders.extend(s.linked.iter().map(|(id, _)| id.as_str()));
+    check::check(&parts, &a.edges, &folders)?;
     let read = read_repo(state, s).await;
+    let mut linked_files: HashMap<&str, Vec<String>> = HashMap::new();
+    for (id, path) in &s.linked {
+        linked_files.insert(id.as_str(), linked_head_files(state, path).await);
+    }
     for p in parts.iter_mut() {
-        flags::merge(p, &read.files);
+        let folder = p.folder_id.clone().unwrap_or_else(|| MAIN_FOLDER.into());
+        let files = if folder == MAIN_FOLDER { &read.files } else { linked_files.get(folder.as_str()).unwrap_or(&read.files) };
+        flags::merge(p, files);
     }
     let home = dirs::home_dir();
     let mut found = deps::read(&read.manifests, &Place { root: s.root.clone(), home: home.clone() });
-    deps::fill_used_by(&mut found, &parts);
+    // The repo's manifests are the repo's own: only its own folder's parts use what they declare
+    let own: Vec<Part> = parts.iter().filter(|p| p.place != "inside" || p.folder_id.as_deref() == Some(MAIN_FOLDER)).cloned().collect();
+    deps::fill_used_by(&mut found, &own);
     let from: Vec<String> = a.from.into_iter().map(|f| f.trim().to_string()).filter(|f| f == "folders" || check::inside_repo(f)).take(MAX_FROM).collect();
     let Some(row) = state.db.dev_repo(&s.space_id, &s.repo_key).await.ok().flatten() else {
         return Err("Dev mode doesn't watch this repo any more; nothing was saved.".into());
@@ -508,7 +590,7 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
         "version": VERSION,
         "project": project(&row, s.root.as_deref(), home.as_deref()),
         "drawn": {"at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "sha": read.sha, "by_bot_id": s.kwant_id,
-            "from": from, "reason": s.reason, "after_changes": []},
+            "from": from, "reason": s.reason, "after_changes": s.after_changes},
         "stale": null,
         "updates": [],
         "summary": summary,
@@ -646,6 +728,8 @@ mod tests {
         assert_eq!(keys(&empty["deps"]), keys(&full["deps"]));
         assert_eq!((empty["drawn"].clone(), empty["parts"].clone(), empty["edges"].clone()), (Value::Null, json!([]), json!([])));
         assert_eq!(card_id("you/app"), "map:you/app");
-        assert!(prompt("you/app", None).contains(SAVE_TOOL));
+        assert!(prompt("you/app", None, &[]).contains(SAVE_TOOL));
+        let with = prompt("you/app", None, &[("engine-core".into(), PathBuf::from("/w/engine-core"))]);
+        assert!(with.contains("\"engine-core\" at /w/engine-core") && with.contains("read only"), "{with}");
     }
 }

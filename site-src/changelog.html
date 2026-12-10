@@ -8,7 +8,6 @@ card_art: team
 ---
 <section class="page-head">
   <div class="wrap">
-    <p class="kicker">Changelog</p>
     <h1>What's new in kwant, release by release</h1>
     <p class="lede">Every release since 0.5, newest first, with what changed and where to read more. For what kwant does overall, see <a href="features.html">Features</a>; the full technical log is <a href="https://github.com/alexsergivan/kwant/blob/main/CHANGELOG.md" rel="noopener">CHANGELOG.md on GitHub</a>.</p>
     {{jump:all}}
@@ -27,6 +26,209 @@ card_art: team
     </div>
   </div>
 </nav>
+
+<section id="new-0123" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.3</p>
+      <h2>Import your browser's saved passwords</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dev-desk-cards">A calmer Dev desk</h3>
+        <p>One quiet header, tabs as one control with plain counts, and one main button per card. A change that waits on you has one button: Open the approval.</p>
+      </div>
+      <div class="frame">{{shot:v0123-devdesk|kwant's Dev desk on desktop, dark theme, watching demo-org/demo-app on main. The Building tab (2) is open and shows three Shop-team changes, each with its Plan → Build steps. "A size guide on every product page" has an amber border: its Plan says "Waiting for you · Approve the Plan" with one button, "Open the approval". "Gift wrapping at checkout" is on branch ann/gift-wrap: Plan done, "Ann is building. You get a pull request to merge." "Saved carts" carries a Tested chip, and both steps are done: "All steps done · Ann ran the tests · ready for you to merge", Pull request #29.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="import-passwords">Bring your browser's passwords</h3>
+        <p>Saved passwords › Import reads the file Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari exports, right on the page. It shows what it will add, skips logins you already saved, and adds the rest here or to your Bitwarden.</p>
+      </div>
+      <div class="frame">{{shot:v0123-import-browser-passwords|kwant on desktop, dark theme, with the team's browser panel open on Logins, "Saved on this server". The "Import from a browser" card has read Chrome Passwords.csv (Chrome format, 12 rows). Its tiles show 7 to add, 3 already saved and 2 can't use, above the note "Bots using this browser can sign in with these, each one only on the exact address it was saved for." The Will add list shows www.notion.so, www.figma.com, linear.app, dashboard.stripe.com, vercel.com, http://192.168.1.1 and shop.trailhead.example:8443, with Cancel and "Import 7 logins" below.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0123" class="span3"><h3>Smaller changes in 0.12.3</h3><p>The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker. Stopping a turn now tells each tool server which calls to cancel before kwant closes it. A task waiting on a hand-off whose bot was removed (for example by undoing a hire) now ends and says why, instead of staying queued. Bot-made pocket apps: one app keeps at most 3 drafts waiting for their check, so a bot drafting in a loop can't hold up others. A slow first load no longer covers a newer bot or team list with "Couldn't load bots" or with an older list. Pip now answers "what was added in X" and "what's new between X and now" with the right versions. In a coding team that follows Framework steps, a new request that names no bot now goes to the team lead, who starts the steps, even without Laya; a bot you name or @mention still gets it. Approving a task is no longer refused because a coding tool rewrote its own files or files your .gitignore ignores; when real work changed after the check, kwant checks the task again by itself and it stays in To review, saying so in one calm line. Everyday questions no specialist fits go to #general's lead when it covers them: no new Concierge bot or Undo card, "Answer generally" names the lead, and no lone "No team" heading. Your own messages show pasted code in a code block with Copy and links you can open, each line keeps its own writing direction, and a long message folds behind Show all.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0122" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.2</p>
+      <h2>A tab bar on your phone, and conversations that name themselves</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="thread-names-itself">Conversations name themselves</h3>
+        <p>A new conversation takes its name from the first thing you write in it, instead of staying "New conversation". A name you gave it yourself stays.</p>
+      </div>
+      <div class="frame">{{shot:v0122-thread-names-itself|kwant on desktop, dark theme, in Trailhead Outfitters. Ann's direct chat shows a Morning stock check reply: "Ridgeline 2P tent: 6 left, about 4 days at this pace, so reorder by Friday. Summit 20 sleeping bag: 31 left, fine through New Year." The panel on the right is open on Side tasks: Direct chat, then "Winter sale subject lines", "Compare our top 3 rain jackets", "Why is checkout slow on phones?" and "Packing list for a 2-night hike". Each one is named from its first message.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="away-p0-honest-sleep">Routines catch up after your computer was off</h3>
+        <p>A routine missed in the last 12 hours runs once when kwant is back, and its History says it ran late and why. An older miss gets a Skipped row with the reason. On a Mac, kwant keeps the computer awake while a bot works or a routine runs.</p>
+      </div>
+      <div class="frame">{{shot:v0122-away-p0-honest-sleep|kwant's Routines settings on desktop, dark theme. "Morning stock check" runs every day at 9:00 AM, Los Angeles time, for Ann in her direct chat. Its History is open: the Dec 8 run finished at 7:43 PM with the note "Ran late: kwant wasn't running at 9:00 (this computer was off or kwant was closed)." The Dec 7 and Dec 6 runs were on time at 9:00 AM.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="new-look-phone-tabs" class="span3"><h3>Tabs on your phone</h3><p>On a phone, a tab bar at the bottom holds Chats, Bots, Needs you, Pinned and More. Needs you carries the only count. + New and search sit in the top bar, next to the pill that shows who's working.</p></li>
+      <li id="fixes-0122" class="span3"><h3>Smaller changes in 0.12.2</h3><p>Create New Team works from the keyboard like every other dialog: focus moves in, Tab stays inside, and Escape closes it. In Dev mode, a project map that can't be drawn no longer also leaves a card in Needs you; the Map tab says so, with Try again. A goal that stops holding now always shows up in its bot's lessons; about one in 2,000 used to be missed. In a Framework team, a message that fails to send gives you back your Fewer steps / All steps pick, like a reply. Proton Bridge and other mail servers on your own computer with their own certificate can now send bot email, not only read it. A local tool server that crashed starts again on the next tool call, instead of its tools failing until the turn ends. If the bot or team list fails to load, the Bots section says so with a Retry button instead of hiding your teams. Typing "approve only if…" at a plan's stop now asks the team for changes with your note, instead of approving and dropping the condition. When you've blocked your kwant bot in Telegram, a stranger's message no longer hides the card's "blocked" warning; it stays until you tap Restart. A reply's mermaid code block shows as a diagram, with Show source and Copy, and TeX formulas between dollar signs show as math. Pressing Done on a sign-in card after the bot stopped waiting now lets the turn it starts hand work on to teammates, like any other reply. When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser answers again, or right away when you switch bots to your own Chrome. With the BMad Method, the epic, story and plan files kwant writes now carry BMad's own frontmatter, so BMad's ticket tool reads them instead of refusing them.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0121" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.1</p>
+      <h2>Smaller changes in 0.12.1</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0121" class="span3"><h3>Smaller changes in 0.12.1</h3><p>Pointing at "This Mac" in the dark theme no longer hides its name, and its icon and waiting count are easier to read. A working bot's row in the Sidebar says Working, not "Waiting for you", while one of its results waits for review. In a busy bot-made pocket app, the host's Lock, Reveal and Next no longer get "Lots of taps at once". In Pocket apps › Try as a guest, Tab stays inside the preview instead of moving to the page behind it. Undoing a hire that made a team no longer deletes a lead that already has threads or work; Undo says why and removes nothing. On a Framework, a lead that writes its pick as a heading ("## Path: Fewer steps") now gets the path it picked. A tool server that restarted no longer leaves its tools failing until kwant restarts; kwant reconnects and tries once more. Adding a Composio key no longer asks you to replace it after one refused check; kwant checks once more first. Pocket: Secret Santa, Front desk and Gather cards no longer flip back to an older view after you act. Pocket: progress bars no longer tell screen readers a value over 100% or "NaN". Exporting receipts with a date at the far edge of the calendar gives a plain 'out of range' answer instead of a dropped download. A very long error from a tool no longer slows down every other tool call while kwant checks it for repeats. "New" stickers now go away 14 days after the release that brought them, so a new browser or device no longer shows a month-old "New". The Frameworks card in Settings now finds coding teams made through the API or on another Framework, so it no longer says there are no coding teams. The check on bot-made pocket apps now reads old-style octal escapes the way a browser does, so a phone, text or mail link can't hide behind them. Self-hosted kwant can serve itself over HTTPS: give kwnt serve a domain (or set KWNT_DOMAIN) and it gets a free Let's Encrypt certificate, sends http visitors to https and renews it without a restart; the Linux installer asks for the domain. When a push is waiting on its check card, Needs you says so in one line and points to the card with Open the check, instead of repeating the bot's message. A task's done-check can now name the kind of evidence it needs, like a check's output, so a bot's note can no longer prove the tests pass; only the lead or you can set it. The New channel picker starts with the lead and adds bots by search or team; an empty channel opens on a home with its bots and example starters; the sidebar tip sits under the list; Inbox reads Needs you. When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant checks every 30 seconds and says when the browser answers again.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-012" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.0</p>
+      <h2>A tool server can wait up to 30 minutes, and a split in a pocket app names who's still to join</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-012" class="span3"><h3>Smaller changes in 0.12.0</h3><p>Pip answers "what's new in v0.10.5" about 0.10.5; a "v" before the number used to get an answer about your own version. In Dev mode, a semgrep finding no longer holds a push; semgrep is optional, as its check row says. After you open a link with ?theme=, clicking your own theme in Settings › Appearance switches the tab back. A tool server's "Give up after" time can now be up to 30 minutes (was 10), for tools that take long to finish. Pocket: a split names who's still to join, and a ticket you removed no longer comes back on the queue card.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0112" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.2</p>
+      <h2>Kwnt's help says kwant and bots, and local Mistral and Gemma models in team chats</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0112" class="span3"><h3>Smaller changes in 0.11.2</h3><p>On a self-hosted server, kwnt --help, kwnt serve --help and kwnt agents --help now say kwant and bots instead of Kwants. A fault in one pocket app's timer no longer stops every other pocket app's timers until kwant restarts. A bot's change to its pocket app no longer goes live by itself after you rolled the app back. Telegram setup says what to do when the token check fails, and the Telegram card tells you when you've blocked your kwant bot and how to fix it. After a restart, a task waiting on a hand-off whose bot was deleted ends and says why, instead of staying queued. In Dev mode, the Map tab hides on a server older than the app, instead of offering a Draw button that can't work. Local Mistral, Devstral and Gemma models on vLLM, llama.cpp or LM Studio no longer fail with HTTP 400 in team chats. Esc closes a pocket app's Share sheet even after you change the invite message.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0111" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.1</p>
+      <h2>Renaming a conversation from its header</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="thread-rename">Rename a conversation</h3>
+        <p>Click the pencil next to a conversation's name in its header and type a new one. Enter saves it, Escape keeps the old name.</p>
+      </div>
+      <div class="frame">{{shot:v0111-thread-rename|Renaming a conversation in kwant: in Ann's chat, the pencil next to the name has opened an edit box in the header holding "Tent prices, week 49", above Ann's table of two-person tent prices.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0111" class="span3"><h3>Smaller changes in 0.11.1</h3><p>With Make your own off, making a pocket app now says so, instead of "Pocket apps are off". About a quarter fewer tokens in a bot's first message on API accounts and your own model servers.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-011" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.0</p>
+      <h2>Kwant has a new look, and a pixel buddy for every bot</h2>
+      <p>kwant has a new look: calmer colours, a Light theme, a pixel buddy for every bot, a tidier sidebar and a Panel beside each chat. Theme follows your computer, so a computer set to light now opens kwant in Light; Dark is one click away in Settings › All spaces › Appearance.</p>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="new-look">A new look, and Light</h3>
+        <p>Calmer colours, five text sizes and one kind of button. Theme follows your computer, or pick Light or Dark in Settings › All spaces › Appearance, with Text size, Reduce motion, Blur and Shine, saved on each device.</p>
+      </div>
+      <div class="frame">{{shot:v0110-appearance|kwant Settings, All spaces, Appearance in the dark theme: Theme set to System ("Now Dark, because your computer is set to dark"), Text size Default, and switches for Reduce motion, Blur, Shine and Show more detail.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="buddies">A pixel buddy for every bot</h3>
+        <p>Each bot is a small pixel buddy on a tinted tile. Its ring and one plain line say Working, Waiting for you, Standing by, Done or Stuck, in the bot list, the chat header and on team cards.</p>
+      </div>
+      <div class="frame">{{shot:v0110-buddies|Trailhead Outfitters in kwant: the sidebar's @Shop team says 1 needs you, 1 working. Ann's avatar has a blue Working ring, Ben's an amber Waiting for you ring, and Cody is Standing by.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="panel">A Panel beside your chat</h3>
+        <p>On desktop, Panel replaces Bot browser: Browser, Terminal, Files and Side tasks beside the chat. Drag its edge to resize it; Enlarge gives it the whole width and Esc closes it.</p>
+      </div>
+      <div class="frame">{{shot:v0110-panel|A chat with Ann, who is getting started on tidying the product page styles. The Panel is open on Files beside the chat: "Keep files for Ann" and "No files here yet".}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="working-pill">See who's working</h3>
+        <p>A "N working · View" pill in the desktop chat header. View lists each busy bot, what it's doing and for how long, with Open and Stop.</p>
+      </div>
+      <div class="frame">{{shot:v0110-working-pill|The "1 working · View" pill at the top of a chat, open on Running now: Ann, working here for 0:01, with Open and Stop buttons.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="panel-tools">A bot's tools at a glance</h3>
+        <p>In a chat with one bot, Panel › Tools has its tool servers with the same switches as Edit bot, and a log of the tools it used in this chat; click a line to see its reply.</p>
+      </div>
+      <div class="frame">{{shot:v0110-panel-tools|The Panel's Tools tab beside a chat with Ann: Ann's tools (Browser and Terminal built in, wallet from the wallet server, switched on), the wallet server on this computer, and an empty tool log.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="sidebar" class="span3"><h3>A tidier sidebar</h3><p>Search, then Needs you with the one count, then Pinned pages, Channels and Bots. Each bot's row says what it's doing, each section has one +, and you drag the edge to resize it.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-01010" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.10</p>
+      <h2>BMad Method's own files added to a team's repo as a pull request you merge, and Pick All steps or Fewer steps for a change, right from the message box</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01010" class="span3"><h3>Smaller changes in 0.10.10</h3><p>With Dev mode on, a team chat on a two-path Framework (such as BMad Method) has a chip next to Answers to pick Lead picks, All steps or Fewer steps for the next message. The Dev desk's Map tab works again when Dev mode watches a single repo, instead of asking which repo to show.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0109" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.10.9</p>
+      <h2>A Framework team's lead picks All steps or Fewer steps for each change, and run kwant on your own model server</h2>
+      <p>kwant can start on your own model server: llama.cpp and vLLM are filled in next to LM Studio, with no cloud account needed. The mic can install Whisper, a small speech model, on kwant’s computer, so dictation works without an OpenAI key and recordings stay there. With Dev mode on, a new Map tab shows each project as plain-words parts, marks the ones that touch money, production or secrets, and shows which bots work where. Pocket apps have a Share sheet with the QR code, the join link and an invite message to copy, and Try as a guest shows you the guest page without joining.</p>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="own-model-server">Your own model server</h3>
+        <p><strong>Pick one to start</strong> has <strong>Use your own model server</strong>: llama.cpp, vLLM, LM Studio or similar. Adding a server fills in llama.cpp's and vLLM's usual addresses next to LM Studio's, so kwant can start with no cloud account.</p>
+      </div>
+      <div class="frame">{{shot:v0109-own-model-server|Settings, Apps & accounts, in a space where nothing can answer yet. A "Pick one to start" box offers four ways: Sign in with Claude (Claude Pro or Max plan), Sign in with ChatGPT (through Codex), Paste an API key (Anthropic, OpenAI, xAI or Mistral) and Use your own model server (llama.cpp, vLLM, LM Studio or similar). Below are the Anthropic, OpenAI and xAI API rows with no key yet, and a Custom API row for adding a server.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dictation-local">Dictation without an OpenAI key</h3>
+        <p>The mic can install <strong>Whisper</strong>, a small speech model, on the computer kwant runs on. You see the words while you speak, and recordings never leave that computer. Install it from the mic or in <strong>Settings › This space › Apps &amp; accounts › Dictation</strong>; <strong>Remove</strong> takes it off again.</p>
+      </div>
+      <div class="frame">{{shot:v0109-dictation-local|Ben's direct chat in Trailhead Outfitters with the mic popover open. It reads "Dictation isn't set up in this space. Add an OpenAI API key in Apps & accounts to dictate. No key? Whisper is a small speech model you can install on the computer kwant runs on. It sends nothing to a cloud service and shows the words while you speak." Below are an Install Whisper button, then Open Apps & accounts and Hide the mic, and a note that the words land in the message box and nothing goes to a bot until you press Send.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dev-map">A map of each project</h3>
+        <p>With Dev mode on, the Dev desk has a <strong>Map</strong> tab: the repo's parts in plain words, how they call each other, which ones touch money, production or secrets, which bots work where, and the folders and repos the code depends on. Press <strong>Draw the map</strong> and the project's lead bot reads the repo; nothing is run.</p>
+      </div>
+      <div class="frame">{{shot:v0109-dev-map|The Dev desk in Trailhead Outfitters watching demo-org/demo-app on main, with the Map tab open and a note that Ann drew it from main at 4f1c2a9, 12 minutes ago. The map shows the repo's parts: Storefront, Catalog, Size guide, Checkout, Returns, Orders API and Shop settings, joined by arrows, with Payments, Email and Hosting as outside services. Checkout, Returns, Orders API, Shop settings, Payments and Hosting carry live-wire marks, and Ann and Ben's avatars sit on Returns and Orders API. Below the map, Dependencies read from the manifests: 38 npm packages and 1 Docker image. A side panel explains what demo-app is, lists six live wires (money, customer data, production, live system) and shows Ann working on Returns and Ben on Orders API.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="pocket-share" class="span3"><h3>Share a pocket app</h3><p><strong>Share</strong> on a pocket app’s card opens its QR code, the join link and an invite message you can edit and copy. <strong>Try as a guest</strong> shows you the guest page the way guests see it, without joining, and nothing you do there counts. After <strong>Make it</strong>, both turn on as soon as the new pocket app is ready.</p></li>
+      <li id="fixes-0109" class="span3"><h3>Smaller changes in 0.10.9</h3><p>With Dev mode on, a Framework team with two paths (such as BMad Method) no longer always runs every step: when a change starts, the lead picks All steps or Fewer steps, and a small fix can take the shorter path. A model server on port 8000, such as vLLM, no longer stops Laya routing: kwant’s own Laya moves to a free port. Imported pocket apps now tell guests they came from an app file the host added, instead of naming whoever wrote the file. The pre-push card now marks a semgrep error that holds the push, instead of saying it doesn't block; semgrep warnings still don't block.</p></li>
+    </ul>
+  </div>
+</section>
 
 <section id="new-0108" class="fgroup">
   <div class="wrap">
@@ -1226,7 +1428,7 @@ card_art: team
     <div class="section-head">
       <p class="kicker">New in 0.9.6</p>
       <h2>A team from your own words, and what your bots did while you were away</h2>
-      <p>Describe what you need and kwant suggests a team. The Inbox shows what your bots finished while you were away, with the answer, what they did and why. A bot that stops either continues by itself or asks you once. Settings says in one card whether you're on the latest kwant. kwant's Chrome looks like normal Chrome, and opens a window when Google insists on one.</p>
+      <p>Describe what you need and kwant suggests a team. The Inbox shows what your bots finished while you were away, with the answer, what they did and why. A bot that stops either continues by itself or asks you once. Settings says in one card if kwant is up to date. kwant's Chrome looks like normal Chrome, and opens a window when Google insists on one.</p>
     </div>
     <div class="row">
       <div class="row-copy">
@@ -1336,7 +1538,7 @@ card_art: team
         <p>In Watch live, press <strong>Point</strong> and click the part of the page you mean. It goes into your message as a chip, and the bot gets the page address, a selector, the element's HTML, its size and styles, and a picture of it.</p>
         <p>Point only reads: it never clicks or types in the page, and the page's own scripts can't see it. <a href="docs/browser.html#watch-live">Watch live</a></p>
       </div>
-      <div class="frame">{{video:clip-v090-point-at-it|Clip: the person turns on Point in Ben's bot browser, hovers over parts of the tent page as they light up with their size, picks the Add to cart button, and types 'Make this button full width on phones'.}}</div>
+      <div class="frame">{{video:clip-v090-point-at-it|Clip: the person opens the Panel, turns on Point in Ben's browser, hovers over parts of the tent page as they light up with their size, picks the Add to cart button, and types 'Make this button full width on phones'.}}</div>
     </div>
     <div class="row">
       <div class="row-copy">
@@ -1906,7 +2108,7 @@ card_art: team
       <li id="all-out"><h3>When every account is out</h3><p>The message waits for the earliest reset, and the chat says "Every model is out until 03:00; I'll answer then." A bot with failover off stays on its own account.</p></li>
       <li id="same-tier"><h3>The same kind of model</h3><p>On another engine, the turn uses that engine's model of the same tier. Rate limits and overloads are retried, not failed over, and a turn never switches after a bot has shown or done something.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/smart-results.html">Smart Results docs →</a> <a class="more-link" href="docs/goals.html">Goals docs →</a> <a class="more-link" href="docs/accounts.html#order">Order to use docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/smart-results.html">Smart Results docs</a> <a class="more-link" href="docs/goals.html">Goals docs</a> <a class="more-link" href="docs/accounts.html#order">Order to use docs</a></p>
   </div>
 </section>
 
@@ -1940,7 +2142,7 @@ card_art: team
       <li id="hand-back"><h3>Hand-back</h3><p>A bot picked by the words in your message can hand it back once, with a reason. The next bot that fits takes it, or else the Concierge or the lead, and the reason line says so.</p></li>
       <li id="laya-routing"><h3>Laya's second opinion</h3><p>Laya reads your bots' titles and adds weight to a pick it agrees with. It never picks alone, and when it's offline the reason line says the pick was a keyword match.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/bots-and-teams.html#routing">Who answers docs →</a> <a class="more-link" href="docs/bots-and-teams.html#good-for">Good for and Not for docs →</a> <a class="more-link" href="docs/browser.html#sites">Browser sites docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/bots-and-teams.html#routing">Who answers docs</a> <a class="more-link" href="docs/bots-and-teams.html#good-for">Good for and Not for docs</a> <a class="more-link" href="docs/browser.html#sites">Browser sites docs</a></p>
   </div>
 </section>
 
@@ -1969,7 +2171,7 @@ card_art: team
         <div class="card-body"><h3>Insights: verified per week, and the cost</h3><p>Verified results per active week over the last 8 weeks, and the cost of each one, failed runs included. A missing cost is said plainly, never shown as $0.</p></div>
       </article>
     </div>
-    <p class="section-foot"><a class="more-link" href="docs/flight-school.html#requests">Tier requests docs →</a> <a class="more-link" href="docs/truth-ledger.html">Truth Ledger docs →</a> <a class="more-link" href="docs/mission-board.html#insights">Insights docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/flight-school.html#requests">Tier requests docs</a> <a class="more-link" href="docs/truth-ledger.html">Truth Ledger docs</a> <a class="more-link" href="docs/mission-board.html#insights">Insights docs</a></p>
   </div>
 </section>
 
@@ -1988,7 +2190,7 @@ card_art: team
       <li id="pay"><h3>Asks before paying, also behind "Continue"</h3><p>Before a bot clicks, kwant reads the page: the button the click would really hit, card number fields, a payment provider's card frame and forms that post to a checkout. Any of these gets the payment card, in every approval mode.</p></li>
       <li id="status-dots"><h3>Status dots</h3><p>The dot on each bot's avatar says what it's doing: green Available, a pulsing Working dot, amber Needs you, a hollow Queued ring or grey Can't run. Hovering or a screen reader gives the status in words.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/browser.html#citations">Citations &amp; browsing docs →</a> <a class="more-link" href="docs/bots-and-teams.html#status-dots">Status dots →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/browser.html#citations">Citations &amp; browsing docs</a> <a class="more-link" href="docs/bots-and-teams.html#status-dots">Status dots</a></p>
   </div>
 </section>
 
