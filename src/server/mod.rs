@@ -52,6 +52,7 @@ pub mod skills;
 pub mod spaces;
 pub mod space_move;
 pub mod space_move_relay;
+pub mod move_seal;
 pub mod asks;
 pub mod away;
 pub mod glance;
@@ -311,6 +312,7 @@ pub fn create_router(state: AppState) -> Router {
         // Away P1a: move a space to your own kwant server (archive on the Mac, import on the
         // server, then finish or back on the Mac; a half copy is deleted with DELETE move)
         .route("/api/spaces/move/import", post(space_move::import))
+        .route("/api/spaces/move/key", get(space_move::move_key))
         .route("/api/spaces/:id/move", delete(space_move::delete_moved_in))
         .route("/api/spaces/:id/move/archive", get(space_move::archive))
         .route("/api/spaces/:id/move/finish", post(space_move::finish))

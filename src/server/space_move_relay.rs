@@ -21,6 +21,7 @@
 #![allow(clippy::result_large_err)]
 
 use super::space_move::{self, Progress, Refusal};
+use super::move_seal;
 use super::AppState;
 use crate::db::space_move::Counts;
 use crate::db::spaces::SpaceId;
@@ -688,6 +689,8 @@ struct JobState {
     files_total_bytes: Option<i64>,
     counts: Option<Counts>,
     server_space_id: Option<String>,
+    /// What came of the keys (away P1c): `{sent, opened, left, refused?}`, names only.
+    keys: Option<Value>,
     error: Option<Value>,
     ended_at: Option<Instant>,
 }
@@ -759,6 +762,7 @@ impl Job {
             "files_total_bytes": st.files_total_bytes,
             "counts": st.counts,
             "server_space_id": st.server_space_id,
+            "keys": st.keys,
             "error": st.error,
         })
     }
@@ -804,9 +808,12 @@ pub struct StartBody {
     pub server: String,
     pub name: Option<String>,
     pub when_idle: Option<bool>,
+    /// "enter_again" (the default: the plain move, keys stay) or "send_encrypted" (away P1c:
+    /// account keys and connection settings go sealed to the server's move key).
+    pub keys: Option<String>,
 }
 
-/// `POST /api/spaces/:id/move/start {server, name?, when_idle?}` → 202 `{move_id}`.
+/// `POST /api/spaces/:id/move/start {server, name?, when_idle?, keys?}` → 202 `{move_id}`.
 pub async fn start(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -827,6 +834,11 @@ pub async fn start(
     if name.as_ref().is_some_and(|n| n.chars().count() > 60) {
         return error(StatusCode::BAD_REQUEST, "bad_name", "a space name is 1 to 60 characters");
     }
+    let seal = match body.keys.as_deref().map(str::trim) {
+        None | Some("enter_again") => false,
+        Some("send_encrypted") => true,
+        Some(_) => return error(StatusCode::BAD_REQUEST, "bad_keys", "keys is \"enter_again\" or \"send_encrypted\"."),
+    };
     let server = match find_server(&state, body.server.trim()).await {
         Ok(Some(s)) => s,
         Ok(None) => return error(StatusCode::NOT_FOUND, "no_server", "This Mac doesn't know that server."),
@@ -858,8 +870,8 @@ pub async fn start(
     }
     let move_id = job.move_id.clone();
     let when_idle = body.when_idle.unwrap_or(true);
-    tracing::info!(space = %space.as_str(), server = %server.url, move_id = %move_id, "move started");
-    tokio::spawn(run(state.clone(), space, job, server, name, when_idle));
+    tracing::info!(space = %space.as_str(), server = %server.url, move_id = %move_id, seal, "move started");
+    tokio::spawn(run(state.clone(), space, job, server, name, when_idle, seal));
     (StatusCode::ACCEPTED, Json(json!({ "move_id": move_id }))).into_response()
 }
 
@@ -916,7 +928,7 @@ pub async fn status(State(state): State<AppState>, Path(id): Path<String>, peer:
         Some(job) if job.lock().ended_at.is_none_or(|t| t.elapsed() < KEEP_FINISHED) => Json(job.status()).into_response(),
         _ => Json(json!({
             "state": "none", "move_id": null, "server": null, "started_at": null, "waiting_for": [], "rows_sent": false,
-            "files_done_bytes": 0, "files_total_bytes": null, "counts": null, "server_space_id": null, "error": null,
+            "files_done_bytes": 0, "files_total_bytes": null, "counts": null, "server_space_id": null, "keys": null, "error": null,
         }))
         .into_response(),
     }
@@ -934,9 +946,9 @@ async fn gate(state: &AppState, job: &Job, at: &'static str) {
     }
 }
 
-async fn run(state: AppState, space: SpaceId, job: Arc<Job>, server: StoredServer, name: Option<String>, when_idle: bool) {
+async fn run(state: AppState, space: SpaceId, job: Arc<Job>, server: StoredServer, name: Option<String>, when_idle: bool, seal: bool) {
     let mut undo = Undo::default();
-    let outcome = drive(&state, &space, &job, &server, name, when_idle, &mut undo).await;
+    let outcome = drive(&state, &space, &job, &server, Ask { name, when_idle, seal }, &mut undo).await;
     match outcome {
         Ok(()) => {
             tracing::info!(space = %space.as_str(), server = %server.url, "move done");
@@ -1009,15 +1021,62 @@ async fn delete_half_copy(state: &AppState, server: &StoredServer, p: &PendingDe
     }
 }
 
-async fn drive(
-    state: &AppState,
-    space: &SpaceId,
-    job: &Job,
-    server: &StoredServer,
+/// What the person asked of a move.
+struct Ask {
     name: Option<String>,
     when_idle: bool,
-    undo: &mut Undo,
-) -> Result<(), Fail> {
+    /// Keys go sealed to the server's move key (away P1c).
+    seal: bool,
+}
+
+/// The server's public move key, before anything is paused. A server that can't hand one out
+/// (an older kwant, or a key file it can't read) fails the move here, while the space still runs.
+async fn fetch_move_key(state: &AppState, server: &StoredServer) -> Result<move_seal::PublicMoveKey, Fail> {
+    let no_key = || {
+        Fail::new(
+            "no_move_key",
+            format!("{} can't take keys sent encrypted. Move with \"I'll enter them again\", or update kwant there.", server.name),
+        )
+    };
+    let resp = state
+        .moves
+        .client
+        .get(format!("{}/api/spaces/move/key", server.url))
+        .header(header::COOKIE, Moves::cookie(server))
+        .timeout(CALL_TIMEOUT)
+        .send()
+        .await;
+    let resp = match resp {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::warn!(server = %server.url, status = %r.status(), "the server handed out no move key");
+            return Err(no_key());
+        }
+        Err(_) => {
+            tracing::warn!(server = %server.url, "the server didn't answer for its move key");
+            return Err(no_key());
+        }
+    };
+    match resp.json::<move_seal::PublicMoveKey>().await {
+        Ok(k) if k.usable() => Ok(k),
+        _ => {
+            tracing::warn!(server = %server.url, "the server's move key isn't one this kwant can seal to");
+            Err(no_key())
+        }
+    }
+}
+
+/// The space's keys sealed to the server's move key, bound to this archive (away P1c).
+async fn seal_keys(state: &AppState, space: &SpaceId, to: &move_seal::PublicMoveKey, header: &space_move::Header) -> Result<Vec<u8>, Fail> {
+    let keys = state.db.move_sealable_keys(space).await.map_err(Fail::internal)?;
+    let plain = zeroize::Zeroizing::new(serde_json::to_vec(&keys).map_err(|_| Fail::internal("the keys couldn't be listed"))?);
+    let context = move_seal::archive_context(&header.source.space_id, &header.exported_at);
+    let sealed = move_seal::seal(to, &context, keys.covers.len(), &plain).map_err(Fail::internal)?;
+    serde_json::to_vec(&sealed).map_err(Fail::internal)
+}
+
+async fn drive(state: &AppState, space: &SpaceId, job: &Job, server: &StoredServer, ask: Ask, undo: &mut Undo) -> Result<(), Fail> {
+    let Ask { name, when_idle, seal } = ask;
     // Half copies an earlier try left on this server go first, so they never clash by name
     retry_pending(state, Some(&server.url), Some(space)).await;
     sweep_leftovers(state, server, space).await;
@@ -1041,6 +1100,7 @@ async fn drive(
     if job.cancel.is_cancelled() {
         return Err(Fail(None));
     }
+    let move_key = if seal { Some(fetch_move_key(state, server).await?) } else { None };
 
     // pausing: the hold
     job.set("pausing");
@@ -1077,11 +1137,17 @@ async fn drive(
     let total = built.header.counts.file_bytes;
     job.lock().files_total_bytes = Some(total);
     let header_bytes = serde_json::to_vec_pretty(&built.header).map_err(Fail::internal)?;
+    let sealed = match &move_key {
+        Some(k) => Some(seal_keys(state, space, k, &built.header).await?),
+        None => None,
+    };
+    // What the Done step reads when the server says nothing of keys: they stayed
+    let keys_stayed = json!({ "sent": 0, "opened": 0, "left": built.header.left_behind.keys });
     gate(state, job, "uploading").await;
     if job.cancel.is_cancelled() {
         return Err(Fail(None));
     }
-    let imported = upload(state, job, server, name.as_deref(), header_bytes, built.rows, built.files, total).await?;
+    let imported = upload(state, job, server, name.as_deref(), header_bytes, built.rows, sealed, built.files, total).await?;
     let sid = imported.get("space_id").and_then(Value::as_str).unwrap_or_default().to_string();
     let counts: Option<Counts> = imported.get("counts").cloned().and_then(|c| serde_json::from_value(c).ok());
     if sid.is_empty() {
@@ -1098,6 +1164,7 @@ async fn drive(
         let mut st = job.lock();
         st.counts = Some(counts);
         st.server_space_id = Some(sid.clone());
+        st.keys = Some(imported.get("keys").filter(|k| k.is_object()).cloned().unwrap_or(keys_stayed));
         st.state = "checking";
     }
     gate(state, job, "checking").await;
@@ -1136,6 +1203,7 @@ async fn upload(
     name: Option<&str>,
     header_bytes: Vec<u8>,
     rows: Vec<(String, Vec<u8>)>,
+    sealed: Option<Vec<u8>>,
     files: Vec<space_move::FileEntry>,
     total: i64,
 ) -> Result<Value, Fail> {
@@ -1147,7 +1215,7 @@ async fn upload(
     let writer = tokio::task::spawn_blocking(move || {
         use std::io::Write;
         let err_tx = tx.clone();
-        let res = space_move::write_archive(space_move::ChanWriter::new(tx), &header_bytes, rows, files, Some(&wp)).and_then(|mut w| Ok(w.flush()?));
+        let res = space_move::write_archive(space_move::ChanWriter::new(tx), &header_bytes, rows, sealed.as_deref(), files, Some(&wp)).and_then(|mut w| Ok(w.flush()?));
         if let Err(e) = res {
             let gone = matches!(&e, zip::result::ZipError::Io(io) if io.kind() == std::io::ErrorKind::BrokenPipe);
             if !gone {

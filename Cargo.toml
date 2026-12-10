@@ -69,6 +69,9 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 argon2 = "0.5"
 zeroize = "1"
+# Away P1c: the server's long-lived move key (X25519) that saved keys are sealed to; HKDF-SHA256
+# and ChaCha20-Poly1305 come from ring above (its X25519 is ephemeral-only)
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
 # Zombie Mission Hunter: read-only IMAP (TLS via rustls, the same stack as reqwest) and mail parsing
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
