@@ -9,9 +9,8 @@ faq: yes
 <section class="hero" aria-labelledby="hero-title">
   <canvas data-nebula aria-hidden="true"></canvas>
   <div class="wrap hero-copy">
-    <p class="eyebrow mono-label">Open source<i>·</i>Self-hosted<i>·</i>No telemetry</p>
     <h1 id="hero-title">Your own<br> team of bots.</h1>
-    <p class="lede"><b>Grok Bot, Claude Duet and OpenAI Dots, but yours:</b> self-hosted, on the Claude, ChatGPT or Grok account you already pay for. A lead bot hands work to the others, risky steps wait for your OK, and “done” means a check passed.</p>
+    <p class="lede">Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account you already pay for. Risky steps wait for your OK, and “done” means a check passed.</p>
     <div class="dl" data-dl data-os="mac">
       <div class="dl-row">
         <a class="btn px os-mac" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg" rel="noopener" data-os-link="mac">{{icon:down}}<span><span class="dl-long">Download for </span>Mac</span></a>
@@ -19,18 +18,16 @@ faq: yes
         <a class="btn px os-linux" href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb" rel="noopener" data-os-link="linux">{{icon:down}}<span><span class="dl-long">Download for </span>Linux</span> <span class="beta">beta</span></a>
         {{demo-button}}
       </div>
-      <p class="dl-note on-windows">It isn't signed yet, so Windows warns the first time: click <b>More info</b>, then <b>Run anyway</b>.</p>
+      <p class="dl-note on-windows">Windows warns the first time because the app is still unsigned: click <b>More info</b>, then <b>Run anyway</b>.</p>
       <p class="dl-note on-linux">A <code>.deb</code> for Ubuntu and Debian on x86_64; other distros, the <a href="https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage" rel="noopener">AppImage</a> (<a href="docs/install.html#linux">how to install</a>).</p>
       <div class="dl-sub">
-        <a href="deploy.html#server">A VPS or Docker? Get started <span aria-hidden="true">→</span></a>
-        <a href="deploy.html#railway">No server? Deploy on Railway <span aria-hidden="true">→</span></a>
-        <a href="docs/phone.html">On your phone? No app store needed <span aria-hidden="true">→</span></a>
+        <p>Also runs on <a href="deploy.html#server">a VPS or Docker</a>, on <a href="deploy.html#railway">Railway with no server</a>, or <a href="docs/phone.html">on your phone</a>.</p>
       <details class="mac-first on-mac" id="mac-first">
         <summary>
           <span class="mf-sum">First time on a Mac? <b>How to open it</b></span>
         </summary>
         <div class="mf-body">
-          <p class="mf-why">macOS asks once, because kwant isn't notarized by Apple yet.</p>
+          <p class="mf-why">macOS asks you to confirm once, the first time you open kwant.</p>
           <ol class="mf-steps">
             <li><span>Drag kwant to Applications and open it. When macOS says it couldn't verify it, click <b>Done</b>.</span></li>
             <li><span>Open <b>System Settings › Privacy &amp; Security</b> and scroll down to <b>Security</b>.</span></li>
@@ -51,7 +48,7 @@ faq: yes
       </details>
       </div>
     </div>
-    <p class="proof facts">One ~40 MB download for a server <span aria-hidden="true">·</span> no telemetry <span aria-hidden="true">·</span> no kwant account <span aria-hidden="true">·</span> <a href="https://github.com/alexsergivan/kwant" rel="noopener">AGPL-3.0, open source</a></p>
+    <p class="proof facts">One ~40 MB download for a server. No telemetry, no kwant account, and it's open source under <a href="https://github.com/alexsergivan/kwant" rel="noopener">AGPL-3.0</a>.</p>
   </div>
   <div class="stage-clip">
   <div class="stage" data-moments id="reel">
@@ -86,7 +83,6 @@ faq: yes
 <section class="day" aria-labelledby="day-title">
   <div class="wrap day-grid">
     <div>
-      <p class="kicker mono-label">A normal day</p>
       <h2 id="day-title">They work while you don't.</h2>
       <p class="sub">Give each bot a job and a schedule. You come back to finished work, and to the one thing that needs you.</p>
       <ol class="log">
@@ -98,30 +94,30 @@ faq: yes
     </div>
     <figure class="shot-frame">
       <div class="frame">{{shot:desktop-approval|The approval card in a chat: QA wants to run a command, shown in full, with Allow once, Always allow and Deny.|(max-width: 860px) calc(100vw - 54px), 640px}}</div>
-      <figcaption>The one thing that waits for you: an approval with the exact command.</figcaption>
+      <figcaption>An approval card: QA asks before it runs the exact command.</figcaption>
     </figure>
   </div>
 </section>
 
 <section class="added" aria-labelledby="new-title">
   <div class="wrap">
-    <div class="added-head"><h2 id="new-title" class="mono-label">Added in <b>0.12.3</b></h2><a href="changelog.html#new-0123">Everything new <span aria-hidden="true">→</span></a></div>
+    <div class="added-head"><h2 id="new-title" class="mono-label">Added in <b>0.12.3</b></h2><a href="changelog.html#new-0123">All changes in 0.12.3 <span aria-hidden="true">→</span></a></div>
     <ul class="new-list">
       <li><a href="changelog.html#dev-desk-cards"><img src="assets/media/thumb-v0123-devdesk-640.webp" srcset="assets/media/thumb-v0123-devdesk-320.webp 320w, assets/media/thumb-v0123-devdesk-640.webp 640w, assets/media/thumb-v0123-devdesk-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>A calmer Dev desk</b><span>One main button per card, and a change that waits on you says so.</span></a></li>
       <li><a href="changelog.html#import-passwords"><img src="assets/media/thumb-v0123-import-browser-passwords-640.webp" srcset="assets/media/thumb-v0123-import-browser-passwords-320.webp 320w, assets/media/thumb-v0123-import-browser-passwords-640.webp 640w, assets/media/thumb-v0123-import-browser-passwords-1280.webp 1280w" sizes="(max-width: 640px) 112px, (max-width: 1000px) 50vw, 290px" width="640" height="400" loading="lazy" decoding="async" alt=""><b>Bring your browser's passwords</b><span>Import reads the file your browser exports, shows what it will add and skips logins you already saved.</span></a></li>
     </ul>
-    <p class="new-note">Also new: <a href="changelog.html#fixes-0123">smaller fixes</a>. <a href="changelog.html#new-0123">What's new in 0.12.3</a> · <a href="changelog.html">every release</a></p>
+    <p class="new-note">Also new: <a href="changelog.html#fixes-0123">smaller fixes</a>. See every release on <a href="https://github.com/alexsergivan/kwant/releases" rel="noopener">GitHub</a>.</p>
     {{releases}}
   </div>
 </section>
 
 <section class="tour compare-home sec" id="compare" aria-labelledby="compare-title">
   <div class="wrap">
-    <div class="sec-top"><div><p class="kicker mono-label">How it compares</p><h2 id="compare-title">Other AI tools say “done”. kwant shows it.</h2></div>
+    <div class="sec-top"><div><h2 id="compare-title">Other AI tools say “done”. kwant shows it.</h2></div>
     <a class="more-link" href="self-hosted-ai-agents.html">Full comparison <span aria-hidden="true">→</span></a></div>
 <figure class="compare">
 <table>
-<caption>Kinds of tool, not named products. Each one varies; check its own docs.</caption>
+<caption>Columns are kinds of tool. Each product varies, so check its own docs.</caption>
 <thead><tr><th scope="col"></th><th scope="col">kwant</th><th scope="col">Chat assistant apps</th><th scope="col">Agent frameworks</th></tr></thead>
 <tbody>
 <tr><th scope="row">"Done" means it was checked</th><td data-label="kwant"><span><span class="mark mark-yes" aria-hidden="true">✓</span> Yes <span class="cmp-note">(a card turns Verified only when kwant runs the check itself)</span></span></td><td data-label="Chat assistant apps"><span><span class="mark mark-no" aria-hidden="true">✗</span> No <span class="cmp-note">(you take the model's word for it)</span></span></td><td data-label="Agent frameworks"><span><span class="mark mark-partial" aria-hidden="true">~</span> You build it <span class="cmp-note">(write your own evals)</span></span></td></tr>
@@ -133,7 +129,15 @@ faq: yes
 </tbody>
 </table>
 </figure>
-    <p class="compare-links"><a href="blog/openclaw-vs-hermes-agent-vs-kwant.html">OpenClaw vs Hermes Agent vs kwant</a> · <a href="alternatives/grok-bot.html">kwant vs Grok bot</a> · <a href="alternatives/claude-duet.html">Claude Duet alternative</a> · <a href="alternatives/openai-dots.html">OpenAI Dots alternative</a> · <a href="alternatives/openclaw.html">OpenClaw alternative</a> · <a href="alternatives/hermes-agent.html">Hermes Agent alternative</a> · <a href="self-hosted-ai-agents.html">Self-hosted AI agents</a></p>
+    <ul class="compare-links plain">
+      <li><a href="blog/openclaw-vs-hermes-agent-vs-kwant.html">OpenClaw vs Hermes Agent vs kwant</a></li>
+      <li><a href="alternatives/grok-bot.html">kwant vs Grok bot</a></li>
+      <li><a href="alternatives/claude-duet.html">Claude Duet alternative</a></li>
+      <li><a href="alternatives/openai-dots.html">OpenAI Dots alternative</a></li>
+      <li><a href="alternatives/openclaw.html">OpenClaw alternative</a></li>
+      <li><a href="alternatives/hermes-agent.html">Hermes Agent alternative</a></li>
+      <li><a href="self-hosted-ai-agents.html">Self-hosted AI agents</a></li>
+    </ul>
   </div>
 </section>
 
@@ -141,7 +145,7 @@ faq: yes
 
 <section class="faq faq-v2" id="faq" aria-labelledby="faq-title">
   <div class="wrap">
-    <div class="sec-top"><div><p class="kicker mono-label">Questions</p><h2 id="faq-title">Questions people ask first</h2></div></div>
+    <div class="sec-top"><div><h2 id="faq-title">Questions people ask first</h2></div></div>
     <div class="faq-acc">
       <details open><summary><h3>Is kwant free?</h3></summary><p>Yes. kwant is open source under AGPL-3.0. You bring the AI: a Claude, Codex or Grok login you already pay for, an API key, or your own compatible server.</p></details>
       <details><summary><h3>Do I need to know how to code?</h3></summary><p>No. Packs set up a team for you, and you talk to bots in plain words. Developers get Dev mode and the coding pack on top.</p></details>
