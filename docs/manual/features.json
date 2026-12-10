@@ -23,6 +23,30 @@
     ]
   },
   {
+    "id": "pocket-apps-telegram",
+    "kind": "setting",
+    "title": "Open pocket apps in Telegram",
+    "summary": "Any pocket app guests can join from anywhere also opens in Telegram, with nothing to set up: tap Send in Telegram in its share sheet. A Same Wi-Fi link can't. Switch it off at Pocket apps › Open in Telegram, or use your own Telegram bot there.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Pocket apps"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "pocket-apps",
+    "url": "https://kwant.si/pocket-apps",
+    "keywords": [
+      "pocket app in telegram",
+      "open pocket app in telegram",
+      "send in telegram",
+      "share pocket app on telegram",
+      "telegram mini app",
+      "own telegram bot for pocket apps",
+      "turn off open in telegram"
+    ]
+  },
+  {
     "id": "kit-quiz",
     "kind": "kit",
     "kit": "quiz",

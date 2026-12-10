@@ -34,7 +34,8 @@ use tokio::sync::broadcast::error::RecvError;
 /// to `default-src` can't widen what the page may frame (only its own app documents).
 pub const CSP: &str =
     "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
-/// tg-mini-app: [`CSP`] while `pocket_telegram_bot` is set, for guest pages only: the same policy
+/// tg-mini-app: [`CSP`] while Telegram may open a guest page (`pocket_telegram_bot` set, or
+/// pocket-telegram's `pocket_telegram` on over https: [`super::telegram_allowed`]): the same policy
 /// but `frame-ancestors https://web.telegram.org`, so Telegram's web client can open the page in
 /// its iframe (the page then gets no X-Frame-Options). Its apps open the page in their own webview.
 pub const CSP_TELEGRAM: &str =
@@ -86,6 +87,7 @@ async fn not_found() -> Response {
 /// (A `made` pocket while "Make your own" is off is hidden in [`pocket`], after the code is
 /// decoded, so every route answers it as a missing code.)
 async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let https = super::over_https(req.headers());
     let mut res = if !state.pocket.on.load(Ordering::SeqCst) {
         PocketError::not_found().into_response()
     } else if (req.method() != Method::GET || req.headers().contains_key(header::UPGRADE)) && !same_origin(req.headers()) {
@@ -102,8 +104,9 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
     // through its frame-ancestors 'self'); no other handler sets one, so every other answer is unchanged
     let app_document = res.extensions().get::<AppDocument>().is_some();
     // tg-mini-app: a guest page (an HTML answer) may be framed by Telegram's web client while the
-    // box names a Telegram bot; files, JSON and app documents keep their headers
-    let telegram = !app_document && is_html(&res) && super::telegram_bot(&state.db).await.is_some();
+    // box names a Telegram bot, or (pocket-telegram) `pocket_telegram` is on and the page came over
+    // https; files, JSON and app documents keep their headers
+    let telegram = !app_document && is_html(&res) && super::telegram_allowed(&state.db, https).await;
     let h = res.headers_mut();
     h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(if telegram { CSP_TELEGRAM } else { CSP }));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
@@ -289,19 +292,26 @@ pub fn host_cookie(code: &str) -> String {
     format!("kph_{code}")
 }
 
-/// tg-mini-app D1: while the box names a Telegram bot (`telegram`), a session cookie set over
-/// https is `SameSite=None; Secure; Partitioned`, so web.telegram.org's iframe keeps it (a browser
-/// drops a Lax cookie in a cross-site frame). The CSRF guard is [`gate`]'s `bad_origin` check on
-/// every write and socket, not SameSite. Setting off, or plain http: today's Lax cookie.
-fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap, telegram: bool) -> HeaderValue {
-    let secure = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.eq_ignore_ascii_case("https"));
-    let same_site = match (secure, telegram) {
-        (true, true) => "SameSite=None; Secure; Partitioned",
-        (true, false) => "SameSite=Lax; Secure",
-        (false, _) => "SameSite=Lax",
+/// tg-mini-app D1: while Telegram may open the page (`telegram`, [`super::telegram_allowed`]), a
+/// session cookie set over https is `SameSite=None; Secure; Partitioned`, so web.telegram.org's
+/// iframe keeps it (a browser drops a Lax cookie in a cross-site frame). The CSRF guard is
+/// [`gate`]'s `bad_origin` check on every write and socket, not SameSite. Not allowed, or plain
+/// http: today's Lax cookie.
+///
+/// pocket-telegram: a Partitioned cookie lives beside an older unpartitioned one of the same name
+/// instead of replacing it, and the older one would be read first; so the D1 cookie comes after a
+/// line that ends the Lax one (a browser that ignores Partitioned ends it, then stores the new).
+fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap, telegram: bool) -> Vec<HeaderValue> {
+    let secure = super::over_https(headers);
+    let line = |value: &str, max_age: i64, same_site: &str| {
+        let v = format!("{name}={value}; Path=/api/pocket/{code}; Max-Age={max_age}; HttpOnly; {same_site}");
+        HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static(""))
     };
-    let v = format!("{name}={value}; Path=/api/pocket/{code}; Max-Age={COOKIE_MAX_AGE}; HttpOnly; {same_site}");
-    HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static(""))
+    match (secure, telegram) {
+        (true, true) => vec![line("", 0, "SameSite=Lax; Secure"), line(value, COOKIE_MAX_AGE, "SameSite=None; Secure; Partitioned")],
+        (true, false) => vec![line(value, COOKIE_MAX_AGE, "SameSite=Lax; Secure")],
+        (false, _) => vec![line(value, COOKIE_MAX_AGE, "SameSite=Lax")],
+    }
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -717,16 +727,25 @@ async fn info(State(state): State<AppState>, Path(code): Path<String>) -> PResul
     if let Some(m) = super::made_with(&state.db).await {
         v["made_with"] = m;
     }
-    // tg-mini-app: the box's Telegram bot, for the page's "Send in Telegram" invite
-    if let Some(bot) = super::telegram_bot(&state.db).await {
-        v["telegram"] = json!({ "bot": bot });
+    // tg-mini-app + pocket-telegram: the page's "Send in Telegram" invite. `bot` is the box's own
+    // bot, as before (0.12.4's page builds t.me/<bot>?startapp=<code> from it); `link` is the whole
+    // invite, the shared bot's included. Neither: no `telegram`.
+    let own = super::telegram_bot(&state.db).await;
+    let anywhere = match own {
+        None if super::telegram_on(&state.db).await => super::address::anywhere_now(&state, &s).await,
+        _ => None,
+    };
+    if let Some(link) = super::address::telegram_url(&s.row.code, own.as_deref(), true, anywhere.as_deref()) {
+        v["telegram"] = json!({ "bot": own, "link": link });
     }
     Ok(Json(v))
 }
 
-fn signed_in(state_json: Value, cookie: HeaderValue, status: StatusCode) -> Response {
+fn signed_in(state_json: Value, cookies: Vec<HeaderValue>, status: StatusCode) -> Response {
     let mut res = (status, Json(state_json)).into_response();
-    res.headers_mut().append(header::SET_COOKIE, cookie);
+    for c in cookies {
+        res.headers_mut().append(header::SET_COOKIE, c);
+    }
     res
 }
 
@@ -763,7 +782,7 @@ async fn join(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::CREATED))
+    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_allowed(&state.db, super::over_https(&headers)).await), StatusCode::CREATED))
 }
 
 async fn rejoin(
@@ -779,7 +798,7 @@ async fn rejoin(
     let s = pocket(&state, &code).await?;
     let mut body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
     body["notices"] = Value::Array(notices);
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
+    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_allowed(&state.db, super::over_https(&headers)).await), StatusCode::OK))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -895,7 +914,7 @@ async fn host_signin(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &viewer, Utc::now());
-    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
+    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers, super::telegram_allowed(&state.db, super::over_https(&headers)).await), StatusCode::OK))
 }
 
 fn host_viewer(q: &StateQuery) -> Viewer {

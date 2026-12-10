@@ -463,6 +463,34 @@ async fn a_telegram_bot_changes_no_made_app_header() {
     assert!(hd.get("x-frame-options").is_none(), "the page itself is the one that may be framed");
 }
 
+/// pocket-telegram: `pocket_telegram` on (the default) over https lets Telegram open the guest
+/// page the same way, and a made app's document still keeps section 3's headers byte for byte;
+/// over plain http nothing changes at all.
+#[tokio::test]
+async fn telegram_by_default_over_https_changes_no_made_app_header() {
+    const HTTPS: (&str, &str) = ("x-forwarded-proto", "https");
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let v = live(&t, &code, vspec(), "one").await;
+    assert_eq!(t.state.db.get_setting(pocket::TELEGRAM_SETTING).await.unwrap(), None, "the default");
+    for surface in ["phone", "screen"] {
+        let (status, headers, bytes) = raw(&t.guest, "GET", &format!("/p/{code}/app/{v}/{surface}"), &[IFRAME, PAGE, HTTPS]).await;
+        assert_eq!(status, StatusCode::OK, "{surface}");
+        check_document(&headers, &bytes, surface, "one");
+    }
+    let uris = [format!("/p/{code}"), "/p/_a/nope.js".into(), format!("/api/pocket/{code}/info"), "/nothing/here".into(), format!("/p/{code}/app/{v}/phone")];
+    for https in [true, false] {
+        for uri in &uris {
+            let h: Headers = if https { vec![HTTPS] } else { vec![] };
+            let (s, hd, _) = raw(&t.guest, "GET", uri, &h).await;
+            let html = hd.get("content-type").is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+            let (want_csp, want_xfo) = if html && https { (guest::CSP_TELEGRAM, None) } else { (guest::CSP, Some(b"DENY".as_slice())) };
+            assert_eq!(hd.get_all("content-security-policy").iter().map(|v| v.as_bytes()).collect::<Vec<_>>(), vec![want_csp.as_bytes()], "{uri} {s} https={https}");
+            assert_eq!(hd.get("x-frame-options").map(|v| v.as_bytes()), want_xfo, "{uri} {s} https={https}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_null_origin_write_or_websocket_is_refused() {
     // G6: the sandboxed frame's requests carry `Origin: null`

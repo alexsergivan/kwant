@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 ### Added
 - A box can name its Telegram bot in a new setting, `pocket_telegram_bot` (off by default). While it's set, guest pages tell the page which bot opens them, and Telegram's web client may show them inside Telegram. Over https, its guests' sign-in is kept there too. Nothing else may frame them, and the owner app and bot-made apps keep their headers (tg-mini-app)
+- Any pocket app guests can join from anywhere now also opens in Telegram, with nothing to set up: the person's join card and a guest's page get a Telegram link (`telegram_url`; `/info.telegram.link`) to kwant's shared bot, @kwantAppsBot, which opens the app's own address. A box's own bot wins. A Same Wi-Fi link gets none. A new setting, `pocket_telegram` (on by default), switches it off, and guest pages then keep their headers exactly as before, as they always do over plain http (pocket-telegram)
 
 ### Added
 - A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
