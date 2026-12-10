@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
+
 ### Changed
 - kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
 

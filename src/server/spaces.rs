@@ -538,7 +538,7 @@ pub fn normalize(path: &std::path::Path) -> PathBuf {
 
 /// Whether one folder is, holds or sits in the other. Compared without case, since macOS's
 /// default file system ignores it; on Linux that refuses a few folders that only differ in case.
-fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
     let fold = |p: &std::path::Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     let (a, b) = (fold(a), fold(b));
     a.starts_with(&b) || b.starts_with(&a)
@@ -615,6 +615,32 @@ pub async fn folder_in_use(
         }
     }
     Ok(())
+}
+
+/// project-map-linked (B2a): the folders a Dev project of `space` may not link, as
+/// [`folder_in_use`] keeps teams out of them: every other space's work folders and its teams'
+/// folders, each with what it is ("team X in the space \"Y\""). Normalized.
+pub async fn other_spaces_folders(state: &AppState, space: &SpaceId) -> Result<Vec<(PathBuf, String)>, crate::db::DbError> {
+    let data_dir = normalize(&state.config.data_dir);
+    let mut out = Vec::new();
+    for s in state.db.list_spaces().await?.into_iter().filter(|s| s.id != space.as_str()) {
+        let other = SpaceId::new(&s.id);
+        for root in work_roots(&data_dir, &other) {
+            out.push((normalize(&root), format!("the work folder of the space \"{}\"", s.name)));
+        }
+        for t in state.db.list_teams(&other).await? {
+            let f = team_folder(&data_dir, &other, &t.name, t.workspace_path.as_deref(), t.repo_url.as_deref());
+            out.push((f, format!("team {} in the space \"{}\"", t.name, s.name)));
+        }
+    }
+    Ok(out)
+}
+
+/// project-map-linked (B2a): `space`'s own work folders, normalized. A linked folder inside
+/// kwant's data folder must be in one of them.
+pub fn own_work_roots(state: &AppState, space: &SpaceId) -> Vec<PathBuf> {
+    let data_dir = normalize(&state.config.data_dir);
+    work_roots(&data_dir, space).iter().map(|r| normalize(r)).collect()
 }
 
 fn collision(other: &SpaceId, spaces: &[Space], what: &str) -> Response {
