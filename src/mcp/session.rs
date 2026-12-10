@@ -105,6 +105,15 @@ pub struct CallOutcome {
     pub hint: Option<&'static str>,
 }
 
+/// run-details-once (#1810): a recorded call whose engine id (`step_id`, its activity step's
+/// `call_id`) differs from kwant's own `call_id` (the gateway's) carries it as `step_id`, so the
+/// saved reply's Details open the call inside its step instead of listing it a second time.
+fn mark_step(record: &mut Value, call_id: &str, step_id: Option<&str>) {
+    if let Some(step) = step_id.filter(|s| !s.is_empty() && *s != call_id) {
+        record["step_id"] = json!(step);
+    }
+}
+
 impl CallOutcome {
     /// What goes back to the model: `text`, plus the 27e hint, plus the once-per-turn reminder
     /// when `remind`.
@@ -276,7 +285,7 @@ impl McpToolSession {
         let repeat_key = super::repeat_guard::RepeatGuard::key(name, &arguments);
         if let Some(stopped) = self.repeats.check(&repeat_key) {
             let (server, tool) = super::split_tool_name(name).unwrap_or(("", name));
-            let record = json!({
+            let mut record = json!({
                 "id": call_id,
                 "name": name,
                 "server": server,
@@ -287,6 +296,7 @@ impl McpToolSession {
                 "result": truncate_text(&stopped.text, RECORD_RESULT_MAX_CHARS),
                 "repeat_stopped": stopped.count,
             });
+            mark_step(&mut record, call_id, step_id);
             let remind = !self.ctx.had_miss();
             self.ctx.record(record.clone());
             return CallOutcome {
@@ -383,6 +393,7 @@ impl McpToolSession {
         if status != "denied" && status != "unanswered" {
             record["result"] = json!(truncate_text(&text, RECORD_RESULT_MAX_CHARS));
         }
+        mark_step(&mut record, call_id, step_id);
         self.ctx.record(record.clone());
         // 27e: a filtered read of the home says how to see all of it
         let hint = offered
@@ -423,6 +434,20 @@ pub fn read_only_verdict(read_only: bool) -> super::SmartVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// run-details-once (#1810): a gateway call's record carries the engine's id as `step_id`
+    /// only when it differs from kwant's own id.
+    #[test]
+    fn record_carries_step_id_only_when_it_differs() {
+        let mut r = json!({ "id": "kw-1" });
+        mark_step(&mut r, "kw-1", Some("toolu_9"));
+        assert_eq!(r["step_id"], "toolu_9");
+        for step in [Some("kw-1"), Some(""), None] {
+            let mut r = json!({ "id": "kw-1" });
+            mark_step(&mut r, "kw-1", step);
+            assert!(r.get("step_id").is_none(), "{step:?}");
+        }
+    }
 
     #[test]
     fn grok_names_have_no_double_underscore() {
