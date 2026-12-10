@@ -36,7 +36,7 @@ import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
 import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, handOffRetryFinal, HAND_OFF_RETRY_HINT } from '../away';
-import { type FoldedHandoff, InboxGroup, InboxItem, ReviewItem, isBeingChecked, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
+import { type FoldedHandoff, InboxGroup, InboxItem, ReviewItem, isBeingChecked, isRechecking, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
   BatchRow,
@@ -44,7 +44,6 @@ import {
   approveAll,
   approveOne,
   batchItems,
-  checkAgain,
   clearBatch,
   loadInbox,
   nextAfter,
@@ -52,6 +51,7 @@ import {
   select,
   setCrumb,
   comeBack,
+  settleLocal,
   markHeld,
   findItem,
   setNotice,
@@ -132,7 +132,8 @@ export function clock(ts: string, now: number = Date.now()): string {
  * it is never the test.
  */
 export function rowTitle(i: InboxItem): string {
-  if (isReview(i) && (i.stale || i.approve_error)) return `Couldn’t approve: ${i.title}`;
+  // approve-clears-itself part B 1: a refused approve (files changed) is said in the pane, once; the row keeps its title.
+  if (isReview(i) && i.approve_error) return `Couldn’t approve: ${i.title}`;
   if (isDoneGroup(i.group) && isRoutineItem(i)) return doneTitle(i);
   if (i.kind === 'approval' && typeof i.question === 'string' && i.question.trim()) return i.question;
   return isReview(i) ? i.title : awayTitle(i as AwayItem);
@@ -142,9 +143,9 @@ export function rowTitle(i: InboxItem): string {
 export const opensInPane = (i: InboxItem | null | undefined): boolean =>
   !!i && (isReview(i) || i.kind === 'team_job' || (i.group === 'finished' && (i.kind === 'routine_run' || i.kind === 'delegation')));
 
-export function staleLine(paths: string[]): string {
-  if (!paths.length) return 'Its files changed after its check';
-  return `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ''} changed after its check`;
+/** The row's short line after a refused approve; the paths are named in the pane (part B 1 and 3). */
+export function staleLine(item: Pick<ReviewItem, 'stale'> & { rechecking?: unknown }): string {
+  return isRechecking(item) ? 'Checking again' : 'Needs a fresh check';
 }
 
 const names = (xs: string[]): string => {
@@ -158,7 +159,19 @@ const names = (xs: string[]): string => {
 const BEING_CHECKED_STYLE = { icon: Eye, text: 'text-zinc-200' } as const;
 
 const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
-  if (item.stale) return <span className="text-bad">{staleLine(item.stale.paths)}</span>;
+  if (isRechecking(item))
+    return (
+      <span className="inline-flex items-center gap-1 text-zinc-300" data-row-rechecking>
+        <Eye size={12} aria-hidden="true" />
+        {staleLine(item)}
+      </span>
+    );
+  if (item.stale)
+    return (
+      <span className="text-warn" data-row-stale>
+        {staleLine(item)}
+      </span>
+    );
   if (item.approve_error) return <span className="text-bad">{item.approve_error.message}</span>;
   const checking = isBeingChecked(item);
   const v = checking ? BEING_CHECKED_STYLE : VERDICT_STYLE[item.verdict.result];
@@ -343,8 +356,7 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
   const review = isReview(item) ? item : null;
   const title = rowTitle(item);
   // The server decides one_tap; an item with no verdict (Not checked yet, Being checked) never gets inline Approve.
-  const oneTap = !!review && review.one_tap && !review.stale && !review.approve_error && review.verdict.result !== 'none' && !isBeingChecked(review);
-  const stale = !!review?.stale;
+  const oneTap = !!review && review.one_tap && !review.stale && !review.approve_error && review.verdict.result !== 'none' && !isBeingChecked(review) && !isRechecking(review);
   const disabled = busy !== null;
   const tint = selected ? 'border-sky-400/70 bg-sky-500/10' : GROUP_STYLE[item.group].row;
   const kicker = (isDoneGroup(item.group) ? rowKicker(item) : null) ?? place ?? null;
@@ -438,20 +450,6 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
         </button>
       )}
 
-      {stale && (
-        <div className="px-3 pb-3 pl-[54px]">
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => checkAgain(item)}
-            className={`${plainBtn} px-3 text-meta ${wide ? 'h-7' : 'h-11'}`}
-            data-check-again={item.id}
-          >
-            {busy === item.id ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />}
-            Check again
-          </button>
-        </div>
-      )}
 
       {item.kind === 'question' && (item.choices?.length ?? 0) > 0 && (
         <div role="group" aria-label={`Answer: ${title}`} className="px-3 pb-3 pl-[54px] flex flex-wrap gap-2">
@@ -1163,13 +1161,20 @@ export const InboxNew: React.FC<InboxNewProps> = ({
 
   const onDone = (r: ReviewDone) => {
     const s = inboxStore.get();
-    setNotice({ text: r.text, tone: r.kind === 'stale' ? 'error' : 'ok' });
     if (r.kind === 'stale') {
-      // r.text leaves out the paths: the row in Failed or stuck (and the pane) say what changed, once.
+      // Part B 1: the pane says it, once; no status line, and the row only says files changed.
       const it = findItem(s.data, r.task_id) ?? findItem(s.data, s.selectedId);
-      if (it) comeBack(it, r.paths ?? []);
+      if (it) comeBack(it, r.paths ?? [], !!r.rechecking);
       return;
     }
+    if (r.kind === 'refresh') {
+      // The server has the newer word; the pane shows it after the reload, with nothing said here.
+      const it = findItem(s.data, r.task_id);
+      if (it) settleLocal(it.id);
+      void loadInbox();
+      return;
+    }
+    setNotice({ text: r.text, tone: 'ok' });
     const id = s.selectedId;
     if (id) select(nextAfter(s.data, id));
     void loadInbox();
@@ -1186,7 +1191,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         </button>
       )}
       <div className="min-w-0 flex-1">
-        <h2 className="text-ui font-semibold text-zinc-100 truncate">Inbox</h2>
+        {/* #1804: one name per place, the sidebar's "Needs you" */}
+        <h2 className="text-ui font-semibold text-zinc-100 truncate">Needs you</h2>
         <p className="text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length) ?? windowLabel(data.since, now)) : 'What your bots need, finished and failed'}</p>
       </div>
       <button
@@ -1234,7 +1240,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
           <div
             ref={listRef}
             role="listbox"
-            aria-label="Inbox"
+            aria-label="Needs you"
             aria-activedescendant={undefined}
             onKeyDown={onListKey}
             className={`space-y-5 ${error ? 'opacity-50' : ''}`}
@@ -1353,17 +1359,20 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         initial={doneDetails?.[selItem.id]}
         now={now}
       />
-    ) : empty ? (
-      <div className="h-full grid place-items-center text-center" data-pane-empty>
-        <div className="space-y-1.5">
-          <CheckCircle2 size={26} className="mx-auto text-ok" aria-hidden="true" />
-          <p className="text-ui font-semibold text-zinc-100">Nothing to review</p>
-          <p className="text-meta text-zinc-400">Approved and sent-back items leave the Inbox.</p>
-        </div>
-      </div>
-    ) : null;
+    ) : // #1804: an empty page says so once, in the list ("You’re all caught up"); the pane stays quiet
+      null;
 
   const paneLabel = selectedId === 'batch' ? 'Low risk, checks passed' : selItem ? selItem.title : 'Item';
+
+  if (wide && empty) {
+    // #1804: nothing to open, so no empty pane beside an empty list: the list takes the page and says it once
+    return (
+      <div className="flex-1 min-w-0 flex flex-col h-full bg-zinc-950 overflow-hidden" data-inbox-new="wide" data-inbox-empty>
+        {header}
+        {queue}
+      </div>
+    );
+  }
 
   if (wide) {
     return (
@@ -1405,7 +1414,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       <div className="flex-1 min-w-0 flex flex-col h-full bg-zinc-950 overflow-hidden" data-inbox-new="item">
         <div className="h-14 shrink-0 border-b border-zinc-800/80 px-2 flex items-center gap-1">
           <button type="button" onClick={back} className="kw-focus inline-flex items-center gap-1 min-h-[44px] px-2 rounded-lg text-ui text-zinc-200 hover:bg-zinc-800" data-item-back>
-            <ChevronLeft size={18} aria-hidden="true" /> {crumb ? CRUMB_LABEL[crumb] : 'Inbox'}
+            <ChevronLeft size={18} aria-hidden="true" /> {crumb ? CRUMB_LABEL[crumb] : 'Needs you'}
           </button>
           {position && (
             <span className="ml-auto pr-2 text-meta text-zinc-400 tabular-nums" data-item-position>

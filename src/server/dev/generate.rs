@@ -13,6 +13,7 @@
 
 use super::facts::{DevFacts, FileDiff, Kind, ReleaseFacts, DIFF_CHARS};
 use super::{landed, notes, review};
+use super::map::cards as map_cards;
 use crate::db::dev_mode::{DevCardRow, FAILED, LANDED, READY, RELEASE_NOTES, REVIEW};
 use crate::db::models::Kwant;
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
@@ -72,7 +73,12 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                     let mut model = picked.as_ref().map(|p| model_on(p.bot.clone()));
                     // J12: a PR on a ticket with a brief is checked against its done-when lines
                     let ticket = super::tickets::brief::ticket_check(state, &row.space_id, &facts).await;
-                    let (status, mut card) = review::card_for(&facts, picked.as_ref(), model.as_mut(), ticket.as_ref()).await;
+                    // project-map-cards: the reviewer also sees the repo's map, when it has one
+                    let view = map_cards::view_for(state, &row.space_id, &row.repo).await;
+                    let (status, mut card, proposal) = review::card_with_map(&facts, picked.as_ref(), model.as_mut(), ticket.as_ref(), view.as_ref()).await;
+                    if let Some(v) = &view {
+                        card["touched"] = map_cards::review_touched(state, row, &facts, v, proposal.as_ref()).await;
+                    }
                     // B2: a push from this branch the person let go past its pre-push card
                     let anyway = super::prepush::pushed_anyway(state, &row.space_id, facts.head_branch.as_deref()).await;
                     if anyway.as_array().is_some_and(|a| !a.is_empty()) {
@@ -90,9 +96,15 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                         None => author_bot(state, &row.space_id, &facts).await,
                     };
                     let review = landed_review(state, row, &facts).await;
+                    let writer_id = writer.as_ref().map(|w| w.id.clone());
                     let mut model = writer.map(model_on);
                     let review = review.as_ref().map(|(card, head_sha)| landed::Reviewed { card, head_sha });
-                    landed::card(&facts, review, model.as_mut()).await
+                    let view = map_cards::view_for(state, &row.space_id, &row.repo).await;
+                    let (status, mut card, proposal) = landed::card_with_map(&facts, review, model.as_mut(), view.as_ref()).await;
+                    if let Some(v) = &view {
+                        card["touched"] = map_cards::landed_touched(state, row, &facts, v, proposal.as_ref(), writer_id.as_deref()).await;
+                    }
+                    (status, card)
                 }
             }
         }
@@ -342,7 +354,8 @@ pub(super) fn cut_of(facts: &DevFacts, left_out: usize) -> Option<String> {
 /// `</task>` tag in it made harmless (`<` becomes `&lt;`), in any case and spacing, so nothing in
 /// it can close the fence it sits in. `<pre>`, `<prompt>`, `<tasks>` stay as they are.
 pub(super) fn fence_safe(text: &str) -> String {
-    const TAGS: [&str; 3] = ["pr", "task", "ticket"];
+    // `map`: the project map block (project-map-cards)
+    const TAGS: [&str; 4] = ["pr", "task", "ticket", "map"];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find('<') {

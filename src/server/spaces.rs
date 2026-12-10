@@ -223,7 +223,13 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let id = SpaceId::new(&s.id);
     let (bots, paused) = state.db.space_counts(&id).await?;
     let ready = super::profile_turn::ready_accounts(state, &id).await;
-    let unread = super::away::unread_total(state, &id).await?;
+    // Read once for both counts: the approvals and watch items waiting in the space
+    let approvals_waiting = super::away::waiting_approvals(state, &id).await?.len();
+    let watch_waiting = super::missions::watch::waiting_items(state, &id).await.len();
+    let unread = super::away::unread_total_with(state, &id, approvals_waiting, watch_waiting).await?;
+    // space-needs-you-count: what waits on the person here (the Inbox's Waiting on you and the
+    // pre-push cards holding a push), for the rail's "needs you" dot; `unread` is unchanged
+    let needs_you = super::inbox::needs_you_count(state, &id, approvals_waiting, watch_waiting).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
     Ok(json!({
@@ -236,7 +242,7 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "archived_at": s.archived_at,
         "created_at": s.created_at,
         "general_channel_id": general,
-        "counts": { "bots": bots, "ready_accounts": ready, "unread": unread },
+        "counts": { "bots": bots, "ready_accounts": ready, "unread": unread, "needs_you": needs_you },
         "paused_routines": paused,
         "approvals": approvals,
     }))
