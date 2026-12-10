@@ -109,11 +109,37 @@ export function botStatusLine(status: RowStatusInput['status'] | undefined, opts
   return { kind: 'standing' };
 }
 
-/** A teammate's line on a team card, from its live mood (useKwantMoods) and its title. */
-export function moodStatus(mood: string | undefined, title?: string): StatusLineValue {
+/**
+ * A teammate's line on a team card, from its live mood (useKwantMoods) and its title. `detail` is that bot's own
+ * attention line (cardDetail): Stuck and Done then say why, in the sidebar row's words (same unprefix).
+ */
+export function moodStatus(mood: string | undefined, title?: string, detail?: string): StatusLineValue {
   if (mood === 'needs_you') return { kind: 'waiting' };
   if (mood === 'working' || mood === 'thinking') return { kind: 'working' };
-  if (mood === 'finished') return { kind: 'done' };
-  if (mood === 'failed') return { kind: 'stuck' };
+  const why = unprefix(detail);
+  if (mood === 'finished') return why ? { kind: 'done', detail: why } : { kind: 'done' };
+  if (mood === 'failed') return why ? { kind: 'stuck', detail: why } : { kind: 'stuck' };
   return { kind: 'standing', detail: title || undefined };
+}
+
+/** A bot's attention line for its team card: rank 2 (what broke) or rank 4 (what finished), as the sidebar row has it. */
+export interface CardLine {
+  rank: 2 | 4;
+  line: string;
+}
+
+/** team-card-says-why: the attention rows (chatsTab attentionRows) cut to what a team card can say, by bot id. */
+export function cardLines(rows: ReadonlyArray<{ kwant: { id: string }; rank: number; line?: string }> | undefined): Record<string, CardLine> | undefined {
+  if (!rows) return undefined;
+  const out: Record<string, CardLine> = {};
+  for (const r of rows) if ((r.rank === 2 || r.rank === 4) && r.line) out[r.kwant.id] = { rank: r.rank, line: r.line };
+  return out;
+}
+
+/** The card's detail only when it agrees with the card's word and ring: rank 2 for a failed mood, rank 4 for finished. */
+export function cardDetail(mood: string | undefined, att: CardLine | undefined): string | undefined {
+  if (!att) return undefined;
+  if (mood === 'failed' && att.rank === 2) return att.line;
+  if (mood === 'finished' && att.rank === 4) return att.line;
+  return undefined;
 }
