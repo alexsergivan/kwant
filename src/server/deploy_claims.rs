@@ -31,9 +31,11 @@ const TARGETS: &[&str] = &[
 ];
 
 /// How a done deploy may be said by the bot: right before the verb ("I've deployed", "just
-/// deployed", "has been deployed", "is now deployed").
+/// deployed", "has been deployed", "is now deployed"), or as the last of its steps ("I merged
+/// the PR and deployed it", "Built the image, then deployed it").
 const SUBJECTS: &[&str] = &[
     "i", "i've", "we", "we've", "have", "has", "just", "already", "also", "done", "now", "been", "is", "are", "successfully",
+    "and", "then",
 ];
 
 /// What may open the sentence before the verb: "Done — deployed…", "OK, deploying…".
@@ -44,6 +46,18 @@ const DOING_AFTER: &[&str] = &["i'm", "im", "am", "we're", "now", "currently", "
 
 /// What says a thing is live: "It's live", "is now live", "went live", "Now live at…".
 const LIVE_BEFORE: &[&str] = &["is", "are", "it's", "that's", "now", "went", "gone", "site's", "app's"];
+
+/// What may follow "live" when it opens the sentence or comes after "and": "Live at https://…",
+/// "committed and live on Fly", never "Live preview is running" or "test and live configs".
+const LIVE_AFTER: &[&str] = &["at", "on", "in", "now", "again", "here"];
+
+/// A thing before "live" that runs on the bot's own machine: "The dev server is live",
+/// "Local build is live". Not a deploy, so not a claim of one.
+const LOCAL: &[&str] = &["dev", "local", "locally", "development"];
+
+/// An address on the bot's own machine anywhere in the sentence: "Preview is live at
+/// http://localhost:3000". A sentence about one is never a deploy claim.
+const LOCAL_HOSTS: &[&str] = &["localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
 
 /// Someone else's site or deploy, before the verb: "Your Netlify site is live.", "They deployed
 /// it". After it, it is the bot's own work for them: "Deployed your changes to production."
@@ -57,7 +71,7 @@ const GUARDS: &[&str] = &[
     "not", "no", "never", "cannot", "unable", "without", "failed", "will", "would", "can", "could", "should", "may", "might",
     "shall", "want", "wants", "if", "once", "when", "after", "until", "before", "unless", "let", "able", "try", "trying",
     "going", "plan", "planning", "waiting", "wait", "approve", "approval", "confirm", "please", "need", "needs", "ready",
-    "nothing", "tried", "yet",
+    "nothing", "tried", "yet", "whether",
 ];
 
 fn is_guard(w: &str) -> bool {
@@ -81,12 +95,29 @@ fn ships(w: &[Word], i: usize) -> bool {
     after.iter().take(6).position(|x| x.text == "to").is_some_and(|at| after.iter().skip(at + 1).take(3).any(|x| is(x, TARGETS)))
 }
 
+/// `sentence` with each URL read as the one word "url", keeping the punctuation after it, so a
+/// path such as "https://example.com/deployed" never reads as the verb.
+fn without_urls(sentence: &str) -> String {
+    let word = |t: &str| {
+        if !t.contains("://") {
+            return t.to_string();
+        }
+        let tail = t.len() - t.trim_end_matches(['.', ',', ';', ':', '!', ')']).len();
+        format!("url{}", &t[t.len() - tail..])
+    };
+    sentence.split_whitespace().map(word).collect::<Vec<_>>().join(" ")
+}
+
 /// Whether one sentence claims the bot deployed or that something it made is live.
 fn sentence_claims(sentence: &str) -> bool {
     if sentence.trim_end().ends_with('?') {
         return false;
     }
-    let w = words(sentence);
+    let lower = sentence.to_lowercase();
+    if LOCAL_HOSTS.iter().any(|h| lower.contains(h)) {
+        return false;
+    }
+    let w = words(&without_urls(sentence));
     if w.iter().any(|x| is_guard(&x.text)) {
         return false;
     }
@@ -95,19 +126,25 @@ fn sentence_claims(sentence: &str) -> bool {
     for (i, word) in w.iter().enumerate() {
         let before = &w[..i];
         let prev = before.last();
+        // A new clause after punctuation: "Tests pass, deployed to production."
+        let clause = i == start || prev.is_some_and(|p| p.stop_after);
         // "Your Netlify site is live", "They deployed it": someone else did it, or it's theirs
         if before.iter().any(|p| is(p, OTHERS)) {
             continue;
         }
-        if is(word, DOING) && (i == start || prev.is_some_and(|p| is(p, DOING_AFTER))) {
+        if is(word, DOING) && (clause || prev.is_some_and(|p| is(p, DOING_AFTER))) {
             return true;
         }
-        if is(word, DONE) && ships(&w, i) && (i == start || before.iter().rev().take(2).any(|p| is(p, SUBJECTS))) {
+        if is(word, DONE) && ships(&w, i) && (clause || before.iter().rev().take(2).any(|p| is(p, SUBJECTS))) {
             return true;
         }
-        // "It's live at…", "The site is now live.", "went live", "Now live at…"
-        if word.text == "live" && (i == start || prev.is_some_and(|p| is(p, LIVE_BEFORE))) {
-            return true;
+        // "It's live at…", "The site is now live.", "went live", "Now live at…", "committed and
+        // live"; not "Live preview is running" or "The dev server is live"
+        if word.text == "live" && !before.iter().any(|p| is(p, LOCAL)) {
+            let ends = word.stop_after || w.get(i + 1).is_none_or(|n| is(n, LIVE_AFTER));
+            if prev.is_some_and(|p| is(p, LIVE_BEFORE)) || ((i == start || prev.is_some_and(|p| p.text == "and")) && ends) {
+                return true;
+            }
         }
     }
     false
@@ -153,6 +190,18 @@ mod tests {
             ("Sure. Deployed it.", "Deployed it."),
             ("Deployed your changes to production.", "Deployed your changes to production."),
             ("I deployed your fix.", "I deployed your fix."),
+            // the last of several steps (Rigel's QA of #1922)
+            ("I merged the PR and deployed it.", "I merged the PR and deployed it."),
+            ("Built the image and deployed it to production.", "Built the image and deployed it to production."),
+            ("Committed, pushed and deployed to production.", "Committed, pushed and deployed to production."),
+            ("Tests pass, deployed to production.", "Tests pass, deployed to production."),
+            ("The change has been pushed and deployed.", "The change has been pushed and deployed."),
+            ("The fix is committed and live.", "The fix is committed and live."),
+            ("Built it, then deployed it to Fly.", "Built it, then deployed it to Fly."),
+            ("Merged and live at https://example.com", "Merged and live at https://example.com"),
+            ("Tests pass, deploying now.", "Tests pass, deploying now."),
+            ("Live at https://example.com", "Live at https://example.com"),
+            ("Live!", "Live!"),
         ] {
             assert_eq!(claimed_deploy(reply).as_deref(), Some(first), "{reply}");
         }
@@ -199,6 +248,22 @@ mod tests {
             "I've released the lock on the file.",
             "The live preview shows the new footer.",
             "Livewire is the framework here.",
+            // the bot's own machine, and "live" as an adjective (Rigel's QA of #1922)
+            "The dev server is live at http://localhost:5173.",
+            "Preview is live at http://localhost:3000.",
+            "The app is live at http://127.0.0.1:8080 for you to try.",
+            "Deployed to http://localhost:3000.",
+            "The dev server is live.",
+            "The local build is live.",
+            "Live preview is running.",
+            "Live updates are enabled.",
+            "Live reload picks up the change.",
+            "Whether it is live depends on the card.",
+            "The test and live environments use the same config.",
+            "Tests and live data are kept apart.",
+            // a URL path is not the verb
+            "Logs are at https://example.com/deployed",
+            "The list is at https://example.com/live, see the deploy notes.",
             // code
             "`Deployed to production.` is what the script prints.",
             "```\nDeployed to production.\n```",
