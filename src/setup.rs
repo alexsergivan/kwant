@@ -1010,6 +1010,13 @@ pub async fn run_cli(config: &crate::config::Config, opts: Options) -> i32 {
     }
     let selection = opts.only.clone().unwrap_or_else(|| default_selection(&p, opts.clis.as_deref(), opts.docker));
     println!("kwant setup · {}{}\n", p.platform.label(), if opts.dry_run { " · dry run, nothing is installed" } else { "" });
+    if !p.docker {
+        if selection.contains(&ItemId::Docker) {
+            println!("Docker is used for VM mode and the shared browser. It is optional in Local mode.");
+        } else if opts.only.is_none() {
+            println!("Skipping Docker (optional). Install it for VM mode and the shared browser, or use Local mode without it.");
+        }
+    }
 
     let ask = !opts.yes && !opts.dry_run;
     let tty = std::io::stdin().is_terminal();

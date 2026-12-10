@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
 
+### Fixed
+- When Docker is missing, `kwnt doctor` and `kwnt setup` explain that Docker is used for VM mode and the shared browser and is optional in Local mode (#1674).
+
 ## [Mac 0.12.3] - 2026-12-09
 
 kwant 0.12.3: passwords imported from your browser.
