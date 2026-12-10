@@ -71,7 +71,7 @@
 .bot .bot-av { --u: 2px; display: inline-grid; place-items: center; width: 64px; height: 64px; background: var(--v2); clip-path: var(--steps); }
 .bot .bot-av .av { width: 48px; height: 48px; image-rendering: pixelated; }
 .bot h3 { margin-top: 14px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.bot .lead { padding: 1px 6px; background: var(--v9); color: var(--v1); font: 600 11px/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; }
+.bot .lead { padding: 1px 6px; background: var(--v9); color: var(--v1); font: 600 11px/1.5 var(--mono); }
 .bot .role { margin-top: 4px; font: 500 12.5px var(--mono); color: var(--dim); }
 .bot p:not(.role) { margin-top: 8px; font-size: 15px; color: var(--v8); }
 .split2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; align-items: start; }

@@ -1,0 +1,32 @@
+{
+  "version": "0.12.3",
+  "date": "2026-12-09",
+  "highlights": [
+    {
+      "id": "dev-desk-cards",
+      "title": "A calmer Dev desk",
+      "text": "One quiet header, tabs as one control with plain counts, and one main button per card. A change that waits on you has one button: Open the approval.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "import-passwords",
+      "title": "Bring your browser's passwords",
+      "text": "Saved passwords › Import reads the file your browser exports, on the page. It shows what it will add and skips logins you already saved.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker.",
+    "Stopping a turn now tells each tool server which calls to cancel before kwant closes it.",
+    "A task waiting on a hand-off whose bot was removed (for example by undoing a hire) now ends and says why, instead of staying queued.",
+    "Bot-made pocket apps: one app keeps at most 3 drafts waiting for their check, so a bot drafting in a loop can't hold up others.",
+    "Once the bot and team lists have loaded, a slow first load no longer covers them with an error or an older list.",
+    "Pip now answers \"what was added in X\" and \"what's new between X and now\" with the right versions.",
+    "In a coding team, a new request that names no bot now goes to the team lead, who starts the steps, instead of landing with QA.",
+    "Approving a task no longer gets stuck on files a coding tool changed for itself; if real work changed, kwant checks it again by itself.",
+    "A question no one's role fits now goes to your team lead for everyday questions, instead of making a surprise Concierge bot.",
+    "Your own messages now show pasted code with Copy, working links and right-to-left lines, and a long paste folds."
+  ]
+}

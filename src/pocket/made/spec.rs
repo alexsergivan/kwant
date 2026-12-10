@@ -45,7 +45,9 @@ pub const HOST_NAME_MAX: usize = 40;
 pub const RETENTIONS: &[&str] = &["after_end", "at_end", "after_date"];
 pub const READS: &[&str] = &["mine", "host", "everyone", "after_reveal"];
 pub const WRITES: &[&str] = &["guest_one", "guest_many", "host", "server"];
-pub const TYPES: &[&str] = &["text", "int", "choice", "bool", "time", "row"];
+pub const TYPES: &[&str] = &["text", "int", "choice", "bool", "time", "row", "money", "people"];
+/// pa12-money: a `people` field picks at most this many players (and at most `max`).
+pub const PEOPLE_MAX: u64 = MAX_PLAYERS;
 
 const TOP_KEYS: &[&str] = &["format", "title", "host_name", "retention", "reveal_at", "max_players", "collections", "secrets", "actions", "steps", "screens", "words"];
 const COLLECTION_KEYS: &[&str] = &["read", "write", "max_per_guest", "fields"];
@@ -251,7 +253,38 @@ fn check_collections(c: Option<&Value>) -> Result<(), String> {
         }
         check_collection(name, coll, c)?;
     }
+    // pa12-money: one currency per pocket, so every total and balance adds up
+    let mut codes: Vec<(String, String, &'static str)> = Vec::new();
+    for (name, coll) in c {
+        for (f, def) in coll["fields"].as_object().into_iter().flatten() {
+            if def["type"] == "money" {
+                codes.push((name.clone(), f.clone(), money_code(def)));
+            }
+        }
+    }
+    if let Some((n, f, code)) = codes.iter().find(|x| x.2 != codes[0].2) {
+        let (n0, f0, code0) = &codes[0];
+        return Err(format!(
+            "Collection {n:?}: field {f:?} counts money in {code}, but {n0:?}.{f0:?} counts it in {code0}; one app has one currency."
+        ));
+    }
     Ok(())
+}
+
+/// pa12-money: the currency code a `money` field counts in (EUR when it names none).
+pub fn money_code(def: &Value) -> &'static str {
+    def["currency"].as_str().and_then(super::super::toolkit::Currency::of).map_or(super::super::toolkit::DEFAULT_CURRENCY, |c| c.code)
+}
+
+/// pa12-money: the app's currency: the one its money fields count in, `None` when it has none.
+pub fn app_currency(spec: &Value) -> Option<super::super::toolkit::Currency> {
+    let colls = spec["collections"].as_object()?;
+    let def = colls.values().filter_map(|c| c["fields"].as_object()).flat_map(|f| f.values()).find(|d| d["type"] == "money")?;
+    super::super::toolkit::Currency::of(money_code(def))
+}
+
+fn currency_codes() -> String {
+    super::super::toolkit::CURRENCIES.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")
 }
 
 fn check_collection(name: &str, coll: &Value, all: &Map<String, Value>) -> Result<(), String> {
@@ -300,6 +333,8 @@ fn check_field(coll: &str, def: &Value, all: &Map<String, Value>) -> Result<(), 
         "int" => &["type", "min", "max"],
         "choice" | "row" => &["type", "of"],
         "bool" | "time" => &["type"],
+        "money" => &["type", "currency"],
+        "people" => &["type", "max"],
         _ => return Err(format!("needs a type: one of {}.", list(TYPES))),
     };
     if let Some(k) = d.keys().find(|k| !keys.contains(&k.as_str())) {
@@ -347,6 +382,21 @@ fn check_field(coll: &str, def: &Value, all: &Map<String, Value>) -> Result<(), 
             }
             if !all.contains_key(of) {
                 return Err(format!("is a row of {:?}, but there's no collection called that.", short(of)));
+            }
+        }
+        // pa12-money: integer cents in one of the Split kit's currencies (EUR if left out)
+        "money" => {
+            if let Some(c) = d.get("currency") {
+                if c.as_str().and_then(super::super::toolkit::Currency::of).is_none() {
+                    return Err(format!("is money and its currency must be one of {}.", currency_codes()));
+                }
+            }
+        }
+        "people" => {
+            if let Some(m) = d.get("max") {
+                if !m.as_u64().is_some_and(|n| (1..=PEOPLE_MAX).contains(&n)) {
+                    return Err(format!("is people and its max must be a whole number from 1 to {PEOPLE_MAX}."));
+                }
             }
         }
         _ => {}
@@ -407,7 +457,7 @@ mod tests {
             (with(&["collections", "shelf", "fields", "genre", "of"], json!(["a", "a"])), "Collection \"shelf\": field \"genre\" is a choice that lists \"a\" twice."),
             (with(&["collections", "shelf", "fields", "title", "max"], json!(501)), "Collection \"shelf\": field \"title\" is a text and needs max"),
             (with(&["collections", "shelf", "fields", "n"], json!({"type":"int","min":5,"max":1})), "Collection \"shelf\": field \"n\" is an int whose min is above its max."),
-            (with(&["collections", "shelf", "fields", "n"], json!({"type":"photo"})), "Collection \"shelf\": field \"n\" needs a type: one of text, int, choice, bool, time, row."),
+            (with(&["collections", "shelf", "fields", "n"], json!({"type":"photo"})), "Collection \"shelf\": field \"n\" needs a type: one of text, int, choice, bool, time, row, money, people."),
             (with(&["collections", "picks", "fields", "pick", "of"], json!("books")), "Collection \"picks\": field \"pick\" is a row of \"books\", but there's no collection called that."),
             (with(&["collections", "picks", "fields", "pick", "of"], json!("picks")), "must point at another collection, not its own."),
             (with(&["collections", "shelf", "fields", "title", "label"], json!("Title")), "Collection \"shelf\": field \"title\" is a text and doesn't take \"label\"."),
