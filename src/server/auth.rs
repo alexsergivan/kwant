@@ -401,6 +401,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // skip the payment floor, which reads the element under a label (bots use /act)
         ["", "api", "sandbox", _, "interact"] => true,
         ["", "api", "passwords", ..] => true,
+        // Away P1a: only the person moves a space in, out or back, or deletes a half copy; the
+        // archive, finish and back routes are this computer only on top of that
+        ["", "api", "spaces", "move", ..] | ["", "api", "spaces", _, "move", ..] => true,
         // Connected coding agents (0.7.4): only the person creates, lists and revokes their tokens
         ["", "api", "agent-connections", ..] => true,
         // Loose ends read the person's mail: bots never see or change them
@@ -1070,6 +1073,12 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        assert!(person_only(&post, "/api/spaces/move/import"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
+        assert!(person_only(&del, "/api/spaces/spc_a/move"));
+        assert!(!person_only(&get, "/api/spaces/spc_a"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
@@ -1129,6 +1138,8 @@ mod tests {
         assert!(!person_only(&post, "/api/engines/recheck"));
         assert!(person_only(&post, "/api/sandbox/t1/passwords/c1/reveal"));
         assert!(person_only(&del, "/api/sandbox/t1/passwords/c1"));
+        // cb7: importing a browser's password export
+        assert!(person_only(&post, "/api/sandbox/t1/passwords/import"));
         assert!(person_only(&post, "/api/sandbox/t1/interact"));
         assert!(!person_only(&post, "/api/sandbox/t1/act"));
         assert!(person_only(&get, "/api/passwords/store"));
@@ -1175,6 +1186,10 @@ mod tests {
             // project-map-server: the map and its Draw button
             (&get, "/api/spaces/s1/dev/map?repo=r1"),
             (&post, "/api/spaces/s1/dev/map/draw?repo=r1"),
+            // project-map-linked: Add to this project and Remove
+            (&post, "/api/spaces/s1/dev/map/linked?repo=r1"),
+            (&Method::DELETE, "/api/spaces/s1/dev/map/linked/engine-core?repo=r1"),
+            (&post, "/api/spaces/s1/dev/map/updates/mu_1/undo?repo=r1"),
             (&get, "/api/dev/cards/dvc_1"),
             (&post, "/api/dev/cards/dvc_1/findings/f1"),
             (&post, "/api/dev/cards/dvc_1/post"),
