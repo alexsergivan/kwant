@@ -2751,7 +2751,7 @@ pub(super) async fn turn_once(
     let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
     let mention_push = opts.mention_push.clone();
     let stage_turn = opts.stage_turn();
-    let reply = run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag).await;
+    let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
         super::stage_engine::after_turn(scope, target_kwant, text).await;
