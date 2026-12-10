@@ -396,6 +396,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // skip the payment floor, which reads the element under a label (bots use /act)
         ["", "api", "sandbox", _, "interact"] => true,
         ["", "api", "passwords", ..] => true,
+        // Away P1a: only the person moves a space in, out or back, or deletes a half copy; the
+        // archive, finish and back routes are this computer only on top of that
+        ["", "api", "spaces", "move", ..] | ["", "api", "spaces", _, "move", ..] => true,
         // Connected coding agents (0.7.4): only the person creates, lists and revokes their tokens
         ["", "api", "agent-connections", ..] => true,
         // Loose ends read the person's mail: bots never see or change them
@@ -1065,6 +1068,12 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        assert!(person_only(&post, "/api/spaces/move/import"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
+        assert!(person_only(&del, "/api/spaces/spc_a/move"));
+        assert!(!person_only(&get, "/api/spaces/spc_a"));
         // Pocket apps (pa1): bots never list, make, end or delete pockets
         assert!(person_only(&get, "/api/pockets"));
         assert!(person_only(&post, "/api/pockets"));
