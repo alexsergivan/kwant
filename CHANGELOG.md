@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
+- A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
 - Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
 
 ## [Mac 0.12.3] - 2026-12-09
