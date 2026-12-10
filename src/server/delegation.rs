@@ -569,6 +569,13 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
             let (Ok(Some(lead)), Ok(Some(specialist))) =
                 (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
             else {
+                // A bot it needed was removed (a hire's Undo can remove a made team's lead): it can
+                // never start, so it ends, saying why, and so does a chain behind it
+                let name = name_of(state, &d.specialist_kwant_id).await;
+                let why = "not started: a bot it needed no longer exists";
+                if let Some(id) = end_parked(state, &d, "failed", why, &name, held.then_some(&mut ending)).await {
+                    work.push(id);
+                }
                 continue;
             };
             match (p.status.as_str(), &asked) {
@@ -624,32 +631,51 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
                         format!("not started: it waited for {who}'s result, and {who}'s task was {status}")
                     };
                     let ended = if stopped { "cancelled" } else { "failed" };
-                    if held {
-                        ending.add(&d.id);
+                    if let Some(id) = end_parked(state, &d, ended, &why, &specialist.name, held.then_some(&mut ending)).await {
+                        work.push(id);
                     }
-                    if !state.db.finish_delegation(&d.id, ended, Some(&why), None).await.unwrap_or(false) {
-                        continue;
-                    }
-                    let Ok(Some(done)) = state.db.get_delegation(&d.id).await else { continue };
-                    if let Some(mid) = post_to_origin(
-                        state,
-                        &done,
-                        "system",
-                        "kwnt",
-                        format!("{} didn't start “{}”: {}.", specialist.name, done.title, why.trim_start_matches("not started: ")),
-                        meta("delegation_result", &done, &specialist.name),
-                    )
-                    .await
-                    {
-                        let _ = state.db.set_delegation_result_message(&done.id, &mid).await;
-                    }
-                    emit_delegation(state, &done);
-                    work.push(done.id);
                 }
             }
         }
     }
     started
+}
+
+/// Ends parked task `d` as `ended` with `why` (which starts "not started: ") and says so in the
+/// chat it came from, as from `name`. Returns its id once ended, for [`release_dependents`] to end
+/// the tasks parked behind it; `None` when it had already ended. `ending` holds it as releasing
+/// (see [`Releasing`]) when the caller's report of the batch follows.
+async fn end_parked(
+    state: &AppState,
+    d: &Delegation,
+    ended: &str,
+    why: &str,
+    name: &str,
+    ending: Option<&mut Releasing>,
+) -> Option<String> {
+    if let Some(ending) = ending {
+        ending.add(&d.id);
+    }
+    if !state.db.finish_delegation(&d.id, ended, Some(why), None).await.unwrap_or(false) {
+        return None;
+    }
+    let done = state.db.get_delegation(&d.id).await.ok().flatten()?;
+    // The chat may be a removed lead's direct chat: the message is saved there all the same
+    // (messages have no foreign key to bots) and nobody sees it, but the task has ended
+    if let Some(mid) = post_to_origin(
+        state,
+        &done,
+        "system",
+        "kwnt",
+        format!("{name} didn't start “{}”: {}.", done.title, why.trim_start_matches("not started: ")),
+        meta("delegation_result", &done, name),
+    )
+    .await
+    {
+        let _ = state.db.set_delegation_result_message(&done.id, &mid).await;
+    }
+    emit_delegation(state, &done);
+    Some(done.id)
 }
 
 /// Whether `d` is parked behind another delegation and hasn't started.

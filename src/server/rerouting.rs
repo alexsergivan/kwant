@@ -82,13 +82,15 @@ async fn general_answerer(state: &AppState, space: &SpaceId, channel: &crate::db
 }
 
 /// The words on the general option, before anyone is made: "Concierge" when #general has one or
-/// would make one, else the lead's name.
+/// would make one, else the lead's name (also when the lead takes everyday questions, #1796).
 async fn general_label(state: &AppState, space: &SpaceId, channel: &crate::db::models::Channel, all: &[Kwant]) -> (String, Option<String>) {
     if channel.name == "general" {
         match super::concierge::state(state, space, all).await {
             super::concierge::State::Present(k) => return (k.name.clone(), Some(k.id.clone())),
-            super::concierge::State::None => return (super::concierge::NAME.to_string(), None),
-            super::concierge::State::Removed => {}
+            super::concierge::State::None if super::concierge::everyday_lead(state, channel, all).await.is_none() => {
+                return (super::concierge::NAME.to_string(), None)
+            }
+            _ => {}
         }
     }
     match all.iter().find(|k| k.id == channel.lead_kwant_id) {
