@@ -704,6 +704,7 @@ impl JudgeModel for DriverJudgeModel {
 /// no history, no tools, read-only, no MCP servers, no skills or memory, and a scratch folder.
 pub fn judge_turn_input(host: &Kwant, prompt: String, model: Option<String>, dir: std::path::PathBuf) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         thread_id: format!("quiz-judge-{}", uuid::Uuid::new_v4().simple()),
         kwant: Kwant {
             id: "quiz-judge".into(),

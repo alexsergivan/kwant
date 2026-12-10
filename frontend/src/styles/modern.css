@@ -1254,6 +1254,15 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 /* §7 production floor edge: 4 px hazard tape across the top of the floor card. Only on the floor. */
 .dv-floor { position: relative; overflow: hidden; border: 1px solid var(--dv-floor-bd); background: var(--dv-floor-bg); border-radius: 10px; }
 .dv-floor::before { content: ''; display: block; height: 4px; background: repeating-linear-gradient(-45deg, var(--dv-hazard) 0 6px, transparent 6px 12px); opacity: .8; }
+/* kd3a Kwant Deploy card: a 140 ms fade-in, and the upload bar drawn by scaleX (transform only, 160 ms).
+   Both are still under reduced motion: the bar jumps to its value. */
+.dv-deploy { animation: dv-deploy-in 140ms var(--kw-ease) both; }
+@keyframes dv-deploy-in { from { opacity: 0; } to { opacity: 1; } }
+.dv-deploy-bar { position: relative; height: 4px; overflow: hidden; border-radius: 999px; background: var(--kw-hairline-strong); }
+.dv-deploy-bar > span { position: absolute; inset: 0; transform-origin: left; background: var(--dv-led-run); transition: transform 160ms var(--kw-ease); }
+@media (prefers-reduced-motion: reduce) { .dv-deploy { animation: none; } .dv-deploy-bar > span { transition: none; } }
+:root[data-motion='reduce'] .dv-deploy { animation: none; }
+:root[data-motion='reduce'] .dv-deploy-bar > span { transition: none; }
 .dv-cmd { border: 1px solid var(--kw-hairline); background: var(--dv-code-bg); border-radius: 8px; overflow: hidden; }
 .dv-cmd .bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--kw-hairline); font: 500 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; color: var(--t5); }
 .dv-cmd pre { margin: 0; padding: 9px 10px; font: 500 var(--kw-fs-meta)/19px 'JetBrains Mono', monospace; color: var(--t1); white-space: pre-wrap; word-break: break-all; }
