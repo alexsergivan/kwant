@@ -271,8 +271,8 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
     });
   };
   const TG_PAGE = '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style><iframe id="app" allow="clipboard-write"></iframe><script>window.__got=[];addEventListener("message",(e)=>__got.push({origin:e.origin,fromApp:e.source===document.getElementById("app").contentWindow,data:e.data}));</script>';
-  const telegram = async (dark) => {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'en-US' });
+  const telegram = async (dark, br = browser) => {
+    const ctx = await br.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'en-US' });
     await serve(ctx);
     await pocket(ctx);
     await ctx.route('https://web.telegram.org/k/**', (r) => r.fulfill({ status: 200, body: TG_PAGE, headers: { 'Content-Type': 'text/html' } }));
@@ -363,6 +363,85 @@ for (const [code, wait] of [['lobby', 'main'], ['wall-live', 'main'], ['made-she
     for (const l of t.log) problems.push(`${file}: ${l}`);
     await t.ctx.close();
   }
+
+  // impl-lin.md "Relay change": a webview that blocks the frame's third-party cookie (iOS, Safari). No cookie ever
+  // reaches or leaves the pocket here; join's `session` key alone keeps the seat across a reload, sent as X-Pocket-Key,
+  // never in a URL, never to the launcher or Telegram.
+  // Two webviews: one that partitions storage but drops the frame's cookie (Safari/iOS WKWebView; Chromium here with
+  // its third-party block off and the route stripping every cookie) keeps the seat across a reload; Chromium's own
+  // default refuses the framed page's storage too, so the key lives in memory and holds the seat for the visit.
+  const keep = await pw.chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args: ['--no-sandbox', '--host-resolver-rules=MAP pocket.localhost 127.0.0.1', '--disable-features=BlockThirdPartyCookies'] });
+  for (const [file, br, stored] of [['launcher-frame-santa-nocookie-390-light', keep, true], ['launcher-frame-santa-nostorage-390-light', browser, false]]) {
+    const t = await telegram(false, br);
+    await t.ctx.clearCookies();
+    const seen = [];
+    await t.ctx.unroute('https://pocket.localhost/**');
+    await t.ctx.route('https://pocket.localhost/**', async (r) => {
+      const u = new URL(r.request().url());
+      const rq = r.request().headers();
+      seen.push({ url: u.href, key: rq['x-pocket-key'] ?? null, cookie: rq.cookie ?? null });
+      // Node's fetch, not route.fetch: Playwright's request context keeps its own cookie jar and would seat us by cookie.
+      const hd = { ...rq };
+      for (const k of ['cookie', 'host', 'origin', 'referer']) delete hd[k];
+      hd.origin = origin;
+      const res = await fetch(`${origin}${u.pathname}${u.search}`, { method: r.request().method(), headers: hd, body: r.request().postDataBuffer() ?? undefined, redirect: 'manual' });
+      const h = {};
+      res.headers.forEach((v, k) => (h[k] = v));
+      delete h['x-frame-options'];
+      delete h['set-cookie'];
+      delete h['content-encoding'];
+      delete h['content-length'];
+      if (h['content-security-policy']) h['content-security-policy'] = h['content-security-policy'].replace("frame-ancestors 'none'", 'frame-ancestors https://web.telegram.org https://kwant.si');
+      seen.at(-1).status = res.status;
+      r.fulfill({ status: res.status, headers: h, body: Buffer.from(await res.arrayBuffer()) });
+    });
+    const start = `k1${b64('pocket.localhost/k7xq2m')}`;
+    const src = `https://kwant.si/tg/?tgWebAppStartParam=${start}${launch({ start })}`;
+    const heard = async () => {
+      const lf = await frameAt(t.page, 'https://kwant.si/tg/');
+      await lf?.evaluate(() => addEventListener('message', (e) => (window.__fromPocket ??= []).push(String(e.data))));
+      return lf;
+    };
+    await t.page.evaluate((x) => (document.getElementById('app').src = x), src);
+    let gf = await frameAt(t.page, 'https://pocket.localhost/p/k7xq2m');
+    let lf = await heard();
+    await gf?.waitForSelector('#s-pin', { timeout: 15000 }).catch(() => problems.push(`${file}: no join form`));
+    await gf?.fill('#s-pin', '1234');
+    await gf?.click('[data-join]');
+    await gf?.waitForSelector('#s-pin', { state: 'detached', timeout: 10000 }).catch(() => problems.push(`${file}: join did not seat`));
+    const key = stored ? (gf ? await gf.evaluate(() => localStorage.getItem('kwnt-pocket-key:k7xq2m')) : null) : 'fakeKey_k7xq2m_0123456789';
+    if (!key) problems.push(`${file}: no key stored after join`);
+    // Within the visit: the next state/action goes with the key, and the box seats it.
+    await t.page.waitForTimeout(2500);
+    const live = seen.filter((x) => /\/api\/pocket\/k7xq2m\/(state|action)/.test(x.url) && x.key === key && x.status < 400);
+    const ws = fake.log.filter((l) => l === 'WSKEY k7xq2m').length;
+    if (!live.length && !ws) problems.push(`${file}: after join nothing went with the key ${JSON.stringify(seen.slice(-4))}`);
+    let fromPocket = (await lf?.evaluate(() => window.__fromPocket ?? [])) ?? [];
+    // Reload: Telegram opens the launcher again; the pocket page starts with no cookie and its stored key.
+    seen.length = 0;
+    await t.page.evaluate(() => (document.getElementById('app').src = 'about:blank'));
+    await t.page.waitForTimeout(200);
+    await t.page.evaluate((x) => (document.getElementById('app').src = x), src);
+    gf = await frameAt(t.page, 'https://pocket.localhost/p/k7xq2m');
+    lf = await heard();
+    await gf?.waitForSelector('.gbtn, main', { timeout: 15000 }).catch(() => {});
+    await t.page.waitForTimeout(800);
+    const again = gf ? await gf.evaluate(() => ({ join: !!document.querySelector('[data-join]'), rejoin: !!document.querySelector('[data-rejoin]'), text: document.body.innerText.slice(0, 200) })) : null;
+    const st = seen.filter((x) => /\/api\/pocket\/k7xq2m\/state/.test(x.url));
+    if (stored) {
+      if (!again || again.join || again.rejoin) problems.push(`${file}: the seat was lost after reload ${JSON.stringify(again)}`);
+      if (!st.length || st.some((x) => x.key !== key || x.status >= 400)) problems.push(`${file}: state without the key ${JSON.stringify(st)}`);
+    } else if (!again || !(again.join || again.rejoin)) problems.push(`${file}: no storage, yet the reload kept a seat ${JSON.stringify(again)}`);
+    if (seen.some((x) => x.cookie)) problems.push(`${file}: a cookie reached the pocket`);
+    await t.page.screenshot({ path: path.join(out, `${file}.png`) });
+    shots++;
+    fromPocket = fromPocket.concat((await lf?.evaluate(() => window.__fromPocket ?? [])) ?? []);
+    const toTg = JSON.stringify(await got(t.page));
+    if (key && (seen.some((x) => x.url.includes(key)) || fromPocket.some((m) => m.includes(key)) || toTg.includes(key))) problems.push(`${file}: the key left the header (URL, launcher or Telegram)`);
+    for (const l of t.log) problems.push(`${file}: ${l}`);
+    await t.ctx.close();
+  }
+  await keep.close();
 
   // The opening state, held: the pocket never answers.
   {

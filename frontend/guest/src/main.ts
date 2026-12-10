@@ -85,6 +85,20 @@ async function main(): Promise<void> {
       tg = undefined;
     }
   }
+  // pocket-telegram relay: framed (kwant.si/tg/ or Telegram Web), the box's cookie may be blocked as third-party, so
+  // join's `session` key is kept and sent instead (tg/key.ts). A top-level page keeps its first-party cookie and loads nothing.
+  let XHR: typeof XMLHttpRequest = w.XMLHttpRequest;
+  if (w.parent !== w) {
+    try {
+      const k = (await import('./tg/key')).keyed(code, store(), env.fetch as never, w.WebSocket, w.XMLHttpRequest, (b) => URL.createObjectURL(b));
+      env.fetch = k.fetch as typeof fetch;
+      env.WebSocket = k.WebSocket;
+      env.img = k.img;
+      XHR = k.XHR ?? XHR;
+    } catch {
+      /* the chunk failed: the cookie alone, as before */
+    }
+  }
   let app: { start(boot: unknown): Promise<void>; wake(): void };
   if (screen !== undefined) {
     const still = w.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -124,7 +138,7 @@ async function main(): Promise<void> {
     } else if (k === 'wall') {
       const { WallApp } = await import('./wall/wall');
       const blobs = { create: (f: Blob) => URL.createObjectURL(f), revoke: (u: string) => URL.revokeObjectURL(u) };
-      app = new WallApp(root, { ...env, XHR: w.XMLHttpRequest, blobs, tg }, code);
+      app = new WallApp(root, { ...env, XHR, blobs, tg }, code);
     } else if (k === 'gather') {
       const { GatherApp } = await import('./gather/app');
       app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array) => w.crypto.getRandomValues(b), tg }, code);

@@ -647,7 +647,9 @@ export class WallApp {
   private photo(id: string, rotate: number, alt: string): HTMLImageElement {
     let img = this.imgs.get(id);
     if (!img) {
-      img = h('img', { src: `${this.api.base}/photo/${encodeURIComponent(id)}`, loading: 'lazy', decoding: 'async', alt: '', class: rotate ? `r${rotate}` : null }) as HTMLImageElement;
+      const src = `${this.api.base}/photo/${encodeURIComponent(id)}`;
+      img = h('img', { src: this.env.img ? null : src, loading: 'lazy', decoding: 'async', alt: '', class: rotate ? `r${rotate}` : null }) as HTMLImageElement;
+      this.env.img?.(img, src);
       this.imgs.set(id, img);
     }
     img.alt = alt;
