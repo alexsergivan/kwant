@@ -365,6 +365,23 @@ async fn the_date_and_state_filters_pick_the_rows() {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q}");
         assert!(r.text.contains(says), "{q}: {}", r.text);
     }
+
+    // A `to` at the edge of the calendar is a plain 400 too, not a dropped connection. The dates
+    // come from chrono itself and the sign is sent as %2B: a bare `+` decodes to a space, which
+    // would fail to parse and pass for the wrong reason ("to must be a date").
+    let ymd = |d: NaiveDate| d.format("%Y-%m-%d").to_string().replace('+', "%2B");
+    let near_min = NaiveDate::MIN + chrono::Duration::days(29);
+    for q in [
+        format!("to={}", ymd(NaiveDate::MAX)),
+        format!("from=2025-10-01&to={}", ymd(NaiveDate::MAX)),
+        format!("to={}", ymd(NaiveDate::MIN)),
+        format!("to={}", ymd(near_min)),
+    ] {
+        assert!(q.contains("%2B262142-12-31") || q.contains("to=-262143-01-"), "{q}");
+        let r = get(&e, &format!("/api/tasks/receipts.csv?{q}")).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q}");
+        assert!(r.text.contains("to is out of range"), "{q}: {}", r.text);
+    }
 }
 
 #[tokio::test]

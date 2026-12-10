@@ -28,6 +28,83 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-0123" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.3</p>
+      <h2>Import your browser's saved passwords</h2>
+    </div>
+    <ul class="flist">
+      <li id="dev-desk-cards" class="span3"><h3>A calmer Dev desk</h3><p>One quiet header, tabs as one control with plain counts, and one main button per card. A change that waits on you has one button: Open the approval.</p></li>
+      <li id="import-passwords" class="span3"><h3>Bring your browser's passwords</h3><p>Saved passwords › Import reads the file Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari exports, right on the page. It shows what it will add, skips logins you already saved, and adds the rest here or to your Bitwarden.</p></li>
+      <li id="fixes-0123" class="span3"><h3>Smaller changes in 0.12.3</h3><p>The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker. Stopping a turn now tells each tool server which calls to cancel before kwant closes it. A task waiting on a hand-off whose bot was removed (for example by undoing a hire) now ends and says why, instead of staying queued. Bot-made pocket apps: one app keeps at most 3 drafts waiting for their check, so a bot drafting in a loop can't hold up others. A slow first load no longer covers a newer bot or team list with "Couldn't load bots" or with an older list. Pip now answers "what was added in X" and "what's new between X and now" with the right versions. In a coding team that follows Framework steps, a new request that names no bot now goes to the team lead, who starts the steps, even without Laya; a bot you name or @mention still gets it. Approving a task is no longer refused because a coding tool rewrote its own files or files your .gitignore ignores; when real work changed after the check, kwant checks the task again by itself and it stays in To review, saying so in one calm line. Everyday questions no specialist fits go to #general's lead when it covers them: no new Concierge bot or Undo card, "Answer generally" names the lead, and no lone "No team" heading. Your own messages show pasted code in a code block with Copy and links you can open, each line keeps its own writing direction, and a long message folds behind Show all.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0122" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.2</p>
+      <h2>A tab bar on your phone, and conversations that name themselves</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="thread-names-itself">Conversations name themselves</h3>
+        <p>A new conversation takes its name from the first thing you write in it, instead of staying "New conversation". A name you gave it yourself stays.</p>
+      </div>
+      <div class="frame">{{shot:v0122-thread-names-itself|kwant on desktop, dark theme, in Trailhead Outfitters. Ann's direct chat shows a Morning stock check reply: "Ridgeline 2P tent: 6 left, about 4 days at this pace, so reorder by Friday. Summit 20 sleeping bag: 31 left, fine through New Year." The panel on the right is open on Side tasks: Direct chat, then "Winter sale subject lines", "Compare our top 3 rain jackets", "Why is checkout slow on phones?" and "Packing list for a 2-night hike". Each one is named from its first message.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="away-p0-honest-sleep">Routines catch up after your computer was off</h3>
+        <p>A routine missed in the last 12 hours runs once when kwant is back, and its History says it ran late and why. An older miss gets a Skipped row with the reason. On a Mac, kwant keeps the computer awake while a bot works or a routine runs.</p>
+      </div>
+      <div class="frame">{{shot:v0122-away-p0-honest-sleep|kwant's Routines settings on desktop, dark theme. "Morning stock check" runs every day at 9:00 AM, Los Angeles time, for Ann in her direct chat. Its History is open: the Dec 8 run finished at 7:43 PM with the note "Ran late: kwant wasn't running at 9:00 (this computer was off or kwant was closed)." The Dec 7 and Dec 6 runs were on time at 9:00 AM.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="new-look-phone-tabs" class="span3"><h3>Tabs on your phone</h3><p>On a phone, a tab bar at the bottom holds Chats, Bots, Needs you, Pinned and More. Needs you carries the only count. + New and search sit in the top bar, next to the pill that shows who's working.</p></li>
+      <li id="fixes-0122" class="span3"><h3>Smaller changes in 0.12.2</h3><p>Create New Team works from the keyboard like every other dialog: focus moves in, Tab stays inside, and Escape closes it. In Dev mode, a project map that can't be drawn no longer also leaves a card in Needs you; the Map tab says so, with Try again. A goal that stops holding now always shows up in its bot's lessons; about one in 2,000 used to be missed. In a Framework team, a message that fails to send gives you back your Fewer steps / All steps pick, like a reply. Proton Bridge and other mail servers on your own computer with their own certificate can now send bot email, not only read it. A local tool server that crashed starts again on the next tool call, instead of its tools failing until the turn ends. If the bot or team list fails to load, the Bots section says so with a Retry button instead of hiding your teams. Typing "approve only if…" at a plan's stop now asks the team for changes with your note, instead of approving and dropping the condition. When you've blocked your kwant bot in Telegram, a stranger's message no longer hides the card's "blocked" warning; it stays until you tap Restart. A reply's mermaid code block shows as a diagram, with Show source and Copy, and TeX formulas between dollar signs show as math. Pressing Done on a sign-in card after the bot stopped waiting now lets the turn it starts hand work on to teammates, like any other reply. When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant says when the browser answers again, or right away when you switch bots to your own Chrome. With the BMad Method, the epic, story and plan files kwant writes now carry BMad's own frontmatter, so BMad's ticket tool reads them instead of refusing them.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0121" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.1</p>
+      <h2>Smaller changes in 0.12.1</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0121" class="span3"><h3>Smaller changes in 0.12.1</h3><p>Pointing at "This Mac" in the dark theme no longer hides its name, and its icon and waiting count are easier to read. A working bot's row in the Sidebar says Working, not "Waiting for you", while one of its results waits for review. In a busy bot-made pocket app, the host's Lock, Reveal and Next no longer get "Lots of taps at once". In Pocket apps › Try as a guest, Tab stays inside the preview instead of moving to the page behind it. Undoing a hire that made a team no longer deletes a lead that already has threads or work; Undo says why and removes nothing. On a Framework, a lead that writes its pick as a heading ("## Path: Fewer steps") now gets the path it picked. A tool server that restarted no longer leaves its tools failing until kwant restarts; kwant reconnects and tries once more. Adding a Composio key no longer asks you to replace it after one refused check; kwant checks once more first. Pocket: Secret Santa, Front desk and Gather cards no longer flip back to an older view after you act. Pocket: progress bars no longer tell screen readers a value over 100% or "NaN". Exporting receipts with a date at the far edge of the calendar gives a plain 'out of range' answer instead of a dropped download. A very long error from a tool no longer slows down every other tool call while kwant checks it for repeats. "New" stickers now go away 14 days after the release that brought them, so a new browser or device no longer shows a month-old "New". The Frameworks card in Settings now finds coding teams made through the API or on another Framework, so it no longer says there are no coding teams. The check on bot-made pocket apps now reads old-style octal escapes the way a browser does, so a phone, text or mail link can't hide behind them. Self-hosted kwant can serve itself over HTTPS: give kwnt serve a domain (or set KWNT_DOMAIN) and it gets a free Let's Encrypt certificate, sends http visitors to https and renews it without a restart; the Linux installer asks for the domain. When a push is waiting on its check card, Needs you says so in one line and points to the card with Open the check, instead of repeating the bot's message. A task's done-check can now name the kind of evidence it needs, like a check's output, so a bot's note can no longer prove the tests pass; only the lead or you can set it. The New channel picker starts with the lead and adds bots by search or team; an empty channel opens on a home with its bots and example starters; the sidebar tip sits under the list; Inbox reads Needs you. When the bot browser is down, a routine it stopped is marked as stopped by the browser, and kwant checks every 30 seconds and says when the browser answers again.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-012" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.0</p>
+      <h2>A tool server can wait up to 30 minutes, and a split in a pocket app names who's still to join</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-012" class="span3"><h3>Smaller changes in 0.12.0</h3><p>Pip answers "what's new in v0.10.5" about 0.10.5; a "v" before the number used to get an answer about your own version. In Dev mode, a semgrep finding no longer holds a push; semgrep is optional, as its check row says. After you open a link with ?theme=, clicking your own theme in Settings › Appearance switches the tab back. A tool server's "Give up after" time can now be up to 30 minutes (was 10), for tools that take long to finish. Pocket: a split names who's still to join, and a ticket you removed no longer comes back on the queue card.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0112" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.11.2</p>
+      <h2>Kwnt's help says kwant and bots, and local Mistral and Gemma models in team chats</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0112" class="span3"><h3>Smaller changes in 0.11.2</h3><p>On a self-hosted server, kwnt --help, kwnt serve --help and kwnt agents --help now say kwant and bots instead of Kwants. A fault in one pocket app's timer no longer stops every other pocket app's timers until kwant restarts. A bot's change to its pocket app no longer goes live by itself after you rolled the app back. Telegram setup says what to do when the token check fails, and the Telegram card tells you when you've blocked your kwant bot and how to fix it. After a restart, a task waiting on a hand-off whose bot was deleted ends and says why, instead of staying queued. In Dev mode, the Map tab hides on a server older than the app, instead of offering a Draw button that can't work. Local Mistral, Devstral and Gemma models on vLLM, llama.cpp or LM Studio no longer fail with HTTP 400 in team chats. Esc closes a pocket app's Share sheet even after you change the invite message.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-0111" class="fgroup">
   <div class="wrap">
     <div class="section-head">
