@@ -55,8 +55,11 @@ async fn a_hand_off_after_a_step_in_a_chat_nobody_asked_in_never_carries_the_res
     let a_name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
     let b_name = env.state.db.get_kwant(&env.b).await.unwrap().unwrap().name;
 
-    // The resumed turn's prompt quotes the step's reason, so the reason says what that turn replies
-    let after_done = format!("Signed in, thanks.\n\n@{b_name}, please upload and publish NO_ASK_HANDOFF_E10 now.");
+    // The resumed turn's prompt quotes the step's reason, so the reason says what that turn replies.
+    // The @mention stands on a line of its own, so `handoff_title` has nothing to name the task
+    // after and the title comes from what was asked in the chat (`first_line(user_prompt)`, where
+    // the resume prompt leaked); "@B, please …" on one line would title it "Please …" instead.
+    let after_done = format!("Signed in, thanks.\n\n@{b_name}\nPlease upload and publish NO_ASK_HANDOFF_E10 now.");
     let reason = format!(
         "Please sign in to RSS.com. REPLYTEXT:{}",
         base64::engine::general_purpose::STANDARD.encode(after_done.as_bytes())
