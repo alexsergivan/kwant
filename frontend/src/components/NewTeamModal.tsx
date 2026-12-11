@@ -3,6 +3,7 @@ import { TeamRepoDevLine } from './TeamRepoDevLine';
 import { X, Users, AlertCircle, Folder, GitBranch, FolderSearch } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { Kwant, Team } from './Sidebar';
+import { RetryLine, useRetryFocus } from './Sidebar';
 import { FolderBrowserModal } from './FolderBrowserModal';
 import { playSfx } from '../audio/chiptune';
 import { ReadyTeamsTiles, SuggestMembersButton } from './ReadyTeamsEntry';
@@ -23,6 +24,10 @@ export interface NewTeamModalProps {
     icon?: string;
   }) => Promise<void> | void;
   onTeamCreated?: (team: Team) => void;
+  /** The bot list failed to load (first-load-retry): the members list says so with Retry, never "No bots to add yet." */
+  kwantsFailed?: boolean;
+  kwantsRetrying?: boolean;
+  onRetryKwants?: () => void;
 }
 
 export const NewTeamModal: React.FC<NewTeamModalProps> = ({
@@ -31,6 +36,9 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
   kwants,
   onCreateTeam,
   onTeamCreated,
+  kwantsFailed = false,
+  kwantsRetrying = false,
+  onRetryKwants,
 }) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -45,6 +53,8 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   // While the preview sheet is open the dialog hides but stays mounted, so Esc there returns the fields.
   const [hidden, setHidden] = useState(false);
+  // After a Retry that loads the bots, focus goes on to the Team lead picker instead of dropping to the page.
+  const retryKwantsRef = useRetryFocus(kwantsFailed, '[data-new-team-lead]', 'body');
 
   const handleBrowseFolder = async () => {
     playSfx('click');
@@ -475,6 +485,7 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
             <select
               value={leadKwantId}
               onChange={handleLeadChange}
+              data-new-team-lead
               className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
             >
               {kwants.map((k) => (
@@ -535,7 +546,12 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
                   </div>
                 );
               })}
-              {kwants.length === 0 && (
+              {kwants.length === 0 && kwantsFailed && (
+                <div className="p-1.5 text-center">
+                  <RetryLine what="bots" data-bots-failed buttonRef={retryKwantsRef} retrying={kwantsRetrying} onRetry={onRetryKwants} />
+                </div>
+              )}
+              {kwants.length === 0 && !kwantsFailed && (
                 <div className="p-3 text-center text-meta text-zinc-500">
                   No bots to add yet.
                 </div>
