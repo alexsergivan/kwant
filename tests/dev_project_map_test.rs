@@ -906,6 +906,166 @@ fn each_copy_failure_gets_its_line() {
     }
 }
 
+// project-map-copy-sweep --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_copy_sweep_deletes_only_copies_no_watched_project_links() {
+    let _one = INDICATORS.lock().await;
+    let w = World::new("you/swept").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    upstream(&w.tmp(), "indicators", None, &[]);
+    drawn(&w).await;
+
+    // A linked copy, and a linked local folder beside the project (never under linked/)
+    assert_eq!(w.add(json!({"link_id": "indicators"}), None).await.0, StatusCode::OK);
+    let engine = w.tmp().join("engine-core");
+    write(&engine, "src/lib.rs", "pub fn core() {}\n");
+    assert_eq!(w.add(json!({"link_id": "engine-core"}), None).await.0, StatusCode::OK);
+    let rows = w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap();
+    let copy = std::path::PathBuf::from(&rows.iter().find(|r| r.id == "indicators").unwrap().path);
+    let copy_name = copy.file_name().unwrap().to_str().unwrap().to_string();
+    let root = copy.parent().unwrap().to_path_buf();
+
+    // What nothing links: a copy left behind (with its note), a note alone, a crash's half copy
+    write(&root.join("old-0123abcd"), "src/lib.rs", "pub fn old() {}\n");
+    std::fs::write(root.join("old-0123abcd.source.json"), "{}").unwrap();
+    std::fs::write(root.join("gone-89abcdef.source.json"), "{}").unwrap();
+    let crashed = ".crashed-00000000.part-0f0f";
+    write(&root.join(crashed), ".git/HEAD", "ref: refs/heads/main\n");
+    // A half copy too new to be a leftover, and a copy an Add is making right now
+    let fresh = ".fresh-11111111.part-1e1e";
+    write(&root.join(fresh), ".git/HEAD", "ref: refs/heads/main\n");
+    let busy = "busy-22222222";
+    let held = kwnt::server::dev::git::linked_lock(&kwnt::server::dev::git::linked_root(&w.state.config.data_dir, space.as_str()).join(busy)).await;
+    write(&root.join(busy), "src/lib.rs", "pub fn busy() {}\n");
+    // Something kwant never makes there: left alone
+    std::fs::write(root.join(".keep"), "").unwrap();
+
+    // Outside linked/: what symlinks inside it point at, never followed
+    let outside = w.tmp().join("outside");
+    write(&outside, "keep.txt", "keep\n");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("escape-33333333")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("old-0123abcd/out")).unwrap();
+        // The half copy is older than the grace
+        let old = std::time::SystemTime::now() - linked::PART_GRACE - std::time::Duration::from_secs(60);
+        std::fs::File::open(root.join(crashed)).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+    }
+
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    let mut removed = vec![crashed, "gone-89abcdef.source.json", "old-0123abcd", "old-0123abcd.source.json"];
+    if cfg!(unix) {
+        removed.push("escape-33333333");
+    } else {
+        removed.retain(|n| *n != crashed);
+    }
+    removed.sort();
+    assert_eq!(swept.removed, removed);
+    let mut busy_now = vec![busy.to_string(), fresh.to_string()];
+    if !cfg!(unix) {
+        busy_now.push(crashed.to_string());
+    }
+    busy_now.sort();
+    assert_eq!(swept.busy, busy_now);
+    for gone in &removed {
+        assert!(std::fs::symlink_metadata(root.join(gone)).is_err(), "{gone} deleted");
+    }
+    // Kept: the linked copy and its note, the half copy, the folder being copied, the local folder
+    assert!(copy.join("src/lib.rs").is_file() && linked::source_file(&copy).is_file());
+    assert!(root.join(fresh).is_dir() && root.join(busy).join("src/lib.rs").is_file() && root.join(".keep").is_file());
+    assert!(engine.join("src/lib.rs").is_file());
+    assert_eq!(std::fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep\n", "a symlink's target is untouched");
+    let mut dirs = w.turn_dirs().await;
+    dirs.sort();
+    let mut want = vec![copy.clone(), engine.clone()];
+    want.sort();
+    assert_eq!(dirs, want, "turns still get both");
+    assert_eq!(w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap().len(), 2);
+
+    // Once the Add is done, its folder is just another copy nothing links
+    drop(held);
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!(swept.removed, vec![busy.to_string()]);
+    assert!(!root.join(busy).exists());
+
+    // The project removed: its copy and that row go; the local folder's row and folder stay
+    assert!(w.state.db.delete_dev_repo(space.as_str(), &w.key).await.unwrap());
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!(swept.removed, vec![copy_name.clone(), format!("{copy_name}.source.json")]);
+    assert!(!copy.exists());
+    let left = w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap();
+    assert_eq!(left.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["engine-core"]);
+    assert!(engine.join("src/lib.rs").is_file());
+    assert_eq!(linked::sweep_copies(&w.state, &space).await.removed, Vec::<String>::new(), "nothing more to do");
+}
+
+// linked-copy-safe-swap ---------------------------------------------------------------------------
+
+/// A crash between a swap's two renames leaves the linked copy only as `.<folder>.old-<id>`: the
+/// sweep puts it back (whatever its age), while a replaced copy left beside a copy that is there
+/// is deleted like a half copy, and one whose folder an Add holds waits.
+#[tokio::test]
+async fn the_copy_sweep_puts_back_a_copy_a_crash_left_moved_aside() {
+    let _one = INDICATORS.lock().await;
+    let w = World::new("you/swapped").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    upstream(&w.tmp(), "indicators", None, &[]);
+    drawn(&w).await;
+    assert_eq!(w.add(json!({"link_id": "indicators"}), None).await.0, StatusCode::OK);
+    let rows = w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap();
+    let copy = std::path::PathBuf::from(&rows.iter().find(|r| r.id == "indicators").unwrap().path);
+    let copy_name = copy.file_name().unwrap().to_str().unwrap().to_string();
+    let root = copy.parent().unwrap().to_path_buf();
+    let readme = std::fs::read(copy.join("README.md")).unwrap();
+
+    // The crash: the copy moved aside, the new one never renamed in
+    let aside = format!(".{copy_name}.old-0a0a");
+    std::fs::rename(&copy, root.join(&aside)).unwrap();
+    assert!(w.turn_dirs().await.is_empty(), "no copy, so turns don't get it");
+
+    // While an Add or refresh of it holds the folder, the sweep leaves it
+    let held = kwnt::server::dev::git::linked_lock(&kwnt::server::dev::git::linked_root(&w.state.config.data_dir, space.as_str()).join(&copy_name)).await;
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!((swept.busy.clone(), swept.restored.clone()), (vec![aside.clone()], vec![]));
+    assert!(root.join(&aside).is_dir() && !copy.exists());
+    drop(held);
+
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!(swept.restored, vec![aside.clone()]);
+    assert_eq!(swept.removed, Vec::<String>::new());
+    assert_eq!(std::fs::read(copy.join("README.md")).unwrap(), readme, "the same copy, back in place");
+    assert!(!root.join(&aside).exists());
+    assert_eq!(w.turn_dirs().await, vec![copy.clone()], "turns get it again");
+
+    // A replaced copy whose delete failed, beside the copy: deleted once past the grace, copy kept
+    let left = format!(".{copy_name}.old-1b1b");
+    write(&root.join(&left), "README.md", "older\n");
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!((swept.busy.clone(), swept.restored.clone()), (vec![left.clone()], vec![]), "too new");
+    #[cfg(unix)]
+    {
+        let old = std::time::SystemTime::now() - linked::PART_GRACE - std::time::Duration::from_secs(60);
+        std::fs::File::open(root.join(&left)).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        let swept = linked::sweep_copies(&w.state, &space).await;
+        assert_eq!(swept.removed, vec![left.clone()]);
+        assert!(!root.join(&left).exists());
+    }
+    assert_eq!(std::fs::read(copy.join("README.md")).unwrap(), readme);
+
+    // Two moved aside and no copy: which one is the copy can't be told, so neither is put back
+    let two = [format!(".{copy_name}.old-2c2c"), format!(".{copy_name}.old-3d3d")];
+    std::fs::remove_dir_all(&copy).unwrap();
+    for n in &two {
+        write(&root.join(n), "README.md", "either\n");
+    }
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!(swept.restored, Vec::<String>::new());
+    assert!(!copy.exists() && two.iter().all(|n| root.join(n).is_dir()));
+}
+
 // project-map-copy-refresh ------------------------------------------------------------------------
 
 /// Every file under `dir` (`.git` too) with its bytes.
