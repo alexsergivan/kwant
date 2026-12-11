@@ -110,8 +110,9 @@ test('Inbox › New, wide: 392px queue, item pane with the first review selected
   // 0.9.5 F: two sections; rows keep the server's group order inside them.
   assert.deepEqual([...d.querySelectorAll('[data-section]')].map((n) => n.getAttribute('data-section')), ['needs', 'done']);
   const groupsIn = (k) => [...new Set([...d.querySelectorAll(`[data-section="${k}"] [data-group]`)].map((n) => n.getAttribute('data-group')))];
-  assert.deepEqual(groupsIn('needs'), ['waiting_on_you', 'failed_or_stuck']);
-  assert.deepEqual(groupsIn('done'), ['to_review', 'finished']);
+  // E1 (new-look-needs-you): reviews wait on you too, so they close the Needs you list; Done is what finished.
+  assert.deepEqual(groupsIn('needs'), ['waiting_on_you', 'failed_or_stuck', 'to_review']);
+  assert.deepEqual(groupsIn('done'), ['finished']);
   const card = d.querySelector('[data-batch-card]');
   assert.ok(card);
   assert.match(d.querySelector('[data-approve-all]').textContent, /Approve all 5/);
@@ -242,7 +243,8 @@ test('Oleks 10:54: while it is checked again the item stays in Review, out of Ne
   const d = wide();
   const row = rowOf(d, item.id);
   assert.equal(row.getAttribute('data-group'), 'to_review', 'where the server has it');
-  assert.equal(row.closest('[data-section="needs"]'), null, 'not under Needs you');
+  // new-look-needs-you E1: reviews sit at the end of the Needs you list, so the group (not the section) says it was not moved to Failed or stuck.
+  assert.notEqual(row.getAttribute('data-group'), 'failed_or_stuck', 'not moved to Needs you');
   assert.match(row.querySelector('[data-row-rechecking]').textContent, /^Checking again$/);
   assert.equal(row.querySelector('[data-check-again]'), null);
   assert.equal(row.querySelector('[data-inline-approve]'), null);
