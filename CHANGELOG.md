@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- A task with more than 20 checks still shows its "N of M checks passed" proof in chat (the newest 20 are listed)
+
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.

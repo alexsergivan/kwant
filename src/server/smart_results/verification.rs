@@ -17,9 +17,9 @@ const MAX_TEXT: usize = 300;
 const MAX_LABEL: usize = 120;
 
 /// The verification block for a message whose `meta` is a task report
-/// (`{"kind": "mission", "task_id": ...}`) and whose task has 1 to 20 outcome checks; `None` for
-/// every other message (including a plain mission-chat line). A database error just means no
-/// block.
+/// (`{"kind": "mission", "task_id": ...}`) and whose task has at least one outcome check (the
+/// newest 20 are listed, the summary counts them all); `None` for every other message (including a
+/// plain mission-chat line). A database error just means no block.
 pub async fn candidate(conn: &mut SqliteConnection, extra: &MessageExtra) -> Option<Block> {
     let meta = extra.meta.as_ref()?;
     if meta.get("kind").and_then(|v| v.as_str()) != Some("mission") {
@@ -48,12 +48,16 @@ pub async fn candidate(conn: &mut SqliteConnection, extra: &MessageExtra) -> Opt
     from_rows(task_id, &title, &rows)
 }
 
-/// The block for `rows`, or `None` when there are none or more than 20.
+/// The block for `rows` (oldest first), or `None` when there are none. `passed` and the total count
+/// every row, so "N of M" stays true; `checks` lists only the newest `MAX_CHECKS` (the contract's
+/// cap), oldest first, and the summary says so when some were left out.
 pub(super) fn from_rows(task_id: &str, title: &str, rows: &[OutcomeCheck]) -> Option<Block> {
-    if rows.is_empty() || rows.len() > MAX_CHECKS {
+    if rows.is_empty() {
         return None;
     }
-    let checks: Vec<Check> = rows
+    let passed = rows.iter().filter(|c| status(&c.status) == "passed").count();
+    let shown = &rows[rows.len().saturating_sub(MAX_CHECKS)..];
+    let checks: Vec<Check> = shown
         .iter()
         .map(|c| Check {
             id: c.id.clone(),
@@ -64,14 +68,17 @@ pub(super) fn from_rows(task_id: &str, title: &str, rows: &[OutcomeCheck]) -> Op
             checked_at: c.finished_at.map(|t| t.to_rfc3339()),
         })
         .collect();
-    let passed = checks.iter().filter(|c| c.status == "passed").count();
+    let mut summary = format!("{passed} of {} checks passed", rows.len());
+    if shown.len() < rows.len() {
+        summary.push_str(&format!(" (newest {} shown)", shown.len()));
+    }
     Some(Block::Verification(Verification {
         id: "b0".into(),
         title: None,
         source: Source::slot(),
         provenance: Provenance::kwant_data(format!("task:{task_id}")),
         target: VerificationTarget { kind: "task".into(), id: task_id.into(), title: safe(title, MAX_TEXT) },
-        summary: format!("{passed} of {} checks passed", checks.len()),
+        summary,
         checks,
     }))
 }
@@ -113,4 +120,75 @@ pub(super) fn safe(text: &str, max: usize) -> String {
     let mut out: String = cleaned.chars().take(max.saturating_sub(1)).collect();
     out.push('\u{2026}');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn check(n: usize, status: &str) -> OutcomeCheck {
+        OutcomeCheck {
+            id: format!("c{n}"),
+            task_id: "t1".into(),
+            kind: "command".into(),
+            spec: "{}".into(),
+            required: true,
+            approved: true,
+            status: status.into(),
+            output_excerpt: None,
+            checked_by: Some("kwant".into()),
+            requested_by: "person".into(),
+            approved_by: Some("person".into()),
+            evidence_id: None,
+            created_at: Utc::now(),
+            started_at: None,
+            finished_at: Some(Utc::now()),
+            waiting_since: None,
+            next_run_at: None,
+            wait_until: None,
+            runs: 0,
+            wait_round: 0,
+            timed_out_at: None,
+        }
+    }
+
+    /// Rows numbered from 1, oldest first: `passed` passed ones, then `failed` failed ones.
+    fn rows(passed: usize, failed: usize) -> Vec<OutcomeCheck> {
+        (1..=passed + failed).map(|n| check(n, if n <= passed { "passed" } else { "failed" })).collect()
+    }
+
+    fn verification(block: Option<Block>) -> Verification {
+        match block.expect("a task with checks carries its proof") {
+            Block::Verification(v) => v,
+            _ => panic!("expected a Verification block"),
+        }
+    }
+
+    #[test]
+    fn a_task_with_more_than_20_checks_still_shows_its_proof() {
+        let rows = rows(15, 6);
+        assert_eq!(rows.len(), 21);
+        let v = verification(from_rows("t1", "Ship it", &rows));
+        assert_eq!(v.summary, "15 of 21 checks passed (newest 20 shown)", "the summary counts every check");
+        assert_eq!(v.checks.len(), MAX_CHECKS, "the list stays within the contract's 20");
+        assert_eq!(v.checks[0].id, "c2", "only the oldest check is left out");
+        assert_eq!(v.checks[19].id, "c21", "the newest check is listed last");
+        assert_eq!(v.checks.iter().filter(|c| c.status == "failed").count(), 6);
+    }
+
+    #[test]
+    fn a_task_with_up_to_20_checks_is_unchanged() {
+        let v = verification(from_rows("t1", "Ship it", &rows(2, 1)));
+        assert_eq!(v.summary, "2 of 3 checks passed");
+        assert_eq!(v.checks.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1", "c2", "c3"]);
+        let v = verification(from_rows("t1", "Ship it", &rows(20, 0)));
+        assert_eq!(v.summary, "20 of 20 checks passed");
+        assert_eq!(v.checks.len(), 20);
+    }
+
+    #[test]
+    fn a_task_with_no_checks_has_no_block() {
+        assert!(from_rows("t1", "Ship it", &[]).is_none());
+    }
 }
