@@ -3,6 +3,7 @@ import { Award, ArrowDown, ArrowUp, ChevronsUpDown, MessageSquare, Minus, Plus }
 import { ColumnRole, ComparisonBlock, Sort, nextSort, plainText, sortRows } from '../../smartResults';
 import type { RendererProps } from './registry';
 import { Sticker } from '../Sticker';
+import { buttonClass } from '../Button';
 
 // Pros and cons cells: split on ";", "•", "·" or a line break, else on commas when every part is short.
 export function shortList(text: string): string[] | null {
@@ -91,14 +92,14 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                       <button
                         type="button"
                         onClick={() => applySort(nextSort(sort, j))}
-                        className={`group font-semibold ${ROLE_TINT[col.role] ?? 'text-zinc-200'} hover:text-zinc-50 focus-visible:outline-none after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-sky-500/70`}
+                        className={`group font-semibold ${ROLE_TINT[col.role] ?? 'text-zinc-200'} hover:text-zinc-50 focus-visible:outline-none after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-focus`}
                       >
                         {head[j]}
                         {/* Zero width: the icon sits in the cell's padding, so headers don't widen. */}
                         <span className="inline-block w-0 align-[-1px]" aria-hidden="true">
                           <Icon
                             size={10}
-                            className={`ml-1 ${dir ? 'text-sky-400' : 'text-zinc-400 group-hover:text-zinc-200 group-focus-visible:text-zinc-400'}`}
+                            className={`ml-1 ${dir ? 'text-accent' : 'text-zinc-400 group-hover:text-zinc-200 group-focus-visible:text-zinc-400'}`}
                           />
                         </span>
                       </button>
@@ -115,12 +116,12 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                   <tr
                     key={row.id}
                     data-pick={picked ? '' : undefined}
-                    className={`group/row transition-colors ${picked ? 'bg-sky-500/[0.07] hover:bg-sky-500/10' : 'hover:bg-zinc-800/40'}`}
+                    className={`group/row transition-colors motion-reduce:transition-none ${picked ? 'bg-accent/[0.07] hover:bg-accent/10' : 'hover:bg-ink/[0.04]'}`}
                   >
                     {block.columns.map((col, j) => (
                       <td
                         key={col.key}
-                        className={`px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top ${picked && j === 0 ? 'shadow-[inset_2px_0_0_0_theme(colors.sky.400)]' : ''} ${j === block.columns.length - 1 ? 'relative' : ''}`}
+                        className={`px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top ${picked && j === 0 ? 'shadow-[inset_2px_0_0_0_rgb(var(--kw-accent-rgb))]' : ''} ${j === block.columns.length - 1 ? 'relative' : ''}`}
                       >
                         {j === block.columns.length - 1 && (
                           // Over the cell's corner, shown on row hover or focus: the table keeps its size.
@@ -129,9 +130,9 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                             onClick={() => askRow(i)}
                             aria-label={`Ask about ${plainText(row.cells[0])}`}
                             title="Ask about this (fills in the message box, sends nothing)"
-                            className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md border border-zinc-700 bg-zinc-900 text-zinc-400 opacity-0 hover:text-zinc-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70 group-hover/row:opacity-100 [@media(hover:none)]:hidden"
+                            className={`${buttonClass({ variant: 'quiet', edge: true, size: 'sm', icon: true })} absolute right-1 top-1 bg-surface-raised opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:hidden`}
                           >
-                            <MessageSquare size={12} />
+                            <MessageSquare size={14} aria-hidden="true" />
                           </button>
                         )}
                         {picked && j === 0 ? (
@@ -169,7 +170,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
               const [c, d] = e.target.value.split(':');
               applySort(e.target.value ? { col: Number(c), dir: d as Sort['dir'] } : null);
             }}
-            className="h-8 min-w-0 flex-1 truncate rounded-lg border border-zinc-800 bg-zinc-900 px-2 text-meta text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+            className="min-h-11 min-w-0 flex-1 truncate rounded-lg border border-hairline-strong bg-surface-raised px-2 text-ui text-zinc-200 kw-focus"
           >
             <option value="">Reply order</option>
             {block.columns.map((col, j) => (
@@ -192,7 +193,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
               <li
                 key={row.id}
                 data-pick={picked ? '' : undefined}
-                className={`relative rounded-xl border px-3 py-2.5 text-meta ${picked ? 'border-sky-500/40 bg-sky-500/[0.07]' : 'border-zinc-800 bg-zinc-900/60'}`}
+                className={`kw-card relative px-3 py-2.5 text-meta ${picked ? 'border-accent/40 bg-accent/[0.07]' : ''}`}
               >
                 {picked && (
                   // The wrapper places it (spec S2: top -8, right -6); .kw-sticker keeps its own position: relative.
@@ -216,7 +217,7 @@ export const Comparison: React.FC<RendererProps<ComparisonBlock>> = ({ block, re
                 <button
                   type="button"
                   onClick={() => askRow(i)}
-                  className="-mx-1 mt-1.5 flex items-center gap-1.5 rounded-md px-1 py-1 text-meta text-zinc-400 hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+                  className={`${buttonClass({ variant: 'quiet', size: 'sm' })} -mx-2.5 mt-1 text-zinc-400`}
                 >
                   <MessageSquare size={12} aria-hidden="true" />
                   Ask about this

@@ -14,6 +14,10 @@
 //! file `<folder>.source.json` beside it keeps where it came from. Remove deletes that copy, and
 //! only a folder directly in that `linked` folder.
 //!
+//! project-map-copy-refresh: the person's Redraw fetches each such copy again before the drawing
+//! turn starts ([`refresh_copies`]); a copy that can't be refreshed stays as it was and the map says
+//! so in one `stale_line`. Local folders are never touched.
+//!
 //! Bots only read linked folders in B2a: Claude Code gets `--add-dir` for each and kwant's tool
 //! checks refuse any write there ([`crate::mcp::builtin_tools::linked_call`]); Codex is told
 //! they're read-only and its sandbox keeps writes in its own folder. Writing there needs its own
@@ -30,10 +34,13 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// Folders one project may link.
 pub const MAX_LINKED: usize = 8;
@@ -68,6 +75,8 @@ pub const TOO_SLOW: &str = "Copying that repo took more than 2 minutes, so kwant
 pub const REPO_NOT_FOUND: &str = "There's no repo at that address.";
 pub const REPO_LINKED_ALREADY: &str = "That repo is linked already.";
 pub const COPY_FAILED: &str = "kwant couldn't copy that repo. Try again.";
+/// A copy a Redraw's refresh didn't start because [`REFRESH_BUDGET`] was used up.
+pub const OUT_OF_TIME: &str = "kwant ran out of time before getting to it. Redraw the map to try again.";
 
 /// What a ref that isn't in the repo (or isn't a name git takes) says.
 pub fn ref_line(r: &str) -> String {
@@ -431,8 +440,12 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
         let mut f = json!({"id": r.id, "name": name, "path": shown_path, "kind": "linked",
             "added_at": r.added_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "added_by": r.added_by, "exists": there});
         if let Some(s) = &source {
-            // A copy kwant made of a git repo link: where it came from
-            f["repo"] = json!({"url": s["url"], "ref": s["ref"]});
+            // A copy kwant made of a git repo link: where it came from, and from when
+            let from = copy_from(s, r.added_at);
+            f["repo"] = json!({"url": s["url"], "ref": s["ref"], "refreshed_at": from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)});
+            if let Some(why) = s.pointer("/refresh_failed/line").and_then(Value::as_str) {
+                f["repo"]["stale_line"] = json!(stale_line(why));
+            }
         }
         if !there {
             f["missing_why"] = json!(missing_line(&shown_path));
@@ -520,6 +533,166 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
         l["can_add"] = json!(can_add);
         l["why_not"] = why_not;
     }
+}
+
+// Refresh on Redraw (project-map-copy-refresh) ----------------------------------------------------
+
+/// The longest failure line a side note keeps.
+const MAX_LINE: usize = 300;
+
+/// How long one Redraw's refresh may take in total before it starts no more copies, so the
+/// refresh and the drawing turn (`TURN_TIMEOUT`, 15 min) stay inside `RETAKE_AFTER` (20 min). A
+/// copy already being fetched when it runs out still finishes, within [`git::CLONE_TIMEOUT`].
+pub const REFRESH_BUDGET: Duration = Duration::from_secs(4 * 60);
+
+/// When copy note `note` was last fetched: its `refreshed_at`, else when it was added.
+fn copy_from(note: &Value, added_at: DateTime<Utc>) -> DateTime<Utc> {
+    note["refreshed_at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map_or(added_at, |t| t.with_timezone(&Utc))
+}
+
+/// What a copy whose last refresh failed says: `why` is that refresh's [`clone_line`] (or
+/// [`clone_of`]'s refusal), kept whole. No date: the Map tab shows `refreshed_at` in the device's clock.
+pub fn stale_line(why: &str) -> String {
+    let why = why.trim();
+    let stop = if why.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("Couldn't refresh this copy, so the map still uses the older one. {why}{stop}")
+}
+
+/// Per project `(space, repo key)`: whether its copies are being refreshed now, and how many
+/// refreshes of them have ended since kwant started.
+type Refreshes = HashMap<(String, String), (bool, usize)>;
+static REFRESHES: LazyLock<Mutex<Refreshes>> = LazyLock::new(Default::default);
+
+fn refreshes() -> std::sync::MutexGuard<'static, Refreshes> {
+    REFRESHES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How many refreshes of project `key`'s copies have ended since kwant started (tests wait on it).
+pub fn refreshes_ended(space: &str, key: &str) -> usize {
+    refreshes().get(&(space.to_string(), key.to_string())).map_or(0, |e| e.1)
+}
+
+/// Marks a project's refresh ended, even when its task stops early.
+struct Running(String, String);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut r = refreshes();
+        let e = r.entry((std::mem::take(&mut self.0), std::mem::take(&mut self.1))).or_default();
+        e.0 = false;
+        e.1 += 1;
+    }
+}
+
+/// Writes `change` into copy `dest`'s side note.
+async fn note_change(dest: &Path, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let mut note = read_source(dest).unwrap_or_else(|| json!({}));
+    let Some(fields) = note.as_object_mut() else { return };
+    change(fields);
+    if let Err(e) = tokio::fs::write(source_file(dest), note.to_string()).await {
+        tracing::warn!("dev: could not write a linked copy's note: {}", e.kind());
+    }
+}
+
+/// The person's Redraw of project `key`, before its drawing turn starts: each folder in
+/// `linked_now` that is a copy kwant made of a `git_repo` link is fetched again, one after
+/// another, as Add fetched it: under the copy's own lock (the one Add and Remove take), with the
+/// address and ref worked out again from the map's link by [`clone_of`] and every check of
+/// [`git::clone_linked`]. A whole new copy replaces the old one only once it is complete, so a
+/// failed refresh leaves the old copy as it was. The side note gets `refreshed_at`, or
+/// `refresh_failed {at, line}` (cleared by the next refresh that works). Local folders are never
+/// touched. A refresh of the same project already running makes this one do nothing. Once
+/// [`REFRESH_BUDGET`] is used up, copies not yet started keep their old copy and get
+/// `refresh_failed` with [`OUT_OF_TIME`]. Returns how many copies it tried.
+pub async fn refresh_copies(state: &AppState, space: &SpaceId, key: &str, linked_now: &[(String, PathBuf)]) -> usize {
+    refresh_copies_within(state, space, key, linked_now, REFRESH_BUDGET).await
+}
+
+/// [`refresh_copies`] with a total time `budget` (tests pass a short one).
+#[doc(hidden)]
+pub async fn refresh_copies_within(state: &AppState, space: &SpaceId, key: &str, linked_now: &[(String, PathBuf)], budget: Duration) -> usize {
+    let sp = space.as_str();
+    {
+        let mut r = refreshes();
+        let e = r.entry((sp.to_string(), key.to_string())).or_default();
+        if e.0 {
+            return 0;
+        }
+        e.0 = true;
+    }
+    let _running = Running(sp.to_string(), key.to_string());
+    let started = Utc::now();
+    let clock = Instant::now();
+    let data_dir = state.config.data_dir.clone();
+    let copies: Vec<&(String, PathBuf)> = linked_now.iter().filter(|(_, p)| git::is_linked_clone(&data_dir, sp, p)).collect();
+    if copies.is_empty() {
+        return 0;
+    }
+    let stored = match state.db.project_map(sp, key).await {
+        Ok(m) => m.and_then(|m| m.map).and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null),
+        Err(e) => {
+            tracing::warn!(repo = %key, error = %e, "dev: could not read the map to refresh its repo copies");
+            return 0;
+        }
+    };
+    let links: Vec<&Value> = stored.pointer("/deps/links").and_then(Value::as_array).map(|ls| ls.iter().filter(|l| l["kind"] == "git_repo").collect()).unwrap_or_default();
+    let mut tried = 0;
+    for (id, path) in copies {
+        let Some(link_id) = read_source(path).and_then(|n| n["link_id"].as_str().map(str::to_string)) else { continue };
+        let Some(link) = links.iter().find(|l| l["id"] == link_id.as_str()) else {
+            // The map no longer has the link it was copied from: left as it is
+            tracing::info!(repo = %key, folder = %id, "dev: a repo copy's link is no longer on the map; not refreshed");
+            continue;
+        };
+        let plan = clone_of(&data_dir, sp, key, link);
+        // A link whose address or ref changed since Add names another folder: this copy isn't its
+        if matches!(&plan, Ok(c) if c.dest.file_name() != path.file_name()) {
+            continue;
+        }
+        let lock_at = plan.as_ref().map_or_else(|_| path.clone(), |c| c.dest.clone());
+        let _one = git::linked_lock(&lock_at).await;
+        // Removed (or Removed and added again, or refreshed) while this waited: nothing to do
+        let still_linked = state.db.linked_folders(sp, key).await.is_ok_and(|rows| rows.iter().any(|r| r.id == *id && is_copy_at(&data_dir, sp, r, path)));
+        let Some(note) = read_source(path).filter(|_| still_linked && path.is_dir()) else { continue };
+        if note["refreshed_at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t >= started) {
+            continue;
+        }
+        if clock.elapsed() >= budget {
+            // Out of time: this copy isn't started, keeps its old copy, and the map says why
+            tracing::info!(repo = %key, folder = %id, "dev: a repo copy was not refreshed; the refresh ran out of time");
+            let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            note_change(path, |n| {
+                n.insert("refresh_failed".into(), json!({"at": at, "line": OUT_OF_TIME}));
+            })
+            .await;
+            continue;
+        }
+        tried += 1;
+        let done = match plan {
+            Ok(c) => git::clone_linked(&c.dest, &c.url, c.git_ref.as_deref(), crate::server::dev::mirror_cap()).await.map_err(|e| clone_line(e, c.git_ref.as_deref())),
+            Err(line) => Err(line),
+        };
+        let at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        match done {
+            Ok(()) => {
+                tracing::info!(repo = %key, folder = %id, "dev: refreshed a repo copy before a map drawing");
+                note_change(path, |n| {
+                    n.insert("refreshed_at".into(), json!(at));
+                    n.remove("refresh_failed");
+                })
+                .await;
+            }
+            Err(line) => {
+                tracing::info!(repo = %key, folder = %id, why = %line, "dev: a repo copy could not be refreshed; the old copy stays");
+                let line: String = line.chars().filter(|c| !c.is_control()).take(MAX_LINE).collect();
+                note_change(path, |n| {
+                    n.insert("refresh_failed".into(), json!({"at": at, "line": line}));
+                })
+                .await;
+            }
+        }
+    }
+    tried
 }
 
 // Routes ------------------------------------------------------------------------------------------
