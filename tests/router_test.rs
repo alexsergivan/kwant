@@ -843,6 +843,65 @@ fn a_bot_named_art_doesnt_get_design_work_by_its_name() {
 }
 
 #[test]
+fn effort_reads_italian_and_german() {
+    use kwnt::router::fallback::{blend_effort, follow_up_effort, heuristic_effort};
+    for prompt in [
+        "Progetta l'architettura del nuovo servizio di pagamento",
+        "Trova la causa principale degli errori di ieri sul server",
+        "Entwirf die Architektur für den neuen Zahlungsdienst",
+        "Finde eine Sicherheitslücke im Login und erkläre sie",
+        // Not the Italian "non"
+        "Design a non-trivial architecture for the new payment service",
+    ] {
+        assert_eq!(heuristic_effort(prompt, "chat"), "high", "{prompt}");
+        assert_eq!(blend_effort(prompt, "medium"), "high", "{prompt}");
+    }
+    for prompt in [
+        "Non voglio una migrazione adesso, cambia solo il titolo della pagina",
+        "Nel complesso mi piace, cambia il colore del pulsante in blu",
+        "Das wird mit Sicherheit gut, ändere bitte noch den Titel der Seite",
+        "Bitte keine Optimierung, ändere nur den Titel der Seite auf Blau",
+    ] {
+        assert_eq!(heuristic_effort(prompt, "chat"), "medium", "{prompt}");
+    }
+    assert_eq!(blend_effort("Ciao, tutto bene oggi?", "medium"), "low");
+    assert_eq!(blend_effort("Hallo, wie geht es dir?", "medium"), "low");
+    assert_eq!(follow_up_effort("mandami lo screenshot", "low", None), Some("medium"));
+    assert_eq!(follow_up_effort("mach weiter", "low", None), Some("medium"));
+}
+
+#[test]
+fn a_paragraph_alone_is_not_deep_work() {
+    use kwnt::router::fallback::heuristic_effort;
+    let words = |n: usize| vec!["word"; n].join(" ");
+    assert_eq!(heuristic_effort(&words(40), "chat"), "medium");
+    assert_eq!(heuristic_effort(&words(130), "chat"), "high");
+}
+
+/// English rates as before the Italian and German words: "non", "solo" and "ma" aren't negations or
+/// clause breaks in English. The expected ratings are main's before the change (#1637 review).
+const ENGLISH_CORPUS: &[(&str, &str)] = &[
+    ("Review the non profit security setup before launch", "high"),
+    ("Refactor the solo developer onboarding flow and the auth architecture", "high"),
+    ("Investigate the root cause of the ma deployment failures", "high"),
+    ("Optimize the non blocking queue, it is too slow", "high"),
+    ("Don't refactor anything, just rename the button", "medium"),
+    ("Don't worry about the architecture, just fix the typo", "medium"),
+    ("Rename the button to Buy", "low"),
+    ("hi", "low"),
+    ("Thanks, that works", "low"),
+    ("I don't understand the architecture of the payment service", "high"),
+];
+
+#[test]
+fn english_rates_as_before_the_other_languages() {
+    use kwnt::router::fallback::heuristic_effort;
+    for (prompt, want) in ENGLISH_CORPUS {
+        assert_eq!(heuristic_effort(prompt, "chat"), *want, "{prompt}");
+    }
+}
+
+#[test]
 fn a_negation_reaches_to_the_end_of_its_clause() {
     use kwnt::router::fallback::{blend_effort, heuristic_effort};
     let prompt = "Don't worry about the refactor, just rename this variable";

@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- Hard work, greetings and go-aheads are now recognized in Italian and German too, and a message of 30 words no longer counts as hard work for its length alone (from 120 words it still does). Italian and German negations count only in a message in that language, so English rates as before
+
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.
