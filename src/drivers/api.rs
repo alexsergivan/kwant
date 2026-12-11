@@ -1709,7 +1709,14 @@ impl ApiDriver {
             }
             record_call(request, crate::db::usage::PURPOSE_REPLY, usage, &body).await;
             request.send_usage_detail(event_tx).await;
-            return Ok((text, usage.map_or(45, |u| u.tokens() as usize), true));
+            // `stream_reply` writes this when the reply had no text
+            if text != "No response content" {
+                return Ok((text, usage.map_or(45, |u| u.tokens() as usize), true));
+            }
+            // All thinking and no text (it ran out of room): ask again the way a reply that isn't
+            // streamed is, so it gets its one "write your reply now"
+            tracing::info!("a streamed reply had no text; asking again without streaming");
+            tokens += usage.map_or(45, |u| u.tokens() as usize);
         }
         // A bot without tools has one call; a second is only for the reply it ran out of room to write
         for round in 0..max_calls.max(2) {
@@ -2772,6 +2779,40 @@ mod tests {
         assert_eq!(reply_text(&anthropic).as_deref(), Some("4"), "thinking never leaks into the reply text");
         assert_eq!(reply_reasoning(&json!({"choices": [{"message": {"content": "4", "reasoning_content": " "}}]})), None);
         assert_eq!(reply_reasoning(&json!({"content": [{"type": "redacted_thinking", "data": "x"}]})), None);
+    }
+
+    /// #1636 review: a streamed reply that was all thinking isn't an empty answer; the turn asks
+    /// again, as it does for one that isn't streamed.
+    #[tokio::test]
+    async fn a_streamed_reply_that_was_all_thinking_is_asked_again() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Ann writes\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+                        ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string())
+                    } else {
+                        ([(axum::http::header::CONTENT_TYPE, "application/json")], json!({"choices": [{"message": {"role": "assistant", "content": "Here it is."}}]}).to_string())
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let driver = ApiDriver::new(Some("k".into()), Some(url.clone()));
+        let (tx, mut rx) = mpsc::channel(64);
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+        let mut request = request(&url, "k");
+        request.stream = true;
+        let (text, _, _) = driver.chat_loop(&request, vec![json!({"role": "user", "content": "a"})], None, &caller, &tx).await.unwrap();
+        assert_eq!(text, "Here it is.");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     async fn stream_events(sse: &'static str, anthropic: bool) -> (String, Vec<RuntimeEvent>) {
