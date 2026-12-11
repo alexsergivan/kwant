@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Secret Santa: a host name that looks like HTML is refused when the Santa is made, instead of showing to every guest as "Hosted by" followed by the tag text
+
 ## [Mac 0.12.4] - 2026-12-10
 
 kwant 0.12.4: folders you add from the Map tab.
