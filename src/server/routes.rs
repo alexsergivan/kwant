@@ -4018,6 +4018,12 @@ async fn run_kwant_turn_inner(
                             }
                             // Lets a task handed in during the turn pay for it then (see `super::missions::spend_at_hand_in`)
                             Some(RuntimeEvent::UsageSoFar { fresh }) => state.turns.saw_usage(&tag.turn_id, fresh),
+                            // The status bar's live numbers: placed like `turn_started`, kept for `GET /api/turns`
+                            Some(RuntimeEvent::UsageDetail(detail)) => {
+                                if let Some(live) = state.turns.live_usage(tag, &detail) {
+                                    let _ = state.event_sender.send(RuntimeEvent::TurnLive(Box::new(live)));
+                                }
+                            }
                             Some(event) => {
                                 if let RuntimeEvent::ToolCallPending { name, args, .. } = &event {
                                     // Engines' own tools that no approver sees (Codex's web search)
