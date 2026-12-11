@@ -54,15 +54,16 @@ async function mountInbox(props = {}, data = clone(fx.AWAY_INBOX)) {
   return { el, root, q: (x) => el.querySelector(x), qa: (x) => [...el.querySelectorAll(x)] };
 }
 
-test('sections: Needs you holds waiting and failed, Done holds to review and finished; a routine run folds into its review', () => {
+test('sections (E1): Needs you holds waiting, failed and to review, Done holds finished; a routine run folds into its review', () => {
   const r = a.sectionItems(fx.AWAY_INBOX);
-  assert.deepEqual(r.needs.map((i) => i.id), ['ap-1']);
-  assert.deepEqual(r.done.map((i) => i.id), ['r-prices', 'tj-spring'], 'the run row is folded, the team job stays');
+  assert.deepEqual(r.needs.map((i) => i.id), ['ap-1', 'r-prices'], 'a review waits on you too');
+  assert.deepEqual(r.done.map((i) => i.id), ['tj-spring'], 'the run row is folded, the team job stays');
   assert.equal(r.runFor['r-prices'].id, 'run-1');
   // A run of another routine, or one far from the review's time, is not folded.
   const far = clone(fx.AWAY_INBOX);
   far.items.find((i) => i.id === 'run-1').timestamp = '2026-11-11T20:00:00Z';
-  assert.deepEqual(a.sectionItems(far).done.map((i) => i.id), ['r-prices', 'run-1', 'tj-spring']);
+  assert.deepEqual(a.sectionItems(far).needs.map((i) => i.id), ['ap-1', 'r-prices']);
+  assert.deepEqual(a.sectionItems(far).done.map((i) => i.id), ['run-1', 'tj-spring']);
   assert.equal(a.rowKicker(fx.AWAY_ROUTINE_REVIEW), 'Routine');
   assert.equal(a.doneTitle(fx.AWAY_ROUTINE_REVIEW), 'Competitor prices');
 });
@@ -113,12 +114,13 @@ test('changed: the item field wins, then meta.changed, then rollback_ok; Roll ba
   assert.equal(a.noChecksSet(it), true);
 });
 
-test('queue: Needs you · 1 then Done while you were away · 2, kicker and place, unread dots, the 7-day footer', async () => {
+test('queue (E1): Needs you · 2 then Done while you were away · 1, kicker and place, unread dots, the 7-day footer', async () => {
   const { q, qa, root } = await mountInbox({ doneDetails: { 'r-prices': fx.AWAY_DETAIL } });
   assert.deepEqual(qa('[data-section]').map((x) => x.getAttribute('data-section')), ['needs', 'done']);
   const heads = qa('[data-section] > h3').map((x) => x.textContent.replace(/\s+/g, ' ').trim());
-  assert.match(heads[0], /Needs you · 1/);
-  assert.match(heads[1], /Done while you were away · 2/);
+  assert.match(heads[0], /Needs you · 2/);
+  assert.match(heads[1], /Done while you were away · 1/);
+  assert.ok(q('[data-section="needs"] [data-row="r-prices"]'), 'the review sits in Needs you');
   assert.equal(q('[data-row="ap-1"]').textContent.includes('@Spring launch · Ann'), true);
   assert.equal(q('[data-row="r-prices"] [data-kicker]').textContent, 'Routine · ');
   assert.equal(q('[data-row="r-prices"] [data-done-summary]').textContent, 'No change since last week. Beanline still cheapest.');
@@ -354,7 +356,7 @@ test('header: n new, nothing new, and today’s window line on a server older th
   assert.equal(a.unreadLine(fx.AWAY_INBOX, now), '2 new since you last looked, 2 h ago');
   const none = clone(fx.AWAY_INBOX);
   none.items.forEach((i) => (i.unread = false));
-  none.items = none.items.filter((i) => i.group !== 'waiting_on_you');
+  none.items = none.items.filter((i) => i.group === 'finished'); // E1: a review waits on you too
   assert.equal(a.unreadLine(none, now), 'Nothing new since you last looked, 2 h ago');
   const old = clone(fx.AWAY_INBOX);
   old.items.forEach((i) => delete i.unread);
@@ -374,7 +376,7 @@ test('header: n new, nothing new, and today’s window line on a server older th
 test('inbox-new-count-line: open Needs-you rows are named, never "Nothing new" above them (0.9.61)', () => {
   const now = Date.parse(fx.AWAY_INBOX.now);
   const ask = fx.AWAY_INBOX.items.find((i) => i.group === 'waiting_on_you');
-  const done = fx.AWAY_INBOX.items.filter((i) => i.group !== 'waiting_on_you');
+  const done = fx.AWAY_INBOX.items.filter((i) => i.group === 'finished'); // E1: a review is a Needs you row
   const q = (id, unread) => ({ ...clone(ask), id, unread });
   // 1. Two open questions, both read (the Inbox was opened, so the seen marker moved past them).
   const read2 = { ...clone(fx.AWAY_INBOX), items: [q('ap-1', false), q('ap-2', false), ...clone(done).map((i) => ({ ...i, unread: false }))] };
