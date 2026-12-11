@@ -1,0 +1,25 @@
+{
+  "version": "0.12.5",
+  "date": "2026-12-11",
+  "highlights": [
+    {
+      "id": "needs-you-list",
+      "title": "Needs you, one list",
+      "text": "Questions, approvals, failures and reviews sit on top of one list, each with its bot and one plain sentence of what it needs. What finished while you were away is below.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "result-cards",
+      "title": "Calmer result cards",
+      "text": "Tables, charts, comparisons and the other results in chat sit on the same calm cards as the rest of kwant. Only a fully verified result keeps its Verified stamp.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Bot-made pocket apps: an app's script can no longer add a hidden link that sends what a guest sees to another site.",
+    "The BMad Method pack follows BMad v7.2.1, so BMad's own ticket and spec checks pass on what kwant writes.",
+    "A routine run that stopped because the browser was down says so the moment it ends."
+  ]
+}
