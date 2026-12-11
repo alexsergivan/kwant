@@ -35,6 +35,10 @@ pub enum RuntimeEvent {
     UsageSoFar {
         fresh: u64,
     },
+    /// The turn's usage so far in more detail, sent after each model call by the drivers that
+    /// see one (the API driver; the Claude CLI). The server sends it on as `turn_usage` with the
+    /// turn's ids, tool calls and elapsed time. Never broadcast as is.
+    UsageDetail(Box<UsageDetail>),
     ApprovalRequired {
         id: String,
         tool_name: String,
@@ -145,6 +149,12 @@ pub enum RuntimeEvent {
         tier: Option<String>,
         picked_by: String,
     },
+    /// A running turn's numbers for its status bar: tokens, model calls, tool calls, context
+    /// used, cost estimate, speed and elapsed time. Sent after each model call by engines that
+    /// report usage mid-turn (the API engines and Claude Code; not Codex or Grok's CLIs). Placed
+    /// like `turn_started`. See [`TurnLive`].
+    #[serde(rename = "turn_usage", alias = "TurnUsage")]
+    TurnLive(Box<TurnLive>),
     /// A thread was created, renamed or archived.
     #[serde(rename = "thread_updated", alias = "ThreadUpdated")]
     ThreadUpdated { thread: Value },
@@ -525,6 +535,103 @@ impl RuntimeEvent {
     }
 }
 
+/// What a driver knows about its turn's usage after a model call (see
+/// [`RuntimeEvent::UsageDetail`]). Counts are for this attempt of the turn: an attempt that
+/// moves to another account starts again from zero.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct UsageDetail {
+    /// The model id the provider answered with (or was asked for).
+    pub model: Option<String>,
+    /// Its name in the model catalog; `None` when the catalog doesn't know it.
+    pub model_name: Option<String>,
+    /// The attempt's model calls added up.
+    pub so_far: super::TurnUsage,
+    pub model_calls: u32,
+    /// Prompt tokens of the newest call (fresh + cache read + cache write): how full the
+    /// context is now.
+    pub last_prompt: u64,
+    /// The model's context window from the catalog.
+    pub context_window: Option<u64>,
+    /// Time spent in model calls, in ms; 0 when not measured.
+    pub generating_ms: u64,
+    /// The calls priced from the model catalog; `None` when any call's price is unknown.
+    pub catalog_cost_usd: Option<f64>,
+}
+
+/// The `turn_usage` event (see [`RuntimeEvent::TurnLive`]). Every number is the turn's so far;
+/// a turn that fails over to another account starts its token counts again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TurnLive {
+    pub kwant_id: String,
+    pub turn_id: String,
+    pub context_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The model id the provider answered with; null when it didn't say.
+    pub model: Option<String>,
+    /// Its name in the model catalog ("Claude Sonnet 5.5"); null when the catalog doesn't know it.
+    pub model_name: Option<String>,
+    /// All input: fresh + cache read + cache write.
+    pub input_tokens: u64,
+    pub fresh_input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub output_tokens: u64,
+    pub model_calls: u32,
+    /// Tools the model called so far this turn (every attempt).
+    pub tool_calls: u32,
+    /// How full the context is: the newest call's prompt tokens.
+    pub context_tokens: u64,
+    /// The model's context window; null when the catalog doesn't know it.
+    pub context_window: Option<u64>,
+    /// `context_tokens` as a percentage of `context_window`, one decimal; null without a window.
+    pub context_pct: Option<f64>,
+    /// What the turn has cost so far in USD; null when unknown.
+    pub cost_usd: Option<f64>,
+    /// "provider" (the engine said) or "catalog" (list prices × tokens, an estimate); null when
+    /// `cost_usd` is.
+    pub cost_basis: Option<String>,
+    /// Output tokens per second of model time, one decimal; null when not measured.
+    pub output_tps: Option<f64>,
+    /// Since the turn started, in ms (time it waited for a slot included).
+    pub elapsed_ms: u64,
+}
+
+impl TurnLive {
+    /// The event for `tag`'s turn from a driver's `detail`, `tool_calls` and `elapsed_ms`.
+    pub fn from_detail(tag: &TurnTag, d: &UsageDetail, tool_calls: u32, elapsed_ms: u64) -> Self {
+        let u = &d.so_far;
+        let round1 = |x: f64| (x * 10.0).round() / 10.0;
+        let (cost_usd, cost_basis) = match (u.cost_usd, d.catalog_cost_usd) {
+            (Some(c), _) => (Some(c), Some("provider")),
+            (None, Some(c)) => (Some(c), Some("catalog")),
+            (None, None) => (None, None),
+        };
+        Self {
+            kwant_id: tag.kwant_id.clone(),
+            turn_id: tag.turn_id.clone(),
+            context_id: Some(tag.context_id.clone()),
+            thread_id: tag.thread_id.clone(),
+            model: d.model.clone(),
+            model_name: d.model_name.clone(),
+            input_tokens: u.fresh_input + u.cache_read + u.cache_write,
+            fresh_input_tokens: u.fresh_input,
+            cache_read_tokens: u.cache_read,
+            cache_write_tokens: u.cache_write,
+            output_tokens: u.output,
+            model_calls: d.model_calls,
+            tool_calls,
+            context_tokens: d.last_prompt,
+            context_window: d.context_window.filter(|w| *w > 0),
+            context_pct: d.context_window.filter(|w| *w > 0).map(|w| round1(d.last_prompt as f64 * 100.0 / w as f64)),
+            cost_usd: cost_usd.filter(|c| c.is_finite() && *c >= 0.0).map(|c| (c * 1e6).round() / 1e6),
+            cost_basis: cost_usd.filter(|c| c.is_finite() && *c >= 0.0).and(cost_basis).map(str::to_string),
+            output_tps: (d.generating_ms > 0 && u.output > 0).then(|| round1(u.output as f64 * 1000.0 / d.generating_ms as f64)),
+            elapsed_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RoutingCandidate {
     pub id: String,
@@ -560,6 +667,75 @@ mod approval_withdrawn_tests {
         for o in ["expired", "cancelled"] {
             assert!(!RuntimeEvent::is_answer(Some(o)));
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_live_tests {
+    use super::{RuntimeEvent, TurnLive, TurnTag, UsageDetail};
+    use crate::drivers::TurnUsage;
+    use serde_json::json;
+
+    fn tag() -> TurnTag {
+        TurnTag { turn_id: "t1".into(), kwant_id: "k1".into(), context_id: "c1".into(), thread_id: None }
+    }
+
+    fn detail() -> UsageDetail {
+        UsageDetail {
+            model: Some("claude-sonnet-5-5".into()),
+            model_name: Some("Claude Sonnet 5.5".into()),
+            so_far: TurnUsage { fresh_input: 1_000, cache_read: 9_000, cache_write: 2_000, output: 500, cost_usd: None },
+            model_calls: 2,
+            last_prompt: 7_000,
+            context_window: Some(1_000_000),
+            generating_ms: 4_000,
+            catalog_cost_usd: Some(0.0123456789),
+        }
+    }
+
+    #[test]
+    fn turn_usage_adds_up_the_detail_for_the_status_bar() {
+        let live = TurnLive::from_detail(&tag(), &detail(), 3, 12_345);
+        let wire = RuntimeEvent::TurnLive(Box::new(live)).to_wire();
+        assert_eq!(
+            wire,
+            json!({"type": "turn_usage", "data": {
+                "kwant_id": "k1", "turn_id": "t1", "context_id": "c1",
+                "model": "claude-sonnet-5-5", "model_name": "Claude Sonnet 5.5",
+                "input_tokens": 12_000, "fresh_input_tokens": 1_000, "cache_read_tokens": 9_000, "cache_write_tokens": 2_000,
+                "output_tokens": 500, "model_calls": 2, "tool_calls": 3,
+                "context_tokens": 7_000, "context_window": 1_000_000, "context_pct": 0.7,
+                "cost_usd": 0.012346, "cost_basis": "catalog", "output_tps": 125.0, "elapsed_ms": 12_345,
+            }})
+        );
+    }
+
+    #[test]
+    fn the_providers_own_cost_wins_and_unknowns_stay_null() {
+        let mut d = detail();
+        d.so_far.cost_usd = Some(0.5);
+        let live = TurnLive::from_detail(&tag(), &d, 0, 1);
+        assert_eq!((live.cost_usd, live.cost_basis.as_deref()), (Some(0.5), Some("provider")));
+
+        let unknown = UsageDetail { so_far: TurnUsage { output: 10, ..Default::default() }, ..Default::default() };
+        let live = TurnLive::from_detail(&tag(), &unknown, 0, 1);
+        assert_eq!((live.cost_usd, live.cost_basis), (None, None));
+        assert_eq!((live.context_window, live.context_pct, live.output_tps), (None, None, None));
+        let mut zero = detail();
+        zero.context_window = Some(0);
+        zero.catalog_cost_usd = Some(f64::NAN);
+        let live = TurnLive::from_detail(&tag(), &zero, 0, 1);
+        assert_eq!((live.context_window, live.context_pct, live.cost_usd, live.cost_basis), (None, None, None, None));
+    }
+
+    #[test]
+    fn turn_usage_reads_back_and_detail_round_trips() {
+        let e = RuntimeEvent::TurnLive(Box::new(TurnLive::from_detail(&tag(), &detail(), 1, 2)));
+        let back: RuntimeEvent = serde_json::from_value(serde_json::to_value(&e).unwrap()).unwrap();
+        assert_eq!(back, e);
+        let d = RuntimeEvent::UsageDetail(Box::new(detail()));
+        let back: RuntimeEvent = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
     }
 }
 

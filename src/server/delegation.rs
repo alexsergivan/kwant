@@ -1960,7 +1960,12 @@ pub async fn list_turns(State(state): State<AppState>, super::spaces::Scope(spac
     for t in state.turns.active_turns() {
         let of = state.db.space_of_kwant(&t.kwant_id).await.ok().flatten().unwrap_or_else(crate::db::spaces::SpaceId::default_space);
         if of == space {
-            turns.push(super::activity::turn_view(&t));
+            let mut view = super::activity::turn_view(&t);
+            // The newest `turn_usage`, so a page that loads mid-turn shows the live numbers too
+            if let (Some(live), Some(obj)) = (state.turns.live_of(&t.turn_id), view.as_object_mut()) {
+                obj.insert("live".into(), serde_json::to_value(live).unwrap_or(Value::Null));
+            }
+            turns.push(view);
         }
     }
     Json(json!({ "turns": turns, "max_turns_per_agent": per_agent, "max_turns_global": global })).into_response()
