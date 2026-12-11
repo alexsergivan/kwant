@@ -360,7 +360,7 @@ test('wiring: bot settings, chat, sidebar, Inbox, Settings › Usage and live re
   assert.equal(chat.match(/\$\{layerPhase \|\| budgetBanner \? 'hidden' : ''\}/g)?.length, 2);
   assert.doesNotMatch(chat, /\$\{layerPhase \? 'hidden' : ''\}/);
   const app = src('App.tsx');
-  assert.match(app, /<BudgetNeedsYou onRaise=\{raiseBudget\} \/>/);
+  assert.match(app, /<BudgetNeedsYou onRaise=\{raiseBudget\} onWaiting=\{setBudgetRows\} \/>/);
   assert.match(app, /isBudgetMessage\(m\)\) void budgetStore\.refresh\(\)/);
   assert.match(app, /requestBudgetFocus\(kwantId\);\s*openAgentSettings\(k, 'usage'\)/);
   assert.match(app, /onOpenBotBudget=\{raiseBudget\}/);
@@ -522,12 +522,14 @@ test('0.9.8 #3: the Inbox done row after Continue drops the amber and the meter'
   await m.budgetStore.refresh();
   const { host, unmount } = await mount(h(m.BudgetNeedsYou, { onRaise: () => {}, send }));
   let row = host.querySelector('[data-needs-budget-item]');
-  assert.match(row.className, /border-warn\/30 bg-warn-soft\/20/, 'paused: amber');
+  assert.match(row.className, /kw-card/, 'E1: a Lantern card row');
+  assert.doesNotMatch(row.className, /opacity-80/, 'paused: not dimmed');
+  assert.match(row.querySelector('p').className, /text-warn/, 'paused: the line is amber');
   assert.ok(row.querySelector('[role=meter]'));
   await click(host.querySelector('[data-budget-continue]'));
   row = host.querySelector('[data-needs-budget-item]');
   assert.equal(row.dataset.needsBudgetItem, 'continued');
-  assert.match(row.className, /border-zinc-800 bg-zinc-900\/40/);
+  assert.match(row.className, /kw-card p-4 opacity-80/, 'done: the same card, dimmed');
   assert.doesNotMatch(row.className, /amber/);
   assert.equal(row.querySelector('[role=meter]'), null, 'no meter');
   assert.match(row.querySelector('.font-mono').className, /text-zinc-500/);
