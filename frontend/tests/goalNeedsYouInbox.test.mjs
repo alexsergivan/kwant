@@ -90,16 +90,16 @@ test('GoalsNeedYou: one plain Needs-you row per goal, marked data-needs-you; tap
   const rows = [...box.querySelectorAll('button[data-needs-goal]')];
   assert.deepEqual(rows.map((r) => r.dataset.needsGoal), ['g1', 'g2']);
   assert.match(rows[0].textContent, /The site stays up/);
-  // The chip says Needs you; the line under the title says why, once.
+  // S1 (Mira, #1634): no chip in a list already titled Needs you; the line under the name says why, once.
   assert.equal(rows[0].querySelector('[data-needs-goal-why]').textContent, 'A fix is ready for your OK');
   assert.match(rows[1].textContent, /Backups run nightly/);
-  assert.equal(rows[1].textContent.match(/Needs you/g).length, 1);
-  // Plain amber chip, no holo sticker (kwant look: holo only where a check earned it).
-  assert.ok(rows[0].querySelector('.kw-chip.kw-chip-warn'));
+  assert.doesNotMatch(rows[1].textContent, /Needs you/);
+  // No chip and no holo sticker (kwant look: holo only where a check earned it).
+  assert.equal(rows[0].querySelector('.kw-chip'), null);
   assert.equal(box.querySelector('[data-sticker], .kw-holo, .holo'), null);
   // 44 px target and a visible focus ring.
   assert.match(rows[0].className, /min-h-11/);
-  assert.match(rows[0].className, /focus-visible:ring-2/);
+  assert.match(rows[0].className, /kw-card-interactive/, 'a Lantern card row: its focus ring comes with kw-card-interactive');
   rows[1].click();
   assert.deepEqual(opened, ['g2']);
   assert.equal(reads, 1);
