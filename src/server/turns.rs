@@ -88,6 +88,17 @@ struct Inner {
     pictures: HashMap<String, TurnPictures>,
     /// Why each bot has its status, its held sends and recent client message ids (H4/H3).
     board: super::bot_status::Board,
+    /// A running turn's status-bar numbers, by turn id (see [`TurnRegistry::live_usage`]).
+    live: HashMap<String, LiveTurn>,
+}
+
+/// What a running turn's `turn_usage` needs beyond its driver's numbers.
+#[derive(Debug, Default)]
+struct LiveTurn {
+    /// The tool calls seen, by call id: an engine may announce one call twice.
+    tool_ids: HashSet<String>,
+    /// The newest `turn_usage` sent, for `GET /api/turns`.
+    last: Option<crate::drivers::events::TurnLive>,
 }
 
 /// A bot's last screenshot in a turn, as the browser returned it.
@@ -313,6 +324,7 @@ impl TurnRegistry {
         inner.meters.remove(turn_id);
         inner.pictures.remove(turn_id);
         inner.board.signals.remove(turn_id);
+        inner.live.remove(turn_id);
         if let Some(t) = ended {
             if t.state == "running" {
                 let marks = inner.board.marks.entry(t.kwant_id.clone()).or_default();
@@ -333,7 +345,33 @@ impl TurnRegistry {
         let mut inner = self.lock();
         if inner.turns.contains_key(turn_id) {
             inner.board.signals.entry(turn_id.to_string()).or_default().saw(e, chrono::Utc::now());
+            if let RuntimeEvent::ToolCallPending { id, .. } = e {
+                inner.live.entry(turn_id.to_string()).or_default().tool_ids.insert(id.clone());
+            }
         }
+    }
+
+    /// A driver's usage after a model call: the turn's `turn_usage` event, with the tool calls
+    /// seen so far and the time since the turn started. `None` when the turn isn't running (a
+    /// late event after it ended).
+    pub fn live_usage(
+        &self,
+        tag: &crate::drivers::events::TurnTag,
+        detail: &crate::drivers::events::UsageDetail,
+    ) -> Option<crate::drivers::events::TurnLive> {
+        let mut inner = self.lock();
+        let since = inner.turns.get(&tag.turn_id)?.since;
+        let elapsed_ms = (chrono::Utc::now() - since).num_milliseconds().max(0) as u64;
+        let entry = inner.live.entry(tag.turn_id.clone()).or_default();
+        let tool_calls = u32::try_from(entry.tool_ids.len()).unwrap_or(u32::MAX);
+        let live = crate::drivers::events::TurnLive::from_detail(tag, detail, tool_calls, elapsed_ms);
+        entry.last = Some(live.clone());
+        Some(live)
+    }
+
+    /// The newest `turn_usage` of a running turn.
+    pub fn live_of(&self, turn_id: &str) -> Option<crate::drivers::events::TurnLive> {
+        self.lock().live.get(turn_id)?.last.clone()
     }
 
     /// The driver an attempt of the turn runs on: whether it streams steps, and its engine.
@@ -846,6 +884,40 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_running_turn_counts_its_tool_calls_and_keeps_its_newest_usage() {
+        use crate::drivers::events::{RuntimeEvent as E, TurnTag, UsageDetail};
+        let reg = super::TurnRegistry::default();
+        let tag = TurnTag { turn_id: "t".into(), kwant_id: "k".into(), context_id: "c".into(), thread_id: Some("th".into()) };
+        let detail = UsageDetail { model_calls: 1, ..Default::default() };
+        // Not running: nothing kept, nothing sent
+        reg.saw_step("t", &E::ToolCallPending { id: "a".into(), name: "Bash".into(), args: serde_json::json!({}) });
+        assert_eq!(reg.live_usage(&tag, &detail), None);
+        reg.set_turn(super::ActiveTurn {
+            turn_id: "t".into(),
+            kwant_id: "k".into(),
+            context_id: "c".into(),
+            thread_id: Some("th".into()),
+            state: "running".into(),
+            since: chrono::Utc::now() - chrono::Duration::seconds(5),
+            purpose: None,
+            audit: None,
+        });
+        let call = |id: &str| E::ToolCallPending { id: id.into(), name: "Bash".into(), args: serde_json::json!({}) };
+        reg.saw_step("t", &call("a"));
+        reg.saw_step("t", &call("a"));
+        reg.saw_step("t", &call("b"));
+        reg.saw_step("t", &E::ToolCallCompleted { id: "a".into(), result: serde_json::json!({}) });
+        let live = reg.live_usage(&tag, &detail).expect("a running turn");
+        assert_eq!((live.tool_calls, live.model_calls), (2, 1), "one call announced twice counts once");
+        assert!(live.elapsed_ms >= 5_000, "{}", live.elapsed_ms);
+        assert_eq!((live.turn_id.as_str(), live.thread_id.as_deref()), ("t", Some("th")));
+        assert_eq!(reg.live_of("t"), Some(live));
+        reg.end_turn("t");
+        assert_eq!(reg.live_of("t"), None, "gone with the turn");
+        assert_eq!(reg.live_usage(&tag, &detail), None);
+    }
+
     #[test]
     fn waiting_for_a_spot_in_the_vm_is_never_a_stall() {
         use crate::drivers::events::RuntimeEvent as E;
