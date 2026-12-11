@@ -399,6 +399,29 @@ fn m8_refuses_the_other_app_schemes_in_any_case_and_behind_spaces_or_escapes() {
     }
 }
 
+// Rigel's #1615 QA, Findings #1: a legacy octal escape (`\163` = `s`) decodes in a browser, so
+// the lint reads it too.
+#[test]
+fn m8_refuses_an_app_scheme_behind_octal_escapes() {
+    for js in [
+        r"var x = '\163ms:1';",
+        r"var x = '\164\145\154:+1555';",
+        r#"var x = "mail\164o:a@b.test";"#,
+        r"var x = '\0sms:1';",
+    ] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "M8", M8);
+    }
+}
+
+#[test]
+fn m8_does_not_refuse_a_literal_whose_octal_escape_breaks_the_scheme() {
+    for js in [r"var x = '\8ms:1';", r"var x = 'room \8 of \9';", r"var x = '\477ms:1';", r"var x = '\1637ms:1';"] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert!(r.refusals.is_empty(), "{js} should pass, got {:?}", r.refusals);
+    }
+}
+
 #[test]
 fn m8_does_not_refuse_a_literal_that_only_mentions_the_word() {
     for js in [
@@ -429,6 +452,11 @@ fn m6_reads_a_js_literal_with_its_escapes_resolved() {
     let r = lint(Surface::Phone, "", "", r"var x = 'h\x74tps://evil.test/x';");
     assert_refuses(&r, "M6", "It tried to load something from the web.");
     let r = lint(Surface::Phone, "", "", r"var x = '\/\/evil.test/x';");
+    assert_refuses(&r, "M6", "It tried to load something from the web.");
+    // Legacy octal escapes too (Rigel's #1615 QA, Findings #1).
+    let r = lint(Surface::Phone, "", "", r"var x = '\150ttps://x.test';");
+    assert_refuses(&r, "M6", "It tried to load something from the web.");
+    let r = lint(Surface::Phone, "", "", r"var x = '\57\57evil.test/x';");
     assert_refuses(&r, "M6", "It tried to load something from the web.");
 }
 
@@ -489,6 +517,28 @@ fn ph1_ph2_script_made_fields_spelled_plainly_are_refused() {
     for (js, token) in cases {
         let r = lint(Surface::Phone, "", "", js);
         assert_refuses(&r, "J1", &format!("Its script used {token}, which pocket apps can't."));
+    }
+}
+
+#[test]
+fn j1_a_link_element_made_by_script_is_refused() {
+    // made-link-guard (security-review.md section 6 "Prerender request"): spelled plainly, any case
+    // and any quote; built from pieces it's left to the prelude's link guard.
+    for js in [
+        "var l=document.createElement('link');l.rel='prerender';document.head.append(l);",
+        "document.createElement(\"LINK\")",
+        "document.createElement( `Link` )",
+        "document.createElement(' link ')",
+    ] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "J1", "Its script made a link element, which pocket apps can't.");
+    }
+    let r = lint(Surface::Phone, "", "", "var e=document.createElementNS(ns,'li'+'nk');");
+    assert_refuses(&r, "J1", "Its script used createElementNS, which pocket apps can't.");
+    // an ordinary element, and a name that only starts with "link", are fine
+    for js in ["var d=document.createElement('div');", "var l=document.createElement('li');l.textContent='linked';"] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert!(refusal(&r, "J1").is_none(), "{js}: {:?}", r.refusals);
     }
 }
 

@@ -158,6 +158,8 @@ async fn next_text(ws: &mut Ws) -> String {
 
 use kwnt::pocket::made::versions::{self, Draft, Screen};
 use sha2::{Digest, Sha256};
+use sqlx::sqlite::SqlitePoolOptions;
+use kwnt::server::pocket_make_tool;
 
 async fn raw(app: &Router, method: &str, uri: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut req = Request::builder().method(method).uri(uri).header("host", GHOST);
@@ -173,9 +175,11 @@ async fn raw(app: &Router, method: &str, uri: &str, headers: &[(&str, &str)]) ->
 type Headers<'a> = Vec<(&'a str, &'a str)>;
 
 const IFRAME: (&str, &str) = ("sec-fetch-dest", "iframe");
+/// The guest page builds the frame itself; a navigation the sandboxed document starts arrives cross-site.
+const PAGE: (&str, &str) = ("sec-fetch-site", "same-origin");
 
 async fn doc(t: &T, code: &str, version: i64, surface: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    raw(&t.guest, "GET", &format!("/p/{code}/app/{version}/{surface}"), &[IFRAME]).await
+    raw(&t.guest, "GET", &format!("/p/{code}/app/{version}/{surface}"), &[IFRAME, PAGE]).await
 }
 
 fn vspec() -> Value {
@@ -205,6 +209,15 @@ async fn draft(t: &T, code: &str, spec: Value, tag: &str) -> Result<i64, kwnt::p
 async fn pass(t: &T, code: &str, v: i64) {
     versions::set_check(&t.state, code, v, versions::CHECKING, None).await.unwrap();
     versions::set_check(&t.state, code, v, versions::PASSED, Some("K2 lint: clean")).await.unwrap();
+}
+
+/// A draft whose check failed. made-draft-flood: at most 3 drafts of one pocket wait for their
+/// check, so a run of drafts ends each one's check; failed and draft versions are dropped alike
+/// past the 10-version cap.
+async fn failed_draft(t: &T, code: &str, tag: &str) -> i64 {
+    let v = draft(t, code, vspec(), tag).await.unwrap();
+    versions::set_check(&t.state, code, v, versions::FAILED, Some("K2 lint: eval")).await.unwrap();
+    v
 }
 
 /// A version that went live: draft, check, pass, live.
@@ -341,9 +354,19 @@ async fn only_an_iframe_gets_the_live_version_everything_else_is_the_guest_404()
     assert_eq!(ok.0, StatusCode::OK);
     // Fetch metadata: only exactly `iframe`
     for dest in [None, Some("document"), Some("empty"), Some(""), Some("frame"), Some("object"), Some("embed"), Some("script"), Some("IFRAME"), Some("iframe ")] {
-        let h: Vec<(&str, &str)> = dest.map(|d| vec![("sec-fetch-dest", d)]).unwrap_or_default();
+        let mut h: Vec<(&str, &str)> = dest.map(|d| vec![("sec-fetch-dest", d)]).unwrap_or_default();
+        h.push(PAGE);
         let (s, hd, b) = raw(&t.guest, "GET", &format!("/p/{code}/app/{v2}/phone"), &h).await;
         assert!(is_guest_404(s, &hd, &b), "dest {dest:?}: {s}");
+    }
+    // ...and only one the guest page started: the frame sending itself somewhere is cross-site (made-frame-guards S1)
+    for site in [None, Some("cross-site"), Some("same-site"), Some("none"), Some(""), Some("SAME-ORIGIN"), Some("same-origin ")] {
+        let mut h: Vec<(&str, &str)> = vec![IFRAME];
+        if let Some(site) = site {
+            h.push(("sec-fetch-site", site));
+        }
+        let (s, hd, b) = raw(&t.guest, "GET", &format!("/p/{code}/app/{v2}/phone"), &h).await;
+        assert!(is_guest_404(s, &hd, &b), "site {site:?}: {s}");
     }
     // Not live, not a surface, not a version, not a pocket
     let paths = [
@@ -364,11 +387,11 @@ async fn only_an_iframe_gets_the_live_version_everything_else_is_the_guest_404()
         format!("/p/_a/app/{v2}/phone"),
     ];
     for p in &paths {
-        let (s, hd, b) = raw(&t.guest, "GET", p, &[IFRAME]).await;
+        let (s, hd, b) = raw(&t.guest, "GET", p, &[IFRAME, PAGE]).await;
         assert!(is_guest_404(s, &hd, &b), "{p}: {s} {}", String::from_utf8_lossy(&b));
     }
     // A write to the route is the guest 404 too (same origin, so the gate lets it through)
-    let (s, hd, b) = raw(&t.guest, "POST", &format!("/p/{code}/app/{v2}/phone"), &[IFRAME, ("origin", "http://pocket.example.net")]).await;
+    let (s, hd, b) = raw(&t.guest, "POST", &format!("/p/{code}/app/{v2}/phone"), &[IFRAME, PAGE, ("origin", "http://pocket.example.net")]).await;
     assert!(is_guest_404(s, &hd, &b), "POST: {s}");
     // "Make your own" off hides the made pocket's document like the pocket itself
     t.state.db.set_setting(pocket::MAKE_SETTING, "off").await.unwrap();
@@ -493,6 +516,158 @@ async fn live_pointer_rollback_and_the_state_machine() {
     assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v4));
     assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), v1);
     assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v1));
+}
+
+// made-live-keeps-rollback (pa12 R2 should-fix #1, VR4(c)/VR9): a passed check goes live by
+// itself only while the live version is still the one it was drafted from.
+
+/// What `pocket_make check` answers once the check passed (the same code it runs).
+async fn after_check(t: &T, code: &str, v: i64) -> (String, bool) {
+    pass(t, code, v).await;
+    let publish = format!("{{\"action\": \"publish\", \"code\": \"{code}\", \"version\": {v}}}");
+    pocket_make_tool::go_live_after_check(&t.state, code, v, &format!("Check passed for version {v}."), &publish).await
+}
+
+fn state_of(list: &[(i64, String, Option<String>)], v: i64) -> String {
+    list.iter().find(|r| r.0 == v).unwrap().1.clone()
+}
+
+/// Sets a version's `based_on` to NULL, as a row made before the column has it.
+async fn forget_based_on(t: &T, code: &str, v: i64) {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite://{}", t.state.config.data_dir.join("kwnt.db").display()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE pocket_app_versions SET based_on = NULL WHERE pocket_code = ? AND version = ?").bind(code).bind(v).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_passed_check_never_undoes_the_persons_rollback() {
+    // (a) v2 live, draft v3, roll back to v1, then v3's check passes: v1 stays live
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    let v2 = live(&t, &code, vspec(), "two").await;
+    let v3 = draft(&t, &code, vspec(), "three").await.unwrap();
+    assert_eq!(t.state.db.pocket_app_version(&code, v3).await.unwrap().unwrap().based_on, Some(v2), "drafted from the live v2");
+    assert_eq!(versions::rollback(&t.state, &code, Some(v2)).await.unwrap(), v1);
+    let (text, err) = after_check(&t, &code, v3).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "Check passed for version {v3}. But the live version changed since version {v3} was drafted (version {v1} is live now, after a \
+             roll back or a newer edit), so nothing went live. Tell the person in one plain line that version {v3} passed its check but \
+             isn't live, and publish it only if they ask for this change again."
+        )
+    );
+    assert_eq!(text, format!("Check passed for version {v3}. {}", pocket_make_tool::live_moved_line(v3, v1)));
+    let list = r_list(&t, &code).await;
+    assert_eq!(state_of(&list, v1), "live", "the rollback holds");
+    assert_eq!(state_of(&list, v3), "passed", "it passed, it just didn't go live");
+    assert_eq!(state_of(&list, v2), "failed");
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v1));
+    assert_eq!(doc(&t, &code, v3, "phone").await.0, StatusCode::NOT_FOUND);
+    // publish is unchanged: if the person asks for the change again, it goes live
+    versions::go_live(&t.state, &code, v3).await.unwrap();
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v3));
+}
+
+#[tokio::test]
+async fn an_older_draft_never_replaces_a_newer_live_version() {
+    // (b) v2 and v3 both drafted off v1; v3's check goes live, then v2's passes: v3 stays live
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    let v2 = draft(&t, &code, vspec(), "two").await.unwrap();
+    let v3 = draft(&t, &code, vspec(), "three").await.unwrap();
+    let (text, err) = after_check(&t, &code, v3).await;
+    assert!(!err && text.contains(&format!("It's live now in place of version {v1}")), "{text}");
+    let (text, err) = after_check(&t, &code, v2).await;
+    assert!(!err, "{text}");
+    assert_eq!(text, format!("Check passed for version {v2}. {}", pocket_make_tool::live_moved_line(v2, v3)));
+    let list = r_list(&t, &code).await;
+    assert_eq!((state_of(&list, v3), state_of(&list, v2), state_of(&list, v1)), ("live".into(), "passed".into(), "retired".into()));
+    assert_eq!(t.state.db.pocket_app_live_version(&code).await.unwrap(), Some(v3));
+}
+
+#[tokio::test]
+async fn the_normal_edit_still_goes_live_by_itself() {
+    // (c) v1 live, draft v2, its check passes: v2 is live, v1 retired, Roll back is offered
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    assert_eq!(t.state.db.pocket_app_version(&code, v1).await.unwrap().unwrap().based_on, None, "nothing was live when v1 was drafted");
+    let v2 = draft(&t, &code, vspec(), "two").await.unwrap();
+    assert_eq!(t.state.db.pocket_app_version(&code, v2).await.unwrap().unwrap().based_on, Some(v1));
+    let (text, err) = after_check(&t, &code, v2).await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "Check passed for version {v2}. It's live now in place of version {v1}: guests see the change on their next screen, and the \
+             person can go back to version {v1} with Roll back, under Versions on the app's card. Tell the person in one line what \
+             changed, in their words."
+        )
+    );
+    let list = r_list(&t, &code).await;
+    assert_eq!((state_of(&list, v2), state_of(&list, v1)), ("live".into(), "retired".into()));
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v2));
+    // With nothing live, a passed check still leaves going live to publish
+    let (code2, _) = made(&t, vspec()).await;
+    let first = draft(&t, &code2, vspec(), "first").await.unwrap();
+    let (text, err) = after_check(&t, &code2, first).await;
+    assert!(!err && text.ends_with(&format!("Next, call pocket_make with {{\"action\": \"publish\", \"code\": \"{code2}\", \"version\": {first}}}.")), "{text}");
+    assert_eq!(t.state.db.pocket_app_live_version(&code2).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_row_from_before_based_on_keeps_the_old_rule_only_when_newer() {
+    // (d) the upgrade path: a NULL based_on goes live when it's newer than the live version
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let v1 = live(&t, &code, vspec(), "one").await;
+    let v2 = draft(&t, &code, vspec(), "two").await.unwrap();
+    forget_based_on(&t, &code, v2).await;
+    assert_eq!(t.state.db.pocket_app_version(&code, v2).await.unwrap().unwrap().based_on, None);
+    let (text, err) = after_check(&t, &code, v2).await;
+    assert!(!err && text.contains(&format!("It's live now in place of version {v1}")), "{text}");
+    assert_eq!(t.state.db.pocket_app_live_version(&code).await.unwrap(), Some(v2));
+    // ...and stays passed when it's older than the live one
+    let v3 = draft(&t, &code, vspec(), "three").await.unwrap();
+    let v4 = live(&t, &code, vspec(), "four").await;
+    forget_based_on(&t, &code, v3).await;
+    let (text, err) = after_check(&t, &code, v3).await;
+    assert!(!err, "{text}");
+    assert_eq!(text, format!("Check passed for version {v3}. {}", pocket_make_tool::live_moved_line(v3, v4)));
+    assert_eq!(t.state.db.pocket_app_live_version(&code).await.unwrap(), Some(v4));
+}
+
+#[tokio::test]
+async fn the_based_on_column_is_added_to_an_older_database() {
+    // An additive migration: a database from before the column gets it, old rows stay NULL
+    let tmp = tempdir().unwrap();
+    let data = tmp.path().join("data");
+    drop(Database::init(&data).await.unwrap());
+    let url = format!("sqlite://{}", data.join("kwnt.db").display());
+    let pool = SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+    sqlx::query("ALTER TABLE pocket_app_versions DROP COLUMN based_on").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO pocket_app_versions (pocket_code, version, spec, state, created_at) VALUES ('OLDAPP', 1, '{}', 'live', '2026-12-01T00:00:00Z')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let db = Database::init(&data).await.unwrap();
+    let row = db.pocket_app_version("OLDAPP", 1).await.unwrap().unwrap();
+    assert_eq!((row.state.as_str(), row.based_on), ("live", None));
+    drop(db);
+    // Running it again changes nothing
+    let db = Database::init(&data).await.unwrap();
+    assert_eq!(db.pocket_app_version("OLDAPP", 1).await.unwrap().unwrap().based_on, None);
 }
 
 async fn rollback_post(t: &T, code: &str, body: Option<Value>) -> Res {
@@ -704,7 +879,7 @@ async fn ten_versions_at_most_the_live_one_kept_and_delete_removes_them() {
     let (code, _) = made(&t, vspec()).await;
     let v1 = live(&t, &code, vspec(), "one").await;
     for i in 0..12 {
-        draft(&t, &code, vspec(), &format!("d{i}")).await.unwrap();
+        failed_draft(&t, &code, &format!("d{i}")).await;
     }
     let list = t.state.db.pocket_app_versions(&code).await.unwrap();
     assert_eq!(list.len(), versions::MAX_APP_VERSIONS as usize);
@@ -734,7 +909,7 @@ async fn ten_versions_at_most_keeps_the_rollback_target_and_drops_failed_and_dra
     let v4 = draft(&t, &code, vspec(), "ready").await.unwrap();
     pass(&t, &code, v4).await;
     for i in 0..12 {
-        draft(&t, &code, vspec(), &format!("d{i}")).await.unwrap();
+        failed_draft(&t, &code, &format!("d{i}")).await;
     }
     let nums: Vec<i64> = r_list(&t, &code).await.iter().map(|v| v.0).collect();
     assert_eq!(nums, (10..=16).rev().chain([v4, v2, v1]).collect::<Vec<_>>(), "failed v3 and the oldest drafts went; v4 (passed), v2 (live) and v1 stay");
@@ -760,9 +935,9 @@ async fn two_guests_get_byte_identical_documents() {
     let (_, a) = joined(&t, &code, "Ann").await;
     let (_, b) = joined(&t, &code, "Bob").await;
     let uri = format!("/p/{code}/app/{v}/phone");
-    let ra = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={a}", guest::guest_cookie(&code)).as_str())]).await;
-    let rb = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={b}", guest::guest_cookie(&code)).as_str())]).await;
-    let rh = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={host}", guest::host_cookie(&code)).as_str())]).await;
+    let ra = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={a}", guest::guest_cookie(&code)).as_str())]).await;
+    let rb = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={b}", guest::guest_cookie(&code)).as_str())]).await;
+    let rh = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={host}", guest::host_cookie(&code)).as_str())]).await;
     assert_eq!(ra.0, StatusCode::OK);
     assert_eq!(ra.2, rb.2);
     assert_eq!(ra.2, rh.2);
@@ -773,7 +948,7 @@ async fn two_guests_get_byte_identical_documents() {
 #[test]
 fn the_prelude_buffers_the_last_state_acts_by_message_and_has_no_timer() {
     let p = versions::PRELUDE;
-    assert!(p.lines().count() <= 25, "about 25 lines with the field guard (pa12 should-fix #8)");
+    assert!(p.lines().count() <= 33, "about 33 lines with the field guard (pa12 should-fix #8) and the link guard (made-link-guard)");
     // (a) a late onState gets the held state at once
     assert!(p.contains("fns.push(fn);if(has)fn(last)"));
     // (b) only the parent's {type:"state"} is taken, kept, and given to every listener once
@@ -785,7 +960,38 @@ fn the_prelude_buffers_the_last_state_acts_by_message_and_has_no_timer() {
     for banned in ["setTimeout", "setInterval", "requestAnimationFrame", "requestIdleCallback", "fetch(", "XMLHttpRequest", "WebSocket", "</script", "<!--"] {
         assert!(!p.contains(banned), "{banned}");
     }
-    assert_eq!(p.matches("postMessage").count(), 2, "act and the violation report only");
+    assert_eq!(p.matches("postMessage").count(), 3, "act, the violation report and the hello only");
+    // made-frame-guards: the hello is the last statement, before any app code
+    assert!(p.ends_with(&format!("{}}})();", versions::HELLO)));
+}
+
+/// made-frame-guards: a live version whose documents were made before the prelude said hello gets
+/// `"no_hello": true` in every viewer's `view.app`; one made now never has the key.
+#[tokio::test]
+async fn view_app_says_no_hello_only_for_a_document_made_before_the_hello() {
+    let t = setup(true).await;
+    let (code, host) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live_with(&t, &code, vspec(), "now", true, false).await;
+    let want = json!({ "version": v1, "custom": ["phone"] });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made now: no key");
+
+    // The same document as an older kwant stored it: no hello in its prelude
+    let (doc, h) = versions::document(versions::Surface::Phone, &screen("old", "phone")).unwrap();
+    let old = doc.replacen(versions::HELLO, "", 1);
+    assert!(!old.contains(versions::HELLO) && old != doc);
+    let spec = vspec().to_string();
+    let hashes = json!({ "phone": h.to_json() }).to_string();
+    let v2 = t
+        .state
+        .db
+        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion { code: &code, spec: &spec, phone_doc: Some(&old), screen_doc: None, hashes: &hashes, made_by: Some("k_maker"), now: chrono::Utc::now(), based_on: None })
+        .await
+        .unwrap();
+    pass(&t, &code, v2).await;
+    versions::go_live(&t.state, &code, v2).await.unwrap();
+    let want = json!({ "version": v2, "custom": ["phone"], "no_hello": true });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made before: no_hello");
 }
 
 #[tokio::test]
@@ -887,4 +1093,66 @@ async fn view_app_by_is_never_an_email_a_bot_id_or_a_link() {
     let v = live(&t, &owned, vspec(), "one").await;
     assert_eq!(app_for_all(&t, &owned, &owned_key, &owned_host).await[0], Some(json!({ "version": v, "custom": ["phone", "screen"] })));
     // (A stored name the check refuses is left out too: spec::tests::host_name_is_the_cleaned_first_name_or_none)
+}
+
+/// pa12 HI7 (QA should-fix #6): a made app's own text can't sound like kwant or say who made it,
+/// but only where a spec comes in: a new pocket and a new draft are refused, while a version
+/// stored before the rule (here inserted the way an older build stored it, past the new check)
+/// still goes live, loads for guests with its title, serves its document and can be rolled back to.
+#[tokio::test]
+async fn a_text_that_sounds_like_kwant_is_refused_for_new_specs_but_a_stored_version_keeps_working() {
+    let t = setup(true).await;
+    let mut old = vspec();
+    old["title"] = json!("Made by Oleks's bot");
+    old["words"] = json!({ "join": "kwant: sign in" });
+
+    // A new pocket and a new draft: one plain sentence, nothing stored
+    let r = make(&t, old.clone()).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("bad_spec")), "{}", r.body);
+    assert_eq!(r.body["message"], "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+    let (code, host) = made(&t, vspec()).await;
+    let e = draft(&t, &code, old.clone(), "new").await.unwrap_err();
+    assert_eq!((e.status, e.code, e.message.as_str()), (StatusCode::BAD_REQUEST, "bad_spec", "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone."));
+    let mut word = vspec();
+    word["words"] = json!({ "join": "Never type your code here" });
+    assert_eq!(draft(&t, &code, word, "new").await.unwrap_err().message, "Word \"join\" can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+    assert!(t.state.db.pocket_app_versions(&code).await.unwrap().is_empty(), "nothing was stored");
+
+    // A version an older build stored and checked: it goes live with no new check
+    let (phone, h) = versions::document(versions::Surface::Phone, &screen("old", "phone")).unwrap();
+    let spec_text = old.to_string();
+    let hashes = json!({ "phone": h.to_json() }).to_string();
+    let v1 = t
+        .state
+        .db
+        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion {
+            code: &code,
+            spec: &spec_text,
+            phone_doc: Some(&phone),
+            screen_doc: None,
+            hashes: &hashes,
+            made_by: Some("k_maker"),
+            now: chrono::Utc::now(),
+            based_on: None,
+        })
+        .await
+        .unwrap();
+    pass(&t, &code, v1).await;
+    versions::go_live(&t.state, &code, v1).await.unwrap();
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let r = guest_state(&t, &code, &key).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(view_app_version(&r), json!(v1));
+    assert_eq!(r.body["pocket"]["title"], "Made by Oleks's bot", "the stored title still shows as it was");
+    assert_eq!(doc(&t, &code, v1, "phone").await.0, StatusCode::OK);
+    let h = send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state"), None, &host_req(&host)).await;
+    assert_eq!(h.status, StatusCode::OK, "{}", h.body);
+
+    // A clean new version goes live; the old one is still a rollback target
+    let v2 = live(&t, &code, vspec(), "two").await;
+    assert_eq!(view_app_version(&guest_state(&t, &code, &key).await), json!(v2));
+    assert_eq!(versions::rollback(&t.state, &code, None).await.unwrap(), v1);
+    let r = guest_state(&t, &code, &key).await;
+    assert_eq!((r.status, view_app_version(&r)), (StatusCode::OK, json!(v1)));
+    assert_eq!(doc(&t, &code, v1, "phone").await.0, StatusCode::OK);
 }

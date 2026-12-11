@@ -14,7 +14,8 @@
 //!   last of them turns it off, ends, is deleted or expires, when pocket apps are switched off, and
 //!   when kwant stops. Nothing is saved: a restart never brings it back (the address would change).
 //! - **Mac keep-awake.** On macOS, while a tunnel or any open pocket runs, kwant holds
-//!   `/usr/bin/caffeinate -i -w <kwnt pid>` ([`KeepAwake`]). Nothing elsewhere.
+//!   `/usr/bin/caffeinate -i -w <kwnt pid>` ([`KeepAwake`]). The same holder also keeps the Mac
+//!   awake while a bot works (turns, hand-offs, routine runs; keep-working-while-away P0).
 //!
 //! No Cloudflare account, login or named tunnel. Long-lived kits (Secret Santa,
 //! [`super::kits::Kit::stable_address_only`]) never get one.
@@ -645,15 +646,66 @@ pub fn keep_awake_command(os: &str, pid: u32) -> Option<(&'static str, Vec<Strin
     (os == "macos").then(|| ("/usr/bin/caffeinate", vec!["-i".to_string(), "-w".to_string(), pid.to_string()]))
 }
 
-/// `caffeinate` held while wanted; `-w <kwnt pid>` lets it go by itself if kwant dies.
+/// `caffeinate` held while wanted; `-w <kwnt pid>` lets it go by itself if kwant dies. One holder
+/// for two reasons (keep-working-while-away P0): pocket apps ([`Self::set`]) and work in progress,
+/// a turn, hand-off or routine run ([`Self::hold`]). Released when neither wants it. Cheap to clone:
+/// clones share the one holder.
+#[derive(Default, Clone)]
+pub struct KeepAwake(std::sync::Arc<AwakeInner>);
+
 #[derive(Default)]
-pub struct KeepAwake {
+struct AwakeInner {
     child: Mutex<Option<tokio::process::Child>>,
+    wants: Mutex<Wants>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Wants {
+    pockets: bool,
+    work: usize,
+}
+
+/// Work in progress that keeps this computer awake until dropped.
+pub struct AwakeHold(KeepAwake);
+
+impl Drop for AwakeHold {
+    fn drop(&mut self) {
+        self.0.change(|w| w.work = w.work.saturating_sub(1));
+    }
 }
 
 impl KeepAwake {
+    /// Whether pocket apps want this computer awake (a tunnel or an open pocket runs).
     pub fn set(&self, want: bool) {
-        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        self.change(|w| w.pockets = want);
+    }
+
+    /// Keeps this computer awake until the hold is dropped, however the work ends.
+    pub fn hold(&self) -> AwakeHold {
+        self.change(|w| w.work += 1);
+        AwakeHold(self.clone())
+    }
+
+    /// Whether anything wants this computer awake now (on any OS; only macOS acts on it).
+    pub fn wanted(&self) -> bool {
+        let w = *self.0.wants.lock().unwrap_or_else(|e| e.into_inner());
+        w.pockets || w.work > 0
+    }
+
+    /// Work holds alive now.
+    pub fn work_holds(&self) -> usize {
+        self.0.wants.lock().unwrap_or_else(|e| e.into_inner()).work
+    }
+
+    fn change(&self, f: impl FnOnce(&mut Wants)) {
+        // The child's lock is taken first and held across the change, so two changes never race
+        // to start or stop caffeinate
+        let mut child = self.0.child.lock().unwrap_or_else(|e| e.into_inner());
+        let want = {
+            let mut w = self.0.wants.lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut w);
+            w.pockets || w.work > 0
+        };
         if !want {
             // kill_on_drop
             *child = None;
@@ -664,9 +716,13 @@ impl KeepAwake {
         }
         *child = None;
         let Some((awake_bin, args)) = keep_awake_command(std::env::consts::OS, std::process::id()) else { return };
+        // tokio's spawn needs a runtime; a hold dropped outside one (process exit) never starts it
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
         match tokio::process::Command::new(awake_bin).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn() {
             Ok(c) => *child = Some(c),
-            Err(e) => tracing::warn!("pocket apps: couldn't keep the Mac awake: {e}"),
+            Err(e) => tracing::warn!("couldn't keep the Mac awake: {e}"),
         }
     }
 }
@@ -879,5 +935,29 @@ mod tests {
         assert_eq!(keep_awake_command("macos", 4242), Some(("/usr/bin/caffeinate", vec!["-i".to_string(), "-w".to_string(), "4242".to_string()])));
         assert_eq!(keep_awake_command("linux", 4242), None);
         assert_eq!(keep_awake_command("windows", 4242), None);
+    }
+
+    #[test]
+    fn one_holder_stays_wanted_while_pockets_or_any_work_want_it() {
+        let awake = KeepAwake::default();
+        assert!(!awake.wanted());
+        let a = awake.hold();
+        let b = awake.clone().hold();
+        assert!(awake.wanted());
+        assert_eq!(awake.work_holds(), 2);
+        drop(a);
+        assert!(awake.wanted(), "one turn still works");
+        awake.set(true);
+        drop(b);
+        assert!(awake.wanted(), "the pockets still want it");
+        assert_eq!(awake.work_holds(), 0);
+        let c = awake.hold();
+        awake.set(false);
+        assert!(awake.wanted(), "pockets going off doesn't let go of a working bot");
+        drop(c);
+        assert!(!awake.wanted());
+        // A stray extra release never wraps around
+        awake.set(false);
+        assert_eq!(awake.work_holds(), 0);
     }
 }

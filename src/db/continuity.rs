@@ -286,6 +286,10 @@ pub struct RoutineRun {
     /// error) and the person answered it later. Status and error stay as they were.
     #[sqlx(default)]
     pub answered_later: bool,
+    /// browser-outage-cause: why the run stopped, when kwnt knows it from an error
+    /// ([`crate::sandbox::service::BROWSER_DOWN_CAUSE`]), else none.
+    #[sqlx(default)]
+    pub cause: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1062,12 +1066,13 @@ impl Database {
         Ok(res.rows_affected())
     }
 
-    /// Enabled routines due by `now`, in every space that isn't archived; each runs in its own
-    /// space. An archived space's routines never run, even one switched back on by hand.
+    /// Enabled routines due by `now`, in every space that isn't archived or moved to another kwant;
+    /// each runs in its own space. An archived space's routines never run, even one switched back
+    /// on by hand, and a moved space's run where it went.
     pub async fn due_routines(&self, now: DateTime<Utc>) -> Result<Vec<RoutineRow>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRow>(&format!(
             "{ROUTINE_SELECT} WHERE r.enabled = 1 AND r.next_run_at IS NOT NULL AND r.next_run_at <= ? \
-             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY r.next_run_at"
+             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) ORDER BY r.next_run_at"
         ))
         .bind(now)
         .fetch_all(&self.pool)
@@ -1078,7 +1083,7 @@ impl Database {
     pub async fn next_routine_due(&self) -> Result<Option<DateTime<Utc>>, DbError> {
         let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
             "SELECT MIN(next_run_at) FROM routines WHERE enabled = 1 AND next_run_at IS NOT NULL \
-             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL)",
+             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL)",
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -1160,6 +1165,24 @@ impl Database {
         Ok(())
     }
 
+    /// browser-outage-cause: `routine_runs.cause` says why a run stopped when kwnt knows it from an
+    /// error, not from text (`browser_down`: one of its browser calls found the browser unreachable).
+    /// Added after [`Self::migrate_run_triggers`], so neither rebuild sees it; idempotent.
+    pub(super) async fn migrate_run_cause(&self) -> Result<(), DbError> {
+        let _ = sqlx::query("ALTER TABLE routine_runs ADD COLUMN cause TEXT").execute(&self.pool).await;
+        Ok(())
+    }
+
+    /// The run's cause ([`crate::sandbox::service::BROWSER_DOWN_CAUSE`]), or none to clear it.
+    pub async fn set_routine_run_cause(&self, run_id: &str, cause: Option<&str>) -> Result<(), DbError> {
+        sqlx::query("UPDATE routine_runs SET cause = ? WHERE id = ?")
+            .bind(cause)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// 26b: a manual run's start is the routine's last run too. `next_run_at` is left alone.
     pub async fn set_routine_last_run(&self, id: &str, at: DateTime<Utc>) -> Result<(), DbError> {
         sqlx::query("UPDATE routines SET last_run_at = ? WHERE id = ?")
@@ -1230,6 +1253,7 @@ impl Database {
             message_id: None,
             note: None,
             answered_later: false,
+            cause: None,
         })
     }
 
@@ -1240,14 +1264,32 @@ impl Database {
         error: Option<&str>,
         message_id: Option<&str>,
     ) -> Result<(), DbError> {
-        sqlx::query("UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ? WHERE id = ?")
-            .bind(status)
-            .bind(error)
-            .bind(message_id)
-            .bind(Utc::now())
-            .bind(run_id)
-            .execute(&self.pool)
-            .await?;
+        self.finish_routine_run_because(run_id, status, error, message_id, None).await
+    }
+
+    /// [`Self::finish_routine_run`] that also records why the run stopped
+    /// ([`Self::set_routine_run_cause`]; none keeps the cause it has) in the same write, so
+    /// nobody reads the run as ended without its cause (outage-cause-125-flake).
+    pub async fn finish_routine_run_because(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+        message_id: Option<&str>,
+        cause: Option<&str>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ?, \
+             cause = COALESCE(?, cause) WHERE id = ?",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(message_id)
+        .bind(Utc::now())
+        .bind(cause)
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1315,7 +1357,7 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<RoutineRun>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRun>(
-            "SELECT id, routine_id, trigger, started_at, ended_at, status, error, message_id, note, \
+            "SELECT id, routine_id, trigger, started_at, ended_at, status, error, message_id, note, cause, \
              EXISTS (SELECT 1 FROM questions q WHERE q.routine_run_id = routine_runs.id AND q.status = 'answered') AS answered_later \
              FROM routine_runs WHERE routine_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?",
         )
@@ -1410,7 +1452,8 @@ mod tests {
         let db = Database::init(tmp.path()).await.unwrap();
         let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
         assert!(fresh.0.contains("'retry'"), "{}", fresh.0);
-        // Back to the table as 0.9.46 has it
+        // Back to the table as 0.9.46 has it: no `cause` yet (browser-outage-cause adds it after this rebuild)
+        sqlx::query("ALTER TABLE routine_runs DROP COLUMN cause").execute(&db.pool).await.unwrap();
         let mut tx = db.pool.begin().await.unwrap();
         super::super::spaces::rebuild(
             &mut tx,
@@ -1449,6 +1492,12 @@ mod tests {
         assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
         // Once is enough
         db.migrate_run_triggers().await.unwrap();
+        // Start runs it next, and `cause` is back with the old rows kept (list_routine_runs reads `cause`)
+        db.migrate_run_cause().await.unwrap();
         assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
+        let causes: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(causes.len(), 3);
+        assert!(causes.iter().all(|(_, c)| c.is_none()), "{causes:?}");
     }
 }

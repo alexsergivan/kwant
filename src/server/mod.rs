@@ -51,6 +51,7 @@ pub mod wall_tools;
 pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
+pub mod space_move;
 pub mod asks;
 pub mod away;
 pub mod glance;
@@ -101,6 +102,7 @@ pub mod push;
 pub mod waiting;
 pub mod stopped;
 pub mod restart_resume;
+pub mod browser_down;
 pub mod busy_retry;
 pub mod decide;
 pub mod reactions;
@@ -239,6 +241,9 @@ impl AppState {
         let agent_vm = crate::sandbox::agent_vm::AgentVm::new(&config.data_dir, config.agents_in_vm.clone(), db.clone());
         // "Always allow" answers are kept in this database and come back after a restart (25e)
         broker.attach_store(db.clone());
+        // One keep-awake holder for pocket apps and work in progress (keep-working-while-away P0)
+        let pocket: Arc<crate::pocket::Hub> = Arc::default();
+        let turns = turns::TurnRegistry::default().with_awake(pocket.awake.clone());
         Self {
             config,
             db,
@@ -246,7 +251,7 @@ impl AppState {
             broker,
             router,
             event_sender,
-            turns: turns::TurnRegistry::default(),
+            turns,
             sandbox_manager,
             browser_controllers,
             browser_service,
@@ -283,7 +288,7 @@ impl AppState {
             spend: Arc::default(),
             agent_vm,
             dictation: Arc::default(),
-            pocket: Arc::default(),
+            pocket,
         }
     }
 
@@ -300,6 +305,13 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/auth/status", get(auth::status))
         .route("/api/spaces", get(spaces::list).post(spaces::create))
         .route("/api/spaces/:id", get(spaces::get).patch(spaces::update))
+        // Away P1a: move a space to your own kwant server (archive on the Mac, import on the
+        // server, then finish or back on the Mac; a half copy is deleted with DELETE move)
+        .route("/api/spaces/move/import", post(space_move::import))
+        .route("/api/spaces/:id/move", delete(space_move::delete_moved_in))
+        .route("/api/spaces/:id/move/archive", get(space_move::archive))
+        .route("/api/spaces/:id/move/finish", post(space_move::finish))
+        .route("/api/spaces/:id/move/back", post(space_move::back))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
         .route("/api/auth/device", post(auth::device_start))
@@ -395,6 +407,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/dev/backup", get(dev::routes::backup_state).post(dev::routes::take_backup))
         .route("/api/spaces/:id/dev/map", get(dev::map::draw::get_map))
         .route("/api/spaces/:id/dev/map/draw", post(dev::map::draw::draw))
+        .route("/api/spaces/:id/dev/map/linked", post(dev::map::linked::add))
+        .route("/api/spaces/:id/dev/map/linked/:folder_id", delete(dev::map::linked::remove))
+        .route("/api/spaces/:id/dev/map/updates/:uid/undo", post(dev::map::update::undo))
         .route("/api/spaces/:id/dev/framework-offers/dismiss", post(dev::framework_offers::dismiss))
         .route("/api/spaces/:id/dev/framework-offers/use", post(dev::framework_offers::use_offer))
         .route("/api/spaces/:id/dev/framework-files/add", post(dev::framework_files::add))
@@ -448,6 +463,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/sandbox/:team_id/bot/:kwant_id/chat/:chat_id/cite", post(routes::cite_sandbox_bot_chat))
         .route("/api/sandbox/:team_id/passwords", get(passwords::list).post(passwords::save))
         .route("/api/sandbox/:team_id/passwords/pending", post(passwords::save_pending).delete(passwords::discard_pending))
+        .route("/api/sandbox/:team_id/passwords/import", post(passwords::import))
         .route("/api/sandbox/:team_id/passwords/:id", delete(passwords::remove))
         .route("/api/sandbox/:team_id/passwords/:id/reveal", post(passwords::reveal))
         .route("/api/passwords/store", get(passwords::store_status))

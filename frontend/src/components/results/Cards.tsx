@@ -38,7 +38,8 @@ export const Cards: React.FC<RendererProps<CardsBlock>> = ({ block }) => (
           <li key={item.id} className="min-w-0">
             <Wrapper
               {...wrapperProps}
-              className="block h-full rounded-xl border border-zinc-700/60 bg-zinc-900/60 p-3.5 shadow-[var(--kws-shadow)] transition duration-150 motion-reduce:transition-none motion-safe:hover:-translate-y-0.5 hover:border-sky-500/50 hover:bg-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70"
+              // The whole card opens its link, so a linked card is the interactive Lantern card; one without a link is plain.
+              className={`${item.url ? 'kw-card-interactive' : 'kw-card'} block h-full p-3.5`}
             >
               <div className="flex items-start justify-between gap-2">
                 <h4 className="text-ui font-semibold leading-snug text-zinc-100 [overflow-wrap:anywhere]">{item.title}</h4>
@@ -48,7 +49,7 @@ export const Cards: React.FC<RendererProps<CardsBlock>> = ({ block }) => (
               <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-zinc-400">
                 {item.url && <span className="truncate">{urlDomain(item.url)}</span>}
                 {item.meta.map((m, i) => (
-                  <span key={i} className="rounded-full bg-raised border-zinc-700 px-2 py-0.5">
+                  <span key={i} className="kw-chip">
                     {m}
                   </span>
                 ))}
