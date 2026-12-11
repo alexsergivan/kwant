@@ -1,10 +1,11 @@
 use crate::sandbox::BrowserController;
+use crate::sandbox::service::BROWSER_DOWN_RETRY;
 use super::ToolError;
 use serde_json::{json, Value};
 
 fn require_browser(controller: Option<&BrowserController>) -> Result<&BrowserController, ToolError> {
     controller.ok_or_else(|| ToolError::Execution(
-        "Sandbox browser is unavailable. Nothing was opened. Start Docker and restart the browser.".into()
+        format!("{BROWSER_DOWN_RETRY} Nothing was opened.")
     ))
 }
 
