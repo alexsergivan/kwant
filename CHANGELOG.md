@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Tests for `kwnt doctor`'s fixes per platform (#1669)
+
+### Changed
+- When `kwnt setup` can't install a part, it says what most likely went wrong and what to try: no connection to the download server (with a proxy or firewall hint), a name that couldn't be looked up, a missing program, npm not allowed to write its folder, or a full disk (#1667)
+- `kwnt doctor` and `kwnt setup` say that Docker is optional: only VM mode needs it, and Local mode works without it. On a Mac the doctor also says where to download Docker Desktop without Homebrew (#1674)
+
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.
