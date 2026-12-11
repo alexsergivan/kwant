@@ -543,10 +543,12 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
 //
 // Only Remove deletes a copy as it unlinks it. A copy whose project Dev mode stopped watching, or
 // one a crash left half written (or a failed delete left behind), would stay on disk for good, and
-// a copy can take up to the mirror cap. The sweep deletes those, and only those.
+// a copy can take up to the mirror cap. The sweep deletes those, and only those. It also puts back a
+// copy a crash left moved aside in the middle of a swap (linked-copy-safe-swap).
 
-/// A half copy (`.<folder>.part-<id>`, [`git::clone_linked`]) younger than this is left alone even
-/// when no Add holds its lock: a copy stops after 2 minutes, so an older one is a crash's leftover.
+/// A half copy (`.<folder>.part-<id>`, [`git::clone_linked`]) or a replaced one
+/// (`.<folder>.old-<id>`) younger than this is left alone even when no Add holds its lock: a copy
+/// stops after 2 minutes, so an older one is a crash's leftover.
 pub const PART_GRACE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// What one [`sweep_copies`] did, by name in `<data>/dev/<space>/linked`.
@@ -557,6 +559,9 @@ pub struct Swept {
     pub removed: Vec<String>,
     /// Left alone this time: an Add or Remove of it was running, or a half copy is too new.
     pub busy: Vec<String>,
+    /// Put back: a `.<folder>.old-<id>` a crash left in the middle of a swap, renamed to
+    /// `<folder>` again because no copy was there and a watched project links it.
+    pub restored: Vec<String>,
 }
 
 /// An entry directly inside `linked/`, with the copy folder it belongs to.
@@ -568,6 +573,9 @@ enum Entry {
     Copy(String),
     /// `.<folder>.part-<id>`: a copy being made, or a crash's leftover.
     Part(String),
+    /// `.<folder>.old-<id>`: a copy a swap moved aside ([`git::clone_linked`]), deleted once the
+    /// new one is in; a leftover, or the only copy when a crash came between the two renames.
+    Old(String),
     /// `<folder>.source.json`: a copy's side note.
     Note(String),
     /// Anything else (a hidden file, a name that isn't UTF-8): left alone.
@@ -581,8 +589,9 @@ fn entry_kind(name: &str, meta: &std::fs::Metadata) -> Entry {
     if meta.is_dir() {
         return match name.strip_prefix('.') {
             None if !name.is_empty() => Entry::Copy(name.into()),
-            Some(rest) => match rest.rsplit_once(".part-") {
-                Some((copy, _)) if !copy.is_empty() && !copy.starts_with('.') => Entry::Part(copy.into()),
+            Some(rest) => match (rest.rsplit_once(".part-"), rest.rsplit_once(".old-")) {
+                (Some((copy, _)), _) if !copy.is_empty() && !copy.starts_with('.') => Entry::Part(copy.into()),
+                (None, Some((copy, _))) if !copy.is_empty() && !copy.starts_with('.') => Entry::Old(copy.into()),
                 _ => Entry::Other,
             },
             None => Entry::Other,
@@ -646,8 +655,9 @@ async fn delete_entry(root: &Path, name: &str) -> bool {
 
 /// Deletes what no watched project of `space` links from `<data>/dev/<space>/linked` (where Add
 /// keeps its repo copies): a copy no row of a watched project points at, with its
-/// `.source.json`; a side note whose copy isn't linked; a half copy older than [`PART_GRACE`];
-/// a symlink (only the link). A copy of a project Dev mode no longer watches goes with its row
+/// `.source.json`; a side note whose copy isn't linked; a half copy or a replaced copy
+/// (`.old-*`) older than [`PART_GRACE`]; a symlink (only the link). A copy a crash left moved
+/// aside mid-swap (the one `.old-*` of a linked folder that isn't there) is put back instead. A copy of a project Dev mode no longer watches goes with its row
 /// there, so Add is offered again if the project comes back. Never: anything outside that
 /// folder, a local linked folder (never in it), a folder an Add or Remove holds right now
 /// ([`git::try_linked_lock`]), or anything when the database can't be read.
@@ -671,6 +681,7 @@ pub async fn sweep_copies(state: &AppState, space: &SpaceId) -> Swept {
         })
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let olds_of = |copy: &str| entries.iter().filter(|(_, k, _)| matches!(k, Entry::Old(c) if c == copy)).count();
     let Some((live, dead)) = copy_rows(state, sp, &roots).await else {
         tracing::warn!(space = %space, "dev: the copy sweep could not read the linked folders; nothing deleted");
         return out;
@@ -685,12 +696,30 @@ pub async fn sweep_copies(state: &AppState, space: &SpaceId) -> Swept {
         let copy = match kind {
             Entry::Other => continue,
             Entry::Link => name.strip_suffix(".source.json").unwrap_or(name).to_string(),
-            Entry::Copy(c) | Entry::Part(c) | Entry::Note(c) => c.clone(),
+            Entry::Copy(c) | Entry::Part(c) | Entry::Old(c) | Entry::Note(c) => c.clone(),
         };
         if matches!(kind, Entry::Copy(_) | Entry::Note(_)) && live.contains(&copy) {
             continue;
         }
-        if let Entry::Part(_) = kind {
+        // A crash between a swap's two renames: the copy moved aside is the only one. Every swap
+        // holds the folder's lock, so with the lock free nothing is half way through one
+        if matches!(kind, Entry::Old(_)) && live.contains(&copy) && olds_of(&copy) == 1 {
+            let Some(_held) = lock_of(&copy) else {
+                out.busy.push(name.clone());
+                continue;
+            };
+            if std::fs::symlink_metadata(canon.join(&copy)).is_err() {
+                match tokio::fs::rename(canon.join(name), canon.join(&copy)).await {
+                    Ok(()) => {
+                        tracing::info!(space = %space, "dev: put back a repo copy a crash left moved aside");
+                        out.restored.push(name.clone());
+                    }
+                    Err(e) => tracing::warn!("dev: the copy sweep could not put back a repo copy: {}", e.kind()),
+                }
+                continue;
+            }
+        }
+        if let Entry::Part(_) | Entry::Old(_) = kind {
             let young = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_none_or(|age| age < PART_GRACE);
             if young {
                 out.busy.push(name.clone());
@@ -1193,7 +1222,7 @@ mod tests {
     fn the_sweep_tells_copies_notes_half_copies_and_links_apart() {
         let tmp = tempfile::tempdir().unwrap();
         let at = |name: &str| tmp.path().join(name);
-        for d in ["lib-0123abcd", ".lib-0123abcd.part-9f8e", ".hidden", ".part-x", "..x.part-1"] {
+        for d in ["lib-0123abcd", ".lib-0123abcd.part-9f8e", ".lib-0123abcd.old-7d6c", ".hidden", ".part-x", "..x.part-1", ".old-x", "..x.old-1"] {
             std::fs::create_dir_all(at(d)).unwrap();
         }
         for f in ["lib-0123abcd.source.json", ".source.json", ".x.source.json", "notes.txt"] {
@@ -1202,8 +1231,9 @@ mod tests {
         let kind = |name: &str| entry_kind(name, &std::fs::symlink_metadata(at(name)).unwrap());
         assert_eq!(kind("lib-0123abcd"), Entry::Copy("lib-0123abcd".into()));
         assert_eq!(kind(".lib-0123abcd.part-9f8e"), Entry::Part("lib-0123abcd".into()));
+        assert_eq!(kind(".lib-0123abcd.old-7d6c"), Entry::Old("lib-0123abcd".into()));
         assert_eq!(kind("lib-0123abcd.source.json"), Entry::Note("lib-0123abcd".into()));
-        for other in [".hidden", ".part-x", "..x.part-1", ".source.json", ".x.source.json", "notes.txt"] {
+        for other in [".hidden", ".part-x", "..x.part-1", ".old-x", "..x.old-1", ".source.json", ".x.source.json", "notes.txt"] {
             assert_eq!(kind(other), Entry::Other, "{other}");
         }
         #[cfg(unix)]
