@@ -8,7 +8,6 @@ card_art: team
 ---
 <section class="page-head">
   <div class="wrap">
-    <p class="kicker">Changelog</p>
     <h1>What's new in kwant, release by release</h1>
     <p class="lede">Every release since 0.5, newest first, with what changed and where to read more. For what kwant does overall, see <a href="features.html">Features</a>; the full technical log is <a href="https://github.com/alexsergivan/kwant/blob/main/CHANGELOG.md" rel="noopener">CHANGELOG.md on GitHub</a>.</p>
     {{jump:all}}
@@ -27,6 +26,25 @@ card_art: team
     </div>
   </div>
 </nav>
+
+<section id="new-0124" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.4</p>
+      <h2>Adding a folder your project uses from the Map tab</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="project-map-linked-ui">Add a folder to the project map</h3>
+        <p>With Dev mode on, add a folder your project uses, such as a library beside it, from the Map tab. The team's bots on Claude Code and Codex can read it, and Remove (with Undo) takes it off again.</p>
+      </div>
+      <div class="frame">{{shot:v0124-map-add-folder|The Dev desk's Map tab, dimmed behind a dialog: "Add shop-ui to demo-app? Bots on Claude Code and Codex will be able to read ~/dev/shop-ui, in the same turns as demo-app." It names the team, Ann, Ben and Cody, and lists the same rules: they read and search its files, they change files only in demo-app's own folder, and changing files in shop-ui comes in a later version. Buttons: Not now and Add to this project.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0124" class="span3"><h3>Smaller changes in 0.12.4</h3><p>Team cards on a bot's home say why a teammate is Stuck, or what it just finished, like its row in the Sidebar. Linux app: the microphone and sounds work, and NVIDIA on Wayland no longer closes the app at start. In a bot-made pocket app, guests see "Couldn't load the app." with Try now instead of a blank frame, and a page the app sends its frame to is closed. In Docker, the server no longer slowly fills up with leftover processes until requests fail and teams vanish. When the bot list can't load, home no longer shows the first-run "Add your bots" card or "0 bots". Run details list each tool call once, inside its step, with its Input and Result, one status and one time; kwant's own tools no longer carry a kwnt_tools tag.</p></li>
+    </ul>
+  </div>
+</section>
 
 <section id="new-0123" class="fgroup">
   <div class="wrap">
@@ -1429,7 +1447,7 @@ card_art: team
     <div class="section-head">
       <p class="kicker">New in 0.9.6</p>
       <h2>A team from your own words, and what your bots did while you were away</h2>
-      <p>Describe what you need and kwant suggests a team. The Inbox shows what your bots finished while you were away, with the answer, what they did and why. A bot that stops either continues by itself or asks you once. Settings says in one card whether you're on the latest kwant. kwant's Chrome looks like normal Chrome, and opens a window when Google insists on one.</p>
+      <p>Describe what you need and kwant suggests a team. The Inbox shows what your bots finished while you were away, with the answer, what they did and why. A bot that stops either continues by itself or asks you once. Settings says in one card if kwant is up to date. kwant's Chrome looks like normal Chrome, and opens a window when Google insists on one.</p>
     </div>
     <div class="row">
       <div class="row-copy">
@@ -2109,7 +2127,7 @@ card_art: team
       <li id="all-out"><h3>When every account is out</h3><p>The message waits for the earliest reset, and the chat says "Every model is out until 03:00; I'll answer then." A bot with failover off stays on its own account.</p></li>
       <li id="same-tier"><h3>The same kind of model</h3><p>On another engine, the turn uses that engine's model of the same tier. Rate limits and overloads are retried, not failed over, and a turn never switches after a bot has shown or done something.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/smart-results.html">Smart Results docs →</a> <a class="more-link" href="docs/goals.html">Goals docs →</a> <a class="more-link" href="docs/accounts.html#order">Order to use docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/smart-results.html">Smart Results docs</a> <a class="more-link" href="docs/goals.html">Goals docs</a> <a class="more-link" href="docs/accounts.html#order">Order to use docs</a></p>
   </div>
 </section>
 
@@ -2143,7 +2161,7 @@ card_art: team
       <li id="hand-back"><h3>Hand-back</h3><p>A bot picked by the words in your message can hand it back once, with a reason. The next bot that fits takes it, or else the Concierge or the lead, and the reason line says so.</p></li>
       <li id="laya-routing"><h3>Laya's second opinion</h3><p>Laya reads your bots' titles and adds weight to a pick it agrees with. It never picks alone, and when it's offline the reason line says the pick was a keyword match.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/bots-and-teams.html#routing">Who answers docs →</a> <a class="more-link" href="docs/bots-and-teams.html#good-for">Good for and Not for docs →</a> <a class="more-link" href="docs/browser.html#sites">Browser sites docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/bots-and-teams.html#routing">Who answers docs</a> <a class="more-link" href="docs/bots-and-teams.html#good-for">Good for and Not for docs</a> <a class="more-link" href="docs/browser.html#sites">Browser sites docs</a></p>
   </div>
 </section>
 
@@ -2172,7 +2190,7 @@ card_art: team
         <div class="card-body"><h3>Insights: verified per week, and the cost</h3><p>Verified results per active week over the last 8 weeks, and the cost of each one, failed runs included. A missing cost is said plainly, never shown as $0.</p></div>
       </article>
     </div>
-    <p class="section-foot"><a class="more-link" href="docs/flight-school.html#requests">Tier requests docs →</a> <a class="more-link" href="docs/truth-ledger.html">Truth Ledger docs →</a> <a class="more-link" href="docs/mission-board.html#insights">Insights docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/flight-school.html#requests">Tier requests docs</a> <a class="more-link" href="docs/truth-ledger.html">Truth Ledger docs</a> <a class="more-link" href="docs/mission-board.html#insights">Insights docs</a></p>
   </div>
 </section>
 
@@ -2191,7 +2209,7 @@ card_art: team
       <li id="pay"><h3>Asks before paying, also behind "Continue"</h3><p>Before a bot clicks, kwant reads the page: the button the click would really hit, card number fields, a payment provider's card frame and forms that post to a checkout. Any of these gets the payment card, in every approval mode.</p></li>
       <li id="status-dots"><h3>Status dots</h3><p>The dot on each bot's avatar says what it's doing: green Available, a pulsing Working dot, amber Needs you, a hollow Queued ring or grey Can't run. Hovering or a screen reader gives the status in words.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/browser.html#citations">Citations &amp; browsing docs →</a> <a class="more-link" href="docs/bots-and-teams.html#status-dots">Status dots →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/browser.html#citations">Citations &amp; browsing docs</a> <a class="more-link" href="docs/bots-and-teams.html#status-dots">Status dots</a></p>
   </div>
 </section>
 

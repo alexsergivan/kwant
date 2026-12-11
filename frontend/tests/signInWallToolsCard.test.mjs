@@ -192,7 +192,7 @@ test('Inbox row: a Tools step says "Needs you in Tools" with Open Tools, from th
   const btn = row.querySelector('[data-open-tools]');
   assert.ok(btn);
   assert.equal(btn.textContent.trim(), 'Open Tools');
-  assert.match(btn.className, /h-11/, '44 px on a phone');
+  assert.match(btn.className, /\bkw-button\b/, '44 px on a phone (A2 .kw-button)');
   // guard: without the marker it is the plain Stopped row, no Tools button
   const d2 = doc(el(m.InboxNew, { noLoad: true, wide: false, onOpen: noop, onOpenTools: noop, steps: {} }));
   const row2 = d2.querySelector('[data-row="hs9"]');
