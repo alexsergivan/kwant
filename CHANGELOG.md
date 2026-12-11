@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Tests for the browser stream's connect, drop and reconnect, for a send while it reconnects, and that no socket opens for a hidden or default stream (#1666)
+
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.
