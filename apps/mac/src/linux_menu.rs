@@ -24,8 +24,8 @@ fn desktop_entry(appimage: &Path) -> String {
         c => vec![c],
     }).collect();
     format!(
-        "[Desktop Entry]\nType=Application\nName=kwant\nComment=Your team of bots\nExec=\"{quoted}\" %U\n\
-         Icon=kwant\nTerminal=false\nCategories=Utility;\nStartupWMClass=kwant\n{MARK}\n"
+        "[Desktop Entry]\nType=Application\nName=kwant\nComment=Your team of AI bots\nExec=\"{quoted}\" %U\n\
+         Icon=kwant\nTerminal=false\nCategories=Development;\nStartupWMClass=kwant\n{MARK}\n"
     )
 }
 
