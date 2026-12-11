@@ -63,6 +63,10 @@ A Tauri v2 shell around kwant. The app links the `kwnt` crate and runs the same 
 - a second launch from the app menu focuses the running window (`tauri-plugin-single-instance`,
   over D-Bus; without a session bus it starts normally), the way a Dock click does on macOS;
 - `$SHELL` falls back to `/bin/bash` for the login PATH, and the log is `~/.kwnt/desktop-app.log`.
+- the AppImage writes its own menu entry and icon at every start (`src/linux_menu.rs`), in
+  `~/.local/share/applications/kwant.desktop`, and rewrites it when the AppImage moves or the entry
+  is deleted. To keep your own entry, delete its `X-kwant-AppImage=true` line: an entry without it
+  is never touched.
 
 This crate is its own Cargo workspace with its own `Cargo.lock`, so Tauri never enters the build
 of the `kwnt` crate.
