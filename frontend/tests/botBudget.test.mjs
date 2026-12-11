@@ -293,8 +293,18 @@ test('Needs you: paused first, then 80%; nothing when no bot needs you', async (
     items.map((i) => i.dataset.needsBudgetItem),
     ['paused', 'warn'],
   );
-  assert.match(items[0].textContent, /Juno · Paused: monthly budget reached/);
-  assert.match(items[1].textContent, /Vega has used 86% of its monthly budget\./);
+  // new-look-needs-you-2 (E2-b): a name line, then one short status line
+  assert.equal(items[0].querySelector('[data-row-name]').textContent, 'Juno');
+  assert.equal(items[0].querySelector('[data-row-status]').textContent, 'Paused · monthly budget');
+  assert.match(items[0].querySelector('[data-row-status]').className, /text-warn/);
+  assert.doesNotMatch(items[0].textContent, /Paused: monthly budget reached/, 'the long line stays out of Needs you');
+  assert.equal(items[1].querySelector('[data-row-name]').textContent, 'Vega');
+  assert.equal(items[1].querySelector('[data-row-status]').textContent, '86% of monthly budget');
+  const ids = items[0].querySelector('[data-budget-continue]').getAttribute('aria-describedby').split(' ');
+  assert.equal(ids.map((x) => host.querySelector(`#${x}`).textContent).join(' '), 'Juno Paused · monthly budget');
+  // The buttons sit in the text column at >=sm (60 px, as item rows), full width from the left on a phone.
+  assert.match(items[0].querySelector('[data-budget-actions]').className, /px-4 pb-4 sm:pl-\[60px\]/);
+  assert.ok(items[0].querySelector('[data-budget-actions] [data-budget-raise]') && items[0].querySelector('[data-budget-actions] [data-budget-continue]'));
   assert.equal(items[1].querySelector('[role=meter]').getAttribute('aria-valuenow'), '86');
   m.budgetStore.reset(send);
   await settle();
@@ -524,12 +534,12 @@ test('0.9.8 #3: the Inbox done row after Continue drops the amber and the meter'
   let row = host.querySelector('[data-needs-budget-item]');
   assert.match(row.className, /kw-card/, 'E1: a Lantern card row');
   assert.doesNotMatch(row.className, /opacity-80/, 'paused: not dimmed');
-  assert.match(row.querySelector('p').className, /text-warn/, 'paused: the line is amber');
+  assert.match(row.querySelector('[data-row-status]').className, /text-warn/, 'paused: the status line is amber');
   assert.ok(row.querySelector('[role=meter]'));
   await click(host.querySelector('[data-budget-continue]'));
   row = host.querySelector('[data-needs-budget-item]');
   assert.equal(row.dataset.needsBudgetItem, 'continued');
-  assert.match(row.className, /kw-card p-4 opacity-80/, 'done: the same card, dimmed');
+  assert.match(row.className, /kw-card opacity-80/, 'done: the same card, dimmed');
   assert.doesNotMatch(row.className, /amber/);
   assert.equal(row.querySelector('[role=meter]'), null, 'no meter');
   assert.match(row.querySelector('.font-mono').className, /text-zinc-500/);
