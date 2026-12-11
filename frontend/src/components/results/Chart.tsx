@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChartBlock, ChartPoint, ChartSeries, inRange, isCell, isNum, isObj, isText, optText, parseCommon, repeatsReply, uniqueIds } from '../../smartResults';
 import type { RendererProps } from './registry';
 import { ReplyText } from './ReplyText';
+import { buttonClass } from '../Button';
 
 const MAX_VALUE = 1e15;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -209,7 +210,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
   const barWidth = isBar ? groupWidth / block.series.length : 0;
 
   return (
-    <div data-smart-result="chart" data-block-id={block.id} className="my-3.5 rounded-xl border border-zinc-700/60 bg-zinc-900/60 p-3.5 shadow-[var(--kws-shadow)]">
+    <div data-smart-result="chart" data-block-id={block.id} className="kw-card my-3.5 p-3.5">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3 text-meta">
           {block.series.map((s, i) => (
@@ -224,18 +225,17 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
             </span>
           ))}
         </div>
-        <div role="group" aria-label="Chart view" className="flex shrink-0 rounded-lg border border-zinc-800 text-meta">
-          {(['chart', 'table'] as const).map((v, i) => (
+        {/* The kit's segmented control: two quiet A2 buttons on a sunken track, the pressed one raised. */}
+        <div role="group" aria-label="Chart view" className="flex shrink-0 gap-0.5 rounded-lg bg-sunken p-0.5 ring-1 ring-inset ring-hairline">
+          {(['chart', 'table'] as const).map((v) => (
             <button
               key={v}
               type="button"
               aria-pressed={view === v}
               onClick={() => setView(v)}
-              className={`px-2.5 py-1 capitalize cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70 ${
-                i === 0 ? 'rounded-l-lg' : 'rounded-r-lg'
-              } ${view === v ? 'bg-sky-500/15 text-sky-300' : 'text-zinc-400 hover:text-zinc-200'}`}
+              className={`${buttonClass({ variant: 'quiet', size: 'sm' })} ${view === v ? 'bg-surface-raised text-ink shadow-card' : 'text-zinc-400'}`}
             >
-              {v}
+              {v === 'chart' ? 'Chart' : 'Table'}
             </button>
           ))}
         </div>
@@ -397,7 +397,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-meta">
-            <thead className="border-b border-zinc-800 text-zinc-200">
+            <thead className="border-b border-hairline text-zinc-200">
               <tr>
                 {headers.map((h) => (
                   <th key={h} scope="col" className="px-2.5 py-2 font-semibold whitespace-nowrap">
@@ -406,7 +406,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-800/60 text-zinc-300">
+            <tbody className="divide-y divide-hairline text-zinc-300">
               {block.points.map((p) => (
                 <tr key={p.id}>
                   <td className="px-2.5 py-2 whitespace-nowrap">{p.x}</td>
