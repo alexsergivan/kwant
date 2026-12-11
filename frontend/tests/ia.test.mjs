@@ -256,10 +256,12 @@ test('Inbox has New and Loose ends tabs, with the badge on New', () => {
   assert.match(html, /role="tablist" aria-label="Needs you"/);
   assert.match(html, /data-inbox-tab="new"/);
   assert.match(html, /data-inbox-tab="loose"/);
-  assert.match(html, />3<span class="sr-only"> new<\/span>/);
+  // M1 (Mira, #1634): the new-items pill shows on the Needs you tab only while Loose ends is open.
+  assert.doesNotMatch(html, /sr-only"> new</);
   assert.match(html, /NEW-PAGE/);
   assert.doesNotMatch(html, /LOOSE-PAGE/);
-  const loose = ui.inbox({ tab: 'loose', onTab: noop, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  const loose = ui.inbox({ tab: 'loose', onTab: noop, count: 3, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  assert.match(loose, />3<span class="sr-only"> new<\/span>/);
   assert.match(loose, /LOOSE-PAGE/);
   assert.match(loose, /aria-selected="true"[^>]*data-inbox-tab="loose"|data-inbox-tab="loose"[^>]*aria-selected="true"|id="inbox-tab-loose" aria-selected="true"/);
   assert.doesNotMatch(loose, /Back to chats/, 'no back button on desktop');
