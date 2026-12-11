@@ -270,6 +270,166 @@ test('app: an unseated phone joins, then draws; an ended pocket says so; a spent
   }
 });
 
+test('money: the view maps; a bad total or a zero settle line is dropped, not drawn', () => {
+  const v = viewOf('', 'money');
+  assert.equal(v.money.total_text, '€45.00');
+  assert.deepEqual(v.money.settle.map((l) => [l.from, l.to, l.cents]), [['g1', 'g2', 1500], ['g3', 'g2', 1500]]);
+  assert.deepEqual(v.money.my_shares, { c1: 1500 });
+  assert.equal(viewOf('screen-', 'money').money.my_shares, null, 'the screen gets no shares of its own');
+  const e = env('', 'money');
+  e.view.money.settle.push({ from: 'g4', to: 'g2', cents: 0, text: '€0.00' });
+  assert.equal(m.madeFrom(e).view.money.settle.length, 2);
+  delete e.view.money.total_text;
+  assert.equal(m.madeFrom(e).view.money, null);
+  assert.deepEqual(v.blocks.map((b) => b.type), ['form', 'money']);
+  assert.equal(v.blocks[0].action, 'split_add');
+});
+
+test('money: the split_add form sends text, ids and the guest as payer; a refusal goes under its field', async () => {
+  const d = draw('', 'money-empty', { reply: 'amount: this app counts money in EUR only, not USD.' });
+  assert.match(d.text, /No costs yet/);
+  const amount = d.root.querySelector('input[inputmode=decimal]');
+  assert.ok(amount, 'the amount is a text input with a decimal keyboard');
+  assert.equal(amount.type, 'text');
+  assert.equal(d.root.querySelector('.mcur').textContent, 'EUR', 'the currency shows beside the amount');
+  assert.match(amount.getAttribute('aria-describedby'), /-cur/);
+  // No picker for who paid: the guest is the payer.
+  assert.doesNotMatch(d.text, /Paid by/i);
+  const people = d.root.querySelector('fieldset.mpeople');
+  assert.ok(people, 'the split is a chip picker');
+  const boxes = [...people.querySelectorAll('input[type=checkbox]')];
+  assert.equal(boxes.length, 4, 'one chip per player');
+  assert.match(people.textContent, /\(you\)/);
+  d.ui.drafts.set('b0-amount', '$5');
+  assert.doesNotMatch(d.text, /Closed for now/);
+  document.body.append(d.root);
+  boxes[1].click();
+  d.root.remove();
+  assert.equal(d.ui.drafts.get('b0-split'), 'g2', 'a chip click picks that person');
+  d.ui.drafts.set('b0-split', 'g1,g2');
+  d.ui.drafts.set('b0-what', 'Taxi');
+  d.root.querySelector('form').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  const sent = d.sent.at(-1);
+  assert.equal(sent.name, 'split_add');
+  assert.equal(sent.body.amount, '$5', 'the amount goes out as typed text; the box checks it');
+  assert.equal(sent.body.paid_by, 'g1');
+  assert.deepEqual(sent.body.split, ['g1', 'g2']);
+  assert.equal(sent.body.what, 'Taxi');
+  assert.equal(sent.body.collection, undefined);
+  // The box's 400 line shows under the amount, not as the form's line.
+  assert.equal(d.ui.errors.get('b0'), undefined);
+  const under = [...d.ui.errors.entries()].find(([k]) => k.endsWith(':amount'));
+  assert.ok(under, 'the error sits under the amount field');
+  assert.match(under[1], /^This app counts money in EUR only/);
+});
+
+test('money: the box refuses "$5" in a EUR app with a line for the amount', () => {
+  const box = new MadeBox('made-money-empty');
+  const r = box.act('split_add', { amount: '$5', split: ['g1'], paid_by: 'g1' }, false);
+  assert.equal(r.status, 400);
+  assert.match(r.body.message, /^amount: /);
+});
+
+test('money: a people field with max 1 is a radio group', () => {
+  const e = env('', 'money-empty');
+  e.view.app.blocks[0].fields[1] = { ...e.view.app.blocks[0].fields[1], max: 1 };
+  const v = m.madeFrom(e).view;
+  const c = { v, surface: 'phone', send: async () => null, ui: m.newUi(() => {}), now: Date.now(), skew: 0 };
+  const root = document.createElement('div');
+  root.append(...m.drawBlocks(c));
+  const people = root.querySelector('fieldset.mpeople');
+  assert.equal(people.querySelectorAll('input[type=radio]').length, 4);
+  assert.equal(people.querySelectorAll('input[type=checkbox]').length, 0);
+});
+
+test('money: a people field caps the picks at its max', () => {
+  const e = env('', 'money-empty');
+  e.view.app.blocks[0].fields[1] = { ...e.view.app.blocks[0].fields[1], max: 2 };
+  const v = m.madeFrom(e).view;
+  const c = { v, surface: 'phone', send: async () => null, ui: m.newUi(() => {}), now: Date.now(), skew: 0 };
+  const root = document.createElement('div');
+  root.append(...m.drawBlocks(c));
+  const people = root.querySelector('fieldset.mpeople');
+  assert.match(people.textContent, /up to 2/);
+  c.ui.drafts.set('b0-split', 'g1,g2');
+  const again = document.createElement('div');
+  again.append(...m.drawBlocks(c));
+  const boxes = [...again.querySelectorAll('fieldset.mpeople input[type=checkbox]')];
+  assert.deepEqual(boxes.map((b) => b.checked), [true, true, false, false]);
+  assert.ok(boxes[2].disabled && boxes[3].disabled, 'a third pick is closed while two are picked');
+});
+
+test('money: Mark paid only on my own lines; it sends settle with the line', async () => {
+  const d = draw('', 'money');
+  assert.match(d.text, /Total spent/);
+  assert.match(d.text, /€45\.00/);
+  assert.match(d.text, /You owe\s*€15\.00/, 'no minus after owes');
+  assert.doesNotMatch(d.text, /−€/);
+  const marks = [...d.root.querySelectorAll('button')].filter((b) => /Mark paid/.test(b.textContent));
+  assert.equal(marks.length, 1, "Ben's line to Ana has no button on Mo's phone");
+  assert.match(marks[0].getAttribute('aria-label'), /Ana/);
+  document.body.append(d.root);
+  marks[0].click();
+  await settle();
+  assert.deepEqual(d.sent.at(-1), { name: 'settle', body: { from: 'g1', to: 'g2', cents: 1500 } });
+  // The button is replaced once it works, so focus lands on the "Who pays whom" heading, not on body (QA S1).
+  assert.equal(document.activeElement.textContent, 'Who pays whom');
+  d.root.remove();
+  // My shares: the dinner, what I owe for it.
+  assert.match(d.text, /Dinner at the harbour/);
+});
+
+test('money: Undo only where `mine`; it sends undo_paid with the payment id', async () => {
+  const d = draw('', 'money-paid');
+  const undo = [...d.root.querySelectorAll('button')].filter((b) => /^Undo/.test(b.textContent));
+  assert.equal(undo.length, 1);
+  undo[0].click();
+  await settle();
+  assert.deepEqual(d.sent.at(-1), { name: 'undo_paid', body: { payment_id: 'm1' } });
+  const s = draw('', 'money-settled');
+  assert.match(s.text, /Everyone is square/);
+  assert.equal([...s.root.querySelectorAll('button')].filter((b) => /^Undo/.test(b.textContent)).length, 1, "Ana's mark on Ben's line has no Undo for Mo");
+  const h = draw('', 'money-host');
+  assert.equal([...h.root.querySelectorAll('button')].filter((b) => /^Undo/.test(b.textContent)).length, 0, 'the host’s mark has no Undo on a phone');
+  assert.match(h.text, /marked by the host/i);
+  const r = draw('remote-', 'money-host');
+  assert.equal([...r.root.querySelectorAll('button')].filter((b) => /^Undo/.test(b.textContent)).length, 1, 'the host can undo it from the remote');
+  assert.match(r.text, /marked by you/, 'the host reads their own mark as theirs on the remote');
+  assert.doesNotMatch(r.text, /marked by the host/);
+});
+
+test('money: the big screen shows the total and balances only, no buttons', () => {
+  const empty = draw('screen-', 'money-empty');
+  assert.match(empty.text, /No costs yet\./);
+  assert.doesNotMatch(empty.text, /is square/);
+  for (const scene of ['money', 'money-paid', 'money-settled']) {
+    const d = draw('screen-', scene);
+    assert.equal(d.root.querySelectorAll('button, input, form').length, 0, scene);
+    assert.match(d.text, /Total spent/, scene);
+    assert.doesNotMatch(d.text, /Mark paid|Undo|pays/, scene);
+  }
+});
+
+test('money: a 404 `gone` undo just refreshes, with no toast; a 403 `not_yours` shows its own line', async () => {
+  const { startFake } = await import('../guest/fake/server.mjs');
+  const f = await startFake({ port: 0, actionDelayMs: 0 });
+  const base = `http://127.0.0.1:${f.port}`;
+  const appEnv = { fetch: (u, o) => fetch(base + u, o), setTimeout, clearTimeout, setInterval, clearInterval, now: () => Date.now(), location: { pathname: '/p/x', protocol: 'http:', host: `127.0.0.1:${f.port}` } };
+  try {
+    const root = document.createElement('div');
+    const a = new m.MadeApp(root, appEnv, 'made-money-settled', 'phone');
+    await a.start(null);
+    assert.equal(await a.send('undo_paid', { payment_id: 'nope' }), null, 'gone is not an error');
+    assert.equal(document.querySelector('.toast'), null);
+    const no = await a.send('undo_paid', { payment_id: 'm2' });
+    assert.match(no, /Only Ana \(who marked it\) or the host can undo this/);
+    a.live.stop();
+  } finally {
+    await f.close();
+  }
+});
+
 test('source: the made chunk keeps the guest rules (text nodes only, no style attributes, no hex)', () => {
   const dir = new URL('../guest/src/made/', import.meta.url);
   for (const f of readdirSync(dir)) {
@@ -278,4 +438,25 @@ test('source: the made chunk keeps the guest rules (text nodes only, no style at
     if (f.endsWith('.css')) assert.doesNotMatch(s, /#[0-9a-fA-F]{3,8}\b/, f);
   }
   assert.ok(Object.keys(madeScenes).length >= 6);
+});
+
+test('a refusal naming a plain field stays under the form, in the box’s words (QA M1)', async () => {
+  // A put form: the box words refusals as "<field>: ...", and text fields draw no line of their own.
+  const d = draw('', 'shelf', { reply: 'title: use other words.' });
+  const form = d.root.querySelector('[data-block=form] form');
+  const key = [...d.root.querySelectorAll('[data-block]')].findIndex((e) => e.dataset.block === 'form');
+  d.ui.drafts.set(`b${key}-title`, 'Ulysses');
+  form.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  assert.equal(d.ui.errors.get(`b${key}`), 'title: use other words.');
+  assert.equal([...d.ui.errors.keys()].filter((k) => k.includes(':')).length, 0);
+  // The split_add form: "what: ..." is a text field too, so it shows under the form, not swallowed.
+  const e = draw('', 'money-empty', { reply: 'what: use other words.' });
+  e.ui.drafts.set('b0-amount', '5');
+  e.ui.drafts.set('b0-split', 'g1');
+  e.ui.drafts.set('b0-what', 'see evil.com');
+  e.root.querySelector('form').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await settle();
+  assert.equal(e.ui.errors.get('b0'), 'what: use other words.');
+  assert.equal([...e.ui.errors.keys()].filter((k) => k.includes(':')).length, 0);
 });

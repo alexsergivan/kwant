@@ -7,10 +7,12 @@
 //!   the toolkit's `parse_amount`. A number with a point (`12.5`) is refused with one line, and so
 //!   is a text that names another currency (`"$12"` in a EUR app): one app has one currency.
 //! - A `people` value is a list of the ids of players in the pocket now (1 to the field's `max`).
-//! - `split_add {amount, paid_by?, split, what?, id?}` writes one cost row into the split
-//!   collection (write `server`, so nothing else writes it). A guest's `paid_by` is themselves
+//! - `split_add {amount, paid_by?, split, what?, id?, client_id?}` writes one cost row into the
+//!   split collection (write `server`, so nothing else writes it). A guest's `paid_by` is themselves
 //!   unless they say; the host names it. With `id` it replaces a cost: a guest only their own,
-//!   and someone else's id gets the same answer as one that doesn't exist.
+//!   and someone else's id gets the same answer as one that doesn't exist. A plain add with a
+//!   `client_id` the same person already sent is the same cost sent again (a phone that slept
+//!   mid-send, a double tap): nothing is added, as the Split kit's `add_cost`.
 //! - `settle {from, to, cents}` marks one line of the current who-pays-whom list paid, as the
 //!   Split kit's `mark_paid`: only those two people or the host, and only an exact current line.
 //!   Nobody pays through kwant.
@@ -21,7 +23,7 @@
 //!   the payments, all worked out here; a screen only draws them.
 
 use super::super::kits::{KitCtx, KitError, Player, Viewer};
-use super::super::split::{MAX_COSTS, MAX_PAYMENTS, WHAT_MAX};
+use super::super::split::{CLIENT_ID_MAX, MAX_COSTS, MAX_PAYMENTS, WHAT_MAX};
 use super::super::toolkit::{self, Currency, MathCost, MathPayment, CURRENCIES, DEFAULT_CURRENCY, MAX_MINOR};
 use super::super::words;
 use super::collections::{self, HOST_OWNER};
@@ -272,10 +274,10 @@ fn lines_json(lines: &[(String, String, i64)], players: &[Player], cur: Currency
 
 // ---- actions ----
 
-/// `split_add {amount, paid_by?, split, what?, id?}`: one cost into the split collection.
+/// `split_add {amount, paid_by?, split, what?, id?, client_id?}`: one cost into the split collection.
 pub fn split_add(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Value) -> Result<(), KitError> {
     let coll = split_coll(ctx.spec).ok_or_else(|| bad("This app has no split action."))?.to_string();
-    let o = super::actions::only(body, &["amount", "paid_by", "split", "what", "id"], "split_add")?;
+    let o = super::actions::only(body, &["amount", "paid_by", "split", "what", "id", "client_id"], "split_add")?;
     let who = match actor {
         Viewer::Guest(id) => id.as_str(),
         Viewer::Host => HOST_OWNER,
@@ -285,6 +287,12 @@ pub fn split_add(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Val
     if matches!(actor, Viewer::Guest(_)) && super::actions::coll_locked(state, &coll, ctx.now) {
         return Err(KitError::NotNow("Adding costs is closed right now.".into()));
     }
+    // As the Split kit's add_cost (split.rs): absent or null is none, else 1 to CLIENT_ID_MAX characters
+    let client_id = match o.get("client_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= CLIENT_ID_MAX => Some(s.clone()),
+        Some(_) => return Err(bad(format!("client_id is 1 to {CLIENT_ID_MAX} characters."))),
+    };
     let def = &ctx.spec["collections"][coll.as_str()]["fields"];
     let cur = currency(ctx.spec);
     let amount = money_value("amount", o.get("amount").unwrap_or(&Value::Null), cur).map_err(bad)?;
@@ -321,13 +329,24 @@ pub fn split_add(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Val
         row["at"] = json!(at);
         return Ok(());
     }
+    // The same cost sent again by the same person (a phone that slept mid-send): already there.
+    // Before the limits, so a resend is never refused as full because other costs came in between.
+    if let Some(cid) = client_id.as_deref() {
+        if list.iter().any(|r| r["client_id"].as_str() == Some(cid) && r["owner"].as_str() == Some(who)) {
+            return Ok(());
+        }
+    }
     if list.len() >= MAX_COSTS {
         return Err(KitError::NotNow(format!("This app holds at most {MAX_COSTS} costs.")));
     }
     if full {
         return Err(KitError::NotNow(ROWS_FULL.into()));
     }
-    list.push(json!({ "id": collections::new_row_id(), "owner": who, "values": values, "at": at }));
+    let mut row = json!({ "id": collections::new_row_id(), "owner": who, "values": values, "at": at });
+    if let Some(cid) = client_id {
+        row["client_id"] = json!(cid);
+    }
+    list.push(row);
     Ok(())
 }
 
