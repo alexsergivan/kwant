@@ -4,6 +4,14 @@
 // count is drawn as a count, never as guessed rows. Junk is dropped, never drawn. The contract is
 // autonomy/pocket-apps/pa12/P2/blocks.md.
 
+/** The box's currency for money (made/money.rs `currency`), formatted the way the Split kit does (split/view.ts `money`).
+ * A local copy: importing the Split kit's view would pull it into a chunk every phone loads. */
+export interface Currency {
+  code: string;
+  symbol: string;
+  minor: number;
+  after: boolean;
+}
 export type Surface = 'phone' | 'screen' | 'remote';
 export type Value = string | number | boolean;
 export interface Row {
@@ -26,21 +34,48 @@ export interface Player {
 }
 export interface Field {
   name: string;
-  type: 'text' | 'int' | 'choice' | 'bool';
+  type: 'text' | 'int' | 'choice' | 'bool' | 'money' | 'people';
   label: string;
   max?: number;
   min?: number;
   of?: string[];
+  /** money only: the field's currency code as the spec gives it (EUR when it names none). */
+  currency?: string;
 }
 export type Block =
   | { type: 'say'; text: string | null; big: boolean }
-  | { type: 'form'; into: string; label: string | null; noun: [string, string]; action: 'put' | 'answer'; fields: Field[]; submit: string; done: string }
+  | { type: 'form'; into: string; label: string | null; noun: [string, string]; action: 'put' | 'answer' | 'split_add'; fields: Field[]; submit: string; done: string }
   | { type: 'list'; from: string; label: string | null; show: string[]; empty: string; noun: [string, string]; take_back: boolean }
   | { type: 'board'; from: string; label: string | null; noun: [string, string]; show: string; vote: string; empty: string }
   | { type: 'timer'; label: string }
   | { type: 'scores'; top: number }
   | { type: 'turn' }
-  | { type: 'reveal'; secret: string; show: string; label: string; hidden: string | null };
+  | { type: 'reveal'; secret: string; show: string; label: string; hidden: string | null }
+  | { type: 'money'; label: string | null };
+/**
+ * pa12-money: `view.money`, only when the spec has `actions.split` (contract: pa12/money/impl.md and
+ * pa12/money-undo/impl.md "## Contract"). Every amount comes with the box's own text; the page never adds one up.
+ */
+export interface MoneyLine {
+  from: string;
+  from_name: string;
+  to: string;
+  to_name: string;
+  cents: number;
+  text: string;
+}
+export interface MoneyView {
+  currency: Currency;
+  total: number;
+  total_text: string;
+  balances: { id: string; name: string; net: number; net_text: string }[];
+  settle: MoneyLine[];
+  square: boolean;
+  payments: { id: string; from: string; to: string; cents: number; text: string; by: string; mine: boolean }[];
+  payments_count: number;
+  /** Guests only: their share of each of the newest costs, by the cost row's id, in whole cents. */
+  my_shares: Record<string, number> | null;
+}
 export interface MadeView {
   title: string;
   words: Record<string, string>;
@@ -52,6 +87,7 @@ export interface MadeView {
   turn: { player: string; next: string | null } | null;
   scores: { player: string; points: number; rank: number | null }[] | null;
   players: Player[];
+  money: MoneyView | null;
   /** The host's buttons the box allows now (remote only), like the quiz remote's `host.can`. */
   can: string[];
   me: string | null;
@@ -97,7 +133,24 @@ function noun(x: unknown): [string, string] {
   const n = arr(x).map((s) => str(s, 30));
   return [n[0] ?? 'entry', n[1] ?? n[0] ?? 'entries'];
 }
-const FIELD_TYPES = ['text', 'int', 'choice', 'bool'];
+const EUR: Currency = { code: 'EUR', symbol: '€', minor: 2, after: false };
+function currencyFrom(x: unknown): Currency {
+  const c = obj(x);
+  const minor = c?.minor;
+  if (!c || typeof c.code !== 'string' || typeof c.symbol !== 'string' || typeof minor !== 'number' || !Number.isInteger(minor) || minor < 0 || minor > 3) return EUR;
+  return { code: c.code, symbol: c.symbol, minor, after: c.after === true };
+}
+/** Whole cents as the box writes them ("€12.50", "1,250 Kč"): only formatted, never worked out. */
+export function fmt(cents: number, cur: Currency): string {
+  const scale = 10 ** cur.minor;
+  const c = Math.abs(cents);
+  const whole = Math.floor(c / scale).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const n = cur.minor > 0 ? `${whole}.${String(c % scale).padStart(cur.minor, '0')}` : whole;
+  return (cents < 0 ? '−' : '') + (cur.after ? n + cur.symbol : cur.symbol + n);
+}
+
+const FIELD_TYPES = ['text', 'int', 'choice', 'bool', 'money', 'people'];
+const CODE = /^[A-Z]{3}$/;
 
 function field(x: unknown): Field | undefined {
   const f = obj(x);
@@ -106,7 +159,8 @@ function field(x: unknown): Field | undefined {
   if (!f || !n || typeof t !== 'string' || !FIELD_TYPES.includes(t)) return undefined;
   const of = arr(f.of).map((o) => str(o, 60)).filter((o): o is string => !!o).slice(0, 12);
   if (t === 'choice' && of.length < 2) return undefined;
-  return { name: n, type: t as Field['type'], label: str(f.label, 60) ?? n, max: int(f.max), min: int(f.min), ...(t === 'choice' ? { of } : {}) };
+  const currency = t === 'money' && typeof f.currency === 'string' && CODE.test(f.currency) ? f.currency : undefined;
+  return { name: n, type: t as Field['type'], label: str(f.label, 60) ?? n, max: int(f.max), min: int(f.min), ...(t === 'choice' ? { of } : {}), ...(currency ? { currency } : {}) };
 }
 
 /** One block from the spec's `screens.<surface>.blocks`; an unknown or broken block gives undefined and is skipped. */
@@ -122,7 +176,8 @@ export function blockFrom(x: unknown): Block | undefined {
       const into = name(b.into);
       const fields = arr(b.fields).map(field).filter((f): f is Field => !!f).slice(0, 6);
       if (!into || !fields.length) return undefined;
-      return { type: 'form', into, label: label(b.label), noun: noun(b.noun), action: b.action === 'answer' ? 'answer' : 'put', fields, submit: str(b.submit, 30) ?? 'Send', done: str(b.done, 120) ?? 'Sent.' };
+      const action = b.action === 'answer' || b.action === 'split_add' ? b.action : 'put';
+      return { type: 'form', into, label: label(b.label), noun: noun(b.noun), action, fields, submit: str(b.submit, 30) ?? 'Send', done: str(b.done, 120) ?? 'Sent.' };
     }
     case 'list': {
       const from = name(b.from);
@@ -148,9 +203,66 @@ export function blockFrom(x: unknown): Block | undefined {
       if (!secret || !show) return undefined;
       return { type: 'reveal', secret, show, label: str(b.label, 60) ?? 'The answers', hidden: str(b.hidden, 120) ?? null };
     }
+    case 'money':
+      return { type: 'money', label: label(b.label) };
     default:
       return undefined;
   }
+}
+
+/** `view.money` read defensively: a line or a payment missing a part is dropped, never guessed. */
+export function moneyFrom(x: unknown): MoneyView | null {
+  const m = obj(x);
+  if (!m) return null;
+  const cents = (y: unknown): number | undefined => (typeof y === 'number' && Number.isSafeInteger(y) ? y : undefined);
+  const balances = arr(m.balances)
+    .map((y) => {
+      const b = obj(y);
+      const id = str(b?.id, 64);
+      const n = str(b?.name, 40);
+      const net = cents(b?.net);
+      const t = str(b?.net_text, 40);
+      return id && n && net !== undefined && t ? { id, name: n, net, net_text: t } : undefined;
+    })
+    .filter((b): b is MoneyView['balances'][number] => !!b);
+  const settle = arr(m.settle)
+    .map((y): MoneyLine | undefined => {
+      const l = obj(y);
+      const from = str(l?.from, 64);
+      const to = str(l?.to, 64);
+      const c = cents(l?.cents);
+      const t = str(l?.text, 40);
+      return from && to && c !== undefined && c > 0 && t ? { from, to, cents: c, text: t, from_name: str(l?.from_name, 40) ?? 'Someone', to_name: str(l?.to_name, 40) ?? 'Someone' } : undefined;
+    })
+    .filter((l): l is MoneyLine => !!l);
+  const payments = arr(m.payments)
+    .map((y) => {
+      const p = obj(y);
+      const id = str(p?.id, 64);
+      const from = str(p?.from, 64);
+      const to = str(p?.to, 64);
+      const c = cents(p?.cents);
+      const t = str(p?.text, 40);
+      return id && from && to && c !== undefined && t ? { id, from, to, cents: c, text: t, by: str(p?.by, 64) ?? '', mine: p?.mine === true } : undefined;
+    })
+    .filter((p): p is MoneyView['payments'][number] => !!p);
+  const total = cents(m.total);
+  const total_text = str(m.total_text, 40);
+  if (total === undefined || !total_text) return null;
+  const sh = obj(m.my_shares);
+  const my_shares = sh ? Object.fromEntries(Object.entries(sh).filter(([k, v]) => str(k, 64) && cents(v) !== undefined).map(([k, v]) => [k, v as number])) : null;
+  const count = cents(m.payments_count);
+  return {
+    currency: currencyFrom(m.currency),
+    total,
+    total_text,
+    balances,
+    settle,
+    square: m.square === true,
+    payments,
+    payments_count: count !== undefined && count >= payments.length ? count : payments.length,
+    my_shares,
+  };
 }
 
 function rowFrom(x: unknown): Row | undefined {
@@ -230,6 +342,7 @@ export function madeFrom(json: unknown): { view: MadeView; version?: number } | 
     turn: tu && str(tu.player, 64) ? { player: str(tu.player, 64)!, next: str(tu.next, 64) ?? null } : null,
     scores,
     players,
+    money: moneyFrom(v.money),
     can: arr(v.can).filter((c): c is string => typeof c === 'string'),
     me,
     now: time(v.now) ?? null,
