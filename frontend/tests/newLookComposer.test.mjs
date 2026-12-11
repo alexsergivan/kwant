@@ -319,7 +319,9 @@ test('Enter sends, Shift+Enter does not; @ opens the member list; / then Tab mak
 
   await act(() => type(ta(), '@'));
   assert.ok(v.host.querySelector('#kw-mention-list'), '@ opens the member list');
-  assert.equal(ta().getAttribute('aria-expanded'), 'true');
+  // a11y-pass (#1892): the field is a named textbox, not a combobox, so it points at the open list with aria-controls.
+  assert.equal(ta().getAttribute('aria-controls'), 'kw-mention-list');
+  assert.equal(ta().getAttribute('aria-expanded'), null);
   await act(() => key(ta(), 'Escape'));
   assert.equal(v.host.querySelector('#kw-mention-list'), null);
 
