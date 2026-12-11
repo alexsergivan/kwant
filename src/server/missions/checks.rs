@@ -375,6 +375,16 @@ pub fn check_label(c: &OutcomeCheck) -> String {
     }
 }
 
+/// The label of the `check_output` evidence a run of a `kind` check leaves: `"command check: passed"`.
+pub fn output_label(kind: &str, status: &str) -> String {
+    format!("{kind} check: {status}")
+}
+
+/// Whether a `check_output` label (see [`output_label`]) is from a run that passed.
+pub fn output_passed(label: &str) -> bool {
+    label.ends_with(" check: passed")
+}
+
 /// Runs `check` if kwant runs its kind and it is approved; stores the result and its evidence.
 pub async fn run_check(state: &AppState, task: &Task, check: &OutcomeCheck) -> OutcomeCheck {
     run_check_at(state, task, check, Utc::now()).await
@@ -420,7 +430,7 @@ pub async fn run_check_at(state: &AppState, task: &Task, check: &OutcomeCheck, n
         .add_evidence(&NewEvidence {
             task_id: task.id.clone(),
             kind: "check_output".into(),
-            label: format!("{} check: {status}", check.kind),
+            label: output_label(&check.kind, &status),
             excerpt: Some(output.clone()),
             captured_by: "kwant".into(),
             run_id: Some(check.id.clone()),
