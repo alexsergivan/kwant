@@ -1,6 +1,6 @@
 // Dev mode visibility (autonomy/dev-mode-visibility/plan.md, Pixel): the Dev mode card is first in
 // Settings › This space › General; Off sells (an accent card naming the found repo, its fields behind
-// Details; a quiet card with a primary Turn on when nothing was found), On is unchanged; the "this space
+// Details; a quiet card when nothing was found; Turn on is a quiet button since a11y-pass), On is unchanged; the "this space
 // has code" suggestion in #general, its gating, Not now for good, and Turn on landing focused on the card.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -88,7 +88,7 @@ test('General: the Dev mode card is first, above the name/icon/colour form and A
   assert.equal(general.split('<DevModeSettings').length, 2, 'once');
 });
 
-test('Off + repo found: accent card naming the repo and team, primary Turn on, fields behind Details and prefilled', async () => {
+test('Off + repo found: accent card naming the repo and team, quiet Turn on, fields behind Details and prefilled', async () => {
   reset(offFound);
   const v = await mount(h(m.DevModeSettings, { spaceId: 'spc_demo', spaceName: 'Demo' }));
   const card = v.host.querySelector('[data-dev-settings]');
@@ -96,7 +96,7 @@ test('Off + repo found: accent card naming the repo and team, primary Turn on, f
   assert.match(card.className, /border-sky-500\/40/);
   assert.match(card.querySelector('[data-dev-gain]').textContent, /^Found demo-org\/demo-app in Dev team\. Turn it on and your bots review pull requests, show what landed and guard deploys\.$/);
   const on = card.querySelector('[data-dev-turn-on]');
-  assert.match(on.className, /bg-sky-600/, 'primary');
+  assert.match(on.className, /kw-button-quiet/, 'quiet (a11y-pass, #1803): one primary per page');
   assert.equal(on.textContent, 'Turn on Dev mode');
   assert.equal(card.querySelector('#dv-set-repo'), null, 'fields are behind Details');
   const details = card.querySelector('[data-dev-details]');
@@ -129,7 +129,7 @@ test('Off + repo found: a changed field in Details goes with Turn on', async () 
   v.root.unmount();
 });
 
-test('Off + nothing found: quiet card, a value line, the repo field with help, primary Turn on, an empty repo is refused', async () => {
+test('Off + nothing found: quiet card, a value line, the repo field with help, quiet Turn on, an empty repo is refused', async () => {
   reset({ ...off, repos: [] });
   const v = await mount(h(m.DevModeSettings, { spaceId: 'spc_demo', spaceName: 'Demo' }));
   const card = v.host.querySelector('[data-dev-settings]');
@@ -143,7 +143,7 @@ test('Off + nothing found: quiet card, a value line, the repo field with help, p
   assert.equal(card.querySelector('#dv-set-repo').value, '');
   assert.match(card.querySelector('#dv-set-repo-help').textContent, /Team settings › Git Repo/);
   const on = card.querySelector('[data-dev-turn-on]');
-  assert.match(on.className, /bg-sky-600/);
+  assert.match(on.className, /kw-button-quiet/);
   assert.equal(card.querySelectorAll('button[type="submit"]').length, 1, 'no Save while Off');
   await click(on);
   assert.deepEqual(puts(), [], 'nothing to read yet: not turned on');
