@@ -16,6 +16,7 @@ import { chipLabel, notPast, openSlots, timeLabel, whenLabel } from './slots';
 import { bookingFrom, deskFrom, DeskView, Msg, Screen, screenOf, slotsFrom } from './view';
 import { bookingWhen, strip } from './strip';
 import type { santaCard } from './santa-card';
+import type { Tg } from '../tg/launch';
 
 /** design.md "For Iris" 4: without a socket the page asks `state` every 15 s. */
 export const POLL_DESK_MS = 15_000;
@@ -31,6 +32,8 @@ export type DeskEnv = Env & {
   store?: Store | null;
   /** santa-public v2: the Santa ready card's own chunk (desk/card.ts), passed in by main so it is never in a first load. */
   card?: () => Promise<{ santaCard: typeof santaCard }>;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
 };
 /** The make desk's ask in its hello (Mira D2). */
 const MAKE_ASK = 'Tell me about your group in one message: how many people, the budget and the gift day.';
@@ -101,6 +104,8 @@ export class DeskApp {
 
   constructor(root: HTMLElement, private env: DeskEnv, readonly code: string) {
     this.root = root;
+    // tg-mini-app: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name) this.jd.name = env.tg.name;
     this.api = new Api<DeskView>(env, code, deskFrom);
     this.outbox = new Outbox(env.store);
     this.live = new Live<DeskView>(env, this.api, {
@@ -413,7 +418,7 @@ export class DeskApp {
   /** Draws the screen when something it shows changed. Typing never redraws; focus, caret and the thread's place survive. */
   paint(force = false): void {
     const scr = this.screenNow();
-    const sig = JSON.stringify([scr, this.view, this.api.madeWith, this.problem, this.busy, this.bd.reset, this.outbox.items, this.isSlow(), this.slowUntil, this.isSlow() && !!this.draft.trim(), this.sayErr, this.away?.tries, { ...this.pick, note: 0 }, this.asking, this.cancelBusy, this.stripSay]);
+    const sig = JSON.stringify([scr, this.view, this.api.madeWith, this.api.tgBot, this.problem, this.busy, this.bd.reset, this.outbox.items, this.isSlow(), this.slowUntil, this.isSlow() && !!this.draft.trim(), this.sayErr, this.away?.tries, { ...this.pick, note: 0 }, this.asking, this.cancelBusy, this.stripSay]);
     if (!force && sig === this.sig) return;
     this.sig = sig;
     const active = document.activeElement as HTMLInputElement | null;
@@ -893,7 +898,7 @@ export class DeskApp {
     }
     const santaCard = this.sc;
     const nav = typeof navigator === 'undefined' ? undefined : (navigator as never);
-    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav, store: this.env.store, open: (u) => void globalThis.open?.(u, '_blank', 'noopener'), icon: dIcon, face: () => bell(28) }));
+    return h('div', { class: 'gmc' }, bot, santaCard(m.card, { nav, store: this.env.store, tg: this.env.tg, bot: this.api.tgBot, open: (u) => void globalThis.open?.(u, '_blank', 'noopener'), icon: dIcon, face: () => bell(28) }));
   }
 
   /** A booking note's time: its own start, else its slot's. Without either the note says it without a time. */
