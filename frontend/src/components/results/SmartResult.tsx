@@ -179,7 +179,7 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
           role="menu"
           aria-label="Copy data as"
           onKeyDown={onMenuKey}
-          className={`absolute bottom-full ${flip ? 'right-0' : 'left-0'} z-20 mb-1 flex min-w-[8rem] flex-col rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-[var(--kws-shadow)]`}
+          className={`absolute bottom-full ${flip ? 'right-0' : 'left-0'} z-20 mb-1.5 flex w-40 flex-col rounded-xl border border-hairline-strong bg-surface-raised p-1.5 shadow-float`}
         >
           {FORMATS.map((f, i) => (
             <button
@@ -189,7 +189,7 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
               role="menuitem"
               tabIndex={-1}
               onClick={() => copy(f)}
-              className="rounded-md px-3 py-2 text-left text-meta text-zinc-200 hover:bg-zinc-800 hover:text-zinc-100 focus:bg-zinc-800 focus:text-zinc-100 focus:outline-none"
+              className="flex min-h-11 w-full sm:min-h-9 items-center rounded-lg px-2.5 text-left text-ui text-zinc-100 hover:bg-ink/[0.06] focus:bg-ink/[0.06] kw-focus"
             >
               {f}
             </button>
@@ -282,7 +282,7 @@ export const SmartResult: React.FC<SmartResultProps> = ({ raw, reply, messageId,
     <div role="group" aria-label={name} data-smart-frame={block.type} className={slot ? 'mt-3 min-w-0 max-w-full' : 'min-w-0 max-w-full'}>
       {/* A recipe's card already leads with the dish name. */}
       {/* A Pocket card leads with its own name, and has its own actions and footer (pa4). */}
-      {slot && block.title && !own && <div className="mb-1.5 text-meta font-semibold text-zinc-300">{block.title}</div>}
+      {slot && block.title && !own && <div className="mb-1.5 text-ui font-semibold text-zinc-200">{block.title}</div>}
       {asText && !pocket ? (
         text
       ) : (

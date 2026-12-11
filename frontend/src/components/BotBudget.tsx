@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
+import { ModernAvatar } from './ModernAvatar';
 import { Check, Gauge, Loader2, PauseCircle, Play, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   BotBudget,
@@ -203,7 +204,7 @@ export const BudgetNotice: React.FC<{
             )}
             <span className="min-w-0">{text}</span>
           </p>
-          {usage && <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">{usage}</p>}
+          {usage && <p className="mt-1 pl-[23px] text-meta text-zinc-400 font-mono">{usage}</p>}
         </div>
         {canAct && current && stopped && (live.state === 'paused' || live.state === 'continued') && (
           <PausedActions budget={live} onRaise={onRaise} describedBy={headingId} send={send} />
@@ -222,7 +223,12 @@ export const BudgetNotice: React.FC<{
 // ---------------------------------------------------------------- Needs you
 
 /** Inbox › New, at the top: each bot paused at its budget, then each at 80% or more. Nothing when none. */
-export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; send?: typeof fetch }> = ({ onRaise, send }) => {
+export const BudgetNeedsYou: React.FC<{
+  onRaise?: (kwantId: string) => void;
+  send?: typeof fetch;
+  /** How many rows wait on the person (not continued this visit), for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
+}> = ({ onRaise, send, onWaiting }) => {
   const { list } = useBudgets();
   // Continued during this visit: the row stays, done, so focus and the confirmation stay put (#536 Mira F4).
   // It goes on the next visit to the Inbox. A ref, not state: the shared list's update renders synchronously,
@@ -231,14 +237,20 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
   const items = list
     ? budgetsNeedingYou(list.bots.map((b) => (continued.has(b.kwant_id) && b.state === 'continued' ? { ...b, state: 'paused' as const } : b)))
     : [];
+  // M1 (Mira): the Needs you count includes these rows. A cleanup reports 0 when it unmounts.
+  const waitingN = items.filter((b) => !continued.has(b.kwant_id)).length;
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (!items.length) return null;
   // A block whose rows are all done drops data-needs-you, so the all-clear line can come back
   const allDone = items.every((b) => continued.has(b.kwant_id));
   return (
     <section aria-labelledby="needs-budget-h" data-needs-budget data-needs-you={allDone ? undefined : ''}>
-      <h3 id="needs-budget-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
-        <Gauge size={12} aria-hidden="true" />
-        Needs you
+      {/* E1: a row of the Needs you list, so the heading is for screen readers only. */}
+      <h3 id="needs-budget-h" className="sr-only">
+        Needs you: budgets
       </h3>
       <ul className="space-y-2">
         {items.map((b) => {
@@ -250,10 +262,13 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
             <li
               key={b.kwant_id}
               data-needs-budget-item={done ? 'continued' : b.state}
-              className={`rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-warn/30 bg-warn-soft/20'}`}
+              className={`kw-card p-4 ${done ? 'opacity-80' : ''}`}
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <div className="min-w-0 flex-1 basis-56">
+                <span className="shrink-0 self-start" aria-hidden="true">
+                  <ModernAvatar role={b.kwant_name} name={b.kwant_name} size={32} kwantId={b.kwant_id} mood={done ? undefined : 'needs_you'} />
+                </span>
+                <div className="min-w-0 flex-1 basis-48">
                   {done ? (
                     <p id={id} className="flex items-start gap-2 text-ui text-zinc-300 break-words">
                       <Check size={15} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
@@ -274,7 +289,7 @@ export const BudgetNeedsYou: React.FC<{ onRaise?: (kwantId: string) => void; sen
                   {/* Done after Continue: no amber and no meter, just what was used (Mira, 0.9.5 follow-up 1) */}
                   <div className="mt-1.5 pl-[23px] flex flex-wrap items-center gap-x-2 gap-y-1">
                     {!done && <BudgetMeter budget={b} className="max-w-[160px]" />}
-                    <span className={`min-w-0 break-words text-meta font-mono ${done ? 'text-zinc-500' : 'text-warn/60'}`}>{usedLine(b)}</span>
+                    <span className={`min-w-0 break-words text-meta font-mono ${done ? 'text-zinc-500' : 'text-zinc-400'}`}>{usedLine(b)}</span>
                   </div>
                 </div>
                 {paused ? (
