@@ -44,11 +44,12 @@ const STATUS_COLOR: Record<CheckStatus, string> = {
   pending: 'text-zinc-400',
 };
 
+// Plain status chips from the kit, never holo: the one earned mark is the "Verified · N/N" stamp in the action row.
 const STATUS_PILL: Record<CheckStatus, string> = {
-  passed: 'border-ok/40 bg-ok/10 text-ok',
-  failed: 'border-bad/40 bg-bad/10 text-bad',
-  error: 'border-warn/40 bg-warn/10 text-warn',
-  pending: 'border-zinc-600 bg-zinc-800/60 text-zinc-300',
+  passed: 'kw-chip kw-chip-ok',
+  failed: 'kw-chip kw-chip-bad',
+  error: 'kw-chip kw-chip-warn',
+  pending: 'kw-chip',
 };
 
 /** A check's time on the one clock (22c): "Nov 3, 8:15 PM" / "3 Nov, 20:15"; an unreadable time shows as it came. */
@@ -59,14 +60,14 @@ export function formatWhen(s: string | null, now: number = Date.now(), locale?: 
 
 /** A task's outcome checks: the summary line, then each check with status, an expandable excerpt, and time. */
 export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block }) => (
-  <div data-smart-result="verification" data-block-id={block.id} className="my-3.5 rounded-xl border border-zinc-700/60 bg-zinc-900/60 shadow-[var(--kws-shadow)]">
-    <div className="border-b border-zinc-700/60 px-3.5 py-3">
+  <div data-smart-result="verification" data-block-id={block.id} className="kw-card my-3.5">
+    <div className="border-b border-hairline px-3.5 py-3">
       <p className="text-ui font-semibold text-zinc-100">{block.summary}</p>
       <p className="mt-0.5 truncate text-meta text-zinc-400" title={block.target.title}>
         {block.target.title}
       </p>
     </div>
-    <ul role="list" className="divide-y divide-zinc-700/40">
+    <ul role="list" className="divide-y divide-hairline">
       {block.checks.map((check) => {
         const Icon = STATUS_ICON[check.status];
         const when = formatWhen(check.checked_at);
@@ -77,7 +78,7 @@ export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="text-meta font-medium text-zinc-100 [overflow-wrap:anywhere]">{check.label}</span>
-                  <span className={`rounded-full bg-raised px-2 py-px text-meta font-medium ${STATUS_PILL[check.status]}`}>{STATUS_TEXT[check.status]}</span>
+                  <span className={`${STATUS_PILL[check.status]} py-px`}>{STATUS_TEXT[check.status]}</span>
                   <span className="text-meta text-zinc-400">{check.kind}</span>
                 </div>
                 {when && (
@@ -88,10 +89,10 @@ export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block
                 )}
                 {check.excerpt && (
                   <details className="mt-1">
-                    <summary className="cursor-pointer rounded text-meta text-sky-400 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70">
+                    <summary className="cursor-pointer rounded text-meta text-accent-ink hover:text-ink kw-focus">
                       Details
                     </summary>
-                    <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-zinc-900 p-2 font-mono text-meta leading-relaxed text-zinc-300">
+                    <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-sunken p-2 font-mono text-meta leading-relaxed text-zinc-300">
                       {check.excerpt}
                     </pre>
                   </details>

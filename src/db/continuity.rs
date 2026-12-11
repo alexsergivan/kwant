@@ -1066,12 +1066,13 @@ impl Database {
         Ok(res.rows_affected())
     }
 
-    /// Enabled routines due by `now`, in every space that isn't archived; each runs in its own
-    /// space. An archived space's routines never run, even one switched back on by hand.
+    /// Enabled routines due by `now`, in every space that isn't archived or moved to another kwant;
+    /// each runs in its own space. An archived space's routines never run, even one switched back
+    /// on by hand, and a moved space's run where it went.
     pub async fn due_routines(&self, now: DateTime<Utc>) -> Result<Vec<RoutineRow>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRow>(&format!(
             "{ROUTINE_SELECT} WHERE r.enabled = 1 AND r.next_run_at IS NOT NULL AND r.next_run_at <= ? \
-             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY r.next_run_at"
+             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) ORDER BY r.next_run_at"
         ))
         .bind(now)
         .fetch_all(&self.pool)
@@ -1082,7 +1083,7 @@ impl Database {
     pub async fn next_routine_due(&self) -> Result<Option<DateTime<Utc>>, DbError> {
         let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
             "SELECT MIN(next_run_at) FROM routines WHERE enabled = 1 AND next_run_at IS NOT NULL \
-             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL)",
+             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL)",
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -1263,14 +1264,32 @@ impl Database {
         error: Option<&str>,
         message_id: Option<&str>,
     ) -> Result<(), DbError> {
-        sqlx::query("UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ? WHERE id = ?")
-            .bind(status)
-            .bind(error)
-            .bind(message_id)
-            .bind(Utc::now())
-            .bind(run_id)
-            .execute(&self.pool)
-            .await?;
+        self.finish_routine_run_because(run_id, status, error, message_id, None).await
+    }
+
+    /// [`Self::finish_routine_run`] that also records why the run stopped
+    /// ([`Self::set_routine_run_cause`]; none keeps the cause it has) in the same write, so
+    /// nobody reads the run as ended without its cause (outage-cause-125-flake).
+    pub async fn finish_routine_run_because(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+        message_id: Option<&str>,
+        cause: Option<&str>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ?, \
+             cause = COALESCE(?, cause) WHERE id = ?",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(message_id)
+        .bind(Utc::now())
+        .bind(cause)
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
