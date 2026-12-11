@@ -41,6 +41,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # Desktop notifications for the nudge over D-Bus (already in the tree via the single-instance plugin)
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+# Turns WebKit's media off in an AppImage without GStreamer plugins (already in the tree via wry)
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
 
 # tauri::test (a mock app with the real access control) for the IPC scope test
 [dev-dependencies]

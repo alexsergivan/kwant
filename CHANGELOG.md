@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Linux app: an AppImage built without GStreamer's audio output turns sound, video and dictation off and says so in the log, instead of the window going blank at the first sound (WebKitWebProcess aborted)
+- Linux app: the NVIDIA fix for Wayland is no longer set on X11, so bots the app starts there don't inherit it
+
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.
