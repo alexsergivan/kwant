@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
+
 ## [Mac 0.12.4] - 2026-12-10
 
 kwant 0.12.4: folders you add from the Map tab.
@@ -18,7 +21,6 @@ kwant 0.12.4: folders you add from the Map tab.
 - With Dev mode on, a project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab shows them in a later release) (#1598)
 - With Dev mode on, add a folder your project uses from the Map tab: the team's bots on Claude Code and Codex can read it in the same turns, it shows as its own region on the map (Redraw the map fills it in), and Remove (with Undo) takes it off again without deleting anything (#1595)
 - Pocket apps you make: whoever marked a payment paid, or the host, can undo it (behind Make your own) (#1597)
-- Pocket apps you make can now count money: a custom app can have money and people fields and a shared-costs list, where guests add what they paid and kwant works out the balances and who pays whom, the same way as the Split kit, and whoever marked a payment paid (or the host) can undo it (behind Make your own) (#1593, #1597)
 
 ### Changed
 - A team's home now says why a teammate is Stuck, or what it just finished, in the same words as its row in the Sidebar. Before, its card said only "Stuck" or "Done" (#1758)
