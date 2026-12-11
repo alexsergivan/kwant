@@ -361,7 +361,7 @@ fn with_utc(s: &Schedule) -> Option<(String, Schedule)> {
         Schedule::Weekly { time, weekdays, tz } => (tz, Schedule::Weekly { time, weekdays, tz: utc }),
         Schedule::Monthly { time, days, tz } => (tz, Schedule::Monthly { time, days, tz: utc }),
         Schedule::Cron { expression, tz } => (tz, Schedule::Cron { expression, tz: utc }),
-        Schedule::Once { .. } | Schedule::Interval { .. } => return None,
+        Schedule::Once { .. } | Schedule::Interval { .. } | Schedule::Webhook => return None,
     })
 }
 
