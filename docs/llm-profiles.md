@@ -76,8 +76,9 @@ tier: low is fast, medium is balanced, high is deep. In a team:
 Ollama's models have no tiers, as loading another one takes seconds. To use them anyway, name a model in
 `OLLAMA_MODEL_FAST` (low effort) or `OLLAMA_MODEL_DEEP` (high effort); the rest runs on `OLLAMA_MODEL`, else
 the first one pulled. A Custom API account with a model set runs every turn on it, so leave it empty to use
-tiers, or pin a model per bot (`custom:<model id>`). Its server's models get a tier from their names (Claude,
-GPT, Gemini, DeepSeek, Qwen, GLM, Mistral and Nemotron sizes); one whose name says nothing has none.
+tiers, or pin a model per bot (`custom:<model id>`). Its server's models get a tier from the usual words in
+their names (haiku, mini, flash or lite is fast; sonnet balanced; opus, pro or heavy deep); one whose name says
+nothing, such as most Qwen, GLM or DeepSeek ids, has none.
 
 | Engine | Tiers (fast, balanced, deep) | Effort |
 |---|---|---|
