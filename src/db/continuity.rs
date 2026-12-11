@@ -1264,14 +1264,32 @@ impl Database {
         error: Option<&str>,
         message_id: Option<&str>,
     ) -> Result<(), DbError> {
-        sqlx::query("UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ? WHERE id = ?")
-            .bind(status)
-            .bind(error)
-            .bind(message_id)
-            .bind(Utc::now())
-            .bind(run_id)
-            .execute(&self.pool)
-            .await?;
+        self.finish_routine_run_because(run_id, status, error, message_id, None).await
+    }
+
+    /// [`Self::finish_routine_run`] that also records why the run stopped
+    /// ([`Self::set_routine_run_cause`]; none keeps the cause it has) in the same write, so
+    /// nobody reads the run as ended without its cause (outage-cause-125-flake).
+    pub async fn finish_routine_run_because(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+        message_id: Option<&str>,
+        cause: Option<&str>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ?, \
+             cause = COALESCE(?, cause) WHERE id = ?",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(message_id)
+        .bind(Utc::now())
+        .bind(cause)
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
