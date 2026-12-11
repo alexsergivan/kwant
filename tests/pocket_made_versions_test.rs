@@ -948,7 +948,7 @@ async fn two_guests_get_byte_identical_documents() {
 #[test]
 fn the_prelude_buffers_the_last_state_acts_by_message_and_has_no_timer() {
     let p = versions::PRELUDE;
-    assert!(p.lines().count() <= 25, "about 25 lines with the field guard (pa12 should-fix #8)");
+    assert!(p.lines().count() <= 33, "about 33 lines with the field guard (pa12 should-fix #8) and the link guard (made-link-guard)");
     // (a) a late onState gets the held state at once
     assert!(p.contains("fns.push(fn);if(has)fn(last)"));
     // (b) only the parent's {type:"state"} is taken, kept, and given to every listener once
