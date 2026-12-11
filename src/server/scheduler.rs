@@ -598,21 +598,18 @@ pub async fn start_run_noted(state: &AppState, routine: RoutineRow, trigger: &st
             Err(e) => ("error", Some(e), None),
         };
         let err = err.as_deref();
+        // browser-outage-cause: a run that ended not-ok while its last browser call found the
+        // browser down says so (`cause`), from that error, never from text. Written with the
+        // run's end, so nobody (the run's history, the Inbox, a client that refetches on the
+        // run's event) reads it ended without its cause (outage-cause-125-flake)
+        let down = super::browser_down::take(&run_id);
+        let cause = (down && matches!(status, "error" | "incomplete")).then_some(crate::sandbox::service::BROWSER_DOWN_CAUSE);
         if let Err(e) = state
             .db
-            .finish_routine_run(&run_id, status, err, message_id.as_deref())
+            .finish_routine_run_because(&run_id, status, err, message_id.as_deref(), cause)
             .await
         {
             tracing::warn!(error = %e, "could not record routine run result");
-        }
-        // browser-outage-cause: a run that ended not-ok while its last browser call found the
-        // browser down says so (`cause`), from that error, never from text; before the run's
-        // event, so a client that refetches on it sees the cause
-        if super::browser_down::take(&run_id) && matches!(status, "error" | "incomplete") {
-            let cause = Some(crate::sandbox::service::BROWSER_DOWN_CAUSE);
-            if let Err(e) = state.db.set_routine_run_cause(&run_id, cause).await {
-                tracing::warn!(error = %e, "could not record why the routine run stopped");
-            }
         }
         state.running_routines.lock().await.remove(&routine.id);
         let _ = state.event_sender.send(RuntimeEvent::RoutineRun {
