@@ -6,6 +6,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
@@ -16,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Variables a stdio server inherits from kwnt; everything else (API keys…) stays private.
@@ -105,6 +107,84 @@ fn tool_from_list_entry(t: &Value) -> Option<McpTool> {
 }
 
 type Pending = Arc<StdMutex<HashMap<i64, oneshot::Sender<Value>>>>;
+
+/// When a call last heard `notifications/progress` (mcp-progress-keeps-alive).
+type Clock = Arc<StdMutex<Instant>>;
+/// The idle clock of each `tools/call` kwnt waits on, by its progress token (its request id).
+/// One per client: it outlives a stdio restart, and both transports' readers touch it.
+type Progress = Arc<StdMutex<HashMap<i64, Clock>>>;
+
+/// Call `id`'s idle clock, held in [`Progress`] while kwnt waits for that call. Dropping it takes
+/// the clock out on every way the wait ends: reply, timeout, error, or a turn that drops the call.
+struct ProgressWatch {
+    map: Progress,
+    id: i64,
+    clock: Clock,
+}
+
+impl ProgressWatch {
+    fn new(map: &Progress, id: i64) -> Self {
+        let clock: Clock = Arc::new(StdMutex::new(Instant::now()));
+        map.lock().unwrap().insert(id, clock.clone());
+        Self { map: map.clone(), id, clock }
+    }
+}
+
+impl Drop for ProgressWatch {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.map.lock() {
+            map.remove(&self.id);
+        }
+    }
+}
+
+/// A `notifications/progress` for a call kwnt waits on starts that call's idle window again.
+/// Anything else, and a token kwnt didn't hand out (or a string that isn't one), changes nothing.
+fn note_progress(progress: &Progress, msg: &Value) -> bool {
+    if msg["method"] != "notifications/progress" || msg.get("id").is_some() {
+        return false;
+    }
+    let token = &msg["params"]["progressToken"];
+    let Some(token) = token.as_i64().or_else(|| token.as_str().and_then(|t| t.parse().ok())) else {
+        return false;
+    };
+    let Some(clock) = progress.lock().ok().and_then(|p| p.get(&token).cloned()) else {
+        return false;
+    };
+    *clock.lock().unwrap() = Instant::now();
+    true
+}
+
+/// Why kwnt stopped waiting: `Idle`, no reply and no progress for the server's `timeout_secs`;
+/// `Ceiling`, the call ran for the whole [`McpClient::ceiling`] however much progress it sent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GaveUp {
+    Idle,
+    Ceiling,
+}
+
+/// Waits for `fut` until `idle` passes since `clock` last moved (since the start with no clock),
+/// or `ceiling` since the start, whichever comes first. A clock older than this wait's start
+/// counts from the start: a `tools/call` retried after a stdio respawn gets a full `idle`, not
+/// what the restart left of it.
+async fn wait_alive<F: Future>(fut: F, idle: Duration, ceiling: Duration, clock: Option<&Clock>) -> Result<F::Output, GaveUp> {
+    let started = Instant::now();
+    let last = || clock.map(|c| *c.lock().unwrap()).unwrap_or(started).max(started);
+    tokio::pin!(fut);
+    loop {
+        let seen = last();
+        let deadline = (seen + idle).min(started + ceiling);
+        if let Ok(out) = tokio::time::timeout_at(deadline, &mut fut).await {
+            return Ok(out);
+        }
+        if Instant::now() >= started + ceiling {
+            return Err(GaveUp::Ceiling);
+        }
+        if last() == seen {
+            return Err(GaveUp::Idle);
+        }
+    }
+}
 
 struct StdioTransport {
     child: Mutex<Option<Child>>,
@@ -199,6 +279,10 @@ pub struct McpClient {
     server_id: String,
     pub server_info: Value,
     timeout: Duration,
+    /// Longest a call may run while its server keeps sending progress: [`super::MAX_TIMEOUT_SECS`].
+    /// A field so tests can make it short.
+    ceiling: Duration,
+    progress: Progress,
     next_id: AtomicI64,
     transport: Transport,
 }
@@ -272,9 +356,10 @@ impl McpClient {
     /// Starts or connects to `server` and completes the MCP handshake. Stdio servers run in `cwd`.
     pub async fn connect(server: &McpServer, cwd: Option<&Path>) -> Result<Self, McpError> {
         let timeout = Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64);
+        let progress: Progress = Arc::default();
         let transport = match server.transport.as_str() {
             "stdio" => Transport::Stdio(StdioConn {
-                current: StdMutex::new(Arc::new(Self::spawn_stdio(server, cwd)?)),
+                current: StdMutex::new(Arc::new(Self::spawn_stdio(server, cwd, progress.clone())?)),
                 server: server.clone(),
                 cwd: cwd.map(Path::to_path_buf),
                 restart: Mutex::new(()),
@@ -289,6 +374,8 @@ impl McpClient {
             server_id: server.id.clone(),
             server_info: Value::Null,
             timeout,
+            ceiling: Duration::from_secs(super::MAX_TIMEOUT_SECS as u64),
+            progress,
             next_id: AtomicI64::new(1),
             transport,
         };
@@ -307,7 +394,7 @@ impl McpClient {
         }
     }
 
-    fn spawn_stdio(server: &McpServer, cwd: Option<&Path>) -> Result<StdioTransport, McpError> {
+    fn spawn_stdio(server: &McpServer, cwd: Option<&Path>, progress: Progress) -> Result<StdioTransport, McpError> {
         let program = server.command.as_deref().ok_or_else(|| McpError::Spawn("no command".into()))?;
         let mut cmd = Command::new(program);
         cmd.args(&server.args).env_clear();
@@ -351,6 +438,9 @@ impl McpClient {
                             json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not supported by kwnt"}})
                         };
                         let _ = write_line(&stdin, &reply).await;
+                    } else {
+                        // Notifications: progress keeps the call it names alive; the rest are ignored
+                        note_progress(&progress, &msg);
                     }
                 }
                 closed.store(true, Ordering::SeqCst);
@@ -468,7 +558,7 @@ impl McpClient {
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, McpError> {
         let args = if arguments.is_object() { arguments } else { json!({}) };
-        let result = self.request("tools/call", json!({"name": name, "arguments": args})).await?;
+        let result = self.send("tools/call", json!({"name": name, "arguments": args}), true).await?;
         Ok(ToolCallResult {
             text: result_text(&result),
             is_error: result["isError"].as_bool().unwrap_or(false),
@@ -477,17 +567,30 @@ impl McpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
+        self.send(method, params, false).await
+    }
+
+    /// One request. With `progress` (only `tools/call`), it carries `_meta.progressToken` = its id,
+    /// and the server's `notifications/progress` for it keep the wait going past `timeout`, up to
+    /// `ceiling` in total (mcp-progress-keeps-alive).
+    async fn send(&self, method: &str, mut params: Value, progress: bool) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let watch = progress.then(|| {
+            params["_meta"] = json!({"progressToken": id});
+            ProgressWatch::new(&self.progress, id)
+        });
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let response = match &self.transport {
             Transport::Stdio(conn) => self.stdio_call(conn, id, method, &msg).await?,
             Transport::Http(h) => {
-                tokio::time::timeout(self.timeout, self.http_post(h, &msg, Some(id)))
+                let clock = watch.as_ref().map(|w| &w.clock);
+                wait_alive(self.http_post(h, &msg, Some(id)), self.timeout, self.ceiling, clock)
                     .await
-                    .map_err(|_| McpError::Timeout(self.timeout.as_secs(), method.to_string()))??
+                    .map_err(|why| self.gave_up(why, method))??
                     .ok_or_else(|| McpError::Protocol(format!("no response to {method}")))?
             }
         };
+        drop(watch);
         if let Some(err) = response.get("error") {
             return Err(rpc_error(err));
         }
@@ -530,7 +633,7 @@ impl McpClient {
         conn.respawns.store(used + 1, Ordering::SeqCst);
         dead.close().await;
         let old_tail = dead.tail();
-        let fresh = match Self::spawn_stdio(&conn.server, conn.cwd.as_deref()) {
+        let fresh = match Self::spawn_stdio(&conn.server, conn.cwd.as_deref(), self.progress.clone()) {
             Ok(t) => Arc::new(t),
             Err(e) => {
                 tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail.trim(),
@@ -579,15 +682,27 @@ impl McpClient {
                 e => StdioFail::Error(e),
             });
         }
-        match tokio::time::timeout(self.timeout, rx).await {
+        // A `tools/call` has an idle clock ([`Self::send`]); other requests wait `timeout`
+        let clock = self.progress.lock().unwrap().get(&id).cloned();
+        match wait_alive(rx, self.timeout, self.ceiling, clock.as_ref()).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(_)) => Err(StdioFail::Error(McpError::Closed)),
-            Err(_) => {
+            Err(why) => {
                 s.pending.lock().unwrap().remove(&id);
                 let _ = write_line(&s.stdin, &cancelled_notice(id, "timeout")).await;
-                Err(StdioFail::Error(McpError::Timeout(self.timeout.as_secs(), method.to_string())))
+                Err(StdioFail::Error(self.gave_up(why, method)))
             }
         }
+    }
+
+    /// The `Timeout` for a wait that ended: it names the idle window (`timeout_secs`), or the
+    /// ceiling when a call that kept sending progress ran that long.
+    fn gave_up(&self, why: GaveUp, method: &str) -> McpError {
+        let after = match why {
+            GaveUp::Idle => self.timeout,
+            GaveUp::Ceiling => self.ceiling,
+        };
+        McpError::Timeout(after.as_secs(), method.to_string())
     }
 
     /// Tells a stdio server to cancel every call kwnt still waits on, or gave up on without telling
@@ -728,6 +843,8 @@ impl McpClient {
                         if response_id(&msg) == Some(id) {
                             return Ok(Some(msg));
                         }
+                        // Progress for a call kwnt waits on keeps it alive; other events are skipped
+                        note_progress(&self.progress, &msg);
                     }
                 }
             }
@@ -958,6 +1075,273 @@ done"#;
         assert!(cancel_notices(&log).is_empty());
     }
 
+    /// A stdio server for mcp-progress-keeps-alive. Logs every line it reads to `$LOG`, answers
+    /// `initialize`, and on `tools/call` sends `$COUNT` `notifications/progress` 0.4 s apart for the
+    /// token it got plus `$SHIFT` (another call's token when not 0), then the result when `$ANSWER`
+    /// is `yes`. That runs in the background, so it still reads (and logs) a cancel notice.
+    #[cfg(unix)]
+    fn progress_stdio_server(log: &Path, count: u32, shift: i64, answer: bool) -> McpServer {
+        let script = r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"progress"}}}\n' "$id" ;;
+    *'"method":"tools/call"'*)
+      tok=$(printf '%s' "$line" | sed -n 's/.*"progressToken":\([0-9][0-9]*\).*/\1/p')
+      (
+        i=0
+        while [ "$i" -lt "$COUNT" ]; do
+          sleep 0.4
+          printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":%s,"progress":%s}}\n' "$((tok + SHIFT))" "$i"
+          i=$((i + 1))
+        done
+        if [ "$ANSWER" = yes ]; then
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done after progress"}]}}\n' "$id"
+        fi
+      ) & ;;
+  esac
+done"#;
+        let env = [
+            ("LOG", log.display().to_string()),
+            ("COUNT", count.to_string()),
+            ("SHIFT", shift.to_string()),
+            ("ANSWER", if answer { "yes" } else { "no" }.to_string()),
+        ];
+        McpServer {
+            id: String::new(),
+            name: "progress".into(),
+            transport: "stdio".into(),
+            command: Some("sh".into()),
+            args: vec!["-c".into(), script.into()],
+            url: None,
+            env: env.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            headers: Default::default(),
+            enabled: true,
+            timeout_secs: 1,
+            created_at: None,
+        }
+    }
+
+    /// The cancel notices the server has read, once it read `want` of them (it reads on its own).
+    #[cfg(unix)]
+    async fn cancel_notices_after(log: &Path, want: usize) -> Vec<Value> {
+        // The server may be mid-write: only whole lines count
+        let notices = || -> Vec<Value> {
+            let text = std::fs::read_to_string(log).unwrap_or_default();
+            text.lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter(|m| m["method"] == "notifications/cancelled")
+                .collect()
+        };
+        for _ in 0..200 {
+            if notices().len() >= want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // A little longer, so a second notice that should not exist would show
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        notices()
+    }
+
+    /// mcp-progress-keeps-alive: `tools/call` carries `_meta.progressToken` = its id, and a call
+    /// whose server sends progress keeps running past `timeout_secs` (1 s) until it answers (~1.6 s).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn progress_keeps_a_slow_stdio_call_alive_past_its_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&progress_stdio_server(&log, 4, 0, true), None).await.expect("connects");
+        let started = Instant::now();
+        let result = client.call_tool("slow", json!({})).await.expect("progress kept it alive");
+        assert_eq!(result.text, "done after progress");
+        assert!(started.elapsed() > Duration::from_millis(1400), "it ran past the 1 s idle window: {:?}", started.elapsed());
+        let read = read_log(&log);
+        let call = read.iter().find(|m| m["method"] == "tools/call").expect("the call reached the server");
+        assert_eq!(call["params"]["_meta"], json!({"progressToken": call["id"].clone()}), "{call}");
+        assert!(read.iter().filter(|m| m["method"] == "initialize").all(|m| m["params"].get("_meta").is_none()));
+        assert!(cancel_notices(&log).is_empty(), "{read:?}");
+        assert!(client.progress.lock().unwrap().is_empty(), "the clock is gone with the call");
+        client.shutdown().await;
+    }
+
+    /// With no progress the call still ends at `timeout_secs` with the same `Timeout` and exactly
+    /// one `notifications/cancelled` (reason "timeout"), as before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stdio_call_without_progress_still_times_out_with_one_cancel_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&progress_stdio_server(&log, 0, 0, false), None).await.expect("connects");
+        let started = Instant::now();
+        let err = client.call_tool("slow", json!({})).await.unwrap_err();
+        let took = started.elapsed();
+        assert!(matches!(&err, McpError::Timeout(1, m) if m == "tools/call"), "{err:?}");
+        assert_eq!(err.to_string(), "timed out after 1s waiting for tools/call");
+        assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1900), "{took:?}");
+        let notices = cancel_notices_after(&log, 1).await;
+        let call_id = read_log(&log).iter().find(|m| m["method"] == "tools/call").unwrap()["id"].clone();
+        assert_eq!(notices, vec![cancelled_notice(call_id.as_i64().unwrap(), "timeout")]);
+        assert!(client.progress.lock().unwrap().is_empty());
+        client.shutdown().await;
+    }
+
+    /// Progress can't keep a call alive forever: at the ceiling (1800 s; 2 s here) it ends with
+    /// `Timeout` naming the ceiling, and one cancel notice.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn endless_progress_stops_at_the_ceiling_with_one_cancel_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&progress_stdio_server(&log, 12, 0, false), None).await.expect("connects");
+        client.ceiling = Duration::from_secs(2);
+        let started = Instant::now();
+        let err = client.call_tool("forever", json!({})).await.unwrap_err();
+        let took = started.elapsed();
+        assert!(matches!(&err, McpError::Timeout(2, m) if m == "tools/call"), "{err:?}");
+        assert!(took >= Duration::from_millis(1950) && took < Duration::from_millis(3000), "{took:?}");
+        assert_eq!(cancel_notices_after(&log, 1).await.len(), 1);
+        client.shutdown().await;
+    }
+
+    /// Progress for a token kwnt isn't waiting on (another call's) doesn't keep this call alive.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn progress_for_another_token_does_not_keep_the_call_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&progress_stdio_server(&log, 4, 1000, true), None).await.expect("connects");
+        let started = Instant::now();
+        let err = client.call_tool("slow", json!({})).await.unwrap_err();
+        assert!(matches!(&err, McpError::Timeout(1, _)), "{err:?}");
+        assert!(started.elapsed() < Duration::from_millis(2000), "{:?}", started.elapsed());
+        assert_eq!(cancel_notices_after(&log, 1).await.len(), 1);
+        client.shutdown().await;
+    }
+
+    #[test]
+    fn only_progress_for_a_known_token_moves_the_clock() {
+        let progress: Progress = Arc::default();
+        let watch = ProgressWatch::new(&progress, 7);
+        let note = |m: Value| note_progress(&progress, &m);
+        assert!(note(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 7, "progress": 1}})));
+        assert!(note(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "7"}})));
+        assert!(!note(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 8}})));
+        assert!(!note(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": "job-7"}})));
+        assert!(!note(json!({"jsonrpc": "2.0", "id": 3, "method": "notifications/progress", "params": {"progressToken": 7}})));
+        assert!(!note(json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {"progressToken": 7}})));
+        drop(watch);
+        assert!(progress.lock().unwrap().is_empty(), "dropping the watch takes the clock out");
+        assert!(!note(json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": 7}})));
+    }
+
+    /// Reads one HTTP request: its lower-cased head and its body. `None` when the peer closed.
+    async fn read_http_request(sock: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let head = text[..end].to_ascii_lowercase();
+                let len = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + len {
+                    return Some((head, buf[end + 4..end + 4 + len].to_vec()));
+                }
+            }
+        }
+    }
+
+    /// A Streamable-HTTP server that answers `tools/call` with an event stream: every 0.3 s for
+    /// 1.5 s a `notifications/progress` for the call's token (when `progress`), then the reply.
+    /// Keeps the `_meta` each `tools/call` carried.
+    async fn sse_progress_server(progress: bool) -> (String, Arc<StdMutex<Vec<Value>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let metas: Arc<StdMutex<Vec<Value>>> = Arc::default();
+        let seen = metas.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let Some((_, body)) = read_http_request(&mut sock).await else { return };
+                    let msg: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    match msg["method"].as_str().unwrap_or("") {
+                        "initialize" => {
+                            let reply = json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": PROTOCOL_VERSION,
+                                "capabilities": {}, "serverInfo": {"name": "sse"}}})
+                            .to_string();
+                            let out = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                                reply.len()
+                            );
+                            let _ = sock.write_all(out.as_bytes()).await;
+                        }
+                        "tools/call" => {
+                            seen.lock().unwrap().push(msg["params"]["_meta"].clone());
+                            let token = msg["params"]["_meta"]["progressToken"].clone();
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                            if sock.write_all(head.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            for i in 0..5 {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                if progress {
+                                    let note = json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                                        "params": {"progressToken": token, "progress": i}});
+                                    if sock.write_all(format!("event: message\ndata: {note}\n\n").as_bytes()).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            let reply = json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "streamed"}]}});
+                            let _ = sock.write_all(format!("event: message\ndata: {reply}\n\n").as_bytes()).await;
+                        }
+                        _ => {
+                            let _ = sock.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/mcp"), metas)
+    }
+
+    /// mcp-progress-keeps-alive over HTTP: progress events on the call's SSE stream keep it going
+    /// past `timeout_secs` (1 s) until the reply at ~1.5 s; without them it times out at 1 s.
+    #[tokio::test]
+    async fn sse_progress_keeps_an_http_call_alive_past_its_timeout() {
+        let (url, metas) = sse_progress_server(true).await;
+        let mut server = http_server(&url, &[]);
+        server.timeout_secs = 1;
+        let client = McpClient::connect(&server, None).await.unwrap();
+        let result = client.call_tool("slow", json!({})).await.expect("progress kept it alive");
+        assert_eq!(result.text, "streamed");
+        let metas = metas.lock().unwrap().clone();
+        assert_eq!(metas.len(), 1);
+        assert!(metas[0]["progressToken"].as_i64().is_some(), "{metas:?}");
+        assert!(client.progress.lock().unwrap().is_empty());
+
+        let (url, _) = sse_progress_server(false).await;
+        let mut server = http_server(&url, &[]);
+        server.timeout_secs = 1;
+        let client = McpClient::connect(&server, None).await.unwrap();
+        let started = Instant::now();
+        let err = client.call_tool("slow", json!({})).await.unwrap_err();
+        assert!(matches!(&err, McpError::Timeout(1, m) if m == "tools/call"), "{err:?}");
+        assert!(started.elapsed() < Duration::from_millis(2000), "{:?}", started.elapsed());
+        assert!(client.progress.lock().unwrap().is_empty());
+    }
+
     /// What the fake session server saw: (method, the `Mcp-Session-Id` it carried).
     type Seen = Arc<StdMutex<Vec<(String, Option<String>)>>>;
 
@@ -975,27 +1359,7 @@ done"#;
             while let Ok((mut sock, _)) = listener.accept().await {
                 let (log, barrier) = (log.clone(), barrier.clone());
                 tokio::spawn(async move {
-                    let mut buf = Vec::new();
-                    let mut chunk = [0u8; 4096];
-                    let (head, body) = loop {
-                        let n = sock.read(&mut chunk).await.unwrap_or(0);
-                        if n == 0 {
-                            return;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
-                        let text = String::from_utf8_lossy(&buf).to_string();
-                        if let Some(end) = text.find("\r\n\r\n") {
-                            let head = text[..end].to_ascii_lowercase();
-                            let len = head
-                                .lines()
-                                .find_map(|l| l.strip_prefix("content-length:"))
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                                .unwrap_or(0);
-                            if buf.len() >= end + 4 + len {
-                                break (head, buf[end + 4..end + 4 + len].to_vec());
-                            }
-                        }
-                    };
+                    let Some((head, body)) = read_http_request(&mut sock).await else { return };
                     let msg: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                     let method = msg["method"].as_str().unwrap_or("").to_string();
                     let sid = head.lines().find_map(|l| l.strip_prefix("mcp-session-id:")).map(|v| v.trim().to_string());
@@ -1114,7 +1478,9 @@ done"#;
     /// A stdio MCP server that logs `start <pid>` and every line it reads as `<pid> <line>` to
     /// `$LOG`, and exits as `mode` says: `after_call` once it answered one `tools/call` (only the
     /// first process; later ones stay up), `mid_call` when a `tools/call` arrives, before answering,
-    /// `after_handshake` once it read `notifications/initialized`.
+    /// `after_handshake` once it read `notifications/initialized`, `slow_restart` like
+    /// `after_handshake` for the first process only, while later ones take 1.2 s to answer
+    /// `initialize` and 1 s to answer a `tools/call`.
     #[cfg(unix)]
     fn exiting_stdio_server(dir: &Path, mode: &str) -> McpServer {
         let script = r#"echo "start $$" >> "$LOG"
@@ -1125,11 +1491,14 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
+      if [ "$MODE" = slow_restart ] && [ -z "$first" ]; then sleep 1.2; fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"exiting"}}}\n' "$id" ;;
     *'"method":"notifications/initialized"'*)
-      if [ "$MODE" = after_handshake ]; then echo "bye from $$" >&2; exit 0; fi ;;
+      if [ "$MODE" = after_handshake ]; then echo "bye from $$" >&2; exit 0; fi
+      if [ "$MODE" = slow_restart ] && [ -n "$first" ]; then echo "bye from $$" >&2; exit 0; fi ;;
     *'"method":"tools/call"'*)
       if [ "$MODE" = mid_call ]; then echo "bye from $$" >&2; exit 0; fi
+      if [ "$MODE" = slow_restart ]; then sleep 1; fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok from %s"}]}}\n' "$id" "$$"
       if [ "$MODE" = after_call ] && [ -n "$first" ]; then echo "bye from $$" >&2; exit 0; fi ;;
   esac
@@ -1279,6 +1648,33 @@ done"#;
         assert_eq!(starts, 2, "{read:?}");
         assert_eq!(read_of(&read, "initialize").len(), 2, "{read:?}");
         assert_eq!(read_of(&read, "tools/call").len(), 3, "{read:?}");
+        client.shutdown().await;
+    }
+
+    /// mcp-progress-keeps-alive: a `tools/call` retried after a respawn gets a full idle window
+    /// from when it is sent again, not what the restart left of it. Here (timeout 2 s) the
+    /// restart's handshake takes 1.2 s and the call 1 s more: counted from the first send it
+    /// would give up at 2 s, before the reply at ~2.2 s.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_retried_after_a_slow_respawn_gets_a_full_idle_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = exiting_stdio_server(dir.path(), "slow_restart");
+        server.timeout_secs = 2;
+        let mut client = McpClient::connect(&server, None).await.expect("connects");
+        wait_until_exited(&client).await;
+        let started = Instant::now();
+        let text = client.call_tool("a", json!({})).await.expect("the retried call has its own idle window").text;
+        assert!(started.elapsed() >= Duration::from_millis(2100), "{:?}", started.elapsed());
+        let (starts, read) = exiting_log(dir.path());
+        assert_eq!(starts, 2, "{read:?}");
+        let inits = read_of(&read, "initialize");
+        let calls = read_of(&read, "tools/call");
+        assert_eq!(calls.len(), 1, "sent once, to the new process: {read:?}");
+        assert_eq!(calls[0].0, inits[1].0);
+        assert_eq!(text, format!("ok from {}", inits[1].0));
+        assert!(read_of(&read, "notifications/cancelled").is_empty(), "{read:?}");
+        assert!(client.progress.lock().unwrap().is_empty());
         client.shutdown().await;
     }
 

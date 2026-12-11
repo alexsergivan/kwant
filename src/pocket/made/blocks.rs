@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 pub const SURFACES: &[&str] = &["phone", "screen", "remote"];
-pub const BLOCK_TYPES: &[&str] = &["form", "list", "board", "timer", "scores", "turn", "reveal", "say"];
+pub const BLOCK_TYPES: &[&str] = &["form", "list", "board", "timer", "scores", "turn", "reveal", "say", "money"];
 /// The page's own cap (`MAX_BLOCKS` in view.ts).
 pub const MAX_BLOCKS: usize = 12;
 /// The page draws at most 6 fields in a form and 3 in a list.
@@ -29,8 +29,9 @@ pub const NOUN_MAX: usize = 30;
 pub const SUBMIT_MAX: usize = 30;
 pub const LINE_MAX: usize = 120;
 pub const SCORES_TOP_MAX: u64 = 60;
-/// The field types a form can fill (a time or a row has no form input).
-pub const FORM_TYPES: &[&str] = &["text", "int", "choice", "bool"];
+/// The field types a form can fill (a time or a row has no form input). pa12-money-widgets: a
+/// money field is one text box the box parses, a people field a picker of the app's players.
+pub const FORM_TYPES: &[&str] = &["text", "int", "choice", "bool", "money", "people"];
 
 fn keys_of(ty: &str) -> &'static [&'static str] {
     match ty {
@@ -42,6 +43,7 @@ fn keys_of(ty: &str) -> &'static [&'static str] {
         "scores" => &["type", "top"],
         "turn" => &["type"],
         "reveal" => &["type", "secret", "show", "label", "hidden"],
+        "money" => &["type", "label"],
         _ => &[],
     }
 }
@@ -94,6 +96,11 @@ fn block(spec: &Value, surface: &str, b: &Value) -> Result<(), String> {
             Some(_) => Err(format!("top must be a whole number from 1 to {SCORES_TOP_MAX}.")),
         },
         "turn" => Ok(()),
+        // pa12-money-widgets: draws view.money, which only an app with actions.split has
+        "money" => match super::money::split_coll(spec) {
+            Some(_) => text(o, "label", LABEL_MAX),
+            None => Err("a money block needs actions.split: {\"collection\": <the costs>}.".into()),
+        },
         _ => reveal(spec, o),
     };
     r.map_err(|m| format!("({ty}): {m}"))
@@ -172,11 +179,19 @@ fn form(spec: &Value, surface: &str, o: &Map<String, Value>) -> Result<(), Strin
     let (into, def) = collection(spec, o, "into")?;
     let action = match o.get("action") {
         None | Some(Value::Null) => "put",
-        Some(Value::String(a)) if a == "put" || a == "answer" => a.as_str(),
-        Some(_) => return Err("action is put or answer.".into()),
+        Some(Value::String(a)) if a == "put" || a == "answer" || a == "split_add" => a.as_str(),
+        Some(_) => return Err("action is put, answer or split_add.".into()),
     };
     let write = def.get("write").and_then(Value::as_str).unwrap_or("");
-    if action == "answer" {
+    if action == "split_add" {
+        // pa12-money-widgets: a guest adds a cost they paid, so paid_by is theirs and never in the form
+        if surface != "phone" {
+            return Err("a split_add form goes on the phone: a guest adds what they paid.".into());
+        }
+        if super::money::split_coll(spec) != Some(into) {
+            return Err(format!("a split_add form fills the collection actions.split names, not {into:?}."));
+        }
+    } else if action == "answer" {
         if surface != "phone" {
             return Err("an answer form goes on the phone: only a guest answers.".into());
         }
@@ -195,10 +210,13 @@ fn form(spec: &Value, surface: &str, o: &Map<String, Value>) -> Result<(), Strin
     let mut named: Vec<&str> = Vec::new();
     for f in fields {
         let fo = f.as_object().ok_or("each field is an object with name, type and label.")?;
-        if let Some(k) = fo.keys().find(|k| !["name", "type", "label", "max", "min", "of"].contains(&k.as_str())) {
-            return Err(format!("a field doesn't take {:?}. It takes name, type, label, max, min, of.", short(k)));
+        if let Some(k) = fo.keys().find(|k| !["name", "type", "label", "max", "min", "of", "currency"].contains(&k.as_str())) {
+            return Err(format!("a field doesn't take {:?}. It takes name, type, label, max, min, of, currency.", short(k)));
         }
         let name = fo.get("name").and_then(Value::as_str).ok_or("each field needs a name.")?;
+        if action == "split_add" && name == "paid_by" {
+            return Err("leave out paid_by: a guest's cost is paid by that guest.".into());
+        }
         let d = field_def(def, name).ok_or_else(|| format!("{:?} isn't a field of {into:?}.", short(name)))?;
         let ty = d["type"].as_str().unwrap_or("");
         if !FORM_TYPES.contains(&ty) {
@@ -214,7 +232,7 @@ fn form(spec: &Value, surface: &str, o: &Map<String, Value>) -> Result<(), Strin
             }
         }
         // QA F8: max and min ride along in the stored spec, so they are the collection's or left out
-        for k in ["max", "min"] {
+        for k in ["max", "min", "currency"] {
             if fo.get(k).is_some_and(|v| !v.is_null() && v != &d[k]) {
                 return Err(format!("field {name:?}: leave out {k}, or copy it from {into:?} exactly."));
             }
@@ -231,7 +249,7 @@ fn form(spec: &Value, surface: &str, o: &Map<String, Value>) -> Result<(), Strin
     // put needs every field, and so does answer (text, and q when the collection has one: without
     // it every guess would go to item 1, since the box reads a missing q as 0)
     let needed: Vec<&str> = def.get("fields").and_then(Value::as_object).map(|f| f.keys().map(String::as_str).collect()).unwrap_or_default();
-    if let Some(missing) = needed.iter().find(|f| !named.contains(f)) {
+    if let Some(missing) = needed.iter().find(|f| !named.contains(f) && !(action == "split_add" && **f == "paid_by")) {
         if action == "answer" && *missing == "q" {
             return Err(format!("leaves out field \"q\" of {into:?}; an answer form needs it so a guest can pick which item they answer."));
         }
@@ -510,6 +528,63 @@ mod tests {
             {"name": "q", "type": "int", "label": "Which book"}
         ]));
         assert_eq!(check(&both), Ok(()));
+    }
+
+    /// pa12-money-widgets: a trip-costs app built only from blocks.
+    fn trip() -> Value {
+        json!({
+            "format": "made/1", "title": "Trip costs",
+            "collections": {
+                "costs": {"read": "everyone", "write": "server", "fields": {
+                    "amount": {"type": "money", "currency": "EUR"}, "paid_by": {"type": "people", "max": 1},
+                    "split": {"type": "people"}, "what": {"type": "text", "max": 60}}},
+                "gifts": {"read": "everyone", "write": "guest_many", "fields": {
+                    "price": {"type": "money"}, "for": {"type": "people", "max": 2}}}
+            },
+            "actions": {"split": {"collection": "costs"}},
+            "screens": {
+                "phone": {"blocks": [
+                    {"type": "form", "into": "costs", "action": "split_add", "submit": "Add the cost", "fields": [
+                        {"name": "amount", "type": "money", "label": "How much", "currency": "EUR"},
+                        {"name": "split", "type": "people", "label": "Who it's for"},
+                        {"name": "what", "type": "text", "label": "What for"}]},
+                    {"type": "form", "into": "gifts", "fields": [
+                        {"name": "price", "type": "money", "label": "Price"}, {"name": "for", "type": "people", "label": "For", "max": 2}]},
+                    {"type": "money", "label": "Who owes what"}
+                ]},
+                "screen": {"blocks": [{"type": "money"}]}
+            }
+        })
+    }
+
+    #[test]
+    fn money_and_people_fields_fill_a_form_and_the_money_block_needs_a_split() {
+        assert_eq!(check(&trip()), Ok(()));
+        let at = |i: &'static str| vec!["screens", "phone", "blocks", i];
+        let cases: Vec<(Value, &str)> = vec![
+            // paid_by is the guest's own: never a field of a split_add form
+            (with(trip(), &["screens", "phone", "blocks", "0", "fields", "2"], json!({"name": "paid_by", "type": "people"})), "block 1 (form): leave out paid_by: a guest's cost is paid by that guest."),
+            (with(trip(), &["screens", "remote"], json!({"blocks": [trip()["screens"]["phone"]["blocks"][0].clone()]})), "screens.remote, block 1 (form): a split_add form goes on the phone"),
+            (with(trip(), &[at("1").as_slice(), &["action"]].concat(), json!("split_add")), "block 2 (form): a split_add form fills the collection actions.split names, not \"gifts\"."),
+            // the costs are write server: no plain put reaches them
+            (with(trip(), &[at("0").as_slice(), &["action"]].concat(), json!("put")), "block 1 (form): \"costs\" has write \"server\""),
+            (with(trip(), &[at("0").as_slice(), &["action"]].concat(), json!("pay")), "block 1 (form): action is put, answer or split_add."),
+            (with(trip(), &["screens", "phone", "blocks", "0", "fields"], json!([{"name": "what", "label": "What for"}])), "leaves out field \"amount\" of \"costs\""),
+            (with(trip(), &["screens", "phone", "blocks", "0", "fields", "0", "currency"], json!("USD")), "field \"amount\": leave out currency, or copy it from \"costs\" exactly."),
+            (with(trip(), &["screens", "phone", "blocks", "1", "fields", "1", "max"], json!(3)), "field \"for\": leave out max, or copy it from \"gifts\" exactly."),
+            (with(trip(), &[at("2").as_slice(), &["show"]].concat(), json!("total")), "block 3 (money) doesn't take \"show\". It takes label."),
+            (with(trip(), &[at("2").as_slice(), &["label"]].concat(), json!("see evil.com")), "block 3 (money): label has a link"),
+            (with(trip(), &["actions"], json!({})), "block 1 (form): a split_add form fills the collection actions.split names"),
+        ];
+        for (spec, want) in cases {
+            let e = check(&spec).unwrap_err();
+            assert!(e.contains(want), "{e}\nwanted: {want}");
+        }
+        let no_split = with(with(trip(), &["actions"], json!({})), &["screens", "phone", "blocks"], json!([{"type": "money"}]));
+        assert_eq!(check(&no_split).unwrap_err(), "screens.phone, block 1 (money): a money block needs actions.split: {\"collection\": <the costs>}.");
+        // the list's words name both new field kinds
+        let shelf_time = with(shelf(), &["collections", "shelf", "fields", "title"], json!({"type": "time"}));
+        assert!(check(&shelf_time).unwrap_err().contains("A form fills text, int, choice, bool, money, people."));
     }
 
     #[test]

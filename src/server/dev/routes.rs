@@ -594,6 +594,8 @@ pub async fn delete_repo(State(state): State<AppState>, headers: HeaderMap, Path
         Ok(_) => tracing::info!(space = %space, repo = %row.repo, "the person stopped watching a repo"),
         Err(e) => return internal(e),
     }
+    // Its linked repo copies go (their rows stay for its local folders)
+    super::map::linked::sweep_later(&state, &space);
     // The freed place goes to a team repo left out at the cap now, not at the next read (QA c)
     repo::reconcile(&state, &space).await;
     mode_reply(&state, &space).await
