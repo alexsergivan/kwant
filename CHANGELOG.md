@@ -8,20 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Added
-- A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
-- A project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab comes next) (#1598)
+## [Mac 0.12.4] - 2026-12-10
 
-### Fixed
-- Linux app: dictation can use the microphone, for the kwant on this computer
-- Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
-- Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
+kwant 0.12.4: folders you add from the Map tab.
+
+### Added
+- Groundwork for moving a space to your own kwant server: the server takes a space in from the Mac under fresh ids, and keys stay behind, listed by name. The button comes in a later release (#1715)
+- With Dev mode on, a project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there (server and API; the Map tab shows them in a later release) (#1590)
+- With Dev mode on, a project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab shows them in a later release) (#1598)
+- With Dev mode on, add a folder your project uses from the Map tab: the team's bots on Claude Code and Codex can read it in the same turns, it shows as its own region on the map (Redraw the map fills it in), and Remove (with Undo) takes it off again without deleting anything (#1595)
+- Pocket apps you make: whoever marked a payment paid, or the host, can undo it (behind Make your own) (#1597)
 
 ### Changed
-- kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
+- A team's home now says why a teammate is Stuck, or what it just finished, in the same words as its row in the Sidebar. Before, its card said only "Stuck" or "Done" (#1758)
+- kwant.si reads more plainly: fewer labels, dots and arrows, no em dashes in the Home Assistant post, a fixed blog byline and FAQ headings (#1635)
 
 ### Fixed
-- When the bot list can't load, the home screen no longer shows the first-run "Add your bots" card or says #general has "0 bots"; it waits for the Bots section's Retry
+- Linux app: dictation can use the microphone, the AppImage plays sounds without GStreamer errors, and with an NVIDIA card on Wayland the app no longer closes at start on a recent WebKitGTK ("Error 71") (#1624)
+- Pocket apps made by a bot: if an app sends its frame to another page, that page is closed before anything it sends reaches the pocket. When an app can't load, guests now see "Couldn't load the app." with a Try now button, and kwant tries again by itself, instead of a blank frame. Another guest on the same phone gets a fresh copy of the app, and screen readers say that an app imported from a file came from an app file, not from the host's bot (#1644)
+- Docker: the kwnt image no longer piles up leftover processes until the server starts answering 500 and teams vanish from the sidebar; tini now runs first in the image, and the shipped Compose, CasaOS and Coolify files turn on Docker's init too (#1733)
+- When the bot list can't load, the home screen no longer shows the first-run "Add your bots" card or says #general has "0 bots" (#1737)
+- Run details list each tool call once, inside its step: a tool step opens to its Input and Result with one status word and one time, instead of a second "Used N tools" list under the steps, and kwant's own tools no longer show "kwnt_tools" (#1863)
 
 ## [Mac 0.12.3] - 2026-12-09
 
@@ -125,9 +132,6 @@ kwant 0.12.0: smaller changes and fixes.
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
-
-### Added
-- Add a folder your project uses to the project from the Map tab: the team's bots on Claude Code and Codex can read it in the same turns, it shows as its own region on the map (Redraw the map fills it in), and Remove (with Undo) takes it off again without deleting anything
 
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)
