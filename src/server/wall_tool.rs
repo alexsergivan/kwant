@@ -198,10 +198,11 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
     };
     let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
     super::santa_tool::remember_join(&snap.row.code, join.clone());
-    (made_text(&snap.row.code, &snap.row.title, &snap.spec, join.as_ref()), false)
+    let telegram = super::santa_tool::telegram_for(state, &snap.row.code, join.as_ref()).await;
+    (made_text(&snap.row.code, &snap.row.title, &snap.spec, join.as_ref(), telegram.as_deref()), false)
 }
 
-fn made_text(code: &str, title: &str, spec: &Value, join: Option<&Value>) -> String {
+fn made_text(code: &str, title: &str, spec: &Value, join: Option<&Value>, telegram: Option<&str>) -> String {
     format!(
         "{CARD_TEXT_HEAD}{code}] \"{title}\" is open. Uploads stop at {closes}.\n\
          {link}\n\
@@ -209,7 +210,7 @@ fn made_text(code: &str, title: &str, spec: &Value, join: Option<&Value>) -> Str
          person's OK, and the big screen shows approved photos only. Keep your reply to two or three lines: the link, when uploads stop \
          (in the person's own words and time), and nothing you made up.",
         closes = spec["closes_at"].as_str().unwrap_or(""),
-        link = super::gather_tool::link_line(join),
+        link = super::gather_tool::link_line(join) + &super::santa_tool::telegram_line(telegram),
     )
 }
 
@@ -289,11 +290,24 @@ mod tests {
     #[test]
     fn the_made_text_starts_with_the_head_and_code_and_carries_no_host_link() {
         let join = json!({"mode": "wifi", "wifi_url": "http://192.168.1.20:8788/p/WALL22"});
-        let t = made_text("WALL22", "Party", &json!({"closes_at": "2026-12-13T12:00:00+01:00"}), Some(&join));
+        let t = made_text("WALL22", "Party", &json!({"closes_at": "2026-12-13T12:00:00+01:00"}), Some(&join), None);
         assert!(t.starts_with("Pocket app · Photo wall [WALL22] \"Party\" is open. Uploads stop at 2026-12-13T12:00:00+01:00."), "{t}");
         assert!(t.contains("Guest link: http://192.168.1.20:8788/p/WALL22") && t.contains("same Wi-Fi"), "{t}");
         assert!(!t.contains("#remote=") && !t.contains("#screen="), "{t}");
         // No screen link reaches the person from this answer, so it never sends them to a QR on one
         assert!(t.contains("Tell the person to send the link to the guests; kwant never sends it.") && !t.contains("QR"), "{t}");
+    }
+
+    /// pocket-telegram: the made answer names the Telegram link in one line when the pocket has
+    /// one, and is exactly the old answer when it has none.
+    #[test]
+    fn the_made_answer_names_the_telegram_link_only_when_there_is_one() {
+        let join = json!({"mode": "anywhere", "anywhere_url": "https://box.example.com/p/AB12CD"});
+        let tg = "https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL0FCMTJDRA";
+        let with = made_text("AB12CD", "Party", &json!({"closes_at": "2026-12-13T12:00:00+01:00"}), Some(&join), Some(tg));
+        let without = made_text("AB12CD", "Party", &json!({"closes_at": "2026-12-13T12:00:00+01:00"}), Some(&join), None);
+        assert!(with.contains(&format!("\nOpen in Telegram: {tg}\nName it in one short line of your reply too")), "{with}");
+        assert!(!without.contains("Telegram") && !without.contains("t.me/"), "{without}");
+        assert_eq!(with.replacen(&crate::server::santa_tool::telegram_line(Some(tg)), "", 1), without);
     }
 }

@@ -195,9 +195,10 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
     };
     let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
     super::santa_tool::remember_join(&snap.row.code, join.clone());
+    let telegram = super::santa_tool::telegram_for(state, &snap.row.code, join.as_ref()).await;
     let closes_at = serde_json::from_value::<DateTime<Utc>>(snap.kit_state["closes_at"].clone()).ok();
     let closes = closes_at.map(|c| closes_label(c.with_timezone(&Local), Local::now()));
-    (made_text(&snap.row.code, &snap.row.title, closes.as_deref(), join.as_ref()), false)
+    (made_text(&snap.row.code, &snap.row.title, closes.as_deref(), join.as_ref(), telegram.as_deref()), false)
 }
 
 /// When a queue closes by itself, as the person reads it: "12:00" today, "12:00 tomorrow".
@@ -212,7 +213,7 @@ fn closes_label(at: DateTime<Local>, now: DateTime<Local>) -> String {
 
 /// The answer to a call that made one: the head the chat card is found by, then what the bot
 /// tells the person.
-fn made_text(code: &str, title: &str, closes: Option<&str>, join: Option<&Value>) -> String {
+fn made_text(code: &str, title: &str, closes: Option<&str>, join: Option<&Value>, telegram: Option<&str>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
     let link_line = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
         (Some(u), Some(true)) => format!("Customer link: {u}\nIt works only on the same Wi-Fi as this computer."),
@@ -226,10 +227,11 @@ fn made_text(code: &str, title: &str, closes: Option<&str>, join: Option<&Value>
     format!(
         "{CARD_TEXT_HEAD}{code}] \"{title}\" is made. {hours}\n\
          The person's chat already shows its card (who's waiting, Call next, Pause and Close for today), so don't repeat what's on it.\n\
-         {link_line}\n\
+         {link_line}{tg}\n\
          Keep your reply to two or three lines. Nobody can take a number until the person shares the link or the counter sign.\n\
          Never promise an opening time (kwant can't open a queue later) and never invent a phone or SMS reminder: customers are \
-         only told on the queue's own page."
+         only told on the queue's own page.",
+        tg = super::santa_tool::telegram_line(telegram),
     )
 }
 
@@ -300,17 +302,17 @@ mod tests {
 
     #[test]
     fn the_made_answer_starts_with_the_head_and_never_promises_an_opening_time() {
-        let t = made_text("PQ7XK2", "Tine's Bakery", Some("12:00"), None);
+        let t = made_text("PQ7XK2", "Tine's Bakery", Some("12:00"), None, None);
         assert!(t.starts_with("Pocket app · Queue [PQ7XK2] \"Tine's Bakery\" is made."), "{t}");
         assert!(t.contains("It's open now and closes by itself at 12:00."), "{t}");
         assert!(t.contains("The person's chat already shows its card (who's waiting, Call next, Pause and Close for today)"), "{t}");
         assert!(t.contains("No customer link works yet") && t.contains("so phones can't reach the queue. Tell the person that plainly, and don't write a link yourself."), "{t}");
         assert!(t.ends_with("never invent a phone or SMS reminder: customers are only told on the queue's own page."), "{t}");
-        let t = made_text("PQ7XK2", "Q", None, Some(&json!({"mode": "anywhere", "anywhere_url": "https://q.example/j/PQ7XK2"})));
+        let t = made_text("PQ7XK2", "Q", None, Some(&json!({"mode": "anywhere", "anywhere_url": "https://q.example/j/PQ7XK2"})), None);
         assert!(t.contains("stays open until the person closes it") && t.contains("Customer link: https://q.example/j/PQ7XK2"), "{t}");
-        let t = made_text("PQ7XK2", "Q", None, Some(&json!({"mode": "wifi", "wifi_url": "http://192.168.1.5:8787/j/PQ7XK2"})));
+        let t = made_text("PQ7XK2", "Q", None, Some(&json!({"mode": "wifi", "wifi_url": "http://192.168.1.5:8787/j/PQ7XK2"})), None);
         assert!(t.contains("only on the same Wi-Fi"), "{t}");
-        for t in [made_text("A", "B", Some("12:00"), None), made_text("A", "B", None, None)] {
+        for t in [made_text("A", "B", Some("12:00"), None, None), made_text("A", "B", None, None, None)] {
             assert!(!t.contains("opens at") && !t.contains("SMS reminder will") && !t.contains("text them"), "{t}");
         }
     }
@@ -354,5 +356,18 @@ mod tests {
         let sample: Value = serde_json::from_str(&RULES[start..end]).unwrap();
         assert_eq!(sample, bakery());
         assert_eq!(queue::Queue.validate_spec(&build_spec(&sample).unwrap()), Ok(()));
+    }
+
+    /// pocket-telegram: the made answer names the Telegram link in one line when the pocket has
+    /// one, and is exactly the old answer when it has none.
+    #[test]
+    fn the_made_answer_names_the_telegram_link_only_when_there_is_one() {
+        let join = json!({"mode": "anywhere", "anywhere_url": "https://box.example.com/p/AB12CD"});
+        let tg = "https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL0FCMTJDRA";
+        let with = made_text("AB12CD", "Bakery", Some("12:00"), Some(&join), Some(tg));
+        let without = made_text("AB12CD", "Bakery", Some("12:00"), Some(&join), None);
+        assert!(with.contains(&format!("\nOpen in Telegram: {tg}\nName it in one short line of your reply too")), "{with}");
+        assert!(!without.contains("Telegram") && !without.contains("t.me/"), "{without}");
+        assert_eq!(with.replacen(&crate::server::santa_tool::telegram_line(Some(tg)), "", 1), without);
     }
 }
