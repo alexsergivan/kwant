@@ -22,11 +22,11 @@ export const Metrics: React.FC<RendererProps<MetricsBlock>> = ({ block }) => (
   <div data-smart-result="metrics" data-block-id={block.id}>
     <ul role="list" className="my-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
       {block.items.map((item) => (
-        <li key={item.id} className="relative overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-900/60 px-3.5 py-3 shadow-[var(--kws-shadow)] min-w-0 before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-gradient-to-r before:from-sky-400/80 before:to-sky-400/0">
+        <li key={item.id} className="kw-card min-w-0 px-3.5 py-3">
           <div className="truncate text-meta text-zinc-400" title={item.label}>
             {item.label}
           </div>
-          <div className="mt-1 flex items-baseline gap-1 text-title font-semibold tracking-tight text-zinc-100 [overflow-wrap:anywhere]">
+          <div className="mt-1 flex items-baseline gap-1 text-title font-semibold text-zinc-100 [overflow-wrap:anywhere]">
             <span>{item.value_text}</span>
             {item.unit && !item.value_text.includes(item.unit) && <span className="text-meta font-normal text-zinc-400">{item.unit}</span>}
           </div>
