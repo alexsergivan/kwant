@@ -358,8 +358,8 @@ mod tests {
         // The same wording without the code is not busy (a bot or a page could echo it)
         assert!(!is_busy(&json!({"error": busy["error"], "retryable": true})));
         assert!(!is_busy(&json!(busy["error"])));
-        // Truly unreachable (Docker), pages full, or an explicit opt-out
-        assert!(!is_busy(&json!({"error": "Sandbox browser is unavailable. Check that Docker is running, then restart the browser.", "is_running": false})));
+        // Truly unreachable, pages full, or an explicit opt-out
+        assert!(!is_busy(&json!({"error": crate::sandbox::service::BROWSER_DOWN_RETRY, "is_running": false})));
         assert!(!is_busy(&json!({"error": "pages full", "code": "PAGES_FULL"})));
         assert!(!is_busy(&json!({"code": "BROWSER_BUSY", "retryable": false})));
         assert!(!is_busy(&json!({"code": "browser_busy"})), "the code is exact");
