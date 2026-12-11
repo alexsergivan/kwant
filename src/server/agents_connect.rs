@@ -76,7 +76,7 @@ fn new_token() -> Result<String, ()> {
 }
 
 /// `bytes` as one big-endian number in base62, left-padded to the length any 32 bytes need.
-fn base62(bytes: &[u8]) -> String {
+pub(crate) fn base62(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     let width = ((bytes.len() as f64 * 8.0) / 62f64.log2()).ceil() as usize;
     let mut num: Vec<u8> = bytes.to_vec();
