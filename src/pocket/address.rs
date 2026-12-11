@@ -361,15 +361,15 @@ mod tests {
     /// there is an anywhere link; Same Wi-Fi (http) never.
     #[test]
     fn the_telegram_link_prefers_the_own_bot_then_the_shared_one() {
-        let any = Some("https://santa.example.com/p/abcdef");
+        let any = "https://santa.example.com/p/abcdef";
         assert_eq!(telegram_url("abcdef", Some("kwantSantaBot"), false, None).as_deref(), Some("https://t.me/kwantSantaBot?startapp=abcdef"));
-        assert_eq!(telegram_url("abcdef", Some("kwantSantaBot"), true, any).as_deref(), Some("https://t.me/kwantSantaBot?startapp=abcdef"));
-        let shared = format!("https://t.me/kwantAppsBot?startapp={}", shared_start_param(any.unwrap()).unwrap());
-        assert_eq!(telegram_url("abcdef", None, true, any), Some(shared));
-        assert_eq!(telegram_url("abcdef", None, false, any), None, "switched off");
+        assert_eq!(telegram_url("abcdef", Some("kwantSantaBot"), true, Some(any)).as_deref(), Some("https://t.me/kwantSantaBot?startapp=abcdef"));
+        let shared = format!("https://t.me/kwantAppsBot?startapp={}", shared_start_param(any).unwrap());
+        assert_eq!(telegram_url("abcdef", None, true, Some(any)), Some(shared));
+        assert_eq!(telegram_url("abcdef", None, false, Some(any)), None, "switched off");
         assert_eq!(telegram_url("abcdef", None, true, None), None, "no anywhere link");
         assert_eq!(telegram_url("abcdef", None, true, Some("http://192.168.1.20:8788/p/abcdef")), None, "Same Wi-Fi");
-        assert_eq!(telegram_url("abc", Some("kwantSantaBot"), true, any), None, "not a join code");
+        assert_eq!(telegram_url("abc", Some("kwantSantaBot"), true, Some(any)), None, "not a join code");
         assert_eq!(crate::pocket::SHARED_TELEGRAM_BOT, "kwantAppsBot");
     }
 
