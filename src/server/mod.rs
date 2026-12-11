@@ -109,6 +109,7 @@ pub mod reactions;
 pub mod work_ahead;
 pub mod idea_jar;
 pub mod missions;
+pub mod routine_hooks;
 pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
@@ -608,6 +609,8 @@ pub fn create_router(state: AppState) -> Router {
             get(scheduler::get).patch(scheduler::update).delete(scheduler::remove),
         )
         .route("/api/routines/:id/run", post(scheduler::run_now))
+        .route("/api/routines/:id/webhook", post(routine_hooks::set).delete(routine_hooks::remove))
+        .route("/api/hooks/routines/:id", post(routine_hooks::call))
         .route("/api/routines/:id/runs", get(scheduler::runs))
         .route("/api/turns", get(delegation::list_turns))
         .route("/api/turns/:id/quiet", post(bot_status::quiet))

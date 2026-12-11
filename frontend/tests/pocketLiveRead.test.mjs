@@ -21,7 +21,7 @@ const m = await loadBundled(`
   export { createRoot } from 'react-dom/client';
   export { MarkdownRenderer } from './src/components/MarkdownRenderer';
   export { POCKET_FIXTURES } from './src/components/results/fixtures';
-  export { POLL_MS, TUNNEL_POLL_MS, GONE_LINE, readJoin, withRead } from './src/components/results/Pocket';
+  export { POLL_MS, TUNNEL_POLL_MS, GONE_LINE, hasBox, readJoin, withRead } from './src/components/results/Pocket';
   export { ONLY_THIS_COMPUTER_LINE } from './src/components/results/pocketParts';
   export { pocketApi } from './src/pocketApi';
 `);
@@ -145,6 +145,26 @@ test('deleted (404 not_found): Ended with the deleted line, no End quiz or Keep 
   for (const t of ['End quiz', 'Open the remote', 'Big screen', 'Keep the results']) assert.equal(button(v, t), undefined, `${t} is gone`);
   await tick(m.POLL_MS * 3);
   assert.equal(reads(calls), 2);
+});
+
+test('right after pocket_create the Ready card carries the draft id as its code: no read, it stays Ready, never "Deleted"', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  // What the box answers for a code that is not a pocket app.
+  const calls = box(() => new Response(JSON.stringify({ error: 'not_found', message: "There's no pocket app here." }), { status: 404 }));
+  const v = await card('ready', { code: 'qd_0123456789ab', draft: 'qd_0123456789ab', provenance: { kind: 'kwant_data', ref: 'pocket:qd_0123456789ab' } });
+  await tick(m.POLL_MS * 2);
+  assert.equal(calls.length, 0, 'no read of /api/pockets/qd_…');
+  assert.equal(chip(v), 'ready');
+  assert.doesNotMatch(v.host.textContent, /Deleted\./);
+});
+
+test('hasBox: a pocket code is read; the draft id (by draft field or qd_ prefix) and a bad code are not', () => {
+  assert.equal(m.hasBox({ code: 'fq7k2m', draft: 'qd_0123456789ab' }), true);
+  assert.equal(m.hasBox({ code: 'fq7k2m' }), true);
+  assert.equal(m.hasBox({ code: 'qd_0123456789ab', draft: 'qd_0123456789ab' }), false);
+  assert.equal(m.hasBox({ code: 'qd_0123456789ab', draft: null }), false);
+  assert.equal(m.hasBox({ code: 'abc123', draft: 'abc123' }), false);
+  assert.equal(m.hasBox({ code: 'no way', draft: null }), false);
 });
 
 test('pocket apps turned off (404 pocket_apps_off) or a failed read keeps the card as it was and keeps reading', async () => {
