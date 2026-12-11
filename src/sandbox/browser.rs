@@ -2545,13 +2545,17 @@ impl BrowserController {
     }
 
     /// Saves this page's browser-context cookies to the jar (owner-only file, written atomically).
+    ///
+    /// Session cookies (no `expires`, CDP marks them `"session": true`) are kept too: in local
+    /// mode the comment this replaced was right, they'd die with the browser anyway, but in VM
+    /// mode the jar exists precisely so a sidecar's container restart doesn't end the browser's
+    /// session from the site's point of view. RSS.com's sign-in is one such session cookie,
+    /// which dropping here lost on every sidecar restart (#browser-outage-self-heals item 5).
     pub async fn persist_cookies(&self) {
         let Some(path) = self.cookie_jar_path() else { return };
         let Ok(res) = self.send_cdp_command("Network.getAllCookies", json!({})).await else { return };
         let Some(cookies) = res["cookies"].as_array() else { return };
-        // session cookies die with the browser anyway; keep only persistent ones
-        let kept: Vec<&Value> = cookies.iter().filter(|c| c["session"].as_bool() != Some(true)).collect();
-        if let Err(error) = write_private(&path, &serde_json::to_vec(&kept).unwrap_or_default()) {
+        if let Err(error) = write_private(&path, &serde_json::to_vec(cookies).unwrap_or_default()) {
             tracing::warn!("Could not save browser cookies: {}", error);
         }
     }
@@ -2562,13 +2566,7 @@ impl BrowserController {
         let Ok(bytes) = std::fs::read(&path) else { return 0 };
         let Ok(Value::Array(cookies)) = serde_json::from_slice::<Value>(&bytes) else { return 0 };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-        let params: Vec<Value> = cookies.iter().filter(|c| c["expires"].as_f64().is_some_and(|e| e > now)).map(|c| {
-            let mut p = json!({});
-            for key in ["name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "expires", "priority", "sameParty", "sourceScheme", "partitionKey"] {
-                if let Some(v) = c.get(key) { if !v.is_null() { p[key] = v.clone(); } }
-            }
-            p
-        }).collect();
+        let params = restorable_cookie_params(&cookies, now);
         if params.is_empty() { return 0; }
         let count = params.len();
         match self.send_cdp_command("Network.setCookies", json!({"cookies": params})).await {
@@ -2873,6 +2871,62 @@ impl BrowserController {
     }
 }
 
+
+/// The `Network.setCookies` params worth sending back for a saved jar: a session cookie (CDP's
+/// `"session": true`, `expires: -1`) is always still good since the jar outlives one browser
+/// process restart on purpose; a persistent one only while its real `expires` is still ahead of
+/// `now`. `expires: -1` is `getAllCookies`' sentinel for "no real expiry", not a past timestamp -
+/// forwarding it to `setCookies` would create an already-expired cookie, so a session cookie's
+/// `expires` is dropped instead of forwarded, making `setCookies` create it as a session cookie too.
+fn restorable_cookie_params(cookies: &[Value], now: f64) -> Vec<Value> {
+    cookies.iter().filter(|c| {
+        c["session"].as_bool() == Some(true) || c["expires"].as_f64().is_some_and(|e| e > now)
+    }).map(|c| {
+        let mut p = json!({});
+        let session = c["session"].as_bool() == Some(true);
+        for key in ["name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "expires", "priority", "sameParty", "sourceScheme", "partitionKey"] {
+            if key == "expires" && session { continue; }
+            if let Some(v) = c.get(key) { if !v.is_null() { p[key] = v.clone(); } }
+        }
+        p
+    }).collect()
+}
+
+#[cfg(test)]
+mod cookie_jar_tests {
+    use super::restorable_cookie_params;
+    use serde_json::json;
+
+    /// #browser-outage-self-heals item 5: RSS.com's sign-in is a session cookie (no `expires`,
+    /// `session: true`). Before this fix `persist_cookies` dropped it from the jar on save, and
+    /// even a saved one would have been dropped here on restore by the unconditional
+    /// `expires > now` filter, since CDP reports a session cookie's `expires` as `-1`.
+    #[test]
+    fn a_session_cookie_is_restored_without_a_fabricated_expiry() {
+        let now = 1_700_000_000.0;
+        let cookies = [json!({
+            "name": "rss_session", "value": "secret", "domain": "rss.com", "path": "/",
+            "secure": true, "httpOnly": true, "session": true, "expires": -1.0,
+        })];
+        let params = restorable_cookie_params(&cookies, now);
+        assert_eq!(params.len(), 1, "{params:?}");
+        assert_eq!(params[0]["name"], "rss_session");
+        assert!(params[0].get("expires").is_none(), "a session cookie must not get a fabricated expiry: {params:?}");
+    }
+
+    #[test]
+    fn a_persistent_cookie_is_kept_only_while_unexpired() {
+        let now = 1_700_000_000.0;
+        let cookies = [
+            json!({"name": "still_good", "domain": "rss.com", "path": "/", "expires": now + 3600.0}),
+            json!({"name": "long_gone", "domain": "rss.com", "path": "/", "expires": now - 3600.0}),
+        ];
+        let params = restorable_cookie_params(&cookies, now);
+        assert_eq!(params.len(), 1, "{params:?}");
+        assert_eq!(params[0]["name"], "still_good");
+        assert_eq!(params[0]["expires"], now + 3600.0);
+    }
+}
 
 #[cfg(test)]
 mod key_tests {
