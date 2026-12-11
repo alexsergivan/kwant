@@ -111,22 +111,22 @@ export interface Team {
 export type SidebarSection = 'all' | 'chats' | 'bots';
 
 /** While a first-load list is failed, notes whether its Retry has focus; once it loads, focus goes to the first match
- * of `next` in the Bots list (or its first button) instead of dropping to the page. */
-function useRetryFocus(failed: boolean, next: string) {
+ * of `next` in `root` (the Bots list by default; or its first button) instead of dropping to the page. */
+export function useRetryFocus(failed: boolean, next: string, root = '[data-bot-list]') {
   const ref = useRef<HTMLButtonElement | null>(null);
   const hadFocus = useRef(false);
   if (failed) hadFocus.current = !!ref.current && document.activeElement === ref.current;
   useEffect(() => {
     if (failed || !hadFocus.current) return;
     hadFocus.current = false;
-    const list = document.querySelector('[data-bot-list]');
+    const list = document.querySelector(root);
     (list?.querySelector<HTMLElement>(next) ?? list?.querySelector<HTMLElement>('button'))?.focus();
-  }, [failed, next]);
+  }, [failed, next, root]);
   return ref;
 }
 
-/** "Couldn't load bots. Retry" / "Couldn't load teams. Retry": a quiet line in the Bots section. */
-function RetryLine({ what, buttonRef, retrying, onRetry, ...data }: {
+/** "Couldn't load bots. Retry" / "Couldn't load teams. Retry": a quiet line in the Bots section (and New team). */
+export function RetryLine({ what, buttonRef, retrying, onRetry, ...data }: {
   what: 'bots' | 'teams';
   buttonRef: React.MutableRefObject<HTMLButtonElement | null>;
   retrying: boolean;
