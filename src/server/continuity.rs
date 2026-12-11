@@ -2207,6 +2207,8 @@ async fn kwant_exists(state: &AppState, id: &str) -> Result<(), Response> {
     }
 }
 
+/// `GET /api/kwants/:id/memories`: the bot's memories, with whether each one is pinned and whether
+/// its "pin this?" hint is off. 404 for an unknown bot.
 pub async fn list_memories(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -2220,6 +2222,8 @@ pub async fn list_memories(
     }
 }
 
+/// `POST /api/kwants/:id/memories {text, pinned?}`: a memory the person wrote. 201 with the memory, and a
+/// `MemoryChanged` event so open pages show it.
 pub async fn add_memory(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -2239,6 +2243,9 @@ pub async fn add_memory(
     }
 }
 
+/// `PATCH /api/kwants/:id/memories/:mid {text?, pinned?, pin_hint?: "off"}`: edits the text, pins or unpins
+/// (as the person), or turns the "pin this?" hint off, in that order; one failing stops the rest. 400
+/// when none is given. Sends `MemoryChanged`.
 pub async fn update_memory(
     State(state): State<AppState>,
     Path((kwant_id, id)): Path<(String, String)>,
@@ -2272,6 +2279,7 @@ pub async fn update_memory(
     }
 }
 
+/// `DELETE /api/kwants/:id/memories/:mid`: 204, and `MemoryChanged`; 404 when the bot has no such memory.
 pub async fn delete_memory(
     State(state): State<AppState>,
     Path((kwant_id, id)): Path<(String, String)>,
