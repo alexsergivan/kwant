@@ -213,9 +213,11 @@ pub async fn transcribe(data_dir: &Path, wav: &[u8], lang: Option<&str>) -> Resu
     let model = model(data_dir);
     let mut vad = vad;
     let mut out = run(&cli, &model, vad.as_deref(), wav, lang).await;
-    if let (Err(e), Some(_)) = (&out, &vad) {
-        // An older whisper-cli or a damaged VAD: dictation as before kwant used one
-        tracing::warn!(error = %e, "whisper-cli failed with the VAD; trying without it");
+    // An older whisper-cli or a damaged VAD: dictation as before kwant used one. Not after a
+    // timeout: without the VAD it would only take as long again
+    let retry = vad.is_some() && out.as_ref().is_err_and(|e| e != TOO_LONG);
+    if retry {
+        tracing::warn!(error = ?out.as_ref().err(), "whisper-cli failed with the VAD; trying without it");
         vad = None;
         out = run(&cli, &model, None, wav, lang).await;
     }
@@ -269,7 +271,7 @@ async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Opt
         let _ = stdin.write_all(wav).await;
     };
     let both = async { tokio::join!(feed, child.wait_with_output()).1 };
-    let out = tokio::time::timeout(TIMEOUT, both).await.map_err(|_| "it took too long")?.map_err(|e| e.to_string())?;
+    let out = tokio::time::timeout(TIMEOUT, both).await.map_err(|_| TOO_LONG)?.map_err(|e| e.to_string())?;
     let err = String::from_utf8_lossy(&out.stderr);
     // whisper-cli exits 0 on an argument it doesn't know, with nothing on stdout
     if let Some(line) = err.lines().find(|l| l.contains("error: unknown argument")) {
@@ -286,11 +288,20 @@ async fn run(cli: &Path, model: &Path, vad: Option<&Path>, wav: &[u8], lang: Opt
 }
 
 /// The language whisper.cpp says it heard: "…: auto-detected language: it (p = 0.98)".
+/// Only when it is sure: on a few seconds it guesses wrong with p 0.55 or less (German heard as
+/// Danish or Turkish), and a wrong language locked in writes the rest of the recording in it.
 fn heard_lang(stderr: &str) -> Option<String> {
     let (_, rest) = stderr.split_once("auto-detected language: ")?;
     let code: String = rest.chars().take_while(char::is_ascii_lowercase).collect();
-    LANGS.contains(&format!(" {code} ")).then_some(code)
+    let p: f32 = rest.split_once("(p = ")?.1.split(')').next()?.trim().parse().ok()?;
+    (p >= SURE && LANGS.contains(&format!(" {code} "))).then_some(code)
 }
+
+/// What `run` says when whisper-cli didn't finish within [`TIMEOUT`].
+const TOO_LONG: &str = "it took too long";
+
+/// How sure whisper.cpp must be of the language it heard before kwant keeps it.
+const SURE: f32 = 0.9;
 
 /// A second of silence as 16 kHz mono 16-bit WAV.
 fn silence() -> Vec<u8> {
@@ -331,7 +342,12 @@ mod tests {
     #[test]
     fn the_language_heard_is_read_from_whisper_cpp() {
         assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: it (p = 0.981)\n").as_deref(), Some("it"));
-        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: zh (p = 0.7)").as_deref(), Some("zh"));
+        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: zh (p = 0.93)").as_deref(), Some("zh"));
+        // Not sure enough: German 3 s heard as Danish, 2 s as Turkish, Italian 2 s as Portuguese
+        assert_eq!(heard_lang("whisper_full_with_state: auto-detected language: da (p = 0.55)"), None);
+        assert_eq!(heard_lang("auto-detected language: tr (p = 0.21)"), None);
+        assert_eq!(heard_lang("auto-detected language: pt (p = 0.500000)"), None);
+        assert_eq!(heard_lang("auto-detected language: it"), None, "no p: not sure");
         assert_eq!(heard_lang("nothing here"), None);
         assert_eq!(heard_lang("auto-detected language: xx (p = 1)"), None);
     }

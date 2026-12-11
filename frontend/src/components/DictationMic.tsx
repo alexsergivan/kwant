@@ -24,6 +24,8 @@ import {
   insertDictated,
   dictationLang,
   LANG_LOCK_BYTES,
+  SHORT_SECONDS,
+  browserLang,
   micErrorText,
   micHidden,
   micVisible,
@@ -233,7 +235,8 @@ export function useDictation(o: DictationOptions): Dictation {
     setLine({ kind: 'transcribing', seconds });
     let r;
     try {
-      r = await transcribe(sid, blob, langRef.current, abort.signal);
+      const lang = langRef.current ?? (seconds < SHORT_SECONDS ? browserLang() : null);
+      r = await transcribe(sid, blob, lang, abort.signal);
     } catch {
       return; // cancelled
     }

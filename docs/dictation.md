@@ -25,11 +25,13 @@ OpenAI key, and a recording goes nowhere else. A phone uses it too: it sends the
   person speaks it also sends the last 15 seconds again and again and shows the words above the box.
   The text that lands in the box is the whole recording's, made once they stop.
 - The words are written in the language spoken, never translated. Told another language, Whisper
-  translates into it, so the mic never sends the browser's language. It sends `lang` only when the person
-  chose one (Settings › This space › Apps & accounts › Dictation: English, Deutsch, Français, Español,
-  Italiano, Русский, Polski, Português, Nederlands, 简体中文, 日本語), or once Whisper heard the language in
-  3 seconds or more of the same recording; that one then holds for the rest. A code Whisper doesn't know
-  is left to its own detection.
+  translates into it, so the mic sends `lang` only when the person chose one (Settings › This space ›
+  Apps & accounts › Dictation: English, Deutsch, Français, Español, Italiano, Русский, Polski, Português,
+  Nederlands, 简体中文, 日本語), or once Whisper was sure (p 0.9 or more) of the language it heard in 3
+  seconds or more of the same recording; that one then holds for the rest. On a few seconds Whisper
+  often guesses wrong (German heard as Danish or Turkish), so a recording under 4 seconds with no
+  language chosen or heard goes with the browser's language; longer ones are left to Whisper. A code
+  Whisper doesn't know is left to its own detection.
 - Chinese is written in simplified characters: heard as Chinese, the recording is turned into text again
   with a prompt in simplified Chinese (also sent to OpenAI as `prompt` when `lang` is `zh`).
 - Each recording runs one process, stopped after 5 minutes; nothing stays in memory in between.

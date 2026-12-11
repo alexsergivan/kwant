@@ -211,6 +211,11 @@ test('micVisible: ready, muted, hidden for every row of the availability table',
   assert.equal(ui.browserSupports({ MediaRecorder: FakeRecorder, isSecureContext: true, navigator: {} }), false);
   assert.equal(ui.browserSupports({ MediaRecorder: FakeRecorder, isSecureContext: false, navigator: {} }), true, 'http hides getUserMedia; the mic shows muted');
   assert.deepEqual(ui.DICTATION_LANGS.map(([c]) => c).filter((c) => ['en', 'de', 'fr', 'es', 'it', 'zh', 'ja'].includes(c)).length, 7, 'the five most spoken in Europe, Chinese and Japanese');
+  // The browser's language: only for a short recording with none chosen or heard (see SHORT_SECONDS)
+  assert.equal(ui.browserLang(['de-AT', 'en']), 'de');
+  assert.equal(ui.browserLang(['it']), 'it');
+  assert.equal(ui.browserLang(['ko-KR']), null, 'not one dictation offers');
+  assert.equal(ui.browserLang([]), null);
   assert.equal(ui.wordCount('  one  two\nthree '), 3);
   assert.equal(ui.wordsLabel(1), '1 word');
   assert.equal(ui.wordsLabel(23), '23 words');
@@ -673,6 +678,7 @@ test('A recorder that supports no format (the Linux app): OpenAI gets the plain 
   click(micBtn(v.host));
   await settle();
   assert.deepEqual(server.posts.map((p) => [p.type, p.body.size]), [['audio/wav', 44 + 20 * 3200]]);
+  assert.equal(server.posts[0].url, '/api/spaces/spc_norec2/transcribe?lang=en', 'under 4 s with no language chosen: the browser’s, as Whisper guesses short ones wrong');
   assert.equal($(v.host, 'textarea[data-composer]').value, 'Book a table.');
   v.unmount();
   FakeRecorder.isTypeSupported = () => true;

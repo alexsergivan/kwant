@@ -272,6 +272,17 @@ export function setDictationLang(code: string): void {
 /** A piece of at least 3 seconds (16 kHz mono 16-bit WAV): the language heard in it holds for the rest of the recording. */
 export const LANG_LOCK_BYTES = 3 * 32000;
 
+/** Under this, Whisper often guesses the language wrong (German heard as Turkish), so a recording
+ * with no language chosen or heard goes with the browser's. Longer ones are left to Whisper, which
+ * hears them right: the browser's language there turned speech in another one into a translation. */
+export const SHORT_SECONDS = 4;
+
+/** The browser's language, when dictation offers it ("de-AT" is "de"), else null. */
+export function browserLang(langs: readonly string[] = navigator.languages ?? [navigator.language]): string | null {
+  const code = (langs[0] ?? '').split('-')[0].toLowerCase();
+  return code !== 'auto' && DICTATION_LANGS.some(([c]) => c === code) ? code : null;
+}
+
 /** What to say when the browser refuses the microphone (design §7), by the error's `name`. */
 export function micErrorText(name: string | null | undefined, phone: boolean): string {
   switch (name) {
