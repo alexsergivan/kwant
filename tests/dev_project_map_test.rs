@@ -1001,6 +1001,71 @@ async fn the_copy_sweep_deletes_only_copies_no_watched_project_links() {
     assert_eq!(linked::sweep_copies(&w.state, &space).await.removed, Vec::<String>::new(), "nothing more to do");
 }
 
+// linked-copy-safe-swap ---------------------------------------------------------------------------
+
+/// A crash between a swap's two renames leaves the linked copy only as `.<folder>.old-<id>`: the
+/// sweep puts it back (whatever its age), while a replaced copy left beside a copy that is there
+/// is deleted like a half copy, and one whose folder an Add holds waits.
+#[tokio::test]
+async fn the_copy_sweep_puts_back_a_copy_a_crash_left_moved_aside() {
+    let _one = INDICATORS.lock().await;
+    let w = World::new("you/swapped").await;
+    let space = SpaceId::default_space();
+    w.state.db.set_dev_mode(space.as_str(), true, None, None).await.unwrap();
+    upstream(&w.tmp(), "indicators", None, &[]);
+    drawn(&w).await;
+    assert_eq!(w.add(json!({"link_id": "indicators"}), None).await.0, StatusCode::OK);
+    let rows = w.state.db.linked_folders(space.as_str(), &w.key).await.unwrap();
+    let copy = std::path::PathBuf::from(&rows.iter().find(|r| r.id == "indicators").unwrap().path);
+    let copy_name = copy.file_name().unwrap().to_str().unwrap().to_string();
+    let root = copy.parent().unwrap().to_path_buf();
+    let readme = std::fs::read(copy.join("README.md")).unwrap();
+
+    // The crash: the copy moved aside, the new one never renamed in
+    let aside = format!(".{copy_name}.old-0a0a");
+    std::fs::rename(&copy, root.join(&aside)).unwrap();
+    assert!(w.turn_dirs().await.is_empty(), "no copy, so turns don't get it");
+
+    // While an Add or refresh of it holds the folder, the sweep leaves it
+    let held = kwnt::server::dev::git::linked_lock(&kwnt::server::dev::git::linked_root(&w.state.config.data_dir, space.as_str()).join(&copy_name)).await;
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!((swept.busy.clone(), swept.restored.clone()), (vec![aside.clone()], vec![]));
+    assert!(root.join(&aside).is_dir() && !copy.exists());
+    drop(held);
+
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!(swept.restored, vec![aside.clone()]);
+    assert_eq!(swept.removed, Vec::<String>::new());
+    assert_eq!(std::fs::read(copy.join("README.md")).unwrap(), readme, "the same copy, back in place");
+    assert!(!root.join(&aside).exists());
+    assert_eq!(w.turn_dirs().await, vec![copy.clone()], "turns get it again");
+
+    // A replaced copy whose delete failed, beside the copy: deleted once past the grace, copy kept
+    let left = format!(".{copy_name}.old-1b1b");
+    write(&root.join(&left), "README.md", "older\n");
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!((swept.busy.clone(), swept.restored.clone()), (vec![left.clone()], vec![]), "too new");
+    #[cfg(unix)]
+    {
+        let old = std::time::SystemTime::now() - linked::PART_GRACE - std::time::Duration::from_secs(60);
+        std::fs::File::open(root.join(&left)).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        let swept = linked::sweep_copies(&w.state, &space).await;
+        assert_eq!(swept.removed, vec![left.clone()]);
+        assert!(!root.join(&left).exists());
+    }
+    assert_eq!(std::fs::read(copy.join("README.md")).unwrap(), readme);
+
+    // Two moved aside and no copy: which one is the copy can't be told, so neither is put back
+    let two = [format!(".{copy_name}.old-2c2c"), format!(".{copy_name}.old-3d3d")];
+    std::fs::remove_dir_all(&copy).unwrap();
+    for n in &two {
+        write(&root.join(n), "README.md", "either\n");
+    }
+    let swept = linked::sweep_copies(&w.state, &space).await;
+    assert_eq!(swept.restored, Vec::<String>::new());
+    assert!(!copy.exists() && two.iter().all(|n| root.join(n).is_dir()));
+}
+
 // project-map-copy-refresh ------------------------------------------------------------------------
 
 /// Every file under `dir` (`.git` too) with its bytes.
