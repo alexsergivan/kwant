@@ -192,6 +192,73 @@ async fn a_hand_off_in_the_turn_a_late_done_starts_reaches_the_teammate() {
     assert!(d.task.contains("HANDOFF_AFTER_SIGNIN_E09"), "the teammate gets the lead's ask: {}", d.task);
 }
 
+/// Starts a delegation from A to B whose task asks for a browser step that outlives its wait,
+/// and returns the open step's id and the delegation's id once the delegation has ended.
+async fn ended_delegation_with_a_late_step(env: &Env, title: &str, reason: &str) -> (String, String) {
+    env.state.human_steps.set_wait(Duration::from_millis(300));
+    let task = format!("Publish it. {} REPLYTAG:asked", step_marker("sign_in", reason));
+    let (s, d) = call(
+        &env.app,
+        "POST",
+        "/api/delegations",
+        Some(json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "task": task, "title": title, "kwant_id": env.a})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{d}");
+    let (id, thread) = (d["id"].as_str().unwrap().to_string(), d["thread_id"].as_str().unwrap().to_string());
+    let finished = format!("finished the task you delegated (“{title}”)");
+    wait_for("the lead's turn", || async { !invocations_with(&finished).is_empty() }).await;
+    let d = env.state.db.get_delegation(&id).await.unwrap().unwrap();
+    assert!(!d.is_open(), "the delegation ended while its step waits: {}", d.status);
+    let step = open_step(env, &thread).await;
+    assert_eq!(step["kwant_id"], env.b.as_str(), "{step}");
+    assert_eq!(step["thread_id"], thread.as_str(), "{step}");
+    (step["id"].as_str().unwrap().to_string(), id)
+}
+
+/// human-step-late-done-reaches-lead: the specialist's browser step in a delegation thread that
+/// the person does after the delegation ended. The specialist continues in the thread, its new
+/// result is posted where the task came from (late), and the lead is resumed with it, as for a
+/// late answer to a question. It used to stop in the thread, so the task stalled for the person.
+#[tokio::test]
+async fn a_late_done_in_an_ended_delegation_reaches_the_lead() {
+    let env = setup().await;
+    let (id, _) = ended_delegation_with_a_late_step(&env, "Publish pick", "LATE_DELEGATED_STEP log in REPLYTAG:afterdone").await;
+    let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{id}/done"), None).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v["resumed"], "new_turn");
+
+    wait_for("the lead's turn with the late result", || async { !invocations_with("continued the task you delegated (“Publish pick”)").is_empty() }).await;
+    let lead = invocations_with("continued the task you delegated (“Publish pick”)").pop().unwrap();
+    assert!(lead.contains("answer afterdone"), "{lead}");
+    let origin = messages(&env, &env.a).await;
+    let late = origin.iter().find(|m| m.text == "answer afterdone").expect("the late result in the origin chat");
+    let meta: Value = serde_json::from_str(late.meta.as_deref().unwrap()).unwrap();
+    assert_eq!((meta["kind"].as_str(), meta["late"].as_bool()), (Some("delegation_result"), Some(true)));
+    assert_eq!(invocations_with("Step: LATE_DELEGATED_STEP log in").len(), 1, "the specialist is resumed once");
+    assert_eq!(invocations_with("continued the task you delegated (“Publish pick”)").len(), 1, "the lead is resumed once");
+}
+
+/// The same with the delegation open again (say, its lead's review sent it back): the late Done is
+/// just a new turn in the thread, as before, and nothing goes to the origin chat.
+#[tokio::test]
+async fn a_late_done_in_an_open_delegation_stays_in_its_thread() {
+    let env = setup().await;
+    let (id, d) = ended_delegation_with_a_late_step(&env, "Publish open", "OPEN_DELEGATED_STEP log in REPLYTAG:afteropen").await;
+    assert!(env.state.db.reopen_reviewed_delegation(&d).await.unwrap(), "reopened");
+    let thread = env.state.db.get_delegation(&d).await.unwrap().unwrap().thread_id;
+    let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{id}/done"), None).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v["resumed"], "new_turn");
+
+    wait_reply(&env, &thread, "answer afteropen").await;
+    assert_eq!(invocations_with("Step: OPEN_DELEGATED_STEP log in").len(), 1);
+    // The job ends after the reply is saved: give a wrong late post time to land before checking
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(messages(&env, &env.a).await.iter().all(|m| m.text != "answer afteropen"), "nothing went to the origin chat");
+    assert!(invocations_with("continued the task you delegated (“Publish open”)").is_empty(), "the lead isn't resumed");
+}
+
 #[tokio::test]
 async fn input_and_routes_are_checked() {
     let env = setup().await;

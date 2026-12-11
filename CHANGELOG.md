@@ -7,6 +7,8 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
+### Added
+- A box can name its Telegram bot in a new setting, `pocket_telegram_bot` (off by default). While it's set, guest pages tell the page which bot opens them, and Telegram's web client may show them inside Telegram. Over https, its guests' sign-in is kept there too. Nothing else may frame them, and the owner app and bot-made apps keep their headers (tg-mini-app)
 
 ## [Mac 0.12.5] - 2026-12-11
 
