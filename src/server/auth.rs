@@ -1125,6 +1125,7 @@ mod tests {
         assert!(person_only(&post, "/api/engines/claude/login/login_1/code"));
         assert!(person_only(&post, "/api/engines/claude/logout"));
         assert!(!person_only(&get, "/api/engines"));
+        assert!(!person_only(&get, "/api/models/catalog"), "read-only, like /api/engines");
         assert!(!person_only(&post, "/api/engines/recheck"));
         assert!(person_only(&post, "/api/sandbox/t1/passwords/c1/reveal"));
         assert!(person_only(&del, "/api/sandbox/t1/passwords/c1"));
