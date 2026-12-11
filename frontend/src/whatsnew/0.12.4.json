@@ -1,0 +1,21 @@
+{
+  "version": "0.12.4",
+  "date": "2026-12-10",
+  "highlights": [
+    {
+      "id": "map-add-folder",
+      "title": "Add a folder your project uses",
+      "text": "With Dev mode on, add a library or other folder your project uses from the Map tab. Bots on Claude Code and Codex can read it, and it shows as its own region on the map.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A team's home now says why a teammate is Stuck, or what it just finished, in the same words as the Sidebar.",
+    "Linux app: the microphone and sounds work, and NVIDIA on Wayland no longer closes the app at start.",
+    "Bot-made pocket apps: when an app can't load, guests see \"Couldn't load the app.\" with Try now instead of a blank frame.",
+    "Docker: the server no longer slowly fills up with leftover processes and starts failing requests.",
+    "When the bot list can't load, home no longer shows the first-run \"Add your bots\" card or \"0 bots\".",
+    "Run details show each tool call once, inside its step, with what went in and what came back, and no more kwnt_tools tag."
+  ]
+}
