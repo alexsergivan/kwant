@@ -7,6 +7,7 @@ import {
   BudgetFields,
   BudgetNoticeMeta,
   PAUSED_LINE,
+  PAUSED_STATUS,
   botBudgetApi,
   budgetBody,
   budgetStore,
@@ -20,6 +21,7 @@ import {
   stateLine,
   takeBudgetFocus,
   usedLine,
+  warnStatus,
 } from '../botBudget';
 
 const btnAmber =
@@ -262,53 +264,53 @@ export const BudgetNeedsYou: React.FC<{
             <li
               key={b.kwant_id}
               data-needs-budget-item={done ? 'continued' : b.state}
-              className={`kw-card p-4 ${done ? 'opacity-80' : ''}`}
+              className={`kw-card ${done ? 'opacity-80' : ''}`}
             >
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <span className="shrink-0 self-start" aria-hidden="true">
+              {/* new-look-needs-you-2 (E2-b): face, name line, one short status line, then the usage line and bar; the
+                  buttons sit in the text column at >=sm, as item rows have them. */}
+              <div className="flex items-start gap-3 p-4">
+                <span className="mt-0.5 shrink-0" aria-hidden="true">
                   <ModernAvatar role={b.kwant_name} name={b.kwant_name} size={32} kwantId={b.kwant_id} mood={done ? undefined : 'needs_you'} />
                 </span>
-                <div className="min-w-0 flex-1 basis-48">
-                  {done ? (
-                    <p id={id} className="flex items-start gap-2 text-ui text-zinc-300 break-words">
-                      <Check size={15} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
-                      <span className="min-w-0">{`${b.kwant_name} can start new work again.`}</span>
-                    </p>
-                  ) : (
-                    <p id={id} className="flex items-start gap-2 text-ui text-warn break-words">
-                      {paused ? (
-                        <PauseCircle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
-                      ) : (
-                        <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
-                      )}
-                      <span className="min-w-0">
-                        {paused ? `${b.kwant_name} · ${PAUSED_LINE}` : `${b.kwant_name} has used ${meterPercent(b)}% of its monthly budget.`}
-                      </span>
-                    </p>
-                  )}
+                <div className="min-w-0 flex-1">
+                  <p id={`${id}-name`} className="text-meta font-semibold text-zinc-300 truncate" data-row-name>
+                    {b.kwant_name}
+                  </p>
+                  <p id={id} className={`mt-0.5 flex items-center gap-1 text-meta font-semibold ${done ? 'text-zinc-300' : 'text-warn'}`} data-row-status>
+                    {done ? (
+                      <Check size={12} strokeWidth={2.25} className="shrink-0 text-ok" aria-hidden="true" />
+                    ) : paused ? (
+                      <PauseCircle size={12} strokeWidth={2.25} className="shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Gauge size={12} strokeWidth={2.25} className="shrink-0" aria-hidden="true" />
+                    )}
+                    {done ? 'Can start new work again' : paused ? PAUSED_STATUS : warnStatus(b)}
+                  </p>
                   {/* Done after Continue: no amber and no meter, just what was used (Mira, 0.9.5 follow-up 1) */}
-                  <div className="mt-1.5 pl-[23px] flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1" data-row-sentence>
                     {!done && <BudgetMeter budget={b} className="max-w-[160px]" />}
                     <span className={`min-w-0 break-words text-meta font-mono ${done ? 'text-zinc-500' : 'text-zinc-400'}`}>{usedLine(b)}</span>
                   </div>
                 </div>
-                {paused ? (
-                  <PausedActions
-                    budget={live}
-                    onRaise={onRaise}
-                    onContinued={() => continued.add(b.kwant_id)}
-                    describedBy={id}
-                    send={send}
-                  />
-                ) : (
-                  onRaise && (
-                    <button type="button" onClick={() => onRaise(b.kwant_id)} className={btnQuiet} data-budget-raise aria-describedby={id}>
+              </div>
+              {(paused || onRaise) && (
+                <div className="px-4 pb-4 sm:pl-[60px]" data-budget-actions>
+                  {paused ? (
+                    <PausedActions
+                      budget={live}
+                      onRaise={onRaise}
+                      onContinued={() => continued.add(b.kwant_id)}
+                      describedBy={`${id}-name ${id}`}
+                      send={send}
+                    />
+                  ) : (
+                    <button type="button" onClick={() => onRaise!(b.kwant_id)} className={btnQuiet} data-budget-raise aria-describedby={`${id}-name ${id}`}>
                       <SlidersHorizontal size={13} aria-hidden="true" />
                       <span>Change the budget</span>
                     </button>
-                  )
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </li>
           );
         })}

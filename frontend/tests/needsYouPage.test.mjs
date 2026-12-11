@@ -172,3 +172,82 @@ test('the tab pill (new items) shows only while Loose ends is open', () => {
   const pill = off.querySelector('[data-inbox-tab="new"]');
   assert.match(pill.textContent, /4\s*new/);
 });
+
+// ---------------------------------------------------------------- new-look-needs-you-2 (E2)
+
+const spendSend = (now) => async (url) =>
+  String(url).includes('/api/waiting')
+    ? new Response(JSON.stringify({ items: [{ id: 'spend_stopped:2026-12-04', kind: 'spend_stopped', text: 'Today’s spending limit is reached.', created_at: now, used_tokens: 17400, stop_tokens: 10000, over: 'tokens' }] }), { status: 200 })
+    : new Response('{}', { status: 404 });
+
+test('E2-a: the spending stop row has the 32 px Gauge tile, a name line and one warn line', async () => {
+  m.forgetToday();
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  root.render(h(m.SpendStopNeedsYou, { send: spendSend('2026-12-04T10:00:00Z'), onOpenSettings() {} }));
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  const row = host.querySelector('[data-needs-spend-stop] [data-row-card]');
+  assert.ok(row, 'the row is there');
+  const tile = row.querySelector('[data-spend-tile]');
+  assert.match(tile.className, /h-8 w-8/);
+  assert.match(tile.className, /rounded-xl bg-warn-soft text-warn/);
+  assert.ok(tile.querySelector('svg'), 'the Gauge sits on the tile');
+  assert.equal(tile.getAttribute('aria-hidden'), 'true');
+  assert.match(row.textContent, /Spending stop/);
+  assert.equal(row.querySelector('[data-row-status]').textContent, 'Limit reached');
+  // Warn once: only the status line wears it; the sentence is plain ink like other rows.
+  const sentence = row.querySelector('[data-row-sentence]');
+  assert.equal(sentence.textContent, 'Today’s spending limit is reached.');
+  assert.match(sentence.className, /text-ui text-zinc-100/);
+  const warn = [...row.querySelectorAll('.text-warn')].filter((n) => !n.closest('button') && !n.closest('[data-spend-tile]'));
+  assert.deepEqual(warn.map((n) => n.textContent), ['Limit reached'], 'one warn line');
+  // Buttons in the text column at >=sm.
+  const actions = row.querySelector('[data-spend-actions]');
+  assert.match(actions.className, /px-4 pb-4 sm:pl-\[60px\]/);
+  assert.ok(actions.querySelector('[data-spend-continue]') && actions.querySelector('[data-spend-settings]'));
+  root.unmount();
+  host.remove();
+});
+
+test('the facts row: author face, name line, "Fact to confirm", the fact, the sub as meta, buttons in the text column', () => {
+  const d = doc(factRow());
+  const row = d.querySelector('[data-needs-fact="f1"]');
+  assert.equal(row.querySelector('[data-row-name]').textContent, 'ShopHelper');
+  const status = row.querySelector('[data-row-status]');
+  assert.equal(status.textContent, 'Fact to confirm');
+  assert.match(status.className, /text-warn/);
+  const line = row.querySelector('[data-needs-fact-line]');
+  assert.match(line.className, /text-ui/);
+  assert.match(line.textContent, /Shop open Tue–Sat 7:00–15:00$/);
+  assert.match(line.querySelector('.sr-only').textContent, /ShopHelper wants everyone to know/, 'screen readers still hear who and for whom');
+  const sub = row.querySelector('[data-needs-fact-sub]');
+  assert.equal(sub.textContent, 'Your other bots will use it after you confirm');
+  assert.doesNotMatch(sub.className, /text-warn/, 'warn once');
+  const actions = row.querySelector('[data-needs-fact-actions]');
+  assert.match(actions.className, /justify-start/);
+  assert.match(actions.className, /px-4 pb-4 sm:pl-\[60px\]/);
+  assert.deepEqual([...actions.querySelectorAll('button')].map((b) => b.textContent), ['Confirm', 'Not true']);
+});
+
+test('N2: a last-round fail says the round once', () => {
+  const data = seed(clone(m.INBOX_FIXTURE));
+  const d = doc(h(m.InboxNew, { noLoad: true, wide: true, now: Date.parse(data.now) }));
+  const row = d.querySelector('[data-row="r-fail2"]');
+  assert.ok(row, 'the round-limit fail is in the fixture');
+  assert.equal(row.querySelector('[data-round-chip]'), null, 'no Round chip');
+  const text = row.textContent;
+  assert.equal((text.match(/round/gi) ?? []).length, 1, `one "round" in: ${text}`);
+  assert.match(text, /Fail\s*· high\s*· round 2 of 2 · your call/);
+});
+
+test('N2: an earlier round that is not a last-round fail keeps its Round chip', () => {
+  const base = clone(m.INBOX_FIXTURE);
+  const r = base.items.find((i) => i.id === 'r-fail2');
+  r.verdict.result = 'pass';
+  const data = seed(base);
+  const d = doc(h(m.InboxNew, { noLoad: true, wide: true, now: Date.parse(data.now) }));
+  const row = d.querySelector('[data-row="r-fail2"]');
+  assert.equal(row.querySelector('[data-round-chip]').textContent, 'Round 2');
+  assert.doesNotMatch(row.textContent, /your call/);
+});
