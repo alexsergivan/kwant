@@ -1426,8 +1426,6 @@ mod tests {
         }
     }
 
-    // Linux and Mac plans with their paths; Windows plans are windows_cli_steps' (tested everywhere)
-    #[cfg(unix)]
     #[test]
     fn a_failed_step_says_what_most_likely_went_wrong() {
         let net = why_failed(Some(7), "  % Total\ncurl: (7) Failed to connect to claude.ai port 443").unwrap();
@@ -1439,6 +1437,8 @@ mod tests {
         assert_eq!(why_failed(Some(1), "error: something else"), None);
     }
 
+    // Linux and Mac plans with their paths; Windows plans are windows_cli_steps' (tested everywhere)
+    #[cfg(unix)]
     #[test]
     fn laya_on_a_bare_machine_installs_uv_into_the_data_folder_then_laya() {
         for p in [bare(Platform::Linux), mac()] {
