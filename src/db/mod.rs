@@ -16,6 +16,7 @@ pub mod questions;
 pub mod skills;
 pub mod away;
 pub mod spaces;
+pub mod space_move;
 pub mod custom_api;
 pub mod mcp_suggestions;
 pub mod bot_actions;
@@ -264,6 +265,8 @@ impl Database {
         // cb2b: when a routine's mail start was turned on (add-only column + triggers) and trigger
         // `mail` (rebuilds once more)
         db.migrate_routine_mail().await?;
+        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
+        db.migrate_run_cause().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)
@@ -278,6 +281,8 @@ impl Database {
             db.ensure_one_general().await?;
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
+            // away P1a: a space moved to another kwant (add-only)
+            db.migrate_space_move().await?;
             db.migrate_custom_api().await?;
             // 35a: Mistral API accounts (rebuilds `llm_profiles` once more)
             db.migrate_mistral_engine().await?;
@@ -356,6 +361,8 @@ impl Database {
         db.migrate_dev_framework_files().await?;
         // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
         db.migrate_project_maps().await?;
+        // project-map-linked (B2a): the folders linked to a project (add-only, no foreign key)
+        db.migrate_linked_folders().await?;
         // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
         db.migrate_bot_email().await?;
         db.pool.close().await;

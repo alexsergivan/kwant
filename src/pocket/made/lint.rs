@@ -183,9 +183,11 @@ fn is_app_handoff(value: &str) -> bool {
 const M8_SENTENCE: &str = "It tried to open a phone, text or email app.";
 
 /// A JS string or template literal's text with its escapes resolved (`\x6d`, `\u006d`,
-/// `\u{6d}`, `\m`, a line continuation), so `'s\x6ds:1'` reads as `sms:1` for the scheme checks.
-/// Returns the input untouched when it has no backslash. An escape that doesn't decode is kept
-/// as written.
+/// `\u{6d}`, a legacy octal `\155`, `\m`, a line continuation), so `'s\x6ds:1'` and
+/// `'\163ms:1'` read as `sms:1` for the scheme checks. An octal escape takes up to three digits
+/// while the value stays at most `\377`, as a browser reads it (`\477` is `'` then `7`; `\0` is
+/// NUL; `\8` and `\9` are just the digit). Returns the input untouched when it has no backslash.
+/// An escape that doesn't decode is kept as written.
 fn js_unescape(lit: &str) -> std::borrow::Cow<'_, str> {
     if !lit.contains('\\') {
         return std::borrow::Cow::Borrowed(lit);
@@ -239,6 +241,20 @@ fn js_unescape(lit: &str) -> std::borrow::Cow<'_, str> {
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
+            '0'..='7' => {
+                let mut code = e as u32 - '0' as u32;
+                for _ in 0..2 {
+                    match chars.peek().and_then(|d| d.to_digit(8)) {
+                        Some(d) if code * 8 + d <= 0o377 => {
+                            code = code * 8 + d;
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                // Every value up to 0o377 is a valid char.
+                out.extend(char::from_u32(code));
+            }
             '\n' | '\u{2028}' | '\u{2029}' => {}
             '\r' => {
                 chars.next_if_eq(&'\n');
@@ -1301,6 +1317,9 @@ const J1_WORD_TOKENS: &[&str] = &[
     "insertAdjacentHTML",
     "createContextualFragment",
     "DOMParser",
+    // made-link-guard: an element in another namespace is how a script names `link` without
+    // createElement; no kit uses it (svg in the html needs none).
+    "createElementNS",
 ];
 
 /// J1 tokens matched as plain substrings: their own punctuation already tells them apart from an
@@ -1369,6 +1388,12 @@ fn lint_js(r: &mut Report, surface: Surface, js: &str) {
         if ['\'', '"', '`'].iter().any(|q| squeezed.contains(&format!("{call_lower}({q}{attr}{q}"))) {
             r.refuse("J1", format!("Its script used {call}('{attr}'), which pocket apps can't."));
         }
+    }
+    // J1, made-link-guard (security-review.md section 6 "Prerender request"): a `<link>` made by
+    // script can prerender or preconnect to any host. Spelled plainly it's refused here; built from
+    // pieces, the prelude's link guard (versions.rs PRELUDE) throws.
+    if ['\'', '"', '`'].iter().any(|q| squeezed.contains(&format!("createelement({q}link{q}"))) {
+        r.refuse("J1", "Its script made a link element, which pocket apps can't.".to_string());
     }
     // J1: setTimeout/setInterval called with a string body, the classic eval-alike.
     for name in ["setTimeout(", "setInterval("] {
@@ -1514,7 +1539,7 @@ fn has_on_assignment(js: &str) -> bool {
     false
 }
 
-const J3_ALLOWED_ACT_NAMES: &[&str] = &["put", "take_back", "answer", "vote"];
+const J3_ALLOWED_ACT_NAMES: &[&str] = &["put", "take_back", "answer", "vote", "split_add", "settle", "undo_paid"];
 
 fn lint_js_kwant(r: &mut Report, surface: Surface, js: &str) {
     let mut from = 0;
@@ -1601,5 +1626,26 @@ fn lint_js_src_assignment(r: &mut Report, js: &str) {
             }
         }
         from = start + 4;
+    }
+}
+
+#[cfg(test)]
+mod js_unescape_tests {
+    use super::js_unescape;
+
+    #[test]
+    fn legacy_octal_escapes_decode_as_a_browser_reads_them() {
+        assert_eq!(js_unescape(r"\163ms:1"), "sms:1");
+        assert_eq!(js_unescape(r"\150ttps://x.test"), "https://x.test");
+        assert_eq!(js_unescape(r"\164\145\154:1"), "tel:1");
+        // At most three digits, and the value stays at most \377.
+        assert_eq!(js_unescape(r"\477"), "'7");
+        assert_eq!(js_unescape(r"\377"), "\u{ff}");
+        assert_eq!(js_unescape(r"\1011"), "A1");
+        assert_eq!(js_unescape(r"\47"), "'");
+        // \0 alone is NUL; \8 and \9 are just the digit.
+        assert_eq!(js_unescape(r"\0"), "\0");
+        assert_eq!(js_unescape(r"\08"), "\u{0}8");
+        assert_eq!(js_unescape(r"\8\9"), "89");
     }
 }

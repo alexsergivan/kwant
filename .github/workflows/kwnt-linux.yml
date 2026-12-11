@@ -37,6 +37,10 @@ on:
       - "scripts/ffmpeg_watch_smoke.sh"
       - "tests/fixtures/testsrc.*"
       - "docker-compose.yml"
+      - "deploy/casaos/**"
+      - "deploy/umbrel/**"
+      - "deploy/coolify/**"
+      - "scripts/test_kwnt_init.sh"
       - ".dockerignore"
       - "site/install.sh"
       - "scripts/test_install_sh.sh"
@@ -214,6 +218,12 @@ jobs:
           cat health.json; echo
           docker run --rm --entrypoint kwnt kwnt-ci:test --version
           docker rm -f kwnt-ci
+      # Dec 6 2026: kwnt as PID 1 never reaped the orphans bot tool runs leave behind, and 485 zombies
+      # filled a server's pids_limit. tini is PID 1 now; this fails if an orphan stays a zombie.
+      - name: The image reaps orphans, and every shipped compose turns on init
+        run: |
+          scripts/test_kwnt_init.sh composes
+          scripts/test_kwnt_init.sh image kwnt-ci:test
       # watch-videos part B: the image carries its own ffmpeg and ffprobe (packaging/ffmpeg/build.sh), so bots
       # can look inside videos with nothing installed on the host. Each test clip is read the way
       # src/server/video.rs reads one (forced demuxer, file protocol only, no network): the probe, a JPEG

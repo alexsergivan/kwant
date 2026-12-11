@@ -300,7 +300,7 @@ fn kwnt_pack_check_passes_on_the_shipped_frameworks() {
     assert_eq!(lines, ["ok: Framework superpowers (Superpowers): 3 roles, 5 stages, one path"]);
 }
 
-// df5: the BMad Method adapter, pinned to v7.1.0.
+// df5: the BMad Method adapter, pinned to v7.2.1 (bmad-repin-0721; v7.1.0 before).
 
 #[test]
 fn bmad_is_pinned_and_says_where_it_comes_from() {
@@ -309,8 +309,8 @@ fn bmad_is_pinned_and_says_where_it_comes_from() {
     assert_eq!(bmad.name, "BMad Method");
     let source = bmad.source.as_ref().unwrap();
     assert_eq!(source.repo, "https://github.com/bmad-code-org/BMAD-METHOD");
-    assert_eq!(source.version, "v7.1.0");
-    assert_eq!(source.commit, "d3861524fe06d70d3acfe28e993b6671f50ee022");
+    assert_eq!(source.version, "v7.2.1");
+    assert_eq!(source.commit, "5b9138e610fb5f9d16e302b4be3f5f031f440864");
     assert_eq!((source.license.as_str(), source.attribution.as_str()), ("MIT", "BMad Code, LLC"));
     assert!(source.trademark_note.contains("not endorsed by or affiliated with"));
     assert_eq!(source.telemetry_off_env, BTreeMap::from([("DO_NOT_TRACK".to_string(), json!("1"))]));
@@ -364,8 +364,8 @@ fn bmad_steps_follow_the_pinned_order_and_ask_the_person_where_bmad_does() {
         assert!(s.artifact_path.is_none(), "{}", s.id);
         assert!(!s.text.trim().is_empty() && s.text.len() <= MAX_STAGE_TEXT_BYTES, "{}", s.id);
         // Each text names where it comes from, at the pinned commit, and ends the step with Done:
-        assert!(s.text.trim_end().ends_with("at commit d3861524fe06d70d3acfe28e993b6671f50ee022."), "{}", s.id);
-        assert!(s.text.contains("Adapted from BMad Method v7.1.0 (MIT, BMad Code, LLC)"), "{}", s.id);
+        assert!(s.text.trim_end().ends_with("at commit 5b9138e610fb5f9d16e302b4be3f5f031f440864."), "{}", s.id);
+        assert!(s.text.contains("Adapted from BMad Method v7.2.1 (MIT, BMad Code, LLC)"), "{}", s.id);
         assert!(s.text.contains("End your reply with `Done:"), "{}", s.id);
     }
     // Every document step names where it writes in _bmad-output/
@@ -373,6 +373,167 @@ fn bmad_steps_follow_the_pinned_order_and_ask_the_person_where_bmad_does() {
         let text = &bmad.stages.iter().find(|s| s.id == id).unwrap().text;
         assert!(text.contains("`_bmad-output/"), "{id}");
     }
+}
+
+// #1878: the tickets the BMad steps write carry BMad's own frontmatter, so BMad's tickets.py reads the tree.
+// scripts/bmad_tree_check.sh runs BMad's tickets.py on a real output; this guards the texts and the fixture offline.
+
+/// The `key: value` lines of a file's leading `---` block, values unquoted.
+fn frontmatter_of(text: &str) -> BTreeMap<String, String> {
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("---"), "no frontmatter: {text}");
+    lines
+        .take_while(|l| *l != "---")
+        .filter_map(|l| l.split_once(": "))
+        .map(|(k, v)| (k.to_string(), v.trim_matches('"').to_string()))
+        .collect()
+}
+
+/// The ids in a `["REQ-01", "REQ-02"]` or `[1]` list.
+fn id_list(value: &str) -> Vec<String> {
+    value.trim_matches(['[', ']']).split(',').map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+#[test]
+fn bmad_ticket_steps_write_the_frontmatter_bmad_reads() {
+    let bmad = get("bmad").unwrap();
+    let text = |id: &str| bmad.stages.iter().find(|s| s.id == id).unwrap().text.as_str();
+    // Without these BMad's `tickets.py status` refuses the tree ("type None is not one of program, initiative, epic")
+    // and `trace` reports requirements uncovered and plans missing their ids. Since v7.2.1 requirements are EARS
+    // `REQ-NN` lines that `spec_lint.py` checks, and `trace` also wants a story's INV ids and `context` in its plan.
+    for (id, needles) in [
+        ("prd", &["`- **REQ-01 — <handle>:** <EARS clause>`", "`IF <condition>, THEN the <system> shall <response>.`", "**INV-1 — <handle>:**", "One `shall` per line", "25 words at most"][..]),
+        (
+            "stories",
+            &[
+                "type: epic", "invariants: []", "sources: [", "refined: true", "`## Invariants`", "`## Requirements`",
+                "Parked: <REQ id>", "id: 1", "type: story", "parent: epic-<slug>", "covers: [\"REQ-01\"", "context: [",
+                "`description`", "`verify`", "`covers`", "`invariants`", "`risk`", "`## Verification`", "`Verify:`",
+            ][..],
+        ),
+        ("story-plan", &["ticket: 1", "context: [", "every path in the story's `context`", "**Traces:** REQ-01, REQ-02, INV-1", "ID column", "`REQ-01: WHEN <trigger>, the system shall <result>`"][..]),
+        ("architecture", &["REQ and INV ids"][..]),
+        ("review", &["`## Code Review`", "unresolved trace id"][..]),
+        ("build", &["the `_bmad-output/` files this change wrote", "`**Traces:**`"][..]),
+    ] {
+        for needle in needles {
+            assert!(text(id).contains(needle), "{id} lost {needle:?}");
+        }
+    }
+    // v7.1.0's FR ids are gone, and every step that writes into the epic folder keeps spec_lint's vague words out
+    for s in &bmad.stages {
+        assert!(!s.text.contains("FR-0") && !s.text.contains("FR id"), "{} still writes FR ids", s.id);
+    }
+    for id in ["prd", "ux", "architecture", "stories"] {
+        assert!(text(id).contains("seamless") && text(id).contains("intuitive"), "{id} lost the vague-word ban");
+    }
+    assert!(!text("review").contains("Review triage log"));
+}
+
+#[test]
+fn the_bmad_fixture_tree_follows_the_step_texts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bmad-ticket-tree/_bmad-output/epic-csv-export");
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+
+    let epic = read("epic-csv-export.md");
+    let fm = frontmatter_of(&epic);
+    for key in ["type", "title", "invariants", "sources", "after", "refined", "risk"] {
+        assert!(fm.contains_key(key), "epic lacks {key}");
+    }
+    assert_eq!(fm["type"], "epic");
+    for source in id_list(&fm["sources"]) {
+        assert!(root.join("../..").join(&source).is_file(), "epic source {source} is missing");
+    }
+    let section = |text: &str, heading: &str| -> Vec<String> {
+        let body = text.split(&format!("\n## {heading}\n")).nth(1).unwrap_or_else(|| panic!("no ## {heading}"));
+        body.split("\n## ").next().unwrap().lines().filter(|l| l.starts_with("- ")).map(str::to_string).collect()
+    };
+    let requirement_lines = section(&epic, "Requirements");
+    let declared: Vec<&str> = requirement_lines.iter().filter_map(|l| l.strip_prefix("- **")?.split(' ').next()).collect();
+    assert_eq!(declared, ["REQ-01", "REQ-02", "REQ-03"]);
+    // Each line is one EARS clause, as v7.2.1's spec_lint.py wants it
+    let invariant_lines = section(&epic, "Invariants");
+    for line in requirement_lines.iter().chain(&invariant_lines) {
+        assert_eq!(line.matches(" shall ").count(), 1, "{line}");
+    }
+    let invariants: Vec<&str> = invariant_lines.iter().filter_map(|l| l.strip_prefix("- **")?.split(' ').next()).collect();
+    assert_eq!(invariants, ["INV-1"]);
+    assert_eq!(id_list(&fm["invariants"]), invariants);
+    // The requirements document holds the same lines the epic lifts verbatim
+    let prd = read("prd-epic-csv-export/prd-epic-csv-export.md");
+    assert_eq!(section(&prd, "Requirements"), requirement_lines);
+    assert_eq!(section(&prd, "Invariants"), invariant_lines);
+    let parked: Vec<&str> = epic.lines().filter_map(|l| l.strip_prefix("- Parked: ")?.split(' ').next()).collect();
+
+    let entries: toml::Value = toml::from_str(&read("tickets/tickets.toml")).unwrap();
+    let entries = entries["entry"].as_array().unwrap();
+    let mut covered = HashSet::new();
+    let mut stories = 0;
+    for entry in entries {
+        for key in ["id", "type", "title", "description", "verify", "covers", "invariants", "after", "risk"] {
+            assert!(entry.get(key).is_some(), "entry lacks {key}: {entry}");
+        }
+        let id = entry["id"].as_integer().unwrap().to_string();
+        let covers: Vec<String> = entry["covers"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+        covered.extend(covers.clone());
+        // Exactly one story file per entry, with the entry's id, covers and after
+        let mut matched = 0;
+        for file in std::fs::read_dir(root.join("tickets")).unwrap() {
+            let name = file.unwrap().file_name().into_string().unwrap();
+            if !name.starts_with("story-") || name.ends_with("-plan.md") {
+                continue;
+            }
+            let fm = frontmatter_of(&read(&format!("tickets/{name}")));
+            if fm.get("id") != Some(&id) {
+                continue;
+            }
+            matched += 1;
+            let story = read(&format!("tickets/{name}"));
+            assert_eq!(fm["type"], "story", "{name}");
+            let entry_invariants: Vec<String> = entry["invariants"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect();
+            assert_eq!(id_list(&fm["invariants"]), entry_invariants, "{name}");
+            for path in id_list(&fm["context"]) {
+                assert!(root.join("../..").join(&path).is_file(), "{name} context {path} is missing");
+            }
+            // The story's requirements are the epic's lines for its covers, verbatim
+            let want: Vec<String> = requirement_lines.iter().filter(|l| covers.iter().any(|c| l.starts_with(&format!("- **{c} ")))).cloned().collect();
+            assert_eq!(section(&story, "Requirements"), want, "{name}");
+            for heading in ["Description", "Invariants & Boundaries", "Verification", "References"] {
+                assert!(story.contains(&format!("\n## {heading}\n")), "{name} lacks ## {heading}");
+            }
+            assert!(story.contains("\nVerify: "), "{name}");
+            assert_eq!(fm["parent"], "epic-csv-export", "{name}");
+            assert_eq!(id_list(&fm["covers"]), covers, "{name}");
+            let after: Vec<String> = entry["after"].as_array().unwrap().iter().map(|a| a.to_string()).collect();
+            assert_eq!(id_list(&fm["after"]), after, "{name}");
+            for key in ["title", "hitl", "risk", "refined"] {
+                assert!(fm.contains_key(key), "{name} lacks {key}");
+            }
+        }
+        assert_eq!(matched, 1, "entry {id}");
+        stories += 1;
+    }
+    assert_eq!(stories, 2);
+    for id in &declared {
+        assert!(covered.contains(*id) || parked.contains(id), "{id} is neither covered nor parked");
+    }
+
+    let plan = read("tickets/story-download-orders-csv-plan.md");
+    let fm = frontmatter_of(&plan);
+    assert_eq!((fm["ticket"].as_str(), fm["status"].as_str()), ("1", "draft"));
+    let plan_context = id_list(&fm["context"]);
+    for path in &plan_context {
+        assert!(root.join("../..").join(path).is_file(), "plan context {path} is missing");
+    }
+    // v7.2.1's trace: the plan carries the story's context paths, and its covers and invariants ids
+    let story = frontmatter_of(&read("tickets/story-download-orders-csv.md"));
+    for path in id_list(&story["context"]) {
+        assert!(plan_context.contains(&path), "plan context lacks {path}");
+    }
+    let frozen = plan.split("<frozen-after-approval>").nth(1).unwrap().split("</frozen-after-approval>").next().unwrap();
+    assert!(frozen.contains("**Traces:** REQ-01, INV-1\n"), "{frozen}");
+    assert!(frozen.contains("| ID |") && frozen.contains("| INV-1 |"), "{frozen}");
+    assert!(plan.contains("\n## Code Review\n"));
 }
 
 // df8a: the OpenSpec adapter, pinned to v2.2.0.

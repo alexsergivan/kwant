@@ -256,7 +256,6 @@ RAILWAY_LAYA = "https://railway.com/deploy/kwant-laya?referralCode=1WRbgr&utm_me
 # better and more visible"). railway() and railway_card() both read these, so every page says exactly the same thing.
 # No prices: Railway bills by use and sets its own prices, so the copy links to its pricing page instead.
 RAILWAY_PRICING = "https://railway.com/pricing?referralCode=1WRbgr"  # every Railway link carries the referral code
-RW_KICKER = "No server needed"
 RW_TITLE = "Run kwant on Railway in one click"
 RW_SAY = ("Railway sets up kwant, the bots' private browser and a disk for your data, so routines keep going while your "
           "laptop sleeps. It makes your sign-in token too.")
@@ -266,7 +265,7 @@ RW_SUPPORT = ("Deploying with these buttons supports kwant: Railway shares part 
 # The two templates side by side. Every line is from the README's Railway section and its measured image sizes.
 RW_OPTIONS = [
     {"key": "kwant", "name": "kwant", "tag": "The simple start", "url": RAILWAY_KWANT, "btn": "Deploy kwant",
-     "rows": [("What you get", "kwant, always on · the bots' private browser · a disk for your data · your sign-in token"),
+     "rows": [("What you get", "kwant, always on, with the bots' private browser, a disk for your data and your sign-in token"),
               ("Who answers", "kwant picks the bot by keyword, with your routing rules"),
               ("Memory", "The lighter one: kwant alone idles at about 25 MB, the browser at about 0.4 GB"),
               ("Setup", "Deploy, copy the sign-in token from Variables, add an API key")]},
@@ -304,7 +303,6 @@ def railway(uid, root, h="h3"):
         f'<aside class="cloud cloud-{uid} px" id="{uid}-railway" aria-labelledby="{uid}-cloud-title">'
         f'<div class="cloud-art" aria-hidden="true">{px_icon(IC["cloud"], "cloud-pi")}</div>'
         f'<div class="cloud-copy">'
-        f'<p class="cloud-k mono-label">{RW_KICKER}</p>'
         f'<{h} class="cloud-h" id="{uid}-cloud-title">{RW_TITLE}</{h}>'
         f'<p class="cloud-say">{html.escape(RW_SAY)}</p>'
         f'</div>'
@@ -318,14 +316,13 @@ def railway_card(root):
     """The Railway card in "Run it your way": the same title, words and kwant button as railway(), short, with the
     kwant + Laya choice one click away on /deploy."""
     return (
-        f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["cloud"], "cloud-pi")}</span>'
-        f'<p class="mono-label">{RW_KICKER}</p></div>'
+        f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["cloud"], "cloud-pi")}</span></div>'
         f'<h3>{RW_TITLE}</h3>'
         f'<p>{html.escape(RW_SAY)}</p>'
         f'<p class="ryw-fine">{RW_BILL}.</p>'
         f'<div class="ryw-foot"><a class="btn btn-violet px" href="{html.escape(RAILWAY_KWANT)}" rel="noopener">'
         f'{px_icon(IC["up"])}<span>Deploy on Railway</span></a>'
-        f'<a class="ryw-more" href="{root}deploy.html#railway">kwant or kwant + Laya? Compare&nbsp;<span aria-hidden="true">→</span></a></div>'
+        f'<a class="ryw-more" href="{root}deploy.html#railway">Compare kwant and kwant + Laya</a></div>'
     )
 
 
@@ -334,8 +331,7 @@ def run_your_way(root, h="h2"):
     phone. Home's bottom; PR 2 ends every page with it."""
     dl = "https://github.com/alexsergivan/kwant/releases/latest/download"
     cards = [
-        ("app", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["down"])}</span>'
-                f'<p class="mono-label">On your computer</p></div>'
+        ("app", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["down"])}</span></div>'
                 f'<h3>The Mac, Windows or Linux app</h3>'
                 f'<p>Download it, open it and add an AI account. Your bots, chats and files stay on your computer.</p>'
                 f'<div class="ryw-foot"><div class="dl" data-dl data-os="mac">'
@@ -343,26 +339,24 @@ def run_your_way(root, h="h2"):
                 f'<a class="btn btn-line px on-windows" href="{windows_installer()}" rel="noopener" data-os-link="windows">{px_icon(IC["down"])}<span>Download for Windows</span> <span class="beta">beta</span></a>'
                 f'<a class="btn btn-line px on-linux" href="{dl}/kwant_amd64.deb" rel="noopener" data-os-link="linux">{px_icon(IC["down"])}<span>Download for Linux</span> <span class="beta">beta</span></a>'
                 f'</div>'
-                f'<a class="ryw-more" href="{root}deploy.html#download">Every download <span aria-hidden="true">→</span></a></div>'),
+                f'<a class="ryw-more" href="{root}deploy.html#download">All downloads <span aria-hidden="true">→</span></a></div>'),
         ("railway", railway_card(root)),
-        ("server", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["server"])}</span>'
-                   f'<p class="mono-label">Your own server</p></div>'
+        ("server", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["server"])}</span></div>'
                    f'<h3>A VPS or Docker</h3>'
                    f'<p>One command starts kwant, the Laya router and the bots\' private browser. You need Docker with '
                    f'Compose and about 4 GB of free memory.</p>'
                    f'<div class="ryw-foot"><a class="btn btn-line px" href="{root}deploy.html#server">See the one-liner</a>'
-                   f'<a class="ryw-more" href="{root}docs/install.html">Install &amp; run <span aria-hidden="true">→</span></a></div>'),
-        ("phone", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["phone"])}</span>'
-                  f'<p class="mono-label">No app store</p></div>'
+                   f'<a class="ryw-more" href="{root}docs/install.html">Install and run kwant</a></div>'),
+        ("phone", f'<div class="ryw-head"><span class="ryw-ic" aria-hidden="true">{px_icon(IC["phone"])}</span></div>'
                   f'<h3>On your phone</h3>'
                   f'<p>Open your kwant\'s https address in Safari or Chrome and add it to the Home Screen. It tells you '
                   f'when a bot needs you.</p>'
                   f'<div class="ryw-foot"><a class="btn btn-line px" href="{root}docs/phone.html">Set up your phone</a>'
-                  f'<a class="ryw-more" href="{root}docs/approvals.html">Approvals on the go <span aria-hidden="true">→</span></a></div>'),
+                  f'<a class="ryw-more" href="{root}docs/approvals.html">Approvals on your phone</a></div>'),
     ]
     items = "".join(f'<li class="ryw-card ryw-{k} px">{c}</li>' for k, c in cards)
     return (f'<section class="ryw" id="run" aria-labelledby="ryw-title"><div class="wrap">'
-            f'<div class="sec-head"><p class="kicker">Download &amp; deploy</p>'
+            f'<div class="sec-head">'
             f'<{h} id="ryw-title">Run it your way</{h}>'
             f'<p>Free and open source. Pick where your team lives.</p></div>'
             f'<ul class="ryw-grid">{items}</ul></div></section>')
@@ -472,7 +466,7 @@ def plural(n, word):
 
 def pack_counts(p):
     r = len(p.get("routines", []))
-    return plural(len(p["bots"]), "bot") + (f" · {plural(r, 'routine')}" if r else "")
+    return plural(len(p["bots"]), "bot") + (f", {plural(r, 'routine')}" if r else "")
 
 
 def pack_tile(root, pid):
@@ -500,7 +494,7 @@ def pack_card(root, pid, h="h3"):
     return (f'<li class="vcard px pcard"><div class="top">{team_avs(p)}<span class="meta">{pack_counts(p)}</span></div>'
             f'<{h}>{html.escape(p["label"])}</{h}><p class="line">{html.escape(p["card_line"])}</p>'
             f'<ul class="ticks">{ticks}</ul>{never}'
-            f'<a class="go" href="{pack_href(root, pid)}">The {html.escape(p["label"])} pack <span aria-hidden="true">→</span></a></li>')
+            f'<a class="go" href="{pack_href(root, pid)}">The {html.escape(p["label"])} pack</a></li>')
 
 
 def faq_block(items, title="Questions people ask first", uid="faq"):
@@ -509,26 +503,26 @@ def faq_block(items, title="Questions people ask first", uid="faq"):
     rows = "".join(f'<details{" open" if i == 0 else ""}><summary><h3>{q}</h3></summary><p>{a}</p></details>'
                    for i, (q, a) in enumerate(items))
     return (f'<section class="faq faq-v2" id="{uid}" aria-labelledby="{uid}-title"><div class="wrap">'
-            f'<div class="sec-top"><div><p class="kicker mono-label">Questions</p><h2 id="{uid}-title">{title}</h2></div></div>'
+            f'<div class="sec-top"><div><h2 id="{uid}-title">{title}</h2></div></div>'
             f'<div class="faq-acc">{rows}</div></div></section>')
 
 
-def sec_top(kicker, h2, hid, sub="", more=None):
+def sec_top(h2, hid, sub="", more=None):
     sub = f'<p class="sub">{sub}</p>' if sub else ""
     link = f'<a class="more-link" href="{more[0]}">{more[1]} <span aria-hidden="true">→</span></a>' if more and more[0] else ""
-    return (f'<div class="sec-top"><div><p class="kicker mono-label">{kicker}</p><h2 id="{hid}">{h2}</h2>{sub}</div>'
+    return (f'<div class="sec-top"><div><h2 id="{hid}">{h2}</h2>{sub}</div>'
             f'{link}</div>')
 
 
 # ---- Home v2 blocks ----
 HOME_PERSONAS = [
-    ("developers", "tech_lead", "For developers", "A coding team in your repo",
+    ("developers", "tech_lead", "A coding team in your repo",
      "TechLead plans, Frontend and Backend build, and QA tests every change. Dev mode watches one repo; you merge.",
      "thumb-v074-coding-agents-640.webp", "d", "kwant for developers"),
-    ("business", "architect", "For business", "Bots for your shop, inbox and bookings",
+    ("business", "architect", "Bots for your shop, inbox and bookings",
      "They draft answers to customer questions, sort enquiries and keep track of bookings. You send every reply "
      "yourself.", "thumb-v0102-online-shop-640.webp", "b", "kwant for business"),
-    ("everyone", "user", "For everyone", "Everyday help, no code",
+    ("everyone", "user", "Everyday help, no code",
      "It plans, looks things up and writes. Routines check things while you sleep, and payments always ask you.",
      "thumb-v0960-inbox-job-640.webp", "e", "kwant for everyone"),
 ]
@@ -536,16 +530,16 @@ HOME_PERSONAS = [
 
 def home_personas(root):
     cards = []
-    for key, role, kicker, h3, line, still, x, go in HOME_PERSONAS:
+    for key, role, h3, line, still, x, go in HOME_PERSONAS:
         href = nav_href(root, f"for/{key}.html", None) or f"{root}deploy.html"
         d = demo(x)
         media = (f'<div class="poster">{demo_video(root, d, f"Demo: {go}")}</div>' if d
                  else f'<div class="poster">{media_img(root, still, "", "(max-width: 860px) calc(100vw - 52px), 380px")}</div>')
         cards.append(f'<li class="vcard px persona">{media}<div class="body"><span class="who" aria-hidden="true">{char(role)}</span>'
-                     f'<p class="mono-label">{kicker}</p><h3>{h3}</h3><p>{line}</p>'
-                     f'<a class="go" href="{href}">{go} <span aria-hidden="true">→</span></a></div></li>')
+                     f'<h3>{h3}</h3><p>{line}</p>'
+                     f'<a class="go" href="{href}">{go}</a></div></li>')
     return (f'<section class="sec" id="who" aria-labelledby="who-title"><div class="wrap">'
-            + sec_top("Who it’s for", "Pick your team.", "who-title", "The same app, set up three ways. Each page shows what it does for you.")
+            + sec_top("Pick your team.", "who-title", "The same app, set up three ways. Each page shows what it does for you.")
             + f'<ul class="grid3 plain">{"".join(cards)}</ul></div></section>')
 
 
@@ -566,21 +560,21 @@ def home_team(root):
                     f'<div class="poster shot">{media_img(root, s, "", "(max-width: 860px) calc(100vw - 52px), 290px")}</div></li>'
                     for i, t, p, s in TEAM_TILES)
     return (f'<section class="sec band" id="team" aria-labelledby="team-title"><div class="wrap">'
-            + sec_top("A real team", "A team, not a chat box.", "team-title",
-                      "Each bot has a job. They talk to each other, so you don’t have to pass messages along.",
+            + sec_top("Bots that work as a team.", "team-title",
+                      "Each bot has a job, and they talk to each other, so you don’t pass messages along.",
                       (f"{root}features.html", "All features"))
             + f'<ul class="grid4 team-tiles plain">{tiles}</ul></div></section>')
 
 
 def home_packs(root):
     n = len(packs())
-    more = (f"{root}packs.html", f"See all {n} packs") if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
+    more_href = f"{root}packs.html" if "packs.html" in built_paths() else nav_href(root, *NAV_PACKS)
     tiles = "".join(pack_tile(root, k) for k in pack_ids())
-    tiles += (f'<li><a class="vcard px pack-tile more" href="{more[0]}">All {n} packs <span aria-hidden="true">→</span></a></li>')
+    tiles += (f'<li><a class="vcard px pack-tile more" href="{more_href}">All {n} packs <span aria-hidden="true">→</span></a></li>')
     return (f'<section class="sec" id="packs" aria-labelledby="packs-title"><div class="wrap">'
-            + sec_top("Packs", "Start with a ready-made team.", "packs-title",
+            + sec_top("Start with a ready-made team.", "packs-title",
                       "Pick a pack and answer a few questions. Its bots, skills and routines are set up, and routines stay "
-                      "off until you turn them on.", more)
+                      "off until you turn them on.")
             + f'<ul class="grid4 packs-home plain">{tiles}</ul></div></section>')
 
 
@@ -592,7 +586,7 @@ def pocket_block(root, uid="pocket", h="h2"):
     qr = '<div class="qr" aria-hidden="true">' + "".join("<i></i>" if c == "#" else '<i class="o"></i>' for c in QR) + "</div>"
     kits = "".join(f"<li class=\"chip\">{k}</li>" for k in POCKET_KITS)
     return (f'<section class="sec band" id="{uid}" aria-labelledby="{uid}-title"><div class="wrap pocket-split">'
-            f'<div><p class="kicker mono-label">Pocket apps</p><{h} id="{uid}-title">One sentence in, a QR code out.</{h}>'
+            f'<div><{h} id="{uid}-title">One sentence in, a QR code out.</{h}>'
             f'<p class="sub">Ask for a quiz night, a Secret Santa or a sign-up sheet. A bot builds it, plays it with 30 '
             f'pretend players, then shows a QR code. Guests join from their phones with no account.</p>'
             f'<ul class="chips kits plain" aria-label="Pocket app kits">{kits}</ul>'
@@ -606,7 +600,7 @@ def pocket_block(root, uid="pocket", h="h2"):
 def trust_strip():
     return ('<div class="trust" aria-label="At a glance"><div class="wrap"><ul>'
             f'<li><b>★ {stars()}</b> on GitHub</li><li>Claude, Codex, Grok or API keys</li>'
-            '<li>Mac · Windows · Linux · Railway · Docker</li><li><b>No telemetry</b></li></ul></div></div>')
+            '<li>Runs on Mac, Windows, Linux, Railway or Docker</li><li><b>No telemetry</b></li></ul></div></div>')
 
 
 # ---- The /for/ pages: one template, three sets of words ----
@@ -622,11 +616,11 @@ CODING_WORKS = [
 ]
 PERSONAS = {
     "developers": {
-        "crumb": "For developers", "kicker": "kwant for developers", "role": "tech_lead", "demo": "d",
+        "crumb": "For developers", "role": "tech_lead", "demo": "d",
         "h1": "A self-hosted AI coding team. You merge.",
         "lede": "TechLead turns a request into a small plan, Frontend and Backend build it, and QA tests every change. "
                 "Dev mode watches one repo, and nothing reaches main without you.",
-        "small": "Free and open source · Works with the Claude Code, Codex or Grok logins you have",
+        "small": "Free and open source. Works with the Claude Code, Codex or Grok logins you have.",
         "also": ("self-hosted-ai-agents.html", "Self-hosted AI agents, compared"),
         "still": ("thumb-v074-coding-agents-640.webp", "The coding team at work: a request split into tasks for TechLead, Frontend, Backend and QA."),
         # The still is the Coding agents screen, so the caption says what it shows. The demo-video caption
@@ -655,11 +649,11 @@ PERSONAS = {
                  "add. There is no telemetry.")],
     },
     "business": {
-        "crumb": "For business", "kicker": "kwant for business", "role": "architect", "demo": "b",
+        "crumb": "For business", "role": "architect", "demo": "b",
         "h1": "AI agents for your business. They draft; you send.",
         "lede": "A team for your shop, your clients or your bookings. Bots read new mail, draft the answers and route each "
                 "enquiry to the right place. Every reply waits for you, unsent.",
-        "small": "Free and open source · One space per client or shop · Runs on your computer, Railway or your server",
+        "small": "Free and open source. One space per client or shop. Runs on your computer, Railway or your server.",
         "also": None,
         "still": ("thumb-v0102-online-shop-640.webp", "The Online shop pack: Orders, Reviews and Listings bots with their routines."),
         # Describes the Online shop still. The demo-video caption ("A customer question comes in, a bot drafts
@@ -697,11 +691,11 @@ PERSONAS = {
                  "or a server, that host bills you.")],
     },
     "everyone": {
-        "crumb": "For everyone", "kicker": "kwant for everyone", "role": "user", "demo": "e",
+        "crumb": "For everyone", "role": "user", "demo": "e",
         "h1": "A personal AI assistant team that works while you’re away.",
         "lede": "Ask in plain words. A small team plans, looks things up and writes, runs routines while you sleep and asks "
                 "before anything risky. No code, and it works on your phone.",
-        "small": "Free and open source · No code · On your phone with no app store",
+        "small": "Free and open source. No code. Runs on your phone with no app store.",
         "also": None,
         "still": ("thumb-v0960-inbox-job-640.webp", "A bot working through a job from your inbox, step by step."),
         "caption": "Ask in one sentence, come back to finished work and one question for you.",
@@ -750,7 +744,7 @@ def persona_media(root, p):
 def persona(key, root):
     """{{persona:KEY}}: a whole /for/ page from PERSONAS[KEY] (Mira's persona-1440/390 mockups, design.md § Persona)."""
     p = PERSONAS[key]
-    also = f'<a class="ph-also" href="{root}{p["also"][0]}">{p["also"][1]} <span aria-hidden="true">→</span></a>' if p["also"] else ""
+    also = f'<a class="ph-also" href="{root}{p["also"][0]}">{p["also"][1]}</a>' if p["also"] else ""
     d = demo(p["demo"])
     watch = ""
     if d:
@@ -759,7 +753,7 @@ def persona(key, root):
     head = (f'<section class="ph"><div class="wrap ph-grid"><div>'
             f'<nav class="crumbs" aria-label="Breadcrumb"><a href="{root or "./"}">kwant</a><span aria-hidden="true">/</span>'
             f'<span aria-current="page">{p["crumb"]}</span></nav>'
-            f'<p class="kicker mono-label ph-k">{p["kicker"]}</p><h1>{p["h1"]}</h1>'
+            f'<h1>{p["h1"]}</h1>'
             f'<p class="lede">{p["lede"]}</p>'
             f'<div class="ph-row"><a class="btn btn-solid px" href="{root}deploy.html">Download &amp; deploy</a>{watch}</div>'
             f'<p class="small">{p["small"]}</p>{also}</div>'
@@ -768,11 +762,11 @@ def persona(key, root):
                     f'<div class="body"><span class="n">{i}</span><h3>{t}</h3><p>{line}</p></div></li>'
                     for i, (s, t, line) in enumerate(p["steps"], 1))
     how = (f'<section class="sec band" aria-labelledby="how-title"><div class="wrap">'
-           + sec_top("How it works", p["steps_h"], "how-title") + f'<ol class="steps3 plain">{steps}</ol></div></section>')
+           + sec_top(p["steps_h"], "how-title") + f'<ol class="steps3 plain">{steps}</ol></div></section>')
     pk = packs()
     if p["methods"]:
         c = pk["coding"]
-        team = "".join(f'<span>{avatar(SPRITE.get(b["avatar_sprite"], b["avatar_sprite"]))}<span><b>{html.escape(b["name"])}</b> · '
+        team = "".join(f'<span>{avatar(SPRITE.get(b["avatar_sprite"], b["avatar_sprite"]))}<span><b>{html.escape(b["name"])}</b>, '
                        f'{html.escape(b["title"])}</span></span>' for b in c["bots"])
         ticks = "".join(f'<li>{px_icon(IC["check"])}<span><b>{html.escape(b["name"])}</b>: {html.escape(b["line"])}</span></li>'
                         for b in c["bots"])
@@ -781,7 +775,7 @@ def persona(key, root):
         body = (f'<div class="packrow"><div class="vcard px pack-big">'
                 f'<div class="poster">{media_img(root, "thumb-v074-coding-agents-640.webp", "", "(max-width: 860px) calc(100vw - 52px), 640px")}</div>'
                 f'<div class="body"><h3>{html.escape(c["label"])}</h3><div class="team-line">{team}</div><ul class="ticks">{ticks}</ul>'
-                f'<a class="go" href="{pack_href(root, "coding")}">The Coding pack <span aria-hidden="true">→</span></a></div></div>'
+                f'<a class="go" href="{pack_href(root, "coding")}">The Coding pack</a></div></div>'
                 f'<div><h3 class="mono-label method-h">Pick a method</h3><ul class="plain">{mhtml}</ul></div></div>')
         sub = html.escape(c["card_line"])
     else:
@@ -790,11 +784,11 @@ def persona(key, root):
         sub = "Pick one and answer a few questions. Routines stay off until you turn them on."
     more = (f"{root}packs.html", all_packs_label()) if "packs.html" in built_paths() else (nav_href(root, *NAV_PACKS), "Ready-made teams")
     packs_sec = (f'<section class="sec" aria-labelledby="pk-title"><div class="wrap">'
-                 + sec_top("Your pack", p["packs_h"], "pk-title", sub, more) + body + '</div></section>')
+                 + sec_top(p["packs_h"], "pk-title", sub, more) + body + '</div></section>')
     pocket = pocket_block(root, "pocket", "h2") if p.get("pocket") else ""
     works = "".join(f'<li><b>{t}</b><span>{dsc}</span></li>' for t, dsc in p["works"])
     works_sec = (f'<section class="sec{"" if pocket else " band"}" aria-labelledby="works-title"><div class="wrap">'
-                 + sec_top("Works with", p["works_h"], "works-title") + f'<ul class="works">{works}</ul></div></section>')
+                 + sec_top(p["works_h"], "works-title") + f'<ul class="works">{works}</ul></div></section>')
     nevers = []
     for pid in p["safe_packs"]:
         for n in pk[pid].get("never", [])[:2 if len(p["safe_packs"]) > 1 else 6]:
@@ -802,7 +796,7 @@ def persona(key, root):
                           f'{html.escape(lower1(never_text(n)))}</span></li>')
     nevers.append(f'<li>{px_icon(IC["shield"])}<span>{p["safe_extra"]}</span></li>')
     safe = (f'<section class="sec" aria-labelledby="safe-title"><div class="wrap"><div class="safe px">'
-            f'<div><p class="kicker mono-label">Safe by default</p><h2 id="safe-title">Risky steps ask first.</h2>'
+            f'<div><h2 id="safe-title">Risky steps ask first.</h2>'
             f'<p>{p["safe_line"]}</p></div><ul class="ticks nos">{"".join(nevers)}</ul></div></div></section>')
     faq = faq_block([(html.escape(q), html.escape(a)) for q, a in p["faq"]], p["faq_h"])
     return head + how + packs_sec + pocket + works_sec + safe + faq + run_your_way(root)
@@ -948,11 +942,13 @@ def short_date(d):
 def release_line(changelog=None):
     rel = releases(changelog)
     (latest, day), first = rel[0], rel[-1][1]
-    count = f"{len(rel)} releases since {short_date(first)}" if len(rel) > 1 else "First release"
+    if len(rel) > 1:
+        count = f'one of <a href="{GITHUB}/releases" rel="noopener">{len(rel)} releases since {short_date(first)}</a>'
+    else:
+        count = f'<a href="{GITHUB}/releases" rel="noopener">its first release</a>'
     return (
-        f'<p class="proof">{latest} released {short_date(day)} <span aria-hidden="true">·</span> '
-        f'<a href="{GITHUB}/releases" rel="noopener">{count}</a> <span aria-hidden="true">·</span> '
-        f'<a href="{GITHUB}" rel="noopener">AGPL-3.0, open source</a></p>'
+        f'<p class="proof">{latest} came out on {short_date(day)}, {count}. '
+        f'kwant is <a href="{GITHUB}" rel="noopener">open source under AGPL-3.0</a>.</p>'
     )
 
 
@@ -1165,10 +1161,9 @@ def header(root, active, home_page=False):
     packs = nav_href(root, *NAV_PACKS)
     deploy = f"{root}deploy.html"
 
-    def row(href, art, title, line, cur, arrow=False):
-        tail = '<span class="arr" aria-hidden="true">›</span>' if arrow else ""
+    def row(href, art, title, line, cur):
         return (f'<li><a class="mi" href="{href}"{_cur(cur)}><span class="ico" aria-hidden="true">{art}</span>'
-                f'<span class="mt"><b>{title}</b><span>{line}</span></span>{tail}</a></li>')
+                f'<span class="mt"><b>{title}</b><span>{line}</span></span></a></li>')
 
     reel_ok = (OUT / REEL).exists()
     side_demo = ""
@@ -1179,11 +1174,11 @@ def header(root, active, home_page=False):
                      f'<span class="play">{px_icon(IC["play"])}<span>Watch the demo</span><i>{REEL_LENGTH}</i></span></span>'
                      f'<b>A team of bots, start to finish</b><span>Captions on</span></a></div>')
     prod_menu = (f'<div class="mega px{" two" if side_demo else ""}"><ul>{"".join(row(*i) for i in product)}</ul>{side_demo}'
-                 f'<p class="mega-foot"><span>Open source · AGPL-3.0</span>'
-                 f'<a href="{root}docs/quickstart.html">Docs: Quickstart <span aria-hidden="true">→</span></a></p></div>')
+                 f'<p class="mega-foot"><span>Open source under AGPL-3.0</span>'
+                 f'<a href="{root}docs/quickstart.html">Docs: Quickstart</a></p></div>')
     pack_links = [(nav_href(root, f"packs/{k}.html", None), label) for k, label in POPULAR_PACKS]
     if any(h for h, _ in pack_links):
-        popular = "".join(f'<a class="q" href="{h}">{label}<span aria-hidden="true">→</span></a>' for h, label in pack_links if h)
+        popular = "".join(f'<a class="q" href="{h}">{label}</a>' for h, label in pack_links if h)
     else:
         popular = f'<p class="q-names">{", ".join(label for _, label in POPULAR_PACKS)} and more.</p>'
     all_packs = (all_packs_label() if "packs.html" in built_paths() else "Ready-made teams")
@@ -1207,18 +1202,18 @@ def header(root, active, home_page=False):
     links = "\n      ".join(nl(h, t, a) for h, t, a, _ in flat if h)
     more = "".join(
         f'<li><a class="mi" href="{h}"{_cur(active == a)}><span class="ico" aria-hidden="true">{px_icon(IC[i])}</span>'
-        f'<span class="mt"><b>{t}</b></span><span class="arr" aria-hidden="true">›</span></a></li>' for h, t, a, i in flat if h
+        f'<span class="mt"><b>{t}</b></span></a></li>' for h, t, a, i in flat if h
     ) + (f'<li><a class="mi" href="{GITHUB}" rel="noopener"><span class="ico gh" aria-hidden="true">{GH_ICON}</span>'
-         f'<span class="mt"><b>GitHub · ★ {n}</b></span><span class="arr" aria-hidden="true">›</span></a></li>')
+         f'<span class="mt"><b>GitHub</b><span>{n} stars</span></span></a></li>')
     def group(gid, title, items):
         return (f'<div class="sheet-g" role="group" aria-labelledby="sheet-{gid}"><p class="menu-h" id="sheet-{gid}">{title}</p>'
                 f'<ul>{items}</ul></div>')
     sheet = (f'<div class="sheet" role="group" aria-label="Menu">'
-             + group("who", "Who it’s for", "".join(row(*i, arrow=True) for i in who))
-             + group("product", "Product", "".join(row(*i, arrow=True) for i in product))
+             + group("who", "Who it’s for", "".join(row(*i) for i in who))
+             + group("product", "Product", "".join(row(*i) for i in product))
              + group("more", "More", more)
              + f'<div class="sheet-cta"><a class="btn btn-solid px" href="{deploy}">Download &amp; deploy</a>'
-             f'<p><a class="rw" href="{deploy}#railway">No computer that’s always on? Deploy on Railway <span aria-hidden="true">→</span></a></p></div></div>')
+             f'<p><a class="rw" href="{deploy}#railway">No computer that’s always on? Deploy on Railway</a></p></div></div>')
     return f"""<a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <nav class="pill px" aria-label="Main">
@@ -1300,7 +1295,6 @@ def footer(root, home_page=False):
     <div class="foot-base">
       <p class="foot-legal">kwant is not affiliated with or endorsed by Anthropic, OpenAI, xAI, Google or Apple. Their names and products are trademarks of their owners.</p>
       <p class="foot-notice"><strong>kwant has no token.</strong> Official X account is <a href="https://x.com/kwantbot" rel="noopener">@kwantbot</a>.</p>
-      <p class="foot-made">Made in Germany with {px_icon(IC["heart"], label="love")}</p>
     </div>
   </div>
 </footer>{hero_js}
@@ -1766,8 +1760,11 @@ def human_date(iso):
 def post_meta_line(meta):
     when = f'<time datetime="{meta["date"]}">{human_date(meta["date"])}</time>'
     if meta["updated"] != meta["date"]:
-        when += f' · Updated <time datetime="{meta["updated"]}">{human_date(meta["updated"])}</time>'
-    return f'{html.escape(meta["author"])} · {when} · {meta["minutes"]} min read'
+        when += f', updated <time datetime="{meta["updated"]}">{human_date(meta["updated"])}</time>'
+    author = meta["author"]
+    if author.startswith("The "):
+        author = "the " + author[4:]
+    return f'By {html.escape(author)}, {when}. A {meta["minutes"]}-minute read.'
 
 
 def post_card(m, root, level=2):
@@ -1779,14 +1776,12 @@ def post_card(m, root, level=2):
 
 
 def blog_post_body(meta, body, posts, root):
-    tags = ", ".join(meta["tag_list"])
     rel = related(meta, posts)
     rel_html = (f'<aside class="related" aria-labelledby="related-title"><h2 id="related-title">Related posts</h2>'
                 f'<div class="post-grid">{"".join(post_card(m, root, 3) for m in rel)}</div></aside>') if rel else ""
     return f"""<section class="page-head post-head">
   <div class="wrap">
     <nav class="crumbs" aria-label="Breadcrumb"><a href="{root}index.html">kwant</a> <span aria-hidden="true">/</span> <a href="{root}blog/index.html">Blog</a></nav>
-    {f'<p class="kicker">{html.escape(tags)}</p>' if tags else ""}
     <h1>{html.escape(meta["title"])}</h1>
     <p class="lede">{html.escape(meta["description"])}</p>
     <p class="post-meta">{post_meta_line(meta)}</p>
@@ -1810,7 +1805,6 @@ def blog_index_body(posts, root):
     cards = "".join(post_card(m, root) for m, _ in posts)
     return f"""<section class="page-head">
   <div class="wrap">
-    <p class="kicker">Blog</p>
     <h1>The kwant blog</h1>
     <p class="lede">{html.escape(BLOG_DESC)} <a href="{root}blog/feed.xml">RSS feed</a></p>
   </div>

@@ -24,6 +24,9 @@ pub const MAX_LINK_SESSIONS_PER_ROLE: i64 = 5;
 pub const MAX_LINK_TOKENS_PER_ROLE: i64 = 10;
 /// pa12 L5: versions of a bot-made app one pocket keeps; the oldest that isn't live goes first.
 pub const MAX_APP_VERSIONS: i64 = 10;
+/// pa12 DS8 (made-draft-flood): versions of one made pocket that may wait for their check at once
+/// (`draft` or `checking`); the next draft is refused until one check ends.
+pub const MAX_QUEUED_DRAFTS: usize = 3;
 /// pa12 L8: saved kits ("Save as my kit" and imports) the box keeps; the next one is refused.
 pub const MAX_MADE_KITS: i64 = 50;
 
@@ -112,6 +115,9 @@ pub struct LiveAppRow {
     pub phone: bool,
     pub screen: bool,
     pub imported: bool,
+    /// made-frame-guards: the live document is from before the prelude said hello
+    /// (`versions::HELLO` isn't in its head), so the page can't use the hello to tell it loaded.
+    pub no_hello: bool,
 }
 
 /// pa12 L8: a saved kit: a copy of one app version (spec, documents, hashes) that stays when the
@@ -1083,10 +1089,13 @@ impl Database {
     /// from an imported kit file (`IS`, so a version with no `made_by` is `false`, never NULL).
     pub async fn pocket_app_live_surfaces(&self, code: &str) -> Result<Option<LiveAppRow>, DbError> {
         Ok(sqlx::query_as(
-            "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen, made_by IS ? AS imported \
+            "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen, made_by IS ? AS imported, \
+             instr(substr(COALESCE(phone_doc, screen_doc, ''), 1, ?), ?) = 0 AS no_hello \
              FROM pocket_app_versions WHERE pocket_code = ? AND state = 'live'",
         )
         .bind(crate::pocket::made::kits_api::IMPORTED_BY)
+        .bind(crate::pocket::made::versions::HELLO_WITHIN as i64)
+        .bind(crate::pocket::made::versions::HELLO)
         .bind(code)
         .fetch_optional(&self.pool)
         .await?)

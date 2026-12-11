@@ -66,12 +66,15 @@ impl ApiToken {
             "never" | "0" | "false" => Require::Never,
             _ => Require::Auto,
         };
-        let extra_origins = std::env::var("KWNT_ALLOWED_ORIGINS")
-            .unwrap_or_default()
-            .split(',')
-            .map(|o| o.trim().trim_end_matches('/').to_string())
-            .filter(|o| !o.is_empty())
-            .collect();
+        // With --domain (cb6) kwant's own https://<domain> comes first: allowed without
+        // KWNT_ALLOWED_ORIGINS, and the address sign-in links use
+        let mut extra_origins: Vec<String> = crate::https::public_origin(config.domain.as_deref()).into_iter().collect();
+        for o in std::env::var("KWNT_ALLOWED_ORIGINS").unwrap_or_default().split(',') {
+            let o = o.trim().trim_end_matches('/').to_string();
+            if !o.is_empty() && !extra_origins.contains(&o) {
+                extra_origins.push(o);
+            }
+        }
         let token = env_token().unwrap_or_else(|| load_or_create(&config.data_dir));
         let raw_hint = std::env::var("KWNT_SIGNIN_HINT").ok();
         let signin_hint = signin_hint_from(raw_hint.as_deref(), &token);
@@ -398,6 +401,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // skip the payment floor, which reads the element under a label (bots use /act)
         ["", "api", "sandbox", _, "interact"] => true,
         ["", "api", "passwords", ..] => true,
+        // Away P1a: only the person moves a space in, out or back, or deletes a half copy; the
+        // archive, finish and back routes are this computer only on top of that
+        ["", "api", "spaces", "move", ..] | ["", "api", "spaces", _, "move", ..] => true,
         // Connected coding agents (0.7.4): only the person creates, lists and revokes their tokens
         ["", "api", "agent-connections", ..] => true,
         // Loose ends read the person's mail: bots never see or change them
@@ -950,6 +956,31 @@ mod tests {
         h
     }
 
+    /// cb6 F1: a sign-in on 443 (`kwnt serve --domain`) sets a `Secure` cookie, so the browser
+    /// never sends it to port 80 in clear, even when the request claims http.
+    #[test]
+    fn a_sign_in_over_kwants_own_https_gets_a_secure_cookie() {
+        let cookie_for = |req: &axum::http::Request<()>| {
+            let resp = with_session_cookie(StatusCode::NO_CONTENT.into_response(), "s3cret", req.headers());
+            resp.headers()[header::SET_COOKIE].to_str().unwrap().to_string()
+        };
+        let request = || {
+            axum::http::Request::post("/api/auth/session")
+                .header("host", "kwant.example.com")
+                .header("x-forwarded-proto", "http")
+                .body(())
+                .unwrap()
+        };
+        let peer: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let tls = crate::https::from_tls(request(), peer);
+        let cookie = cookie_for(&tls);
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        assert!(!is_local(tls.headers(), Some(peer.ip())), "a peer on 443 is not this machine");
+        // The plain listener (no TLS, no proxy) keeps its cookie as it was
+        assert!(!cookie_for(&request()).contains("Secure"));
+    }
+
     #[test]
     fn local_needs_loopback_peer_and_host_and_no_proxy() {
         let lo: Option<IpAddr> = Some("127.0.0.1".parse().unwrap());
@@ -1042,6 +1073,12 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        assert!(person_only(&post, "/api/spaces/move/import"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
+        assert!(person_only(&del, "/api/spaces/spc_a/move"));
+        assert!(!person_only(&get, "/api/spaces/spc_a"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
@@ -1098,9 +1135,12 @@ mod tests {
         assert!(person_only(&post, "/api/engines/claude/login/login_1/code"));
         assert!(person_only(&post, "/api/engines/claude/logout"));
         assert!(!person_only(&get, "/api/engines"));
+        assert!(!person_only(&get, "/api/models/catalog"), "read-only, like /api/engines");
         assert!(!person_only(&post, "/api/engines/recheck"));
         assert!(person_only(&post, "/api/sandbox/t1/passwords/c1/reveal"));
         assert!(person_only(&del, "/api/sandbox/t1/passwords/c1"));
+        // cb7: importing a browser's password export
+        assert!(person_only(&post, "/api/sandbox/t1/passwords/import"));
         assert!(person_only(&post, "/api/sandbox/t1/interact"));
         assert!(!person_only(&post, "/api/sandbox/t1/act"));
         assert!(person_only(&get, "/api/passwords/store"));
@@ -1147,6 +1187,10 @@ mod tests {
             // project-map-server: the map and its Draw button
             (&get, "/api/spaces/s1/dev/map?repo=r1"),
             (&post, "/api/spaces/s1/dev/map/draw?repo=r1"),
+            // project-map-linked: Add to this project and Remove
+            (&post, "/api/spaces/s1/dev/map/linked?repo=r1"),
+            (&Method::DELETE, "/api/spaces/s1/dev/map/linked/engine-core?repo=r1"),
+            (&post, "/api/spaces/s1/dev/map/updates/mu_1/undo?repo=r1"),
             (&get, "/api/dev/cards/dvc_1"),
             (&post, "/api/dev/cards/dvc_1/findings/f1"),
             (&post, "/api/dev/cards/dvc_1/post"),

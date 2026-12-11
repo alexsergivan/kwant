@@ -171,6 +171,20 @@ test('the phone Bots tab uses the same grouped list', () => {
   assert.equal((html.match(/data-team-group/g) || []).length, 2);
 });
 
+// #1796: a "No team" heading over the Concierge alone read as a mistake on a fresh install
+test('no "No team" heading when the only bot outside a team is the Concierge', () => {
+  const withConcierge = [bot('k1', 'Ada Lead'), bot('k2', 'Lin Backend'), bot('kc', 'Concierge')];
+  for (const phone of [false, true]) {
+    const html = ui.sidebar({ ...base, kwants: withConcierge, phone, section: phone ? 'bots' : undefined });
+    assert.equal((html.match(/data-bot-row="kc"/g) || []).length, 1, 'the Concierge is still listed, once');
+    assert.doesNotMatch(html, />No team</, phone ? 'phone' : 'desktop');
+  }
+  // Any other bot outside a team keeps the heading, the Concierge listed with it
+  const html = ui.sidebar({ ...base, kwants: [...kwants, bot('kc', 'Concierge')] });
+  assert.match(html, />No team</);
+  assert.match(html, /data-bot-row="kc"/);
+});
+
 // ---------------------------------------------------------------------------
 // Item 10: the header is the space name and its settings
 
@@ -239,13 +253,15 @@ test('the rail gear opens Settings › All spaces and the header entry opens Thi
 
 test('Inbox has New and Loose ends tabs, with the badge on New', () => {
   const html = ui.inbox({ tab: 'new', onTab: noop, count: 3, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
-  assert.match(html, /role="tablist" aria-label="Inbox"/);
+  assert.match(html, /role="tablist" aria-label="Needs you"/);
   assert.match(html, /data-inbox-tab="new"/);
   assert.match(html, /data-inbox-tab="loose"/);
-  assert.match(html, />3<span class="sr-only"> new<\/span>/);
+  // M1 (Mira, #1634): the new-items pill shows on the Needs you tab only while Loose ends is open.
+  assert.doesNotMatch(html, /sr-only"> new</);
   assert.match(html, /NEW-PAGE/);
   assert.doesNotMatch(html, /LOOSE-PAGE/);
-  const loose = ui.inbox({ tab: 'loose', onTab: noop, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  const loose = ui.inbox({ tab: 'loose', onTab: noop, count: 3, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  assert.match(loose, />3<span class="sr-only"> new<\/span>/);
   assert.match(loose, /LOOSE-PAGE/);
   assert.match(loose, /aria-selected="true"[^>]*data-inbox-tab="loose"|data-inbox-tab="loose"[^>]*aria-selected="true"|id="inbox-tab-loose" aria-selected="true"/);
   assert.doesNotMatch(loose, /Back to chats/, 'no back button on desktop');

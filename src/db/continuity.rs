@@ -306,6 +306,10 @@ pub struct RoutineRun {
     /// error) and the person answered it later. Status and error stay as they were.
     #[sqlx(default)]
     pub answered_later: bool,
+    /// browser-outage-cause: why the run stopped, when kwnt knows it from an error
+    /// ([`crate::sandbox::service::BROWSER_DOWN_CAUSE`]), else none.
+    #[sqlx(default)]
+    pub cause: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1104,12 +1108,13 @@ impl Database {
         Ok(res.rows_affected())
     }
 
-    /// Enabled routines due by `now`, in every space that isn't archived; each runs in its own
-    /// space. An archived space's routines never run, even one switched back on by hand.
+    /// Enabled routines due by `now`, in every space that isn't archived or moved to another kwant;
+    /// each runs in its own space. An archived space's routines never run, even one switched back
+    /// on by hand, and a moved space's run where it went.
     pub async fn due_routines(&self, now: DateTime<Utc>) -> Result<Vec<RoutineRow>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRow>(&format!(
             "{ROUTINE_SELECT} WHERE r.enabled = 1 AND r.next_run_at IS NOT NULL AND r.next_run_at <= ? \
-             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY r.next_run_at"
+             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) ORDER BY r.next_run_at"
         ))
         .bind(now)
         .fetch_all(&self.pool)
@@ -1120,7 +1125,7 @@ impl Database {
     pub async fn next_routine_due(&self) -> Result<Option<DateTime<Utc>>, DbError> {
         let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(
             "SELECT MIN(next_run_at) FROM routines WHERE enabled = 1 AND next_run_at IS NOT NULL \
-             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL)",
+             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL)",
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -1235,7 +1240,8 @@ impl Database {
                 status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
                 error TEXT,
                 message_id TEXT,
-                note TEXT
+                note TEXT,
+                cause TEXT
             )",
             &[
                 "CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, started_at)",
@@ -1282,7 +1288,8 @@ impl Database {
                 status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
                 error TEXT,
                 message_id TEXT,
-                note TEXT
+                note TEXT,
+                cause TEXT
             )",
             &[
                 "CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, started_at)",
@@ -1328,6 +1335,24 @@ impl Database {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(secret_sha256, enabled, space_archived)| RoutineHook { secret_sha256, enabled, space_archived }))
+    }
+
+    /// browser-outage-cause: `routine_runs.cause` says why a run stopped when kwnt knows it from an
+    /// error, not from text (`browser_down`: one of its browser calls found the browser unreachable).
+    /// Added after [`Self::migrate_run_triggers`], so neither rebuild sees it; idempotent.
+    pub(super) async fn migrate_run_cause(&self) -> Result<(), DbError> {
+        let _ = sqlx::query("ALTER TABLE routine_runs ADD COLUMN cause TEXT").execute(&self.pool).await;
+        Ok(())
+    }
+
+    /// The run's cause ([`crate::sandbox::service::BROWSER_DOWN_CAUSE`]), or none to clear it.
+    pub async fn set_routine_run_cause(&self, run_id: &str, cause: Option<&str>) -> Result<(), DbError> {
+        sqlx::query("UPDATE routine_runs SET cause = ? WHERE id = ?")
+            .bind(cause)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// 26b: a manual run's start is the routine's last run too. `next_run_at` is left alone.
@@ -1400,6 +1425,7 @@ impl Database {
             message_id: None,
             note: None,
             answered_later: false,
+            cause: None,
         })
     }
 
@@ -1410,14 +1436,32 @@ impl Database {
         error: Option<&str>,
         message_id: Option<&str>,
     ) -> Result<(), DbError> {
-        sqlx::query("UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ? WHERE id = ?")
-            .bind(status)
-            .bind(error)
-            .bind(message_id)
-            .bind(Utc::now())
-            .bind(run_id)
-            .execute(&self.pool)
-            .await?;
+        self.finish_routine_run_because(run_id, status, error, message_id, None).await
+    }
+
+    /// [`Self::finish_routine_run`] that also records why the run stopped
+    /// ([`Self::set_routine_run_cause`]; none keeps the cause it has) in the same write, so
+    /// nobody reads the run as ended without its cause (outage-cause-125-flake).
+    pub async fn finish_routine_run_because(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+        message_id: Option<&str>,
+        cause: Option<&str>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE routine_runs SET status = ?, error = ?, message_id = COALESCE(?, message_id), ended_at = ?, \
+             cause = COALESCE(?, cause) WHERE id = ?",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(message_id)
+        .bind(Utc::now())
+        .bind(cause)
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1485,7 +1529,7 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<RoutineRun>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRun>(
-            "SELECT id, routine_id, trigger, started_at, ended_at, status, error, message_id, note, \
+            "SELECT id, routine_id, trigger, started_at, ended_at, status, error, message_id, note, cause, \
              EXISTS (SELECT 1 FROM questions q WHERE q.routine_run_id = routine_runs.id AND q.status = 'answered') AS answered_later \
              FROM routine_runs WHERE routine_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?",
         )
@@ -1580,7 +1624,8 @@ mod tests {
         let db = Database::init(tmp.path()).await.unwrap();
         let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
         assert!(fresh.0.contains("'retry'"), "{}", fresh.0);
-        // Back to the table as 0.9.46 has it
+        // Back to the table as 0.9.46 has it: no `cause` yet (browser-outage-cause adds it after this rebuild)
+        sqlx::query("ALTER TABLE routine_runs DROP COLUMN cause").execute(&db.pool).await.unwrap();
         let mut tx = db.pool.begin().await.unwrap();
         super::super::spaces::rebuild(
             &mut tx,
@@ -1619,64 +1664,88 @@ mod tests {
         assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
         // Once is enough
         db.migrate_run_triggers().await.unwrap();
+        // Start runs it next, and `cause` is back with the old rows kept (list_routine_runs reads `cause`)
+        db.migrate_run_cause().await.unwrap();
         assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
+        let causes: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(causes.len(), 3);
+        assert!(causes.iter().all(|(_, c)| c.is_none()), "{causes:?}");
     }
 
-    /// cb2a: a database from before webhooks keeps every run (trigger, note, rowid order) and its
-    /// routines, then takes a `webhook` run and a webhook secret; a fresh one takes both at once.
+    /// cb2a: a database from before webhooks keeps every run (trigger, note, cause, rowid order)
+    /// and its routines, then takes a `webhook` run and a webhook secret; a fresh one takes both at
+    /// once. Both old shapes: 0.12.1's, which has browser-outage-cause's `cause` column (the
+    /// rebuild must keep it, or start fails), and 0.11's, which doesn't (the rebuild adds it empty).
     #[tokio::test]
     async fn run_triggers_widen_to_webhook_and_keep_old_rows() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = Database::init(tmp.path()).await.unwrap();
-        let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
-        assert!(fresh.0.contains("'webhook'"), "{}", fresh.0);
-        // Back to the table as 0.11 has it
-        let mut tx = db.pool.begin().await.unwrap();
-        super::super::spaces::rebuild(
-            &mut tx,
-            "routine_runs",
-            "CREATE TABLE routine_runs__spaces_new (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL,
-                trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry')), started_at TIMESTAMP NOT NULL,
-                ended_at TIMESTAMP,
-                status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
-                error TEXT, message_id TEXT, note TEXT)",
-            &[],
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-        for (id, trigger, note) in [("a", "schedule", Some("Ran late")), ("b", "retry", None)] {
-            sqlx::query("INSERT INTO routine_runs (id, routine_id, trigger, started_at, status, note) VALUES (?, 'r1', ?, ?, 'error', ?)")
-                .bind(id)
-                .bind(trigger)
-                .bind(Utc::now())
-                .bind(note)
-                .execute(&db.pool)
-                .await
-                .unwrap();
+        for with_cause in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let db = Database::init(tmp.path()).await.unwrap();
+            let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
+            assert!(fresh.0.contains("'webhook'"), "{}", fresh.0);
+            // Back to the table as 0.12.1 (with `cause`) or 0.11 (without) has it
+            if !with_cause {
+                sqlx::query("ALTER TABLE routine_runs DROP COLUMN cause").execute(&db.pool).await.unwrap();
+            }
+            let create = format!(
+                "CREATE TABLE routine_runs__spaces_new (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL,
+                    trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry')), started_at TIMESTAMP NOT NULL,
+                    ended_at TIMESTAMP,
+                    status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
+                    error TEXT, message_id TEXT, note TEXT{})",
+                if with_cause { ", cause TEXT" } else { "" }
+            );
+            let mut tx = db.pool.begin().await.unwrap();
+            super::super::spaces::rebuild(&mut tx, "routine_runs", &create, &[]).await.unwrap();
+            tx.commit().await.unwrap();
+            for (id, trigger, note) in [("a", "schedule", Some("Ran late")), ("b", "retry", None)] {
+                sqlx::query("INSERT INTO routine_runs (id, routine_id, trigger, started_at, status, note) VALUES (?, 'r1', ?, ?, 'error', ?)")
+                    .bind(id)
+                    .bind(trigger)
+                    .bind(Utc::now())
+                    .bind(note)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+            if with_cause {
+                db.set_routine_run_cause("a", Some("browser_down")).await.unwrap();
+            }
+            assert!(db.start_routine_run("r1", "webhook", "running", None).await.is_err(), "the old CHECK refuses webhook");
+
+            db.migrate_routine_webhooks().await.unwrap();
+            // Start runs it next (no-op when `cause` is already there)
+            db.migrate_run_cause().await.unwrap();
+            let rows: Vec<(String, String, Option<String>, Option<String>)> =
+                sqlx::query_as("SELECT id, trigger, note, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
+            let cause_a = with_cause.then(|| "browser_down".to_string());
+            assert_eq!(
+                rows,
+                vec![
+                    ("a".into(), "schedule".into(), Some("Ran late".into()), cause_a),
+                    ("b".into(), "retry".into(), None, None)
+                ],
+                "with_cause={with_cause}"
+            );
+            let run = db.start_routine_run("r1", "webhook", "running", None).await.unwrap();
+            assert_eq!(run.trigger, "webhook");
+            let idx: Vec<(String,)> =
+                sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'routine_runs' AND sql IS NOT NULL ORDER BY name").fetch_all(&db.pool).await.unwrap();
+            assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
+            // Once is enough, and the older migrations leave it alone
+            db.migrate_routine_webhooks().await.unwrap();
+            db.migrate_run_triggers().await.unwrap();
+            db.migrate_run_statuses().await.unwrap();
+            db.migrate_run_cause().await.unwrap();
+            assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
+            let after: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
+            assert!(after.0.contains("'webhook'"), "{}", after.0);
+
+            // No such routine: no hook, and nothing to set
+            assert!(db.routine_hook("nope").await.unwrap().is_none());
+            assert!(!db.set_routine_webhook("nope", Some("ab")).await.unwrap());
         }
-        assert!(db.start_routine_run("r1", "webhook", "running", None).await.is_err(), "the old CHECK refuses webhook");
-
-        db.migrate_routine_webhooks().await.unwrap();
-        let rows: Vec<(String, String, Option<String>)> =
-            sqlx::query_as("SELECT id, trigger, note FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
-        assert_eq!(rows, vec![("a".into(), "schedule".into(), Some("Ran late".into())), ("b".into(), "retry".into(), None)]);
-        let run = db.start_routine_run("r1", "webhook", "running", None).await.unwrap();
-        assert_eq!(run.trigger, "webhook");
-        let idx: Vec<(String,)> =
-            sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'routine_runs' AND sql IS NOT NULL ORDER BY name").fetch_all(&db.pool).await.unwrap();
-        assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
-        // Once is enough, and the older migrations leave it alone
-        db.migrate_routine_webhooks().await.unwrap();
-        db.migrate_run_triggers().await.unwrap();
-        db.migrate_run_statuses().await.unwrap();
-        assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
-        let after: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
-        assert!(after.0.contains("'webhook'"), "{}", after.0);
-
-        // No such routine: no hook, and nothing to set
-        assert!(db.routine_hook("nope").await.unwrap().is_none());
-        assert!(!db.set_routine_webhook("nope", Some("ab")).await.unwrap());
     }
 
     /// cb2b: a database from before mail starts takes a `mail` run and keeps its old runs; the
@@ -1687,7 +1756,7 @@ mod tests {
         let db = Database::init(tmp.path()).await.unwrap();
         let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
         assert!(fresh.0.contains("'mail'"), "{}", fresh.0);
-        // Back to the table as cb2a has it
+        // Back to the table as cb2a has it on main (with browser-outage-cause's `cause`)
         let mut tx = db.pool.begin().await.unwrap();
         super::super::spaces::rebuild(
             &mut tx,
@@ -1696,13 +1765,13 @@ mod tests {
                 trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry', 'webhook')), started_at TIMESTAMP NOT NULL,
                 ended_at TIMESTAMP,
                 status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
-                error TEXT, message_id TEXT, note TEXT)",
+                error TEXT, message_id TEXT, note TEXT, cause TEXT)",
             &[],
         )
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        sqlx::query("INSERT INTO routine_runs (id, routine_id, trigger, started_at, status, note) VALUES ('w', 'r1', 'webhook', ?, 'ok', 'kept')")
+        sqlx::query("INSERT INTO routine_runs (id, routine_id, trigger, started_at, status, note, cause) VALUES ('w', 'r1', 'webhook', ?, 'error', 'kept', 'browser_down')")
             .bind(Utc::now())
             .execute(&db.pool)
             .await
@@ -1711,9 +1780,9 @@ mod tests {
         db.migrate_routine_mail().await.unwrap();
         let run = db.start_routine_run("r1", "mail", "running", None).await.unwrap();
         assert_eq!(run.trigger, "mail");
-        let rows: Vec<(String, String, Option<String>)> =
-            sqlx::query_as("SELECT id, trigger, note FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
-        assert_eq!(rows[0], ("w".into(), "webhook".into(), Some("kept".into())));
+        let rows: Vec<(String, String, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT id, trigger, note, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(rows[0], ("w".into(), "webhook".into(), Some("kept".into()), Some("browser_down".into())));
         let idx: Vec<(String,)> =
             sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'routine_runs' AND sql IS NOT NULL ORDER BY name").fetch_all(&db.pool).await.unwrap();
         assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
@@ -1721,6 +1790,7 @@ mod tests {
         db.migrate_routine_mail().await.unwrap();
         db.migrate_routine_webhooks().await.unwrap();
         db.migrate_run_triggers().await.unwrap();
+        db.migrate_run_cause().await.unwrap();
         let after: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
         assert!(after.0.contains("'mail'"), "{}", after.0);
         assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 2);

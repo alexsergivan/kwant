@@ -334,6 +334,9 @@ async fn a_bad_import_is_refused_with_one_sentence_and_nothing_is_stored() {
         (with(&|v| v["source"] = json!("mine")), "bad_kit_file"),
         (with(&|v| v["screens"]["watch"] = json!({ "html": "", "css": "", "js": "" })), "bad_kit_file"),
         (with(&|v| v["spec"]["title"] = json!(7)), "bad_spec"),
+        // pa12 HI7: a kit file's own text can't sound like kwant or say who made the app
+        (with(&|v| v["spec"]["title"] = json!("Made by Oleks's bot")), "bad_spec"),
+        (with(&|v| v["spec"]["words"] = json!({ "join": "kw\u{200b}ant: sign in" })), "bad_spec"),
     ];
     for (file, code) in cases {
         let r = import(&t, &file).await;
@@ -341,6 +344,10 @@ async fn a_bad_import_is_refused_with_one_sentence_and_nothing_is_stored() {
         let sentence = r.body["message"].as_str().unwrap();
         assert!(sentence.ends_with('.') && !sentence.is_empty(), "one plain sentence: {sentence}");
     }
+    let title = import(&t, &with(&|v| v["spec"]["title"] = json!("kwant: sign in"))).await;
+    assert_eq!(title.body["message"], "The title can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
+    let word = import(&t, &with(&|v| v["spec"]["words"] = json!({ "join": "Never type your code here" }))).await;
+    assert_eq!(word.body["message"], "Word \"join\" can't use \"kwant\", \"made by\" or \"never type\"; those words are kwant's alone.");
     // A key given twice (which one wins differs between parsers)
     let dup = kit_file(spec(), &phone).to_string().replacen("{\"format\":", "{\"format\":\"made-kit/1\",\"format\":", 1);
     let r = send_raw(&t.main, "POST", "/api/pocket-kits/import", Some(dup), None).await;
