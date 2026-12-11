@@ -13,7 +13,7 @@
         }
       },
       "appimage": {
-        "bundleMediaFramework": false,
+        "bundleMediaFramework": true,
         "files": {
           "/usr/share/metainfo/si.kwant.kwant.appdata.xml": "linux/si.kwant.kwant.appdata.xml"
         }

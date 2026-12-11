@@ -16,6 +16,7 @@ pub mod questions;
 pub mod skills;
 pub mod away;
 pub mod spaces;
+pub mod space_move;
 pub mod custom_api;
 pub mod mcp_suggestions;
 pub mod bot_actions;
@@ -275,6 +276,8 @@ impl Database {
             db.ensure_one_general().await?;
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
+            // away P1a: a space moved to another kwant (add-only)
+            db.migrate_space_move().await?;
             db.migrate_custom_api().await?;
             // 35a: Mistral API accounts (rebuilds `llm_profiles` once more)
             db.migrate_mistral_engine().await?;
