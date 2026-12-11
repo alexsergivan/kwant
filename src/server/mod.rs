@@ -13,6 +13,7 @@ pub mod profile_routes;
 pub mod profile_turn;
 pub mod account_usage;
 pub mod engine_routes;
+pub mod model_catalog_routes;
 pub mod engine_login;
 pub mod auth;
 pub mod signin;
@@ -50,6 +51,7 @@ pub mod wall_tools;
 pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
+pub mod space_move;
 pub mod asks;
 pub mod away;
 pub mod glance;
@@ -303,6 +305,13 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/auth/status", get(auth::status))
         .route("/api/spaces", get(spaces::list).post(spaces::create))
         .route("/api/spaces/:id", get(spaces::get).patch(spaces::update))
+        // Away P1a: move a space to your own kwant server (archive on the Mac, import on the
+        // server, then finish or back on the Mac; a half copy is deleted with DELETE move)
+        .route("/api/spaces/move/import", post(space_move::import))
+        .route("/api/spaces/:id/move", delete(space_move::delete_moved_in))
+        .route("/api/spaces/:id/move/archive", get(space_move::archive))
+        .route("/api/spaces/:id/move/finish", post(space_move::finish))
+        .route("/api/spaces/:id/move/back", post(space_move::back))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
         .route("/api/auth/device", post(auth::device_start))
@@ -331,6 +340,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/profiles/:id/login/:flow_id/code", post(profile_routes::submit_login_code))
         .route("/api/profiles/:id/logout", post(profile_routes::logout))
         .route("/api/engines", get(engine_routes::list))
+        .route("/api/models/catalog", get(model_catalog_routes::catalog))
         .route("/api/engines/recheck", post(engine_routes::recheck))
         // :engine is claude, codex or grok (anything else is a 404)
         .route("/api/engines/:engine/login", post(engine_login::start))
@@ -397,6 +407,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/dev/backup", get(dev::routes::backup_state).post(dev::routes::take_backup))
         .route("/api/spaces/:id/dev/map", get(dev::map::draw::get_map))
         .route("/api/spaces/:id/dev/map/draw", post(dev::map::draw::draw))
+        .route("/api/spaces/:id/dev/map/linked", post(dev::map::linked::add))
+        .route("/api/spaces/:id/dev/map/linked/:folder_id", delete(dev::map::linked::remove))
         .route("/api/spaces/:id/dev/map/updates/:uid/undo", post(dev::map::update::undo))
         .route("/api/spaces/:id/dev/framework-offers/dismiss", post(dev::framework_offers::dismiss))
         .route("/api/spaces/:id/dev/framework-offers/use", post(dev::framework_offers::use_offer))

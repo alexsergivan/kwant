@@ -6,7 +6,9 @@
 #
 #   scripts/ci_docker_tests.sh images      build the executor, agent and browser images, pull oha
 #   scripts/ci_docker_tests.sh run         run the Docker tests (strict: a missing image fails)
-#   scripts/ci_docker_tests.sh rust-tests  the rust job's `cargo test`, without the Docker tests
+#   scripts/ci_docker_tests.sh rust-build  build what rust-tests runs (cargo nextest run --no-run)
+#   scripts/ci_docker_tests.sh rust-tests  the rust job's tests under cargo-nextest, without the Docker tests
+#   scripts/ci_docker_tests.sh doc-tests   the doc tests, which nextest doesn't run (cargo test --doc)
 #   scripts/ci_docker_tests.sh tools       install what the strict rust job's tests need (apt)
 #   scripts/ci_docker_tests.sh both-ways   a browser test with Chrome hidden: fails with CI=true, skips without
 #
@@ -85,18 +87,50 @@ run() {
   fi
 }
 
+# Some ubuntu-26.04 runners (image 20261207.23.1 on AWS) boot with an empty ubuntu.sources
+# (actions/runner-images#15501): apt then reads only packages.microsoft.com and can't locate
+# ffmpeg. When apt knows no Ubuntu archive and that file is empty or missing, write the archive
+# back (through the image's mirror list when it has one). Anything else is left alone and fails.
+UBUNTU_SOURCES=/etc/apt/sources.list.d/ubuntu.sources
+# Captured first: grep -q closing the pipe early would fail apt-cache under pipefail.
+apt_knows_ubuntu() { grep -q 'o=Ubuntu,' <<<"$(apt-cache policy 2>/dev/null)"; }
+restore_ubuntu_sources() {
+  local codename uri
+  if [ -s "$UBUNTU_SOURCES" ]; then
+    echo "tools: apt knows no Ubuntu archive, but $UBUNTU_SOURCES isn't empty; not touching it" >&2
+    return 1
+  fi
+  codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+  [ -n "$codename" ] || { echo "tools: no VERSION_CODENAME in /etc/os-release" >&2; return 1; }
+  uri=http://archive.ubuntu.com/ubuntu/
+  [ ! -s /etc/apt/apt-mirrors.txt ] || uri=mirror+file:/etc/apt/apt-mirrors.txt
+  echo "::warning::$UBUNTU_SOURCES is empty or missing (actions/runner-images#15501); writing the $codename archive back ($uri)"
+  printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-backports %s-security\nComponents: main universe restricted multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+    "$uri" "$codename" "$codename" "$codename" "$codename" | sudo tee "$UBUNTU_SOURCES" >/dev/null
+  sudo apt-get update -q
+  apt_knows_ubuntu || { echo "tools: still no Ubuntu archive after writing $UBUNTU_SOURCES" >&2; return 1; }
+}
+
 # Chrome, git and python3 are on GitHub's Ubuntu image; ffmpeg and Xvfb may not be. Without them
-# the video and window tests fail in a strict run, so install what's missing.
+# the video and window tests fail in a strict run, so install what's missing, and fail here, not
+# 30 minutes later, if any of them is still missing.
 tools() {
-  local need=()
+  local need=() missing=()
   command -v ffmpeg >/dev/null || need+=(ffmpeg)
   command -v Xvfb >/dev/null || need+=(xvfb)
   if [ ${#need[@]} -gt 0 ]; then
-    timed "apt install ${need[*]}" sudo sh -c "apt-get update -q && apt-get install -y -q --no-install-recommends ${need[*]}"
+    timed "apt-get update" sudo apt-get update -q
+    apt_knows_ubuntu || timed "restore Ubuntu sources" restore_ubuntu_sources
+    timed "apt install ${need[*]}" sudo apt-get install -y -q --no-install-recommends "${need[@]}"
   fi
   for t in google-chrome git python3 ffmpeg Xvfb; do
     printf '%s: %s\n' "$t" "$(command -v "$t" || echo MISSING)"
+    command -v "$t" >/dev/null || missing+=("$t")
   done
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "tools: missing ${missing[*]}" >&2
+    exit 1
+  fi
 }
 
 # Both branches of skip_or_fail on a real browser test, with Chrome hidden (empty PATH, empty HOME,
@@ -106,7 +140,7 @@ PROOF_TEST=browser_keys_test
 PROOF_NAME=a_bots_enter_submits_the_form_and_other_keys_still_type
 both_ways() {
   local bin home out rc
-  bin=$(cargo test --locked --no-run --message-format=json --test "$PROOF_TEST" 2>/dev/null | python3 -c '
+  bin=$(cargo test --locked "${test_cfg[@]}" --no-run --message-format=json --test "$PROOF_TEST" 2>/dev/null | python3 -c '
 import json, sys
 for line in sys.stdin:
     m = json.loads(line)
@@ -129,18 +163,45 @@ for line in sys.stdin:
   echo "both-ways: strict fails, local skips"
 }
 
+# The Docker tests as a nextest filterset: not (test(~a) | test(~b) ...). `~` is a substring match,
+# the same as `cargo test -- --skip`, so exactly the same tests are left out. Tests from every
+# binary run at once, each in its own process; .config/nextest.toml's `ci` profile has no retries
+# and keeps the tests that must run alone in a one-thread group.
+docker_tests_filter() {
+  local or=""
+  for t in "${DOCKER_TESTS[@]}"; do or+="${or:+ | }test(~$t)"; done
+  printf 'not (%s)' "$or"
+}
+NEXTEST_PROFILE=${NEXTEST_PROFILE:-ci}
+# Dependencies (every package outside the workspace) are built at opt-level 1 for tests; kwnt itself
+# stays at 0, so its compile time and debug info don't change. Debug-built sqlite, hashing and JSON
+# are much of what the server tests spend their CPU on. A --config override, not a Cargo.toml
+# profile: local `cargo test` is unchanged. Every cargo call that builds tests here passes the same
+# override, or it would rebuild every dependency. TEST_DEPS_OPT_LEVEL= (empty) turns it off.
+TEST_DEPS_OPT_LEVEL=${TEST_DEPS_OPT_LEVEL-1}
+test_cfg=()
+[ -n "$TEST_DEPS_OPT_LEVEL" ] && test_cfg=(--config "profile.test.package.\"*\".opt-level=$TEST_DEPS_OPT_LEVEL")
+
+rust_build() {
+  cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-run
+}
+
 rust_tests() {
-  local skip=()
-  for t in "${DOCKER_TESTS[@]}"; do skip+=(--skip "$t"); done
-  cargo test --locked --no-fail-fast -- "${skip[@]}"
+  cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-fail-fast -E "$(docker_tests_filter)"
+}
+
+doc_tests() {
+  cargo test --locked "${test_cfg[@]}" --doc
 }
 
 case "${1:-}" in
   images) images ;;
   run) run ;;
+  rust-build) rust_build ;;
   rust-tests) rust_tests ;;
+  doc-tests) doc_tests ;;
   tools) tools ;;
   both-ways) both_ways ;;
   list) printf '%s\n' "${DOCKER_TESTS[@]}" ;;
-  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
 esac
