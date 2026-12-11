@@ -23,9 +23,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
-import { buttonClass } from './Button';
 import { Message, MessageChip } from './Message';
 import { plainError } from '../plainWords';
+import { buttonClass } from './Button';
 import { Sticker } from './Sticker';
 import { SpaceGlyph } from './Spaces';
 import { SPACE_PIXEL_ICONS } from '../spaceIcons';
