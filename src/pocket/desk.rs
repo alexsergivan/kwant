@@ -25,6 +25,7 @@
 //! that the seat stays taken with no name (`guest` and `name` null on the host's view).
 
 use super::kits::{Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS, MAX_CEILING};
+use crate::server::smart_results::validate::has_html;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1257,9 +1258,17 @@ impl Kit for Desk {
         if title.is_empty() || title.chars().count() > 80 {
             return Err("Give the front desk a title of up to 80 characters.".into());
         }
+        // desk-html-in-title: `check_desk` refuses the chat card for a title, place or host name that
+        // looks like HTML, so such a desk would be made and then never shown. `what` isn't on the card.
+        if has_html(title) {
+            return Err("The front desk title can't look like HTML.".into());
+        }
         for (field, max) in [("place", 60), ("host_name", 40), ("what", WHAT_MAX)] {
             match spec.get(field) {
                 None | Some(Value::Null) => {}
+                Some(Value::String(s)) if field != "what" && has_html(s) => {
+                    return Err(format!("{field} can't look like HTML."));
+                }
                 Some(Value::String(s)) if s.trim().chars().count() <= max => {}
                 _ => return Err(format!("{field} must be text of up to {max} characters.")),
             }
@@ -1911,6 +1920,25 @@ mod tests {
         assert!(Desk.validate_spec(&booking_spec()).is_ok());
         assert!(Desk.validate_spec(&json!({ "title": "x", "mode": "booking" })).is_err());
         assert!(Desk.validate_spec(&json!({ "title": "x", "mode": 1, "guide": "g" })).is_err());
+    }
+
+    /// desk-html-in-title: a title, place or host name the chat card (`check_desk`) would refuse is
+    /// refused when the desk is made; `<3`, `<5 min`, `&` and anything in `what` stay fine.
+    #[test]
+    fn a_title_place_or_host_name_that_looks_like_html_is_refused_when_made() {
+        let with = |k: &str, v: &str| {
+            let mut s = json!({ "title": "Bell desk", "guide": "Open 9 to 5." });
+            s[k] = json!(v);
+            Desk.validate_spec(&s)
+        };
+        assert_eq!(with("title", "Bell <b>"), Err("The front desk title can't look like HTML.".into()));
+        assert_eq!(with("place", "Lobby </script>"), Err("place can't look like HTML.".into()));
+        assert_eq!(with("host_name", "Nika <!--"), Err("host_name can't look like HTML.".into()));
+        assert_eq!(with("host_name", "<?xml"), Err("host_name can't look like HTML.".into()));
+        assert_eq!(with("title", "Pies <3 & more"), Ok(()));
+        assert_eq!(with("place", "Back in <5 min"), Ok(()));
+        assert_eq!(with("host_name", "Tine & Jo"), Ok(()));
+        assert_eq!(with("what", "a <tip> jar"), Ok(()));
     }
 
     #[test]
