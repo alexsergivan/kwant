@@ -1144,9 +1144,13 @@ impl Usage {
     }
 }
 
+/// What a reply with no text says.
+const NO_CONTENT: &str = "No response content";
+
 /// Reads a streamed reply (server-sent events, OpenAI or Anthropic shaped), sending each piece
 /// of text as it arrives. A server that answers with one JSON body instead is read whole. Returns
-/// the full text and token counts; a stream cut off midway keeps what arrived, with a note.
+/// the full text and token counts; a stream cut off midway keeps what arrived, with a note. A
+/// reply with no text is [`NO_CONTENT`], and isn't sent.
 async fn stream_reply(
     mut resp: reqwest::Response,
     anthropic: bool,
@@ -1162,7 +1166,9 @@ async fn stream_reply(
         if let Some(thinking) = reply_reasoning(&reply) {
             let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
         }
-        let text = reply_text(&reply).unwrap_or_else(|| "No response content".into());
+        let Some(text) = reply_text(&reply) else {
+            return (NO_CONTENT.into(), Usage::parse(&reply["usage"]));
+        };
         let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
         return (text, Usage::parse(&reply["usage"]));
     }
@@ -1229,8 +1235,9 @@ async fn stream_reply(
         text.push_str(&note);
         let _ = event_tx.send(RuntimeEvent::TextDelta(note)).await;
     } else if text.is_empty() {
-        text = "No response content".into();
-        let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
+        // Not sent as text: the turn asks again ([`ApiDriver::chat_loop`]), and a line on screen would
+        // count as output, which keeps the turn from moving to another account if that call fails
+        text = NO_CONTENT.into();
     }
     (text, usage.filter(|u| u.tokens() > 0))
 }
@@ -1677,7 +1684,7 @@ impl ApiDriver {
             record_call(request, crate::db::usage::PURPOSE_REPLY, usage, &body).await;
             request.send_usage_detail(event_tx).await;
             // `stream_reply` writes this when the reply had no text
-            if text != "No response content" {
+            if text != NO_CONTENT {
                 return Ok((text, usage.map_or(45, |u| u.tokens() as usize), true));
             }
             // All thinking and no text (it ran out of room): ask again the way a reply that isn't
@@ -2722,13 +2729,24 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let driver = ApiDriver::new(Some("k".into()), Some(url.clone()));
         let (tx, mut rx) = mpsc::channel(64);
-        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let shown = tokio::spawn(async move {
+            let mut shown = String::new();
+            while let Some(e) = rx.recv().await {
+                if let RuntimeEvent::TextDelta(t) = e {
+                    shown.push_str(&t);
+                }
+            }
+            shown
+        });
         let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
         let mut request = request(&url, "k");
         request.stream = true;
         let (text, _, _) = driver.chat_loop(&request, vec![json!({"role": "user", "content": "a"})], None, &caller, &tx).await.unwrap();
         assert_eq!(text, "Here it is.");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // The empty first reply put nothing on screen: no "No response content" while it asks again
+        drop(tx);
+        assert!(!shown.await.unwrap().contains(NO_CONTENT));
     }
 
     async fn stream_events(sse: &'static str, anthropic: bool) -> (String, Vec<RuntimeEvent>) {
