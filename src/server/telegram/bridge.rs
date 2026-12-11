@@ -51,6 +51,11 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
         if link.state == db::REJECTED {
             return;
         }
+        // Away P1a: a space moved to a server polls Telegram there, not here as well
+        if let Ok(Some(_)) = state.db.space_moved_to(&crate::db::spaces::SpaceId::new(&runner.space)).await {
+            super::stop(&state, &runner.space);
+            return;
+        }
         let got = tokio::select! {
             _ = runner.cancel.cancelled() => return,
             r = runner.client.get_updates(link.update_offset, api::POLL_SECS) => r,
