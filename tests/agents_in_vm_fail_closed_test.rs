@@ -24,6 +24,7 @@ use tempfile::{tempdir, TempDir};
 
 fn turn(folder: Option<&Path>) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),

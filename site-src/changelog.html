@@ -8,7 +8,6 @@ card_art: team
 ---
 <section class="page-head">
   <div class="wrap">
-    <p class="kicker">Changelog</p>
     <h1>What's new in kwant, release by release</h1>
     <p class="lede">Every release since 0.5, newest first, with what changed and where to read more. For what kwant does overall, see <a href="features.html">Features</a>; the full technical log is <a href="https://github.com/alexsergivan/kwant/blob/main/CHANGELOG.md" rel="noopener">CHANGELOG.md on GitHub</a>.</p>
     {{jump:all}}
@@ -27,6 +26,65 @@ card_art: team
     </div>
   </div>
 </nav>
+
+<section id="new-0125" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.5</p>
+      <h2>One Needs you list</h2>
+    </div>
+    <ul class="flist">
+      <li id="needs-you-list" class="span3"><h3>Needs you, one list</h3><p>Inbox › New is now Needs you: everything waiting on you sits on top of one list, each row with its bot and one plain sentence of what it needs. What finished while you were away is below.</p></li>
+      <li id="result-cards" class="span3"><h3>Calmer result cards</h3><p>Tables, charts, comparisons and the other results in chat sit on the same calm cards as the rest of kwant. Only a fully verified result keeps its Verified stamp.</p></li>
+      <li id="fixes-0125" class="span3"><h3>Smaller changes in 0.12.5</h3><p>A bot-made pocket app's script can no longer add a hidden link that sends what a guest sees to another site; the app stops instead. The BMad Method pack follows BMad v7.2.1: requirements are numbered REQ lines in EARS form, so BMad's own checks pass on what kwant writes. When the bot browser is down and stops a routine run, the run is marked as stopped by the browser the moment it ends, instead of showing for an instant as failed with no reason.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0124" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.4</p>
+      <h2>Adding a folder your project uses from the Map tab</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="project-map-linked-ui">Add a folder to the project map</h3>
+        <p>With Dev mode on, add a folder your project uses, such as a library beside it, from the Map tab. The team's bots on Claude Code and Codex can read it, and Remove (with Undo) takes it off again.</p>
+      </div>
+      <div class="frame">{{shot:v0124-map-add-folder|The Dev desk's Map tab, dimmed behind a dialog: "Add shop-ui to demo-app? Bots on Claude Code and Codex will be able to read ~/dev/shop-ui, in the same turns as demo-app." It names the team, Ann, Ben and Cody, and lists the same rules: they read and search its files, they change files only in demo-app's own folder, and changing files in shop-ui comes in a later version. Buttons: Not now and Add to this project.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0124" class="span3"><h3>Smaller changes in 0.12.4</h3><p>Team cards on a bot's home say why a teammate is Stuck, or what it just finished, like its row in the Sidebar. Linux app: the microphone and sounds work, and NVIDIA on Wayland no longer closes the app at start. In a bot-made pocket app, guests see "Couldn't load the app." with Try now instead of a blank frame, and a page the app sends its frame to is closed. In Docker, the server no longer slowly fills up with leftover processes until requests fail and teams vanish. When the bot list can't load, home no longer shows the first-run "Add your bots" card or "0 bots". Run details list each tool call once, inside its step, with its Input and Result, one status and one time; kwant's own tools no longer carry a kwnt_tools tag.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0123" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.3</p>
+      <h2>Import your browser's saved passwords</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="dev-desk-cards">A calmer Dev desk</h3>
+        <p>One quiet header, tabs as one control with plain counts, and one main button per card. A change that waits on you has one button: Open the approval.</p>
+      </div>
+      <div class="frame">{{shot:v0123-devdesk|kwant's Dev desk on desktop, dark theme, watching demo-org/demo-app on main. The Building tab (2) is open and shows three Shop-team changes, each with its Plan → Build steps. "A size guide on every product page" has an amber border: its Plan says "Waiting for you · Approve the Plan" with one button, "Open the approval". "Gift wrapping at checkout" is on branch ann/gift-wrap: Plan done, "Ann is building. You get a pull request to merge." "Saved carts" carries a Tested chip, and both steps are done: "All steps done · Ann ran the tests · ready for you to merge", Pull request #29.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="import-passwords">Bring your browser's passwords</h3>
+        <p>Saved passwords › Import reads the file Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari exports, right on the page. It shows what it will add, skips logins you already saved, and adds the rest here or to your Bitwarden.</p>
+      </div>
+      <div class="frame">{{shot:v0123-import-browser-passwords|kwant on desktop, dark theme, with the team's browser panel open on Logins, "Saved on this server". The "Import from a browser" card has read Chrome Passwords.csv (Chrome format, 12 rows). Its tiles show 7 to add, 3 already saved and 2 can't use, above the note "Bots using this browser can sign in with these, each one only on the exact address it was saved for." The Will add list shows www.notion.so, www.figma.com, linear.app, dashboard.stripe.com, vercel.com, http://192.168.1.1 and shop.trailhead.example:8443, with Cancel and "Import 7 logins" below.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0123" class="span3"><h3>Smaller changes in 0.12.3</h3><p>The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker. Stopping a turn now tells each tool server which calls to cancel before kwant closes it. A task waiting on a hand-off whose bot was removed (for example by undoing a hire) now ends and says why, instead of staying queued. Bot-made pocket apps: one app keeps at most 3 drafts waiting for their check, so a bot drafting in a loop can't hold up others. A slow first load no longer covers a newer bot or team list with "Couldn't load bots" or with an older list. Pip now answers "what was added in X" and "what's new between X and now" with the right versions. In a coding team that follows Framework steps, a new request that names no bot now goes to the team lead, who starts the steps, even without Laya; a bot you name or @mention still gets it. Approving a task is no longer refused because a coding tool rewrote its own files or files your .gitignore ignores; when real work changed after the check, kwant checks the task again by itself and it stays in To review, saying so in one calm line. Everyday questions no specialist fits go to #general's lead when it covers them: no new Concierge bot or Undo card, "Answer generally" names the lead, and no lone "No team" heading. Your own messages show pasted code in a code block with Copy and links you can open, each line keeps its own writing direction, and a long message folds behind Show all.</p></li>
+    </ul>
+  </div>
+</section>
 
 <section id="new-0122" class="fgroup">
   <div class="wrap">
@@ -1403,7 +1461,7 @@ card_art: team
     <div class="section-head">
       <p class="kicker">New in 0.9.6</p>
       <h2>A team from your own words, and what your bots did while you were away</h2>
-      <p>Describe what you need and kwant suggests a team. The Inbox shows what your bots finished while you were away, with the answer, what they did and why. A bot that stops either continues by itself or asks you once. Settings says in one card whether you're on the latest kwant. kwant's Chrome looks like normal Chrome, and opens a window when Google insists on one.</p>
+      <p>Describe what you need and kwant suggests a team. The Inbox shows what your bots finished while you were away, with the answer, what they did and why. A bot that stops either continues by itself or asks you once. Settings says in one card if kwant is up to date. kwant's Chrome looks like normal Chrome, and opens a window when Google insists on one.</p>
     </div>
     <div class="row">
       <div class="row-copy">
@@ -2083,7 +2141,7 @@ card_art: team
       <li id="all-out"><h3>When every account is out</h3><p>The message waits for the earliest reset, and the chat says "Every model is out until 03:00; I'll answer then." A bot with failover off stays on its own account.</p></li>
       <li id="same-tier"><h3>The same kind of model</h3><p>On another engine, the turn uses that engine's model of the same tier. Rate limits and overloads are retried, not failed over, and a turn never switches after a bot has shown or done something.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/smart-results.html">Smart Results docs →</a> <a class="more-link" href="docs/goals.html">Goals docs →</a> <a class="more-link" href="docs/accounts.html#order">Order to use docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/smart-results.html">Smart Results docs</a> <a class="more-link" href="docs/goals.html">Goals docs</a> <a class="more-link" href="docs/accounts.html#order">Order to use docs</a></p>
   </div>
 </section>
 
@@ -2117,7 +2175,7 @@ card_art: team
       <li id="hand-back"><h3>Hand-back</h3><p>A bot picked by the words in your message can hand it back once, with a reason. The next bot that fits takes it, or else the Concierge or the lead, and the reason line says so.</p></li>
       <li id="laya-routing"><h3>Laya's second opinion</h3><p>Laya reads your bots' titles and adds weight to a pick it agrees with. It never picks alone, and when it's offline the reason line says the pick was a keyword match.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/bots-and-teams.html#routing">Who answers docs →</a> <a class="more-link" href="docs/bots-and-teams.html#good-for">Good for and Not for docs →</a> <a class="more-link" href="docs/browser.html#sites">Browser sites docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/bots-and-teams.html#routing">Who answers docs</a> <a class="more-link" href="docs/bots-and-teams.html#good-for">Good for and Not for docs</a> <a class="more-link" href="docs/browser.html#sites">Browser sites docs</a></p>
   </div>
 </section>
 
@@ -2146,7 +2204,7 @@ card_art: team
         <div class="card-body"><h3>Insights: verified per week, and the cost</h3><p>Verified results per active week over the last 8 weeks, and the cost of each one, failed runs included. A missing cost is said plainly, never shown as $0.</p></div>
       </article>
     </div>
-    <p class="section-foot"><a class="more-link" href="docs/flight-school.html#requests">Tier requests docs →</a> <a class="more-link" href="docs/truth-ledger.html">Truth Ledger docs →</a> <a class="more-link" href="docs/mission-board.html#insights">Insights docs →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/flight-school.html#requests">Tier requests docs</a> <a class="more-link" href="docs/truth-ledger.html">Truth Ledger docs</a> <a class="more-link" href="docs/mission-board.html#insights">Insights docs</a></p>
   </div>
 </section>
 
@@ -2165,7 +2223,7 @@ card_art: team
       <li id="pay"><h3>Asks before paying, also behind "Continue"</h3><p>Before a bot clicks, kwant reads the page: the button the click would really hit, card number fields, a payment provider's card frame and forms that post to a checkout. Any of these gets the payment card, in every approval mode.</p></li>
       <li id="status-dots"><h3>Status dots</h3><p>The dot on each bot's avatar says what it's doing: green Available, a pulsing Working dot, amber Needs you, a hollow Queued ring or grey Can't run. Hovering or a screen reader gives the status in words.</p></li>
     </ul>
-    <p class="section-foot"><a class="more-link" href="docs/browser.html#citations">Citations &amp; browsing docs →</a> <a class="more-link" href="docs/bots-and-teams.html#status-dots">Status dots →</a></p>
+    <p class="section-foot"><a class="more-link" href="docs/browser.html#citations">Citations &amp; browsing docs</a> <a class="more-link" href="docs/bots-and-teams.html#status-dots">Status dots</a></p>
   </div>
 </section>
 

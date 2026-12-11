@@ -185,6 +185,7 @@ import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApprova
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL } from './chatsTab';
+import { cardLines } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -813,6 +814,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [factProposedSeq, setFactProposedSeq] = useState(0);
   const proposedFacts = useProposedFacts(space.id, factProposedSeq);
   const factsWaiting = proposedFacts.facts.length;
+  // M1 (Mira, #1634): each Needs you strip reports how many of its rows wait on the person; the page counts their sum.
+  const [prepushRows, setPrepushRows] = useState(0);
+  const [spendRows, setSpendRows] = useState(0);
+  const [goalRows, setGoalRows] = useState(0);
+  const [factRows, setFactRows] = useState(0);
+  const [budgetRows, setBudgetRows] = useState(0);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [awayCount, setAwayCount] = useState(0);
@@ -4003,7 +4011,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
-      ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
+      ? kwantsFailed
+        ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
+        : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam
         ? currentTeam.description || `A team in ${space.name}`
         : // #1805 / D2: a channel is never called a team; what it's for lives in its home
@@ -4698,7 +4708,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       discussionState.teamId === selectedTeamId ||
       (isChannel && currentTeam && discussionState.teamId === currentTeam.id));
 
-  const needsSetup = loaded && kwants.length === 0;
+  // No bots *loaded* is not no bots: while the bot list failed (sidebar "Couldn't load bots. Retry"), never the
+  // first-run "Get {space} ready / Add your bots" card under a header that says "4 bots".
+  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed;
   const readyAccounts = space.counts?.ready_accounts ?? 0;
   // The space has bots but nothing can run them (a fresh install's starter bots): the checklist's
   // first step, kept above the chat until an account works.
@@ -4845,6 +4857,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         openedAt: page === 'chat' && !isChannel && selectedId ? { ...openedAt, [selectedId]: Date.now() } : openedAt,
       })
     : undefined;
+  // team-card-says-why: a team home's Stuck and Done cards say why, from the same lines the sidebar rows show.
+  const teamCardLines = cardLines(attention);
 
   // H3 + N3: the line under each held message of this space, keyed by the bubble's temp and saved ids.
   const tryAgainFor = (kwantId: string, name: string) => async (): Promise<string | void> => {
@@ -5131,7 +5145,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <InboxNew
       onOpen={openAwayItem}
       onCounts={setAwayCount}
-      extraNeeds={factsWaiting}
+      extraNeeds={stripsWaiting}
       onApprovalResolved={dropApproval}
       onOpenConnections={openConnections}
       onOpenTools={openToolsAt}
@@ -5145,19 +5159,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
       top={
         <>
-          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} />
-          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} />
+          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
+          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
           {missionBoard && (
             <GoalsNeedYou
               key={space.id}
+              onWaiting={setGoalRows}
               onOpen={(id) => {
                 showPage('board');
                 openGoalOnBoard(id);
               }}
             />
           )}
-          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} />
-          <BudgetNeedsYou onRaise={raiseBudget} />
+          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
+          <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
         </>
       }
     />
@@ -5239,6 +5254,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chat = (
         <ChatView
           spaceId={space.id}
+          cardLines={teamCardLines}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
           heldNotes={heldNotes}
