@@ -1449,6 +1449,24 @@ async fn check_again_after_a_stale_refusal_leads_to_an_approvable_verdict() {
     assert_eq!(state_of(&e, &tid).await, "verified");
 }
 
+/// recheck-race-one-recheck: the race behind check_again_after_a_stale_refusal's CI failure
+/// (#1914 at bc427f6e). The Approve found its verdict stale, but Check again's re-check finished
+/// with a newer verdict before the Approve's re-check took the lock: that one starts nothing.
+#[tokio::test]
+async fn a_recheck_for_a_verdict_already_superseded_starts_nothing() {
+    let e = setup().await;
+    let (tid, dir, vid) = judged_run(&e, &[]).await;
+    person(&e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
+    write_all(&dir, &[WORK], "package main // edited after the check");
+    let after = id(of_kind(&checkpoints(&e, &tid).await, "after_run").last().unwrap());
+    let newer = e.state.db.add_verdict(&needs_you_on(&tid, &after)).await.unwrap();
+    assert!(!kwnt::server::missions::verifier::recheck(&e.state, &tid, &vid, "approve").await, "a newer verdict is in");
+    assert_eq!(rechecks(&e, &tid).await, 0);
+    // The latest verdict's own re-check still starts
+    assert!(kwnt::server::missions::verifier::recheck(&e.state, &tid, &newer.id, "approve").await);
+    assert_eq!(rechecks(&e, &tid).await, 1);
+}
+
 /// Re-checks are bounded: at most three per run, then the refusal says kwant isn't checking again.
 #[tokio::test]
 async fn kwant_rechecks_a_run_at_most_three_times() {
