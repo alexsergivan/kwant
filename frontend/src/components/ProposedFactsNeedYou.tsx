@@ -1,14 +1,15 @@
-import React, { useRef, useState } from 'react';
-import { Check, Megaphone, RotateCcw, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, RotateCcw, X } from 'lucide-react';
 import { MissionError, factsApi, newIdempotencyKey } from '../missions';
 import { factConflictText, type Fact } from '../truthLedger';
 import { FACT_OUTCOME_TEXT, PROPOSED_FACT_SUB, factActionError, proposedFactLead, type FactOutcome } from '../proposedFacts';
 import { ModernAvatar } from './ModernAvatar';
+import { buttonClass } from './Button';
 
-const btn =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border aria-disabled:opacity-60 aria-disabled:cursor-default focus-visible:outline focus-visible:outline-2';
-const btnConfirm = `${btn} border-ok/50 bg-ok/15 text-ok hover:bg-ok/25 focus-visible:outline-ok`;
-const btnQuiet = `${btn} border-zinc-700 text-zinc-300 hover:bg-zinc-800 focus-visible:outline-sky-500`;
+// A2 buttons (E1): Confirm is the row's primary, Not true the quiet edged one.
+const busyCls = 'shrink-0 aria-disabled:opacity-60 aria-disabled:cursor-default';
+const btnConfirm = `${buttonClass({ variant: 'primary' })} ${busyCls}`;
+const btnQuiet = `${buttonClass({ variant: 'quiet', edge: true })} ${busyCls}`;
 
 type Settled = { fact: Fact; outcome: FactOutcome };
 
@@ -24,8 +25,10 @@ export const ProposedFactsNeedYou: React.FC<{
   names: Readonly<Record<string, string>>;
   /** After Confirm or Not true (and after a 409): read the list again. */
   onChanged?: () => void;
+  /** How many rows wait on the person (not yet confirmed or rejected), for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
   api?: Pick<typeof factsApi, 'accept' | 'reject'>;
-}> = ({ facts, names, onChanged, api = factsApi }) => {
+}> = ({ facts, names, onChanged, onWaiting, api = factsApi }) => {
   const [settled, setSettled] = useState<Record<string, Settled>>({});
   const [busy, setBusy] = useState<Record<string, FactOutcome>>({});
   const [failed, setFailed] = useState<Record<string, { fact: Fact; action: FactOutcome; text: string }>>({});
@@ -37,7 +40,13 @@ export const ProposedFactsNeedYou: React.FC<{
   for (const s of Object.values(settled)) kept.set(s.fact.id, s.fact);
   for (const x of Object.values(failed)) if (!kept.has(x.fact.id)) kept.set(x.fact.id, x.fact);
   const rows = [...kept.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
-  const waiting = rows.some((f) => !settled[f.id]);
+  const waitingN = rows.filter((f) => !settled[f.id]).length;
+  const waiting = waitingN > 0;
+  // M1 (Mira): the Needs you count includes this strip's rows. A cleanup reports 0 when it unmounts.
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (rows.length === 0) return null;
 
   const decide = async (f: Fact, action: FactOutcome) => {
@@ -61,9 +70,9 @@ export const ProposedFactsNeedYou: React.FC<{
   return (
     // All rows settled: the block drops data-needs-you, so the all-clear line can come back.
     <section aria-labelledby="needs-facts-h" data-needs-facts data-needs-you={waiting ? '' : undefined}>
-      <h3 id="needs-facts-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
-        <Megaphone size={12} aria-hidden="true" />
-        Needs you
+      {/* E1: a row of the Needs you list, so the heading is for screen readers only. */}
+      <h3 id="needs-facts-h" className="sr-only">
+        Needs you: facts to confirm
       </h3>
       <ul role="list" className="space-y-2">
         {rows.map((f) => {
@@ -77,12 +86,12 @@ export const ProposedFactsNeedYou: React.FC<{
               key={f.id}
               data-needs-fact={f.id}
               data-state={done ? done.outcome : fail ? 'failed' : doing ? 'saving' : 'open'}
-              className={`rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-warn/30 bg-warn-soft/20'}`}
+              className={`kw-card p-4 ${done ? 'opacity-80' : ''}`}
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <div className="flex min-w-0 flex-1 basis-56 items-start gap-2.5">
+                <div className="flex min-w-0 flex-1 basis-56 items-start gap-3">
                   <span className="mt-0.5 shrink-0">
-                    <ModernAvatar role={who} name={who} size={28} kwantId={f.author_kwant_id ?? undefined} />
+                    <ModernAvatar role={who} name={who} size={32} kwantId={f.author_kwant_id ?? undefined} />
                   </span>
                   <div className="min-w-0 flex-1">
                     <p id={id} className={`text-ui [overflow-wrap:anywhere] ${done ? 'text-zinc-400' : 'text-zinc-200'}`} data-needs-fact-line>
@@ -98,7 +107,7 @@ export const ProposedFactsNeedYou: React.FC<{
                         {FACT_OUTCOME_TEXT[done.outcome]}
                       </p>
                     ) : (
-                      <p className="mt-0.5 text-meta text-warn/70" data-needs-fact-sub>
+                      <p className="mt-0.5 text-meta text-warn" data-needs-fact-sub>
                         {PROPOSED_FACT_SUB}
                       </p>
                     )}
@@ -110,7 +119,7 @@ export const ProposedFactsNeedYou: React.FC<{
                   </div>
                 </div>
                 {!done && (
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 pl-[38px] sm:pl-0">
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 max-sm:w-full max-sm:justify-start" data-needs-fact-actions>
                     <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'accepted'); }} className={btnConfirm} aria-describedby={id} data-fact-confirm>
                       {fail?.action === 'accepted' && !doing ? <RotateCcw size={13} aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
                       {doing === 'accepted' ? 'Confirming…' : fail?.action === 'accepted' ? 'Try again' : 'Confirm'}
