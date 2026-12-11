@@ -201,14 +201,17 @@ in the chat, the person has no button for the remote or the big screen, so never
 1 to 12 blocks each:
   say {\"type\": \"say\", \"text\": \"<up to 280>\"} or {\"type\": \"say\", \"from\": \"step\", \"size\": \"big\"}
   form {\"type\": \"form\", \"into\": c, \"fields\": [{\"name\": f, \"label\": \"<shown>\"}], \"submit\": \"<button>\", \
-\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice \
-or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs its field \
+\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice, \
+bool, money or people fields. A split_add form has \"action\": \"split_add\", goes on the phone, fills the split collection and leaves \
+out \"paid_by\" (the guest who adds a cost paid it). An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs its field \
 \"text\", plus \"q\" when that collection has one, so a guest can pick which item they answer.
   list {\"type\": \"list\", \"from\": c, \"show\": [1 to 3 fields], \"label\": \"<heading>\", \"empty\": \"<line>\", \"take_back\": true}
   board {\"type\": \"board\", \"from\": <the vote's collection>, \"show\": f, \"vote\": <the vote's collection again>, \"label\": \"<heading>\"}: \
 the options and the votes.
   timer {\"type\": \"timer\"}, scores {\"type\": \"scores\", \"top\": 10}, turn {\"type\": \"turn\"}, reveal {\"type\": \"reveal\", \
 \"secret\": <group>, \"show\": \"text\", \"hidden\": \"<line until then>\"}
+  money {\"type\": \"money\", \"label\": \"<heading>\"} (needs split): the total and everyone's balance; on the phone also who pays whom \
+with Mark paid on the guest's own lines, and Undo on payments they marked. The big screen shows the total and balances only.
   Every text is plain words: no links, no code, and never \"kwant\", \"made by\" or \"never type\" (kwant shows who made the app itself).
 Example, \"a shelf where everyone adds a book and votes for the next read\":
 {\"format\": \"made/1\", \"title\": \"Book swap shelf\", \"collections\": {\"shelf\": {\"read\": \"everyone\", \"write\": \
