@@ -11,6 +11,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A box can name its Telegram bot in a new setting, `pocket_telegram_bot` (off by default). While it's set, guest pages tell the page which bot opens them, and Telegram's web client may show them inside Telegram. Over https, its guests' sign-in is kept there too. Nothing else may frame them, and the owner app and bot-made apps keep their headers (tg-mini-app)
 - Any pocket app guests can join from anywhere now also opens in Telegram, with nothing to set up: the person's join card and a guest's page get a Telegram link (`telegram_url`; `/info.telegram.link`) to kwant's shared bot, @kwantAppsBot, whose kwant.si/tg/ page shows the app's own address in a full-screen frame (so such pages may be framed by web.telegram.org and https://kwant.si only). A guest whose browser keeps no third-party cookie (iOS) keeps its seat: while Telegram is allowed, join, rejoin and host sign-in also return the key as `session`, which the page sends back as `X-Pocket-Key` (host: `Authorization: Bearer`) or as a `kwnt-key.` WebSocket subprotocol. A box's own bot wins; its Main Mini App address is the box's own `<https address>/tg/`, which sends Telegram on to `/p/<code>` on the same address (from `tgWebAppStartParam`, or the `#` launch params through a small page). When a kwant bot makes a Secret Santa, front desk, queue, trip split, RSVP/vote/sign-up or photo wall, its answer names the Telegram link in one short line too, so the owner never has to look for it. A Same Wi-Fi link gets none. A new setting, `pocket_telegram` (on by default), switches it off, and guest pages then keep their headers exactly as before, as they always do over plain http (pocket-telegram)
 
+## [Mac 0.12.5] - 2026-12-11
+
+kwant 0.12.5: one Needs you list.
+
+### Added
+- Internal (no visible change yet): a model catalog with sources and dates for every model kwant offers (`GET /api/models/catalog`, with model speed measured on this server) and live per-turn numbers for the coming status bar (the `turn_usage` event) (#1585)
+
+### Changed
+- Inbox › New is now Needs you: one list of cards, with everything waiting on you on top (questions, approvals, failures, reviews, and the pushes, spending stop, goals, facts and budgets that used to sit above it as strips) and what finished while you were away below. Every row shows its bot, what it's doing and one plain sentence of what it needs, with its buttons kept (#1634)
+- Result cards in chat (tables, charts, comparisons, findings, numbers, steps, checks and files) sit on the same calm cards as the rest of kwant, with quiet buttons and one shared menu style. Only a fully verified result keeps its Verified stamp and only a comparison's pick keeps its Pick sticker (#1639)
+- Project map: Redraw first refreshes the public repos the map copied, with the same rules as adding them; if that runs out of time, the map says so and asks you to Redraw (#1605)
+- BMad Method pack follows v7.2.1: its steps write requirements as numbered REQ lines in BMad's EARS form, with INV invariants, story checks and the plan's traced ids, so BMad's own ticket and spec checks pass on what kwant writes (#1898)
+
+### Fixed
+- Routines: when the bot browser is down and stops a run, the run is marked as stopped by the browser the moment it ends, instead of showing for an instant as failed with no reason (#1936)
+
+### Security
+- A pocket app you make can no longer add a hidden link from its script to reach another site, so it can't send what a guest sees out of the app that way; the app stops instead (#1649)
+
 ## [Mac 0.12.4] - 2026-12-10
 
 kwant 0.12.4: folders you add from the Map tab.
