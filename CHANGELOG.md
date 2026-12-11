@@ -10,7 +10,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - **Dictation writes what you say in the language you say it, never translated.** The mic sent your browser's language, and Whisper, told another language than the one spoken, translated into it. Now you can pick the language in Settings › Apps & accounts › Dictation (English, Deutsch, Français, Español, Italiano, Русский, Polski, Português, Nederlands, 简体中文, 日本語), or leave it to Whisper, and the language it hears holds for the rest of the recording. Chinese is written in simplified characters
-- Dictation on kwant's computer hears which language you speak from 4 seconds on. Before, speaking another language than your browser's gave a translation
 - Dictation on kwant's computer no longer makes up words in silence or background noise, and long dictations no longer lose sentences. If you installed it before, install it again to leave out the silence. With an older whisper-cli that has no VAD, dictation works as before
 
 ## [Mac 0.12.5] - 2026-12-11
