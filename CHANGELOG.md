@@ -30,12 +30,6 @@ kwant 0.12.4: folders you add from the Map tab.
 - When the bot list can't load, the home screen no longer shows the first-run "Add your bots" card or says #general has "0 bots" (#1737)
 - Run details list each tool call once, inside its step: a tool step opens to its Input and Result with one status word and one time, instead of a second "Used N tools" list under the steps, and kwant's own tools no longer show "kwnt_tools" (#1863)
 
-### Changed
-- Inbox › New is now Needs you: one list of cards, with everything waiting on you on top (questions, approvals, failures, reviews, and the pushes, spending stop, goals, facts and budgets that used to sit above it as strips) and what finished while you were away below. Every row shows its bot, what it's doing and one plain sentence of what it needs, with its buttons kept (#1634)
-
-### Security
-- A pocket app you make can't add a link element from its script any more, so it can't send what a guest sees to another site through a prerender request; the app stops instead (#1649)
-
 ## [Mac 0.12.3] - 2026-12-09
 
 kwant 0.12.3: passwords imported from your browser.
@@ -47,7 +41,6 @@ kwant 0.12.3: passwords imported from your browser.
 
 ### Changed
 - The Dev desk on the new cards: one quiet header line, tabs as one segmented control with plain counts, and one main button per card. A change in Building that waits on you is outlined and has one button, Open the approval. "Tested" on a merged change is the page's only shiny sticker (#1638)
-- Result cards in chat (tables, charts, comparisons, findings, numbers, steps, checks and files) sit on the same calm cards as the rest of kwant, with quiet buttons and one shared menu style. Only a fully verified result keeps its Verified stamp and only a comparison's pick keeps its Pick sticker (#1639)
 
 ### Fixed
 - The folder picker in Create New Team and Team settings keeps keyboard focus, and Esc closes just the picker (#1730)
