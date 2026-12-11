@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- When you press Done or Decline on a browser step after a teammate's delegated task had already ended, the teammate carries on and its new result now comes back to the bot that delegated it, instead of the task stalling in the teammate's thread
+
 ## [Mac 0.12.4] - 2026-12-10
 
 kwant 0.12.4: folders you add from the Map tab.
