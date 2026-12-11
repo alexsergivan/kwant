@@ -365,9 +365,21 @@ impl Env {
         self.state.db.bot_email_seen(&self.space).await.unwrap().contains(key)
     }
 
-    /// "in" rows of the mailbox's log from `who` in the last hour.
+    /// What the hourly cap counts for `who`: accepted "in" mail in the last hour (cb2b F1).
     async fn logged_in(&self, who: &str) -> i64 {
         self.state.db.bot_email_count(&self.space, "in", Some(who), Utc::now() - ChronoDuration::hours(1)).await.unwrap()
+    }
+
+    /// Every "in" row of the mailbox's log from `who`, as (outcome, reason), oldest first.
+    async fn log_rows(&self, who: &str) -> Vec<(String, Option<String>)> {
+        let db = self.state.config.data_dir.join("kwnt.db");
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display())).await.unwrap();
+        sqlx::query_as("SELECT outcome, reason FROM bot_email_log WHERE space_id = ? AND direction = 'in' AND counterpart = ? ORDER BY id")
+            .bind(&self.space)
+            .bind(who)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
     }
 }
 
@@ -444,8 +456,12 @@ async fn strangers_failed_dmarc_bounces_our_own_and_another_kwants_mail_start_no
         assert!(env.seen(k).await, "refused mail is marked seen: {k}");
     }
     assert!(prompts_with("MARKER-REFUSED").is_empty());
-    // The stranger and the forged one are in the log by sender and reason only
-    assert_eq!(env.logged_in("mallory@evil.test").await, 1);
+    // The stranger and the forged one are in the log by sender and reason only, and neither
+    // counts toward that sender's hourly cap (F1)
+    assert_eq!(env.log_rows("mallory@evil.test").await, vec![("refused".into(), Some("not_on_list".into()))]);
+    assert!(env.log_rows(PERSON).await.contains(&("refused".into(), Some("dmarc".into()))));
+    assert_eq!(env.logged_in("mallory@evil.test").await, 0);
+    assert_eq!(env.logged_in(PERSON).await, 0);
     let logged = log_text();
     for m in ["MARKER-STRANGER", "MARKER-FORGED", "MARKER-BOUNCE", "MARKER-OWN", "MARKER-KWANT"] {
         assert!(!logged.contains(m), "{m} is in a log line");
@@ -567,13 +583,75 @@ async fn fifty_mails_at_once_never_give_two_running_runs() {
     assert!(skipped.iter().all(|r| r.error.as_deref() == Some("the previous run was still going")), "{skipped:?}");
     // The hourly cap per sender (20) holds the rest: recorded as refused, never queued
     assert_eq!(runs.len(), 20, "{runs:?}");
-    assert_eq!(env.logged_in(PERSON).await, 50);
+    // All 50 are logged; only the 20 accepted count toward the cap, the 30 capped don't (F1)
+    assert_eq!(env.logged_in(PERSON).await, 20);
+    let rows = env.log_rows(PERSON).await;
+    assert_eq!(rows.len(), 50, "{rows:?}");
+    assert_eq!(rows.iter().filter(|r| r.1.as_deref() == Some("hourly limit")).count(), 30, "{rows:?}");
     assert_eq!(env.state.db.bot_email_seen(&env.space).await.unwrap().len(), 50);
     assert_eq!(prompts_with("MARKER-BURST").len(), 1);
     // Nothing comes later from a queue
     env.tick().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(env.runs(&id).await.len(), 20);
+}
+
+/// F1: forged mail (DMARC fails) with the person's From never uses up the person's hour, so
+/// their real mail still starts the routine and their real answer to an open ask isn't capped.
+#[tokio::test]
+async fn forged_mail_from_the_person_never_fills_their_hourly_cap() {
+    let env = setup().await;
+    let id = env.mail_routine("File the mail MARKER-F1.").await;
+    let now = Utc::now();
+    let ask_address = format!("t{:03}@in.routinemail.test", env.inbox.lock().unwrap().assigned.len() + 1);
+    env.inbox.lock().unwrap().assigned.push(ask_address.clone());
+    env.state
+        .db
+        .bot_email_add_tag(&MailTag {
+            tag: "askf1".into(),
+            space_id: env.space.clone(),
+            kwant_id: Some(env.kwant_id.clone()),
+            kind: "ask".into(),
+            address: ask_address.clone(),
+            site: None,
+            question_id: None,
+            message_id: Some("q_f1.abcde@kwant".into()),
+            chat_message_id: None,
+            created_at: now - ChronoDuration::minutes(5),
+            expires_at: now + ChronoDuration::hours(1),
+            used_at: None,
+        })
+        .await
+        .unwrap();
+
+    // 25 forged mails, more than the cap (20): 20 to the shared address, 5 to the ask's
+    for i in 0..20 {
+        env.deliver(mail(false, PERSON, ACCOUNT, &format!("Forged {i}"), "", &format!("MARKER-FORGED-{i}")));
+    }
+    for i in 20..25 {
+        env.inbox.lock().unwrap().deliver(&ask_address, mail(false, PERSON, &ask_address, "Re: a question", "", &format!("MARKER-FORGED-{i}")));
+    }
+    env.tick().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(env.runs(&id).await.is_empty(), "{:?}", env.runs(&id).await);
+    let rows = env.log_rows(PERSON).await;
+    assert_eq!(rows.iter().filter(|r| r == &&("refused".to_string(), Some("dmarc".to_string()))).count(), 25, "{rows:?}");
+    assert_eq!(env.logged_in(PERSON).await, 0, "forged mail doesn't count");
+
+    // Then the person's real answer to the ask and one real mail: neither is capped
+    let answer = env.inbox.lock().unwrap().deliver(&ask_address, mail(true, PERSON, &ask_address, "Re: a question", "", "yes MARKER-F1-ANSWER"));
+    env.deliver(mail(true, PERSON, ACCOUNT, "Real", "", "MARKER-F1-REAL"));
+    env.tick().await;
+    let runs = env.runs_ended(&id, 1).await;
+    assert_eq!(runs.len(), 1, "exactly one run: {runs:?}");
+    assert_eq!(runs[0].trigger, "mail");
+    let prompts = prompts_with("MARKER-F1.");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("MARKER-F1-REAL") && !prompts[0].contains("MARKER-FORGED") && !prompts[0].contains("MARKER-F1-ANSWER"), "{}", prompts[0]);
+    assert!(env.seen(&answer).await);
+    let rows = env.log_rows(PERSON).await;
+    assert!(rows.iter().all(|r| r.1.as_deref() != Some("hourly limit")), "nothing was capped: {rows:?}");
+    assert_eq!(rows.last(), Some(&("routine".to_string(), None)), "{rows:?}");
 }
 
 #[tokio::test]
