@@ -814,6 +814,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [factProposedSeq, setFactProposedSeq] = useState(0);
   const proposedFacts = useProposedFacts(space.id, factProposedSeq);
   const factsWaiting = proposedFacts.facts.length;
+  // M1 (Mira, #1634): each Needs you strip reports how many of its rows wait on the person; the page counts their sum.
+  const [prepushRows, setPrepushRows] = useState(0);
+  const [spendRows, setSpendRows] = useState(0);
+  const [goalRows, setGoalRows] = useState(0);
+  const [factRows, setFactRows] = useState(0);
+  const [budgetRows, setBudgetRows] = useState(0);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [awayCount, setAwayCount] = useState(0);
@@ -5138,7 +5145,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <InboxNew
       onOpen={openAwayItem}
       onCounts={setAwayCount}
-      extraNeeds={factsWaiting}
+      extraNeeds={stripsWaiting}
       onApprovalResolved={dropApproval}
       onOpenConnections={openConnections}
       onOpenTools={openToolsAt}
@@ -5152,19 +5159,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
       top={
         <>
-          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} />
-          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} />
+          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
+          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
           {missionBoard && (
             <GoalsNeedYou
               key={space.id}
+              onWaiting={setGoalRows}
               onOpen={(id) => {
                 showPage('board');
                 openGoalOnBoard(id);
               }}
             />
           )}
-          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} />
-          <BudgetNeedsYou onRaise={raiseBudget} />
+          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
+          <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
         </>
       }
     />
