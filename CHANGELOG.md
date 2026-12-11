@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Tests for the video steps that take too long: a transcript OpenAI doesn't answer stops at its one-minute limit and says so, and taking out the sound stops at its deadline (#1671)
+
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.
