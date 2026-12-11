@@ -891,6 +891,15 @@ const ENGLISH_CORPUS: &[(&str, &str)] = &[
     ("hi", "low"),
     ("Thanks, that works", "low"),
     ("I don't understand the architecture of the payment service", "high"),
+    // "non" next to "per", "la", "di", "con" or "del", which are English words too
+    ("Our non profit needs a security review, billed per hour", "high"),
+    ("Review the non profit security setup per the checklist", "high"),
+    ("Plan a non-trivial migration per region", "high"),
+    ("Design a non-trivial architecture per tenant", "high"),
+    ("Audit the non root security config of the DI container", "high"),
+    ("Review the non profit security setup with Del before launch", "high"),
+    ("Weigh the pros and con of a non-trivial migration", "high"),
+    ("Do a non destructive migration of the users table, one per batch", "high"),
 ];
 
 #[test]

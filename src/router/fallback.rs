@@ -33,9 +33,10 @@ const NEGATIONS_IT: &[&str] = &["non", "senza", "mai"];
 const NEGATIONS_DE: &[&str] = &["nicht", "kein", "keine", "keinen", "ohne", "nie"];
 
 /// Common words of Italian and German. Two of them make a text that language, and only then do its
-/// negations and clause words count: "a non profit" and "a solo project" are English.
-const MARKS_IT: &[&str] = &["il", "lo", "la", "gli", "di", "che", "per", "una", "questo", "questa", "sono", "della",
-    "del", "nel", "con", "non", "è", "voglio", "puoi"];
+/// negations and clause words count: "a non profit" and "a solo project" are English. "non" itself and
+/// "per" aren't marks: with "per" alone, "a non profit, billed per hour" would read as Italian.
+const MARKS_IT: &[&str] = &["il", "lo", "la", "gli", "di", "che", "una", "questo", "questa", "sono", "della",
+    "del", "nel", "con", "è", "voglio", "puoi"];
 const MARKS_DE: &[&str] = &["der", "die", "das", "und", "ist", "nicht", "ein", "eine", "mit", "für", "den", "dem",
     "ich", "bitte", "auf"];
 
