@@ -1,7 +1,8 @@
 ---
 type: epic
 title: "People export the orders they see as CSV"
-sources: ["_bmad-output/epic-csv-export/prd-epic-csv-export/prd-epic-csv-export.md"]
+invariants: ["INV-1"]
+sources: ["_bmad-output/epic-csv-export/prd-epic-csv-export/prd-epic-csv-export.md", "_bmad-output/epic-csv-export/arch-epic-csv-export/arch-epic-csv-export.md"]
 after: []
 refined: true
 risk: medium
@@ -11,16 +12,21 @@ risk: medium
 
 People take the orders table out of the app as a CSV file, filters and all.
 
+## Invariants
+
+- **INV-1 — Own orders only:** The export shall hold only orders the signed-in person can see on Orders.
+
 ## Requirements
 
-- **FR-01 — Download:** A person can download the orders they see as a CSV file.
-- **FR-02 — Filters kept:** A person can export only the orders their filters show.
-- **FR-03 — Scheduled export:** A person can have the CSV emailed to them every week.
+- **REQ-01 — Download:** WHEN a person selects Export CSV on Orders, the app shall download the shown orders as a CSV file.
+- **REQ-02 — Filters kept:** WHILE filters are set on Orders, the app shall export only the orders those filters show.
+- **REQ-03 — Scheduled export:** WHERE weekly export is switched on, the app shall email the person the CSV every Monday.
 
-## Out of scope
+## Boundaries
 
-- Excel files.
+- AD-1 (one query for the table and the file) binds the build.
+- Non-goal: Excel files.
 
 ## Notes
 
-- Parked: FR-03 — weekly email waits until the app sends mail.
+- Parked: REQ-03 — weekly email waits until the app sends mail.
