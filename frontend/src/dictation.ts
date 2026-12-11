@@ -183,6 +183,11 @@ export function browserSupports(w: { MediaRecorder?: unknown; isSecureContext?: 
   return typeof w.navigator?.mediaDevices?.getUserMedia === 'function';
 }
 
+/** Whether MediaRecorder works here: the Linux app's WebKitGTK can have one that supports no format and won't start. */
+export function canRecord(): boolean {
+  return ['audio/webm', 'audio/mp4', 'audio/ogg'].some((t) => MediaRecorder.isTypeSupported(t));
+}
+
 export interface Inserted {
   value: string;
   /** Where the inserted piece (with any added spaces) starts and ends in `value`. */
