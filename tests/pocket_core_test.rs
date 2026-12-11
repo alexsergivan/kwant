@@ -73,7 +73,7 @@ impl Res {
                 let (k, v) = first.split_once('=')?;
                 (k == name).then(|| v.to_string())
             })
-            .last()
+            .next_back()
     }
 }
 
@@ -1507,7 +1507,7 @@ async fn a_guest_without_its_third_party_cookie_keeps_its_session_with_the_heade
     let r = join_as("Mia", https).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     let key = r.cookie(&guest::guest_cookie(&code)).unwrap();
-    let last = r.headers.get_all("set-cookie").iter().last().unwrap().to_str().unwrap().to_string();
+    let last = r.headers.get_all("set-cookie").iter().next_back().unwrap().to_str().unwrap().to_string();
     assert!(last.ends_with("; HttpOnly; SameSite=None; Secure; Partitioned"), "{last}");
     assert_eq!(r.body["session"], json!(key), "{}", r.body);
     let me = r.body["me"]["id"].clone();
@@ -1577,7 +1577,7 @@ async fn a_guest_without_its_third_party_cookie_keeps_its_session_with_the_heade
     drop(ws);
     // Without `kwnt-pocket` the key is ignored; a wrong key is signed out
     for protocols in [format!("{}{key}", guest::WS_KEY_PREFIX), format!("{}, {}{made_up}", guest::WS_PROTOCOL, guest::WS_KEY_PREFIX)] {
-        let e = ws_with(addr, &code, &protocols, "").await.err().expect("refused");
+        let e = ws_with(addr, &code, &protocols, "").await.expect_err("refused");
         assert!(e.contains("401"), "{protocols}: {e}");
     }
 
