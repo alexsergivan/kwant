@@ -605,6 +605,9 @@ pub async fn start_run_noted(state: &AppState, routine: RoutineRow, trigger: &st
         {
             tracing::warn!(error = %e, "could not record routine run result");
         }
+        // RED PROOF (outage-cause-125-flake, never merges): widen the window between the run's
+        // end and its cause to what a loaded CI runner sometimes gives it
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         // browser-outage-cause: a run that ended not-ok while its last browser call found the
         // browser down says so (`cause`), from that error, never from text; before the run's
         // event, so a client that refetches on it sees the cause
