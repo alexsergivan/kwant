@@ -88,7 +88,7 @@ async fn task_in_review(state: &AppState) -> (String, String, String) {
         ..Default::default()
     };
     let note = state.db.add_evidence(&ev("note", "Tests", "tests pass")).await.unwrap();
-    let out = state.db.add_evidence(&ev("check_output", "cargo test", "test result: ok. 12 passed")).await.unwrap();
+    let out = state.db.add_evidence(&ev("check_output", "command check: passed", "test result: ok. 12 passed")).await.unwrap();
     (t.id, note.id, out.id)
 }
 
@@ -134,6 +134,14 @@ async fn a_note_cant_prove_a_criterion_that_needs_a_check_output() {
     let v = contract::write(&state, &task, &json!({"criteria": [{"id": "c1", "evidence": [note, out]}]}), Role::Owner, "owner").await.unwrap();
     assert_eq!((criterion(&v, "c1")["claim"].clone(), v["complete"].clone()), (json!(false), json!(true)), "{v}");
     assert_eq!(inbox_status(&app, &tid, "tests pass").await, "met");
+
+    // A failed check's output backs it nowhere
+    let failed = NewEvidence { task_id: tid.clone(), kind: "check_output".into(), label: "command check: failed".into(), excerpt: Some("test result: FAILED. 1 failed".into()), captured_by: "kwant".into(), ..Default::default() };
+    let failed = state.db.add_evidence(&failed).await.unwrap();
+    let v = contract::write(&state, &task, &json!({"criteria": [{"id": "c1", "evidence": [failed.id]}]}), Role::Owner, "owner").await.unwrap();
+    assert_eq!((criterion(&v, "c1")["claim"].clone(), v["complete"].clone()), (json!(true), json!(false)), "{v}");
+    assert_eq!(v["missing"], json!(["c1 met without check_output evidence (a claim)"]));
+    assert_eq!(inbox_status(&app, &tid, "tests pass").await, "claim_only");
 }
 
 #[tokio::test]
