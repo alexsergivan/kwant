@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Pocket apps open inside Telegram: guests get their Telegram name filled in, Telegram's light or dark look, and an Invite friends button that sends the app to a chat. Links through kwant's shared Telegram bot open on kwant.si/tg/, which shows the app and refuses links that aren't complete (#1947)
+
 ## [Mac 0.12.4] - 2026-12-10
 
 kwant 0.12.4: folders you add from the Map tab.
