@@ -5877,6 +5877,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onClose={() => setIsNewTeamOpen(false)}
         kwants={kwants}
         onCreateTeam={handleCreateTeam}
+        kwantsFailed={kwantsFailed}
+        kwantsRetrying={kwantsRetrying}
+        onRetryKwants={retryKwants}
       />
 
       {/* Manage Team Modal */}
