@@ -114,3 +114,74 @@ pub(super) fn safe(text: &str, max: usize) -> String {
     out.push('\u{2026}');
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn check(n: usize, status: &str) -> OutcomeCheck {
+        OutcomeCheck {
+            id: format!("c{n}"),
+            task_id: "t1".into(),
+            kind: "command".into(),
+            spec: "{}".into(),
+            required: true,
+            approved: true,
+            status: status.into(),
+            output_excerpt: None,
+            checked_by: Some("kwant".into()),
+            requested_by: "person".into(),
+            approved_by: Some("person".into()),
+            evidence_id: None,
+            created_at: Utc::now(),
+            started_at: None,
+            finished_at: Some(Utc::now()),
+            waiting_since: None,
+            next_run_at: None,
+            wait_until: None,
+            runs: 0,
+            wait_round: 0,
+            timed_out_at: None,
+        }
+    }
+
+    /// Rows numbered from 1, oldest first: `passed` passed ones, then `failed` failed ones.
+    fn rows(passed: usize, failed: usize) -> Vec<OutcomeCheck> {
+        (1..=passed + failed).map(|n| check(n, if n <= passed { "passed" } else { "failed" })).collect()
+    }
+
+    fn verification(block: Option<Block>) -> Verification {
+        match block.expect("a task with checks carries its proof") {
+            Block::Verification(v) => v,
+            _ => panic!("expected a Verification block"),
+        }
+    }
+
+    #[test]
+    fn a_task_with_more_than_20_checks_still_shows_its_proof() {
+        let rows = rows(15, 6);
+        assert_eq!(rows.len(), 21);
+        let v = verification(from_rows("t1", "Ship it", &rows));
+        assert_eq!(v.summary, "15 of 21 checks passed (newest 20 shown)", "the summary counts every check");
+        assert_eq!(v.checks.len(), MAX_CHECKS, "the list stays within the contract's 20");
+        assert_eq!(v.checks[0].id, "c2", "only the oldest check is left out");
+        assert_eq!(v.checks[19].id, "c21", "the newest check is listed last");
+        assert_eq!(v.checks.iter().filter(|c| c.status == "failed").count(), 6);
+    }
+
+    #[test]
+    fn a_task_with_up_to_20_checks_is_unchanged() {
+        let v = verification(from_rows("t1", "Ship it", &rows(2, 1)));
+        assert_eq!(v.summary, "2 of 3 checks passed");
+        assert_eq!(v.checks.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1", "c2", "c3"]);
+        let v = verification(from_rows("t1", "Ship it", &rows(20, 0)));
+        assert_eq!(v.summary, "20 of 20 checks passed");
+        assert_eq!(v.checks.len(), 20);
+    }
+
+    #[test]
+    fn a_task_with_no_checks_has_no_block() {
+        assert!(from_rows("t1", "Ship it", &[]).is_none());
+    }
+}
