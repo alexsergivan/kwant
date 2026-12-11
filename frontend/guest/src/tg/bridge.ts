@@ -298,10 +298,11 @@ export class Bridge {
   }
 }
 
-/** Telegram's share picker for a link and a line of text. */
-/** Every Send in Telegram text ends with this one line (Mira's design check, item 4); the callers give the first sentence. Kept
- * here, in the lazy Telegram chunk, so the phone's first load does not carry it. */
+/** Every Send in Telegram text ends with this one line (Mira's design check, item 4); the callers give the first sentence.
+ * Telegram puts the link and the text in one message in an order we don't control, so no text says "below" or "here";
+ * "no sign-up" is true, a PIN is not an account. Kept here, in the lazy Telegram chunk, so the phone's first load does not carry it. */
 export const TG_TAIL = 'It opens right in Telegram, no sign-up.';
+/** Telegram's share picker for a link and a line of text. */
 const sharePicker = (link: string, text: string): string => `/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
 
 /**
@@ -321,7 +322,8 @@ export function sharePath(bot: string, joinUrl: string, title: string): string |
     param = k1Encode(host, code);
   }
   const link = `${TME}/${bot}?startapp=${param}`;
-  const text = title && title !== 'Secret Santa' ? `Join our Secret Santa: ${title}` : 'Join our Secret Santa';
+  // Mira's design re-check: the same one sentence plus TG_TAIL as every other app.
+  const text = `Join ${title && title !== 'Secret Santa' ? title : 'our Secret Santa'}! ${TG_TAIL}`;
   return sharePicker(link, text);
 }
 

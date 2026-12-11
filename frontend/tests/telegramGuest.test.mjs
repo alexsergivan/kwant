@@ -310,12 +310,12 @@ test('first name: trimmed, one line, at most 20 characters; anything else is no 
 test('share: /share/url with t.me/<bot>?startapp=<join code> and the invite line, each encoded once', () => {
   assert.equal(
     m.sharePath('kwantSantaBot', 'https://santa.kwant.si/p/k7xq2m', 'Office & Friends Santa'),
-    '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa%3A%20Office%20%26%20Friends%20Santa',
+    '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20Office%20%26%20Friends%20Santa!%20It%20opens%20right%20in%20Telegram%2C%20no%20sign-up.',
   );
-  assert.equal(m.sharePath('kwantSantaBot', '/p/k7xq2m', 'Secret Santa'), '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa');
+  assert.equal(m.sharePath('kwantSantaBot', '/p/k7xq2m', 'Secret Santa'), '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa!%20It%20opens%20right%20in%20Telegram%2C%20no%20sign-up.');
   const p = new URLSearchParams(m.sharePath('kwantSantaBot', 'https://santa.kwant.si/p/k7xq2m', 'Office Santa').split('?')[1]);
   assert.equal(p.get('url'), 'https://t.me/kwantSantaBot?startapp=k7xq2m');
-  assert.equal(p.get('text'), 'Join our Secret Santa: Office Santa');
+  assert.equal(p.get('text'), 'Join Office Santa! It opens right in Telegram, no sign-up.');
 });
 
 test('share: the organizer link never goes into Telegram; bad bots and bad codes give no Send in Telegram', () => {
@@ -372,7 +372,7 @@ test('card: in Telegram with a bot, Send in Telegram is the primary button; Copy
   assert.ok(send.classList.contains('pri'));
   assert.deepEqual(btns(el).filter((b) => b.classList.contains('pri')).map((b) => b.textContent), ['Send in Telegram'], 'one primary');
   send.click();
-  assert.deepEqual(opened, ['/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa%3A%20Office%20Santa']);
+  assert.deepEqual(opened, ['/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20Office%20Santa!%20It%20opens%20right%20in%20Telegram%2C%20no%20sign-up.']);
   assert.doesNotMatch(opened[0], /host/);
   btns(el).find((b) => b.textContent === 'Copy invite').click();
   await flush();

@@ -40,8 +40,5 @@ export interface SendOpts {
   label?: string;
 }
 
-/** The last line of every invite text. Telegram puts the link and the text in one message in an order we don't
- * control, so no text says "below" or "here" (design check, fix 4). "No sign-up" is true: a PIN is not an account. */
-
 /** What main.ts hands the bridge from the page's public `/info` (Lin's `telegram: {bot, link}`), when it answers. */
 export type TgInfo = Promise<unknown>;
