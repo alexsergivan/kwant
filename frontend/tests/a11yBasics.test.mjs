@@ -144,3 +144,14 @@ test('a long code block is its own focusable region, named "Code, N lines"', asy
   assert.equal(pre.getAttribute('role'), 'region');
   assert.equal(pre.getAttribute('aria-label'), 'Code, 40 lines');
 });
+
+// #1817: the composer textarea was named only by its title (axe label-title-only). It now carries
+// its own aria-label, the same "Message {chat}" the composer form uses.
+test('the composer textarea has its own accessible name, not only a title', async () => {
+  await mountApp();
+  const ta = q('textarea[data-composer]');
+  assert.ok(ta, 'the composer is on screen');
+  const label = ta.getAttribute('aria-label');
+  assert.ok(label && label.trim(), 'the composer has an accessible name of its own (not only title)');
+  assert.match(label, /^Message /, 'the name reads "Message {chat}"');
+});
