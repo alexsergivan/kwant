@@ -743,21 +743,24 @@ pub fn pick_member_hinted<'a>(
 /// [`pick_member_hinted`] without its shortcut for a lone bot: how well the message fits even the
 /// only one, as when a handed-back message has one other bot to go to.
 ///
-/// Who answers a message, without a model call. The first step that decides wins:
-/// 1. A bot @mentioned (one: it; several: the lead hands parts on) or named without the @.
-/// 2. Small talk ("thanks", "ok go ahead") carries on with the bot that spoke last.
-/// 3. A request to put a team together goes to the lead; a message like one the person already sent
-///    to a bot (a correction or a choice on a card) goes to that bot.
-/// 4. Role words ("css", "endpoint", "flaky"): one role's bot gets it; several roles, or two bots of
-///    one role nothing separates, go to the lead.
-/// 5. Words only one bot's name, title, persona or covers list has. A word several bots share counts
-///    for none, and a clear Laya guess beats words found only in a persona.
-/// 6. Nothing matched, or a tie: the bot that spoke last, else the lead, with a fit of 0 (a tie is
-///    0.45 with both bots as choices), so the caller can ask the person instead of guessing.
+/// Who answers a message, without a model call. The first step that decides wins; the labels match
+/// the step comments in the body:
+/// - 1: a bot @mentioned (one: it; several: the lead hands parts on) or named without the @.
+/// - 1b: small talk ("thanks", "ok go ahead") carries on with the bot that spoke last.
+/// - 2 and 2b: a request to put a team together goes to the lead; a message like one the person
+///   already sent to a bot (a correction or a choice on a card) goes to that bot.
+/// - 3: role words ("css", "endpoint", "flaky"): one role's bot gets it; several roles, or two bots
+///   of one role nothing separates, go to the lead.
+/// - 4: words only one bot's name, title, persona or covers list has. A word several bots share
+///   counts for none, and a clear Laya guess beats words found only in a persona.
+/// - 5: nothing matched, or a tie: the bot that spoke last, else the lead, with a fit of 0 (a tie is
+///   0.45 with both bots as choices), so the caller can ask the person instead of guessing. Small
+///   talk or a short follow-up ("and Berlin?") with no tie stays with the bot that spoke last at
+///   [`ROUTE_AT`].
 ///
 /// Edge cases: no members is `None`; a bot whose avoids list the message hits is left out of every
-/// step but 1 (the person named it); when everyone is left out, step 6 still picks the lead. An empty
-/// or symbols-only message matches nothing and lands in step 6. Laya never picks on its own: it saw
+/// step but 1 (the person named it); when everyone is left out, step 5 still picks the lead. An empty
+/// or symbols-only message matches nothing and lands in step 5. Laya never picks on its own: it saw
 /// only titles. [`Pick::fit`] against [`ROUTE_AT`] and [`ASK_FROM`] decides route, ask or general answer.
 #[allow(clippy::too_many_arguments)]
 pub fn pick_by_words<'a>(
