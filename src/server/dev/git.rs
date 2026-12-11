@@ -1074,6 +1074,13 @@ pub async fn linked_lock(dest: &Path) -> tokio::sync::OwnedMutexGuard<()> {
     lock(dest).await
 }
 
+/// [`linked_lock`] without waiting: `None` while an Add or Remove of `dest` holds it (the copy
+/// sweep leaves that folder alone).
+pub fn try_linked_lock(dest: &Path) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let m = locks().lock().unwrap().entry(dest.to_path_buf()).or_default().clone();
+    m.try_lock_owned().ok()
+}
+
 /// Deletes a linked copy, only if `dir` is directly inside `data_dir`'s `<dev>/<space>/linked`
 /// (never a person's folder); `true` when it was one and is gone.
 pub async fn remove_linked_clone(data_dir: &Path, space: &str, dir: &Path) -> bool {
