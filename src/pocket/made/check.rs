@@ -664,8 +664,10 @@ struct Seen {
 const GUARD_BINDING: &str = "__kwntCheckGuard";
 const GUARD_LISTEN: &str = r#"addEventListener("message",function(e){var d=e.data;if(e.source===window||e.origin!=="null"||!d||typeof d!=="object"||d.type!=="violation")return;try{__kwntCheckGuard(String(d.what).slice(0,60))}catch(x){}},true);"#;
 /// What the guard posts, as opposed to a CSP directive name (`script-src`, `connect-src`, …).
-const GUARD_WHATS: &[&str] =
-    &["password", "input", "frame", "guard", "designMode", "attachShadow", "setHTMLUnsafe", "parseHTMLUnsafe", "open", "write", "writeln", "createPolicy"];
+const GUARD_WHATS: &[&str] = &[
+    "password", "input", "frame", "guard", "designMode", "attachShadow", "setHTMLUnsafe", "parseHTMLUnsafe", "open", "write", "writeln",
+    "createPolicy", "link", "setHTML", "parseHTML", "execCommand",
+];
 const GUARD_KEEP: usize = 20;
 
 type Shared = Arc<StdMutex<Seen>>;
@@ -1451,7 +1453,10 @@ mod tests {
         let err = judge(&Seen { guard: vec!["attachShadow".into()], ..Seen::default() }, &Snapshot { stopped: true, ..ok_snap() }, &spec).unwrap_err();
         assert!(err.contains("may not use, so the page stopped it"), "{err}");
         // what the guard can post is all listed; a CSP directive name is not one of them
-        for w in ["password", "input", "frame", "guard", "designMode", "attachShadow", "setHTMLUnsafe", "parseHTMLUnsafe", "open", "write", "writeln", "createPolicy"] {
+        for w in [
+            "password", "input", "frame", "guard", "designMode", "attachShadow", "setHTMLUnsafe", "parseHTMLUnsafe", "open", "write", "writeln",
+            "createPolicy", "link", "setHTML", "parseHTML", "execCommand",
+        ] {
             assert!(GUARD_WHATS.contains(&w), "{w}");
             assert!(crate::pocket::made::versions::PRELUDE.contains(&format!("\"{w}\"")), "the prelude posts {w}");
         }
