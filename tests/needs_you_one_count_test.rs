@@ -366,5 +366,9 @@ async fn worked_later_needs_the_same_work_unless_the_failure_was_temporary() {
     let v = inbox(&app, "/api/inbox").await;
     let row = find(&v, &login).unwrap();
     assert_eq!((row["group"].as_str(), row["worked_later"]["kind"].as_str(), row["worked_later"]["id"].as_str()), (Some("finished"), Some("task"), Some(task.as_str())), "{row}");
-    assert_eq!(v["counts"]["needs_you"], 1, "the outward one only");
+    // The login failure left Needs you; decision A (0.12.6): its task, now in review, is a listed
+    // review row, so the pill counts the outward failure and that review
+    assert_eq!(find(&v, &task).unwrap()["group"], "to_review", "{v}");
+    assert_eq!((v["counts"]["failed_or_stuck"].as_i64(), v["counts"]["to_review"].as_i64()), (Some(1), Some(1)), "{}", v["counts"]);
+    assert_eq!(v["counts"]["needs_you"], 2, "the outward failure and the retried task's review: {}", v["counts"]);
 }
