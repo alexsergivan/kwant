@@ -118,7 +118,9 @@ test('a: clicking the chip opens the member list (the same one @ opens), keyboar
   const list = host.querySelector('#kw-mention-list');
   assert.ok(list, 'the member list is open');
   for (const n of ['Quant', 'Backtester', 'Builder']) assert.match(list.textContent, new RegExp(n));
-  assert.equal(field.getAttribute('aria-expanded'), 'true');
+  // a11y-pass (#1817): the field is a textbox (no aria-expanded); it points at the open list instead.
+  assert.equal(field.getAttribute('aria-controls'), 'kw-mention-list');
+  assert.equal(field.hasAttribute('aria-expanded'), false);
   assert.equal(host.querySelector('[data-answers-chip]').getAttribute('aria-expanded'), 'true');
   root.unmount();
   host.remove();
