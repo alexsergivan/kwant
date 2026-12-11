@@ -1090,10 +1090,11 @@ impl Database {
     pub async fn pocket_app_live_surfaces(&self, code: &str) -> Result<Option<LiveAppRow>, DbError> {
         Ok(sqlx::query_as(
             "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen, made_by IS ? AS imported, \
-             instr(substr(COALESCE(phone_doc, screen_doc, ''), 1, 4096), ?) = 0 AS no_hello \
+             instr(substr(COALESCE(phone_doc, screen_doc, ''), 1, ?), ?) = 0 AS no_hello \
              FROM pocket_app_versions WHERE pocket_code = ? AND state = 'live'",
         )
         .bind(crate::pocket::made::kits_api::IMPORTED_BY)
+        .bind(crate::pocket::made::versions::HELLO_WITHIN as i64)
         .bind(crate::pocket::made::versions::HELLO)
         .bind(code)
         .fetch_optional(&self.pool)
