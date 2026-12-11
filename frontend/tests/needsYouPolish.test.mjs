@@ -84,7 +84,8 @@ test('(3) exactly one aria-current="page": the lit channel, team or bot row in a
 });
 
 const inboxPage = (props) => new DOMParser().parseFromString(`<body>${m.renderToStaticMarkup(React.createElement(m.InboxPage, {
-  tab: 'new', onTab: noop, count: 1, newPage: null, loosePage: null, ...props,
+  // M1 (Mira, #1634): the new-items pill shows on the Needs you tab while Loose ends is open.
+  tab: 'loose', onTab: noop, count: 1, newPage: null, loosePage: null, ...props,
 }))}</body>`, 'text/html');
 const newCount = (d) => d.querySelector('[data-inbox-tab="new"] span.rounded-full');
 
