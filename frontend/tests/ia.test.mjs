@@ -258,12 +258,15 @@ test('Inbox has New and Loose ends tabs, with the badge on New', () => {
   assert.match(html, /role="tablist" aria-label="Needs you"/);
   assert.match(html, /data-inbox-tab="new"/);
   assert.match(html, /data-inbox-tab="loose"/);
-  // needs-you-one-count R2: New counts unread rows, said in the tab's label
-  assert.match(html, /aria-label="New, 3 unread"/);
-  assert.match(html, /data-new-count[^>]*>3</);
+  // M1 (Mira, #1634): the count pill shows on the Needs you tab only while Loose ends is open.
+  assert.doesNotMatch(html, /data-new-count/);
+  assert.doesNotMatch(html, /unread"/);
   assert.match(html, /NEW-PAGE/);
   assert.doesNotMatch(html, /LOOSE-PAGE/);
-  const loose = ui.inbox({ tab: 'loose', onTab: noop, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  const loose = ui.inbox({ tab: 'loose', onTab: noop, count: 3, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  // needs-you-one-count R2: unread rows only, said in the tab's label
+  assert.match(loose, /aria-label="Needs you, 3 unread"/);
+  assert.match(loose, /data-new-count[^>]*>3</);
   assert.match(loose, /LOOSE-PAGE/);
   assert.match(loose, /aria-selected="true"[^>]*data-inbox-tab="loose"|data-inbox-tab="loose"[^>]*aria-selected="true"|id="inbox-tab-loose" aria-selected="true"/);
   assert.doesNotMatch(loose, /Back to chats/, 'no back button on desktop');

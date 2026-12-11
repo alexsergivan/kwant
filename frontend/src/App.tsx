@@ -815,6 +815,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [factProposedSeq, setFactProposedSeq] = useState(0);
   const proposedFacts = useProposedFacts(space.id, factProposedSeq);
   const factsWaiting = proposedFacts.facts.length;
+  // M1 (Mira, #1634): each Needs you strip reports how many of its rows wait on the person; the page counts their sum.
+  const [prepushRows, setPrepushRows] = useState(0);
+  const [spendRows, setSpendRows] = useState(0);
+  const [goalRows, setGoalRows] = useState(0);
+  const [factRows, setFactRows] = useState(0);
+  const [budgetRows, setBudgetRows] = useState(0);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   // Unseen counts from the Inbox's first load (older servers); the Needs you number no longer reads them.
@@ -827,7 +834,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // needs-you-one-count R1: the one Needs you number (sidebar pill, phone tab, title, app badge), the same as the
   // page's "N waiting on you": counts.needs_you, else the Needs you rows, plus proposed facts. Never counts.badge,
   // which also counts the review backlog. With no Inbox list at all, what /api/away says waits.
-  const inboxCount = useMemo(() => needsYouTotal(inboxState.data, factsWaiting, awayWaiting + prepushWaiting), [inboxState.data, factsWaiting, awayWaiting, prepushWaiting]);
+  // R1 + M1 (#1634): the page counts every strip's rows (stripsWaiting, 0 while the page is closed), so the one number takes
+  // them while they are known and the facts and pushes it can always count otherwise.
+  const stripsNeeds = Math.max(factsWaiting + prepushWaiting, stripsWaiting);
+  const inboxCount = useMemo(() => needsYouTotal(inboxState.data, stripsNeeds, awayWaiting), [inboxState.data, stripsNeeds, awayWaiting]);
   // R2: the New tab counts unread rows only.
   const inboxUnread = useMemo(() => unreadRows(inboxState.data), [inboxState.data]);
   /** What waits on you right now (approvals, questions), for the phone Chats tab's Needs you. */
@@ -5182,7 +5192,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <InboxNew
       onOpen={openAwayItem}
       onCounts={setAwayCount}
-      extraNeeds={factsWaiting}
+      extraNeeds={stripsWaiting}
       onApprovalResolved={dropApproval}
       onOpenConnections={openConnections}
       onOpenTools={openToolsAt}
@@ -5196,19 +5206,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
       top={
         <>
-          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} />
-          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} />
+          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
+          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
           {missionBoard && (
             <GoalsNeedYou
               key={space.id}
+              onWaiting={setGoalRows}
               onOpen={(id) => {
                 showPage('board');
                 openGoalOnBoard(id);
               }}
             />
           )}
-          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} />
-          <BudgetNeedsYou onRaise={raiseBudget} />
+          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
+          <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
         </>
       }
     />
