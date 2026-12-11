@@ -4,7 +4,7 @@
 use axum::{extract::{Path, State, WebSocketUpgrade, ws::Message}, routing::get, Json, Router};
 use futures::StreamExt;
 use kwnt::{broker::PermissionBroker, config::Config, db::Database, router::LayaRouter, server::{create_router, AppState}, tools::ToolRunner};
-use kwnt::sandbox::service::{BROWSER_BUSY, BROWSER_BUSY_CODE};
+use kwnt::sandbox::service::{BrowserService, BROWSER_BUSY, BROWSER_BUSY_CODE, BROWSER_UNREACHABLE_VIEW};
 use serde_json::{json, Value};
 use std::{sync::{atomic::{AtomicUsize, Ordering}, Arc}, time::{Duration, Instant}};
 use tokio::{net::TcpListener, sync::Mutex};
@@ -21,11 +21,15 @@ struct Mock {
     commands: Arc<Mutex<Vec<Value>>>,
     contexts: Arc<AtomicUsize>,
     stall_until: Arc<std::sync::Mutex<Option<Instant>>>,
+    fail_once: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Mock {
     fn stalled(&self) -> bool { self.stall_until.lock().unwrap().is_some_and(|until| Instant::now() < until) }
     fn stall_for(&self, d: Duration) { *self.stall_until.lock().unwrap() = Some(Instant::now() + d); }
+    /// The next call to this method gets a DevTools error reply instead of its usual result (the
+    /// connection itself stays up, the way a real "no such context" refusal does): once only.
+    fn fail_once(&self, method: &str) { *self.fail_once.lock().unwrap() = Some(method.to_string()); }
     /// Holds a `/json` answer (or a socket opening) while stalled: longer than any client waits.
     async fn hang_while_stalled(&self) { if self.stalled() { tokio::time::sleep(Duration::from_secs(60)).await; } }
     async fn methods(&self) -> Vec<String> {
@@ -39,16 +43,38 @@ async fn cdp(State(mock): State<Mock>, Path(_id): Path<String>, ws: WebSocketUpg
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             let cmd: Value = serde_json::from_str(&text).unwrap();
             mock.commands.lock().await.push(cmd.clone());
+            // a forced one-off failure: the connection stays up, only this command errors
+            let forced = {
+                let mut guard = mock.fail_once.lock().unwrap();
+                if guard.as_deref() == cmd["method"].as_str() { *guard = None; true } else { false }
+            };
+            if forced {
+                let reply = json!({"id": cmd["id"], "error": {"code": -1, "message": "forced test failure"}});
+                if socket.send(Message::Text(reply.to_string())).await.is_err() { break; }
+                continue;
+            }
             // an overloaded browser reads the command and never gets round to answering it
             if mock.stalled() { continue; }
             let result = match cmd["method"].as_str().unwrap() {
                 "Target.createBrowserContext" => json!({"browserContextId": format!("context-{}", mock.contexts.fetch_add(1, Ordering::SeqCst))}),
                 "Target.createTarget" => {
                     let id = format!("page-{}", mock.contexts.load(Ordering::SeqCst));
-                    mock.targets.lock().await.push(json!({"targetId": id, "browserContextId": cmd["params"]["browserContextId"]}));
+                    mock.targets.lock().await.push(json!({"targetId": id, "type": "page", "browserContextId": cmd["params"]["browserContextId"]}));
                     json!({"targetId": id})
                 }
                 "Target.getTargets" => json!({"targetInfos": mock.targets.lock().await.clone()}),
+                // a closed/disposed target really leaves the browser's own list, so a second
+                // sweep (or a re-opened page) sees it gone, the way a real DevTools target does
+                "Target.closeTarget" => {
+                    let id = cmd["params"]["targetId"].as_str().unwrap_or_default().to_string();
+                    mock.targets.lock().await.retain(|t| t["targetId"] != id);
+                    json!({"success": true})
+                }
+                "Target.disposeBrowserContext" => {
+                    let context = cmd["params"]["browserContextId"].as_str().unwrap_or_default().to_string();
+                    mock.targets.lock().await.retain(|t| t["browserContextId"] != context);
+                    json!({})
+                }
                 "Browser.getVersion" => json!({"product": "HeadlessChrome/156"}),
                 "Runtime.evaluate" => json!({"result": {"value": {"url": "https://example.com/", "title": "Example"}}}),
                 "Page.captureScreenshot" => json!({"data": "aGVsbG8="}),
@@ -155,7 +181,7 @@ async fn a_browser_that_stays_stalled_is_reported_busy_and_retryable() {
 }
 
 #[tokio::test]
-async fn a_browser_that_is_not_there_gets_the_docker_text_at_once() {
+async fn a_browser_that_is_not_there_is_reported_at_once() {
     // a port nothing listens on: connection refused. The socket stays bound (never listening) for
     // the whole test, so no parallel test's server is given this port; a freed port could go to a
     // stalled mock browser, which turned "not there" into "overloaded" after 40 s (#649 CI)
@@ -169,9 +195,21 @@ async fn a_browser_that_is_not_there_gets_the_docker_text_at_once() {
     assert_eq!(status, 503);
     let error = body["error"].as_str().unwrap();
     assert_ne!(error, BROWSER_BUSY);
+    // the person's screen gets the calm view text, never a bot's "retry this step... end your
+    // turn" (#1853 design check D1)
+    assert_eq!(error, BROWSER_UNREACHABLE_VIEW, "{body}");
+    assert!(!error.contains("end your turn") && !error.contains("not yours to fix"), "{body}");
     // No route code: only the status's own (14d), and nothing says retry
     assert!(body["code"] == "server_error" && body.get("retryable").is_none(), "{body}");
     assert!(started.elapsed() < Duration::from_secs(5), "a refused connection isn't retried for 45 s");
+
+    // the status endpoint gives the person the same calm text, not the bot-facing one
+    let (status, body) = api_get(port, &format!("/api/sandbox/{id}/status")).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["is_running"], false);
+    let error = body["error"].as_str().unwrap();
+    assert_eq!(error, BROWSER_UNREACHABLE_VIEW, "{body}");
+    assert!(!error.contains("end your turn"), "{body}");
 
     app_task.abort();
     drop(refusing);
@@ -195,6 +233,78 @@ async fn a_held_refusing_port_refuses_and_cannot_be_taken() {
     // a server binding the same port (tokio's TcpListener sets SO_REUSEADDR) is refused
     assert!(TcpListener::bind(addr).await.is_err(), "the port is held for the whole test");
     drop(refusing);
+}
+
+/// browser-outage-self-heals: pages and contexts left by an earlier kwnt process (a redeploy,
+/// a crash) pile up in a sidecar kwnt doesn't own the lifecycle of, until the pids limit is hit
+/// (Dec 7 incident). The next kwnt process must close what it doesn't recognize and keep what
+/// it does, so sign-ins on a kept team page survive the restart.
+#[tokio::test]
+async fn an_earlier_kwnts_orphan_pages_are_closed_when_a_new_one_starts() {
+    let (mock, cdp_task) = mock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let endpoint = format!("http://127.0.0.1:{}", mock.port);
+    let workspace = tmp.path().join("workspace");
+
+    // the earlier process opens its team's page (kept across a restart: `disposeOnDetach: false`)
+    let earlier = BrowserService::new(tmp.path().into(), Some(endpoint.clone()));
+    earlier.session("team-1", &workspace).await.expect("the team page opens");
+    assert_eq!(mock.targets.lock().await.len(), 1, "one page open so far");
+
+    // a page nothing now references: an even earlier crash, or a team whose session entry didn't
+    // survive. Still open, because kwnt doesn't own the external sidecar's lifecycle
+    mock.targets.lock().await.push(json!({"targetId": "stray-page", "type": "page", "browserContextId": "stray-context"}));
+
+    // the process ends; a new one starts against the same sidecar and sessions file
+    drop(earlier);
+    let restarted = BrowserService::new(tmp.path().into(), Some(endpoint));
+    let closed = restarted.close_orphans().await;
+    assert_eq!(closed, 1, "only the stray page, never the kept team page");
+
+    let remaining = mock.targets.lock().await.clone();
+    assert_eq!(remaining.len(), 1, "{remaining:?}");
+    assert!(remaining.iter().all(|t| t["targetId"] != "stray-page"), "the stray page is gone: {remaining:?}");
+    assert!(remaining.iter().all(|t| t["browserContextId"] != "stray-context"), "its context went with it: {remaining:?}");
+
+    // sign-ins survive: the kept team page reopens as the same one, no fresh context
+    let contexts_before = mock.contexts.load(Ordering::SeqCst);
+    restarted.session("team-1", &workspace).await.expect("the kept session still opens");
+    assert_eq!(mock.contexts.load(Ordering::SeqCst), contexts_before, "no new context for the kept session");
+
+    // a second sweep (the idle sweep calling this again) finds nothing left to close
+    assert_eq!(restarted.close_orphans().await, 0);
+
+    cdp_task.abort();
+}
+
+/// browser-outage-self-heals: pressing Restart must still reconnect even when cleaning up the old
+/// session fails. Before the fix, `restart_sandbox` gave up as soon as that cleanup call errored,
+/// aborting the request before ever dialing a fresh connection - the one thing Restart is for.
+#[tokio::test]
+async fn restart_redials_even_when_the_old_session_cannot_be_cleaned_up() {
+    let (mock, cdp_task) = mock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let (_state, id, port, app_task) = server(format!("http://127.0.0.1:{}", mock.port), &tmp).await;
+
+    // the team's page is open, so restarting has an old session to clean up
+    let (status, _) = api_get(port, &format!("/api/sandbox/{id}/screenshot")).await;
+    assert_eq!(status, 200);
+
+    // the sidecar refuses to dispose the old context (a stale target, a protocol hiccup)
+    mock.fail_once("Target.disposeBrowserContext");
+    let response = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/api/sandbox/{id}/restart"))
+        .send().await.unwrap();
+    assert_eq!(response.status(), 200, "a cleanup failure must not stop the restart from re-dialing");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["is_running"], true, "{body}");
+
+    // the fresh connection actually works: the next step gets a real answer, not a stuck one
+    let (status, _) = api_get(port, &format!("/api/sandbox/{id}/screenshot")).await;
+    assert_eq!(status, 200, "the reconnect must really work, not just report success");
+
+    app_task.abort();
+    cdp_task.abort();
 }
 
 #[tokio::test]
