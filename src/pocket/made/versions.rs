@@ -78,6 +78,15 @@ pub const POCKET_CSS_SHA256: &str = "wRYGgOsZBVhyqVo9OvtlSLECNiMk7CQ4NF1fPNzeBIc
 ///   "off". The guard calls only DOM methods it took before any app code ran, so an app that
 ///   rewrites a prototype can't blind it. If the guard can't be set up, the prelude posts
 ///   `"guard"` and gives the app no `kwant` (fails closed).
+/// - The link guard (made-link-guard, security-review.md section 6 "Prerender request"): a `<link>`
+///   made by script can prerender, prefetch or preconnect to any host, so `createElement`,
+///   `createElementNS`, `DOMImplementation.createDocument` (a second document's root) and
+///   `customElements.define` with `extends` throw and post `"link"` for the local name `link`
+///   (trimmed, any case, the part after a `:` too). Each is locked (non-writable,
+///   non-configurable) and reads its argument once. The HTML parser can't make one either: the
+///   lint refuses `<link>` in markup (M1), Trusted Types (`require-trusted-types-for`, with
+///   `createPolicy` off) refuses `innerHTML` and the like, and `setHTML`, `Document.parseHTML` and
+///   `execCommand` throw. With none made, there is no link to clone or import.
 /// - Its last statement posts `{type:"hello"}` ([`HELLO`]).
 ///
 /// There is no timer and nothing is posted again: the page posts each state once.
@@ -100,7 +109,15 @@ new MutationObserver(scan).observe(D,{childList:true,subtree:true,attributes:tru
 w.addEventListener("beforeinput",function(e){var t=tg(e);if(!okIn(T(t,ty))&&T(t,tt)!=="textarea"){pd(e);V("input")}},true);
 function no(o,k){if(o)O.defineProperty(o,k,{value:function(){V(k);throw new TypeError(k+" is off in pocket apps")},writable:false,configurable:false})}
 no(E,"attachShadow");no(E,"setHTMLUnsafe");no(w.ShadowRoot&&ShadowRoot.prototype,"setHTMLUnsafe");no(Document,"parseHTMLUnsafe");no(Document.prototype,"open");no(Document.prototype,"write");no(Document.prototype,"writeln");
-no(w.TrustedTypePolicyFactory&&TrustedTypePolicyFactory.prototype,"createPolicy");O.defineProperty(Document.prototype,"designMode",{get:function(){return"off"},set:function(){V("designMode")},configurable:false})
+no(w.TrustedTypePolicyFactory&&TrustedTypePolicyFactory.prototype,"createPolicy");O.defineProperty(Document.prototype,"designMode",{get:function(){return"off"},set:function(){V("designMode")},configurable:false});
+no(E,"setHTML");no(w.ShadowRoot&&ShadowRoot.prototype,"setHTML");no(Document,"parseHTML");no(Document.prototype,"execCommand");
+var DP=Document.prototype,DI=DOMImplementation.prototype,CR=w.CustomElementRegistry&&CustomElementRegistry.prototype,sl=U(String.prototype.slice),ce=U(DP.createElement),cn=U(DP.createElementNS),cd=U(DI.createDocument),df=CR&&U(CR.define);
+function lk(s){s=lo(tr(s));var k=ix(s,":");if((k<0?s:sl(s,k+1))==="link"){V("link");throw new TypeError("link elements are off in pocket apps")}return s}
+function lock(o,k,f){O.defineProperty(o,k,{value:f,writable:false,configurable:false})}
+lock(DP,"createElement",function createElement(n,o){var s=""+n;lk(s);return ce(this,s,o)});
+lock(DP,"createElementNS",function createElementNS(ns,n,o){var s=""+n;lk(s);return cn(this,ns,s,o)});
+lock(DI,"createDocument",function createDocument(ns,n,t){var s=n===null?"":""+n;lk(s);return cd(this,ns,s,t)});
+if(CR)lock(CR,"define",function define(n,c,o){var e=o==null?undefined:o["extends"];if(e!==undefined){e=""+e;lk(e)}return df(this,n,c,e===undefined?undefined:{"extends":e})})
 }catch(x){V("guard");return}
 O.defineProperty(w,"kwant",{value:O.freeze({
 onState:function(fn){if(typeof fn!=="function")return;fns.push(fn);if(has)fn(last)},
@@ -112,6 +129,11 @@ P.postMessage({type:"hello"},"*")})();"#;
 /// and an app that never says it is a document that didn't load. Versions made before it never
 /// say it: their `view.app` has `"no_hello": true` (`crate::pocket::app_json`).
 pub const HELLO: &str = r#"P.postMessage({type:"hello"},"*")"#;
+
+/// How far into a stored document `pocket_app_live_surfaces` looks for [`HELLO`] (its `no_hello`).
+/// The hello ends the prelude, so this must cover the document's head plus the whole [`PRELUDE`]
+/// (4142 bytes with the link guard, over the 4096 #1644 started with); the tests hold that.
+pub const HELLO_WITHIN: usize = 8192;
 
 /// Where an app document is shown: a guest's phone or the big screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,8 +578,8 @@ mod tests {
         assert!(PRELUDE.contains("delete w[k]") && PRELUDE.contains("\"RTCPeerConnection\""));
         // (c) the hello is the prelude's last statement, so it comes before anything the app's own script posts
         assert!(PRELUDE.ends_with(&format!("{HELLO}}})();")), "{PRELUDE}");
-        // (d) the live-version query looks for it in the first 4096 characters of a document
-        assert!(PRELUDE.len() + 120 < 4096);
+        // (d) the live-version query looks for it in the first HELLO_WITHIN characters of a document
+        assert!(PRELUDE.len() + 120 < HELLO_WITHIN);
     }
 
     #[test]
@@ -589,6 +611,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_prelude_refuses_link_elements_made_by_script() {
+        // made-link-guard (security-review.md section 6 "Prerender request"): every way a script gets
+        // a <link> element throws before the app runs, and can't be put back
+        let g = &PRELUDE[PRELUDE.find("try{var D=document").unwrap()..PRELUDE.find("}catch(x){V(\"guard\")").unwrap()];
+        assert!(g.contains("function lk(s){s=lo(tr(s));var k=ix(s,\":\");if((k<0?s:sl(s,k+1))===\"link\"){V(\"link\");throw new TypeError("));
+        assert!(g.contains("function lock(o,k,f){O.defineProperty(o,k,{value:f,writable:false,configurable:false})}"));
+        for k in [
+            "lock(DP,\"createElement\",function createElement(n,o){var s=\"\"+n;lk(s);return ce(this,s,o)})",
+            "lock(DP,\"createElementNS\",function createElementNS(ns,n,o){var s=\"\"+n;lk(s);return cn(this,ns,s,o)})",
+            "lock(DI,\"createDocument\",function createDocument(ns,n,t){var s=n===null?\"\":\"\"+n;lk(s);return cd(this,ns,s,t)})",
+            "if(CR)lock(CR,\"define\",function define(n,c,o){var e=o==null?undefined:o[\"extends\"];if(e!==undefined){e=\"\"+e;lk(e)}",
+            // the originals are taken before app code, and called without Function.prototype.call/apply
+            "ce=U(DP.createElement),cn=U(DP.createElementNS),cd=U(DI.createDocument),df=CR&&U(CR.define)",
+            // the parser routes Trusted Types doesn't cover (Chrome 156 kept a sanitizer-allowed <link>)
+            "no(E,\"setHTML\")",
+            "no(w.ShadowRoot&&ShadowRoot.prototype,\"setHTML\")",
+            "no(Document,\"parseHTML\")",
+            "no(Document.prototype,\"execCommand\")",
+        ] {
+            assert!(g.contains(k), "{k}");
+        }
+        assert!(!g.contains(".apply(") && !g.contains(".call(") && !g.contains(".slice("));
+        // the CSP that makes innerHTML and friends refuse plain strings, which the guard leans on
+        let h = Hashes { prelude: "p".into(), pocket_css: "c".into(), app_css: "a".into(), app_js: "j".into() };
+        assert!(csp(&h).ends_with("require-trusted-types-for 'script'"));
+    }
+
     fn screen() -> Screen {
         Screen { html: "<main class=\"stack\"><h1>Hi</h1></main>".into(), css: ".x{color:red}".into(), js: "kwant.onState(function(s){})".into() }
     }
@@ -598,8 +648,8 @@ mod tests {
         let (doc, h) = document(Surface::Screen, &screen()).unwrap();
         assert!(doc.starts_with("<!doctype html><html data-surface=\"screen\"><head><meta charset=\"utf-8\"><script>"));
         let at = |part: &str| doc.find(part).unwrap();
-        // The db reads the hello from the first 4096 characters (pocket_app_live_surfaces' no_hello).
-        assert!(at(HELLO) + HELLO.len() <= 4096);
+        // The db reads the hello from the first HELLO_WITHIN characters (pocket_app_live_surfaces' no_hello).
+        assert!(at(HELLO) + HELLO.len() <= HELLO_WITHIN);
         assert!(at(PRELUDE) < at(POCKET_CSS) && at(POCKET_CSS) < at(".x{color:red}") && at(".x{color:red}") < at("<main") && at("<main") < at("kwant.onState(function(s)"));
         assert_eq!(h.app_js, sha256_b64("kwant.onState(function(s){})"));
         assert_eq!(h.pocket_css, POCKET_CSS_SHA256);

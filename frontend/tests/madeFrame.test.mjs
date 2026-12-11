@@ -10,7 +10,7 @@ import { JSDOM } from 'jsdom';
 import { readFileSync } from 'node:fs';
 import { loadBundled } from './bundle.mjs';
 import { CSP } from '../guest/fake/views.mjs';
-import { appDocument, serveApp, PRELUDE, HELLO } from '../guest/fake/made-app.mjs';
+import { appDocument, serveApp, PRELUDE, HELLO, HELLO_WITHIN } from '../guest/fake/made-app.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/p/made-custom' });
 for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'SVGElement', 'MessageEvent']) {
@@ -225,6 +225,7 @@ test('fake app document: the prelude ends with the hello; an old one has none', 
   assert.equal(HELLO, 'P.postMessage({type:"hello"},"*")');
   const now = appDocument('phone').doc;
   const old = appDocument('phone', undefined, { old: true }).doc;
-  assert.ok(now.indexOf(HELLO) > 0 && now.indexOf(HELLO) < 4096, 'in the head the server looks at');
+  assert.ok(HELLO_WITHIN >= 4096, `${HELLO_WITHIN}`);
+  assert.ok(now.indexOf(HELLO) > 0 && now.indexOf(HELLO) + HELLO.length <= HELLO_WITHIN, 'in the head the server looks at');
   assert.ok(!old.includes(HELLO));
 });
