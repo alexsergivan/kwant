@@ -36,6 +36,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = false;
 // The fake microphone and recorder.
 const mic = { refuse: null, streams: 0, stopped: 0 };
 class FakeRecorder {
+  static isTypeSupported = () => true;
   constructor(stream) {
     this.stream = stream;
     this.state = 'inactive';
@@ -644,9 +645,9 @@ test('wavBlob: a 16 kHz mono 16-bit file with the right lengths', async () => {
   assert.deepEqual([44, 46, 48].map((at) => v.getInt16(at, true)), [1, -1, 2]);
 });
 
-test('Whisper on kwant’s computer: the words show while speaking, and the whole recording’s text lands in the box', async () => {
-  reset();
-  let port;
+// The sound itself, tapped with Web Audio: `tap.port` is the worklet's.
+const tap = { port: null };
+function fakeAudio() {
   const node = { connect: (n) => n };
   dom.window.AudioContext = class {
     audioWorklet = { addModule: async () => {} };
@@ -656,16 +657,41 @@ test('Whisper on kwant’s computer: the words show while speaking, and the whol
     close = async () => {};
   };
   globalThis.AudioWorkletNode = class {
-    port = (port = {});
+    port = (tap.port = {});
     connect = (n) => n;
   };
+}
+
+test('A recorder that supports no format (the Linux app): OpenAI gets the plain sound, with no words while speaking', async () => {
+  reset();
+  fakeAudio();
+  FakeRecorder.isTypeSupported = () => false;
+  server.get.spc_norec2 = { available: true, source: 'openai', why: null };
+  const v = ui.mount(props({ spaceId: 'spc_norec2' }));
+  await settle();
+  click(micBtn(v.host));
+  await settle();
+  for (let i = 0; i < 20; i++) tap.port.onmessage({ data: new Int16Array(1600) });
+  server.answers.push([200, { text: 'Book a table.', source: 'openai' }]);
+  click(micBtn(v.host));
+  await settle();
+  assert.deepEqual(server.posts.map((p) => [p.type, p.body.size]), [['audio/wav', 44 + 20 * 3200]]);
+  assert.equal($(v.host, 'textarea[data-composer]').value, 'Book a table.');
+  v.unmount();
+  FakeRecorder.isTypeSupported = () => true;
+  delete dom.window.AudioContext;
+});
+
+test('Whisper on kwant’s computer: the words show while speaking, and the whole recording’s text lands in the box', async () => {
+  reset();
+  fakeAudio();
   server.get.spc_w = { available: true, source: 'local', why: null };
   const v = ui.mount(props({ spaceId: 'spc_w' }));
   await settle();
   click(micBtn(v.host));
   await settle();
   server.answers.push([200, { text: 'prenota un', source: 'local' }]);
-  for (let i = 0; i < 200; i++) port.onmessage({ data: new Int16Array(1600) });
+  for (let i = 0; i < 200; i++) tap.port.onmessage({ data: new Int16Array(1600) });
   for (const until = Date.now() + 5000; !$(v.host, '[data-dictation-heard]') && Date.now() < until; ) await settle(1);
   assert.equal($(v.host, '[data-dictation-heard]')?.textContent, '… prenota un');
   assert.equal($(v.host, 'textarea[data-composer]').value, '', 'nothing lands in the box yet');

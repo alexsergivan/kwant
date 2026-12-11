@@ -188,7 +188,8 @@ and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the
 or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
   split {\"collection\": c}: shared costs. Usually remix the split kit instead; use this only inside a bigger custom app. c has write \
 server, read everyone and the fields \"amount\" (money), \"paid_by\" (people, max 1), \"split\" (people) and optionally \"what\" (text). \
-Guests send split_add {amount, split, paid_by?, what?, id?} and settle {from, to, cents}; kwant works out every share, balance and \
+Guests send split_add {amount, split, paid_by?, what?, id?}, settle {from, to, cents} and undo_paid {payment_id} (whoever marked a \
+payment, or the host, takes it back; s.view.money.payments[i].mine is true where this viewer may); kwant works out every share, balance and \
 who pays whom (s.view.money), and nobody pays through kwant.
 - secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec. \
 The check can't spot a secret shorter than 4 letters or digits, so take extra care with those.
@@ -200,14 +201,17 @@ in the chat, the person has no button for the remote or the big screen, so never
 1 to 12 blocks each:
   say {\"type\": \"say\", \"text\": \"<up to 280>\"} or {\"type\": \"say\", \"from\": \"step\", \"size\": \"big\"}
   form {\"type\": \"form\", \"into\": c, \"fields\": [{\"name\": f, \"label\": \"<shown>\"}], \"submit\": \"<button>\", \
-\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice \
-or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs its field \
+\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice, \
+bool, money or people fields. A split_add form has \"action\": \"split_add\", goes on the phone, fills the split collection and leaves \
+out \"paid_by\" (the guest who adds a cost paid it). An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs its field \
 \"text\", plus \"q\" when that collection has one, so a guest can pick which item they answer.
   list {\"type\": \"list\", \"from\": c, \"show\": [1 to 3 fields], \"label\": \"<heading>\", \"empty\": \"<line>\", \"take_back\": true}
   board {\"type\": \"board\", \"from\": <the vote's collection>, \"show\": f, \"vote\": <the vote's collection again>, \"label\": \"<heading>\"}: \
 the options and the votes.
   timer {\"type\": \"timer\"}, scores {\"type\": \"scores\", \"top\": 10}, turn {\"type\": \"turn\"}, reveal {\"type\": \"reveal\", \
 \"secret\": <group>, \"show\": \"text\", \"hidden\": \"<line until then>\"}
+  money {\"type\": \"money\", \"label\": \"<heading>\"} (needs split): the total and everyone's balance; on the phone also who pays whom \
+with Mark paid on the guest's own lines, and Undo on payments they marked. The big screen shows the total and balances only.
   Every text is plain words: no links, no code, and never \"kwant\", \"made by\" or \"never type\" (kwant shows who made the app itself).
 Example, \"a shelf where everyone adds a book and votes for the next read\":
 {\"format\": \"made/1\", \"title\": \"Book swap shelf\", \"collections\": {\"shelf\": {\"read\": \"everyone\", \"write\": \
@@ -227,7 +231,7 @@ or imports of its own, no position: fixed, no z-index above 10, and motion only 
   kwant.onState(function (s) { draw(s); });           // called with every new state, first call right after load
   kwant.act('vote', { collection: 'picks', value: id }); // phone only; fire and forget
   s.view has collections[name].rows/count/locked/tally, players[{id,name,avatar}], step, timer, turn, scores and revealed; \
-s.faces[id] is a player's face. Guest actions are put, take_back, answer, vote, split_add and settle. Put guests' words in only through textContent, \
+s.faces[id] is a player's face. Guest actions are put, take_back, answer, vote, split_add, settle and undo_paid. Put guests' words in only through textContent, \
 value, alt or aria-*, build with document.createElement and replaceChildren(), and wire events only with addEventListener. No \
 fetch, storage, innerHTML, .style, eval, a timer given a string, location, parent, top or alert (a variable named top is refused too, so \
 call it something else, like best).
@@ -1000,7 +1004,7 @@ mod tests {
         for ty in crate::pocket::made::spec::TYPES {
             assert!(RULES.contains(&format!("{{\"type\": \"{ty}\"")), "field type {ty} in {RULES}");
         }
-        for a in ["split {", "split_add {", "settle {"] {
+        for a in ["split {", "split_add {", "settle {", "undo_paid {", "undo_paid."] {
             assert!(RULES.contains(a), "{a} in {RULES}");
         }
         assert!(!RULES.contains("can't make a custom app"), "{RULES}");

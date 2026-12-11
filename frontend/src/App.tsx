@@ -101,7 +101,8 @@ import { channelBotIds, channelSubtitle } from './channels';
 import { ManageTeamModal } from './components/ManageTeamModal';
 import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
-import { Toasts, Toast } from './components/Toasts';
+import { showToast, type ToastTone } from './toastStore';
+import { plainError, type PlainContext } from './plainWords';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
 import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
@@ -185,6 +186,7 @@ import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApprova
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL } from './chatsTab';
+import { cardLines } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -643,7 +645,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // cache, which live updates keep current underneath.
   const [historyWindow, setHistoryWindow] = useState<{ ctx: string; messages: ChatMessage[] } | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [toasts, setToasts] = useState<Toast[]>([]);
   const [switchNotes, setSwitchNotes] = useState<SwitchNote[]>([]);
   const switchLogRef = useRef(createOutageLog());
   // What fills the main pane instead of a chat: the Inbox (New or Loose ends), the Mission board
@@ -813,6 +814,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [factProposedSeq, setFactProposedSeq] = useState(0);
   const proposedFacts = useProposedFacts(space.id, factProposedSeq);
   const factsWaiting = proposedFacts.facts.length;
+  // M1 (Mira, #1634): each Needs you strip reports how many of its rows wait on the person; the page counts their sum.
+  const [prepushRows, setPrepushRows] = useState(0);
+  const [spendRows, setSpendRows] = useState(0);
+  const [goalRows, setGoalRows] = useState(0);
+  const [factRows, setFactRows] = useState(0);
+  const [budgetRows, setBudgetRows] = useState(0);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   const [awayCount, setAwayCount] = useState(0);
@@ -905,9 +913,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }, () => undefined);
     }, delay);
   };
-  const toastIdRef = useRef(0);
   const applyReactionRef = useRef<((id: string, reaction: Reaction | null) => void) | null>(null);
-  const dismissToast = useCallback((id: number) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
   // Set each render once the select handlers exist; the SSE handler and notification clicks go through it.
   // Opens a bot's settings on the Skills tab (set once the bots are known).
   const openSkillsRef = useRef<(kwantId: string) => void>(() => undefined);
@@ -940,7 +946,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     if (!document.hidden && (TOAST_KINDS as string[]).includes(n.kind)) {
       if (n.kind !== 'routine_failed' && n.kind !== 'skill_proposed' && n.kind !== 'automation_suggested' && n.kind !== 'tier_proposed' && n.kind !== 'fact_disputed' && n.kind !== 'fact_proposed' && openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id))) return;
-      const id = ++toastIdRef.current;
       const action =
         n.kind === 'routine_failed'
           ? failedRoutineToastAction(() => void openFailedRoutineRef.current(n))
@@ -959,7 +964,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               : n.kind === 'human_step'
                 ? { label: 'Open', onClick: () => openHumanStepRef.current(n.kwant_id) || openPlaceRef.current(n) }
                 : { label: 'Open', onClick: () => openPlaceRef.current(n) };
-      setToasts((prev) => [...prev.slice(-2), { id, title: n.title, detail: n.body, action }]);
+      showToast({ tone: n.kind === 'routine_failed' ? 'bad' : 'news', title: n.title, detail: n.body, action });
       if (n.kind !== 'routine_failed') playSfx('alert');
       return;
     }
@@ -1182,7 +1187,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       setMessages(next);
       return next[0]?.id !== first.id;
     } catch {
-      if (openCtxRef.current === ctx) pushToast('Could not load earlier messages.');
+      if (openCtxRef.current === ctx) pushToast('Couldn’t load earlier messages.', undefined, 'bad', 'load-earlier');
       return false;
     } finally {
       olderLoadingRef.current = null;
@@ -2298,7 +2303,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     } catch (err) {
       console.error('Failed cancelling chat/discussion:', err);
-      pushToast('Could not stop the reply.', err instanceof Error ? err.message : undefined);
+      failToast(err, { what: 'stop the reply' }, 'stop-reply');
       return;
     }
     if (ctx === streamingContextIdRef.current) {
@@ -2456,7 +2461,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const rest = (messagesCacheRef.current[targetId] || []).filter((m) => m.id !== tempId);
       messagesCacheRef.current[targetId] = rest;
       if (openCtxRef.current === targetId) setMessages(rest);
-      pushToast('Message not sent.', err instanceof Error ? err.message : undefined);
+      failToast(err, { what: 'send your message' }, 'send');
       if (turnsIn(turnsRef.current, targetId).length === 0) clearLive(targetId);
       if (streamingContextIdRef.current === targetId) {
         setRoutingState(null);
@@ -2510,8 +2515,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           haptic('warning');
           const b = body as { code?: unknown; error?: unknown };
           // 22f: `without_backup` refused (a destructive step, a known database change, or a card from before 22f).
-          if (b.code === 'backup_required' && typeof b.error === 'string' && b.error) pushToast('Needs a fresh backup', b.error);
-          else pushToast('Needs a fresh backup', 'This step needs a backup from the last 10 minutes. Take one on the card, then Allow.');
+          if (b.code === 'backup_required' && typeof b.error === 'string' && b.error) pushToast('Needs a fresh backup', b.error, 'warn', 'backup-required');
+          else pushToast('Needs a fresh backup', 'This step needs a backup from the last 10 minutes. Take one on the card, then Allow.', 'warn', 'backup-required');
           return;
         }
       }
@@ -2524,7 +2529,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         // 33a: Allow once leaves "✓ You allowed once" in the chat, as Telegram's Allow once does.
         // deny-row-stays: a Deny leaves "✕ You said no", with the Say-why words that were sent.
         if (res.ok) setSettledApprovals((prev) => keepDenied(keepAllowedOnce(prev, card, decision), card, decision, resolveBody(decision, opts).reason));
-        if (!res.ok) pushToast('This request expired', 'The bot is no longer waiting for this answer.');
+        if (!res.ok) pushToast('This request expired', 'The bot is no longer waiting for this answer.', 'info');
         else if (card?.waiting && decision !== 'deny') {
           const bot = typeof card.details.kwant_name === 'string' ? card.details.kwant_name : null;
           const text = lateAnswerText(await res.json().catch(() => null), bot);
@@ -2533,15 +2538,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         refreshAwayCount(300);
       } else if (res.status === 401) {
         // Person-only: the token dialog is open; the card stays so the person can answer again.
-        pushToast('Enter your access token', 'Answering approval cards needs your token. Then answer the card again.');
+        pushToast('Enter your access token', 'Answering approval cards needs your token. Then answer the card again.', 'bad', 'answer-card');
       } else {
         haptic('warning');
-        pushToast("Couldn't send your answer", `Request failed (HTTP ${res.status}). Try again.`);
+        pushToast('Couldn’t send your answer.', res.status === 503 ? 'kwant is restarting. Answer the card again in a moment.' : 'kwant hit an error. Answer the card again.', 'bad', 'answer-card');
       }
     } catch (err) {
       console.error('Failed resolving approval:', err);
       haptic('warning');
-      pushToast("Couldn't send your answer", 'Check the connection and try again.');
+      pushToast('Couldn’t send your answer.', 'kwant didn’t answer. Check the connection.', 'bad', 'answer-card');
     }
   };
 
@@ -2669,9 +2674,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (k) openAgentSettings(k, 'skills');
   };
 
-  const pushToast = (title: string, detail?: string) => {
-    const id = ++toastIdRef.current;
-    setToasts((prev) => [...prev.slice(-2), { id, title, detail }]);
+  /** A toast in the one host (toastStore). Only for things that aren't on screen; a failure gets tone `bad` and its
+   *  words from plainError, never raw server text. */
+  const pushToast = (title: string, detail?: string, tone: ToastTone = 'info', key?: string) => {
+    showToast({ title, detail, tone, key });
+  };
+  /** A failure toast in plain words (plainWords.ts); the raw server text never shows in a toast. */
+  const failToast = (err: unknown, ctx: PlainContext, key: string) => {
+    const p = plainError(err, { ...ctx, surface: 'toast' });
+    if (p.raw) console.warn(`[${key}]`, p.raw);
+    pushToast(p.head, p.why, p.tone, key);
   };
 
   /** Sets one message's reaction wherever it is shown: every cached chat and the open history window. */
@@ -3006,7 +3018,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
       if (archived && openThreadId === t.id) {
         setOpenThreadId(null);
-        pushToast(`Archived “${t.title}”`, 'Find it under Archived in the conversation list.');
+        pushToast(`Archived “${t.title}”`, 'Find it under Archived in the conversation list.', 'ok');
       }
     } catch (err) {
       return `Couldn't ${archived ? 'archive' : 'unarchive'} it: ${errText(err)}`;
@@ -3479,7 +3491,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       setHistoryWindow({ ctx, messages: older });
       setHighlightMessageId(hit.message_id);
     } catch {
-      pushToast(`Could not load that ${what}.`);
+      pushToast(`Couldn’t load that ${what}.`, undefined, 'bad');
     }
   };
 
@@ -3918,7 +3930,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     } catch (err) {
       console.error('Failed updating team members:', err);
       setTeams(previous);
-      pushToast("Couldn't change the team.", err instanceof Error ? err.message : undefined);
+      failToast(err, { what: 'change the team' }, 'team-change');
     }
   };
 
@@ -4003,7 +4015,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
-      ? `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
+      ? kwantsFailed
+        ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
+        : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam
         ? currentTeam.description || `A team in ${space.name}`
         : // #1805 / D2: a channel is never called a team; what it's for lives in its home
@@ -4600,7 +4614,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     // The space header counts bots too.
     onSpacesChangedRef.current();
-    pushToast(gone ? `Deleted ${gone.name}.` : 'Bot deleted.');
+    pushToast(gone ? `Deleted ${gone.name}.` : 'Bot deleted.', undefined, 'ok');
   };
 
   const viewingHistory = !!historyWindow && historyWindow.ctx === openCtx;
@@ -4698,7 +4712,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       discussionState.teamId === selectedTeamId ||
       (isChannel && currentTeam && discussionState.teamId === currentTeam.id));
 
-  const needsSetup = loaded && kwants.length === 0;
+  // No bots *loaded* is not no bots: while the bot list failed (sidebar "Couldn't load bots. Retry"), never the
+  // first-run "Get {space} ready / Add your bots" card under a header that says "4 bots".
+  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed;
   const readyAccounts = space.counts?.ready_accounts ?? 0;
   // The space has bots but nothing can run them (a fresh install's starter bots): the checklist's
   // first step, kept above the chat until an account works.
@@ -4845,6 +4861,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         openedAt: page === 'chat' && !isChannel && selectedId ? { ...openedAt, [selectedId]: Date.now() } : openedAt,
       })
     : undefined;
+  // team-card-says-why: a team home's Stuck and Done cards say why, from the same lines the sidebar rows show.
+  const teamCardLines = cardLines(attention);
 
   // H3 + N3: the line under each held message of this space, keyed by the bubble's temp and saved ids.
   const tryAgainFor = (kwantId: string, name: string) => async (): Promise<string | void> => {
@@ -4853,7 +4871,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const out = await h4Api.retry(kwantId);
       if (out.status) setH4Status((prev) => ({ ...(prev ?? {}), [kwantId]: out.status! }));
       setHeldSends((prev) => afterRelease(prev, kwantId, out.status));
-      pushToast(out.released > 0 ? `Sent to ${name} again.` : `${name} can take messages again.`);
+      pushToast(out.released > 0 ? `Sent to ${name} again.` : `${name} can take messages again.`, undefined, 'ok');
     } catch {
       haptic('warning');
       return 'Couldn’t try again. Check your connection, then press it again.';
@@ -5131,7 +5149,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     <InboxNew
       onOpen={openAwayItem}
       onCounts={setAwayCount}
-      extraNeeds={factsWaiting}
+      extraNeeds={stripsWaiting}
       onApprovalResolved={dropApproval}
       onOpenConnections={openConnections}
       onOpenTools={openToolsAt}
@@ -5145,19 +5163,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
       top={
         <>
-          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} />
-          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} />
+          <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
+          <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
           {missionBoard && (
             <GoalsNeedYou
               key={space.id}
+              onWaiting={setGoalRows}
               onOpen={(id) => {
                 showPage('board');
                 openGoalOnBoard(id);
               }}
             />
           )}
-          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} />
-          <BudgetNeedsYou onRaise={raiseBudget} />
+          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
+          <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
         </>
       }
     />
@@ -5239,6 +5258,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const chat = (
         <ChatView
           spaceId={space.id}
+          cardLines={teamCardLines}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
           heldNotes={heldNotes}
@@ -5810,6 +5830,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onClose={() => setIsNewTeamOpen(false)}
         kwants={kwants}
         onCreateTeam={handleCreateTeam}
+        kwantsFailed={kwantsFailed}
+        kwantsRetrying={kwantsRetrying}
+        onRetryKwants={retryKwants}
       />
 
       {/* Manage Team Modal */}
@@ -5934,8 +5957,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       )}
 
       <StarAsk needsYou={Object.keys(needsYouByKwant).length > 0} waiting={awaitingTurns.size > 0 || pendingApprovals.length > 0} />
-      <Toasts toasts={toasts} onDismiss={dismissToast} />
-      <JiraSetupHost onSaved={() => pushToast('Taking tickets from Jira', 'Tickets you hand over show up on the Dev desk.')} />
+      <JiraSetupHost onSaved={() => pushToast('Taking tickets from Jira', 'Tickets you hand over show up on the Dev desk.', 'ok')} />
       {pocketSheet && (
         <PocketGallerySheet
           key={`${pocketSheet.startKit ?? 'gallery'}`}
