@@ -9,6 +9,8 @@
 
 mod connect;
 mod links;
+#[cfg(target_os = "linux")]
+mod linux_menu;
 mod menu;
 mod nudge;
 #[cfg(target_os = "linux")]
@@ -399,6 +401,10 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle();
+            #[cfg(target_os = "linux")]
+            if !demo && !demo_perch {
+                std::thread::spawn(linux_menu::ensure);
+            }
             // This Mac's kwant runs while the toggle is on, window or not
             if current(handle).this_mac {
                 let h = handle.clone();

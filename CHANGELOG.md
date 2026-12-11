@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- Linux app: the AppImage adds itself to your app menu with its icon at first start, and again when you move it. Only your own entry in `~/.local/share` is written (#1589)
+
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.
