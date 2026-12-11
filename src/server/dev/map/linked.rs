@@ -14,6 +14,10 @@
 //! file `<folder>.source.json` beside it keeps where it came from. Remove deletes that copy, and
 //! only a folder directly in that `linked` folder.
 //!
+//! project-map-copy-sweep: [`sweep_copies`] deletes the copies no watched project links any more
+//! (a project removed, a crash's half copy, a failed delete), at server start and after a project
+//! is removed; never a folder an Add is copying into, never a local linked folder.
+//!
 //! project-map-copy-refresh: the person's Redraw fetches each such copy again before the drawing
 //! turn starts ([`refresh_copies`]); a copy that can't be refreshed stays as it was and the map says
 //! so in one `stale_line`. Local folders are never touched.
@@ -535,6 +539,215 @@ pub async fn decorate(state: &AppState, space: &SpaceId, key: &str, body: &mut V
     }
 }
 
+// Copy sweep (project-map-copy-sweep) -------------------------------------------------------------
+//
+// Only Remove deletes a copy as it unlinks it. A copy whose project Dev mode stopped watching, or
+// one a crash left half written (or a failed delete left behind), would stay on disk for good, and
+// a copy can take up to the mirror cap. The sweep deletes those, and only those.
+
+/// A half copy (`.<folder>.part-<id>`, [`git::clone_linked`]) younger than this is left alone even
+/// when no Add holds its lock: a copy stops after 2 minutes, so an older one is a crash's leftover.
+pub const PART_GRACE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What one [`sweep_copies`] did, by name in `<data>/dev/<space>/linked`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Swept {
+    /// Deleted: copies no watched project links, their side notes, half copies a crash left, and
+    /// symlinks (the link itself, never what it points at).
+    pub removed: Vec<String>,
+    /// Left alone this time: an Add or Remove of it was running, or a half copy is too new.
+    pub busy: Vec<String>,
+}
+
+/// An entry directly inside `linked/`, with the copy folder it belongs to.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    /// A symlink: kwant never makes one there.
+    Link,
+    /// `<folder>`: a copy.
+    Copy(String),
+    /// `.<folder>.part-<id>`: a copy being made, or a crash's leftover.
+    Part(String),
+    /// `<folder>.source.json`: a copy's side note.
+    Note(String),
+    /// Anything else (a hidden file, a name that isn't UTF-8): left alone.
+    Other,
+}
+
+fn entry_kind(name: &str, meta: &std::fs::Metadata) -> Entry {
+    if meta.file_type().is_symlink() {
+        return Entry::Link;
+    }
+    if meta.is_dir() {
+        return match name.strip_prefix('.') {
+            None if !name.is_empty() => Entry::Copy(name.into()),
+            Some(rest) => match rest.rsplit_once(".part-") {
+                Some((copy, _)) if !copy.is_empty() && !copy.starts_with('.') => Entry::Part(copy.into()),
+                _ => Entry::Other,
+            },
+            None => Entry::Other,
+        };
+    }
+    match name.strip_suffix(".source.json") {
+        Some(copy) if meta.is_file() && !copy.is_empty() && !copy.starts_with('.') => Entry::Note(copy.into()),
+        _ => Entry::Other,
+    }
+}
+
+/// The copies (folder names in `linked/`) the space's rows point at: `live` for a project Dev
+/// mode still watches, `dead` rows for one it no longer has (removed, or a team that stopped
+/// pointing at it). `None` when the database can't say: then nothing is deleted.
+async fn copy_rows(state: &AppState, sp: &str, roots: &[PathBuf]) -> Option<(Vec<String>, Vec<LinkedFolderRow>)> {
+    let rows = state.db.linked_folders_of_space(sp).await.ok()?;
+    let projects = state.db.dev_repos(sp).await.ok()?;
+    let (mut live, mut dead) = (Vec::new(), Vec::new());
+    for r in rows {
+        let p = Path::new(&r.path);
+        let (Some(name), Some(parent)) = (p.file_name().and_then(|n| n.to_str()), p.parent()) else { continue };
+        // A local linked folder is never in `linked/`: it is never this sweep's
+        if !roots.iter().any(|root| root == parent) {
+            continue;
+        }
+        if projects.iter().any(|d| d.key == r.repo_key) {
+            live.push(name.to_string());
+        } else {
+            dead.push(r);
+        }
+    }
+    Some((live, dead))
+}
+
+/// Deletes entry `name` directly inside `root`: a folder with all it holds (symlinks in it are
+/// removed, never followed), or a file or symlink itself. `true` when it is gone.
+async fn delete_entry(root: &Path, name: &str) -> bool {
+    let at = root.join(name);
+    if at.parent() != Some(root) {
+        return false;
+    }
+    let Ok(meta) = tokio::fs::symlink_metadata(&at).await else { return true };
+    let done = if meta.is_dir() {
+        tokio::fs::remove_dir_all(&at).await
+    } else {
+        match tokio::fs::remove_file(&at).await {
+            // Windows removes a symlink to a folder as a folder
+            Err(e) if cfg!(windows) && meta.file_type().is_symlink() => tokio::fs::remove_dir(&at).await.map_err(|_| e),
+            r => r,
+        }
+    };
+    match done {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::warn!("dev: the copy sweep could not delete an entry: {}", e.kind());
+            false
+        }
+    }
+}
+
+/// Deletes what no watched project of `space` links from `<data>/dev/<space>/linked` (where Add
+/// keeps its repo copies): a copy no row of a watched project points at, with its
+/// `.source.json`; a side note whose copy isn't linked; a half copy older than [`PART_GRACE`];
+/// a symlink (only the link). A copy of a project Dev mode no longer watches goes with its row
+/// there, so Add is offered again if the project comes back. Never: anything outside that
+/// folder, a local linked folder (never in it), a folder an Add or Remove holds right now
+/// ([`git::try_linked_lock`]), or anything when the database can't be read.
+pub async fn sweep_copies(state: &AppState, space: &SpaceId) -> Swept {
+    let sp = space.as_str();
+    let data_dir = state.config.data_dir.clone();
+    let raw = git::linked_root(&data_dir, sp);
+    let mut out = Swept::default();
+    if !std::fs::symlink_metadata(&raw).is_ok_and(|m| m.is_dir()) {
+        return out;
+    }
+    let Ok(canon) = std::fs::canonicalize(&raw) else { return out };
+    let roots = [raw.clone(), canon.clone()];
+    let Ok(read) = std::fs::read_dir(&canon) else { return out };
+    let mut entries: Vec<(String, Entry, std::fs::Metadata)> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            let meta = std::fs::symlink_metadata(e.path()).ok()?;
+            Some((name.clone(), entry_kind(&name, &meta), meta))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let Some((live, dead)) = copy_rows(state, sp, &roots).await else {
+        tracing::warn!(space = %space, "dev: the copy sweep could not read the linked folders; nothing deleted");
+        return out;
+    };
+    let lock_of = |copy: &str| {
+        let a = git::try_linked_lock(&raw.join(copy))?;
+        let b = if canon != raw { Some(git::try_linked_lock(&canon.join(copy))?) } else { None };
+        Some((a, b))
+    };
+
+    for (name, kind, meta) in &entries {
+        let copy = match kind {
+            Entry::Other => continue,
+            Entry::Link => name.strip_suffix(".source.json").unwrap_or(name).to_string(),
+            Entry::Copy(c) | Entry::Part(c) | Entry::Note(c) => c.clone(),
+        };
+        if matches!(kind, Entry::Copy(_) | Entry::Note(_)) && live.contains(&copy) {
+            continue;
+        }
+        if let Entry::Part(_) = kind {
+            let young = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_none_or(|age| age < PART_GRACE);
+            if young {
+                out.busy.push(name.clone());
+                continue;
+            }
+        }
+        let Some(_held) = lock_of(&copy) else {
+            out.busy.push(name.clone());
+            continue;
+        };
+        // An Add may have linked it since the first read: ask again under its lock
+        if matches!(kind, Entry::Copy(_) | Entry::Note(_)) {
+            match copy_rows(state, sp, &roots).await {
+                Some((now, _)) if !now.contains(&copy) => {}
+                _ => continue,
+            }
+        }
+        if delete_entry(&canon, name).await {
+            out.removed.push(name.clone());
+        }
+    }
+
+    // Rows of a project Dev mode no longer watches, whose copy is gone now (or was already)
+    for r in &dead {
+        let Some(copy) = Path::new(&r.path).file_name().and_then(|n| n.to_str()) else { continue };
+        if live.iter().any(|l| l == copy) || canon.join(copy).exists() {
+            continue;
+        }
+        let Some(_held) = lock_of(copy) else { continue };
+        if matches!(state.db.remove_linked_folder(sp, &r.repo_key, &r.id).await, Ok(true)) {
+            tracing::info!(repo = %r.repo_key, folder = %r.id, "dev: unlinked a repo copy of a project Dev mode no longer watches");
+        }
+    }
+    if !out.removed.is_empty() {
+        tracing::info!(space = %space, removed = out.removed.len(), "dev: the copy sweep deleted repo copies no project links");
+    }
+    out
+}
+
+/// [`sweep_copies`] of `space` in the background (after a project is removed).
+pub fn sweep_later(state: &AppState, space: &SpaceId) {
+    let (state, space) = (state.clone(), space.clone());
+    tokio::spawn(async move {
+        sweep_copies(&state, &space).await;
+    });
+}
+
+/// At server start: [`sweep_copies`] of every space, one after another, in the background.
+pub fn spawn_sweep(state: AppState) {
+    tokio::spawn(async move {
+        let Ok(spaces) = state.db.list_spaces().await else { return };
+        for s in spaces {
+            sweep_copies(&state, &SpaceId::new(s.id)).await;
+        }
+    });
+}
+
 // Refresh on Redraw (project-map-copy-refresh) ----------------------------------------------------
 
 /// The longest failure line a side note keeps.
@@ -973,6 +1186,32 @@ mod tests {
                     assert_eq!(check(Path::new(sys), Some(&p.main), &[], &b).unwrap_err(), SYSTEM, "{sys}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_sweep_tells_copies_notes_half_copies_and_links_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        for d in ["lib-0123abcd", ".lib-0123abcd.part-9f8e", ".hidden", ".part-x", "..x.part-1"] {
+            std::fs::create_dir_all(at(d)).unwrap();
+        }
+        for f in ["lib-0123abcd.source.json", ".source.json", ".x.source.json", "notes.txt"] {
+            std::fs::write(at(f), "{}").unwrap();
+        }
+        let kind = |name: &str| entry_kind(name, &std::fs::symlink_metadata(at(name)).unwrap());
+        assert_eq!(kind("lib-0123abcd"), Entry::Copy("lib-0123abcd".into()));
+        assert_eq!(kind(".lib-0123abcd.part-9f8e"), Entry::Part("lib-0123abcd".into()));
+        assert_eq!(kind("lib-0123abcd.source.json"), Entry::Note("lib-0123abcd".into()));
+        for other in [".hidden", ".part-x", "..x.part-1", ".source.json", ".x.source.json", "notes.txt"] {
+            assert_eq!(kind(other), Entry::Other, "{other}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(at("lib-0123abcd"), at("alias-00000000")).unwrap();
+            std::os::unix::fs::symlink(at("notes.txt"), at("alias-00000000.source.json")).unwrap();
+            assert_eq!(kind("alias-00000000"), Entry::Link);
+            assert_eq!(kind("alias-00000000.source.json"), Entry::Link);
         }
     }
 
