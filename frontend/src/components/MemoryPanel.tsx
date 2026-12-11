@@ -416,6 +416,10 @@ export const MemoryPanel: React.FC<{
 
   const full = (memories?.length ?? 0) >= MAX_MEMORIES;
   const canFind = (memories?.length ?? 0) > MEMORY_FIND_FROM;
+  // The search goes away with its field (8 notes or fewer), so it can't come back by itself and hide a new note.
+  useEffect(() => {
+    if (!canFind) setQuery('');
+  }, [canFind]);
   const finding = canFind && query.trim() !== '';
   const ordered = useMemo(() => (memories ? memoriesForDisplay(memories) : []), [memories]);
   const shown = useMemo(() => (finding ? findMemories(ordered, query) : ordered), [finding, ordered, query]);
