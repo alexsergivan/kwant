@@ -25,9 +25,10 @@
 //!
 //! needs-you-one-count (the badge said 99+ while the page listed 2):
 //! - R1: `counts.needs_you` is the page's Needs you: the Waiting on you and Failed or stuck rows,
+//!   the review rows listed (the last [`REVIEW_RECENT_DAYS`] days), the Low-risk card as one row,
 //!   open questions past the list's cap, and the pre-push cards that need the person
-//!   ([`needs_you`]). `counts.badge` equals it, so every client shows the same number. Seen or
-//!   unseen doesn't change it; the review backlog never counts.
+//!   ([`needs_you`], Mira's decision A for 0.12.6). `counts.badge` equals it, so every client
+//!   shows the same number. Seen or unseen doesn't change it; older reviews never count.
 //! - R3: review items are listed for [`REVIEW_RECENT_DAYS`] days after they moved to review.
 //!   Older ones still To review are counted in `counts.to_review_older` and listed only with
 //!   `?older=1` (each with `older: true`); an older one that waits on the person stays listed.
@@ -215,12 +216,15 @@ pub fn sort_and_batch(mut items: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
     items.into_iter().partition(|i| i["batchable"] != json!(true))
 }
 
-/// needs-you-one-count R1: the one Needs you number (`counts.needs_you`, and `counts.badge` with
-/// it): the Waiting on you and Failed or stuck rows listed, the open questions past the list's
-/// cap ([`MAX_ITEMS`]) and the pre-push cards that need the person. Review items waiting only to
-/// be checked, finished work and the Low-risk card never count, seen or not.
-pub fn needs_you(waiting_rows: i64, failed_rows: i64, unlisted_questions: i64, prepush_needs_you: i64) -> i64 {
-    waiting_rows + failed_rows + unlisted_questions.max(0) + prepush_needs_you
+/// needs-you-one-count R1, decision A (Mira, 0.12.6): the one Needs you number
+/// (`counts.needs_you`, and `counts.badge` with it) is the rows the Needs you list shows: the
+/// Waiting on you and Failed or stuck rows, the review rows listed (moved to review in the last
+/// [`REVIEW_RECENT_DAYS`] days, the Low-risk card's items taken out), the Low-risk card as one
+/// row when it shows, plus the open questions past the list's cap ([`MAX_ITEMS`]) and the
+/// pre-push cards that need the person. Older reviews (`counts.to_review_older`, listed only with
+/// `?older=1`) and finished work never count, seen or not.
+pub fn needs_you(waiting_rows: i64, failed_rows: i64, review_rows: i64, batch_card: bool, unlisted_questions: i64, prepush_needs_you: i64) -> i64 {
+    waiting_rows + failed_rows + review_rows + i64::from(batch_card) + unlisted_questions.max(0) + prepush_needs_you
 }
 
 /// needs-you-one-count R4: whether any later finish of the same bot answers failed hand-off
@@ -971,6 +975,13 @@ async fn review_window(
 ///
 /// `approvals` and `watch` are how many approvals and watch items wait in the space, read once
 /// by the caller (the space view shares them with `unread`).
+///
+/// needs-you-one-count, decision A: this stays the "something here waits for your answer" count
+/// and is not the Inbox's one number. Nothing in the app reads it as a number (it was made for
+/// the space rail's dot, #1602), it has never counted Failed or stuck, and counting the recent
+/// reviews and the Low-risk card the way [`get`] does would build every space's review items
+/// (verdicts, checks, held actions) on each `GET /api/spaces`. A client that wants a space's
+/// Inbox number reads `GET /api/inbox?space=`.
 pub async fn needs_you_count(state: &AppState, space: &SpaceId, approvals: usize, watch: usize) -> Result<i64, DbError> {
     let questions = state.db.away_count_open_questions(space).await?;
     let stopped = away::stopped_items(state, space, false).await.len();
@@ -1147,7 +1158,11 @@ pub fn mark_older(v: &mut Value, older: bool) {
 
 /// The response from the unsorted items: sorted, the Low-risk card taken out, counts and badge.
 /// `to_review` counts the recent review items only (listed and in the card), the same with or
-/// without `?older=1`; `to_review_older` the older ones; `needs_you` and `badge` R1's number.
+/// without `?older=1`; `to_review_older` the older ones; `needs_you` and `badge` R1's number:
+/// the recent review rows left after the card is taken out, and the card as 1 when it shows.
+/// The card is the client's `batchRow()`: [`sort_and_batch`] makes one only from 2 or more
+/// [`batchable`] items, which have a `pass` verdict (never `none`, so never "Being checked"), and
+/// a re-checking item is never batchable; `stale` is always null here.
 pub fn response(
     items: Vec<Value>,
     prepush_needs_you: i64,
@@ -1159,7 +1174,14 @@ pub fn response(
 ) -> Value {
     let (items, batch) = sort_and_batch(items);
     let in_group = |g: Group| items.iter().filter(|i| Group::of_key(i["group"].as_str().unwrap_or("")) == g && i["older"] != json!(true)).count();
-    let needs = needs_you(in_group(Group::WaitingOnYou) as i64, in_group(Group::FailedOrStuck) as i64, unlisted_questions, prepush_needs_you);
+    let needs = needs_you(
+        in_group(Group::WaitingOnYou) as i64,
+        in_group(Group::FailedOrStuck) as i64,
+        in_group(Group::ToReview) as i64,
+        !batch.is_empty(),
+        unlisted_questions,
+        prepush_needs_you,
+    );
     let counts = json!({
         "waiting_on_you": in_group(Group::WaitingOnYou),
         "failed_or_stuck": in_group(Group::FailedOrStuck),
@@ -1329,21 +1351,23 @@ mod tests {
         assert_eq!(r["batch"], json!({"ids": ["a", "c"], "count": 2}));
         assert_eq!(ids(r["batch_items"].as_array().unwrap()), ["a", "c"]);
         assert_eq!(r["counts"]["to_review"], 3, "the card's items still count as to review");
-        // needs-you-one-count R1, changed on purpose: was 7 (4 unseen + 1 pre-push + 1 review row
-        // + 1 for the card). Review rows and the card never need the person; the pre-push card does.
-        assert_eq!(r["counts"]["needs_you"], 1);
-        assert_eq!(r["counts"]["badge"], 1);
+        // needs-you-one-count decision A (0.12.6): the pre-push card, the review row left and the
+        // card as one row. The card's two items aren't counted one by one.
+        assert_eq!(r["counts"]["needs_you"], 3);
+        assert_eq!(r["counts"]["badge"], 3);
     }
 
     #[test]
     fn badge_arithmetic() {
-        // needs-you-one-count R1, changed on purpose: was unseen + pre-push + review rows + card
-        assert_eq!(needs_you(0, 0, 0, 0), 0);
-        assert_eq!(needs_you(2, 0, 0, 0), 2, "Waiting on you rows");
-        assert_eq!(needs_you(2, 1, 0, 0), 3, "plus Failed or stuck rows");
-        assert_eq!(needs_you(2, 1, 3, 0), 6, "plus open questions past the list's cap");
-        assert_eq!(needs_you(2, 1, 3, 2), 8, "plus pre-push cards that need you");
-        assert_eq!(needs_you(2, 1, -1, 0), 3, "never fewer than the rows");
+        // needs-you-one-count decision A (0.12.6): the rows the Needs you list shows
+        assert_eq!(needs_you(0, 0, 0, false, 0, 0), 0);
+        assert_eq!(needs_you(2, 0, 0, false, 0, 0), 2, "Waiting on you rows");
+        assert_eq!(needs_you(2, 1, 0, false, 0, 0), 3, "plus Failed or stuck rows");
+        assert_eq!(needs_you(2, 1, 3, false, 0, 0), 6, "plus the review rows listed");
+        assert_eq!(needs_you(2, 1, 3, true, 0, 0), 7, "plus the Low-risk card as one row");
+        assert_eq!(needs_you(2, 1, 3, true, 3, 0), 10, "plus open questions past the list's cap");
+        assert_eq!(needs_you(2, 1, 3, true, 3, 2), 12, "plus pre-push cards that need you");
+        assert_eq!(needs_you(2, 1, 0, false, -1, 0), 3, "never fewer than the rows");
         let now = Utc::now();
         let items = vec![
             json!({"id": "q1", "kind": "question", "group": "waiting_on_you", "sort_key": sort_key(Group::WaitingOnYou, None, 1, true, "A", "q1")}),
@@ -1351,28 +1375,92 @@ mod tests {
             it(Group::WaitingOnYou, None, 2, true, "A", "r1", false),
             it(Group::ToReview, None, 2, true, "A", "r2", false),
         ];
-        // Was 4 (2 unseen + 2 review rows): now the 2 rows that wait on the person
+        // Decision A: the 2 rows that wait on the person and the review row; not the finished one
         let r = response(items, 0, 0, 0, now, None, now);
-        assert_eq!(r["counts"]["needs_you"], 2);
-        assert_eq!(r["counts"]["badge"], 2);
+        assert_eq!(r["counts"]["needs_you"], 3);
+        assert_eq!(r["counts"]["badge"], 3);
         assert_eq!(r["counts"]["waiting_on_you"], 2);
         assert_eq!(r["counts"]["finished"], 1);
         assert_eq!(r["batch"], Value::Null);
     }
 
-    /// The reported shape: 100 seen review items, 1 ask, 1 failed hand-off. Needs you and
-    /// the badge say 2, never 101.
+    /// The reported shape: 100 seen review items over 14 days old, 1 ask, 1 failed hand-off.
+    /// Needs you and the badge say 2, never 102, with the backlog folded away or listed by
+    /// `?older=1` (each `older: true`).
     #[test]
     fn a_review_backlog_never_counts_as_needs_you() {
         let now = Utc::now();
-        let mut items: Vec<Value> = (0..100).map(|n| it(Group::ToReview, None, n, false, "Architect", &format!("r{n}"), false)).collect();
-        items.push(json!({"id": "ask", "kind": "stopped", "group": "waiting_on_you", "sort_key": sort_key(Group::WaitingOnYou, None, 1, false, "Publisher", "ask")}));
-        items.push(json!({"id": "fail", "kind": "delegation", "group": "failed_or_stuck", "sort_key": sort_key(Group::FailedOrStuck, None, 1, false, "Publisher", "fail")}));
-        let r = response(items, 0, 0, 0, now, None, now);
+        let asks = || {
+            vec![
+                json!({"id": "ask", "kind": "stopped", "group": "waiting_on_you", "sort_key": sort_key(Group::WaitingOnYou, None, 1, false, "Publisher", "ask")}),
+                json!({"id": "fail", "kind": "delegation", "group": "failed_or_stuck", "sort_key": sort_key(Group::FailedOrStuck, None, 1, false, "Publisher", "fail")}),
+            ]
+        };
+        let r = response(asks(), 0, 0, 100, now, None, now);
         assert_eq!(r["counts"]["needs_you"], 2);
         assert_eq!(r["counts"]["badge"], 2);
-        assert_eq!(r["counts"]["to_review"], 100);
-        assert_eq!(r["counts"]["to_review_older"], 0);
+        assert_eq!((r["counts"]["to_review"].as_i64(), r["counts"]["to_review_older"].as_i64()), (Some(0), Some(100)));
+        let mut items = asks();
+        items.extend((0..100).map(|n| {
+            let mut v = it(Group::ToReview, Some("low"), n, false, "Architect", &format!("r{n}"), true);
+            mark_older(&mut v, true);
+            v
+        }));
+        let opened = response(items, 0, 0, 100, now, None, now);
+        assert_eq!(opened["counts"], r["counts"], "?older=1 lists them and counts nothing more");
+    }
+
+    /// needs-you-one-count decision A (Mira, 0.12.6), her new-server fixture: 2 asks and 100
+    /// reviews over 14 days old is 2; 3 recent reviews make it 5; a Low-risk card of 2 adds 1
+    /// (one row, its items not counted one by one); a single batchable item is no card and is
+    /// counted as its own row only. Older reviews never count, with or without `?older=1`.
+    #[test]
+    fn decision_a_counts_the_rows_the_needs_you_list_shows() {
+        let now = Utc::now();
+        let ask = |id: &str| json!({"id": id, "kind": "question", "group": "waiting_on_you", "sort_key": sort_key(Group::WaitingOnYou, None, 1, false, "Publisher", id)});
+        let recent = |id: &str, batchable: bool| {
+            let mut v = it(Group::ToReview, Some("low"), 5, false, "Architect", id, batchable);
+            mark_older(&mut v, false);
+            v
+        };
+        let older = || {
+            (0..100).map(|n| {
+                let mut v = it(Group::ToReview, Some("low"), n, false, "Architect", &format!("old{n}"), true);
+                mark_older(&mut v, true);
+                v
+            })
+        };
+        let counts = |items: Vec<Value>| {
+            let r = response(items, 0, 0, 100, now, None, now);
+            assert_eq!(r["counts"]["badge"], r["counts"]["needs_you"], "{}", r["counts"]);
+            assert_eq!(r["counts"]["to_review_older"], 100);
+            (r["counts"]["needs_you"].as_i64().unwrap(), r["batch"]["count"].as_i64().unwrap_or(0))
+        };
+        let with_older = |mut items: Vec<Value>| {
+            items.extend(older());
+            items
+        };
+
+        let base = vec![ask("a1"), ask("a2")];
+        assert_eq!(counts(base.clone()), (2, 0), "2 asks, 0 recent reviews");
+        assert_eq!(counts(with_older(base.clone())), (2, 0), "?older=1");
+
+        let mut three = base.clone();
+        three.extend([recent("r1", false), recent("r2", false), recent("r3", false)]);
+        assert_eq!(counts(three.clone()), (5, 0), "plus 3 recent reviews");
+        assert_eq!(counts(with_older(three.clone())), (5, 0), "?older=1");
+
+        let mut card = three.clone();
+        card.extend([recent("b1", true), recent("b2", true)]);
+        assert_eq!(counts(card.clone()), (6, 2), "a Low-risk card of 2 is one more row");
+        assert_eq!(counts(with_older(card)), (6, 2), "?older=1: older items never join the card");
+
+        let mut single = three.clone();
+        single.push(recent("b1", true));
+        assert_eq!(counts(single.clone()), (6, 0), "one batchable item is no card: its own row, no +1 for a card");
+        let mut no_card = base.clone();
+        no_card.push(recent("b1", true));
+        assert_eq!(counts(no_card), (3, 0), "the 2 asks and the single item's row");
     }
 
     #[test]
@@ -1389,7 +1477,7 @@ mod tests {
         assert_eq!(ids(r["items"].as_array().unwrap()).len(), 3);
         assert_eq!(r["counts"]["to_review"], 1, "the same as without ?older=1");
         assert_eq!(r["counts"]["to_review_older"], 7);
-        assert_eq!(r["counts"]["needs_you"], 0);
+        assert_eq!(r["counts"]["needs_you"], 1, "decision A: the recent row only, never the older ones");
         assert_eq!(find_id(&r, "new")["older"], false);
         assert_eq!(find_id(&r, "old1")["older"], true);
         assert_eq!(find_id(&r, "old1")["batchable"], false);

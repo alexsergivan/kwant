@@ -193,9 +193,10 @@ async fn routine_ok(state: &AppState, k: &Kwant, name: &str) -> String {
     run.id
 }
 
-/// The live shape: 100 review items from November, all seen, one ask and one failed hand-off.
-/// Needs you and the badge are 2, not 101; the backlog folds into `to_review_older` and is
-/// listed with `?older=1`; nothing is approved.
+/// The live shape: 100 review items from November, all seen, one ask and one failed hand-off,
+/// and one review from 13 days ago. Needs you and the badge are 3 (decision A: the recent review
+/// is a Needs you row), not 102; the backlog folds into `to_review_older` and is listed with
+/// `?older=1`; nothing is approved.
 #[tokio::test]
 async fn a_hundred_old_seen_reviews_one_ask_and_one_failure_need_you_twice() {
     let (app, state, _tmp) = setup().await;
@@ -223,8 +224,8 @@ async fn a_hundred_old_seen_reviews_one_ask_and_one_failure_need_you_twice() {
     seen(&app).await;
 
     let v = inbox(&app, "/api/inbox").await;
-    assert_eq!(v["counts"]["needs_you"], 2, "{}", v["counts"]);
-    assert_eq!(v["counts"]["badge"], 2, "old phone builds read badge: {}", v["counts"]);
+    assert_eq!(v["counts"]["needs_you"], 3, "{}", v["counts"]);
+    assert_eq!(v["counts"]["badge"], 3, "old phone builds read badge: {}", v["counts"]);
     assert_eq!(v["counts"]["waiting_on_you"], 1);
     assert_eq!(v["counts"]["failed_or_stuck"], 1);
     assert_eq!(find(&v, &q.id).unwrap()["group"], "waiting_on_you");
@@ -255,12 +256,53 @@ async fn a_hundred_old_seen_reviews_one_ask_and_one_failure_need_you_twice() {
     let v = inbox(&app, "/api/inbox").await;
     let row = find(&v, &asks).unwrap_or_else(|| panic!("an old ask is still listed: {v}"));
     assert_eq!((row["group"].as_str(), row["older"].clone()), (Some("waiting_on_you"), json!(false)));
-    assert_eq!(v["counts"]["needs_you"], 3);
+    assert_eq!(v["counts"]["needs_you"], 4);
     assert_eq!(v["counts"]["to_review_older"], 100);
 
     // older must be 1 or 0
     let (s, body) = call(&app, "/api/inbox?older=yes").await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// Decision A (Mira, 0.12.6), her new-server fixture through `GET /api/inbox`: 2 asks and 100
+/// reviews over 14 days old is 2 on the pill and the list; 3 recent reviews make it 5. The older
+/// ones never count, with or without `?older=1`, and `to_review_older` stays 100.
+#[tokio::test]
+async fn decision_a_new_server_counts_the_listed_reviews_not_the_older_ones() {
+    let (app, state, _tmp) = setup().await;
+    let space = SpaceId::default_space();
+    let spec = state.db.list_kwants(&space).await.unwrap()[1].clone();
+    let now = Utc::now();
+    for n in 0..100 {
+        let id = review_task(&state, &spec.id, &format!("Old result {n}"), 0, ("person", None)).await;
+        age_review(&state, &id, now - Duration::days(15 + n as i64 % 13)).await;
+    }
+    for q in ["Sign in to the host?", "Which cover?"] {
+        let place = QuestionPlace { kwant_id: spec.id.clone(), direct_kwant_id: Some(spec.id.clone()), ..Default::default() };
+        state.db.create_question(&place, q, &[]).await.unwrap();
+    }
+    seen(&app).await;
+
+    let listed_rows = |v: &Value| {
+        let rows = v["items"].as_array().unwrap().iter().filter(|i| matches!(i["group"].as_str(), Some("waiting_on_you" | "failed_or_stuck")) || (i["group"] == "to_review" && i["older"] != true)).count();
+        rows as i64 + i64::from(!v["batch"].is_null())
+    };
+    for uri in ["/api/inbox", "/api/inbox?older=1"] {
+        let v = inbox(&app, uri).await;
+        assert_eq!((v["counts"]["needs_you"].as_i64(), v["counts"]["badge"].as_i64()), (Some(2), Some(2)), "{uri}: {}", v["counts"]);
+        assert_eq!((v["counts"]["to_review"].as_i64(), v["counts"]["to_review_older"].as_i64()), (Some(0), Some(100)), "{uri}");
+        assert_eq!(listed_rows(&v), 2, "{uri}: the pill is the list");
+    }
+
+    for n in 0..3 {
+        review_task(&state, &spec.id, &format!("Fresh result {n}"), 0, ("person", None)).await;
+    }
+    for uri in ["/api/inbox", "/api/inbox?older=1"] {
+        let v = inbox(&app, uri).await;
+        assert_eq!((v["counts"]["needs_you"].as_i64(), v["counts"]["badge"].as_i64()), (Some(5), Some(5)), "{uri}: {}", v["counts"]);
+        assert_eq!((v["counts"]["to_review"].as_i64(), v["counts"]["to_review_older"].as_i64()), (Some(3), Some(100)), "{uri}");
+        assert_eq!(listed_rows(&v), 5, "{uri}: the pill is the list");
+    }
 }
 
 /// R4: a hand-off whose browser stayed busy stays in Needs you while nothing came after it, and
