@@ -1097,6 +1097,27 @@ mod tests {
                 "host_name": "Oleks", "keep_apart": [["Mia", "Sam"]] })
     }
 
+    #[test]
+    fn validate_spec_refuses_html_in_host_name() {
+        // A fixed "now" before the spec's gift day, so the test doesn't start failing after it.
+        let now = DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(Santa.validate_spec_at(&spec(), now), Ok(()));
+        for bad in ["Oleks <b>", "Oleks </b>", "Oleks <!--", "<?xml"] {
+            let mut s = spec();
+            s["host_name"] = json!(bad);
+            assert_eq!(Santa.validate_spec_at(&s, now), Err("host_name can't look like HTML.".to_string()), "{bad}");
+        }
+        for ok in ["Oleks <3", "A < B", "Mia & Sam"] {
+            let mut s = spec();
+            s["host_name"] = json!(ok);
+            assert_eq!(Santa.validate_spec_at(&s, now), Ok(()), "{ok}");
+        }
+        // budget isn't checked for HTML ("€25"-style text).
+        let mut s = spec();
+        s["budget"] = json!("€25 <not a tag>");
+        assert_eq!(Santa.validate_spec_at(&s, now), Ok(()));
+    }
+
     /// The kit's state after these people joined and the names were drawn.
     fn drawn(names: &[&str]) -> (Vec<Player>, Value) {
         let spec = spec();
