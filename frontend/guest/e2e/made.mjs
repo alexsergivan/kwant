@@ -104,6 +104,44 @@ try {
   await shot('remote-opening', 'remote-made-opening', REMOTE);
   await shot('remote-shelf', 'remote-made-shelf', REMOTE);
   await shot('remote-used-link', 'remote-made-opening', { hash: '#remote=used' }, '[data-screen=signed-out]');
+  // pa12-money-widgets: the money block and the split_add form, empty / one cost / one line marked / everyone square, on
+  // the phone (390 and desktop), the host remote and the big screen (total and balances only, no controls).
+  for (const s of ['money-empty', 'money', 'money-paid', 'money-settled']) {
+    await shot(`phone-${s}`, `made-${s}`);
+    await shot(`screen-${s}`, `screen-made-${s}`, TV);
+  }
+  await shot('phone-money-desktop', 'made-money', { width: 1280, height: 900 });
+  await shot('remote-money-host', 'remote-made-money-host', REMOTE);
+  await shot('screen-money-390', 'screen-made-money-paid', { hash: '#screen=t' });
+
+  // Walk M: "$5" in a EUR app is refused under the amount; 12.50 for Mo and Ana adds a cost; Mark paid; Undo.
+  {
+    const o = await open('made-money');
+    const p = o.page;
+    await p.waitForSelector('[data-block=money]');
+    await p.fill('[data-block=form] input[name=amount]', '$5');
+    await p.click('[data-block=form] .mchip >> nth=1');
+    await p.click('[data-block=form] button[type=submit]');
+    await p.waitForSelector('[data-block=form] .err:has-text("EUR only")');
+    await p.screenshot({ path: path.join(out, 'made-walk-money-refused.png'), fullPage: true });
+    await p.fill('[data-block=form] input[name=amount]', '12.50');
+    await p.click('[data-block=form] .mchip >> nth=0');
+    await p.click('[data-block=form] button[type=submit]');
+    await p.waitForSelector('[data-block=money] .mtotal:has-text("57.50")');
+    await p.click('[data-block=money] button:has-text("Mark paid")');
+    await p.waitForSelector('[data-block=money] button:has-text("Undo")');
+    await p.screenshot({ path: path.join(out, 'made-walk-money-settled.png'), fullPage: true });
+    await p.click('[data-block=money] button:has-text("Undo")');
+    await p.waitForSelector('[data-block=money] button:has-text("Mark paid")');
+    await p.screenshot({ path: path.join(out, 'made-walk-money-undone.png'), fullPage: true });
+    const box = fake.box(o.url.split('/p/')[1].split('#')[0]);
+    const sent = box.actions.map((a) => a.name);
+    if (JSON.stringify(sent) !== JSON.stringify(['split_add', 'split_add', 'settle', 'undo_paid'])) problems.push(`walk money: sent ${sent}`);
+    const add = box.actions[1].body;
+    if (add.paid_by !== 'g1' || add.amount !== '12.50' || JSON.stringify(add.split) !== '["g1","g2"]') problems.push(`walk money: split_add ${JSON.stringify(add)}`);
+    await check('walk-money', o, { width: 390 });
+    await o.ctx.close();
+  }
 
   // Walk 1: join, add a book, vote for it, take it back.
   {
