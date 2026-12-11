@@ -46,6 +46,10 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<bool> {
 
 /// Writes the entry and icon under `data_home` (`~/.local/share`). Whether anything changed.
 fn add_to_menu(appimage: &Path, data_home: &Path) -> io::Result<bool> {
+    // A line break in the path would end the Exec line, and the rest would be read as more keys
+    if appimage.to_string_lossy().contains(['\n', '\r']) {
+        return Ok(false);
+    }
     let desktop = data_home.join("applications/kwant.desktop");
     if std::fs::read_to_string(&desktop).is_ok_and(|have| !have.contains(MARK)) {
         return Ok(false);
@@ -63,10 +67,26 @@ fn data_home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
 }
 
+/// `$XDG_DATA_DIRS`, else `/usr/local/share:/usr/share`.
+fn data_dirs() -> Vec<PathBuf> {
+    let dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty());
+    let dirs = dirs.as_deref().unwrap_or("/usr/local/share:/usr/share");
+    dirs.split(':').map(PathBuf::from).filter(|p| p.is_absolute()).collect()
+}
+
+/// Whether kwant is installed system-wide (the .deb's `/usr/share/applications/kwant.desktop`).
+/// An entry in the data home has the same id and would hide that one, so the AppImage writes none.
+fn installed_system_wide(dirs: &[PathBuf]) -> bool {
+    dirs.iter().any(|d| d.join("applications/kwant.desktop").is_file())
+}
+
 /// At start: the menu entry for this AppImage. Nothing outside an AppImage.
 pub fn ensure() {
     let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_absolute()) else { return };
     let Some(home) = data_home() else { return };
+    if installed_system_wide(&data_dirs()) {
+        return;
+    }
     match add_to_menu(&appimage, &home) {
         Ok(true) => tracing::info!(appimage = %appimage.display(), "added kwant to the app menu"),
         Ok(false) => {}
@@ -100,5 +120,26 @@ mod tests {
         assert!(!add_to_menu(Path::new("/opt/kwant_x86_64.AppImage"), &home).unwrap());
         assert_eq!(std::fs::read_to_string(&entry).unwrap(), "[Desktop Entry]\nExec=/home/me/kwant\n");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_path_with_a_line_break_writes_nothing() {
+        let home = std::env::temp_dir().join(format!("kwant-menu-nl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!add_to_menu(Path::new("/tmp/a\nExec=/bin/sh.AppImage"), &home).unwrap());
+        assert!(!home.join("applications/kwant.desktop").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_system_wide_kwant_keeps_its_own_menu_entry() {
+        let root = std::env::temp_dir().join(format!("kwant-menu-sys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (local, usr) = (root.join("local"), root.join("usr"));
+        assert!(!installed_system_wide(&[local.clone(), usr.clone()]));
+        std::fs::create_dir_all(usr.join("applications")).unwrap();
+        std::fs::write(usr.join("applications/kwant.desktop"), "[Desktop Entry]\n").unwrap();
+        assert!(installed_system_wide(&[local, usr]));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
