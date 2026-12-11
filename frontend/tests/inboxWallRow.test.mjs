@@ -61,7 +61,8 @@ test('a wall row says how many photos wait, shows the next one, and offers Appro
   const li = d.querySelector('[data-row="wall:W4LLcode"]');
   assert.ok(li, 'the row is listed');
   assert.equal(li.getAttribute('data-group'), 'waiting_on_you');
-  assert.match(li.textContent, /PM2 photos waiting on Office holiday partyPhotos to check/);
+  // E1: a Needs row leads with its status line, then the sentence.
+  assert.match(li.textContent, /PMPhotos to check.*2 photos waiting on Office holiday party/);
   assert.match(li.textContent, /Photos to check/);
   const img = li.querySelector('[data-wall-thumb="p_01"]');
   assert.equal(img.getAttribute('src'), '/api/pockets/W4LLcode/photo/p_01');
@@ -70,13 +71,14 @@ test('a wall row says how many photos wait, shows the next one, and offers Appro
   const hide = li.querySelector('[data-wall-hide="p_01"]');
   assert.equal(ok.textContent.trim(), 'Approve');
   assert.equal(hide.textContent.trim(), 'Hide');
-  assert.match(ok.className, /h-11/, '44 px on a phone');
-  assert.match(hide.className, /h-11/);
+  assert.match(ok.className, /\bkw-button\b/, '44 px on a phone (A2 .kw-button)');
+  assert.doesNotMatch(ok.className, /kw-button-sm/, 'full size on a phone');
+  assert.match(hide.className, /\bkw-button\b/);
 });
 
 test('wide, the buttons are the compact row size', () => {
   const li = render({ wide: true }).querySelector('[data-row="wall:W4LLcode"]');
-  assert.match(li.querySelector('[data-wall-approve]').className, /h-7/);
+  assert.match(li.querySelector('[data-wall-approve]').className, /kw-button-sm/);
 });
 
 test('a row whose code or photo id is not safe to put in a URL gets no buttons', () => {
