@@ -96,7 +96,7 @@ test('(4) Inbox page "New" count: unread rows, calm, said in the tab label', () 
   assert.equal(c.textContent, '1');
   assert.doesNotMatch(c.getAttribute('class'), /amber|warn/);
   assert.match(c.getAttribute('class'), /bg-ink\/10 text-zinc-200/);
-  assert.equal(d.querySelector('[data-inbox-tab="new"]').getAttribute('aria-label'), 'New, 1 unread');
+  assert.equal(d.querySelector('[data-inbox-tab="new"]').getAttribute('aria-label'), 'Needs you, 1 unread');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /inboxAsk|<InboxPage [^\n]*\bask=/);
   assert.match(app, /<InboxPage [^\n]*count=\{inboxUnread\}/);

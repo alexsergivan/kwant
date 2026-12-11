@@ -5,6 +5,9 @@
 // over 14 days old fold into one quiet "Older results to check · N" row that expands in place from ?older=1.
 // R4: a failed hand-off a later run finished reads "Worked later" in Done. Real SpaceApp and InboxNew in jsdom
 // with a faked server; fixtures are built from the shape only (made-up names), never from a real inbox.
+// 0.12.6 main merge, Mira's decision A (design-check.md): since E1 (#1634) reviews sit in Needs you, so the one number
+// is the Needs you list's rows (recent reviews and the batch card included); the Older row closes that list; Done
+// counts Finished + Worked later, and its footer is "Finished work stays here for 7 days." on every server.
 process.env.TZ = 'UTC';
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
@@ -70,8 +73,16 @@ const oldServer = () => ({
 const RECENT = [reviewItem('r1', minsAgo(40), { unread: true }), reviewItem('r2', daysAgo(3))];
 const newServer = () => ({
   now: NOW, since: daysAgo(7), last_seen: minsAgo(30), batch: null,
-  counts: { waiting_on_you: 1, failed_or_stuck: 1, to_review: 2, finished: 0, badge: 2, needs_you: 2, to_review_older: 100 },
+  counts: { waiting_on_you: 1, failed_or_stuck: 1, to_review: 2, finished: 0, badge: 4, needs_you: 4, to_review_older: 100 },
   items: [ASK, FAILED, ...RECENT].map((i) => ({ ...i })),
+});
+/** Oleks's live shape on Vega's server: the 2 asks, no recent review, 29 finished, the 100 folded into Older. */
+const FIN = Array.from({ length: 29 }, (_, n) => ({ kind: 'routine_run', id: `fin-${n + 1}`, kwant_id: 'k-chef', kwant_name: 'HeadCook', title: `Prep list ${n + 1}`,
+  summary: 'Done.', status: 'completed', group: 'finished', timestamp: daysAgo(1 + n / 10), unread: false, link: link('k-chef'), sort_key: [4, 0, 0, 'HeadCook', `fin-${n + 1}`] }));
+const liveServer = () => ({
+  now: NOW, since: daysAgo(7), last_seen: minsAgo(30), batch: null,
+  counts: { waiting_on_you: 1, failed_or_stuck: 1, to_review: 0, finished: 29, badge: 2, needs_you: 2, to_review_older: 100 },
+  items: [ASK, FAILED, ...FIN].map((i) => ({ ...i })),
 });
 /** `?older=1`: everything, the older reviews each with older: true. */
 const olderList = () => ({ ...newServer(), items: [...newServer().items, ...OLD_100.map((i) => ({ ...i, older: true }))] });
@@ -190,46 +201,56 @@ const waitingLine = (host) => text(host.querySelector('[data-inbox-new] h2 + p')
 
 // ---------- R1: one number ----------
 
-test('R1 pure: 100 old seen review items + 2 asks → 2, from the rows on an old server and from needs_you on a new one; never badge', () => {
-  assert.equal(oldServer().counts.badge, 102, 'the old server says 102');
-  assert.equal(a.needsYouTotal(oldServer()), 2, 'old server: the Needs you rows');
-  assert.equal(a.needsYouTotal(newServer()), 2, 'new server: counts.needs_you');
+test('R1 pure: the Needs you rows; an old server lists all 100 reviews (102), Vega\'s folds them (2); needs_you wins', () => {
+  assert.equal(a.needsYouTotal(oldServer()), 102, 'old server: the list length, no client-side fold (decision A)');
+  assert.equal(a.needsYouTotal({ ...oldServer(), counts: { ...oldServer().counts, badge: 999 } }), 102, 'never counts.badge');
+  assert.equal(a.needsYouTotal(liveServer()), 2, 'live shape on the new server: the 2 asks');
+  assert.equal(a.needsYouTotal(newServer()), 4, 'new server: counts.needs_you, the 2 recent reviews included');
+  assert.equal(a.needsYouTotal({ ...newServer(), counts: { ...newServer().counts, needs_you: undefined } }), 4, 'computed from the rows: the same 4');
   assert.equal(a.needsYouTotal({ ...newServer(), counts: { ...newServer().counts, needs_you: 3 } }), 3, 'the server wins (a question past the list cap)');
-  assert.equal(a.needsYouTotal(oldServer(), 1), 3, 'a proposed fact is a Needs you row too');
+  assert.equal(a.needsYouTotal(liveServer(), 1), 3, 'a proposed fact is a Needs you row too');
+  const two = [reviewItem('b1', minsAgo(5), { verdict: { ...reviewItem(0, NOW).verdict, result: 'pass' } }), reviewItem('b2', minsAgo(6), { verdict: { ...reviewItem(0, NOW).verdict, result: 'pass' } })];
+  const withBatch = { ...liveServer(), counts: { ...liveServer().counts, needs_you: undefined }, batch: { ids: ['rev-b1', 'rev-b2'], count: 2 }, batch_items: two };
+  assert.equal(a.needsYouTotal(withBatch), 3, 'the Low risk batch card is one row');
+  assert.equal(a.needsYouTotal({ ...withBatch, batch_items: two.slice(0, 1), batch: { ids: ['rev-b1'], count: 1 } }), 2, 'one item draws no card');
   assert.equal(a.needsYouTotal(null, 0, 4), 4, 'no Inbox list at all: what /api/away says waits');
   assert.equal(a.needsYouTotal(emptyServer()), 0);
   // The page's line says the same n
-  const line = a.unreadLine(oldServer(), Date.parse(NOW), 0, a.needsYouTotal(oldServer()));
-  assert.equal(line, '2 waiting on you · nothing new since you looked');
+  assert.equal(a.unreadLine(liveServer(), Date.parse(NOW), 0, a.needsYouTotal(liveServer())), '2 waiting on you · nothing new since you looked');
+  assert.equal(a.unreadLine(oldServer(), Date.parse(NOW), 0, a.needsYouTotal(oldServer())), '102 waiting on you · nothing new since you looked');
 });
 
-for (const [name, body] of [['old server (no needs_you)', oldServer], ['new server (needs_you)', newServer]]) {
-  test(`R1 desktop, ${name}: sidebar pill = title = app badge = the page's "2 waiting on you"; amber, never 99+`, async () => {
+for (const [name, body, n, shown] of [
+  ['live shape, new server', liveServer, 2, '2'],
+  ['new server, 2 recent reviews', newServer, 4, '4'],
+  ['old server (no needs_you, no fold)', oldServer, 102, '99+'],
+]) {
+  test(`R1 desktop, ${name}: sidebar pill = title = app badge = section = the page's "${n} waiting on you"; amber`, async () => {
     inboxBody = body;
     appBadge.length = 0;
     const host = await openApp({ kind: 'inbox', tab: 'new' });
-    assert.equal(text(pill(host)), '2');
+    assert.equal(text(pill(host)), shown);
     assert.equal(pill(host).getAttribute('data-inbox-pill'), 'ask');
     assert.match(pill(host).getAttribute('class'), /bg-warn-soft text-warn/);
-    assert.equal(host.querySelector('[data-needs-you-row]').getAttribute('aria-label'), 'Needs you, 2 waiting on you');
-    assert.equal(document.title.startsWith('(2) '), true, `title: ${document.title}`);
-    assert.equal(appBadge.at(-1), 2, 'app badge');
+    assert.equal(host.querySelector('[data-needs-you-row]').getAttribute('aria-label'), `Needs you, ${n} waiting on you`);
+    assert.equal(appBadge.at(-1), n, 'app badge');
+    assert.match(text(host.querySelector('[data-section="needs"] h3')), new RegExp(`· ${n}$`), 'the section says the same n');
     if (body === newServer) assert.match(waitingLine(host), /^1 new since you last looked, /, 'one unread recent review: the line counts new');
-    else assert.equal(waitingLine(host), '2 waiting on you · nothing new since you looked');
-    assert.equal(/99\+/.test(host.textContent), false, 'no 99+ anywhere');
+    else assert.equal(waitingLine(host), `${n} waiting on you · nothing new since you looked`);
+    if (body === liveServer) assert.equal(/99\+/.test(host.textContent), false, 'no 99+ anywhere');
   });
 }
 
 test('R1 the page line says the same 2 when nothing is unread (new server)', async () => {
   inboxBody = () => ({ ...newServer(), items: newServer().items.map((i) => ({ ...i, unread: false })) });
   const host = await openApp({ kind: 'inbox', tab: 'new' });
-  assert.equal(waitingLine(host), '2 waiting on you · nothing new since you looked');
-  assert.equal(text(pill(host)), '2');
+  assert.equal(waitingLine(host), '4 waiting on you · nothing new since you looked');
+  assert.equal(text(pill(host)), '4');
 });
 
 test('R1 phone: the Needs you tab badge is 2, amber, "Needs you, 2 waiting on you"', async () => {
   width = 390;
-  inboxBody = oldServer;
+  inboxBody = liveServer;
   const host = await openApp(undefined);
   const b = phoneBadge(host);
   assert.equal(text(b), '2');
@@ -261,18 +282,21 @@ test('R1 the app counts with needsYouTotal, never the badge (source)', () => {
 
 // ---------- R2: New = unread only ----------
 
-test('R2 the New tab counts unread rows only (1 of 4), calm, "New, 1 unread"; nothing at 0', async () => {
-  const host = await openApp({ kind: 'inbox', tab: 'new' });
+test('R2 the Needs you tab counts unread rows only (1 of 4), calm, "Needs you, 1 unread", while Loose ends is open (M1); nothing at 0', async () => {
+  const onPage = await openApp({ kind: 'inbox', tab: 'new' });
+  assert.equal(onPage.querySelector('[data-inbox-tab="new"] [data-new-count]'), null, 'M1: on the page its header line carries the number');
+  for (const u of mounted) u();
+  const host = await openApp({ kind: 'inbox', tab: 'loose' });
   const tab = host.querySelector('[data-inbox-tab="new"]');
   assert.equal(text(tab.querySelector('[data-new-count]')), '1');
   assert.match(tab.querySelector('[data-new-count]').getAttribute('class'), /text-zinc-200/);
   assert.equal(/warn/.test(tab.querySelector('[data-new-count]').getAttribute('class')), false, 'amber is the Needs you number’s alone');
-  assert.equal(tab.getAttribute('aria-label'), 'New, 1 unread');
+  assert.equal(tab.getAttribute('aria-label'), 'Needs you, 1 unread');
   assert.equal(a.unreadRows(newServer()), 1);
   assert.equal(a.unreadRows(oldServer()), 0, 'the 100 seen reviews are never New');
   for (const u of mounted) u();
   inboxBody = oldServer;
-  const host2 = await openApp({ kind: 'inbox', tab: 'new' });
+  const host2 = await openApp({ kind: 'inbox', tab: 'loose' });
   assert.equal(host2.querySelector('[data-inbox-tab="new"] [data-new-count]'), null);
   assert.equal(host2.querySelector('[data-inbox-tab="new"]').hasAttribute('aria-label'), false);
 });
@@ -289,8 +313,8 @@ async function mountInbox(data) {
   return host;
 }
 
-test('R3 the Older row: after Finished, above the footer; title, count, line, closed; the Done heading leaves it out', async () => {
-  const host = await mountInbox(newServer());
+test('R3 (decision A) the Older row closes the Needs you list; title, count, line, closed; Done says · 29 and the one footer', async () => {
+  const host = await mountInbox(liveServer());
   const row = host.querySelector('[data-older-row]');
   assert.equal(!!row, true);
   assert.equal(text(row.querySelector('.text-ui')), 'Older results to check · 100');
@@ -298,23 +322,30 @@ test('R3 the Older row: after Finished, above the footer; title, count, line, cl
   assert.equal(row.getAttribute('aria-expanded'), 'false');
   assert.equal(row.getAttribute('aria-controls'), 'older-list');
   assert.equal(text(host.querySelector(`#${row.getAttribute('aria-describedby')}`)), 'Over 14 days old. Kept until you check them.');
+  const needs = host.querySelector('[data-section="needs"]');
+  assert.match(text(needs.querySelector('h3')), /· 2$/, 'the backlog is not counted');
+  const kinds = (sec) => [...sec.querySelectorAll('[data-row], [data-older-row], [data-done-footer]')].map((e) => (e.hasAttribute('data-row') ? 'row' : e.hasAttribute('data-older-row') ? 'older' : 'footer'));
+  assert.deepEqual(kinds(needs), ['row', 'row', 'older'], 'the Older row is the last Needs you item');
   const done = host.querySelector('[data-section="done"]');
-  assert.match(text(done.querySelector('h3')), /Done while you were away · 2$/);
-  // Order: the rows, then the Older row, then the footer
-  const kids = [...done.querySelectorAll('[data-row], [data-older-row], [data-done-footer]')].map((e) => (e.hasAttribute('data-row') ? 'row' : e.hasAttribute('data-older-row') ? 'older' : 'footer'));
-  assert.deepEqual(kids, ['row', 'row', 'older', 'footer']);
-  assert.equal(text(host.querySelector('[data-done-footer]')), 'Finished work stays here for 7 days. Results to check stay for 14, then move to Older.');
+  assert.match(text(done.querySelector('h3')), /Done while you were away · 29$/);
+  assert.equal(done.querySelector('[data-older-row]'), null);
+  assert.equal(kinds(done).at(-1), 'footer');
+  assert.equal(text(host.querySelector('[data-done-footer]')), 'Finished work stays here for 7 days.');
   assert.equal(host.querySelector('#older-list'), null, 'closed');
   assert.equal(/99\+/.test(host.textContent), false);
+  for (const u of mounted) u();
+  // With recent reviews, they come before it
+  const recent = await mountInbox(newServer());
+  assert.deepEqual(kinds(recent.querySelector('[data-section="needs"]')), ['row', 'row', 'row', 'row', 'older']);
 });
 
-test('R3 no Older row at 0 or on an old server; the old server keeps the old footer', async () => {
+test('R3 no Older row at 0 or on an old server; one footer on both servers', async () => {
   const zero = await mountInbox({ ...newServer(), counts: { ...newServer().counts, to_review_older: 0 } });
   assert.equal(zero.querySelector('[data-older-row]'), null);
   for (const u of mounted) u();
-  const old = await mountInbox(oldServer());
+  const old = await mountInbox({ ...oldServer(), items: [...oldServer().items, { ...FIN[0] }] });
   assert.equal(old.querySelector('[data-older-row]'), null);
-  assert.equal(text(old.querySelector('[data-done-footer]')), 'Done items stay here for 7 days.');
+  assert.equal(text(old.querySelector('[data-done-footer]')), 'Finished work stays here for 7 days.');
 });
 
 test('R3 expands in place: loads ?older=1 once, lists 25 newest first, Show 25 more … Show 25 more (the real rest), focus to the first new row', async () => {

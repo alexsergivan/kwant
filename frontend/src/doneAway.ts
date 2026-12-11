@@ -7,7 +7,7 @@
 import { parseActivityMeta, plainTitle } from './activity';
 import { readableStepTitle } from './toolLabel';
 import type { DoneTrailStep, InboxGroup, InboxItem, InboxResponse, FoldedHandoff, ReviewItem, TeamMember } from './api/inbox';
-import { inboxBadge, isReview } from './api/inbox';
+import { inboxBadge, isBeingChecked, isRechecking, isReview } from './api/inbox';
 import { type Routine, type RoutineRun, type Schedule, WEEKDAYS, monthDaysText } from './continuity';
 import { parseMetaObject } from './questions';
 import { relativeTime } from './away';
@@ -20,9 +20,9 @@ export const DONE_GROUPS: InboxGroup[] = ['to_review', 'finished'];
 export const DONE_DAYS = 7;
 /** R3: review items are listed for 14 days after they finished, then fold into the Older row. */
 export const REVIEW_DAYS = 14;
-export const DONE_FOOTER = `Finished work stays here for ${DONE_DAYS} days. Results to check stay for ${REVIEW_DAYS}, then move to Older.`;
-/** A server without the 14-day window (no `counts.to_review_older`) keeps review items until checked. */
-export const DONE_FOOTER_OLD = `Done items stay here for ${DONE_DAYS} days.`;
+// 0.12.6 merge (Mira's decision A): reviews sit in Needs you since E1 (#1634), so Done's footer speaks of finished work
+// only, on every server; the Older row's own line explains the 14 days.
+export const DONE_FOOTER = `Finished work stays here for ${DONE_DAYS} days.`;
 export const DONE_EMPTY = `Nothing finished in the last ${DONE_DAYS} days.`;
 
 /** Part B's `unread`: true only when the server says so. */
@@ -184,12 +184,27 @@ export function inboxCount(inbox: Pick<InboxResponse, 'items' | 'counts'> | null
  * `extraNeeds` (rows the client adds: shared facts a bot proposed). Never `counts.badge`, which also counts
  * the review backlog. `fallback` is for a server with no Inbox list at all (what /api/away says waits).
  */
-export function needsYouTotal(inbox: Pick<InboxResponse, 'items' | 'counts'> | null | undefined, extraNeeds = 0, fallback = 0): number {
+export function needsYouTotal(
+  inbox: Pick<InboxResponse, 'items' | 'counts'> & Partial<Pick<InboxResponse, 'batch' | 'batch_items'>> | null | undefined,
+  extraNeeds = 0,
+  fallback = 0,
+): number {
   const extra = Math.max(0, extraNeeds);
   const n = inbox?.counts?.needs_you;
   if (typeof n === 'number' && Number.isFinite(n)) return Math.max(0, n) + extra;
   if (!inbox?.items) return Math.max(0, fallback) + extra;
-  return sectionItems(inbox).needs.length + extra;
+  // Decision A (Mira, 0.12.6): the rows of the Needs you list, its listed reviews and the Low risk batch (one row) included.
+  return sectionItems(inbox).needs.length + batchRow(inbox) + extra;
+}
+
+/** The "Low risk, checks passed" card is one row of Needs you when it shows (2 or more items with a verdict, as `batchItems`). */
+export function batchRow(inbox: Partial<Pick<InboxResponse, 'items' | 'batch' | 'batch_items'>> | null | undefined): 0 | 1 {
+  if (!inbox?.batch) return 0;
+  const pool = [...(inbox.batch_items ?? []), ...(inbox.items ?? [])];
+  const n = inbox.batch.ids
+    .map((id) => pool.find((i) => i.id === id))
+    .filter((i): i is InboxItem => !!i && (!isReview(i) || (i.verdict.result !== 'none' && !isBeingChecked(i) && !isRechecking(i)))).length;
+  return n >= 2 ? 1 : 0;
 }
 
 /** R2: the New tab's count, the unread rows only (a folded routine run or hand-off counts once). */

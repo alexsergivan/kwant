@@ -31,7 +31,7 @@ import { ModernApprovalCard } from './ModernApprovalCard';
 import { ReviewDone, VERDICT_STYLE } from './ReviewItemStub';
 import { ReviewItemView } from './ReviewItemView';
 import { type DoneApi, type DoneDetailData, type MessageTarget, DoneChipsAndCheck, DoneItemView, DoneSections, defaultDoneApi, useDoneDetail } from './DoneDetail';
-import { DONE_EMPTY, DONE_FOOTER, DONE_FOOTER_OLD, changedState, needsYouTotal, olderCount, workedLaterLine, doneTitle, foldedLine, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
+import { DONE_EMPTY, DONE_FOOTER, changedState, needsYouTotal, olderCount, workedLaterLine, doneTitle, foldedLine, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
 import { knownChecked, listsCriteria } from '../doneCheck';
 import { CheckMarker, DoneCheck } from './DoneCheck';
 import { usePhoneLayout } from '../usePhoneLayout';
@@ -1297,7 +1297,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
               const withBatch = key === 'needs' && showBatch;
               const deskRows = key === 'needs' ? desk : [];
               const extra = key === 'needs' ? extraNeeds : 0;
-              const count = rows.length + deskRows.length + extra;
+              // Decision A: the batch card is one row of Needs you, so the section's n is the one number.
+              const count = rows.length + deskRows.length + extra + (withBatch ? 1 : 0);
               const sec = SECTION[key];
               const row = (i: InboxItem) => (
                 <QueueRow
@@ -1337,7 +1338,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                       {top}
                     </div>
                   )}
-                  {count - extra > 0 || withBatch ? (
+                  {count - extra > 0 ? (
                     <ul role="presentation" className="space-y-2">
                       {deskRows.map((it) => (
                         <DeskNeedsRow key={it.id} item={it} onOpenChat={openDeskChat} />
@@ -1359,12 +1360,13 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                     // A strip row above says something needs you, so "Nothing needs you" would contradict it.
                     <p className={`px-1 text-meta text-zinc-400${key === 'needs' ? ' [[data-needs-strips]:has([data-needs-you])~&]:hidden' : ''}`}>{sec.empty}</p>
                   )}
-                  {key === 'done' && (
+                  {/* Decision A (Mira, 0.12.6): the Older row closes the Needs you list, after the reviews and the batch. */}
+                  {key === 'needs' && (
                     <OlderResults count={older} older={st.older} onToggle={toggleOlder} onRetry={() => void loadOlder()} onMore={showMoreOlder} row={row} />
                   )}
-                  {key === 'done' && (count > 0 || older > 0) && (
+                  {key === 'done' && count > 0 && (
                     <p className="mt-3 px-1 text-meta text-zinc-400" data-done-footer>
-                      {typeof data.counts.to_review_older === 'number' ? DONE_FOOTER : DONE_FOOTER_OLD}
+                      {DONE_FOOTER}
                     </p>
                   )}
                 </div>
