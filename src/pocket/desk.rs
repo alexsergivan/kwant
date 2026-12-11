@@ -1913,6 +1913,25 @@ mod tests {
         assert!(Desk.validate_spec(&json!({ "title": "x", "mode": 1, "guide": "g" })).is_err());
     }
 
+    /// desk-html-in-title: a title, place or host name the chat card (`check_desk`) would refuse is
+    /// refused when the desk is made; `<3`, `<5 min`, `&` and anything in `what` stay fine.
+    #[test]
+    fn a_title_place_or_host_name_that_looks_like_html_is_refused_when_made() {
+        let with = |k: &str, v: &str| {
+            let mut s = json!({ "title": "Bell desk", "guide": "Open 9 to 5." });
+            s[k] = json!(v);
+            Desk.validate_spec(&s)
+        };
+        assert_eq!(with("title", "Bell <b>"), Err("The front desk title can't look like HTML.".into()));
+        assert_eq!(with("place", "Lobby </script>"), Err("place can't look like HTML.".into()));
+        assert_eq!(with("host_name", "Nika <!--"), Err("host_name can't look like HTML.".into()));
+        assert_eq!(with("host_name", "<?xml"), Err("host_name can't look like HTML.".into()));
+        assert_eq!(with("title", "Pies <3 & more"), Ok(()));
+        assert_eq!(with("place", "Back in <5 min"), Ok(()));
+        assert_eq!(with("host_name", "Tine & Jo"), Ok(()));
+        assert_eq!(with("what", "a <tip> jar"), Ok(()));
+    }
+
     #[test]
     fn a_slot_without_a_label_shows_its_time() {
         let s = |start: &str| Slot { id: "x".into(), start: start.into(), minutes: 30, label: None, seats: 1 };
