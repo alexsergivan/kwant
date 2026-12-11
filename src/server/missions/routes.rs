@@ -781,7 +781,7 @@ async fn fresh_verdict(state: &AppState, task_id: &str, verdict_id: &str) -> Res
     match super::checkpoints::freshness(state, task_id, cid).await.map_err(internal)? {
         super::checkpoints::Freshness::Fresh => Ok(()),
         super::checkpoints::Freshness::Stale(paths, why) => {
-            let rechecking = super::verifier::recheck(state, task_id, "approve").await;
+            let rechecking = super::verifier::recheck(state, task_id, verdict_id, "approve").await;
             Err(stale(paths, why, rechecking))
         }
     }
@@ -796,7 +796,7 @@ async fn recheck_if_stale(state: &AppState, task: &Task) -> bool {
     let Ok(Some(v)) = state.db.latest_verdict(&task.id).await else { return false };
     let Some(cid) = v.after_run_checkpoint_id.as_deref() else { return false };
     match super::checkpoints::freshness(state, &task.id, cid).await {
-        Ok(super::checkpoints::Freshness::Stale(..)) => super::verifier::recheck(state, &task.id, "check_again").await,
+        Ok(super::checkpoints::Freshness::Stale(..)) => super::verifier::recheck(state, &task.id, &v.id, "check_again").await,
         _ => false,
     }
 }
