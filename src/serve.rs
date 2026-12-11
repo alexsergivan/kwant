@@ -121,6 +121,13 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     browser.clone().spawn_reaper(cancel.clone());
     // each job's own browser page: closed once idle past its limit (never one a step holds)
     crate::server::browser_pages::spawn_sweeper(state.clone(), cancel.clone());
+    // an external sidecar's CDP pages left by an earlier kwant process (no-op otherwise): close
+    // them once now, the idle sweep repeats this (browser-outage-self-heals)
+    let orphans = state.browser_service.clone();
+    tokio::spawn(async move {
+        let closed = orphans.close_orphans().await;
+        if closed > 0 { tracing::info!("browser: closed {closed} orphan browser page(s) left by an earlier kwant"); }
+    });
     // Claude's VM containers: remove ones a previous run left, then idle ones (Linux only)
     if crate::sandbox::agent_vm::supported_os().is_ok() {
         state.agent_vm.start_reaper();
