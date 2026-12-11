@@ -4,7 +4,8 @@
 // none: fresh-eyes-audit.md §4.6, open question 7), so it resolves as soon as the card moves on.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpFromLine } from 'lucide-react';
+import { Hand } from 'lucide-react';
+import { ModernAvatar } from '../ModernAvatar';
 import { PrepushCard } from './PrepushCard';
 import {
   PREPUSH_EVENT,
@@ -217,38 +218,57 @@ export const PrepushThread: React.FC<{
 };
 
 /** The Inbox's "Needs you" rows for pushes waiting on the person (Mira P4). */
-export const PrepushNeedsYou: React.FC<{ cards: Card[]; names: Record<string, string>; onOpen: (c: Card) => void; acted?: ReadonlySet<string> }> = ({
-  cards,
-  names,
-  onOpen,
-  acted,
-}) => {
+export const PrepushNeedsYou: React.FC<{
+  cards: Card[];
+  names: Record<string, string>;
+  onOpen: (c: Card) => void;
+  acted?: ReadonlySet<string>;
+  /** How many rows wait on the person, for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
+}> = ({ cards, names, onOpen, acted, onWaiting }) => {
   const list = needsYou(cards, acted);
+  const waitingN = list.length;
+  // M1 (Mira): the Needs you count includes this strip's rows. A cleanup reports 0 when it unmounts.
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (list.length === 0) return null;
   return (
     <section aria-labelledby="needs-prepush-h" data-needs-prepush data-needs-you>
-      <h3 id="needs-prepush-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
-        <ArrowUpFromLine size={12} aria-hidden="true" />
-        Needs you
+      {/* E1: a row of the Needs you list, so the heading is for screen readers only. */}
+      <h3 id="needs-prepush-h" className="sr-only">
+        Needs you: pushes
       </h3>
       <ul role="list" className="space-y-2">
-        {list.map((c) => (
+        {list.map((c) => {
+          const who = names[c.kwant_id] || 'A bot';
+          return (
           <li key={c.id}>
             <button
               type="button"
               data-needs-prepush-item={c.id}
               onClick={() => onOpen(c)}
-              className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 text-left text-ui text-zinc-200 outline-none hover:bg-warn-soft/30 focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-4"
+              className="kw-card-interactive flex min-h-11 w-full items-start gap-3 p-4 text-left"
             >
-              <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
+              <span className="mt-0.5 shrink-0" aria-hidden="true">
+                <ModernAvatar role={who} name={who} size={32} kwantId={c.kwant_id} mood="needs_you" moodText={`${who}: needs you`} />
+              </span>
               <span className="min-w-0 flex-1">
-                <span className="block [overflow-wrap:anywhere]">{inboxLine(c, names[c.kwant_id] || 'A bot')}</span>
+                {/* S1 (Mira): the item-row layout. Name line, then the status line (no chip: the list is already Needs you). */}
+                <span className="block truncate text-meta font-semibold text-zinc-300">{who}</span>
+                <span className="mt-0.5 flex items-center gap-1 text-meta font-semibold text-warn" data-row-status>
+                  <Hand size={12} strokeWidth={2.25} aria-hidden="true" />
+                  Push waiting
+                </span>
+                <span className="mt-1.5 block text-ui text-zinc-100 [overflow-wrap:anywhere]" data-row-sentence>{inboxLine(c, who)}</span>
                 {/* One item per branch: the branch goes under the line at every width, since it is what tells two items apart (Mira FIX 5). */}
                 <code data-needs-branch title={c.branch} className="dv-sha mt-1 inline-block max-w-full truncate align-top">{c.branch}</code>
               </span>
             </button>
           </li>
-        ))}
+          );
+        })}
       </ul>
     </section>
   );

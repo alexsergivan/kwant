@@ -344,10 +344,21 @@ pub async fn start(state: &AppState, space: &SpaceId, row: &DevRepoRow, after_ch
     if auto {
         notify(state, &sp, &key, "drawing");
     }
-    if !HOLD_TURNS.load(Ordering::SeqCst) {
+    // Only the person's Redraw of a drawn map refreshes its repo copies (project-map-copy-refresh):
+    // a first drawing's copies were just made by Add. It runs in the job, so the press stays instant
+    // while the card says the map is drawing; tests' held turns still refresh.
+    let refresh = reason == "by_hand";
+    let hold = HOLD_TURNS.load(Ordering::SeqCst);
+    if refresh || !hold {
         let text = prompt(&row.repo, root.as_deref(), &linked_now);
-        let (state, thread_id) = (state.clone(), thread.id.clone());
+        let (state, thread_id, space, key) = (state.clone(), thread.id.clone(), space.clone(), key.clone());
         tokio::spawn(async move {
+            if refresh {
+                linked::refresh_copies(&state, &space, &key, &linked_now).await;
+            }
+            if hold {
+                return;
+            }
             let result = run_turn(&state, &lead, &thread_id, text).await;
             after_turn(&state, &thread_id, result.err()).await;
         });
