@@ -1537,6 +1537,8 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::missions::discovery::spawn(state.clone(), shutdown.clone());
     super::dev::poller::spawn(state.clone(), shutdown.clone());
     super::dev::worktrees::spawn(state.clone(), shutdown.clone());
+    // Repo copies no project links any more (project-map-copy-sweep)
+    super::dev::map::linked::spawn_sweep(state.clone());
     super::dev::tickets::pickup::spawn(state.clone(), shutdown.clone());
     super::telegram::spawn(state.clone(), shutdown.clone());
     super::bot_email::spawn(state.clone(), shutdown.clone());
