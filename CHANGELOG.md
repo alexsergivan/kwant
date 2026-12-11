@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Booking Desk: a guest's plain yes/no request, such as "can I come 10 minutes late?", now has a one-tap Yes, like on a Guide desk
+
 ## [Mac 0.12.4] - 2026-12-10
 
 kwant 0.12.4: folders you add from the Map tab.
