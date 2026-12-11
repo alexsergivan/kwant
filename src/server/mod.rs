@@ -13,6 +13,7 @@ pub mod profile_routes;
 pub mod profile_turn;
 pub mod account_usage;
 pub mod engine_routes;
+pub mod model_catalog_routes;
 pub mod engine_login;
 pub mod auth;
 pub mod signin;
@@ -339,6 +340,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/profiles/:id/login/:flow_id/code", post(profile_routes::submit_login_code))
         .route("/api/profiles/:id/logout", post(profile_routes::logout))
         .route("/api/engines", get(engine_routes::list))
+        .route("/api/models/catalog", get(model_catalog_routes::catalog))
         .route("/api/engines/recheck", post(engine_routes::recheck))
         // :engine is claude, codex or grok (anything else is a 404)
         .route("/api/engines/:engine/login", post(engine_login::start))
