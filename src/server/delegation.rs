@@ -49,6 +49,18 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// `clip`, saying under a cut text how much of it is shown and where the rest is
+/// (harness-audit-1, H4): the lead reviewed a result cut at 3000 characters with only a bare "…"
+/// at the end, so a missing part read as one the teammate never wrote.
+fn clip_noted(text: &str, max: usize, rest: &str) -> String {
+    let total = text.chars().count();
+    let out = clip(text, max);
+    if total <= max {
+        return out;
+    }
+    format!("{out}\n(Cut here: the first {} of {total} characters. {rest})", max.saturating_sub(1))
+}
+
 /// The message a hand-off passes on as what was asked in a chat (20b), among `msgs` (oldest
 /// first) that pass `fits`: the person's own newest message ([`super::routes::is_persons`]), else
 /// the newest other "user" message (a customer's, a connected agent's, a bot's chat-API message).
@@ -1466,7 +1478,7 @@ async fn continue_lead(
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
-            "completed" => clip(&result_of(state, b).await, budget),
+            "completed" => clip_noted(&result_of(state, b).await, budget, "The whole result is in the delegation's thread."),
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
         };
         results.push_str(&format!("### {who}: “{}”\n{}\n", b.title, crate::drivers::peer_message(&who, &body)));
@@ -1614,8 +1626,8 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
         let who = name_of(state, &b.specialist_kwant_id).await;
         // Logs the ask, so it counts towards the limit even if the turn below fails
         let Some(note) = super::missions::listener::lead_review_note(state, b, &who).await else { continue };
-        let result = clip(&result_of(state, b).await, 3000);
-        let brief = clip(&b.task, 1500);
+        let result = clip_noted(&result_of(state, b).await, 3000, "The whole result is in the delegation's thread.");
+        let brief = clip_noted(&b.task, 1500, "The whole brief is in the delegation's thread.");
         cards.push_str(&format!(
             "The brief you gave {who} (“{}”):\n\n{brief}\n\n{who}'s result:\n\n{}\n\n{note}\n\n",
             b.title,
@@ -2683,5 +2695,23 @@ mod first_message_title_tests {
         for blank in ["", "   ", "\n\t\n", "@ShopHelper", "  @Ada  @Lin ", "#", "> ", "- ", "1.", "```", "@Bot\n\n#\n"] {
             assert_eq!(title(blank), None, "{blank:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod clip_noted_tests {
+    use super::*;
+
+    /// harness-audit-1: a result cut for the lead's review says how much is shown and where the rest is.
+    #[test]
+    fn a_cut_text_says_how_much_is_shown_and_where_the_rest_is() {
+        let long = "é".repeat(3005);
+        let cut = clip_noted(&long, 3000, "The whole result is in the delegation's thread.");
+        assert!(cut.starts_with(&format!("{}…\n", "é".repeat(2999))), "{}", &cut[..20]);
+        assert!(cut.ends_with("\n(Cut here: the first 2999 of 3005 characters. The whole result is in the delegation's thread.)"), "{cut}");
+        // A text that fits is passed on as it is, with no note
+        let short = "a whole result";
+        assert_eq!(clip_noted(short, 3000, "x"), short);
+        assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
     }
 }
