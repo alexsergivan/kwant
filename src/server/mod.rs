@@ -13,6 +13,7 @@ pub mod profile_routes;
 pub mod profile_turn;
 pub mod account_usage;
 pub mod engine_routes;
+pub mod model_catalog_routes;
 pub mod engine_login;
 pub mod auth;
 pub mod signin;
@@ -36,6 +37,7 @@ pub mod continue_chat;
 pub mod keep_going;
 pub mod parked;
 pub mod attachments;
+pub mod deploy_claims;
 pub mod home_claims;
 pub mod picture_claims;
 pub mod point;
@@ -108,6 +110,7 @@ pub mod reactions;
 pub mod work_ahead;
 pub mod idea_jar;
 pub mod missions;
+pub mod routine_hooks;
 pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
@@ -339,6 +342,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/profiles/:id/login/:flow_id/code", post(profile_routes::submit_login_code))
         .route("/api/profiles/:id/logout", post(profile_routes::logout))
         .route("/api/engines", get(engine_routes::list))
+        .route("/api/models/catalog", get(model_catalog_routes::catalog))
         .route("/api/engines/recheck", post(engine_routes::recheck))
         // :engine is claude, codex or grok (anything else is a 404)
         .route("/api/engines/:engine/login", post(engine_login::start))
@@ -606,6 +610,8 @@ pub fn create_router(state: AppState) -> Router {
             get(scheduler::get).patch(scheduler::update).delete(scheduler::remove),
         )
         .route("/api/routines/:id/run", post(scheduler::run_now))
+        .route("/api/routines/:id/webhook", post(routine_hooks::set).delete(routine_hooks::remove))
+        .route("/api/hooks/routines/:id", post(routine_hooks::call))
         .route("/api/routines/:id/runs", get(scheduler::runs))
         .route("/api/turns", get(delegation::list_turns))
         .route("/api/turns/:id/quiet", post(bot_status::quiet))

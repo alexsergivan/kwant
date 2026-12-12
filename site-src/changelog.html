@@ -27,6 +27,63 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-0126" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.6</p>
+      <h2>Smaller changes in 0.12.6</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0126" class="span3"><h3>Smaller changes in 0.12.6</h3><p>While the bot list can't load, the New team dialog says "Couldn't load bots" with a Retry button. A routine can start from a webhook: calling its secret URL starts it and passes the request body to the bot as data (API only for now). Errors are said once, in plain words: one message with one action, a short reason instead of raw server text, and no stack of identical pop-ups. The bot browser restarts itself when it stops answering, no longer piles up pages left over from earlier runs, keeps bots signed in to sites across restarts, and says it is coming back instead of asking you to fix Docker. Bigger Edit and Remove buttons in the sidebar, a ⋯ bot menu on touch tablets, a named message box for screen readers, and one focus ring style. Stopping an API bot's turn now also tells its tool servers which calls to cancel. In Dev mode, file uploads to a server (lftp, git ftp, phploy, Deployer, scp, rsync, ncftpput, curl -T) now always ask first on the production card, which names the server and never shows a password. Pocket app guest pages, such as santa.kwant.si, can open inside Telegram as a Mini App once the box names its bot in pocket_telegram_bot, with Send in Telegram to share the link. A new quiz's Ready card in chat no longer says it was deleted before the quiz opens. A slow MCP tool that keeps reporting progress now runs past its "Give up after" time, up to 30 minutes in all, instead of failing while it still works. A criterion that needs a check's output now counts as proven only by a check that passed, never by one that failed, errored or is still waiting. The New channel and edit-bots dialog keeps Tab inside it, and Escape or Cancel gives focus back to the button that opened it. Money apps you make take an id with each new cost, so the same cost sent again, say from a phone that slept mid-send, is counted once. In the Memory panel, a search typed at 9 or more notes no longer comes back by itself after the count drops to 8 and climbs again, so a new note isn't hidden. On a phone, a Pros or Cons cell in a comparison that only says n/a, None or a dash now shows as plain text, as in the wide table, with no + or − in front. A queue whose title, line or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat. A front desk whose title, place or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat. An RSVP, sign-up or vote whose title looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat. When you press Done or Skip on a teammate's sign-in or other browser step after the task its lead handed it had already ended, the teammate carries on and its new result now goes back to the lead, instead of the task stalling in the teammate's thread. On a trip split, a cost someone deleted stays deleted, even when a phone that was offline sends that cost again later. On a Booking Desk, a guest's plain yes/no request, like asking to come 10 minutes late, now gets the same one-tap Yes, that's fine a Guide desk has, with Undo, on its card and in the Inbox; a request that names a time still offers Book a time.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0125" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.5</p>
+      <h2>One Needs you list</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="needs-you-list">Needs you, one list</h3>
+        <p>Inbox › New is now Needs you: everything waiting on you sits on top of one list, each row with its bot and one plain sentence of what it needs. What finished while you were away is below.</p>
+      </div>
+      <div class="frame">{{shot:v0125-needs-you|kwant's Needs you page in the dark theme. At the top are Ben's question "Winter sale: start Friday or Monday?" with Friday and Monday buttons, then Ann's approval card asking to open the "Winter sale banner" pull request on demo-org/demo-app with Allow once, Deny and Always allow, then Cody's failed "Nightly stock sync" routine with a Run again button. Below them the "Done while you were away" list begins. On the right, Ben's finished product copy for the Ridgeline 2P. The sidebar shows Ann and Ben waiting for you and Cody stuck.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="result-cards">Calmer result cards</h3>
+        <p>Tables, charts, comparisons and the other results in chat sit on the same calm cards as the rest of kwant. Only a fully verified result keeps its Verified stamp.</p>
+      </div>
+      <div class="frame">{{shot:v0125-results|A chat with Ann in kwant's dark theme. A line chart of monthly orders climbs from August to November, with "November was the best month yet: 2,260 orders across the web and the shop." The user asks "Which carrier should we use for winter shipping?" Ann answers with a comparison table of Cedar Express, Northline Post and Fjordway Freight (price per parcel, days to deliver, pros and cons), marks Northline Post with a holographic Pick sticker, and recommends it to make the Christmas cut-off. Each answer has Show as text and Copy data buttons.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0125" class="span3"><h3>Smaller changes in 0.12.5</h3><p>A bot-made pocket app's script can no longer add a hidden link that sends what a guest sees to another site; the app stops instead. The BMad Method pack follows BMad v7.2.1: requirements are numbered REQ lines in EARS form, so BMad's own checks pass on what kwant writes. When the bot browser is down and stops a routine run, the run is marked as stopped by the browser the moment it ends, instead of showing for an instant as failed with no reason.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-0124" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.4</p>
+      <h2>Adding a folder your project uses from the Map tab</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="project-map-linked-ui">Add a folder to the project map</h3>
+        <p>With Dev mode on, add a folder your project uses, such as a library beside it, from the Map tab. The team's bots on Claude Code and Codex can read it, and Remove (with Undo) takes it off again.</p>
+      </div>
+      <div class="frame">{{shot:v0124-map-add-folder|The Dev desk's Map tab, dimmed behind a dialog: "Add shop-ui to demo-app? Bots on Claude Code and Codex will be able to read ~/dev/shop-ui, in the same turns as demo-app." It names the team, Ann, Ben and Cody, and lists the same rules: they read and search its files, they change files only in demo-app's own folder, and changing files in shop-ui comes in a later version. Buttons: Not now and Add to this project.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0124" class="span3"><h3>Smaller changes in 0.12.4</h3><p>Team cards on a bot's home say why a teammate is Stuck, or what it just finished, like its row in the Sidebar. Linux app: the microphone and sounds work, and NVIDIA on Wayland no longer closes the app at start. In a bot-made pocket app, guests see "Couldn't load the app." with Try now instead of a blank frame, and a page the app sends its frame to is closed. In Docker, the server no longer slowly fills up with leftover processes until requests fail and teams vanish. When the bot list can't load, home no longer shows the first-run "Add your bots" card or "0 bots". Run details list each tool call once, inside its step, with its Input and Result, one status and one time; kwant's own tools no longer carry a kwnt_tools tag.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-0123" class="fgroup">
   <div class="wrap">
     <div class="section-head">

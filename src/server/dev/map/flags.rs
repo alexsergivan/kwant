@@ -2,13 +2,14 @@
 //! risk (risk.rs) and the production floor's deploy and CI paths, matched against the files each
 //! inside part holds at the drawn commit. A bot can't write these; it only adds `bot_read` ones.
 
-use super::{path_holds, Flag, Part, MAIN_FOLDER, PROD_FLOOR, RISK_RULE};
+use super::{path_holds, Flag, Part, PROD_FLOOR, RISK_RULE};
 use crate::server::dev::facts::FileDiff;
 use crate::server::dev::risk;
 
-/// kwant's flags for one part: at most one per kind, in a fixed order.
+/// kwant's flags for one inside part, from `files` (its own folder's, the repo's or a linked
+/// folder's): at most one per kind, in a fixed order.
 pub fn rule_flags(part: &Part, files: &[String]) -> Vec<Flag> {
-    if part.place != "inside" || part.folder_id.as_deref() != Some(MAIN_FOLDER) {
+    if part.place != "inside" {
         return Vec::new();
     }
     let held: Vec<&String> = files.iter().filter(|f| part.paths.iter().any(|p| path_holds(p, f))).collect();
@@ -95,6 +96,11 @@ mod tests {
         assert_eq!(db.flags.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(), ["customer_data"]);
 
         assert!(rule_flags(&part("web", &["web/"], vec![]), &files).is_empty());
+        // A linked folder's part is flagged from that folder's files (project-map-linked-deps)
+        let mut billing = part("billing", &["src/"], vec![]);
+        billing.folder_id = Some("engine-core".into());
+        let linked_files = vec!["src/stripe/payment.rs".to_string()];
+        assert_eq!(rule_flags(&billing, &linked_files).iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(), ["money"]);
         let mut outside = part("xch", &[], vec![]);
         outside.place = "outside".into();
         assert!(rule_flags(&outside, &files).is_empty());

@@ -4018,6 +4018,12 @@ async fn run_kwant_turn_inner(
                             }
                             // Lets a task handed in during the turn pay for it then (see `super::missions::spend_at_hand_in`)
                             Some(RuntimeEvent::UsageSoFar { fresh }) => state.turns.saw_usage(&tag.turn_id, fresh),
+                            // The status bar's live numbers: placed like `turn_started`, kept for `GET /api/turns`
+                            Some(RuntimeEvent::UsageDetail(detail)) => {
+                                if let Some(live) = state.turns.live_usage(tag, &detail) {
+                                    let _ = state.event_sender.send(RuntimeEvent::TurnLive(Box::new(live)));
+                                }
+                            }
                             Some(event) => {
                                 if let RuntimeEvent::ToolCallPending { name, args, .. } = &event {
                                     // Engines' own tools that no approver sees (Codex's web search)
@@ -4378,6 +4384,9 @@ async fn run_kwant_turn_inner(
                         declined,
                         home: super::delivery_check::home_steps_in(activity.as_ref(), &home_servers),
                         other_changed: super::delivery_check::other_change_in(activity.as_ref(), &home_servers),
+                        // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
+                        // this turn's future is already large, see #1262 round 6)
+                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref())).await,
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {
@@ -4542,9 +4551,11 @@ async fn run_kwant_turn_inner(
                         use super::delivery_check::Missing;
                         let follow = verdict.missing.contains(&Missing::FollowThrough);
                         let home = verdict.missing.iter().any(|m| matches!(m, Missing::HomeChange | Missing::HomeRead));
+                        // kd4: a claimed deploy no deploy step backs
+                        let deploy = verdict.missing.contains(&Missing::DeployClaim);
                         let label = super::delivery_check::continuation_label(&verdict.missing);
-                        // A plan's misses continue only with that plan; follow-through and the home need none
-                        if plan.is_some() || follow || home {
+                        // A plan's misses continue only with that plan; follow-through, the home and a deploy need none
+                        if plan.is_some() || follow || home || deploy {
                             if let Ok(mut next) = next.lock() {
                                 *next = Some(NextTurn { prompt: prompt.clone(), plan: plan.clone(), label });
                             }
@@ -5934,6 +5945,8 @@ pub struct SettingsResponse {
     pub pocket_make: String,
     /// santa-public: "Made with kwant" on every guest page's `/info`, `on` or `off` (the default).
     pub pocket_made_with: String,
+    /// tg-mini-app: the Telegram bot whose Mini App opens guest pages, or `off` (the default).
+    pub pocket_telegram_bot: String,
     /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
     pub pocket_public_url: String,
     /// Every kit this build has, for the Settings control.
@@ -6007,6 +6020,9 @@ pub struct SaveSettingsPayload {
     pub pocket_make: Option<String>,
     /// santa-public: `on` or `off` (`crate::pocket::made_with_setting_value`); anything else is refused.
     pub pocket_made_with: Option<String>,
+    /// tg-mini-app: `off` or a Telegram bot username (`crate::pocket::telegram_bot_setting_value`);
+    /// anything else is refused.
+    pub pocket_telegram_bot: Option<String>,
     /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
     /// links); "" removes it. Anything else (http, a path, user info) is refused.
     pub pocket_public_url: Option<String>,
@@ -6085,6 +6101,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         pocket_apps: crate::pocket::stored_setting(&state.db).await,
         pocket_make: if crate::pocket::make_on(&state.db).await { "on" } else { "off" }.into(),
         pocket_made_with: if crate::pocket::made_with_on(&state.db).await { "on" } else { "off" }.into(),
+        pocket_telegram_bot: crate::pocket::telegram_bot(&state.db).await.unwrap_or_else(|| "off".into()),
         pocket_public_url: state
             .db
             .get_setting(crate::pocket::address::PUBLIC_URL_SETTING)
@@ -6191,6 +6208,11 @@ pub async fn save_settings(
         None => None,
     };
     let pocket_made_with = match payload.pocket_made_with.as_deref().map(crate::pocket::made_with_setting_value) {
+        Some(Err(e)) => return bad(e),
+        Some(Ok(v)) => Some(v),
+        None => None,
+    };
+    let pocket_telegram_bot = match payload.pocket_telegram_bot.as_deref().map(crate::pocket::telegram_bot_setting_value) {
         Some(Err(e)) => return bad(e),
         Some(Ok(v)) => Some(v),
         None => None,
@@ -6425,6 +6447,12 @@ pub async fn save_settings(
         if let Err(e) = state.db.set_setting(crate::pocket::MADE_WITH_SETTING, v).await {
             tracing::warn!("pocket apps: saving pocket_made_with failed: {e}");
             return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_made_with" }))));
+        }
+    }
+    if let Some(v) = pocket_telegram_bot {
+        if let Err(e) = state.db.set_setting(crate::pocket::TELEGRAM_BOT_SETTING, &v).await {
+            tracing::warn!("pocket apps: saving pocket_telegram_bot failed: {e}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_telegram_bot" }))));
         }
     }
     if let Some(v) = pocket_make {
@@ -6988,6 +7016,12 @@ pub async fn get_sandbox_status(
         body["error"] = json!(crate::sandbox::service::BROWSER_BUSY);
         body["code"] = json!(crate::sandbox::service::BROWSER_BUSY_CODE);
         body["retryable"] = json!(true);
+    } else if known && !running {
+        // same split as `for_person` (#1853 design check D1, follow-up): VM mode's bot-facing
+        // retry line becomes the calm view text, but local mode's real reason (a failed Chrome
+        // download, say) passes through unchanged rather than claiming kwant is "starting it
+        // again by itself" when it isn't.
+        body["error"] = json!(person_reason(state.browser_service.unavailable_reason()));
     }
     Ok(Json(body))
 }
@@ -7007,6 +7041,29 @@ fn browser_unavailable(state: &AppState) -> (StatusCode, Json<serde_json::Value>
         "error": state.browser_service.unavailable_reason(),
         "is_running": false
     })))
+}
+
+/// The person's words for a browser that can't be reached. Their pane shows the `error` of the
+/// routes it calls (screenshot, restart, navigate/page/act/interact) between stream retries, so
+/// [`BROWSER_DOWN_RETRY`](crate::sandbox::service::BROWSER_DOWN_RETRY), a bot's "retry this step
+/// … or end your turn", becomes [`BROWSER_UNREACHABLE_VIEW`](crate::sandbox::service::BROWSER_UNREACHABLE_VIEW)
+/// there (#1853 design check D1). Bots keep it: the `browser_*` tools call the handlers directly
+/// and the `/bot/` routes don't pass through here. Local mode's own reasons pass unchanged.
+fn person_reason(reason: String) -> String {
+    if reason == crate::sandbox::service::BROWSER_DOWN_RETRY {
+        crate::sandbox::service::BROWSER_UNREACHABLE_VIEW.to_string()
+    } else {
+        reason
+    }
+}
+
+/// [`person_reason`] for a refused call on one of the person's routes.
+fn for_person(refused: (StatusCode, Json<serde_json::Value>)) -> (StatusCode, Json<serde_json::Value>) {
+    let (code, Json(mut body)) = refused;
+    if let Some(reason) = body["error"].as_str().map(str::to_string) {
+        body["error"] = json!(person_reason(reason));
+    }
+    (code, Json(body))
 }
 
 fn browser_request_failed(error: crate::sandbox::BrowserError) -> (StatusCode, Json<serde_json::Value>) {
@@ -7030,6 +7087,13 @@ fn browser_request_failed(error: crate::sandbox::BrowserError) -> (StatusCode, J
 }
 
 pub async fn get_browser_screenshot(
+    state: State<AppState>,
+    team_id: Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    browser_screenshot(state, team_id).await.map_err(for_person)
+}
+
+async fn browser_screenshot(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
@@ -7072,7 +7136,14 @@ pub async fn restart_sandbox(
         let _guard = if let Some(ctrl) = controllers.get(&team_id) {
             Some(ctrl.control.clone().try_write_owned().map_err(|_| StatusCode::CONFLICT)?)
         } else { None };
-        state.browser_service.reset(&team_id).await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        // A failed reset still means try again: it fails precisely when the browser is the thing
+        // that's unreachable, which is exactly why the person pressed Restart. Drop the cached
+        // connection (it may hold one `reset` couldn't clean up) and re-dial below regardless,
+        // instead of giving up before ever attempting a fresh connection (browser-outage-self-heals).
+        if let Err(error) = state.browser_service.reset(&team_id).await {
+            tracing::info!(team_id, %error, "browser: reset couldn't clean up the old session; re-dialing anyway");
+            state.browser_service.drop_cached_connection().await;
+        }
         controllers.remove(&team_id);
         // Restarting the team page closes its job pages too (0.9.3)
         if !super::browser_pages::is_job_page(&team_id) {
@@ -7086,7 +7157,7 @@ pub async fn restart_sandbox(
         down_since: state.browser_service.down_since().map(super::away::rfc3339),
     });
     Ok(Json(json!({"status":if running {"restarted"} else {"stopped"},"team_id":team_id,"is_running":running,
-        "error":if running {None} else {Some(state.browser_service.unavailable_reason())} })))
+        "error":if running {None} else {Some(person_reason(state.browser_service.unavailable_reason()))} })))
 }
 
 pub async fn navigate_sandbox(
@@ -7143,6 +7214,14 @@ pub struct InteractPayload {
 }
 
 pub async fn interact_sandbox(
+    state: State<AppState>,
+    team_id: Path<String>,
+    payload: Json<InteractPayload>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    interact(state, team_id, payload).await.map_err(for_person)
+}
+
+async fn interact(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
     Json(payload): Json<InteractPayload>,
@@ -7294,7 +7373,7 @@ pub async fn navigate_sandbox_api(
     Path(team_id): Path<String>,
     payload: Json<NavigatePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    navigate_as(state, team_id, None, payload).await
+    navigate_as(state, team_id, None, payload).await.map_err(for_person)
 }
 
 pub async fn get_sandbox_page_api(
@@ -7302,7 +7381,7 @@ pub async fn get_sandbox_page_api(
     Path(team_id): Path<String>,
     query: Query<PageQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    page_as(state, team_id, None, query).await
+    page_as(state, team_id, None, query).await.map_err(for_person)
 }
 
 pub async fn act_sandbox_api(
@@ -7310,7 +7389,7 @@ pub async fn act_sandbox_api(
     Path(team_id): Path<String>,
     payload: Json<InteractPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    act_as(state, team_id, None, payload).await
+    act_as(state, team_id, None, payload).await.map_err(for_person)
 }
 
 /// The browser API address a bot's prompt gives it for one turn:
@@ -8118,6 +8197,30 @@ pub async fn execute_tool(
 
 #[cfg(test)]
 mod tests {
+    /// #1853 design check D1: the person's routes (screenshot, restart, navigate/page/act/interact)
+    /// never show a bot's "retry this step… or end your turn"; an unreachable browser reads in the
+    /// person's words there. Busy and local mode's own reasons pass unchanged.
+    #[test]
+    fn the_persons_routes_never_say_a_bots_retry_line() {
+        use crate::sandbox::service::{BROWSER_BUSY, BROWSER_DOWN_RETRY, BROWSER_UNREACHABLE_VIEW};
+        use axum::{http::StatusCode, Json};
+        use serde_json::json;
+        let refused = |error: &str| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": error, "is_running": false})));
+        let (code, Json(body)) = super::for_person(refused(BROWSER_DOWN_RETRY));
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], BROWSER_UNREACHABLE_VIEW);
+        assert_eq!(body["is_running"], false);
+        assert!(!body["error"].as_str().unwrap().to_lowercase().contains("end your turn"));
+        assert_eq!(super::person_reason(BROWSER_DOWN_RETRY.into()), BROWSER_UNREACHABLE_VIEW);
+        let local = "The bot browser could not start kwant's Chrome on this computer: no Chrome found";
+        for kept in [BROWSER_BUSY, local] {
+            assert_eq!(super::for_person(refused(kept)).1 .0["error"], kept);
+            assert_eq!(super::person_reason(kept.into()), kept);
+        }
+        let other = (StatusCode::CONFLICT, Json(json!({"status": "human control"})));
+        assert_eq!(super::for_person(other).1 .0, json!({"status": "human control"}));
+    }
+
     /// 29o: the card's resolve body may carry a Deny's reason; the old body still parses, and a
     /// reason only counts on a Deny.
     #[test]

@@ -1,4 +1,6 @@
 import React, { Fragment, Suspense, lazy, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
+import { Message } from './Message';
+import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
@@ -196,6 +198,8 @@ export interface ChatMessage {
 
 /** Extra details of a message being sent. */
 export interface SendOptions {
+  /** errors-once IR-03: the caller says the failure itself (a card's own line), so no "Message not sent." toast. */
+  quiet?: boolean;
   /** The bot message this one replies to. */
   replyTo?: ChatMessage;
   /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
@@ -336,6 +340,9 @@ export interface ChatViewProps {
   /** Resolves to false when the message couldn't be sent. */
   /** A string back is a `/idea` that didn't go in: the composer gets the text back with that line. */
   onSendMessage: (text: string, attachments: AttachmentRef[], opts?: SendOptions) => void | Promise<boolean | string | void>;
+  /** errors-said-once PX-01: the last send in this chat that didn't go. Shown once, right above the composer. */
+  sendFail?: PlainError | null;
+  onDismissSendFail?: () => void;
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
   onReact?: (msg: ChatMessage, reaction: Reaction | null) => Promise<ReactResult> | void;
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
@@ -430,6 +437,8 @@ export interface ChatViewProps {
    * Retry, since sending the message again here would rerun the helper without ever reaching the lead.
    */
   handOffTaskId?: string | null;
+  /** errors-once IR-18: the strip here has the one Run again for a failed routine run, so notices offer no second Retry. */
+  stripRetry?: boolean;
   /** The open thread's `created_by` and title: "pocket-guest" is a front desk guest's thread (its composer replies to the guest). */
   threadCreatedBy?: string | null;
   threadTitle?: string | null;
@@ -734,6 +743,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   isStreaming,
   streamingSpeakerName,
   onSendMessage,
+  sendFail,
+  onDismissSendFail,
   onReact,
   onResolveApproval,
   kwants: kwantsProp,
@@ -799,6 +810,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onContinueFrom,
   threadKind,
   handOffTaskId = null,
+  stripRetry = false,
   threadCreatedBy,
   threadTitle,
   continuedFrom,
@@ -1278,6 +1290,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [isMentionOpen]);
 
   const afterRender = useAfterRender();
+  // QA F1: a slow send that fails after the person moved to another chat must not put its text into that chat.
+  const contextKeyRef = useRef(contextKey);
+  contextKeyRef.current = contextKey;
   const handleSelectMention = (item: MentionItem) => {
     if (mentionStartIndex < 0) return;
     const cursorPos = textareaRef.current?.selectionStart ?? inputVal.length;
@@ -2204,14 +2219,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         return;
       }
       const draft = inputVal;
+      const draftKey = contextKey;
       playSfx('click');
       const sent = onSendMessage(draft.trim(), [], undefined);
       setInputVal('');
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
       if (sent && typeof (sent as Promise<unknown>).then === 'function')
         void (sent as Promise<boolean | string | void>).then((r) => {
-          if (typeof r === 'string') {
-            // A failed drop gives the words back, with the reason under the field.
+          if (typeof r === 'string' && contextKeyRef.current === draftKey) {
+            // A failed drop gives the words back, with the reason under the field (only in the chat it came from).
             setInputVal((now) => (now ? now : draft));
             setIdeaError({ text: draft, line: r });
           }
@@ -2223,6 +2239,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     playSfx('click');
     stickRef.current = true;
     const replying = replyTo;
+    // PX-01: a send that fails gives the text and files back (never lost), unless the person typed something new.
+    const draftText = inputVal;
+    const draftUploads = uploads;
+    const draftKey = contextKey;
     const refs = readyAttachments(uploads);
     const steps = frameworkTeam && stepsPath !== 'lead' ? stepsPath : undefined;
     const sent = onSendMessage(inputVal.trim(), refs, replying || steps ? { ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) } : undefined);
@@ -2233,11 +2253,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     if (refs.some((r) => r.point)) setSentPicks((n) => n + 1);
     setReplyTo(null);
-    // A send that fails keeps the reply and the steps pick, unless the person has moved on to another one.
-    if ((replying || steps) && sent && typeof (sent as Promise<unknown>).then === 'function')
+    // A send that fails keeps the reply, the steps pick, the text and the files, unless the person has moved on.
+    if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
-        if (replying && ok === false) setReplyTo((now) => now ?? replying);
-        if (steps && ok === false) setStepsPath((now) => (now === 'lead' ? steps : now));
+        if (ok !== false) return;
+        // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
+        if (contextKeyRef.current !== draftKey) return;
+        if (replying) setReplyTo((now) => now ?? replying);
+        if (steps) setStepsPath((now) => (now === 'lead' ? steps : now));
+        setInputVal((now) => (now ? now : draftText));
+        setUploads((now) => (now.length ? now : draftUploads));
+        // The box grows only on typing; fit it to the text that came back (two lines on a phone).
+        afterRender(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.style.height = 'auto';
+          el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+        });
       });
     // The bots this goes to blink once, so you see who received it. The bot whose chat this is also perks up
     // (living avatars: wide eyes, "o", one hop on its live avatars); an @mentioned bot keeps the plain blink.
@@ -2344,7 +2376,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
   const handOffThread = threadKind === 'delegation';
-  const retryFor = (id: string) => (handOffThread && !handOffTaskId ? null : retries.get(id));
+  const retryFor = (id: string) => (stripRetry || (handOffThread && !handOffTaskId) ? null : retries.get(id));
   const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
 
   const switchNoteFor = useMemo(
@@ -3065,7 +3097,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderBotPlan, renderHire, renderRouteChoice, onSendMessage,
     onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
-    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
+    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
@@ -3992,6 +4024,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         ) : (
         <>
+        {/* PX-01/11/13: one line, 8 px above the composer, that keeps the text; never a toast while this is on screen.
+            Above the New tag's room: the room is measured from the last box above it, so below it would chase itself. */}
+        {sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
+          <Message
+            tone={sendFail.tone}
+            problem="chat-send"
+            head={sendFail.head}
+            why={sendFail.why}
+            details={sendFail.raw}
+            className="max-w-4xl mx-auto mb-2"
+            action={
+              sendFail.retry
+                ? {
+                    label: 'Send again',
+                    onClick: () => {
+                      onDismissSendFail?.();
+                      handleSubmit();
+                    },
+                  }
+                : undefined
+            }
+          />
+        )}
         {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         <form
           onSubmit={handleSubmit}
@@ -4089,8 +4144,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <textarea
             ref={textareaRef}
             data-composer
-            role="combobox"
-            aria-expanded={isMentionOpen || slashOpen}
+            // a11y-pass (#1817): a textarea can't be a combobox (axe aria-allowed-role) and a title alone isn't a
+            // name (label-title-only). It is a named textbox; ARIA 1.2 lets a textbox keep aria-autocomplete,
+            // aria-controls and aria-activedescendant for the @ and / lists.
+            aria-label={`Message ${title}`}
             aria-controls={isMentionOpen ? 'kw-mention-list' : slashOpen ? 'kw-slash-list' : undefined}
             aria-activedescendant={isMentionOpen ? `kw-mention-${safeSelectedIndex}` : slashOpen ? 'kw-slash-idea' : undefined}
             aria-invalid={ideaLine ? true : undefined}
@@ -4103,6 +4160,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onChange={(e) => {
               const val = e.target.value;
               setInputVal(val);
+              // QA F2: emptying the box lets the "Not sent" line go, so it never comes back over different text.
+              if (sendFail?.retry && !val.trim() && uploads.length === 0) onDismissSendFail?.();
               dict.noteTyping();
               e.target.style.height = 'auto';
               e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;

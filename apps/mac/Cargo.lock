@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "kwant"
-version = "0.12.3"
+version = "0.12.6"
 dependencies = [
  "dirs 5.0.1",
  "kwnt",
@@ -2803,12 +2803,13 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "webkit2gtk",
  "zbus",
 ]
 
 [[package]]
 name = "kwnt"
-version = "0.12.3"
+version = "0.12.6"
 dependencies = [
  "aes",
  "argon2",
