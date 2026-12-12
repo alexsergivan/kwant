@@ -47,13 +47,12 @@ const review = { kwant: kwants[0], rank: 3, line: 'To review: Routine: Morning n
 const finished = { kwant: kwants[2], rank: 4, line: 'Finished: legend', item: away('delegation', 'iri') };
 const ask = { kwant: kwants[1], rank: 1, line: 'Wants your OK', item: away('approval', 'pix', { status: 'waiting' }) };
 
-test('only rank 3–4 waiting: the Needs you pill is calm zinc, the hand stays grey, no pinned block', () => {
+// needs-you-one-count R1: the count is what waits on you (App counts only real asks), so the pill is amber whenever it shows.
+test('only rank 3–4 bot lines: the pill still follows the count, amber; no pinned block', () => {
   const d = row([review, finished]);
   const pill = d.querySelector('[data-needs-you-row] [data-inbox-pill]');
-  assert.equal(pill.getAttribute('data-inbox-pill'), 'calm');
-  assert.match(pill.getAttribute('class'), /text-zinc-200/);
-  assert.doesNotMatch(pill.getAttribute('class'), /warn/);
-  assert.match(d.querySelector('[data-needs-you-row] svg.lucide-hand').getAttribute('class'), /text-zinc-500/);
+  assert.equal(pill.getAttribute('data-inbox-pill'), 'ask');
+  assert.match(pill.getAttribute('class'), /text-warn/);
   assert.equal(d.querySelector('[data-needs-attention]'), null);
 });
 
@@ -92,9 +91,10 @@ test('Inbox count: a routine run folded into its review item counts once (1, not
   assert.equal(m.inboxCount(inbox([rev, run], 0), null), 0, 'never below 0');
 });
 
-test('App feeds the folded count to the sidebar, the Inbox page and the phone tab bar', () => {
+test('App feeds one Needs you count to the sidebar and the phone tab bar; the Inbox page New tab gets the unread rows', () => {
   const src = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.match(src, /const inboxCount = useMemo\(\(\) => foldedInboxCount\(inboxState\.data,/);
-  assert.doesNotMatch(src, /const inboxCount = inboxBadge\(/);
-  for (const use of [/inboxCount=\{inboxCount\}/, /count=\{inboxCount\}/, /badge: inboxCount/]) assert.match(src, use);
+  // needs-you-one-count R1/R2
+  assert.match(src, /const inboxCount = useMemo\(\(\) => needsYouTotal\(inboxState\.data,/);
+  assert.doesNotMatch(src, /const inboxCount = inboxBadge\(|foldedInboxCount\(/);
+  for (const use of [/inboxCount=\{inboxCount\}/, /count=\{inboxUnread\}/, /badge: inboxCount/]) assert.match(src, use);
 });

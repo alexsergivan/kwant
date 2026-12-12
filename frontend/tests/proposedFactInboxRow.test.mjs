@@ -175,8 +175,10 @@ test('the count: tab title, Inbox badge and Needs you add the waiting facts', ()
   assert.equal(b.needsYouCount({ a: 'needs_you', b: 'working' }, 1), 2);
   assert.equal(b.needsYouCount({ a: 'needs_you' }, 1, 2), 4);
   const app = src('App.tsx');
-  assert.match(app, /needsYouCount\(botStatus, pendingApprovals\.length, factsWaiting\)/);
-  assert.match(app, /prepushWaiting \+ factsWaiting/);
+  // needs-you-one-count R1: title, badge and pill share one number, with every strip's rows on top
+  assert.match(app, /const stripsNeeds = Math\.max\(factsWaiting \+ prepushWaiting, stripsWaiting\);/);
+  assert.match(app, /needsYouTotal\(inboxState\.data, stripsNeeds, awayWaiting\)/);
+  assert.match(app, /const tabNeedsYou = nudgesOn \? inboxCount : 0;/);
   // M1 (Mira, #1634): every strip reports its rows; the page counts their sum.
   assert.match(app, /extraNeeds=\{stripsWaiting\}/);
   assert.match(app, /onWaiting=\{setFactRows\}/);
