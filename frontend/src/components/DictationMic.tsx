@@ -329,10 +329,12 @@ export function useDictation(o: DictationOptions): Dictation {
     const local = known !== undefined && known !== 'error' && known.source === 'local';
     const AC: typeof AudioContext | undefined = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     const pcm: Int16Array<ArrayBuffer>[] = [];
-    const plain = local || !canRecord();
+    let plain = local;
     let recorder: MediaRecorder | null = null;
     let ctx: AudioContext | null = null;
     try {
+      // Inside the try: an engine whose MediaRecorder check throws still gets the cleanup and the error line
+      plain ||= !canRecord();
       if (!plain) recorder = new MediaRecorder(stream);
       else {
         ctx = new AC!();
