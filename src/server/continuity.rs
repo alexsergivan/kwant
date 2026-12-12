@@ -871,6 +871,12 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::split_tool::tool());
         }
     }
+    // video-tools B: make_video, only where the video maker is installed and the turn has a chat
+    if scope.origin.is_some() && super::make_video::offered(state) {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::make_video::tool());
+        }
+    }
     // pa14b: a wall's two pick tools, only while this bot picks a wall's best 30
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
         if let Some(list) = tools.as_array_mut() {
@@ -959,6 +965,12 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::split_tool::enabled(state).await {
         if let Some(list) = tools.as_array_mut() {
             list.push(super::split_tool::tool());
+        }
+    }
+    // video-tools B: make_video, only where the video maker is installed and the turn has a chat
+    if scope.origin.is_some() && super::make_video::offered(state) {
+        if let Some(list) = tools.as_array_mut() {
+            list.push(super::make_video::tool());
         }
     }
     if crate::pocket::wall_pick::picking_bot(state, &scope.kwant_id) {
@@ -1726,6 +1738,8 @@ pub async fn self_endpoint(
                 super::attachments::tool_read(&state, &scope, args).await
             } else if name == super::watch_video::TOOL && scope.origin.is_some() {
                 super::watch_video::tool_call(&state, &scope, args).await
+            } else if name == super::make_video::TOOL && scope.origin.is_some() && super::make_video::offered(&state) {
+                super::make_video::tool_call(&state, &scope, args).await
             } else if name == BROWSER_SCREENSHOT {
                 browser_screenshot_tool(&state, &scope, args).await
             } else if crate::pocket::wall_pick::handles(name) {
