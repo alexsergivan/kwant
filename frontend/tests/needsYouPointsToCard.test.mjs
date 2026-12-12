@@ -92,7 +92,7 @@ test('the app marks the strip’s asks from the pre-push cards and opens the car
   const thread = readFileSync(new URL('../src/components/dev/PrepushThread.tsx', import.meta.url), 'utf8');
   assert.match(thread, /tabIndex=\{-1\}/);
   assert.match(thread, /focus-visible:ring-2/);
-  assert.equal((readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8').match(/data-prepush-actions/g) ?? []).length, 4);
+  assert.equal((readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8').match(/data-prepush-actions/g) ?? []).length, 4); // errors-once IR-01: the couldn't-run block's one action is the shared Message block's own button
   assert.match(app, /stripHoldCard=\{stripHoldCard\}/);
 });
 

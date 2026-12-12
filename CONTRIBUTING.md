@@ -13,10 +13,16 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 You need **Rust** (stable, from [rustup](https://rustup.rs)) and **Node.js 20 or newer**. Docker is only needed for VM mode, the shared browser and a few tests that skip themselves without it.
 
 ```bash
-git clone https://github.com/alexsergivan/kwant.git
+git clone --filter=blob:none --no-checkout https://github.com/alexsergivan/kwant.git
 cd kwant
+git sparse-checkout set --no-cone '/*' '!/site/assets/media/'
+git checkout main
 make run                 # builds the web app, then runs `cargo run -- serve` on http://127.0.0.1:8799
 ```
+
+This clone downloads about 26 MB instead of about 330 MB. Most of the repository is screenshots and videos for the kwant.si website, in `site/assets/media/`, and the app, its build and its tests never read them. `--filter=blob:none` downloads only the files you check out, and the sparse checkout leaves out that one folder. Everything else is there, including the rest of `site/`. You need git 2.35 or newer.
+
+Working on the website? Run `git sparse-checkout disable` to get the media too. A plain `git clone https://github.com/alexsergivan/kwant.git` also works; it just takes longer.
 
 Add `--no-laya` (`cargo run -- serve --no-laya`) to skip installing the Laya router while you work. Bots are then picked by keyword.
 
