@@ -20,6 +20,8 @@ import { resizeFor } from '../browserInput';
 import { domainOf } from '../humanSteps';
 import { haptic } from '../haptics';
 import type { BrowserStream } from '../useBrowserStream';
+import { BrowserOutageBlock } from './BrowserOutage';
+import type { OutageCopy } from '../browserOutage';
 import { FileChooserModal, FileChooserToast, PageDialogModal, SelectPopover } from './BrowserPopups';
 
 /** Sends one gesture to the page: presses, releases, taps and text wait for an ack, moves don't. */
@@ -272,6 +274,8 @@ export interface BrowserControlOverlayProps {
   send: (payload: Record<string, unknown>, input?: boolean) => void;
   busy: boolean;
   error: string | null;
+  /** BR-06: kwant's browser stopped answering. The same calm block as the pane, under the bar, instead of a red line. */
+  outage?: OutageCopy | null;
   /** After a tap: did it land in a text field (then the keyboard opens). */
   tapFocus: { seq: number; editable: boolean } | null;
   /** A CAPTCHA is open: show the hint and zoom to its box. */
@@ -315,6 +319,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
   send,
   busy,
   error,
+  outage,
   tapFocus,
   captcha,
   solved,
@@ -501,7 +506,11 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
             <Hand size={15} aria-hidden="true" /> Hand back
           </button>
         </div>
-        {(solved || captcha || error || stepError) ? (
+        {outage && !solved && !captcha && !stepError ? (
+          <div className="px-3 pb-2">
+            <BrowserOutageBlock bot={botName} copy={outage} avatar={false} />
+          </div>
+        ) : (solved || captcha || error || stepError) ? (
           <p
             role="status"
             aria-live="polite"
