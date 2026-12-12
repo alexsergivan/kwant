@@ -1136,16 +1136,25 @@ struct Walk {
     listed: usize,
 }
 
-/// Reads the registry page by page, appending every kept row to `rows`.
+/// Reads the registry page by page, appending every kept row to `rows`. Stops at the registry's
+/// last page or, for a registry that misbehaves, at the first of: `max_entries` changes read (Rigel's
+/// F2: the cap used to apply only after every page), a cursor it has already sent (A -> B -> A), or
+/// `max_pages`. What was read is kept either way, as before; a stop is logged by name.
 async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile, limits: Limits) -> Result<Walk, String> {
     let mut changes = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut cursors_seen = std::collections::HashSet::new();
     let mut listed = 0usize;
-    for page_no in 0..limits.max_pages {
-        if page_no > 0 {
+    let mut pages = 0usize;
+    let stop = loop {
+        if pages >= limits.max_pages {
+            break "page cap";
+        }
+        if pages > 0 {
             tokio::time::sleep(limits.pause).await;
         }
         let page = registry.page(cursor.as_deref(), since).await?;
+        pages += 1;
         listed += page.items.len();
         for (name, entry) in page.items {
             match entry.and_then(DirEntry::new) {
@@ -1153,11 +1162,16 @@ async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile,
                 None => changes.push(Change::Gone(name)),
             }
         }
-        match page.next_cursor {
-            Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
-            _ => break,
+        if changes.len() >= limits.max_entries {
+            break "entry cap";
         }
-    }
+        let Some(next) = page.next_cursor else { return Ok(Walk { changes, listed }) };
+        if !cursors_seen.insert(next.clone()) {
+            break "cursor repeated";
+        }
+        cursor = Some(next);
+    };
+    tracing::warn!(stop, pages, listed, changes = changes.len(), "MCP directory: the registry sync stopped early");
     Ok(Walk { changes, listed })
 }
 
