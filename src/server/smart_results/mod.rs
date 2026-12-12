@@ -21,7 +21,7 @@ pub(crate) mod pocket;
 mod present_result;
 mod recipe;
 mod selector;
-mod validate;
+pub(crate) mod validate;
 mod verification;
 
 pub use compose::{compute_for_message, pocket_results};
