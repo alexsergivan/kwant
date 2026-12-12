@@ -97,10 +97,12 @@ jobs:
     # and 38-42 min by Nov 12-13 (0.9.4's tag build: 41 min), when 3 of 6 runs hit its 45-min cap,
     # 0.9.5's tag build among them. Then 54-64 min for 0.9.50-0.9.53 (0.9.50: 64, 0.9.51: 60, 0.9.52: 54,
     # 0.9.53: ~63), and 0.9.53's first tag run hit its 65-min cap (job 85 min), so the step gets 90 and
-    # the job keeps the same ~45-min margin for the steps after it. windows-release.yml waits 160 min
-    # for this release. Nov 29 (watch-videos part B): +10 for building the app's ffmpeg, which a tag build
-    # always does from source (no cache), so the margin stays the same.
-    timeout-minutes: 145
+    # the job keeps the same ~45-min margin for the steps after it. Nov 29 (watch-videos part B): +10
+    # for building the app's ffmpeg, which a tag build always does from source (no cache), so the
+    # margin stays the same. Dec 2026: tag builds took 71-89 min (0.12.0: 84, 0.12.1: 89, 0.12.3: 71)
+    # and 0.12.2's and 0.12.4's first runs hit the 90-min cap, so the step gets 120 and the job 175
+    # (same margin); windows-release.yml waits 200 min for this release.
+    timeout-minutes: 175
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -170,7 +172,7 @@ jobs:
         run: python3 -c 'import json; print(json.load(open("apps/mac/tauri.conf.json"))["plugins"]["updater"]["pubkey"])' > "$RUNNER_TEMP/updater.pub"
       - name: Build the universal app and .dmg
         working-directory: apps/mac
-        timeout-minutes: 90
+        timeout-minutes: 120
         env:
           # Tauri skips the Finder AppleScript that lays out the install window (background,
           # icon positions, hidden files moved out of view) when CI=true; run it anyway
