@@ -347,11 +347,15 @@ const SHIP_TOOL_WORDS: &[&str] = &[
 /// "Make sure we merge it" and "fly to the release party" stay prose. ship-tool-words-n1 added
 /// `gem push`, `poetry publish`, `sam deploy`, `bun publish`, `aws deploy` and the rest, plus
 /// tools named like a product people write about (`deno`, `cdk`, `oras`) whose ship command
-/// always puts the push word right after the name.
+/// always puts the push word right after the name. ship-tool-words-n2 added `pm2 deploy production`
+/// and `ansible-playbook deploy.yml`: [`words`] splits "PM2.5" into pm2, 5, and "playbook" is an
+/// everyday word, so both count only right before a push word.
 const SHIP_TOOL_VERB_WORDS: &[&str] = &[
     "make", "fly", //
     // ship-tool-words-n1
     "hg", "crane", "gem", "bun", "sam", "sls", "serverless", "railway", "changeset", "expo", "hugo", "poetry", "fastlane", "aws", "deno", "cdk", "oras", "nuget",
+    // ship-tool-words-n2
+    "pm2", "playbook",
 ];
 
 /// Whether a value carries a git signal: a [`GIT_SIGNAL_WORDS`] or [`SHIP_TOOL_WORDS`] word, a
