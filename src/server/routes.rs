@@ -5940,6 +5940,8 @@ pub struct SettingsResponse {
     pub pocket_make: String,
     /// santa-public: "Made with kwant" on every guest page's `/info`, `on` or `off` (the default).
     pub pocket_made_with: String,
+    /// tg-mini-app: the Telegram bot whose Mini App opens guest pages, or `off` (the default).
+    pub pocket_telegram_bot: String,
     /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
     pub pocket_public_url: String,
     /// Every kit this build has, for the Settings control.
@@ -6013,6 +6015,9 @@ pub struct SaveSettingsPayload {
     pub pocket_make: Option<String>,
     /// santa-public: `on` or `off` (`crate::pocket::made_with_setting_value`); anything else is refused.
     pub pocket_made_with: Option<String>,
+    /// tg-mini-app: `off` or a Telegram bot username (`crate::pocket::telegram_bot_setting_value`);
+    /// anything else is refused.
+    pub pocket_telegram_bot: Option<String>,
     /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
     /// links); "" removes it. Anything else (http, a path, user info) is refused.
     pub pocket_public_url: Option<String>,
@@ -6091,6 +6096,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         pocket_apps: crate::pocket::stored_setting(&state.db).await,
         pocket_make: if crate::pocket::make_on(&state.db).await { "on" } else { "off" }.into(),
         pocket_made_with: if crate::pocket::made_with_on(&state.db).await { "on" } else { "off" }.into(),
+        pocket_telegram_bot: crate::pocket::telegram_bot(&state.db).await.unwrap_or_else(|| "off".into()),
         pocket_public_url: state
             .db
             .get_setting(crate::pocket::address::PUBLIC_URL_SETTING)
@@ -6197,6 +6203,11 @@ pub async fn save_settings(
         None => None,
     };
     let pocket_made_with = match payload.pocket_made_with.as_deref().map(crate::pocket::made_with_setting_value) {
+        Some(Err(e)) => return bad(e),
+        Some(Ok(v)) => Some(v),
+        None => None,
+    };
+    let pocket_telegram_bot = match payload.pocket_telegram_bot.as_deref().map(crate::pocket::telegram_bot_setting_value) {
         Some(Err(e)) => return bad(e),
         Some(Ok(v)) => Some(v),
         None => None,
@@ -6431,6 +6442,12 @@ pub async fn save_settings(
         if let Err(e) = state.db.set_setting(crate::pocket::MADE_WITH_SETTING, v).await {
             tracing::warn!("pocket apps: saving pocket_made_with failed: {e}");
             return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_made_with" }))));
+        }
+    }
+    if let Some(v) = pocket_telegram_bot {
+        if let Err(e) = state.db.set_setting(crate::pocket::TELEGRAM_BOT_SETTING, &v).await {
+            tracing::warn!("pocket apps: saving pocket_telegram_bot failed: {e}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_telegram_bot" }))));
         }
     }
     if let Some(v) = pocket_make {

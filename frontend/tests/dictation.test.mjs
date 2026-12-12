@@ -666,20 +666,40 @@ test('A recorder that supports no format (the Linux app): OpenAI gets the plain 
   reset();
   fakeAudio();
   FakeRecorder.isTypeSupported = () => false;
-  server.get.spc_norec2 = { available: true, source: 'openai', why: null };
-  const v = ui.mount(props({ spaceId: 'spc_norec2' }));
-  await settle();
-  click(micBtn(v.host));
-  await settle();
-  for (let i = 0; i < 20; i++) tap.port.onmessage({ data: new Int16Array(1600) });
-  server.answers.push([200, { text: 'Book a table.', source: 'openai' }]);
-  click(micBtn(v.host));
-  await settle();
-  assert.deepEqual(server.posts.map((p) => [p.type, p.body.size]), [['audio/wav', 44 + 20 * 3200]]);
-  assert.equal($(v.host, 'textarea[data-composer]').value, 'Book a table.');
-  v.unmount();
-  FakeRecorder.isTypeSupported = () => true;
-  delete dom.window.AudioContext;
+  try {
+    server.get.spc_norec2 = { available: true, source: 'openai', why: null };
+    const v = ui.mount(props({ spaceId: 'spc_norec2' }));
+    await settle();
+    click(micBtn(v.host));
+    await settle();
+    for (let i = 0; i < 20; i++) tap.port.onmessage({ data: new Int16Array(1600) });
+    // Past the live pause: Whisper's words-while-speaking would have posted by now
+    await new Promise((r) => setTimeout(r, ui.LIVE_PAUSE_MS + 150));
+    assert.equal(server.posts.length, 0, 'nothing goes to OpenAI while speaking');
+    server.answers.push([200, { text: 'Book a table.', source: 'openai' }]);
+    click(micBtn(v.host));
+    await settle();
+    assert.deepEqual(server.posts.map((p) => [p.type, p.body.size]), [['audio/wav', 44 + 20 * 3200]]);
+    assert.equal($(v.host, 'textarea[data-composer]').value, 'Book a table.');
+
+    // Cancel on this path: nothing is sent and the microphone is let go
+    click(micBtn(v.host));
+    await settle();
+    for (let i = 0; i < 5; i++) tap.port.onmessage({ data: new Int16Array(1600) });
+    const cancel = [...v.host.querySelectorAll('button')].find((b) => /cancel/i.test(b.getAttribute('aria-label') ?? b.textContent ?? ''));
+    assert.ok(cancel, 'a Cancel button while recording');
+    const stopped = mic.stopped;
+    click(cancel);
+    await settle();
+    assert.equal(server.posts.length, 1, 'a cancelled recording is never sent');
+    assert.equal(mic.stopped, stopped + 1, 'the microphone is let go');
+    assert.equal($(v.host, 'textarea[data-composer]').value, 'Book a table.');
+    v.unmount();
+  } finally {
+    // Restored even when an assertion fails, so later tests aren't confused by the fakes
+    FakeRecorder.isTypeSupported = () => true;
+    delete dom.window.AudioContext;
+  }
 });
 
 test('Whisper on kwant’s computer: the words show while speaking, and the whole recording’s text lands in the box', async () => {
