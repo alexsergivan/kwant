@@ -192,9 +192,7 @@ pub async fn ensure(app: &AppState, space: &SpaceId) -> Option<Kwant> {
 /// both are taken.
 pub fn free_name(all: &[Kwant]) -> Option<&'static str> {
     let taken = |name: &str| {
-        let handle = crate::router::tags::mention_handle(name);
-        all.iter()
-            .any(|k| k.name.trim().eq_ignore_ascii_case(name) || crate::router::tags::mention_handle(&k.name).eq_ignore_ascii_case(&handle))
+        all.iter().any(|k| k.name.trim().eq_ignore_ascii_case(name) || crate::router::tags::shared_handle(name, &k.name).is_some())
     };
     [NAME, CLASH_NAME].into_iter().find(|n| !taken(n))
 }

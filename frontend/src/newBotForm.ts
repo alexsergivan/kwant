@@ -1,6 +1,7 @@
 // The New bot form asks for a name and a job first (36g new-bot-name-first). These two helpers pick the
 // avatar from the job until the person picks one, and say when editing a bot should open "More options".
 import type { AgentFormData } from './components/NewAgentModal';
+import { jobTitle } from './names';
 
 /**
  * Words in a job that point at one of AVATAR_STYLES, from ModernAvatar's own name rules plus a few plain
@@ -57,7 +58,8 @@ export function hasCustomMoreOptions(bot: AgentFormData | null | undefined): boo
   if (!bot) return false;
   const title = (bot.title ?? '').trim();
   return (
-    (title !== '' && title !== 'AI Specialist') ||
+    // "AI Specialist" was the default before names-and-handles; now the default is the job's first line
+    (title !== '' && title !== 'AI Specialist' && title !== jobTitle(bot.persona_prompt ?? '')) ||
     (!!bot.preferred_model && bot.preferred_model !== 'auto') ||
     !!(bot.soul ?? '').trim() ||
     !!bot.profile_id ||
