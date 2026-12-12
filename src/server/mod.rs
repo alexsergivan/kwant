@@ -118,6 +118,7 @@ pub mod smart_results;
 pub mod space_docs;
 pub mod method_doc;
 pub mod stage_engine;
+pub mod plan_lock;
 pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
