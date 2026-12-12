@@ -148,6 +148,14 @@ fn is_trivial(prompt: &str, max_words: usize) -> bool {
         || has_any(&ws, BRIEF)
 }
 
+/// How hard a part is that a teammate already planned, from `brief`, the part itself: "medium", or
+/// "high" when it asks for depth in so many words ([`super::runs_on`] makes a model of it). The
+/// hand-off's whole prompt says nothing about it: it quotes the person's request, which the lead
+/// broke down, and kwant's own rules.
+pub fn brief_effort(brief: &str) -> &'static str {
+    if has_deep_signal(brief) { "high" } else { "medium" }
+}
+
 /// Keyword-only effort estimate, used when Laya is offline.
 pub fn heuristic_effort(prompt: &str, context: &str) -> &'static str {
     if has_deep_signal(prompt) || has_deep_signal(context) || word_count(prompt) >= 30 {
@@ -192,6 +200,11 @@ const SMALL_TALK: &[&str] = &[
 /// Up to this many words a message counts as a short follow-up. Longer ones are rated as they are.
 pub const SHORT_FOLLOW_UP: usize = 12;
 
+/// At most [`SHORT_FOLLOW_UP`] words.
+pub fn is_short(text: &str) -> bool {
+    word_count(text) <= SHORT_FOLLOW_UP
+}
+
 /// The bot's previous reply in the same chat, as the router needs it for a short follow-up.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PreviousTurn {
@@ -204,7 +217,7 @@ pub struct PreviousTurn {
 fn effort_rank(effort: &str) -> u8 {
     match effort {
         "low" => 0,
-        "high" => 2,
+        "high" | "xhigh" => 2,
         _ => 1,
     }
 }
@@ -230,7 +243,7 @@ pub fn is_greeting_or_thanks(prompt: &str) -> bool {
 /// Only the person's own words count: an attached file's list or a note kwant added is not theirs.
 pub fn continues_work(prompt: &str, previous: Option<&PreviousTurn>) -> bool {
     let own = crate::drivers::own_text(prompt);
-    if word_count(own) > SHORT_FOLLOW_UP {
+    if !is_short(own) {
         return false;
     }
     has_any(&words(own), CONTINUES_WORK) || (previous.is_some_and(|p| p.used_tools) && !is_greeting_or_thanks(own))
