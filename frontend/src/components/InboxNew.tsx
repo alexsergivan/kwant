@@ -180,7 +180,8 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
   const lastRoundFail = item.verdict.result === 'fail' && item.round.n >= item.round.max;
   return (
     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-      {item.round.n > 1 && (
+      {/* N2 (Mira, E2): a last-round fail says the round once, in "round N of M · your call", so no chip. */}
+      {item.round.n > 1 && !lastRoundFail && (
         <span className="px-1.5 rounded-md border border-sky-400/40 bg-sky-500/10 text-sky-200 text-meta" data-round-chip>
           Round {item.round.n}
         </span>
@@ -192,7 +193,7 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
       {item.verdict.confidence && <span className="text-zinc-400">· {item.verdict.confidence}</span>}
       {lastRoundFail && (
         <span className="text-zinc-400">
-          · round {item.round.n} of {item.round.max} <span className="text-zinc-300">your call</span>
+          · round {item.round.n} of {item.round.max} · <span className="text-zinc-300">your call</span>
         </span>
       )}
       {item.risk.level === 'high' && <span className="px-1.5 rounded-md border border-warn/40 bg-warn/10 text-warn text-meta">High risk</span>}
