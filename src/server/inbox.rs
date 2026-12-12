@@ -73,6 +73,9 @@ pub const SEND_BACKS_TO_ASK: i64 = 3;
 pub const BATCH_MIN: usize = 2;
 /// Most review tasks read per call.
 const MAX_REVIEW: i64 = 100;
+/// needs-you-fyi-leaves: most older review tasks read per call to tell [`fyi`] ones from the
+/// rest, so they don't count in `to_review_older`. Only older ones past this are counted unchecked.
+const MAX_OLDER_SCAN: i64 = 1000;
 /// needs-you-one-count R3: review items are listed this many days after they moved to review.
 pub const REVIEW_RECENT_DAYS: i64 = 14;
 /// needs-you-fyi-leaves: hours an [`fyi`] review item stays in Needs you after it moved to review.
@@ -1032,10 +1035,11 @@ async fn split_older(state: &AppState, tasks: Vec<Task>) -> Result<(Vec<Task>, V
 
 /// needs-you-one-count R3: the review tasks to build items for and how many older ones are
 /// folded away. Recent ones (moved to review in the last [`REVIEW_RECENT_DAYS`] days, at most
-/// [`MAX_REVIEW`]) are always listed. Of the older ones (newest first, at most [`MAX_REVIEW`]
-/// read), those that wait on the person are listed too; [`fyi`] ones are dropped
-/// (needs-you-fyi-leaves, [`split_older`]); the rest are listed only with `show_older`, and
-/// counted either way, with the older ones past the read added unchecked.
+/// [`MAX_REVIEW`]) are always listed. Of the older ones (newest first, at most
+/// [`MAX_OLDER_SCAN`] read), those that wait on the person are listed too; [`fyi`] ones are
+/// dropped (needs-you-fyi-leaves, [`split_older`]); the rest are counted, and listed only with
+/// `show_older` (the newest [`MAX_REVIEW`] of them). Only older ones past the scan are added to
+/// the count unchecked.
 /// Returns (tasks to gather, ids of the older ones that wait only to be checked, older count).
 async fn review_window(
     state: &AppState,
@@ -1045,10 +1049,11 @@ async fn review_window(
 ) -> Result<(Vec<Task>, std::collections::HashSet<String>, i64), DbError> {
     let cutoff = now - Duration::days(REVIEW_RECENT_DAYS);
     let (mut tasks, _) = state.db.review_tasks_by_age(space, cutoff, false, MAX_REVIEW).await?;
-    let (older, older_total) = state.db.review_tasks_by_age(space, cutoff, true, MAX_REVIEW).await?;
+    let (older, older_total) = state.db.review_tasks_by_age(space, cutoff, true, MAX_OLDER_SCAN).await?;
     let read = older.len() as i64;
-    let (waits, rest) = split_older(state, older).await?;
+    let (waits, mut rest) = split_older(state, older).await?;
     let older_count = rest.len() as i64 + (older_total - read).max(0);
+    rest.truncate(MAX_REVIEW as usize);
     let older_ids = rest.iter().map(|t| t.id.clone()).collect();
     tasks.extend(waits);
     if show_older {
