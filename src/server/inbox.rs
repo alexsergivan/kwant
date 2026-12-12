@@ -39,7 +39,7 @@
 //! needs-you-fyi-leaves (Oleks, Dec 12: "auto expire ones that just informative"): a review item
 //! with nothing to decide ([`fyi`]: a worked-ahead result, a routine's result with "No required
 //! checks yet.") carries `fyi: true` and stays in Needs you for [`FYI_HOURS`] hours after it moved
-//! to review (`fyi_leaves_at`). Then it is listed in Finished for Done's 7 days, never in the Low-
+//! to review (`fyi_until`). Then it is listed in Finished for Done's 7 days, never in the Low-
 //! risk card or with Approve, and it stops counting in `needs_you`, `badge` and `to_review_older`.
 //! The task's state doesn't change: nothing is approved, sent back, rolled back or deleted.
 
@@ -193,7 +193,7 @@ pub fn fyi(f: &ReviewFacts) -> bool {
 }
 
 /// When an [`fyi`] item that moved to review at `in_review_since` leaves Needs you.
-pub fn fyi_leaves_at(in_review_since: DateTime<Utc>) -> DateTime<Utc> {
+pub fn fyi_until(in_review_since: DateTime<Utc>) -> DateTime<Utc> {
     in_review_since + Duration::hours(FYI_HOURS)
 }
 
@@ -834,7 +834,7 @@ pub fn review_item(r: &ReviewInput, last_seen: Option<DateTime<Utc>>) -> Option<
         "batchable": batchable(&facts),
         "rollback_ok": rollback_ok(&r.checkpoints, r.landed),
         "fyi": is_fyi,
-        "fyi_leaves_at": is_fyi.then(|| rfc3339(fyi_leaves_at(r.in_review_since))),
+        "fyi_until": is_fyi.then(|| rfc3339(fyi_until(r.in_review_since))),
     });
     // The verdict on screen judged files that changed since: no inline Approve and not in Approve
     // all until the re-check's own verdict is in (the server would refuse it anyway).
@@ -1243,10 +1243,10 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
 
 /// needs-you-fyi-leaves: an [`fyi`] review item [`FYI_HOURS`] hours after it moved to review is
 /// a Finished row: sorted as finished work, no Approve, never in the Low-risk card, no
-/// `fyi_leaves_at`. Before then, and for every other item, nothing changes. Returns false when it
+/// `fyi_until`. Before then, and for every other item, nothing changes. Returns false when it
 /// moved to review before `since` (Done's 7 days, [`inbox_done::done_since`]): then it isn't listed.
 pub fn fyi_leave(v: &mut Value, in_review_since: DateTime<Utc>, since: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-    if v["fyi"] != json!(true) || now < fyi_leaves_at(in_review_since) {
+    if v["fyi"] != json!(true) || now < fyi_until(in_review_since) {
         return true;
     }
     if in_review_since < since {
@@ -1258,7 +1258,7 @@ pub fn fyi_leave(v: &mut Value, in_review_since: DateTime<Utc>, since: DateTime<
     v["sort_key"] = sort_key(Group::Finished, None, in_review_since.timestamp_millis(), unread, &name, &id);
     v["one_tap"] = json!(false);
     v["batchable"] = json!(false);
-    v["fyi_leaves_at"] = Value::Null;
+    v["fyi_until"] = Value::Null;
     true
 }
 
@@ -1700,7 +1700,7 @@ mod tests {
         let now = Utc::now();
         let since = now - Duration::days(7);
         let item = |fyi: bool, at: DateTime<Utc>| {
-            json!({"id": "t1", "kwant_name": "Ada", "group": "to_review", "fyi": fyi, "fyi_leaves_at": rfc3339(fyi_leaves_at(at)),
+            json!({"id": "t1", "kwant_name": "Ada", "group": "to_review", "fyi": fyi, "fyi_until": rfc3339(fyi_until(at)),
                    "one_tap": true, "batchable": true, "unread": false, "sort_key": sort_key(Group::ToReview, None, at.timestamp_millis(), false, "Ada", "t1")})
         };
         let fresh = now - Duration::hours(23);
@@ -1712,7 +1712,7 @@ mod tests {
         let day = now - Duration::hours(FYI_HOURS);
         let mut v = item(true, day);
         assert!(fyi_leave(&mut v, day, since, now));
-        assert_eq!((v["group"].as_str(), v["one_tap"].clone(), v["batchable"].clone(), v["fyi_leaves_at"].clone()), (Some("finished"), json!(false), json!(false), Value::Null), "{v}");
+        assert_eq!((v["group"].as_str(), v["one_tap"].clone(), v["batchable"].clone(), v["fyi_until"].clone()), (Some("finished"), json!(false), json!(false), Value::Null), "{v}");
         assert_eq!(v["sort_key"], sort_key(Group::Finished, None, day.timestamp_millis(), false, "Ada", "t1"));
         assert_eq!(v["fyi"], true);
 

@@ -170,7 +170,7 @@ async fn an_fyi_item_leaves_needs_you_a_day_after_it_finished() {
     // The fresh FYI says when it leaves; the real review isn't marked
     let fresh = find(&v, &new_fyi).unwrap();
     assert_eq!(fresh["fyi"], true, "{fresh}");
-    let leaves = DateTime::parse_from_rfc3339(fresh["fyi_leaves_at"].as_str().unwrap()).unwrap().with_timezone(&Utc);
+    let leaves = DateTime::parse_from_rfc3339(fresh["fyi_until"].as_str().unwrap()).unwrap().with_timezone(&Utc);
     assert!((leaves - (now + Duration::hours(22))).num_seconds().abs() < 60, "{leaves}");
     assert_eq!(find(&v, &real).unwrap()["fyi"], false);
 
@@ -180,7 +180,7 @@ async fn an_fyi_item_leaves_needs_you_a_day_after_it_finished() {
     assert_eq!((done["kind"].as_str(), done["status"].as_str(), done["fyi"].clone()), (Some("review"), Some("review"), json!(true)), "{done}");
     assert_eq!(done["summary"], "No required checks yet.");
     assert_eq!((done["one_tap"].clone(), done["batchable"].clone()), (json!(false), json!(false)));
-    assert!(done.get("fyi_leaves_at").is_none_or(Value::is_null), "{done}");
+    assert!(done.get("fyi_until").is_none_or(Value::is_null), "{done}");
     assert_eq!(done["link"]["direct_kwant_id"], json!(spec.id));
 
     // Nothing was approved, sent back, rolled back or deleted
