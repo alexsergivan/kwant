@@ -14,8 +14,25 @@ use chrono::{DateTime, Utc};
 /// Undoes [`Database::migrate_project_maps`].
 pub const DEV_PROJECT_MAPS_DOWN: &str = "DROP TABLE IF EXISTS dev_project_maps;";
 
+/// Undoes [`Database::migrate_linked_folders`] (project-map-linked B2a).
+pub const DEV_LINKED_FOLDERS_DOWN: &str = "DROP TABLE IF EXISTS dev_linked_folders;";
+
 /// Turning Dev mode off for a space deletes its rows here too.
-pub const PROJECT_MAP_TABLES: [&str; 1] = ["dev_project_maps"];
+pub const PROJECT_MAP_TABLES: [&str; 2] = ["dev_project_maps", "dev_linked_folders"];
+
+/// project-map-linked (B2a): a local folder the person linked to a Dev project. `id` names it in
+/// the map (`project.folders[].id`, a part's `folder_id`), unique per project; `path` is the
+/// canonical folder, unique per project too. `added_by` is always `person` (only the person's own
+/// press adds one).
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct LinkedFolderRow {
+    pub space_id: String,
+    pub repo_key: String,
+    pub id: String,
+    pub path: String,
+    pub added_at: DateTime<Utc>,
+    pub added_by: String,
+}
 
 /// A project map row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -53,6 +70,70 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// project-map-linked (B2a): the linked-folder list. Add-only, no foreign key, like the maps.
+    pub(crate) async fn migrate_linked_folders(&self) -> Result<(), DbError> {
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS dev_linked_folders (
+                space_id TEXT NOT NULL,
+                repo_key TEXT NOT NULL,
+                id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                added_at TIMESTAMP NOT NULL,
+                added_by TEXT NOT NULL,
+                PRIMARY KEY (space_id, repo_key, id),
+                UNIQUE (space_id, repo_key, path)
+            )",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The folders linked to `repo_key` in `space_id`, oldest first.
+    pub async fn linked_folders(&self, space_id: &str, repo_key: &str) -> Result<Vec<LinkedFolderRow>, DbError> {
+        Ok(sqlx::query_as("SELECT * FROM dev_linked_folders WHERE space_id = ? AND repo_key = ? ORDER BY added_at, id")
+            .bind(space_id)
+            .bind(repo_key)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Every folder linked to any project of `space_id`, oldest first.
+    pub async fn linked_folders_of_space(&self, space_id: &str) -> Result<Vec<LinkedFolderRow>, DbError> {
+        Ok(sqlx::query_as("SELECT * FROM dev_linked_folders WHERE space_id = ? ORDER BY added_at, id")
+            .bind(space_id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// Links `path` as `id`. `false` when the project already has that id or that path.
+    pub async fn add_linked_folder(&self, row: &LinkedFolderRow) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "INSERT INTO dev_linked_folders (space_id, repo_key, id, path, added_at, added_by) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&row.space_id)
+        .bind(&row.repo_key)
+        .bind(&row.id)
+        .bind(&row.path)
+        .bind(row.added_at)
+        .bind(&row.added_by)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Unlinks folder `id`. `false` when it wasn't linked.
+    pub async fn remove_linked_folder(&self, space_id: &str, repo_key: &str, id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query("DELETE FROM dev_linked_folders WHERE space_id = ? AND repo_key = ? AND id = ?")
+            .bind(space_id)
+            .bind(repo_key)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
     }
 
     /// The map row of `repo_key` in `space_id`, if one was ever drawn or started.
@@ -217,5 +298,34 @@ mod tests {
         assert!(db.project_map("s1", "github.com/a/b").await.is_err(), "the table is gone");
         db.migrate_project_maps().await.unwrap();
         assert!(db.project_map("s1", "github.com/a/b").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn linked_folders_add_once_per_id_and_path_remove_and_the_down_migration_takes_the_table_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let row = |id: &str, path: &str| LinkedFolderRow {
+            space_id: "s1".into(),
+            repo_key: "k".into(),
+            id: id.into(),
+            path: path.into(),
+            added_at: Utc::now(),
+            added_by: "person".into(),
+        };
+        assert!(db.add_linked_folder(&row("core", "/w/core")).await.unwrap());
+        assert!(!db.add_linked_folder(&row("core", "/w/other")).await.unwrap(), "same id");
+        assert!(!db.add_linked_folder(&row("core-2", "/w/core")).await.unwrap(), "same path");
+        assert!(db.add_linked_folder(&LinkedFolderRow { repo_key: "k2".into(), ..row("core", "/w/core") }).await.unwrap(), "per project");
+        let list = db.linked_folders("s1", "k").await.unwrap();
+        assert_eq!(list.iter().map(|r| (r.id.as_str(), r.path.as_str())).collect::<Vec<_>>(), [("core", "/w/core")]);
+        assert_eq!(db.linked_folders_of_space("s1").await.unwrap().len(), 2);
+        assert!(db.remove_linked_folder("s1", "k", "core").await.unwrap());
+        assert!(!db.remove_linked_folder("s1", "k", "core").await.unwrap());
+        assert!(db.linked_folders("s1", "k").await.unwrap().is_empty());
+
+        sqlx::raw_sql(DEV_LINKED_FOLDERS_DOWN).execute(&db.pool).await.unwrap();
+        assert!(db.linked_folders("s1", "k").await.is_err(), "the table is gone");
+        db.migrate_linked_folders().await.unwrap();
+        assert!(db.linked_folders("s1", "k").await.unwrap().is_empty());
     }
 }

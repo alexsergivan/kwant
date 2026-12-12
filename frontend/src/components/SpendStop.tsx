@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Gauge, Loader2, Play, Settings as SettingsIcon } from 'lucide-react';
+import { Check, Gauge, Hand, Loader2, Play, Settings as SettingsIcon } from 'lucide-react';
 import {
   SpendStoppedItem,
   SpendStoppedMeta,
@@ -17,9 +17,9 @@ import {
 type ContinueState = 'idle' | 'sending' | 'done' | 'error';
 
 const btnAmber =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] max-sm:min-h-11 px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
 const btnQuiet =
-  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border border-zinc-700 text-zinc-300 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] max-sm:min-h-11 px-3 py-1.5 rounded-lg text-meta font-medium border border-zinc-700 text-zinc-300 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 
 /** Continue today, once: a second click before the re-render can't post twice. */
 function useContinueToday(onContinue: () => Promise<unknown>, initial: ContinueState = 'idle') {
@@ -59,21 +59,18 @@ const StopBody: React.FC<{
   /** Already continued (or the day is over) when it loads. */
   done?: boolean;
   onOpenSettings?: () => void;
-}> = ({ headingId, text, meta, onContinue, done: doneAlready = false, onOpenSettings }) => {
+  /**
+   * new-look-needs-you-2 (E2-a): the Needs you row. The Gauge sits on a 32 px tile, `lead` (name and status line)
+   * comes first, the sentence is plain ink (warn is used once, by the status line) and the buttons sit in the
+   * text column at >=sm, as item rows have them. The chat notice and Settings keep the inline layout.
+   */
+  row?: { lead: React.ReactNode };
+}> = ({ headingId, text, meta, onContinue, done: doneAlready = false, onOpenSettings, row }) => {
   const { state, error, run } = useContinueToday(onContinue ?? (async () => undefined), doneAlready ? 'done' : 'idle');
   const done = state === 'done';
   const detail = stoppedDetail(meta);
-  return (
-    <>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1 basis-56">
-          <p id={headingId} className="flex items-start gap-2 text-ui text-warn break-words">
-            <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
-            <span className="min-w-0">{text}</span>
-          </p>
-          {detail && <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">{detail}</p>}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+  const buttons = (
+        <div className={row ? 'flex flex-wrap items-center gap-2 px-4 pb-4 sm:pl-[60px]' : 'flex flex-wrap items-center gap-2'} data-spend-actions>
           {onOpenSettings && (
             <button type="button" onClick={onOpenSettings} className={btnQuiet} data-spend-settings>
               <SettingsIcon size={13} aria-hidden="true" />
@@ -93,10 +90,50 @@ const StopBody: React.FC<{
             </button>
           )}
         </div>
+  );
+  const status = (
+    <p className="sr-only" role="status" aria-live="polite">
+      {done && onContinue ? 'Continued for today. Bots can start new work again.' : ''}
+    </p>
+  );
+  if (row) {
+    return (
+      <>
+        <div className="flex items-start gap-3 p-4">
+          <span aria-hidden="true" className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-warn-soft text-warn" data-spend-tile>
+            <Gauge size={16} />
+          </span>
+          <div className="min-w-0 flex-1">
+            {row.lead}
+            <p id={headingId} className="mt-1.5 text-ui text-zinc-100 break-words" data-row-sentence>
+              {text}
+            </p>
+            {detail && <p className="mt-0.5 text-meta text-zinc-400 font-mono">{detail}</p>}
+            {error && (
+              <p role="alert" className="mt-1 text-meta text-bad">
+                {error}
+              </p>
+            )}
+          </div>
+        </div>
+        {(onOpenSettings || onContinue) && buttons}
+        {status}
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="min-w-0 flex-1 basis-56">
+          <p id={headingId} className="flex items-start gap-2 text-ui text-warn break-words">
+            <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+            <span className="min-w-0">{text}</span>
+          </p>
+          {detail && <p className="mt-1 pl-[23px] text-meta text-zinc-400 font-mono">{detail}</p>}
+        </div>
+        {buttons}
       </div>
-      <p className="sr-only" role="status" aria-live="polite">
-        {done && onContinue ? 'Continued for today. Bots can start new work again.' : ''}
-      </p>
+      {status}
       {error && (
         <p role="alert" className="mt-2 pl-[23px] text-meta text-bad">
           {error}
@@ -165,7 +202,13 @@ export const SpendStoppedNotice: React.FC<SpendStoppedNoticeProps> = ({ messageI
 };
 
 /** Needs you: the stop's waiting item, first, with the same Continue today. Nothing when no stop holds work. */
-export const SpendStopNeedsYou: React.FC<{ send?: typeof fetch; onOpenSettings?: () => void; refreshKey?: unknown }> = ({ send, onOpenSettings, refreshKey }) => {
+export const SpendStopNeedsYou: React.FC<{
+  send?: typeof fetch;
+  onOpenSettings?: () => void;
+  refreshKey?: unknown;
+  /** 1 while the stop waits on the person, for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
+}> = ({ send, onOpenSettings, refreshKey, onWaiting }) => {
   const api = useRef(spendStopApi(send)).current;
   const [item, setItem] = useState<SpendStoppedItem | null>(null);
   const box = useRef<HTMLElement>(null);
@@ -187,20 +230,38 @@ export const SpendStopNeedsYou: React.FC<{ send?: typeof fetch; onOpenSettings?:
     box.current.scrollIntoView?.({ block: 'start', behavior: 'auto' });
     box.current.querySelector<HTMLElement>('[data-spend-continue]')?.focus({ preventScroll: true });
   }, [focusSeq]);
+  // M1 (Mira): the Needs you count includes this row. A cleanup reports 0 when it unmounts.
+  const waitingN = item ? 1 : 0;
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
   if (!item) return null;
   return (
     <section ref={box} aria-labelledby="needs-spend-h" data-needs-spend-stop data-needs-you>
-      <h3 id="needs-spend-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
-        <Gauge size={12} aria-hidden="true" />
-        Needs you
+      {/* E1: a row of the Needs you list, so the heading is for screen readers only. */}
+      <h3 id="needs-spend-h" className="sr-only">
+        Needs you: spending stop
       </h3>
-      <div className="rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4">
+      <div className="kw-card" data-row-card>
+        {/* S1 (Mira): Gauge tile, name line and status line, as the item rows have; no chip (E2-a). */}
         <StopBody
           headingId="needs-spend-text"
           text={item.text || 'Today’s spending stop is on.'}
           meta={item}
           onContinue={() => api.continueToday().finally(forgetToday)}
           onOpenSettings={onOpenSettings}
+          row={{
+            lead: (
+              <>
+                <p className="text-meta font-semibold text-zinc-300">Spending stop</p>
+                <p className="mt-0.5 flex items-center gap-1 text-meta font-semibold text-warn" data-row-status>
+                  <Hand size={12} strokeWidth={2.25} aria-hidden="true" />
+                  Limit reached
+                </p>
+              </>
+            ),
+          }}
         />
       </div>
     </section>

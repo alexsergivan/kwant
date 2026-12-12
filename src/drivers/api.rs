@@ -19,6 +19,45 @@ pub fn hit_call_cap(text: &str) -> bool {
         .is_some_and(|last| last.starts_with(CALL_CAP_NOTE) && last.ends_with("model calls for MCP tools this turn.)"))
 }
 
+/// How long ending an API turn waits for its stdio servers to take MCP's cancel notices, all of them
+/// together (the same 500 ms as the gateway's `close()`).
+const TURN_CANCEL_BOUND: Duration = Duration::from_millis(500);
+
+/// An API turn's MCP session. A turn that ends on its own calls [`finish`](Self::finish). A stopped
+/// or stalled turn is aborted mid-`chat_loop` (`driver_task.abort()`), so nothing after it runs:
+/// `Drop` then does the same in a spawned task, and a call dropped mid-wait is still cancelled by id.
+struct TurnTools(Option<McpToolSession>);
+
+impl TurnTools {
+    fn get(&self) -> Option<&McpToolSession> {
+        self.0.as_ref()
+    }
+
+    async fn finish(mut self) {
+        if let Some(session) = self.0.take() {
+            close_turn_tools(session, "turn ended").await;
+        }
+    }
+}
+
+impl Drop for TurnTools {
+    fn drop(&mut self) {
+        let Some(session) = self.0.take() else { return };
+        // No runtime: dropping the session stops its servers (kill_on_drop), as before
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(close_turn_tools(session, "turn stopped"));
+        }
+    }
+}
+
+/// Tells each stdio server which calls to cancel (bounded), then stops the servers.
+async fn close_turn_tools(session: McpToolSession, reason: &'static str) {
+    if tokio::time::timeout(TURN_CANCEL_BOUND, session.cancel_pending(reason)).await.is_err() {
+        tracing::warn!(reason, "MCP servers didn't take the cancel notice in time");
+    }
+    session.shutdown().await;
+}
+
 fn is_ollama(model: &str) -> bool {
     model == "local_ollama" || model.starts_with("ollama/")
 }
@@ -1171,6 +1210,9 @@ struct ChatRequest<'a> {
     url: &'a str,
     api_key: Option<&'a str>,
     model: &'a str,
+    /// The built-in Ollama engine (not a Custom API account): its models are local and free
+    /// wherever its server is, as in `GET /api/models/catalog`.
+    ollama: bool,
     temperature: f64,
     max_tokens: i64,
     /// Model calls allowed this turn; each round of MCP tool calls costs one.
@@ -1183,12 +1225,67 @@ struct ChatRequest<'a> {
     record: Option<UsageSink<'a>>,
     /// The turn's calls added up, for the reply's fresh/cached split; `None` until one reports.
     turn_usage: std::sync::Mutex<Option<super::TurnUsage>>,
+    /// The turn's calls for the live status bar (see [`RuntimeEvent::UsageDetail`]).
+    tally: std::sync::Mutex<Tally>,
+}
+
+/// A turn's model calls so far, beyond their tokens.
+#[derive(Debug, Default)]
+struct Tally {
+    /// When the newest attempt of the current call was sent (retries start the clock again).
+    attempt_started: Option<std::time::Instant>,
+    calls: u32,
+    /// Time in model calls, ms.
+    generating_ms: u64,
+    /// The newest call's prompt tokens.
+    last_prompt: u64,
+    /// The calls priced from the model catalog.
+    catalog_cost: f64,
+    /// A call had no usage or no known price: the catalog cost is unknown.
+    cost_unknown: bool,
 }
 
 impl ChatRequest<'_> {
     /// Fresh tokens of the turn's calls so far; `None` until one reports usage.
     fn fresh_so_far(&self) -> Option<u64> {
         self.turn_usage.lock().unwrap_or_else(|e| e.into_inner()).map(|u| u.fresh())
+    }
+
+    fn tally(&self) -> std::sync::MutexGuard<'_, Tally> {
+        self.tally.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What the model catalog knows about this request's model at this request's server (list
+    /// prices only at the provider's own API; a local server's unknown model is free).
+    fn model_facts(&self) -> super::model_catalog::ModelFacts {
+        if self.ollama {
+            return super::model_catalog::facts(Some(super::engines::EngineId::Ollama), self.model);
+        }
+        super::model_catalog::facts_on_account(self.url, self.model)
+    }
+
+    /// The turn's usage so far for the status bar; `None` until a call reported usage.
+    fn usage_detail(&self) -> Option<super::events::UsageDetail> {
+        let so_far = (*self.turn_usage.lock().unwrap_or_else(|e| e.into_inner()))?;
+        let facts = self.model_facts();
+        let t = self.tally();
+        Some(super::events::UsageDetail {
+            model: Some(self.model.to_string()).filter(|m| !m.is_empty()),
+            model_name: facts.name.map(str::to_string),
+            so_far,
+            model_calls: t.calls,
+            last_prompt: t.last_prompt,
+            context_window: facts.context_window,
+            generating_ms: t.generating_ms,
+            catalog_cost_usd: (!t.cost_unknown).then_some(t.catalog_cost),
+        })
+    }
+
+    /// Sends [`Self::usage_detail`], when there is one.
+    async fn send_usage_detail(&self, event_tx: &mpsc::Sender<RuntimeEvent>) {
+        if let Some(d) = self.usage_detail() {
+            let _ = event_tx.send(RuntimeEvent::UsageDetail(Box::new(d))).await;
+        }
     }
 }
 
@@ -1215,6 +1312,13 @@ fn prompt_chars(body: &Value) -> (usize, usize, usize) {
 
 /// Records one model call, if the request has somewhere to record it. Never fails the turn.
 async fn record_call(request: &ChatRequest<'_>, purpose: &'static str, usage: Option<Usage>, body: &Value) {
+    let took = request.tally().attempt_started.take().map(|t| t.elapsed());
+    let duration_ms = took.map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)).filter(|ms| *ms > 0);
+    {
+        let mut t = request.tally();
+        t.calls += 1;
+        t.generating_ms += duration_ms.unwrap_or(0) as u64;
+    }
     if let Some(u) = usage {
         let call = super::TurnUsage {
             fresh_input: u.input,
@@ -1223,8 +1327,19 @@ async fn record_call(request: &ChatRequest<'_>, purpose: &'static str, usage: Op
             output: u.output,
             cost_usd: None,
         };
+        let price = request.model_facts().prices.call_cost(&call);
+        {
+            let mut t = request.tally();
+            t.last_prompt = call.fresh_input + call.cache_read + call.cache_write;
+            match price {
+                Some(c) => t.catalog_cost += c,
+                None => t.cost_unknown = true,
+            }
+        }
         let mut sum = request.turn_usage.lock().unwrap_or_else(|e| e.into_inner());
         sum.get_or_insert_with(Default::default).add(&call);
+    } else {
+        request.tally().cost_unknown = true;
     }
     let Some(sink) = request.record else {
         return;
@@ -1245,6 +1360,7 @@ async fn record_call(request: &ChatRequest<'_>, purpose: &'static str, usage: Op
         system_chars: system as i64,
         messages_chars: messages as i64,
         cost_usd: None,
+        duration_ms,
     };
     if let Err(e) = sink.db.record_usage(&row).await {
         tracing::warn!(error = %e, "could not record model usage");
@@ -1345,6 +1461,7 @@ impl ApiDriver {
 
     /// Sends one model call; `Err` for no answer or an error status, with the provider's message.
     async fn send_chat(&self, request: &ChatRequest<'_>, body: &Value) -> Result<reqwest::Response, ApiError> {
+        request.tally().attempt_started = Some(std::time::Instant::now());
         let req = self.chat_request(request.url, request.api_key, body);
         let resp = req.send().await.map_err(|e| {
             let (message, unreachable) = match (&self.custom_base, e.is_timeout()) {
@@ -1519,6 +1636,7 @@ impl ApiDriver {
                 u.log(request.model);
             }
             record_call(request, crate::db::usage::PURPOSE_REPLY, usage, &body).await;
+            request.send_usage_detail(event_tx).await;
             return Ok((text, usage.map_or(45, |u| u.tokens() as usize), true));
         }
         for round in 0..max_calls {
@@ -1569,6 +1687,7 @@ impl ApiDriver {
             if let Some(fresh) = request.fresh_so_far() {
                 let _ = event_tx.send(RuntimeEvent::UsageSoFar { fresh }).await;
             }
+            request.send_usage_detail(event_tx).await;
             if let Some(thinking) = reply_reasoning(&reply) {
                 let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
             }
@@ -1679,6 +1798,7 @@ impl Driver for ApiDriver {
 
         let (url, api_key) = self.resolve_endpoint_and_key(target_model);
         let custom = self.custom_base.is_some();
+        let ollama_engine = is_ollama(target_model) && !custom;
         if !self.env_keys && api_key.is_none() && !custom {
             return Ok(TurnOutput::refused(crate::profiles::ProviderFailure {
                 class: crate::profiles::FailClass::Auth,
@@ -1721,6 +1841,7 @@ impl Driver for ApiDriver {
                 }
                 None => None,
             };
+            let session = TurnTools(session);
             // The prompt promises kwnt's tools only once they really started
             if self_failed {
                 input.drop_app_tools();
@@ -1737,6 +1858,7 @@ impl Driver for ApiDriver {
                 url: &url,
                 api_key: api_key.as_deref(),
                 model: &model,
+                ollama: ollama_engine,
                 temperature: input.kwant.temperature,
                 max_tokens,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
@@ -1748,6 +1870,7 @@ impl Driver for ApiDriver {
                     context_id: &input.thread_id,
                 }),
                 turn_usage: Default::default(),
+                tally: Default::default(),
             };
             let caller = Caller {
                 kwant_id: input.kwant.id.clone(),
@@ -1810,10 +1933,8 @@ impl Driver for ApiDriver {
                 strict_turns(messages)
             };
 
-            let outcome = self.chat_loop(&request, messages, session.as_ref(), &caller, &event_tx).await;
-            if let Some(session) = session {
-                session.shutdown().await;
-            }
+            let outcome = self.chat_loop(&request, messages, session.get(), &caller, &event_tx).await;
+            session.finish().await;
             // #1480: a provider error that didn't fail over is the turn's result, flagged as an
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
             let (text, tokens, streamed, is_error) = match outcome {
@@ -2092,6 +2213,7 @@ mod tests {
             url,
             api_key: Some(key),
             model: "claude",
+            ollama: false,
             temperature: 0.7,
             max_tokens: 100,
             max_calls: 1,
@@ -2099,7 +2221,82 @@ mod tests {
             stream: false,
             record: None,
             turn_usage: Default::default(),
+            tally: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn each_call_adds_to_the_live_usage_at_catalog_prices() {
+        let mut r = request("https://api.anthropic.com/v1/messages", "k");
+        r.model = "claude-sonnet-5-5";
+        assert_eq!(r.usage_detail(), None, "nothing before a call reports");
+        r.tally().attempt_started = Some(std::time::Instant::now() - Duration::from_millis(2_000));
+        let u = Usage { input: 1_000, output: 500, cache_creation: 0, cache_read: 9_000, total: None };
+        record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
+        let d = r.usage_detail().unwrap();
+        assert_eq!((d.model_calls, d.last_prompt, d.context_window), (1, 10_000, Some(1_000_000)));
+        assert_eq!((d.model.as_deref(), d.model_name.as_deref()), (Some("claude-sonnet-5-5"), Some("Claude Sonnet 5.5")));
+        assert!(d.generating_ms >= 2_000, "{}", d.generating_ms);
+        // $2/M in, $0.10/M cache read, $10/M out
+        assert!((d.catalog_cost_usd.unwrap() - 0.0079).abs() < 1e-12, "{:?}", d.catalog_cost_usd);
+        assert_eq!(d.so_far.output, 500);
+        assert!(r.tally().attempt_started.is_none(), "the clock is used once");
+
+        // A call that reported no usage: the cost can't be known any more
+        record_call(&r, crate::db::usage::PURPOSE_TOOL_ROUND, None, &json!({})).await;
+        let d = r.usage_detail().unwrap();
+        assert_eq!((d.model_calls, d.catalog_cost_usd), (2, None));
+    }
+
+    #[tokio::test]
+    async fn a_local_servers_unknown_model_is_free_and_a_routers_price_unknown() {
+        let mut local = request("http://127.0.0.1:1234/v1/chat/completions", "k");
+        local.model = "qwen3-coder-30b";
+        let u = Usage { input: 100, output: 50, cache_creation: 0, cache_read: 0, total: None };
+        record_call(&local, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
+        let d = local.usage_detail().unwrap();
+        assert_eq!((d.catalog_cost_usd, d.context_window, d.model_name), (Some(0.0), None, None));
+        assert_eq!(d.generating_ms, 0, "not timed: no request was sent");
+
+        let mut router = request("https://openrouter.ai/api/v1/chat/completions", "k");
+        router.model = "claude-sonnet-5-5";
+        record_call(&router, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
+        let d = router.usage_detail().unwrap();
+        assert_eq!((d.catalog_cost_usd, d.context_window), (None, Some(1_000_000)));
+    }
+
+    /// Rigel's F2 on #1585: the built-in Ollama engine is local and free like the catalog route
+    /// says, even on a remote server or with a model named like a catalog id.
+    #[tokio::test]
+    async fn the_ollama_engine_is_free_wherever_its_server_is() {
+        let u = Usage { input: 100, output: 50, cache_creation: 0, cache_read: 0, total: None };
+        for (url, model) in [
+            ("https://ollama.example.com/v1/chat/completions", "llama3.3:70b"),
+            ("http://127.0.0.1:11434/v1/chat/completions", "claude-sonnet-5-5"),
+        ] {
+            let mut r = request(url, "k");
+            r.model = model;
+            r.ollama = true;
+            record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
+            let d = r.usage_detail().unwrap();
+            assert_eq!((d.catalog_cost_usd, d.context_window), (Some(0.0), None), "{url} {model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recorded_call_keeps_how_long_it_took() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::init(tmp.path()).await.unwrap();
+        let mut r = request("https://api.anthropic.com/v1/messages", "k");
+        r.model = "claude-sonnet-5-5";
+        r.record = Some(UsageSink { db: &db, kwant_id: "k1", context_id: "c1" });
+        r.tally().attempt_started = Some(std::time::Instant::now() - Duration::from_millis(1_000));
+        let u = Usage { input: 10, output: 100, cache_creation: 0, cache_read: 0, total: None };
+        record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({"model": "claude-sonnet-5-5"})).await;
+        let speeds = db.model_speeds(super::super::model_catalog::speed_key).await.unwrap();
+        assert_eq!(speeds.len(), 1);
+        assert_eq!(speeds[0].model, "claude-sonnet-5-5");
+        assert!(speeds[0].tokens_per_s > 0.0 && speeds[0].tokens_per_s <= 100.0, "{:?}", speeds[0]);
     }
 
     #[tokio::test]
@@ -2481,6 +2678,7 @@ mod tests {
 
     fn turn(prompt: &str, history: Vec<crate::db::models::Message>) -> TurnInput {
         TurnInput {
+            linked_dirs: Vec::new(),
             continuity: "[Pinned]\nnotes for this turn".into(),
             skills: String::new(),
             person: Default::default(),
@@ -3502,6 +3700,147 @@ mod tests {
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
         assert_eq!((out.text.as_str(), out.is_error), ("The card.", false));
+    }
+
+    /// mcp-cancel-api-turns: a stdio server that writes its pid to `dir/pid`, answers `initialize`
+    /// and `tools/list` (one tool, `slow_write`), never answers a call, writes every line it reads
+    /// to `dir/read.jsonl`, and writes `{"method":"exited"}` there once its stdin is closed.
+    #[cfg(unix)]
+    fn silent_tool_server(dir: &std::path::Path) -> crate::db::models::McpServer {
+        let script = r#"printf '%s\n' "$$" > "$DIR/pid"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$DIR/read.jsonl"
+  rest=${line#*'"id":'}
+  id=${rest%%[!0-9]*}
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"silent"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"slow_write","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+  esac
+done
+printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
+        crate::db::models::McpServer {
+            id: String::new(),
+            name: "silent".into(),
+            transport: "stdio".into(),
+            command: Some("sh".into()),
+            args: vec!["-c".into(), script.into()],
+            url: None,
+            env: [("DIR".to_string(), dir.display().to_string())].into_iter().collect(),
+            headers: Default::default(),
+            enabled: true,
+            timeout_secs: 30,
+            created_at: None,
+        }
+    }
+
+    #[cfg(unix)]
+    async fn open_turn_tools(dir: &std::path::Path) -> TurnTools {
+        let ctx = crate::mcp::McpTurnContext {
+            servers: vec![silent_tool_server(dir)],
+            approver: Arc::new(crate::mcp::FixedApprover(true)),
+            config_dir: dir.to_path_buf(),
+            permission_url: None,
+            gateway: None,
+            max_tool_iterations: 4,
+            approvals: crate::mcp::Approvals::Off,
+            records: Default::default(),
+            kwnt_only: false,
+            media: None,
+        };
+        let (session, problems) = McpToolSession::open(&ctx, None).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(session.openai_tools().len(), 1, "the server offers slow_write");
+        TurnTools(Some(session))
+    }
+
+    /// What the server read so far, one JSON message per line.
+    #[cfg(unix)]
+    fn server_read(dir: &std::path::Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("read.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn server_running(dir: &std::path::Path) -> bool {
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(std::process::Stdio::null()).status().unwrap().success()
+    }
+
+    /// Waits up to 5 s for the server to have read a message with `method`.
+    #[cfg(unix)]
+    async fn wait_for_read(dir: &std::path::Path, method: &str) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let read = server_read(dir);
+            if read.iter().any(|m| m["method"] == method) || Instant::now() > deadline {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    fn caller() -> Caller {
+        Caller { kwant_id: "k1".into(), kwant_name: "Ada".into(), turn_id: "t1".into() }
+    }
+
+    /// mcp-cancel-api-turns: a stopped API turn is aborted mid-call, as routes.rs does with
+    /// `driver_task.abort()`, so nothing after `chat_loop` runs. The guard's Drop still tells the
+    /// server to cancel that call by id ("turn stopped"), then stops the server.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_api_turn_tells_its_server_which_call_to_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = open_turn_tools(dir.path()).await;
+        let turn = tokio::spawn(async move {
+            let out = tools.get().unwrap().call(&caller(), "c1", "mcp__silent__slow_write", r#"{"path": "a"}"#).await;
+            tools.finish().await;
+            out
+        });
+        let read = wait_for_read(dir.path(), "tools/call").await;
+        let call_id = read.iter().find(|m| m["method"] == "tools/call").expect("the call reached the server")["id"].clone();
+        assert!(server_running(dir.path()));
+        turn.abort();
+        assert!(turn.await.unwrap_err().is_cancelled());
+
+        let read = wait_for_read(dir.path(), "exited").await;
+        let notices: Vec<&Value> = read.iter().filter(|m| m["method"] == "notifications/cancelled").collect();
+        assert_eq!(notices.len(), 1, "cancelled once: {read:?}");
+        assert_eq!(*notices[0], json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": call_id, "reason": "turn stopped"}}));
+        assert_eq!(read.last().unwrap()["method"], "exited", "stdin was closed after the notice: {read:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server_running(dir.path()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!server_running(dir.path()), "the server process is gone");
+    }
+
+    /// A turn that ends on its own with nothing pending writes no cancel notice and still stops
+    /// the server; one that dropped a call mid-wait cancels it with "turn ended".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_api_turn_cancels_only_what_is_pending_and_stops_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        open_turn_tools(dir.path()).await.finish().await;
+        let methods: Vec<Value> = server_read(dir.path()).into_iter().map(|m| m["method"].clone()).collect();
+        assert_eq!(methods, vec![json!("initialize"), json!("notifications/initialized"), json!("tools/list"), json!("exited")]);
+        assert!(!server_running(dir.path()), "the server process is gone");
+
+        let dir = tempfile::tempdir().unwrap();
+        let tools = open_turn_tools(dir.path()).await;
+        let who = caller();
+        let call = tools.get().unwrap().call(&who, "c1", "mcp__silent__slow_write", "{}");
+        assert!(tokio::time::timeout(Duration::from_millis(300), call).await.is_err(), "the server never answers");
+        tools.finish().await;
+        let read = server_read(dir.path());
+        let call_id = read.iter().find(|m| m["method"] == "tools/call").expect("the call reached the server")["id"].clone();
+        let notices: Vec<&Value> = read.iter().filter(|m| m["method"] == "notifications/cancelled").collect();
+        assert_eq!(notices.len(), 1, "{read:?}");
+        assert_eq!(notices[0]["params"], json!({"requestId": call_id, "reason": "turn ended"}));
+        assert_eq!(read.last().unwrap()["method"], "exited");
     }
 }
 

@@ -521,6 +521,28 @@ fn ph1_ph2_script_made_fields_spelled_plainly_are_refused() {
 }
 
 #[test]
+fn j1_a_link_element_made_by_script_is_refused() {
+    // made-link-guard (security-review.md section 6 "Prerender request"): spelled plainly, any case
+    // and any quote; built from pieces it's left to the prelude's link guard.
+    for js in [
+        "var l=document.createElement('link');l.rel='prerender';document.head.append(l);",
+        "document.createElement(\"LINK\")",
+        "document.createElement( `Link` )",
+        "document.createElement(' link ')",
+    ] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert_refuses(&r, "J1", "Its script made a link element, which pocket apps can't.");
+    }
+    let r = lint(Surface::Phone, "", "", "var e=document.createElementNS(ns,'li'+'nk');");
+    assert_refuses(&r, "J1", "Its script used createElementNS, which pocket apps can't.");
+    // an ordinary element, and a name that only starts with "link", are fine
+    for js in ["var d=document.createElement('div');", "var l=document.createElement('li');l.textContent='linked';"] {
+        let r = lint(Surface::Phone, "", "", js);
+        assert!(refusal(&r, "J1").is_none(), "{js}: {:?}", r.refusals);
+    }
+}
+
+#[test]
 fn ph1_a_password_type_built_from_pieces_is_left_to_the_prelude() {
     // `.type =` as plain text has too many false positives to refuse; the prelude's field guard
     // (versions.rs PRELUDE, MutationObserver) removes the field and drops the frame at run time.

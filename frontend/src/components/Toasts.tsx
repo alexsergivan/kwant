@@ -1,14 +1,18 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react';
-import { ArrowRightLeft, X } from 'lucide-react';
+import { AlertCircle, ArrowRightLeft, Check, Clock, Info, X } from 'lucide-react';
 import { PHONE_QUERY } from '../layout';
+import { Toast, ToastTone, dismissToast, useToasts } from '../toastStore';
 
-export interface Toast {
-  id: number;
-  title: string;
-  detail?: string;
-  /** One button, e.g. "Open" a chat the toast is about. */
-  action?: { label: string; onClick: () => void };
-}
+export type { Toast, ToastTone } from '../toastStore';
+
+/** The icon follows the tone (SH-01): never one amber icon for success and failure alike. */
+export const TOAST_ICONS: Record<ToastTone, { Icon: typeof Info; className: string }> = {
+  bad: { Icon: AlertCircle, className: 'text-bad' },
+  warn: { Icon: Clock, className: 'text-warn' },
+  info: { Icon: Info, className: 'text-info' },
+  ok: { Icon: Check, className: 'text-ok' },
+  news: { Icon: ArrowRightLeft, className: 'text-info' },
+};
 
 const TOAST_MS = 7000;
 
@@ -16,10 +20,12 @@ const ToastItem: React.FC<{ toast: Toast; onDismiss: (id: number) => void }> = (
   useEffect(() => {
     const t = setTimeout(() => onDismiss(toast.id), TOAST_MS);
     return () => clearTimeout(t);
-  }, [toast.id, onDismiss]);
+  }, [toast.id, toast.seq, onDismiss]);
+  const tone = toast.tone ?? 'info';
+  const { Icon, className } = TOAST_ICONS[tone];
   return (
-    <div className="kw-toast pointer-events-auto flex items-start gap-2.5 w-full bg-zinc-900/95 border border-zinc-700 rounded-xl px-3 py-2.5 shadow-xl text-meta">
-      <ArrowRightLeft size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+    <div data-toast={tone} className="kw-toast pointer-events-auto flex items-start gap-2.5 w-full bg-zinc-900/95 border border-zinc-700 rounded-xl px-3 py-2.5 shadow-xl text-meta">
+      <Icon size={14} className={`mt-0.5 shrink-0 ${className}`} aria-hidden="true" />
       <div className="flex-1 min-w-0">
         <p className="font-medium text-zinc-100">{toast.title}</p>
         {toast.detail && <p className="mt-0.5 text-zinc-400">{toast.detail}</p>}
@@ -62,11 +68,13 @@ export function phoneToastBottom(): string | null {
 /** Short notices in the corner; screen readers hear them without moving focus. News from other
  *  spaces sits at the top, so it never covers the open space's own notices or the composer.
  *  On a phone the bottom stack sits above the chat box, which it would otherwise cover. */
-export const Toasts: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void; position?: 'bottom' | 'top' }> = ({
-  toasts,
-  onDismiss,
-  position = 'bottom',
-}) => {
+export const Toasts: React.FC<{
+  toasts: Toast[];
+  onDismiss: (id: number) => void;
+  position?: 'bottom' | 'top';
+  /** false inside <ToastHost>, which carries the one live region for both stacks. */
+  live?: boolean;
+}> = ({ toasts, onDismiss, position = 'bottom', live = true }) => {
   const [bottom, setBottom] = useState<string | null>(null);
   const showing = position === 'bottom' && toasts.length > 0;
   useLayoutEffect(() => {
@@ -86,8 +94,8 @@ export const Toasts: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void
   }, [showing]);
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role={live ? 'status' : undefined}
+      aria-live={live ? 'polite' : undefined}
       data-toasts={position}
       style={showing && bottom ? { bottom } : undefined}
       className={`pointer-events-none fixed ${position === 'top' ? 'top-4' : 'bottom-4'} right-4 left-4 sm:left-auto z-[60] flex flex-col items-end gap-2 sm:w-80`}
@@ -95,6 +103,17 @@ export const Toasts: React.FC<{ toasts: Toast[]; onDismiss: (id: number) => void
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} onDismiss={onDismiss} />
       ))}
+    </div>
+  );
+};
+
+/** The one toast host (SH-01): both stacks, one live region, fed by toastStore. Render it once, in Shell. */
+export const ToastHost: React.FC = () => {
+  const all = useToasts();
+  return (
+    <div role="status" aria-live="polite" data-toast-host="">
+      <Toasts toasts={all.filter((t) => t.position === 'top')} onDismiss={dismissToast} position="top" live={false} />
+      <Toasts toasts={all.filter((t) => t.position !== 'top')} onDismiss={dismissToast} live={false} />
     </div>
   );
 };

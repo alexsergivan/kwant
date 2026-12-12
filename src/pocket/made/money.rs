@@ -7,18 +7,23 @@
 //!   the toolkit's `parse_amount`. A number with a point (`12.5`) is refused with one line, and so
 //!   is a text that names another currency (`"$12"` in a EUR app): one app has one currency.
 //! - A `people` value is a list of the ids of players in the pocket now (1 to the field's `max`).
-//! - `split_add {amount, paid_by?, split, what?, id?}` writes one cost row into the split
-//!   collection (write `server`, so nothing else writes it). A guest's `paid_by` is themselves
+//! - `split_add {amount, paid_by?, split, what?, id?, client_id?}` writes one cost row into the
+//!   split collection (write `server`, so nothing else writes it). A guest's `paid_by` is themselves
 //!   unless they say; the host names it. With `id` it replaces a cost: a guest only their own,
-//!   and someone else's id gets the same answer as one that doesn't exist.
+//!   and someone else's id gets the same answer as one that doesn't exist. A plain add with a
+//!   `client_id` the same person already sent is the same cost sent again (a phone that slept
+//!   mid-send, a double tap): nothing is added, as the Split kit's `add_cost`.
 //! - `settle {from, to, cents}` marks one line of the current who-pays-whom list paid, as the
 //!   Split kit's `mark_paid`: only those two people or the host, and only an exact current line.
 //!   Nobody pays through kwant.
+//! - `undo_paid {payment_id}` takes one of those marks back, as the Split kit's `undo_paid`: only
+//!   whoever marked it or the host, and the line is owed again (the books are worked out from the
+//!   costs and payments, so removing the payment is all it takes).
 //! - The view's `money` part has the totals, every player's balance, the who-pays-whom lines and
 //!   the payments, all worked out here; a screen only draws them.
 
 use super::super::kits::{KitCtx, KitError, Player, Viewer};
-use super::super::split::{MAX_COSTS, MAX_PAYMENTS, WHAT_MAX};
+use super::super::split::{CLIENT_ID_MAX, MAX_COSTS, MAX_PAYMENTS, WHAT_MAX};
 use super::super::toolkit::{self, Currency, MathCost, MathPayment, CURRENCIES, DEFAULT_CURRENCY, MAX_MINOR};
 use super::super::words;
 use super::collections::{self, HOST_OWNER};
@@ -36,6 +41,8 @@ pub const SHARES_SHOWN: usize = 200;
 
 pub const NOT_YOURS: &str = "Only the two people in a payment, or the host, can mark it paid.";
 pub const SETTLE_CHANGED: &str = "The list just changed: someone changed a cost or marked a payment. Here it is again.";
+/// The Split kit's words for a payment that was already undone (or never marked).
+pub const GONE: &str = "That payment isn't marked paid any more.";
 
 fn bad(m: impl Into<String>) -> KitError {
     KitError::BadInput(m.into())
@@ -267,10 +274,10 @@ fn lines_json(lines: &[(String, String, i64)], players: &[Player], cur: Currency
 
 // ---- actions ----
 
-/// `split_add {amount, paid_by?, split, what?, id?}`: one cost into the split collection.
+/// `split_add {amount, paid_by?, split, what?, id?, client_id?}`: one cost into the split collection.
 pub fn split_add(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Value) -> Result<(), KitError> {
     let coll = split_coll(ctx.spec).ok_or_else(|| bad("This app has no split action."))?.to_string();
-    let o = super::actions::only(body, &["amount", "paid_by", "split", "what", "id"], "split_add")?;
+    let o = super::actions::only(body, &["amount", "paid_by", "split", "what", "id", "client_id"], "split_add")?;
     let who = match actor {
         Viewer::Guest(id) => id.as_str(),
         Viewer::Host => HOST_OWNER,
@@ -280,6 +287,12 @@ pub fn split_add(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Val
     if matches!(actor, Viewer::Guest(_)) && super::actions::coll_locked(state, &coll, ctx.now) {
         return Err(KitError::NotNow("Adding costs is closed right now.".into()));
     }
+    // As the Split kit's add_cost (split.rs): absent or null is none, else 1 to CLIENT_ID_MAX characters
+    let client_id = match o.get("client_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= CLIENT_ID_MAX => Some(s.clone()),
+        Some(_) => return Err(bad(format!("client_id is 1 to {CLIENT_ID_MAX} characters."))),
+    };
     let def = &ctx.spec["collections"][coll.as_str()]["fields"];
     let cur = currency(ctx.spec);
     let amount = money_value("amount", o.get("amount").unwrap_or(&Value::Null), cur).map_err(bad)?;
@@ -316,13 +329,24 @@ pub fn split_add(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Val
         row["at"] = json!(at);
         return Ok(());
     }
+    // The same cost sent again by the same person (a phone that slept mid-send): already there.
+    // Before the limits, so a resend is never refused as full because other costs came in between.
+    if let Some(cid) = client_id.as_deref() {
+        if list.iter().any(|r| r["client_id"].as_str() == Some(cid) && r["owner"].as_str() == Some(who)) {
+            return Ok(());
+        }
+    }
     if list.len() >= MAX_COSTS {
         return Err(KitError::NotNow(format!("This app holds at most {MAX_COSTS} costs.")));
     }
     if full {
         return Err(KitError::NotNow(ROWS_FULL.into()));
     }
-    list.push(json!({ "id": collections::new_row_id(), "owner": who, "values": values, "at": at }));
+    let mut row = json!({ "id": collections::new_row_id(), "owner": who, "values": values, "at": at });
+    if let Some(cid) = client_id {
+        row["client_id"] = json!(cid);
+    }
+    list.push(row);
     Ok(())
 }
 
@@ -356,6 +380,34 @@ pub fn settle(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Value)
     Ok(())
 }
 
+/// `undo_paid {payment_id}`: takes back one payment `settle` marked, as the Split kit's
+/// `undo_paid`. Only whoever marked it (`by`) or the host may; anyone else gets 403 `not_yours`
+/// naming who can. An id that isn't marked paid (undone already, or never) gets 404 `gone`.
+pub fn undo_paid(ctx: &mut KitCtx, state: &mut Value, actor: &Viewer, body: &Value) -> Result<(), KitError> {
+    split_coll(ctx.spec).ok_or_else(|| bad("This app has no split action."))?;
+    let o = super::actions::only(body, &["payment_id"], "undo_paid")?;
+    let id = o.get("payment_id").and_then(Value::as_str).ok_or_else(|| bad("Which payment?"))?;
+    let who = match actor {
+        Viewer::Guest(me) => me.as_str(),
+        Viewer::Host => HOST_OWNER,
+        Viewer::BigScreen => return Err(bad("The big screen can't undo payments.")),
+    };
+    let list = state["payments"].as_array_mut().ok_or_else(|| coded(404, "gone", GONE, Value::Null))?;
+    let i = list.iter().position(|p| p["id"].as_str() == Some(id)).ok_or_else(|| coded(404, "gone", GONE, Value::Null))?;
+    let by = list[i]["by"].as_str().unwrap_or("");
+    if !(matches!(actor, Viewer::Host) || by == who) {
+        let msg = if by == HOST_OWNER {
+            "Only the host can undo this.".to_string()
+        } else {
+            let n = name(ctx.players, by);
+            format!("Only {} (who marked it) or the host can undo this.", if n.is_empty() { "Someone" } else { n.as_str() })
+        };
+        return Err(coded(403, "not_yours", &msg, Value::Null));
+    }
+    list.remove(i);
+    Ok(())
+}
+
 /// Removing a player who is in a cost (added it, paid it or shares it) or a payment would
 /// change everyone else's balances, so it is refused.
 pub fn may_remove(spec: &Value, state: &Value, player_id: &str) -> Result<(), KitError> {
@@ -373,7 +425,9 @@ pub fn may_remove(spec: &Value, state: &Value, player_id: &str) -> Result<(), Ki
 // ---- the view ----
 
 /// The view's `money` part (`None` without `actions.split`): the same for every viewer, except
-/// that a guest also gets `my_shares`, their own share of each of the newest costs.
+/// that a guest also gets `my_shares`, their own share of each of the newest costs, and each
+/// payment's `mine` says whether this viewer may `undo_paid` it (they marked it, or they're the
+/// host); `by` is who marked it (a player id, or `"host"`).
 pub fn view(spec: &Value, state: &Value, players: &[Player], viewer: &Viewer) -> Option<Value> {
     split_coll(spec)?;
     let cur = currency(spec);
@@ -393,7 +447,13 @@ pub fn view(spec: &Value, state: &Value, players: &[Player], viewer: &Viewer) ->
         .iter()
         .map(|p| {
             let cents = p["cents"].as_i64().unwrap_or(0);
-            json!({ "id": p["id"], "from": p["from"], "to": p["to"], "cents": cents, "text": toolkit::fmt(cents, cur), "at": p["at"] })
+            let by = p["by"].as_str().unwrap_or("");
+            let mine = match viewer {
+                Viewer::Host => true,
+                Viewer::Guest(me) => !by.is_empty() && by == me,
+                Viewer::BigScreen => false,
+            };
+            json!({ "id": p["id"], "from": p["from"], "to": p["to"], "cents": cents, "text": toolkit::fmt(cents, cur), "by": by, "mine": mine, "at": p["at"] })
         })
         .collect();
     let mut out = json!({

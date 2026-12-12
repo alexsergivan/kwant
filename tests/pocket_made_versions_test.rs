@@ -175,9 +175,11 @@ async fn raw(app: &Router, method: &str, uri: &str, headers: &[(&str, &str)]) ->
 type Headers<'a> = Vec<(&'a str, &'a str)>;
 
 const IFRAME: (&str, &str) = ("sec-fetch-dest", "iframe");
+/// The guest page builds the frame itself; a navigation the sandboxed document starts arrives cross-site.
+const PAGE: (&str, &str) = ("sec-fetch-site", "same-origin");
 
 async fn doc(t: &T, code: &str, version: i64, surface: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    raw(&t.guest, "GET", &format!("/p/{code}/app/{version}/{surface}"), &[IFRAME]).await
+    raw(&t.guest, "GET", &format!("/p/{code}/app/{version}/{surface}"), &[IFRAME, PAGE]).await
 }
 
 fn vspec() -> Value {
@@ -352,9 +354,19 @@ async fn only_an_iframe_gets_the_live_version_everything_else_is_the_guest_404()
     assert_eq!(ok.0, StatusCode::OK);
     // Fetch metadata: only exactly `iframe`
     for dest in [None, Some("document"), Some("empty"), Some(""), Some("frame"), Some("object"), Some("embed"), Some("script"), Some("IFRAME"), Some("iframe ")] {
-        let h: Vec<(&str, &str)> = dest.map(|d| vec![("sec-fetch-dest", d)]).unwrap_or_default();
+        let mut h: Vec<(&str, &str)> = dest.map(|d| vec![("sec-fetch-dest", d)]).unwrap_or_default();
+        h.push(PAGE);
         let (s, hd, b) = raw(&t.guest, "GET", &format!("/p/{code}/app/{v2}/phone"), &h).await;
         assert!(is_guest_404(s, &hd, &b), "dest {dest:?}: {s}");
+    }
+    // ...and only one the guest page started: the frame sending itself somewhere is cross-site (made-frame-guards S1)
+    for site in [None, Some("cross-site"), Some("same-site"), Some("none"), Some(""), Some("SAME-ORIGIN"), Some("same-origin ")] {
+        let mut h: Vec<(&str, &str)> = vec![IFRAME];
+        if let Some(site) = site {
+            h.push(("sec-fetch-site", site));
+        }
+        let (s, hd, b) = raw(&t.guest, "GET", &format!("/p/{code}/app/{v2}/phone"), &h).await;
+        assert!(is_guest_404(s, &hd, &b), "site {site:?}: {s}");
     }
     // Not live, not a surface, not a version, not a pocket
     let paths = [
@@ -375,11 +387,11 @@ async fn only_an_iframe_gets_the_live_version_everything_else_is_the_guest_404()
         format!("/p/_a/app/{v2}/phone"),
     ];
     for p in &paths {
-        let (s, hd, b) = raw(&t.guest, "GET", p, &[IFRAME]).await;
+        let (s, hd, b) = raw(&t.guest, "GET", p, &[IFRAME, PAGE]).await;
         assert!(is_guest_404(s, &hd, &b), "{p}: {s} {}", String::from_utf8_lossy(&b));
     }
     // A write to the route is the guest 404 too (same origin, so the gate lets it through)
-    let (s, hd, b) = raw(&t.guest, "POST", &format!("/p/{code}/app/{v2}/phone"), &[IFRAME, ("origin", "http://pocket.example.net")]).await;
+    let (s, hd, b) = raw(&t.guest, "POST", &format!("/p/{code}/app/{v2}/phone"), &[IFRAME, PAGE, ("origin", "http://pocket.example.net")]).await;
     assert!(is_guest_404(s, &hd, &b), "POST: {s}");
     // "Make your own" off hides the made pocket's document like the pocket itself
     t.state.db.set_setting(pocket::MAKE_SETTING, "off").await.unwrap();
@@ -416,6 +428,39 @@ async fn every_other_guest_answer_keeps_todays_csp_and_frame_denial() {
         assert_eq!(hd.get("referrer-policy").map(|v| v.as_bytes()), Some(b"no-referrer".as_slice()));
         assert!(hd.get("permissions-policy").is_none() && hd.get("cross-origin-resource-policy").is_none(), "{method} {uri}");
     }
+}
+
+/// tg-mini-app: with `pocket_telegram_bot` set, a made app's document keeps section 3's headers
+/// byte for byte (frame-ancestors 'self', no X-Frame-Options); only the guest page's HTML answers
+/// change, and every other guest answer keeps today's CSP and frame denial.
+#[tokio::test]
+async fn a_telegram_bot_changes_no_made_app_header() {
+    let t = setup(true).await;
+    let (code, _) = made(&t, vspec()).await;
+    let v = live(&t, &code, vspec(), "one").await;
+    t.state.db.set_setting(pocket::TELEGRAM_BOT_SETTING, "kwantSantaBot").await.unwrap();
+    for surface in ["phone", "screen"] {
+        let (status, headers, bytes) = doc(&t, &code, v, surface).await;
+        assert_eq!(status, StatusCode::OK, "{surface}");
+        check_document(&headers, &bytes, surface, "one");
+    }
+    let cases: Vec<(String, Headers)> = vec![
+        (format!("/p/{code}"), vec![]),
+        (format!("/p/{code}"), vec![IFRAME]),
+        ("/p/_a/nope.js".into(), vec![]),
+        (format!("/api/pocket/{code}/info"), vec![]),
+        ("/nothing/here".into(), vec![]),
+        (format!("/p/{code}/app/{v}/phone"), vec![]),
+    ];
+    for (uri, h) in &cases {
+        let (s, hd, _) = raw(&t.guest, "GET", uri, h).await;
+        let html = hd.get("content-type").is_some_and(|v| v.as_bytes().starts_with(b"text/html"));
+        let (want_csp, want_xfo) = if html { (guest::CSP_TELEGRAM, None) } else { (guest::CSP, Some(b"DENY".as_slice())) };
+        assert_eq!(hd.get_all("content-security-policy").iter().map(|v| v.as_bytes()).collect::<Vec<_>>(), vec![want_csp.as_bytes()], "{uri} {s}");
+        assert_eq!(hd.get("x-frame-options").map(|v| v.as_bytes()), want_xfo, "{uri} {s}");
+    }
+    let (_, hd, _) = raw(&t.guest, "GET", &format!("/p/{code}"), &[]).await;
+    assert!(hd.get("x-frame-options").is_none(), "the page itself is the one that may be framed");
 }
 
 #[tokio::test]
@@ -923,9 +968,9 @@ async fn two_guests_get_byte_identical_documents() {
     let (_, a) = joined(&t, &code, "Ann").await;
     let (_, b) = joined(&t, &code, "Bob").await;
     let uri = format!("/p/{code}/app/{v}/phone");
-    let ra = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={a}", guest::guest_cookie(&code)).as_str())]).await;
-    let rb = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={b}", guest::guest_cookie(&code)).as_str())]).await;
-    let rh = raw(&t.guest, "GET", &uri, &[IFRAME, ("cookie", format!("{}={host}", guest::host_cookie(&code)).as_str())]).await;
+    let ra = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={a}", guest::guest_cookie(&code)).as_str())]).await;
+    let rb = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={b}", guest::guest_cookie(&code)).as_str())]).await;
+    let rh = raw(&t.guest, "GET", &uri, &[IFRAME, PAGE, ("cookie", format!("{}={host}", guest::host_cookie(&code)).as_str())]).await;
     assert_eq!(ra.0, StatusCode::OK);
     assert_eq!(ra.2, rb.2);
     assert_eq!(ra.2, rh.2);
@@ -936,7 +981,7 @@ async fn two_guests_get_byte_identical_documents() {
 #[test]
 fn the_prelude_buffers_the_last_state_acts_by_message_and_has_no_timer() {
     let p = versions::PRELUDE;
-    assert!(p.lines().count() <= 25, "about 25 lines with the field guard (pa12 should-fix #8)");
+    assert!(p.lines().count() <= 33, "about 33 lines with the field guard (pa12 should-fix #8) and the link guard (made-link-guard)");
     // (a) a late onState gets the held state at once
     assert!(p.contains("fns.push(fn);if(has)fn(last)"));
     // (b) only the parent's {type:"state"} is taken, kept, and given to every listener once
@@ -948,7 +993,38 @@ fn the_prelude_buffers_the_last_state_acts_by_message_and_has_no_timer() {
     for banned in ["setTimeout", "setInterval", "requestAnimationFrame", "requestIdleCallback", "fetch(", "XMLHttpRequest", "WebSocket", "</script", "<!--"] {
         assert!(!p.contains(banned), "{banned}");
     }
-    assert_eq!(p.matches("postMessage").count(), 2, "act and the violation report only");
+    assert_eq!(p.matches("postMessage").count(), 3, "act, the violation report and the hello only");
+    // made-frame-guards: the hello is the last statement, before any app code
+    assert!(p.ends_with(&format!("{}}})();", versions::HELLO)));
+}
+
+/// made-frame-guards: a live version whose documents were made before the prelude said hello gets
+/// `"no_hello": true` in every viewer's `view.app`; one made now never has the key.
+#[tokio::test]
+async fn view_app_says_no_hello_only_for_a_document_made_before_the_hello() {
+    let t = setup(true).await;
+    let (code, host) = made(&t, vspec()).await;
+    let (_, key) = joined(&t, &code, "Ann").await;
+    let v1 = live_with(&t, &code, vspec(), "now", true, false).await;
+    let want = json!({ "version": v1, "custom": ["phone"] });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made now: no key");
+
+    // The same document as an older kwant stored it: no hello in its prelude
+    let (doc, h) = versions::document(versions::Surface::Phone, &screen("old", "phone")).unwrap();
+    let old = doc.replacen(versions::HELLO, "", 1);
+    assert!(!old.contains(versions::HELLO) && old != doc);
+    let spec = vspec().to_string();
+    let hashes = json!({ "phone": h.to_json() }).to_string();
+    let v2 = t
+        .state
+        .db
+        .pocket_app_version_insert(kwnt::db::pocket::NewAppVersion { code: &code, spec: &spec, phone_doc: Some(&old), screen_doc: None, hashes: &hashes, made_by: Some("k_maker"), now: chrono::Utc::now(), based_on: None })
+        .await
+        .unwrap();
+    pass(&t, &code, v2).await;
+    versions::go_live(&t.state, &code, v2).await.unwrap();
+    let want = json!({ "version": v2, "custom": ["phone"], "no_hello": true });
+    assert_eq!(app_for_all(&t, &code, &key, &host).await, [Some(want.clone()), Some(want.clone()), Some(want)], "made before: no_hello");
 }
 
 #[tokio::test]

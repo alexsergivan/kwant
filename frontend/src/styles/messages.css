@@ -1,0 +1,53 @@
+/* One problem, one place (errors-said-once, Dec 7 2026). Ported as-is from mockup-kit/messages.css (kit 7db28801),
+   so the product and the mockups share one block. Rendered by src/components/Message.tsx; rule and copy table:
+   mockup-kit/MESSAGES.md, words: src/plainWords.ts. Every value is a --kw-* token from styles/generated/look.css.
+
+   <div class="kw-msg kw-msg--bad" role="alert" data-problem="approve-stale">
+     <svg class="kw-msg-icon">…</svg>
+     <div class="kw-msg-body">
+       <p class="kw-msg-head">Files changed after the check</p>
+       <p class="kw-msg-why">.remember/session.md and scratch/main.go changed. Nothing was approved.</p>
+       <details class="kw-msg-more"><summary>Show all 9</summary><ul>…</ul></details>
+     </div>
+     <button class="kw-msg-act">Check again</button>
+   </div>
+   Tones: --bad (the person must act: needs a button), --warn (kwant is handling it: no button, role=status),
+   --info (plain news, role=status). One live region per problem; data-problem names the problem for the guard. */
+.kw-msg {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 10px 12px; border-radius: var(--kw-r-md);
+  background: var(--kw-raised); color: var(--kw-ink);
+  box-shadow: inset 0 0 0 1px var(--kw-hairline);
+  font: var(--kw-fw-ui) var(--kw-fs-ui)/var(--kw-lh-ui) var(--kw-font-sans);
+  animation: kw-msg-in var(--kw-dur-quick) var(--kw-ease-out) both;
+}
+.kw-msg--bad  { background: var(--kw-bad-soft);  box-shadow: inset 0 0 0 1px rgb(var(--kw-bad-rgb) / .35); }
+.kw-msg--warn { background: var(--kw-warn-soft); box-shadow: inset 0 0 0 1px rgb(var(--kw-warn-rgb) / .30); }
+.kw-msg--info { box-shadow: inset 0 0 0 1px rgb(var(--kw-info-rgb) / .30); }
+.kw-msg-icon { width: 16px; height: 16px; flex: none; margin-top: 2px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.kw-msg--bad  .kw-msg-icon { color: var(--kw-bad); }
+.kw-msg--warn .kw-msg-icon { color: var(--kw-warn); }
+.kw-msg--info .kw-msg-icon { color: var(--kw-info); }
+.kw-msg-body { flex: 1; min-width: 0; }
+.kw-msg-head { margin: 0; font-weight: 600; color: var(--kw-ink); }
+.kw-msg-why  { margin: 2px 0 0; font-size: var(--kw-fs-meta); line-height: var(--kw-lh-meta); color: var(--kw-muted); overflow-wrap: anywhere; }
+.kw-msg-more { margin-top: 4px; font-size: var(--kw-fs-meta); line-height: var(--kw-lh-meta); color: var(--kw-muted); }
+.kw-msg-more summary { cursor: pointer; color: var(--kw-accent); border-radius: var(--kw-r-xs); }
+.kw-msg-more summary:focus-visible, .kw-msg-act:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
+.kw-msg-more ul { margin: 4px 0 0; padding-left: 16px; font-family: var(--kw-font-mono); }
+.kw-msg-act {
+  flex: none; align-self: center; height: 36px; padding: 0 14px; border: 0; border-radius: var(--kw-r-sm);
+  background: transparent; color: var(--kw-ink); font: 600 var(--kw-fs-ui)/1 var(--kw-font-sans); cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--kw-border-control);
+  transition: background-color var(--kw-dur-instant) var(--kw-ease-out);
+}
+.kw-msg-act:hover:not(:disabled) { background: var(--kw-raised); }
+.kw-msg-act:disabled { opacity: .6; cursor: default; }
+.kw-msg-items { color: var(--kw-ink); }
+@media (max-width: 600px) { .kw-msg { flex-wrap: wrap; } .kw-msg-act { height: 44px; width: 100%; } }
+@keyframes kw-msg-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .kw-msg { animation: none; } .kw-msg-act { transition: none; } }
+/* A status word that points at the one place (row chips, sidebar): never the sentence again. */
+.kw-msg-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--kw-r-full); font: 600 var(--kw-fs-meta)/1 var(--kw-font-sans); background: var(--kw-raised); color: var(--kw-muted); box-shadow: inset 0 0 0 1px var(--kw-hairline); }
+.kw-msg-chip--bad { color: var(--kw-bad); }
+.kw-msg-chip--warn { color: var(--kw-warn); }

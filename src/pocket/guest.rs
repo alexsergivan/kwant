@@ -34,6 +34,11 @@ use tokio::sync::broadcast::error::RecvError;
 /// to `default-src` can't widen what the page may frame (only its own app documents).
 pub const CSP: &str =
     "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+/// tg-mini-app: [`CSP`] while `pocket_telegram_bot` is set, for guest pages only: the same policy
+/// but `frame-ancestors https://web.telegram.org`, so Telegram's web client can open the page in
+/// its iframe (the page then gets no X-Frame-Options). Its apps open the page in their own webview.
+pub const CSP_TELEGRAM: &str =
+    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors https://web.telegram.org; form-action 'self'; base-uri 'none'";
 /// Request bodies on the guest port: names, PINs and small actions only.
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// Guest keys outlive any pocket's retention; the key dies with the pocket anyway.
@@ -96,16 +101,23 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
     // pa12 L5 (G1): only the app document brings its own policy and may be framed (by the page,
     // through its frame-ancestors 'self'); no other handler sets one, so every other answer is unchanged
     let app_document = res.extensions().get::<AppDocument>().is_some();
+    // tg-mini-app: a guest page (an HTML answer) may be framed by Telegram's web client while the
+    // box names a Telegram bot; files, JSON and app documents keep their headers
+    let telegram = !app_document && is_html(&res) && super::telegram_bot(&state.db).await.is_some();
     let h = res.headers_mut();
-    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(CSP));
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(if telegram { CSP_TELEGRAM } else { CSP }));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    if !app_document {
+    if !app_document && !telegram {
         h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     }
     // The page (no-cache) and its hashed files (immutable) set their own; everything else is no-store
     h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     res
+}
+
+fn is_html(res: &Response) -> bool {
+    res.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/html"))
 }
 
 /// Marks the one response that keeps its own CSP and gets no X-Frame-Options (see [`gate`]).
@@ -114,15 +126,21 @@ struct AppDocument;
 
 /// `GET /p/<code>/app/<version>/<surface>`: the stored document of a `made` pocket's live version,
 /// with security-review.md section 3's headers. Only an iframe's request gets it
-/// (`Sec-Fetch-Dest: iframe`: not a tab, a `<frame>`, a fetch or an `<object>`); a version that
-/// isn't live, a surface it hasn't got and anything else answer the normal guest 404.
+/// (`Sec-Fetch-Dest: iframe`: not a tab, a `<frame>`, a fetch or an `<object>`) that the guest page
+/// itself started (`Sec-Fetch-Site: same-origin`). The app document is sandboxed without
+/// allow-same-origin, so a navigation it starts by itself arrives `cross-site` (Chromium and
+/// WebKit, probed for made-frame-guards S1) and never gets a document, not even another pocket's
+/// one from before the prelude's hello. A version that isn't live, a surface it hasn't got and
+/// anything else answer the normal guest 404.
 async fn app_document(State(state): State<AppState>, Path((code, version, surface)): Path<(String, String, String)>, headers: HeaderMap) -> Response {
     app_document_inner(&state, &code, &version, &surface, &headers).await.unwrap_or_else(|e| e.into_response())
 }
 
 async fn app_document_inner(state: &AppState, code: &str, version: &str, surface: &str, headers: &HeaderMap) -> PResult<Response> {
     use super::made::versions::{self, Surface};
-    if headers.get("sec-fetch-dest").map(HeaderValue::as_bytes) != Some(b"iframe".as_slice()) {
+    if headers.get("sec-fetch-dest").map(HeaderValue::as_bytes) != Some(b"iframe".as_slice())
+        || headers.get("sec-fetch-site").map(HeaderValue::as_bytes) != Some(b"same-origin".as_slice())
+    {
         return Err(PocketError::not_found());
     }
     let surface = Surface::parse(surface).ok_or_else(PocketError::not_found)?;
@@ -271,12 +289,18 @@ pub fn host_cookie(code: &str) -> String {
     format!("kph_{code}")
 }
 
-fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap) -> HeaderValue {
+/// tg-mini-app D1: while the box names a Telegram bot (`telegram`), a session cookie set over
+/// https is `SameSite=None; Secure; Partitioned`, so web.telegram.org's iframe keeps it (a browser
+/// drops a Lax cookie in a cross-site frame). The CSRF guard is [`gate`]'s `bad_origin` check on
+/// every write and socket, not SameSite. Setting off, or plain http: today's Lax cookie.
+fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap, telegram: bool) -> HeaderValue {
     let secure = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.eq_ignore_ascii_case("https"));
-    let v = format!(
-        "{name}={value}; Path=/api/pocket/{code}; Max-Age={COOKIE_MAX_AGE}; HttpOnly; SameSite=Lax{}",
-        if secure { "; Secure" } else { "" }
-    );
+    let same_site = match (secure, telegram) {
+        (true, true) => "SameSite=None; Secure; Partitioned",
+        (true, false) => "SameSite=Lax; Secure",
+        (false, _) => "SameSite=Lax",
+    };
+    let v = format!("{name}={value}; Path=/api/pocket/{code}; Max-Age={COOKIE_MAX_AGE}; HttpOnly; {same_site}");
     HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
@@ -693,6 +717,10 @@ async fn info(State(state): State<AppState>, Path(code): Path<String>) -> PResul
     if let Some(m) = super::made_with(&state.db).await {
         v["made_with"] = m;
     }
+    // tg-mini-app: the box's Telegram bot, for the page's "Send in Telegram" invite
+    if let Some(bot) = super::telegram_bot(&state.db).await {
+        v["telegram"] = json!({ "bot": bot });
+    }
     Ok(Json(v))
 }
 
@@ -735,7 +763,7 @@ async fn join(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers), StatusCode::CREATED))
+    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::CREATED))
 }
 
 async fn rejoin(
@@ -751,7 +779,7 @@ async fn rejoin(
     let s = pocket(&state, &code).await?;
     let mut body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
     body["notices"] = Value::Array(notices);
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers), StatusCode::OK))
+    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -867,7 +895,7 @@ async fn host_signin(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &viewer, Utc::now());
-    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers), StatusCode::OK))
+    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
 }
 
 fn host_viewer(q: &StateQuery) -> Viewer {
