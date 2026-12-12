@@ -60,8 +60,11 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # ci-queue-relief (Dec 7 2026): a red-proof pull request (-red, -red-proof, -redproof) skips the build;
+  # install-test and image need it, so they skip too. Releases (workflow_call) and pushes always run.
   binary:
     name: kwnt ${{ matrix.arch }}
+    if: ${{ github.event_name != 'pull_request' || !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof')) }}
     strategy:
       fail-fast: false
       matrix:
