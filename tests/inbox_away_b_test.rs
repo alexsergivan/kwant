@@ -163,9 +163,11 @@ async fn a_finished_run_stays_after_seen_with_its_answer_trail_and_why_until_sev
     let w = find(&v, &wrote).unwrap();
     assert_eq!((w["changed"].clone(), w["changed_nothing"].clone()), (json!(true), json!(false)));
     assert_eq!(w["trail"][0]["kind"], "write");
-    assert_eq!(v["counts"]["badge"], 2, "{v}");
+    // needs-you-one-count R1, changed on purpose (was 2, the unread runs): finished work never
+    // needs the person, so Needs you and the badge stay 0
+    assert_eq!((v["counts"]["needs_you"].clone(), v["counts"]["badge"].clone()), (json!(0), json!(0)), "{v}");
 
-    // Seen only clears unread: both stay, and the badge counts unread only
+    // Seen only clears unread: both stay
     let (s, _) = call(&app, "POST", "/api/away/seen").await;
     assert_eq!(s, StatusCode::OK);
     let v = inbox(&app).await;
@@ -258,11 +260,12 @@ async fn a_leads_done_line_is_a_team_job_with_members_trail_and_why() {
     assert_eq!((trail[1]["label"].as_str(), trail[1]["by"].clone()), (Some("Reading the list"), Value::Null));
     assert_eq!(job["changed_nothing"], true, "opening a page and reading changed nothing");
     assert_eq!(job["unread"], true);
-    // Team jobs carry unread but are not in the badge: only the member's finished hand-off is,
-    // as on /api/away
-    assert_eq!(v["counts"]["badge"], 1, "{v}");
+    // needs-you-one-count R1, changed on purpose (was 1, the member's unread hand-off, as
+    // /api/away's unseen total): finished work, a team job or not, never needs the person
+    assert_eq!(v["counts"]["badge"], 0, "{v}");
+    assert_eq!(v["counts"]["needs_you"], 0, "{v}");
     let (_, away) = call(&app, "GET", "/api/away").await;
-    assert_eq!(v["counts"]["badge"], away["unseen"]["total"], "{away}");
+    assert_eq!(away["unseen"]["total"], 1, "/api/away still counts it unseen: {away}");
 
     // Seen: still listed, now read
     call(&app, "POST", "/api/away/seen").await;
@@ -310,7 +313,7 @@ async fn done_reply(state: &AppState, lead: &Kwant, text: &str, steps: Vec<Value
 }
 
 #[tokio::test]
-async fn the_inbox_badge_matches_away_without_team_jobs() {
+async fn finished_runs_and_team_jobs_never_need_you() {
     let (app, state, _tmp) = setup().await;
     let k = state.db.list_kwants(&SpaceId::default_space()).await.unwrap()[0].clone();
     let at = "2026-11-12T09:00:00.000Z";
@@ -325,8 +328,10 @@ async fn the_inbox_badge_matches_away_without_team_jobs() {
     assert_eq!(j["changed"], true, "a message counts as changed");
     let (_, away) = call(&app, "GET", "/api/away").await;
     assert_eq!(away["unseen"]["total"], 1, "{away}");
-    assert_eq!(v["counts"]["badge"], 1, "the routine run only: {v}");
-    assert_eq!(v["counts"]["badge"], away["unseen"]["total"]);
+    // needs-you-one-count R1, changed on purpose (was 1 = /api/away's unseen total): the Inbox
+    // badge is Needs you now, and a finished run doesn't need the person
+    assert_eq!(v["counts"]["badge"], 0, "{v}");
+    assert_eq!(v["counts"]["needs_you"], 0, "{v}");
 }
 
 /// Timing for impl-b.md: 50 finished and 50 failed done items with a 30-step activity each, 10
@@ -520,7 +525,9 @@ async fn a_team_jobs_finished_handoffs_fold_into_its_row() {
     assert_eq!(delegations, 1, "{v}");
     assert_eq!(v["counts"]["finished"], 2, "the team job and the lone hand-off: {v}");
 
-    // The badge still counts the hand-offs, as /api/away does
-    let (_, away) = call(&app, "GET", "/api/away").await;
-    assert_eq!(v["counts"]["badge"], away["unseen"]["total"], "{away}");
+    // needs-you-one-count R1, changed on purpose (was /api/away's unseen total): Needs you is
+    // the one failed hand-off; it isn't transient, so the finished lone run doesn't clear it (R4)
+    assert_eq!(v["counts"]["needs_you"], 1, "{v}");
+    assert_eq!(v["counts"]["badge"], 1, "{v}");
+    assert_eq!(find(&v, &d3).unwrap()["worked_later"], Value::Null);
 }
