@@ -82,6 +82,21 @@ test('the panel shows the window total, a bar per day, models and the day list',
   assert.doesNotMatch(m.view({ rows: costRows, now }), /By model/);
 });
 
+test('a day with AI use that reported no cost says so instead of $0', () => {
+  // Nov 12 is "Yesterday" next to `now` (Nov 13); its only call reported no cost.
+  const rows = [...costRows.slice(0, 2), row('2026-11-12', 'c', { output_tokens: 500 }), costRows[2]];
+  const html = m.view({ rows, range: 7, onRange: () => {}, now });
+  assert.match(html, /aria-label="Yesterday: no cost reported"/);
+  assert.match(html, /title="Yesterday: no cost reported"/);
+  assert.doesNotMatch(html, /Yesterday: \$0/);
+  assert.match(html, /aria-label="Today: \$1\.50"/);
+  assert.match(html, /aria-label="Wed, Nov 11: no AI use"/);
+  // The bar and the total stay as before: an unreported cost counts as nothing.
+  const t = m.trendDays(rows, 7, now);
+  assert.equal(t.days[5].value, 0);
+  assert.equal(t.total, 1.75);
+});
+
 test('the switch asks the server for 7 or 30 days', async () => {
   const seen = [];
   globalThis.fetch = async (url) => {
