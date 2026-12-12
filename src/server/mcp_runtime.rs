@@ -1348,6 +1348,7 @@ pub async fn finish_turn(state: &AppState, token: &str) {
     let session = state.mcp_sessions.lock().await.remove(token);
     if let Some(session) = session {
         mark_every_call(&session.turn_id, false);
+        super::plan_lock::release(&session.turn_id);
         super::missions::truth_ledger::end_turn(&session.turn_id);
         session.close().await;
     }
@@ -1635,6 +1636,13 @@ pub async fn permission_endpoint(
             // B2: a bot's own push in a Dev mode space waits for its pre-push card, before any
             // allow rule (each Bash call starts in the bot's folder)
             let tool_name = args["tool_name"].as_str().unwrap_or("");
+            // #1782: the plan waits for the person, so no code edit or commit yet, before any allow rule
+            if let Some(why) = super::plan_lock::check(&session.turn_id, tool_name, &args["input"], session.cwd.as_deref()).await {
+                tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, tool = %tool_name, "plan lock: refused a claude call before the plan's approval");
+                super::activity::refused(&session.turn_id, tool_name, args["tool_use_id"].as_str(), &args["input"], super::plan_lock::STEP_DETAIL);
+                let decision = json!({"behavior": "deny", "message": why});
+                return rpc_result(id, json!({"content": [{"type": "text", "text": decision.to_string()}]}));
+            }
             let prepush = match (tool_name, args["input"]["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
                 ("Bash", Some(command), Some(folder)) => super::dev::prepush::check_command(&state, &session.kwant_id, command, &folder).await,
                 // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
@@ -1710,6 +1718,24 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             }
             None => StatusCode::NO_CONTENT.into_response(),
         };
+    }
+    // #1782: the plan waits for the person, so no code edit or commit yet. The hook runs before
+    // claude's own permission check, so this also beats allow rules in the person's settings
+    if msg["hook_event_name"] == "PreToolUse" {
+        let tool = msg["tool_name"].as_str().unwrap_or("");
+        let input = msg.get("tool_input").cloned().unwrap_or_else(|| json!({}));
+        if let Some(why) = super::plan_lock::check(&session.turn_id, tool, &input, session.cwd.as_deref()).await {
+            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, %tool, "plan lock: denied a claude call before the plan's approval");
+            super::activity::refused(&session.turn_id, tool, msg["tool_use_id"].as_str(), &input, super::plan_lock::STEP_DETAIL);
+            return Json(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }))
+            .into_response();
+        }
     }
     let out = mcp::cli_hooks::on_event(&session.repeats, &msg);
     // 0.11: a push claude ran with design findings on its card: the model reads them after its output
