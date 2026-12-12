@@ -25,6 +25,7 @@ fn approver(env: &Env) -> Arc<BrokerApprover> {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     })
 }
 
@@ -189,6 +190,7 @@ async fn the_floor_still_asks_with_approvals_off_in_a_kwant_started_turn() {
         always_ask: true,
         strict_ask: false,
         started_by: Some("Loose ends".into()),
+        steps: Default::default(),
     };
 
     assert_eq!(started.decide(request(&env, "touch notes.txt")).await, ApprovalOutcome::Allowed);

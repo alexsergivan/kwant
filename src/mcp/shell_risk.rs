@@ -8,7 +8,10 @@
 //! programs, options or `git` subcommands, paths it can't place) asks. It is a guard against
 //! accidents, not a sandbox: a script inside the folder can still do anything once it runs.
 
-use super::{builtin_tools::is_inside, SmartVerdict};
+use super::{
+    builtin_tools::{expand_home, is_inside, Places},
+    SmartVerdict,
+};
 use crate::server::dev::web_guidance::{PACKAGE, VERSION};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +23,8 @@ struct Word {
     glob: bool,
     /// Has an unquoted `~` the shell would expand (at the start, or after `=` or `:`).
     tilde: bool,
+    /// Has an unquoted `\`, which bash reads as an escape but Windows as a folder separator.
+    escaped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +85,7 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
             }
             '\\' => {
                 started = true;
+                word.escaped = true;
                 match chars.get(i + 1) {
                     Some('\n') | None => return Err("it continues on another line".into()),
                     Some(&next) => word.text.push(next),
@@ -303,18 +309,86 @@ const GIT_SAFE: &[&str] = &[
 
 /// Where a command is judged: the bot's folder, and the folder it is in after any `cd` earlier
 /// in the same command line.
+#[derive(Clone)]
 struct Ctx<'a> {
     folder: &'a Path,
     cwd: PathBuf,
+    /// lighter-approvals: set by [`classify_in`]. Reads may look anywhere but a secret place,
+    /// writes may land anywhere in the space, and the rules below that say "light" apply.
+    light: Option<&'a Places>,
+    /// The simple command being judged only reads ([`light_reads`]); light mode only.
+    reading: bool,
+    /// Looks up a host name for a public GET (tests pass their own).
+    resolve: &'a Resolver,
+    /// How many `bash -c` levels deep this is.
+    depth: u8,
+    /// Judged as on Windows, where an unquoted `\` hides a path ([`escape_hides_the_path`]).
+    /// `cfg!(windows)`; tests set it to check the rule on every system.
+    windows: bool,
+}
+
+/// A host name lookup, as [`super::fetch_risk::fetch_risk_with`] takes it.
+pub type Resolver = dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>;
+
+/// lighter-approvals (Dec 5, Ada's rules 1-5): "Ask only when risky" for a bot working in
+/// `places`. A command [`classify`] allows runs; past that, a command runs when it only reads
+/// (anywhere but a secret place), writes only inside the space's folders, installs only into the
+/// project, fetches only with a public GET, and names no email address, outside web address or
+/// path outside the space. One kwnt can't fully read (`$VAR`, subshells, heredocs) gets a
+/// looser word-by-word look ([`loose_scan`]). Never weaker than kwnt's other checks: a push,
+/// a publish, a global install, kwnt's own address and the local network still ask.
+pub fn classify_in(command: &str, places: &Places) -> SmartVerdict {
+    classify_in_with(command, places, &super::fetch_risk::system_resolve)
+}
+
+/// [`classify_in`] with the host name lookup supplied (tests).
+pub fn classify_in_with(command: &str, places: &Places, resolve: &Resolver) -> SmartVerdict {
+    classify_in_on(command, places, resolve, cfg!(windows))
+}
+
+/// [`classify_in_with`], judged as on Windows or not (tests).
+fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: bool) -> SmartVerdict {
+    let strict = classify_on(command, &places.folder, windows);
+    if matches!(strict, SmartVerdict::Allow(_)) {
+        return strict;
+    }
+    match check_light(command, places, resolve, 0, windows) {
+        Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
+        Err(why) => SmartVerdict::Ask(why),
+    }
+}
+
+/// How many `bash -c "…"` levels [`check_light`] reads into.
+const LIGHT_DEPTH: u8 = 3;
+
+fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, windows: bool) -> Verdict {
+    if depth >= LIGHT_DEPTH {
+        return Err("it nests commands deeper than kwnt reads".into());
+    }
+    if command.trim().is_empty() {
+        return Err("the command is empty".into());
+    }
+    match lex(command) {
+        Ok(toks) => {
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows };
+            walk(toks, ctx)
+        }
+        Err(_) => loose_scan(command, places),
+    }
 }
 
 /// Whether `command`, run with `folder` (canonical) as its working directory, may run without a
 /// card under "Ask only when risky".
 pub fn classify(command: &str, folder: &Path) -> SmartVerdict {
+    classify_on(command, folder, cfg!(windows))
+}
+
+/// [`classify`], judged as on Windows or not (tests).
+fn classify_on(command: &str, folder: &Path, windows: bool) -> SmartVerdict {
     if is_web_guidance_lookup(command) {
         return SmartVerdict::Allow(format!("only looks up Modern Web Guidance with the pinned {PACKAGE}@{VERSION}"));
     }
-    match check(command, folder) {
+    match check(command, folder, windows) {
         Ok(()) => SmartVerdict::Allow("runs inside the bot's folder and does nothing risky".into()),
         Err(why) => SmartVerdict::Ask(why),
     }
@@ -366,7 +440,7 @@ const GIT_READS: &[&str] = &[
 /// that writes a file or runs a program, there are no `VAR=` assignments, and output goes nowhere
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
-    if check(command, folder).is_err() {
+    if check(command, folder, cfg!(windows)).is_err() {
         return false;
     }
     let Ok(toks) = lex(command) else { return false };
@@ -409,12 +483,18 @@ fn simple_reads_only(words: &[Word]) -> bool {
     GIT_READS.contains(&sub.text.as_str()) && !words[2..].iter().any(writes)
 }
 
-fn check(command: &str, folder: &Path) -> Verdict {
+fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
     let toks = lex(command)?;
-    let mut ctx = Ctx { folder, cwd: folder.to_path_buf() };
+    let no_lookup = |_: &str, _: u16| None;
+    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows };
+    walk(toks, ctx)
+}
+
+/// Judges each simple command of `toks` in turn, and every redirect target.
+fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
     let mut simple: Vec<Word> = Vec::new();
     let mut iter = toks.into_iter();
     while let Some(tok) = iter.next() {
@@ -422,7 +502,14 @@ fn check(command: &str, folder: &Path) -> Verdict {
             Tok::Word(w) => simple.push(w),
             Tok::Dup => {}
             Tok::Redirect => match iter.next() {
-                Some(Tok::Word(target)) => path_inside(&target, &ctx).map_err(|_| "it writes or reads a file outside the bot's folder".to_string())?,
+                Some(Tok::Word(target)) => {
+                    // A redirect counts as a write, `<` too: kwnt doesn't tell them apart
+                    ctx.reading = false;
+                    path_inside(&target, &ctx).map_err(|why| match ctx.light {
+                        Some(_) => why,
+                        None => "it writes or reads a file outside the bot's folder".to_string(),
+                    })?
+                }
                 _ => return Err("it has a redirect kwnt can't read".into()),
             },
             Tok::Sep => {
@@ -437,9 +524,10 @@ fn check(command: &str, folder: &Path) -> Verdict {
 /// commands after it.
 fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
     let mut rest = words;
+    ctx.reading = false;
     // Leading `VAR=value` assignments
     while let Some((name, _)) = rest.first().and_then(|w| assignment(&w.text)) {
-        if !SAFE_VARS.contains(&name) {
+        if !var_allowed(name, ctx) {
             return Err(format!("it sets {name}, which can change what runs"));
         }
         let value = Word { text: rest[0].text[name.len() + 1..].to_string(), ..rest[0].clone() };
@@ -449,15 +537,60 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
     if rest.is_empty() {
         return Ok(());
     }
+    ctx.reading = ctx.light.is_some() && light_reads(rest);
     program(rest, ctx)?;
     if matches!(rest[0].text.as_str(), "cd" | "pushd") {
         if let Some(dir) = rest[1..].iter().find(|a| !a.text.starts_with('-')) {
-            if let Ok(real) = ctx.cwd.join(&dir.text).canonicalize() {
-                ctx.cwd = real;
+            let target = match (dir.tilde, ctx.light) {
+                (true, Some(_)) => expand_home(&dir.text),
+                _ => Some(ctx.cwd.join(&dir.text)),
+            };
+            match target.and_then(|t| t.canonicalize().ok()) {
+                Some(real) => ctx.cwd = real,
+                // Later commands would be judged in the wrong folder
+                None if ctx.light.is_some() => return Err("kwnt can't tell which folder it moves to".into()),
+                None => {}
             }
         }
     }
     Ok(())
+}
+
+/// lighter-approvals: `VAR=value` names that can change which program runs or what it loads.
+/// Light mode lets any other name through; [`SAFE_VARS`] is the list otherwise.
+const LIGHT_DENIED_VARS: &[&str] = &[
+    "PATH", "HOME", "ENV", "BASH_ENV", "SHELL", "SHELLOPTS", "IFS", "PROMPT_COMMAND", "NODE_OPTIONS", "NODE_PATH",
+    "PYTHONSTARTUP", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB", "GIT_EXEC_PATH",
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_TEMPLATE_DIR", "EDITOR", "VISUAL", "PAGER", "GIT_PAGER", "BROWSER", "ZDOTDIR",
+];
+
+fn var_allowed(name: &str, ctx: &Ctx) -> bool {
+    if SAFE_VARS.contains(&name) {
+        return true;
+    }
+    if ctx.light.is_none() {
+        return false;
+    }
+    let upper = name.to_ascii_uppercase();
+    !(LIGHT_DENIED_VARS.contains(&upper.as_str())
+        || ["LD_", "DYLD_", "GIT_SSH", "GIT_CONFIG", "GIT_ASKPASS", "SSH_", "NPM_CONFIG_", "PIP_", "UV_", "CARGO_"].iter().any(|p| upper.starts_with(p))
+        || upper.ends_with("_PROXY")
+        || upper.ends_with("_HOME"))
+}
+
+/// lighter-approvals: programs that only read and print (light mode lets them read outside the
+/// space, away from secret places). [`READS_ONLY`] without git (judged on its own), plus find
+/// (its `-exec`/`-delete` ask anyway), `sed` without `-i`, awk (whose writes ask anyway) and tree.
+fn light_reads(words: &[Word]) -> bool {
+    let name = words[0].text.rsplit('/').next().unwrap_or("");
+    let args = &words[1..];
+    match name {
+        "git" => false,
+        "find" | "awk" | "gawk" | "mawk" | "nawk" | "ag" | "ack" => true,
+        "sed" => !args.iter().any(|a| a.text.starts_with("--in-place") || (a.text.starts_with('-') && !a.text.starts_with("--") && a.text.contains('i'))),
+        "tree" => !args.iter().any(|a| a.text == "-o"),
+        _ => READS_ONLY.contains(&name),
+    }
 }
 
 /// `NAME=` at the start of a word: the name.
@@ -489,8 +622,17 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
             if local_request(name, args, ctx) {
                 return Ok(());
             }
+            // Rule 2: a public GET or HEAD
+            if ctx.light.is_some() {
+                return public_get(name, args, ctx);
+            }
         }
         return Err(format!("`{name}` {what}"));
+    }
+    if let Some(places) = ctx.light {
+        if let Some(verdict) = light_program(name, in_folder, args, ctx, places) {
+            return verdict;
+        }
     }
     match name {
         "env" => wrapped_env(args, ctx),
@@ -517,6 +659,7 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         "stdbuf" => wrapped(name, args, &[], &["-i", "-o", "-e", "--input", "--output", "--error"], 0, ctx),
         _ if SHELLS.contains(&name) => match args.first() {
             Some(a) if !a.text.starts_with('-') => script_args(name, args, ctx),
+            Some(_) if ctx.light.is_some() => shell_inline(name, args, ctx),
             _ => Err(format!("`{name}` runs commands kwnt can't see")),
         },
         "bun" => packages(name, args, ctx).and_then(|()| interpreter(name, args, ctx)),
@@ -528,7 +671,7 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
             }) {
                 return Err(format!("`deno` downloads and runs code from `{}`", a.text));
             }
-            new_package(name, args).and_then(|()| interpreter(name, args, ctx))
+            new_package_in(name, args, ctx).and_then(|()| interpreter(name, args, ctx))
         }
         _ if INTERPRETERS.contains(&name) || name.starts_with("python3.") => interpreter(name, args, ctx),
         "git" => git(args, ctx),
@@ -538,14 +681,27 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
             if let Some(sub) = args.iter().find(|a| matches!(a.text.as_str(), "publish" | "login" | "logout" | "owner" | "yank" | "install")) {
                 return Err(format!("`cargo {}` reaches outside the folder", sub.text));
             }
-            new_package(name, args)?;
+            new_package_in(name, args, ctx)?;
             script_args(name, args, ctx)
         }
         "pipx" => Err("`pipx` installs or runs packages outside the folder".into()),
         "pip" | "pip3" | "gem" | "go" | "uv" | "poetry" | "hatch" | "flit" | "mvn" | "gradle" | "gradlew" | "dotnet" => {
+            // Rule 4: uv installs into the project's own environment, and `go get` into the
+            // module; `go install`, `uv tool` and anything for the whole system still ask
+            let light_ok = |t: &str| {
+                ctx.light.is_some()
+                    && match name {
+                        "uv" => matches!(t, "install" | "uninstall"),
+                        _ => false,
+                    }
+            };
+            if let Some(a) = args.iter().find(|a| ctx.light.is_some() && name == "uv" && matches!(a.text.as_str(), "--system" | "--user" | "--break-system-packages" | "self")) {
+                return Err(format!("`uv {}` installs for the whole account or system", a.text));
+            }
             if let Some(sub) = args.iter().find(|a| {
-                matches!(a.text.as_str(), "publish" | "push" | "upload" | "deploy" | "install" | "uninstall" | "login" | "tool")
-                    || a.text.starts_with("publish")
+                (matches!(a.text.as_str(), "publish" | "push" | "upload" | "deploy" | "install" | "uninstall" | "login" | "tool")
+                    || a.text.starts_with("publish"))
+                    && !light_ok(&a.text)
             }) {
                 // Installs land outside the folder (`pip install`, `go install`, `uv tool`)
                 return Err(format!("`{name} {}` reaches outside the folder", sub.text));
@@ -555,7 +711,7 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
                 if let Some(a) = args.iter().find(|a| matches!(a.text.split('=').next(), Some("--with" | "--with-requirements" | "--with-editable"))) {
                     return Err(format!("`uv run {}` downloads packages and runs them", a.text.split('=').next().unwrap_or("--with")));
                 }
-                if has("pip") && has("sync") {
+                if has("pip") && has("sync") && ctx.light.is_none() {
                     return Err("`uv pip sync` installs the packages a list names, and their code runs".into());
                 }
             }
@@ -563,7 +719,7 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
                 // `dotnet add package x`, and .NET 10's `dotnet package add x`
                 return Err("`dotnet add package` downloads a new package, whose code runs when the project builds or runs".into());
             }
-            new_package(name, args)?;
+            new_package_in(name, args, ctx)?;
             script_args(name, args, ctx)
         }
         "make" | "gmake" => {
@@ -584,6 +740,7 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         "tar" | "gtar" | "bsdtar" => tar(args, ctx),
         "rm" => rm(args, ctx),
         "cd" | "pushd" => match args.iter().find(|a| !a.text.starts_with('-') || a.text == "-") {
+            Some(a) if a.text != "-" && a.tilde && ctx.light.is_some() => path_inside(a, ctx),
             Some(a) if a.text != "-" => {
                 let looks = Word { text: if a.text.contains('/') || a.text.starts_with('.') { a.text.clone() } else { format!("./{}", a.text) }, ..a.clone() };
                 path_inside(&looks, ctx)
@@ -596,6 +753,8 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
             Err("`zip -TT` runs another program".into())
         }
         _ if KNOWN_SAFE.contains(&name) => all_paths_inside(args, ctx),
+        // Rule 3: in light mode a program kwnt doesn't list runs like the bot's own script
+        _ if ctx.light.is_some() => script_args(name, args, ctx),
         _ => Err(format!("kwnt doesn't know that `{name}` is safe")),
     }
 }
@@ -621,7 +780,7 @@ fn program_name<'a>(text: &'a str, ctx: &Ctx) -> Result<(&'a str, bool), String>
     let system = SYSTEM_BIN.iter().any(|d| text.strip_prefix(d).is_some_and(|rest| !rest.contains('/') && !rest.is_empty()));
     if system {
         Ok((base, false))
-    } else if is_inside(ctx.folder, &ctx.cwd.join(text).to_string_lossy()) {
+    } else if is_inside(ctx.folder, &ctx.cwd.join(text).to_string_lossy()) || ctx.light.is_some_and(|p| p.in_space(&ctx.cwd.join(text))) {
         Ok((base, true))
     } else {
         Err("it runs a program from outside the bot's folder".into())
@@ -643,7 +802,7 @@ fn wrapped_env(args: &[Word], ctx: &Ctx) -> Verdict {
             return Err(format!("`env {}` changes how the command runs", a.text));
         }
         match assignment(&a.text) {
-            Some((name, _)) if !SAFE_VARS.contains(&name) => return Err(format!("it sets {name}, which can change what runs")),
+            Some((name, _)) if !var_allowed(name, ctx) => return Err(format!("it sets {name}, which can change what runs")),
             Some(_) => i += 1,
             None => break,
         }
@@ -701,7 +860,11 @@ fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
         }
     });
     if inline {
-        return Err(format!("`{name}` runs inline code"));
+        // Rule 3: inline code in the bot's folder runs unless it names somewhere outside
+        return match ctx.light {
+            Some(places) => args.iter().try_for_each(|a| loose_scan(&a.text, places)),
+            None => Err(format!("`{name}` runs inline code")),
+        };
     }
     if name.starts_with("python") {
         if let Some(i) = args.iter().position(|a| a.text == "-m") {
@@ -863,7 +1026,11 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
     let Some(sub) = args.get(i) else { return Ok(()) };
     let rest = &args[i + 1..];
     let sub = sub.text.as_str();
-    if !GIT_SAFE.contains(&sub) {
+    // lighter-approvals rule 5: fetching from another place only reads, so it runs in light
+    // mode. Its web address must be public (fetch_risk); ssh addresses use the person's keys
+    // and keep asking. Push, send-email and archive keep asking.
+    let light_fetch = ctx.light.is_some() && matches!(sub, "fetch" | "pull" | "clone" | "ls-remote");
+    if !GIT_SAFE.contains(&sub) && !light_fetch {
         return Err(match sub {
             "push" => "`git push` sends commits to another place".to_string(),
             "fetch" | "pull" | "clone" | "ls-remote" | "archive" => format!("`git {sub}` reaches another computer"),
@@ -895,7 +1062,30 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
     if let Some(a) = rest.iter().find(|a| runs(a)) {
         return Err(format!("`git {sub} {}` can make git run a command", a.text));
     }
-    if let Some(a) = rest.iter().find(|a| remote_address(&a.text)) {
+    let mut addresses = rest.iter().filter(|a| remote_address(&a.text));
+    if light_fetch {
+        for a in addresses {
+            let url = a.text.split_once('=').filter(|_| a.text.starts_with('-')).map(|(_, v)| v).unwrap_or(&a.text);
+            let lower = url.to_ascii_lowercase();
+            if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+                return Err(format!("`git {sub}` reaches {url} with your SSH key or another way kwnt can't check"));
+            }
+            if kwnt_url(url) {
+                return Err(format!("`git {sub}` talks to kwnt itself, whose settings only the person may change"));
+            }
+            if let Some(why) = super::fetch_risk::fetch_risk_with(url, ctx.resolve) {
+                return Err(why);
+            }
+            if url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().is_some_and(|auth| auth.contains('@')) {
+                return Err(format!("`git {sub}` sends a login in the address"));
+            }
+        }
+        let paths: Vec<Word> = rest.iter().filter(|a| !remote_address(&a.text)).cloned().collect();
+        let mut writing = ctx.clone();
+        writing.reading = false;
+        return all_paths_inside(&paths, &writing);
+    }
+    if let Some(a) = addresses.next() {
         return Err(format!("`git {sub}` names another computer ({})", a.text));
     }
     match sub {
@@ -951,7 +1141,7 @@ fn packages(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
     if let Some(a) = args.iter().find(runner) {
         return Err(format!("`{name} {}` can download and run a package's code", a.text));
     }
-    new_package(name, args)?;
+    new_package_in(name, args, ctx)?;
     script_args(name, args, ctx)
 }
 
@@ -960,7 +1150,14 @@ fn packages(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
 /// scripts) or when the project builds. Installing what the project already lists (`npm install`,
 /// `npm ci`, `pnpm install`, `yarn`, `bun install`) and a local path (`npm install ./lib`, judged
 /// by `all_paths_inside`) don't count. pip, gem, `uv pip` and `poetry install` ask for any install.
-fn new_package(name: &str, args: &[Word]) -> Verdict {
+/// [`new_package`], where light mode lets an install into the project run (rule 4: npm, pnpm,
+/// yarn, bun, cargo, uv and go; a starter package's code still asks).
+fn new_package_in(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
+    let installs_ok = ctx.light.is_some() && matches!(name, "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "uv" | "go");
+    new_package_with(name, args, installs_ok)
+}
+
+fn new_package_with(name: &str, args: &[Word], installs_ok: bool) -> Verdict {
     // (subcommands that add, options that take a value, options that fetch from elsewhere)
     let (verbs, valued, fetches): (&[&str], &[&str], &[&str]) = match name {
         "npm" => (
@@ -1031,6 +1228,9 @@ fn new_package(name: &str, args: &[Word]) -> Verdict {
     let Some(at) = before.iter().position(|t| verbs.contains(t)) else {
         return Ok(());
     };
+    if installs_ok {
+        return Ok(());
+    }
     let verb = before[at];
     let mut operands = operands[at + 1..].iter().copied();
     let local = |t: &str| t == "." || t == ".." || t.starts_with("./") || t.starts_with("../") || t.starts_with('/') || t.starts_with("file:");
@@ -1396,6 +1596,13 @@ fn rm(args: &[Word], ctx: &Ctx) -> Verdict {
     });
     for a in args.iter().filter(|a| !a.text.starts_with('-')) {
         path_inside(a, ctx)?;
+        // lighter-approvals: a delete can't be undone, so outside the bot's own folder it asks
+        if let Some(places) = ctx.light {
+            let target = if a.glob { glob_dir(&a.text) } else { a.text.as_str() };
+            if a.tilde || !places.in_folder(&ctx.cwd.join(target)) {
+                return Err("it deletes files outside the bot's folder, which can't be undone".into());
+            }
+        }
         if !recursive {
             continue;
         }
@@ -1645,6 +1852,12 @@ fn all_paths_inside(args: &[Word], ctx: &Ctx) -> Verdict {
 /// Whether a word that names a file names one inside the folder, judged from the folder the
 /// command runs in. Words that aren't paths pass, unless they name a symlink there.
 fn path_inside(word: &Word, ctx: &Ctx) -> Verdict {
+    if escape_hides_the_path(word, ctx.windows) {
+        return Err("kwnt can't tell where a path with `\\` points on Windows".into());
+    }
+    if let Some(places) = ctx.light {
+        return light_path(word, ctx, places);
+    }
     let outside = || Err("it names a path outside the bot's folder".to_string());
     if word.tilde {
         return outside();
@@ -1709,9 +1922,525 @@ fn path_inside(word: &Word, ctx: &Ctx) -> Verdict {
     }
 }
 
+/// lighter-approvals: programs light mode still asks about, though they'd otherwise run like the
+/// bot's own script: they reach the network or another account, change the system, install for
+/// the whole account, read the clipboard, the screen or the shell's own variables (which can hold
+/// keys), or move the shell to a folder kwnt can't follow.
+const LIGHT_ASKS: &[(&str, &str)] = &[
+    ("nmap", "uses the network"), ("ping", "uses the network"), ("ping6", "uses the network"), ("traceroute", "uses the network"),
+    ("tracepath", "uses the network"), ("mtr", "uses the network"), ("dig", "uses the network"), ("nslookup", "uses the network"),
+    ("host", "uses the network"), ("whois", "uses the network"), ("tcpdump", "uses the network"), ("tshark", "uses the network"),
+    ("iperf", "uses the network"), ("iperf3", "uses the network"), ("http", "uses the network"), ("https", "uses the network"),
+    ("xh", "uses the network"), ("aria2c", "uses the network"), ("lynx", "uses the network"), ("w3m", "uses the network"),
+    ("links", "uses the network"), ("elinks", "uses the network"), ("tftp", "uses the network"), ("smbclient", "uses the network"),
+    ("ldapsearch", "uses the network"), ("openvpn", "uses the network"), ("wg", "uses the network"), ("wg-quick", "uses the network"),
+    ("tailscale", "uses the network"), ("ngrok", "uses the network"), ("cloudflared", "uses the network"), ("ip", "changes the network"),
+    ("ifconfig", "changes the network"), ("route", "changes the network"), ("arp", "uses the network"), ("iptables", "changes the firewall"),
+    ("ufw", "changes the firewall"), ("pfctl", "changes the firewall"), ("networksetup", "changes the network"), ("scutil", "changes the system"),
+    ("ssh-copy-id", "connects to another computer"), ("sshpass", "connects to another computer"), ("mosh", "connects to another computer"),
+    ("autossh", "connects to another computer"), ("rclone", "copies to another place"), ("s3cmd", "uses a cloud account"),
+    ("gsutil", "uses a cloud account"), ("firebase", "deploys"), ("supabase", "uses a cloud account"), ("railway", "deploys"),
+    ("eb", "deploys"), ("sam", "deploys"), ("cdk", "deploys"), ("serverless", "deploys"), ("sls", "deploys"), ("ansible", "changes other computers"),
+    ("ansible-playbook", "changes other computers"), ("vagrant", "controls machines"), ("packer", "uses a cloud account"),
+    ("vault", "reads a secret store"), ("stripe", "acts on a payment account"), ("twilio", "sends messages"), ("signal-cli", "sends messages"),
+    ("telegram-send", "sends messages"), ("twurl", "posts as you"), ("slackcat", "sends messages"), ("minikube", "controls a cluster"),
+    ("kind", "controls a cluster"), ("k3d", "controls a cluster"), ("eksctl", "controls a cluster"), ("k9s", "controls a cluster"),
+    ("colima", "controls machines"), ("limactl", "controls machines"), ("multipass", "controls machines"), ("virsh", "controls machines"),
+    ("VBoxManage", "controls machines"), ("vboxmanage", "controls machines"), ("mysql", "acts on a database"), ("psql", "acts on a database"),
+    ("mongo", "acts on a database"), ("mongosh", "acts on a database"), ("redis-cli", "acts on a database"), ("sqlcmd", "acts on a database"),
+    ("conda", "installs software for the whole account"), ("mamba", "installs software for the whole account"),
+    ("micromamba", "installs software for the whole account"), ("rustup", "installs software for the whole account"),
+    ("pipenv", "installs software outside the folder"), ("cpan", "installs software for the whole account"),
+    ("cpanm", "installs software for the whole account"), ("luarocks", "installs software for the whole account"),
+    ("composer", "installs software"), ("nvm", "installs software for the whole account"), ("volta", "installs software for the whole account"),
+    ("asdf", "installs software for the whole account"), ("mise", "installs software for the whole account"),
+    ("corepack", "installs software for the whole account"), ("flatpak", "installs software for the whole computer"),
+    ("zypper", "installs software for the whole computer"), ("apk", "installs software for the whole computer"),
+    ("emerge", "installs software for the whole computer"), ("nix", "installs software"), ("nix-env", "installs software"),
+    ("softwareupdate", "changes the system"), ("installer", "installs software for the whole computer"), ("pkgutil", "changes the system"),
+    ("mas", "installs software for the whole computer"), ("xcode-select", "changes the system"), ("sysctl", "changes the system"),
+    ("chgrp", "changes file owners"), ("chflags", "changes file flags"), ("chattr", "changes file flags"), ("mkfs", "erases a disk"),
+    ("fdisk", "changes disks"), ("parted", "changes disks"), ("diskutil", "changes disks"), ("tmutil", "changes backups"),
+    ("csrutil", "changes the system"), ("spctl", "changes the system"), ("nvram", "changes the system"), ("defaults", "changes app settings"),
+    ("passwd", "changes a password"), ("chsh", "changes the account"), ("useradd", "changes accounts"), ("userdel", "changes accounts"),
+    ("usermod", "changes accounts"), ("groupadd", "changes accounts"), ("visudo", "changes who may run as root"),
+    ("at", "schedules a job"), ("batch", "schedules a job"), ("systemd-run", "starts a system job"), ("screen", "runs commands kwnt can't see"),
+    ("tmux", "runs commands kwnt can't see"), ("nsenter", "runs as another user"), ("chroot", "runs as another user"),
+    ("unshare", "runs as another user"), ("keychain", "uses your keys"), ("secret-tool", "reads a password store"),
+    ("pass", "reads a password store"), ("gopass", "reads a password store"), ("lpass", "reads a password manager"),
+    ("kwallet-query", "reads a password store"), ("age", "uses your keys"), ("sops", "reads encrypted secrets"),
+    ("pbpaste", "reads your clipboard"), ("pbcopy", "changes your clipboard"), ("xclip", "uses your clipboard"),
+    ("xsel", "uses your clipboard"), ("wl-paste", "reads your clipboard"), ("wl-copy", "changes your clipboard"),
+    ("screencapture", "captures your screen"), ("scrot", "captures your screen"), ("gnome-screenshot", "captures your screen"),
+    ("grim", "captures your screen"), ("spectacle", "captures your screen"), ("set", "prints shell variables, which can hold secrets"),
+    ("declare", "prints shell variables, which can hold secrets"), ("typeset", "prints shell variables, which can hold secrets"),
+    ("compgen", "prints shell variables, which can hold secrets"), ("history", "prints the shell's history"),
+    ("popd", "moves to a folder kwnt can't follow"), ("trap", "runs commands kwnt can't see"),
+];
+
+/// lighter-approvals: light mode's own rules for some programs, before the usual ones. `None`
+/// goes on to those.
+fn light_program(name: &str, in_folder: bool, args: &[Word], ctx: &Ctx, places: &Places) -> Option<Verdict> {
+    let _ = places;
+    if let Some((_, what)) = LIGHT_ASKS.iter().find(|(n, _)| *n == name) {
+        return Some(Err(format!("`{name}` {what}")));
+    }
+    if name == "export" && args.iter().all(|a| a.text.starts_with('-')) {
+        return Some(Err("`export` prints shell variables, which can hold secrets".into()));
+    }
+    if name == "export" {
+        for a in args.iter().filter(|a| !a.text.starts_with('-')) {
+            if let Some((var, _)) = assignment(&a.text).or(Some((a.text.as_str(), ()))) {
+                if !var_allowed(var, ctx) {
+                    return Some(Err(format!("it sets {var}, which can change what runs")));
+                }
+            }
+        }
+    }
+    if name == "openssl" && args.iter().any(|a| matches!(a.text.as_str(), "s_client" | "s_server" | "ocsp")) {
+        return Some(Err("`openssl` connects to another computer".into()));
+    }
+    // Rule 4: pip from a virtual environment in the folder (`.venv/bin/pip install x`,
+    // `.venv/bin/python -m pip install x`) installs into the project
+    let pip = name == "pip" || name == "pip3" || name.starts_with("pip3.");
+    let python_pip = (name.starts_with("python")) && args.windows(2).any(|w| w[0].text == "-m" && w[1].text == "pip");
+    if pip || python_pip {
+        if !in_folder {
+            return Some(Err(format!("`{name}` installs into a Python outside the folder (use a virtual environment in the folder)")));
+        }
+        if let Some(a) = args.iter().find(|a| {
+            let t = a.text.split('=').next().unwrap_or("");
+            matches!(t, "--user" | "--target" | "-t" | "--prefix" | "--root" | "--break-system-packages" | "upload" | "--src" | "--editable" | "-e")
+        }) {
+            return Some(Err(format!("`{name} {}` installs outside the project", a.text)));
+        }
+        return Some(script_args(name, args, ctx));
+    }
+    None
+}
+
+/// lighter-approvals: `bash -c "…"` (and `sh -lc`, `bash -e -c`): the command string is judged
+/// like any other command, one level deeper, and the words after it are its arguments.
+fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
+    let places = ctx.light.ok_or_else(|| format!("`{name}` runs commands kwnt can't see"))?;
+    let mut i = 0;
+    let mut inline = false;
+    while let Some(a) = args.get(i) {
+        let t = a.text.as_str();
+        if !t.starts_with('-') || t == "-" {
+            break;
+        }
+        match t {
+            "--norc" | "--noprofile" | "--posix" | "--login" => {}
+            "-o" | "+o" => i += 1,
+            _ if t.starts_with("--") => return Err(format!("`{name} {t}` isn't an option kwnt knows")),
+            _ if t[1..].chars().all(|c| "celuxvio".contains(c)) => inline |= t.contains('c'),
+            _ => return Err(format!("`{name} {t}` isn't an option kwnt knows")),
+        }
+        i += 1;
+    }
+    if !inline {
+        return Err(format!("`{name}` reads commands kwnt can't see"));
+    }
+    let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
+    check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows)?;
+    script_args(name, &args[i + 1..], ctx)
+}
+
+/// Rule 2: curl or wget fetching with GET or HEAD only, from public addresses (not this computer,
+/// not the local network, not kwnt), sending no data, file, password or login header, and saving
+/// only inside the space.
+fn public_get(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
+    let refuse = |why: String| Err(format!("`{name}` {why}"));
+    // (flags, short options with a value, long flags, long options with a value)
+    let (short_flags, short_valued, long_flags, long_valued): (&str, &str, &[&str], &[&str]) = if name == "curl" {
+        (
+            "sSfLiIvkNG#46",
+            "XHowmAerY",
+            &[
+                "--silent", "--show-error", "--fail", "--fail-with-body", "--location", "--include", "--head", "--verbose",
+                "--insecure", "--compressed", "--no-buffer", "--get", "--globoff", "--http1.1", "--http2", "--no-progress-meter",
+                "--progress-bar", "--remote-name", "--ipv4", "--ipv6", "--create-dirs",
+            ],
+            &[
+                "--request", "--header", "--output", "--write-out", "--max-time", "--connect-timeout", "--retry", "--retry-delay",
+                "--retry-max-time", "--user-agent", "--referer", "--url", "--range", "--max-filesize", "--speed-limit",
+                "--speed-time", "--limit-rate", "--output-dir",
+            ],
+        )
+    } else {
+        (
+            "qSvNcnr",
+            "OTtPl",
+            &["--spider", "--quiet", "--server-response", "--no-verbose", "--timestamping", "--continue", "--recursive", "--no-parent", "--no-clobber"],
+            &["--output-document", "--timeout", "--tries", "--header", "--user-agent", "--directory-prefix", "--level", "--wait"],
+        )
+    };
+    let mut urls: Vec<String> = Vec::new();
+    let mut saves_here = name == "wget";
+    // One option's value: requests only GET or HEAD, saves inside the space, reads no file
+    let value = |opt: &str, v: &Word, urls: &mut Vec<String>, saves_here: &mut bool| -> Verdict {
+        match opt {
+            "-X" | "--request" if !matches!(v.text.to_ascii_uppercase().as_str(), "GET" | "HEAD") => refuse(format!("sends a {} request", v.text)),
+            "-o" | "--output" | "-O" | "--output-document" if v.text == "-" => {
+                *saves_here = false;
+                Ok(())
+            }
+            "-o" | "--output" | "-O" | "--output-document" | "-P" | "--directory-prefix" | "--output-dir" => {
+                *saves_here = false;
+                let mut writing = ctx.clone();
+                writing.reading = false;
+                path_inside(&as_path(v), &writing)
+            }
+            "-H" | "--header" | "--user-agent" | "-A" | "-e" | "--referer" if v.text.starts_with('@') => refuse("reads a file into the request".into()),
+            "-H" | "--header" => {
+                let lower = v.text.to_ascii_lowercase();
+                if ["authorization", "cookie", "proxy-authorization", "x-api-key", "api-key", "x-auth-token"].iter().any(|h| lower.trim_start().starts_with(h)) {
+                    return refuse("sends a password, key or login".into());
+                }
+                Ok(())
+            }
+            "--url" => {
+                urls.push(v.text.clone());
+                Ok(())
+            }
+            _ if v.text.contains('@') && !matches!(opt, "-w" | "--write-out") => refuse(format!("reads a file for `{opt}`")),
+            _ => Ok(()),
+        }
+    };
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        let t = a.text.as_str();
+        i += 1;
+        if let Some(long) = t.strip_prefix("--") {
+            let (opt, stuck) = match long.split_once('=') {
+                Some((o, v)) => (format!("--{o}"), Some(v)),
+                None => (t.to_string(), None),
+            };
+            if long_flags.contains(&opt.as_str()) && stuck.is_none() {
+                if opt == "--remote-name" {
+                    saves_here = true;
+                }
+                continue;
+            }
+            if !long_valued.contains(&opt.as_str()) {
+                return refuse(format!("is given `{opt}`, which isn't a plain GET kwnt knows"));
+            }
+            let v = match stuck {
+                Some(v) => Word { text: v.to_string(), ..a.clone() },
+                None => match args.get(i) {
+                    Some(v) => {
+                        i += 1;
+                        v.clone()
+                    }
+                    None => return refuse(format!("`{opt}` has no value")),
+                },
+            };
+            value(&opt, &v, &mut urls, &mut saves_here)?;
+            continue;
+        }
+        if let Some(bundle) = t.strip_prefix('-').filter(|b| !b.is_empty()) {
+            for (k, c) in bundle.char_indices() {
+                if short_flags.contains(c) {
+                    if name == "curl" && c == 'O' {
+                        saves_here = true;
+                    }
+                    continue;
+                }
+                if name == "curl" && c == 'O' {
+                    saves_here = true;
+                    continue;
+                }
+                if !short_valued.contains(c) {
+                    return refuse(format!("is given `-{c}`, which isn't a plain GET kwnt knows"));
+                }
+                let stuck = &bundle[k + c.len_utf8()..];
+                let v = if stuck.is_empty() {
+                    match args.get(i) {
+                        Some(v) => {
+                            i += 1;
+                            v.clone()
+                        }
+                        None => return refuse(format!("`-{c}` has no value")),
+                    }
+                } else {
+                    Word { text: stuck.to_string(), ..a.clone() }
+                };
+                value(&format!("-{c}"), &v, &mut urls, &mut saves_here)?;
+                break;
+            }
+            continue;
+        }
+        urls.push(a.text.clone());
+    }
+    if urls.is_empty() {
+        return refuse("has no address kwnt can read".into());
+    }
+    for url in &urls {
+        if kwnt_url(url) {
+            return refuse("talks to kwnt itself, whose settings only the person may change".into());
+        }
+        if let Some(why) = super::fetch_risk::fetch_risk_with(url, ctx.resolve) {
+            return Err(why);
+        }
+        // A password in the address (`https://me:pw@host/`)
+        if url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().is_some_and(|auth| auth.contains('@')) {
+            return refuse("sends a login in the address".into());
+        }
+    }
+    if saves_here {
+        let places = ctx.light.ok_or_else(|| format!("`{name}` uses the network"))?;
+        if !places.in_space(&ctx.cwd) {
+            return refuse("saves into a folder outside the space".into());
+        }
+    }
+    Ok(())
+}
+
+/// The folder a wildcard word starts in (`src/*.rs` → `src/`, `*` → `.`).
+fn glob_dir(text: &str) -> &str {
+    let first = text.find(['*', '?', '[']).unwrap_or(text.len());
+    match text[..first].rfind('/') {
+        Some(i) => &text[..=i],
+        None => ".",
+    }
+}
+
+/// lighter-approvals: [`path_inside`] in light mode. Every word that could be a path is judged
+/// as one, from the folder the command runs in: a read may look anywhere but a secret place, a
+/// write must land in the space ([`Places::judge`]).
+fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
+    let text = word.text.as_str();
+    // `--out=/x` and `-I/x`: the value; `SHELL=/x`: the value too
+    let candidate = if text.starts_with('-') {
+        match text.split_once('=') {
+            Some((_, v)) => v,
+            None => match text.find('/') {
+                Some(i) => &text[i..],
+                None => return Ok(()),
+            },
+        }
+    } else {
+        match assignment(text).and_then(|_| text.split_once('=')) {
+            Some((_, v)) => v,
+            None => text,
+        }
+    };
+    // `@file` (curl's data from a file)
+    let candidate = candidate.strip_prefix('@').unwrap_or(candidate);
+    let candidate = match candidate.strip_prefix("file://") {
+        Some(p) => p,
+        None if candidate.contains("://") => return Ok(()), // a URL: judged by its own rules
+        None => candidate,
+    };
+    if candidate.is_empty() || SAFE_DEVICES.contains(&candidate) {
+        return Ok(());
+    }
+    let path = if word.tilde {
+        match candidate.starts_with('~').then(|| expand_home(candidate)).flatten() {
+            Some(p) => p,
+            None => return Err("kwnt can't tell where a `~` path points".into()),
+        }
+    } else {
+        ctx.cwd.join(candidate)
+    };
+    if !word.glob {
+        return places.judge(&path, ctx.reading);
+    }
+    // The wildcard's folder from the word as written, then placed like the path: the joined
+    // path's text can hold a `?` of its own before the wildcard (Windows' `\\?\C:\` prefix,
+    // or a folder named `a?b`), and a folder of "." would be judged from kwnt's own folder
+    let dir_text = glob_dir(candidate);
+    let after = &candidate[dir_text.len().min(candidate.len())..];
+    if after.starts_with('.') || after.split('/').any(|p| p == ".." || p.starts_with('.')) {
+        return Err("its wildcard could match hidden files, which can hold passwords or keys".into());
+    }
+    let dir = match word.tilde {
+        true => expand_home(dir_text).ok_or("kwnt can't tell where a `~` path points")?,
+        false => ctx.cwd.join(dir_text),
+    };
+    let dir = dir.as_path();
+    places.judge(dir, ctx.reading)?;
+    // What the wildcard could match: no secret file, and no symlink out to somewhere it can't go
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten().take(5000) {
+            let p = entry.path();
+            if let Some(why) = places.secret(&p) {
+                return Err(why);
+            }
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                places.judge(&p, ctx.reading)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// lighter-approvals: on Windows an unquoted `\` in a path is both a folder separator (to
+/// PowerShell and cmd) and an escape (to bash, and to [`lex`], which drops it). Bare
+/// `\\?\C:\…\kwnt.db` reads as `\?C:…` after the escapes are taken out: a wildcard in the
+/// bot's folder to the strict rules, an odd name there to light mode. So on Windows such a word
+/// asks in both ([`path_inside`]) instead of being judged from either spelling. Quoted paths
+/// and `/` paths are judged as usual.
+fn escape_hides_the_path(word: &Word, windows: bool) -> bool {
+    windows && word.escaped
+}
+
+/// Words that ask in a command kwnt can't fully read, or in inline code: programs and modules
+/// that reach the network or another account, push or publish, decode hidden text or read the
+/// environment (which holds keys).
+const LOOSE_ASKS: &[&str] = &[
+    "npx", "bunx", "pnpx", "uvx", "pipx", "push", "publish", "deploy", "upload", "smtplib", "smtp", "imaplib", "poplib",
+    "socket", "ftplib", "telnetlib", "paramiko", "requests", "httpx", "aiohttp", "urllib", "urllib2", "urllib3", "http",
+    "https", "net", "dgram", "tls", "fetch", "XMLHttpRequest", "WebSocket", "websocket", "websockets", "axios", "got",
+    "nodemailer", "child_process", "environ", "getenv", "env", "ENV", "printenv", "eval", "exec", "execSync", "spawn",
+    "base64", "b64decode", "atob", "xxd", "__import__", "importlib", "keyring", "keychain",
+];
+
+/// lighter-approvals (rule 3): a look at a command kwnt can't fully read (`$VAR`, `$(…)`,
+/// heredocs, several lines) or at inline code (`python -c`, `node -e`), word by word. It asks when
+/// any word is a risky program or module ([`RISKY`], [`LIGHT_ASKS`], [`LOOSE_ASKS`]), an email
+/// address, an outside web address, kwnt's own address, a path outside the space or a secret
+/// place, `$HOME` or a variable named like a key, a `cd` out of the bot's folder, or an `rm` kwnt
+/// can't place. Not a sandbox, like the rest of this module.
+fn loose_scan(text: &str, places: &Places) -> Verdict {
+    let folder = places.folder.as_path();
+    // Names: letters, digits, `_` and `-`
+    let names: Vec<&str> = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).filter(|w| !w.is_empty()).collect();
+    for w in &names {
+        if let Some((_, what)) = RISKY.iter().chain(LIGHT_ASKS.iter()).find(|(n, _)| n == w && !matches!(*n, "open" | "source" | "port" | "." | "set" | "at" | "batch" | "host" | "route" | "ip" | "links" | "kind" | "pass" | "age" | "history" | "trap" | "screen")) {
+            return Err(format!("it runs `{w}`, which {what}"));
+        }
+        if LOOSE_ASKS.contains(w) {
+            return Err(format!("it uses `{w}`, which kwnt can't follow in a command it can't fully read"));
+        }
+    }
+    // Pieces: whatever sits between spaces, quotes and shell punctuation
+    let pieces: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '{' | '}' | '[' | ']' | ',' | '='))
+        .filter(|p| !p.is_empty())
+        .collect();
+    let words: Vec<Word> = pieces.iter().map(|p| Word { text: p.to_string(), ..Word::default() }).collect();
+    if let Some((outward, shown)) = outward_arg(&words) {
+        return Err(match outward {
+            Outward::Kwnt | Outward::LocalApi => format!("it names kwnt's own address (`{shown}`), whose settings only the person may change"),
+            Outward::Email => format!("it names an email address (`{shown}`), so it may send something outside the space"),
+            Outward::Web => format!("it names a web address (`{shown}`), so it may send something outside the space"),
+        });
+    }
+    for p in &pieces {
+        if kwnt_url(p) {
+            return Err(format!("it names kwnt's own address (`{p}`), whose settings only the person may change"));
+        }
+        if let Some(why) = secret_variable(p) {
+            return Err(why);
+        }
+    }
+    let mut moves = false;
+    for (k, p) in pieces.iter().enumerate() {
+        if matches!(*p, "cd" | "pushd" | "popd") {
+            moves = true;
+            let target = pieces.get(k + 1).copied().unwrap_or("");
+            let inside = !target.is_empty() && !target.contains(['$', '~']) && !target.starts_with('-') && places.in_folder(&folder.join(target));
+            if !inside {
+                return Err("it moves to another folder in a command kwnt can't fully read".into());
+            }
+        }
+        let path_like = p.starts_with(['/', '~', '.']) || p.contains('/');
+        if !path_like || p.contains("://") {
+            // A file name that holds keys (`.env`, `secrets.json`, `id_rsa`)
+            if (p.contains('.') || p.starts_with("id_")) && places.secret(&folder.join(p)).is_some() {
+                return Err(format!("`{p}` can hold passwords or keys"));
+            }
+            continue;
+        }
+        if p.starts_with('$') || p.contains("$(") {
+            return Err(format!("kwnt can't tell where `{p}` points"));
+        }
+        let path = match p.strip_prefix('~') {
+            Some(_) => match expand_home(p) {
+                Some(path) => path,
+                None => return Err(format!("kwnt can't tell where `{p}` points")),
+            },
+            None => folder.join(p.split('$').next().unwrap_or(p)),
+        };
+        let path_text = path.to_string_lossy().into_owned();
+        let dir = if p.contains(['*', '?']) { PathBuf::from(glob_dir(&path_text)) } else { path };
+        if SYSTEM_BIN.iter().chain(["/usr/", "/lib/", "/lib64/", "/opt/homebrew/"].iter()).any(|d| dir.starts_with(d)) || SAFE_DEVICES.contains(p) {
+            continue;
+        }
+        if let Some(why) = places.secret(&dir) {
+            return Err(why);
+        }
+        if !places.in_space(&dir) {
+            return Err(format!("it names `{p}`, outside the space's folders"));
+        }
+    }
+    // A delete kwnt can't place can't be undone
+    if names.contains(&"rm") && (text.contains(['$', '`']) || moves || pieces.iter().any(|p| (p.starts_with(['/', '~']) || p.contains("..")) && !places.in_folder(&folder.join(p)))) {
+        return Err("it deletes files kwnt can't place, which can't be undone".into());
+    }
+    Ok(())
+}
+
+/// Why a piece of a command needs a card for the variable it uses: `$HOME` (anything under
+/// it), or one whose name reads like a password or key (`$GITHUB_TOKEN`, `${API_KEY}`).
+fn secret_variable(piece: &str) -> Option<String> {
+    let mut rest = piece;
+    while let Some(at) = rest.find('$') {
+        rest = &rest[at + 1..];
+        let name: String = rest.trim_start_matches('{').chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let upper = name.to_ascii_uppercase();
+        if matches!(upper.as_str(), "HOME" | "OLDPWD" | "USERPROFILE") {
+            return Some(format!("it uses ${name}, a folder outside the space"));
+        }
+        if ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "_KEY", "AUTH", "CRED", "COOKIE", "SESSION", "PRIVATE"].iter().any(|s| upper.contains(s)) {
+            return Some(format!("it uses ${name}, which can hold a password or key"));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn first_path_word(command: &str) -> Word {
+        let mut words = lex(command).unwrap().into_iter().filter_map(|t| match t {
+            Tok::Word(w) => Some(w),
+            _ => None,
+        });
+        words.nth(1).unwrap()
+    }
+
+    /// A bare word with a `\` asks on Windows: bash drops each `\`, so the bare
+    /// `\\?\C:\…/kwnt.db` reads as `\?C:…/kwnt.db`. The strict rules took that for a wildcard
+    /// in the bot's folder and let it run before light mode looked (rust (windows) at f2a4a446
+    /// and ed22cf3f). Judged as on Windows, it asks under both rule sets; quoted and `/` spellings
+    /// are judged as before, and other systems are unchanged.
+    #[test]
+    fn lighter_bare_backslash_paths_ask_on_windows() {
+        let bare = r"cat \\?\C:\Users\r\Temp\.tmpwr5iHA/kwnt.db";
+        let word = first_path_word(bare);
+        assert_eq!(word.text, r"\?C:UsersrTemp.tmpwr5iHA/kwnt.db");
+        assert!(escape_hides_the_path(&word, true));
+        assert!(!escape_hides_the_path(&word, false));
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        let no_lookup = |_: &str, _: u16| None;
+        // What let it through: to the strict rules it is a wildcard in the folder
+        assert!(classify_on(bare, &ws, false).is_allowed());
+        for command in [bare, r"cat \\?\C:\x\.env", r"type src\main.rs", r"cat notes\\a.md"] {
+            assert!(!classify_on(command, &ws, true).is_allowed(), "strict: {command}");
+            assert!(!classify_in_on(command, &places, &no_lookup, true).is_allowed(), "light: {command}");
+        }
+        for kept in [r"cat '\\?\C:\x/kwnt.db'", r#"cat "C:\x\notes.md""#, "cat notes/a.md", "cat a.md"] {
+            assert!(!escape_hides_the_path(&first_path_word(kept), true), "{kept}");
+        }
+        for runs in ["cat src/main.rs", "ls -la src", "cat 'src\\main.rs'"] {
+            assert!(classify_in_on(runs, &places, &no_lookup, true).is_allowed(), "{runs}");
+        }
+    }
 
     fn folder() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();

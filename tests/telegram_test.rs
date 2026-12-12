@@ -1221,6 +1221,7 @@ fn ask_through_the_approver(env: &Env, turn: &str, tool: &str, always_ask: bool)
         always_ask,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     };
     let req = kwnt::mcp::ToolApprovalRequest {
         kwant_id: env.a.clone(),

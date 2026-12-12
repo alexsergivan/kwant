@@ -232,6 +232,7 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let needs_you = super::inbox::needs_you_count(state, &id, approvals_waiting, watch_waiting).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
+    let approvals_chosen = state.db.space_approvals_chosen(&id).await?;
     let moved = state.db.space_moved_to(&id).await?;
     Ok(json!({
         "id": s.id,
@@ -246,6 +247,8 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "counts": { "bots": bots, "ready_accounts": ready, "unread": unread, "needs_you": needs_you },
         "paused_routines": paused,
         "approvals": approvals,
+        // lighter-approvals: false until the person changes the space's approvals (the tip)
+        "approvals_chosen": approvals_chosen,
         // Away P1a: where the space runs now, once moved to a server (paused here)
         "moved": moved,
     }))
