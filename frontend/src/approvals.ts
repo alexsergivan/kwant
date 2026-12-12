@@ -4,6 +4,7 @@
 
 import { approvalAction, homeView, type PendingApproval } from './components/ModernApprovalCard';
 import type { AwayItem, AwayLink } from './away';
+import { grantParts, grantText } from './alwaysAllowed';
 
 /** A card plus where it belongs: the asking bot and, when the server knows it, the conversation. */
 export interface ChatApproval extends PendingApproval {
@@ -42,6 +43,7 @@ export function approvalFromAway(item: AwayItem): ChatApproval {
   const approval: ChatApproval = { id: item.id, tool_name: tool, details, kwant_id: item.kwant_id || str(details.kwant_id), link };
   if (item.status === 'waiting') approval.waiting = true;
   if (str(item.timestamp)) approval.asked_at = item.timestamp;
+  if (str(item.expires_at)) approval.expires_at = item.expires_at;
   return approval;
 }
 
@@ -74,12 +76,19 @@ export function approvalLine(item: AwayItem): string | null {
 
 /**
  * What to tell the person after they answered a card. A late Allow on a still-open card starts
- * the bot again (`resumed: "new_turn"`); otherwise null (nothing worth saying).
+ * the bot again (`resumed: "new_turn"`); an Always allow on a card with a grant saved it for the bot in every chat and
+ * routine: the reply's `grant_saved {kind, target, label}` (#1712), else `saved`, the card's own grant. Otherwise null (nothing worth saying).
  */
-export function lateAnswerText(reply: unknown, bot: string | null): string | null {
-  if (!reply || typeof reply !== 'object') return null;
-  const r = reply as { resumed?: unknown; reason?: unknown };
+export function lateAnswerText(reply: unknown, bot: string | null, saved?: { kind?: string; value?: string; label?: string | null } | null): string | null {
+  const r = (reply && typeof reply === 'object' ? reply : {}) as { resumed?: unknown; reason?: unknown; grant_saved?: unknown };
+  if (!reply && !saved) return null;
   const who = bot ?? 'The bot';
+  const g = r.grant_saved && typeof r.grant_saved === 'object' ? (r.grant_saved as { kind?: unknown; target?: unknown; value?: unknown; label?: unknown }) : saved ?? null;
+  const str = (x: unknown) => (typeof x === 'string' && x.trim() ? x : null);
+  // #1712 sends grant_saved {kind, target, label} (contract.md); `value` is the earlier name.
+  const what = g ? grantText(grantParts(str(g.kind), str('target' in g ? g.target : undefined) ?? str(g.value), str(g.label))) || null : null;
+  if (what && r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up and won’t ask again before ${what}.`;
+  if (what) return `${who} won’t ask again before ${what}, in any chat or routine. You can take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`;
   if (r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up.`;
   if (typeof r.reason === 'string' && r.reason) return `Allowed, but ${who} couldn't continue: ${r.reason}.`;
   return null;
@@ -99,6 +108,8 @@ export function upsertApproval(list: ChatApproval[], next: ChatApproval): ChatAp
   // Whether the bot still waits on it comes from the newer copy (the server's, on a sync).
   if (next.waiting) merged.waiting = true;
   else delete merged.waiting;
+  // Lighter approvals part 3: the answer-by time from the live ApprovalWaiting event stays when a refresh leaves it out.
+  if (merged.waiting && !merged.expires_at && prev.expires_at) merged.expires_at = prev.expires_at;
   return list.map((a, j) => (j === i ? merged : a));
 }
 
@@ -113,6 +124,17 @@ export function syncApprovals(list: ChatApproval[], fromServer: ChatApproval[], 
     return prev ? upsertApproval([prev], s)[0] : s;
   });
   return [...synced, ...live];
+}
+
+/**
+ * Lighter approvals part 3: the live `ApprovalWaiting {id, kwant_id, expires_at}` event. The bot stopped waiting and
+ * carried on; the card stays answerable until `expires_at`, so it turns into the compact "Waiting for your OK" row.
+ */
+export function markApprovalWaiting(list: ChatApproval[], data: { id?: unknown; expires_at?: unknown } | null | undefined): ChatApproval[] {
+  const id = str(data?.id);
+  if (!id || !list.some((a) => a.id === id)) return list;
+  const expires = str(data?.expires_at);
+  return list.map((a) => (a.id === id ? { ...a, waiting: true, ...(expires ? { expires_at: expires } : {}) } : a));
 }
 
 export const withoutApproval = (list: ChatApproval[], id: string): ChatApproval[] => list.filter((a) => a.id !== id);

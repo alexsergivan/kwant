@@ -328,6 +328,8 @@ export interface ChatViewProps {
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
   onReact?: (msg: ChatMessage, reaction: Reaction | null) => Promise<ReactResult> | void;
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
+  /** Lighter approvals part 4: the one-time "Ask only when risky" offer, under the approval cards. */
+  approvalsTip?: React.ReactNode;
   kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>;
   teams?: Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>;
   /** Prompts offered above an empty chat, made from who is in it; none hides the bar. */
@@ -716,6 +718,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   streamingThinking: streamingThinkingProp = '',
   pendingApprovals,
   prepush,
+  approvalsTip,
   settledApprovals = NO_SETTLED,
   isStreaming,
   streamingSpeakerName,
@@ -3733,6 +3736,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <ModernApprovalCard approval={approval} onResolve={onResolveApproval} />
           </div>
         ))}
+        {approvalsTip}
       </div>
 
       {/* Suggested prompts for who is in this chat: one swipeable row on phones */}

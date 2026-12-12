@@ -39,12 +39,29 @@ export function parseBotApprovals(raw: unknown): BotApprovalsState | null {
   };
 }
 
-export const SPACE_OPTIONS: Array<{ value: SpaceApprovals; label: string; hint: string }> = [
+/**
+ * Lighter approvals (Oleks, 2026-12-05): "Ask only when risky" asks only for steps that act in the person's
+ * name toward others, cost money or can't be undone; reading and working in the space never ask. The words
+ * say what runs and list what still asks (plan.md "Still asks"). Mira writes the final words.
+ */
+export const STILL_ASKS = [
+  'Sending or posting to people',
+  'Publishing',
+  'Pushing code',
+  'Payments',
+  'Signing in',
+  'Changes outside the space',
+  'System installs',
+  'Secret files',
+];
+
+export const SPACE_OPTIONS: Array<{ value: SpaceApprovals; label: string; hint: string; stillAsks?: string[] }> = [
   { value: 'ask', label: 'Ask before running commands', hint: 'A card asks you before a bot runs a program, changes a file or uses one of its tools.' },
   {
     value: 'smart',
     label: 'Ask only when risky',
-    hint: 'Everyday work in the bot’s own folder runs on its own. A card asks you before it goes online, installs something new, publishes, touches anything outside its folder, or does anything that isn’t clearly safe. It isn’t a locked box: a program the bot runs inside its folder can still do anything you can.',
+    hint: 'Reading, looking things up online and everyday work in the space run on their own. It isn’t a locked box: programs a bot runs can still do anything you can.',
+    stillAsks: STILL_ASKS,
   },
   { value: 'off', label: 'Don’t ask', hint: 'Bots act without asking, including sending, deleting, publishing and signing in. Payments still ask you.' },
 ];
