@@ -1,7 +1,7 @@
 // Settings › This space › Dev mode: the repo, the branch to watch, the optional backup command
 // (plan D9) and Turn off. Off keeps the settings and What landed's history.
 // Dev mode visibility (autonomy/dev-mode-visibility, design.md §1): the card is first in General. Off sells
-// (what you gain and one primary Turn on; an accent card naming the found repo, its fields behind Details),
+// (what you gain and one Turn on, quiet since a11y-pass #1803; an accent card naming the found repo, its fields behind Details),
 // On configures (today's form).
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -18,8 +18,9 @@ const accentCard = 'rounded-xl border border-sky-500/40 bg-accent-soft';
 const rowBtn =
   'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 hover:text-zinc-100 transition-colors disabled:opacity-50';
 const primaryBtn = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50';
-const turnOnBtn =
-  'inline-flex items-center justify-center gap-1.5 h-9 max-md:h-11 max-md:w-full px-3.5 rounded-lg text-ui font-semibold text-white bg-sky-600 hover:bg-sky-700 transition-colors disabled:opacity-50 kw-focus';
+/** a11y-pass (#1803): a quiet button with a hairline while Off. Dev mode is optional, and This space › General
+ *  already has its primary (the space's Save), so the page keeps one primary action. */
+const turnOnBtn = 'kw-button kw-button-quiet kw-button-edge kw-focus max-md:h-11 max-md:w-full';
 const input = 'w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui font-mono text-zinc-100 focus:outline-none border-zinc-800 focus:border-sky-500';
 /** What turning it on gives you, the same words in the card and the #general suggestion. */
 export const DEV_GAIN = 'your bots review pull requests, show what landed and guard deploys.';
