@@ -23,6 +23,9 @@ export function proposedFactLead(f: Pick<Fact, 'scope' | 'author_kwant_id'>, nam
 export const proposedFactLine = (f: Pick<Fact, 'scope' | 'author_kwant_id' | 'statement'>, names: Readonly<Record<string, string>>) =>
   `${proposedFactLead(f, names)}: ${f.statement}`;
 
+/** new-look-needs-you-2: the Needs you row's status line. */
+export const FACT_STATUS = 'Fact to confirm';
+
 export const PROPOSED_FACT_SUB = 'Your other bots will use it after you confirm';
 
 export type FactOutcome = 'accepted' | 'rejected';
