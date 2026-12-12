@@ -98,6 +98,9 @@ interface NewAgentModalProps {
   approvalsOff?: boolean;
   /** Opens a task on the Mission board (from a lesson on the Memory tab). Absent when the board is off. */
   onOpenTask?: (taskId: string) => void;
+  /** cb1b memory-tidy-card: Memory tab links to the Truth Ledger dispute and to the tidy switch in Settings. */
+  onOpenDispute?: (disputeId: string) => void;
+  onOpenTidySetting?: () => void;
   /** Show it once was started from the Skills tab: close and open the bot's browser. Absent = no entry. */
   onShowOnce?: () => void;
   /** The page the bot's browser is on, for Show it once's Start at */
@@ -126,6 +129,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   channels = [],
   initialTab = 'profile',
   focusNoteId = null,
+  onOpenDispute,
+  onOpenTidySetting,
   pendingSkills = 0,
   onRequestDelete,
   onApprovalsChanged,
@@ -398,7 +403,14 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
         {isEdit && kwantId && tab === 'memory' && (
           <div role="tabpanel" id="agent-panel-memory" aria-labelledby="agent-tab-memory">
-            <MemoryPanel kwantId={kwantId} kwantName={initial?.name ?? 'This bot'} onOpenTask={onOpenTask} focusNoteId={focusNoteId} />
+            <MemoryPanel
+              kwantId={kwantId}
+              kwantName={initial?.name ?? 'This bot'}
+              onOpenTask={onOpenTask}
+              focusNoteId={focusNoteId}
+              onOpenDispute={onOpenDispute}
+              onOpenTidySetting={onOpenTidySetting}
+            />
           </div>
         )}
         {isEdit && kwantId && tab === 'skills' && (

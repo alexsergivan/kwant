@@ -1,0 +1,4 @@
+/* cb1b memory-tidy-card: the opened body and the Undo confirm fade up 4 px (160 ms); still under reduced motion. */
+@keyframes kw-tidy-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.kw-tidy-in { animation: kw-tidy-in 160ms ease-out both; }
+@media (prefers-reduced-motion: reduce) { .kw-tidy-in { animation: none; } }

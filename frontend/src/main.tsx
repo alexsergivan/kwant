@@ -19,6 +19,7 @@ import './styles/devMap.css';
 import './styles/tickets.css';
 import './styles/telegram.css';
 import './styles/showOnce.css';
+import './styles/memoryTidy.css';
 import './styles/placeChip.css';
 import './styles/gettingStarted.css';
 import './styles/dropLayer.css';

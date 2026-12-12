@@ -183,6 +183,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
+import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
@@ -5854,6 +5855,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 }
               : undefined
           }
+          onOpenDispute={
+            missionBoard
+              ? (id) => {
+                  setEditingKwant(null);
+                  setFocusNoteId(null);
+                  showPage('board');
+                  scrollToDispute(id);
+                }
+              : undefined
+          }
+          onOpenTidySetting={() => {
+            setEditingKwant(null);
+            setFocusNoteId(null);
+            setSettingsFocusRow('memory-tidy');
+            openAppSettings(appSettingsPageForRow('memory-tidy'));
+          }}
           onShowOnce={
             editingKwant
               ? () => {
