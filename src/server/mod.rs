@@ -38,6 +38,7 @@ pub mod continue_chat;
 pub mod keep_going;
 pub mod parked;
 pub mod attachments;
+pub mod deploy_claims;
 pub mod home_claims;
 pub mod picture_claims;
 pub mod point;
