@@ -64,13 +64,13 @@ const seat = (view = {}) => ({
 // made_with on. Sample group and links (server-impl.md shapes); the key in organizer_url is a fake.
 const MADE_WITH = { text: 'Set up by a kwant bot from one message', url: 'https://kwant.si' };
 const sface = { kit: 'desk', make: 'santa', title: 'Secret Santa', place: 'santa.kwant.si', host_name: 'kwant', bot: { name: 'Santa', sprite: 'desk' }, keep_days: 7 };
-const card = (organizer = true) => ({
+const card = (organizer = true, code = 'santahost-office') => ({
   kind: 'santa_ready',
-  code: 'santahost-office',
+  code,
   title: 'Office Secret Santa',
-  join_url: 'https://santa.kwant.si/p/santahost-office',
-  ...(organizer ? { organizer_url: 'https://santa.kwant.si/p/santahost-office#host=fake-host-key-0123456789abcdef' } : {}),
-  qr: 'https://santa.kwant.si/p/santahost-office',
+  join_url: `https://santa.kwant.si/p/${code}`,
+  ...(organizer ? { organizer_url: `https://santa.kwant.si/p/${code}#host=fake-host-key-0123456789abcdef` } : {}),
+  qr: `https://santa.kwant.si/p/${code}`,
   reveal: true,
   reveal_at: '2026-12-18T18:00:00Z',
   keep_apart: [['Mia', 'Sam']],
@@ -78,11 +78,11 @@ const card = (organizer = true) => ({
   budget: '€25',
   delete_on: '2026-12-25',
 });
-const santaChat = (organizer = true) => [
+const santaChat = (organizer = true, code) => [
   G('s1', 'Make a Secret Santa for my office, 8 people, €25, gifts on Dec 18.', 3),
   B('s2', "Here's what I have: Office Secret Santa, gifts on Dec 18, budget €25, and who gave to whom shows on the day.", 3),
   G('s3', 'Yes, make it.', 2),
-  { ...B('s4', 'Done. Your Secret Santa is ready. Send your friends the invite, and keep the organizer link for yourself.', 1), card: card(organizer) },
+  { ...B('s4', 'Done. Your Secret Santa is ready. Send your friends the invite, and keep the organizer link for yourself.', 1), card: card(organizer, code) },
 ];
 const sseat = (view = {}) => ({
   me: me0,
@@ -95,6 +95,10 @@ export const deskScenarios = {
   'desk-santa': { state: sseat({ messages: santaChat(true) }), face: sface, madeWith: MADE_WITH },
   // The same card as anyone else would see it (no organizer_url); made_with off, so the plain footer.
   'desk-santa-noorg': { state: sseat({ messages: santaChat(false) }), face: sface },
+  // tg-mini-app: the same card on a box with `pocket_telegram_bot` set; the join code is a real 6-character one, as
+  // t.me/<bot>?startapp=<code> needs. The fake server answers /p/k7xq2m with the friends' Santa page (santa-v2-join).
+  'desk-santa-tg': { state: sseat({ messages: santaChat(true, 'k7xq2m') }), face: sface, madeWith: MADE_WITH, telegram: 'kwantSantaBot' },
+  'desk-santa-join-tg': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH, telegram: 'kwantSantaBot' },
   // The desk's first screen with made_with on (the strip under the join form).
   'desk-santa-join': { state: 401, join: sseat(), face: sface, madeWith: MADE_WITH },
   // B1 (Lin): a make desk numbers a taken name ("Ana 2"), refuses name-only rejoin (403 no_rejoin) and rate-limits (429).
@@ -164,9 +168,10 @@ export const deskScenarios = {
 };
 
 /** pa1's v1 envelope around a desk view. `me` absent: the face only (info, boot). */
-export function deskEnvelope({ code, version, me, view, ended = false, madeWith }) {
+export function deskEnvelope({ code, version, me, view, ended = false, madeWith, telegram }) {
   return {
     ...(madeWith && !me ? { made_with: madeWith } : {}), // Lin: only the public info carries it
+    ...(telegram && !me ? { telegram: { bot: telegram } } : {}), // tg-mini-app contract: /info.telegram.bot
     api: 'pocket/1',
     version,
     viewer: me ? 'guest' : 'anyone',
@@ -193,8 +198,9 @@ export class DeskBox {
   }
   env(seated = true) {
     const madeWith = this.s?.madeWith;
+    const telegram = this.s?.telegram;
     if (seated && this.seat) return deskEnvelope({ code: this.code, version: this.version, me: this.seat.me, view: this.seat.view, ended: this.s?.endedSeat, madeWith });
-    return deskEnvelope({ code: this.code, version: this.version, view: { ...(this.s?.face ?? (this.s?.booking ? bface : face)) }, ended: this.s?.ended || this.s?.endedSeat, madeWith });
+    return deskEnvelope({ code: this.code, version: this.version, view: { ...(this.s?.face ?? (this.s?.booking ? bface : face)) }, ended: this.s?.ended || this.s?.endedSeat, madeWith, telegram });
   }
   /** A push from server.mjs: a function edits the seat's view (a reply arrives, typing stops). */
   set(fn) {
