@@ -1104,7 +1104,7 @@ export const GoalTimeline: React.FC<{ events: GoalEvent[]; names: Record<string,
             {task && onOpenTask && (
               <>
                 {' '}
-                <button type="button" onClick={() => onOpenTask(task)} className={`text-sky-300 underline underline-offset-2 hover:text-sky-200 rounded ${focusRing}`}>
+                <button type="button" onClick={() => onOpenTask(task)} className={`kw-hit text-sky-300 underline underline-offset-2 hover:text-sky-200 rounded ${focusRing}`} data-compact>
                   Open task
                 </button>
               </>
