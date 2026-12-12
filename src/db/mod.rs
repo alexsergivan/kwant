@@ -262,7 +262,10 @@ impl Database {
         db.migrate_run_triggers().await?;
         // cb2a: a routine's webhook secret (add-only column) and trigger `webhook` (rebuilds once more)
         db.migrate_routine_webhooks().await?;
-        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after both rebuilds
+        // cb2b: when a routine's mail start was turned on (add-only column + triggers) and trigger
+        // `mail` (rebuilds once more)
+        db.migrate_routine_mail().await?;
+        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
         db.migrate_run_cause().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
