@@ -1179,7 +1179,7 @@ pub(super) fn spawn_turn(
             return;
         }
         let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
-        let asked = asked_besides_steps(&msgs).unwrap_or(prompt);
+        let asked = asked_besides_steps(&msgs).unwrap_or_else(|| nothing_else_asked(&kwant.name));
         super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;
         super::asks::consolidate(&scope).await;
     });
@@ -1201,6 +1201,14 @@ fn is_step_reply(m: &crate::db::models::Message) -> bool {
 fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
     let asked: Vec<crate::db::models::Message> = msgs.iter().filter(|m| !is_step_reply(m)).cloned().collect();
     super::delegation::asked_text(&asked)
+}
+
+/// What a hand-off from a resumed turn passes on as the request when nothing but step replies was
+/// said in its chat (human-step-no-ask-no-prompt-leak): a plain, true line. Never the turn's own
+/// prompt, whose "[Nobody solved the CAPTCHA in time, so the step was closed]" stage direction
+/// became the teammate's task title and body.
+fn nothing_else_asked(name: &str) -> String {
+    format!("{name} carried on after a step it needed the person for\nNothing else was asked in this chat besides that step.")
 }
 
 /// 22m: the person sent a file to `kwant` in `chat` ([`chat_key`]) while a turn of that bot waits

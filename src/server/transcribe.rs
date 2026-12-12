@@ -48,7 +48,8 @@ use tokio::sync::Semaphore;
 /// OpenAI's own limit for one recording.
 pub const MAX_AUDIO_BYTES: u64 = 25 * 1024 * 1024;
 /// Longest wait for OpenAI's answer, per model tried (so up to twice this when the fallback runs).
-pub const TIMEOUT: Duration = Duration::from_secs(60);
+/// 3 s in this crate's own tests, so the timeout's test waits seconds, not a minute.
+pub const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 /// The model asked first, and the one tried when OpenAI says the first doesn't exist.
 pub const MODEL: &str = "gpt-4o-mini-transcribe";
 pub const FALLBACK_MODEL: &str = "whisper-1";
