@@ -65,7 +65,7 @@ import {
   useInbox,
   inboxStore,
 } from '../inboxStore';
-import { localClock } from '../clock';
+import { atClock, localClock } from '../clock';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
 import { OlderResults } from './OlderResults';
@@ -162,7 +162,47 @@ const names = (xs: string[]): string => {
 /** D7 "Being checked": the verifier holds it and there is no verdict yet. */
 const BEING_CHECKED_STYLE = { icon: Eye, text: 'text-zinc-200' } as const;
 
-const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
+/**
+ * needs-you-fyi-leaves (Mira §1): an FYI review in Needs you asks nothing and moves to Done by itself, so the verdict
+ * word and its chips give way to one line: "For your information · moves to Done at 11:00 AM" (or "Pass · …" when the
+ * verifier passed it). Only from the server's `fyi_until`. Below md the tail takes its own line so the time is never cut.
+ */
+const FyiSubline: React.FC<{ item: ReviewItem; until: string; now?: number }> = ({ item, until, now }) => {
+  const pass = item.verdict.result === 'pass';
+  const v = pass ? VERDICT_STYLE.pass : { icon: Info, text: 'text-zinc-300' };
+  const Icon = v.icon;
+  const at = atClock(until, now);
+  return (
+    <span className="flex flex-wrap md:flex-nowrap items-center gap-x-1 min-w-0" data-fyi-line>
+      <span className={`shrink-0 inline-flex items-center gap-1 font-semibold ${v.text}`} data-verdict-word={pass ? 'pass' : 'fyi'}>
+        <Icon size={12} aria-hidden="true" />
+        {pass ? 'Pass' : 'For your information'}
+      </span>
+      {at && (
+        <>
+          {' '}
+          <span className="hidden md:inline text-zinc-400" aria-hidden="true">·</span>{' '}
+          <span className="basis-full md:basis-auto pl-4 md:pl-0 min-w-0 md:truncate text-zinc-400" data-fyi-until>
+            moves to Done {at}
+          </span>
+        </>
+      )}
+    </span>
+  );
+};
+
+/** needs-you-fyi-leaves (Mira §2): a finished FYI review in Done, calm ok-green like "Routine ran", never "Not checked yet". */
+const FyiDoneLine: React.FC = () => (
+  <span className="flex items-center gap-1 min-w-0" data-fyi-done>
+    <span className="shrink-0 inline-flex items-center gap-1 font-semibold text-ok" data-status-word>
+      <Check size={12} strokeWidth={2.25} aria-hidden="true" />
+      Finished
+    </span>{' '}
+    <span className="min-w-0 truncate text-zinc-400">· for your information</span>
+  </span>
+);
+
+const ReviewSubline: React.FC<{ item: ReviewItem; now?: number }> = ({ item, now }) => {
   if (isRechecking(item))
     return (
       <span className="inline-flex items-center gap-1 text-zinc-300" data-row-rechecking>
@@ -177,6 +217,7 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
       </span>
     );
   if (item.approve_error) return <span className="text-bad">{item.approve_error.message}</span>;
+  if (item.fyi_until) return <FyiSubline item={item} until={item.fyi_until} now={now} />;
   const checking = isBeingChecked(item);
   const v = checking ? BEING_CHECKED_STYLE : VERDICT_STYLE[item.verdict.result];
   const Icon = v.icon;
@@ -398,8 +439,10 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
         <span className="block text-zinc-400 max-md:line-clamp-2 md:truncate" data-done-summary>
           {check ? <CheckMarker state={check.state} summary={doneSummary || item.summary || null} /> : doneSummary}
         </span>
+      ) : review && review.group === 'finished' ? (
+        <FyiDoneLine />
       ) : review ? (
-        <ReviewSubline item={review} />
+        <ReviewSubline item={review} now={now} />
       ) : doneRow && (item.summary || check) ? (
         <span className="block text-zinc-400 max-md:line-clamp-2 md:truncate" data-done-summary>
           {check ? <CheckMarker state={check.state} summary={item.summary || null} /> : item.summary}

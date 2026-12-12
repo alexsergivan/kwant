@@ -136,6 +136,16 @@ export interface ReviewFields {
    * its verifier is checking again. Looks good waits; the item comes back with a new verdict. Missing reads as false.
    */
   rechecking?: boolean;
+  /**
+   * needs-you-fyi-leaves (Vega #1988): a review with nothing to decide (no required check, nothing held, not high risk).
+   * Missing reads as false. Server-only: the client never guesses it.
+   */
+  fyi?: boolean;
+  /**
+   * When an FYI review in Needs you moves to Done (rfc3339, finish time + 24 h). Null or missing on every other item,
+   * and on an FYI review already in Done. The Needs you row says "For your information · moves to Done {at}" only when set.
+   */
+  fyi_until?: string | null;
   /** Only server errors on verify; never from held actions (D3). */
   approve_error: { code: string; message: string } | null;
   /** Both false whenever any held action is pending (server-computed). */

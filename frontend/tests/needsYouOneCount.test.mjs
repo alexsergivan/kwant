@@ -527,3 +527,65 @@ test('R4 the Worked later line wraps to two lines on desktop too and carries the
   assert.equal(line.className.includes('line-clamp-2'), true);
   assert.equal(line.getAttribute('title').replace(/[\u202f\u00a0]/g, ' '), 'Failed on Dec 7 at 4:48 PM. A later try finished on Dec 8 at 9:10 AM.');
 });
+
+// ---------- needs-you-fyi-leaves (Mira's design-check.md §1/§2; Vega #1988 sends fyi / fyi_until) ----------
+
+const fyiServer = (over) => {
+  const data = newServer();
+  data.items = [ASK, ...over].map((i) => ({ ...i }));
+  return data;
+};
+const PASS = { id: 'v-p', result: 'pass', confidence: 'high', line: 'Looks right.', checker: null, checked_at: minsAgo(30), steps_run: 1, steps_total: 1 };
+
+for (const [label, until, at] of [
+  ['the same day', '2026-12-09T15:00:00Z', 'at 3:00 PM'],
+  ['another day', '2026-12-10T09:10:00Z', 'on Dec 10 at 9:10 AM'],
+]) {
+  test(`FYI: a Needs you row with fyi_until says "For your information · moves to Done ${at}" (${label}), grey, Info, no chips`, async () => {
+    const host = await mountInbox(fyiServer([reviewItem('f1', minsAgo(60), { fyi: true, fyi_until: until, round: { n: 2, max: 2 } })]));
+    const row = host.querySelector('[data-row="rev-f1"]');
+    assert.equal(!!row, true);
+    const line = row.querySelector('[data-fyi-line]');
+    assert.equal(text(line), `For your information · moves to Done ${at}`);
+    const word = line.querySelector('[data-verdict-word]');
+    assert.equal(word.className.includes('text-zinc-300') && word.className.includes('shrink-0'), true);
+    assert.equal(/text-warn|holo/.test(row.querySelector('[data-row-status]').innerHTML), false, 'never amber or holo');
+    assert.equal(/Low risk|Not checked yet|Round 2/.test(text(row)), false, 'no chips, no verdict word');
+    const tail = line.querySelector('[data-fyi-until]');
+    assert.equal(text(tail), `moves to Done ${at}`);
+    // Mira's re-check Fix 1: below md the tail takes its own line (never cut); from md up it is one truncating line.
+    assert.equal(['basis-full', 'md:basis-auto', 'pl-4', 'md:truncate'].every((c) => tail.classList.contains(c)) && !tail.classList.contains('truncate'), true);
+    assert.equal(line.classList.contains('flex-wrap') && line.classList.contains('md:flex-nowrap'), true);
+    assert.equal(line.querySelector('[aria-hidden="true"].hidden.md\\:inline')?.textContent, '·', 'the dot shows from md up only');
+  });
+
+  test(`FYI: a passed FYI row keeps the Pass word and its style: "Pass · moves to Done ${at}" (${label})`, async () => {
+    const host = await mountInbox(fyiServer([reviewItem('f2', minsAgo(60), { fyi: true, fyi_until: until, verdict: PASS })]));
+    const line = host.querySelector('[data-row="rev-f2"] [data-fyi-line]');
+    assert.equal(text(line), `Pass · moves to Done ${at}`);
+    assert.equal(text(line.querySelector('[data-fyi-until]')), `moves to Done ${at}`);
+    assert.equal(line.querySelector('[data-verdict-word="pass"]').className.includes('text-ok'), true);
+    assert.equal(/· high|Low risk/.test(text(host.querySelector('[data-row="rev-f2"]'))), false);
+  });
+}
+
+test('FYI: without fyi_until the row stays as today (no guessing from fyi or "No required checks yet.")', async () => {
+  const host = await mountInbox(fyiServer([reviewItem('n1', minsAgo(60)), reviewItem('n2', minsAgo(70), { fyi: true, fyi_until: null })]));
+  for (const id of ['rev-n1', 'rev-n2']) {
+    const row = host.querySelector(`[data-row="${id}"]`);
+    assert.equal(!!row.querySelector('[data-fyi-line]'), false);
+    assert.equal(/moves to Done|For your information/.test(text(row)), false);
+    assert.equal(row.querySelector('[data-verdict-word]').getAttribute('data-verdict-word'), 'none');
+    assert.match(text(row), /Low risk/);
+  }
+});
+
+test('FYI: a finished FYI review in Done reads "Finished · for your information", ok-green, never Not checked yet or Low risk', async () => {
+  const host = await mountInbox(fyiServer([reviewItem('d1', '2026-12-08T09:00:00Z', { group: 'finished', fyi: true, fyi_until: null, one_tap: false, batchable: false })]));
+  const row = host.querySelector('[data-section="done"] [data-row="rev-d1"]');
+  assert.equal(!!row, true);
+  const line = row.querySelector('[data-fyi-done]');
+  assert.equal(text(line), 'Finished · for your information');
+  assert.equal(line.querySelector('[data-status-word]').className.includes('text-ok'), true);
+  assert.equal(/Not checked yet|Low risk|holo/.test(row.innerHTML), false);
+});
