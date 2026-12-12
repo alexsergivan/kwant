@@ -165,7 +165,7 @@ const BEING_CHECKED_STYLE = { icon: Eye, text: 'text-zinc-200' } as const;
 /**
  * needs-you-fyi-leaves (Mira §1): an FYI review in Needs you asks nothing and moves to Done by itself, so the verdict
  * word and its chips give way to one line: "For your information · moves to Done at 11:00 AM" (or "Pass · …" when the
- * verifier passed it). Only from the server's `fyi_until`; one line on a phone, the tail truncates, the word never does.
+ * verifier passed it). Only from the server's `fyi_until`. Below md the tail takes its own line so the time is never cut.
  */
 const FyiSubline: React.FC<{ item: ReviewItem; until: string; now?: number }> = ({ item, until, now }) => {
   const pass = item.verdict.result === 'pass';
@@ -173,12 +173,20 @@ const FyiSubline: React.FC<{ item: ReviewItem; until: string; now?: number }> = 
   const Icon = v.icon;
   const at = atClock(until, now);
   return (
-    <span className="flex items-center gap-1 min-w-0" data-fyi-line>
+    <span className="flex flex-wrap md:flex-nowrap items-center gap-x-1 min-w-0" data-fyi-line>
       <span className={`shrink-0 inline-flex items-center gap-1 font-semibold ${v.text}`} data-verdict-word={pass ? 'pass' : 'fyi'}>
         <Icon size={12} aria-hidden="true" />
         {pass ? 'Pass' : 'For your information'}
-      </span>{' '}
-      {at && <span className="min-w-0 truncate text-zinc-400" data-fyi-until>· moves to Done {at}</span>}
+      </span>
+      {at && (
+        <>
+          {' '}
+          <span className="hidden md:inline text-zinc-400" aria-hidden="true">·</span>{' '}
+          <span className="basis-full md:basis-auto pl-4 md:pl-0 min-w-0 md:truncate text-zinc-400" data-fyi-until>
+            moves to Done {at}
+          </span>
+        </>
+      )}
     </span>
   );
 };

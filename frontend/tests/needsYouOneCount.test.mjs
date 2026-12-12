@@ -551,13 +551,19 @@ for (const [label, until, at] of [
     assert.equal(word.className.includes('text-zinc-300') && word.className.includes('shrink-0'), true);
     assert.equal(/text-warn|holo/.test(row.querySelector('[data-row-status]').innerHTML), false, 'never amber or holo');
     assert.equal(/Low risk|Not checked yet|Round 2/.test(text(row)), false, 'no chips, no verdict word');
-    assert.equal(line.querySelector('[data-fyi-until]').className.includes('truncate'), true, 'the tail truncates on a phone');
+    const tail = line.querySelector('[data-fyi-until]');
+    assert.equal(text(tail), `moves to Done ${at}`);
+    // Mira's re-check Fix 1: below md the tail takes its own line (never cut); from md up it is one truncating line.
+    assert.equal(['basis-full', 'md:basis-auto', 'pl-4', 'md:truncate'].every((c) => tail.classList.contains(c)) && !tail.classList.contains('truncate'), true);
+    assert.equal(line.classList.contains('flex-wrap') && line.classList.contains('md:flex-nowrap'), true);
+    assert.equal(line.querySelector('[aria-hidden="true"].hidden.md\\:inline')?.textContent, '·', 'the dot shows from md up only');
   });
 
   test(`FYI: a passed FYI row keeps the Pass word and its style: "Pass · moves to Done ${at}" (${label})`, async () => {
     const host = await mountInbox(fyiServer([reviewItem('f2', minsAgo(60), { fyi: true, fyi_until: until, verdict: PASS })]));
     const line = host.querySelector('[data-row="rev-f2"] [data-fyi-line]');
     assert.equal(text(line), `Pass · moves to Done ${at}`);
+    assert.equal(text(line.querySelector('[data-fyi-until]')), `moves to Done ${at}`);
     assert.equal(line.querySelector('[data-verdict-word="pass"]').className.includes('text-ok'), true);
     assert.equal(/· high|Low risk/.test(text(host.querySelector('[data-row="rev-f2"]'))), false);
   });
