@@ -248,3 +248,57 @@ export const FE_PR = fe;
 export const FE_AUDIT_WRITTEN = { checked: true, saw: ['spec', 'result'], spec_source: 'written', reviewer_kwant_id: 'k_iris' };
 export const FE_SAW_CHAT = { checked: false, saw: ['brief', 'diff'], spec_source: 'brief', reviewer_kwant_id: 'k_iris' };
 export const FE_FAILED = { checked: false, saw: [], spec_source: 'none', reviewer_kwant_id: 'k_iris' };
+
+// ---------------------------------------------------------------------------------------------
+// review-runs-elsewhere (Oleks, Dec 7: "also this situation is very confusing!"). The fresh-eyes
+// reviewer's engine couldn't run; nothing in the bot's branch is wrong.
+
+/** The raw text the server put on the review row and its blocker before Part A (cut off, as on his screen). */
+export const RAW_REVIEW_ERROR =
+  "Builder's engine can't run a card turn with no tools, so it wasn't run (Execution failed: claude driver failed … grok CLI offered tools … so kwnt st";
+const REVIEW_ERROR_ROWS = [...ALL_PASS.slice(0, 4), row('review', 'error', `Didn't finish: ${RAW_REVIEW_ERROR}`), ...ALL_PASS.slice(5)];
+const reviewBlocker = { source: 'review', severity: 'high', title: `The fresh-eyes review didn't finish: ${RAW_REVIEW_ERROR}`, file: null, line: null };
+
+/** An old card (before Part A): BLOCKED with only the failed review holding it, try 1, the bot isn't asked. */
+export const PP_REVIEW_FAILED_OLD = {
+  ...base, id: 'pp_f6d31ab98b194e1da481dee7aef6b2ba', status: 'blocked', checks: REVIEW_ERROR_ROWS, blockers: [reviewBlocker],
+  card: inner([], { reviewer: { name: 'Builder', engine: 'grok', model: null }, error: RAW_REVIEW_ERROR, review_failed: true }),
+};
+
+/** After Part A: no reviewer here could run it. FAILED, the reviewers tried listed with short reasons. */
+export const PP_REVIEW_COULDNT_RUN = {
+  ...base, id: 'pp_review_none', status: 'failed', checks: REVIEW_ERROR_ROWS, blockers: [],
+  card: inner([], {
+    reviewer: { name: 'Builder', engine: 'grok', model: null },
+    error: RAW_REVIEW_ERROR,
+    review_failed: true,
+    review_reason: "No bot here could run the review with its tools off.",
+    review_tried: [
+      { name: 'Iris', engine: 'claude', ran: false, why: 'its engine was busy past the time limit' },
+      { name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" },
+    ],
+  }),
+};
+
+/** After Part A: Builder couldn't, Iris reviewed it instead. Clear. */
+export const PP_REVIEW_ELSEWHERE = {
+  ...base, id: 'pp_review_else', status: 'clear', checks: ALL_PASS,
+  card: inner([NIT], {
+    review_tried: [
+      { name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" },
+      { name: 'Iris', engine: 'claude', ran: true, why: null },
+    ],
+  }),
+};
+
+/** While checking: Builder couldn't, kwant is trying Iris. Calm. */
+export const PP_REVIEW_TRYING = {
+  ...PP_CHECKING, id: 'pp_review_trying',
+  card: { kind: 'prepush', reviewer, review_tried: [{ name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" }] },
+};
+
+/** The same old card after the person's "Run the checks again" (retried, the bot hasn't pushed yet). */
+export const PP_REVIEW_FAILED_RETRIED = {
+  ...PP_REVIEW_FAILED_OLD, id: 'pp_review_retried', status: 'retried', updated_at: PP_T0 + 4 * min,
+  grant: { kind: 'retry', at: PP_T0 + 4 * min, expires_at: PP_T0 + 124 * min, used_at: null, card_id: 'pp_review_retried', next_card_id: null },
+};
