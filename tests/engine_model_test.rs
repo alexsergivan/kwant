@@ -300,4 +300,40 @@ async fn laya_picks_model_tier_pins_and_engine_switches() {
     call(&app, "PUT", &format!("/api/kwants/{kid}"), Some(body.clone())).await;
     turn(&app, &state, &kid, "hi").await;
     assert!(last_argv(tmp.path(), "grok").contains("-m grok-4.6"), "{}", last_argv(tmp.path(), "grok"));
+
+    // 6. A part another bot planned: its model and its effort are two choices, on every engine
+    let mut lead = body.clone();
+    lead["name"] = json!("Planner");
+    lead["driver_type"] = k["driver_type"].clone();
+    let (s, lead) = call(&app, "POST", "/api/kwants", Some(lead)).await;
+    assert!(s.is_success(), "{lead}");
+    for (p, cli, task, want) in [
+        ("claude", "claude", "(fast, high) rename the button", ["--model haiku", "--effort high"]),
+        ("claude", "claude", "(deep, low) write the migration we planned", ["--model opus", "--effort low"]),
+        ("claude", "claude", "write the intro", ["--model sonnet", "--effort medium"]),
+        ("claude", "claude", "find the root cause of the crash", ["--model opus", "--effort low"]),
+        ("codex", "codex", "(fast, xhigh) rename the button", ["-m gpt-6-luna", "model_reasoning_effort=\"xhigh\""]),
+        ("codex", "codex", "(deep, low) write the migration we planned", ["-m gpt-6-astra", "model_reasoning_effort=\"low\""]),
+        ("grok", "grok", "(fast, high) rename the button", ["-m grok-4-fast", "--reasoning-effort high"]),
+        // A pinned model stays, so the effort alone says how hard the part is
+        ("claude/sonnet", "claude", "(deep, low) write another migration", ["--model sonnet", "--effort high"]),
+    ] {
+        pin(&mut body, p);
+        call(&app, "PUT", &format!("/api/kwants/{kid}"), Some(body.clone())).await;
+        let before = runs(tmp.path(), cli);
+        let ask = json!({"lead_kwant_id": lead["id"], "kwant_id": lead["id"], "specialist_kwant_id": kid, "task": format!("{task} for {p}"), "continue_lead": false});
+        let (s, d) = call(&app, "POST", "/api/delegations", Some(ask)).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{d}");
+        assert!(!d["title"].as_str().unwrap().contains('('), "{d}");
+        for _ in 0..300 {
+            let (_, now) = call(&app, "GET", &format!("/api/delegations/{}", d["id"].as_str().unwrap()), None).await;
+            if now["status"] == "completed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let argv = last_argv(tmp.path(), cli);
+        assert_eq!(runs(tmp.path(), cli), before + 1, "{task}: {argv}");
+        assert!(want.iter().all(|w| argv.contains(w)), "{p} {task}: {argv}");
+    }
 }

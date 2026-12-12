@@ -568,13 +568,9 @@ pub fn codex_feature_args() -> Vec<String> {
 
 /// The reasoning effort for one codex turn. codex reads `model_reasoning_effort`; a bare
 /// `reasoning_effort` is ignored (codex 0.162 warns "`reasoning_effort` is ignored" and runs with
-/// no effort set). Anything but low or high runs at medium.
-pub fn codex_effort_args(effort: &str) -> [String; 2] {
-    let effort = match effort {
-        "high" => "high",
-        "low" => "low",
-        _ => "medium",
-    };
+/// no effort set).
+pub fn codex_effort_args(effort: &str, model: Option<&str>) -> [String; 2] {
+    let effort = super::engines::effort_for_model(effort, model);
     ["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]
 }
 
@@ -1828,7 +1824,7 @@ impl Driver for CliDriver {
                     .arg("--skip-git-repo-check")
                     .arg("--color")
                     .arg("never")
-                    .args(codex_effort_args(effort))
+                    .args(codex_effort_args(effort, input.model.as_deref()))
                     // Never the user's own codex servers: codex exec has no hook for kwnt's
                     // approval cards. The kwant's servers come only through kwnt's gateway.
                     .arg("-c")
@@ -1862,11 +1858,7 @@ impl Driver for CliDriver {
                 codex_out_file = Some(out_file);
             }
             "grok" => {
-                let grok_effort = match effort {
-                    "high" => "high",
-                    "low" => "low",
-                    _ => "medium",
-                };
+                let grok_effort = super::engines::effort_for_model(effort, input.model.as_deref());
                 let mut args: Vec<String> = input
                     .model
                     .iter()
@@ -1944,11 +1936,7 @@ impl Driver for CliDriver {
             }
             _ => {
                 // claude default
-                let claude_effort = match effort {
-                    "high" => "high",
-                    "low" => "low",
-                    _ => "medium",
-                };
+                let claude_effort = super::engines::effort_for_model(effort, input.model.as_deref());
                 if let Some(model) = &input.model {
                     cmd.arg("--model").arg(model);
                 }
@@ -2878,13 +2866,14 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
 
     #[test]
     fn codex_effort_uses_the_key_codex_reads() {
-        assert_eq!(codex_effort_args("high"), ["-c", "model_reasoning_effort=\"high\""]);
-        assert_eq!(codex_effort_args("low"), ["-c", "model_reasoning_effort=\"low\""]);
-        for other in ["medium", "", "max", "xhigh"] {
-            assert_eq!(codex_effort_args(other), ["-c", "model_reasoning_effort=\"medium\""], "{other}");
+        assert_eq!(codex_effort_args("high", None), ["-c", "model_reasoning_effort=\"high\""]);
+        assert_eq!(codex_effort_args("low", None), ["-c", "model_reasoning_effort=\"low\""]);
+        assert_eq!(codex_effort_args("xhigh", Some("gpt-6.1-sol"))[1], "model_reasoning_effort=\"xhigh\"");
+        for other in ["medium", "", "max"] {
+            assert_eq!(codex_effort_args(other, None), ["-c", "model_reasoning_effort=\"medium\""], "{other}");
         }
         // `codex -c key=value` reads the value as TOML
-        let [flag, pair] = codex_effort_args("high");
+        let [flag, pair] = codex_effort_args("high", None);
         assert_eq!(flag, "-c");
         let table: toml::Table = pair.parse().unwrap();
         assert_eq!(table.len(), 1, "{pair}");

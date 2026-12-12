@@ -208,6 +208,14 @@ fn is_trivial(prompt: &str, max_words: usize) -> bool {
 /// limit) doesn't: it sent plain requests, and every prompt kwant wrote itself, to the deepest model.
 const LONG_PROMPT: usize = 120;
 
+/// How hard a part is that a teammate already planned, from `brief`, the part itself: "medium", or
+/// "high" when it asks for depth in so many words ([`super::runs_on`] makes a model of it). The
+/// hand-off's whole prompt says nothing about it: it quotes the person's request, which the lead
+/// broke down, and kwant's own rules.
+pub fn brief_effort(brief: &str) -> &'static str {
+    if has_deep_signal(brief) { "high" } else { "medium" }
+}
+
 /// Keyword-only effort estimate, used when Laya is offline.
 pub fn heuristic_effort(prompt: &str, context: &str) -> &'static str {
     let count = word_count(prompt);
@@ -278,7 +286,7 @@ pub struct PreviousTurn {
 fn effort_rank(effort: &str) -> u8 {
     match effort {
         "low" => 0,
-        "high" => 2,
+        "high" | "xhigh" => 2,
         _ => 1,
     }
 }
