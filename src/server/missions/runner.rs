@@ -258,6 +258,8 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
                 // One notification per task outcome, sent below, not one per attempt
                 opts.quiet_finish = true;
                 opts.task = hint.clone();
+                // A high impact task is rated by its whole prompt, as before
+                opts.brief = (!super::auditor::is_high_impact(task)).then(|| format!("{}\n{}", task.title, task.acceptance));
                 opts.busy_slot = Some(slot.clone());
                 let retry = !std::mem::replace(&mut first, false);
                 let (scope, task_id, bot_id) = (&scope, task.id.as_str(), bot.id.as_str());

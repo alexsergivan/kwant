@@ -550,6 +550,13 @@ pub enum BrowserAccess {
     Unavailable,
 }
 
+/// How a bot says what a teammate's part runs on, read by [`crate::router::runs_on`]. Only for team
+/// chats, where a mention becomes a task of its own.
+const PART_RUNS_ON: &str = " You planned the part, so a teammate often needs less of a model than you: \
+    after the name you can say which, as (model, effort). Write (fast, high) for simple, clear work, (balanced, medium) for most, \
+    (deep, low) for hard work you have already thought through, (deep, high) when the teammate must work it out, \
+    e.g. \"@Name (fast, high): rename the button to Buy\". Without it kwant picks.";
+
 /// Where the instructions for kwnt's own tools start in `TurnInput::continuity`
 /// (see `server::continuity::prompt_block`); everything from here on assumes the tools work.
 pub const APP_TOOLS_MARKER: &str = "\n\n[Your tools for continuity]";
@@ -834,8 +841,9 @@ impl TurnInput {
                 Never contact anyone else: no other agents, sessions, chats or people through tools, CLIs or APIs. \
                 Never claim you asked, handed off to or will relay something from a teammate unless you @mentioned them in this reply, \
                 and give a teammate you hand work to the concrete task in the same sentence. kwnt limits how often one message may hand \
-                work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.",
+                work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.{runs_on}",
                 list = list,
+                runs_on = if self.team_context.is_some() { PART_RUNS_ON } else { "" },
                 first = crate::router::tags::mention_handle(&self.teammates[0].name),
             )
         };
