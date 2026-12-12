@@ -11,6 +11,7 @@ import { cap, PinInput, pinCopy, Problem } from './pin';
 import { madeStrip } from '../madewith';
 import { madeCard } from './endcard';
 import { Ask, santaFrom, SantaView, Screen, screenOf } from './view';
+import type { Tg } from '../tg/launch';
 
 const TOAST_MS = 4000;
 const INFO_MS = 10_000;
@@ -28,6 +29,8 @@ export type SantaEnv = Env & {
   clearInterval: (id: number) => void;
   /** localStorage when the browser allows it: remembers that this device held a seat and unwrapped the gift. */
   store?: Store | null;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
 };
 
 /** "Dec 18" or "18 Dec" in the phone's own locale (a calendar day, read in UTC like ../app.ts `day`). */
@@ -116,6 +119,8 @@ export class SantaApp {
 
   constructor(root: HTMLElement, private env: SantaEnv, readonly code: string) {
     this.root = root;
+    // tg-mini-app: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name) this.jd.name = env.tg.name;
     this.api = new Api<SantaView>(env, code, santaFrom);
     this.live = new Live<SantaView>(env, this.api, {
       view: (v) => this.show(v),

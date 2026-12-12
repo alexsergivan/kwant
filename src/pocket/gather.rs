@@ -31,6 +31,7 @@
 
 use super::kits::{spec_date, Kit, KitCtx, KitError, KitRules, Player, Retention, Viewer, DEFAULT_MAX_PLAYERS};
 use super::words;
+use crate::server::smart_results::validate::has_html;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use ring::rand::SecureRandom;
 use serde::{Deserialize, Serialize};
@@ -1145,6 +1146,9 @@ fn validate(spec: &Value, now: DateTime<Utc>) -> Result<(), String> {
     match spec_str(spec, "title") {
         None => return Err("The spec needs a title.".into()),
         Some(t) if t.chars().count() > 80 => return Err("title is at most 80 characters.".into()),
+        // gather-html-in-title: `check_gather` refuses the chat card for a title that looks like HTML,
+        // so such a gather would be made and then never shown. The card doesn't check the other texts.
+        Some(t) if has_html(t) => return Err("title can't look like HTML.".into()),
         _ => {}
     }
     check_text(spec, "when", 60)?;
@@ -1980,6 +1984,25 @@ mod tests {
         let signup = json!({ "face": "signup", "title": "Potluck", "closes_at": close, "slots": [{ "name": "Mains", "cap": 3 }, { "name": "mains", "cap": 1 }] });
         assert!(validate(&signup, now).unwrap_err().contains("Two slots"));
         assert!(validate(&json!({ "face": "signup", "title": "P", "closes_at": close, "slots": [{ "name": "Mains", "cap": 0 }] }), now).unwrap_err().contains("cap"));
+    }
+
+    /// gather-html-in-title: a title the chat card (`check_gather`) would refuse is refused when the
+    /// RSVP, sign-up or vote is made; `<3` and `&` stay fine, and so does place (not a card check).
+    #[test]
+    fn a_title_that_looks_like_html_is_refused_when_made() {
+        let now = Utc::now();
+        let close = (now + Duration::days(5)).to_rfc3339();
+        let with = |k: &str, v: &str| {
+            let mut s = json!({ "face": "rsvp", "title": "Dinner", "closes_at": close });
+            s[k] = json!(v);
+            validate(&s, now)
+        };
+        assert_eq!(with("title", "Dinner <b>"), Err("title can't look like HTML.".into()));
+        assert_eq!(with("title", "Vote </script>"), Err("title can't look like HTML.".into()));
+        assert_eq!(with("title", "Pies <3 & more"), Ok(()));
+        assert_eq!(with("place", "Lobby <b>"), Ok(()));
+        let vote = json!({ "face": "vote", "title": "Where? <!--", "closes_at": close, "ballot": { "kind": "ranked", "options": ["A", "B"] } });
+        assert_eq!(validate(&vote, now), Err("title can't look like HTML.".into()));
     }
 
     /// when-weekday-checked (office party m6): the kit refuses a `when` naming another weekday

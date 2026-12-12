@@ -510,3 +510,66 @@ test('desk-needs-you-buttons m5: without a host name the quote is the guest’s 
   await click(v.host.querySelector('[data-booking-allow="open"] [data-action="confirm"]'));
   assert.match(v.host.textContent, /“The host confirmed your time: Wed Dec 2, 10 AM\. See you then! To change it, write here\.”/);
 });
+
+// ------------------------------------------------------------------- booking-desk-request-yes (Rigel's M1, Radar sweep 32)
+
+// Ben's plain yes/no request on a booking desk: "Can I come 10 minutes late?", no time named.
+const LATE = { ask: 'request', mode: 'booking', ask_slot_start: undefined, text: 'Ben asks if he can come 10 minutes late', quote: 'Can I come 10 minutes late?' };
+const lateCard = (guestOver) => {
+  const b = raw('odd');
+  b.desk.guests = b.desk.guests.map((g) => (g.id === 'g-ben' ? { ...g, handoff_reason: 'Ben asks if he can come 10 minutes late', ask_slot_start: undefined, ...guestOver } : g));
+  const v = m.validPocket(b);
+  assert.ok(v);
+  return mount(h(m.DeskCard, { block: v, ask: () => {}, openGuest: 'g-ben' }));
+};
+const yesHolds = async (v) => {
+  const yes = act(v, 'yes');
+  assert.ok(yes, 'a one-tap Yes');
+  assert.match(yes.textContent, /Yes, that’s fine/);
+  assert.equal(yes.parentElement.firstElementChild, yes, 'Yes comes first in the row');
+  assert.match(yes.className, /border-ok\/40 text-ok/, 'the same look as the Guide desk’s Yes');
+  await click(yes);
+  assert.equal(m.deskAnswers.get(m.deskKey('studio', 'g-ben'))?.text, 'Yes, that’s fine.', 'holds DESK_YES');
+  assert.ok(act(v, 'undo'), 'with Undo in reach');
+  assert.equal(posts().length, 0, 'nothing sent while held');
+};
+
+test('booking-desk-request-yes: the Inbox row of a plain yes/no request has a one-tap Yes that holds with Undo', async () => {
+  stub();
+  m.deskAnswers.reset(5000);
+  const items = benItem(LATE);
+  assert.equal(items[0].need, 'request');
+  const v = await row(items);
+  assert.ok(v.host.querySelector('[data-odd-allow="open"]'));
+  for (const a of ['sorry', 'write', 'resolve']) assert.ok(act(v, a), a);
+  assert.ok(!act(v, 'book-for'));
+  await yesHolds(v);
+});
+
+test('booking-desk-request-yes: the desk card of a plain yes/no request has the same Yes', async () => {
+  stub();
+  m.deskAnswers.reset(5000);
+  const v = await lateCard({ ask: 'request' });
+  assert.ok(v.host.querySelector('[data-odd-allow="open"]'));
+  await yesHolds(v);
+});
+
+test('booking-desk-request-yes: no Yes for a request that names a time, nor for a daily-limit wait', async () => {
+  stub();
+  // A named time stays a booking: Book a time, never a plain Yes.
+  const timed = await row(benItem({ ...LATE, ask_slot_start: '2026-12-01T18:00', actions: ['reply', 'book'] }));
+  assert.ok(!act(timed, 'yes'));
+  assert.ok(act(timed, 'book-for'));
+  assert.match(timed.host.textContent, /There’s no plain “Yes” here/);
+  const timedCard = await lateCard({ ask: 'request', ask_slot_start: '2026-12-01T18:00' });
+  assert.ok(!act(timedCard, 'yes'));
+  // A daily-limit wait and a plain hand-off: no Yes.
+  const capCard = await lateCard({ ask: 'daily_cap' });
+  assert.ok(capCard.host.querySelector('[data-odd-allow="open"]'));
+  assert.ok(!act(capCard, 'yes'));
+  const handoff = await row(benItem({ ask_slot_start: undefined }));
+  assert.ok(handoff.host.querySelector('[data-odd-allow="open"]'));
+  assert.ok(!act(handoff, 'yes'));
+  const plainCard = await lateCard({});
+  assert.ok(!act(plainCard, 'yes'));
+});

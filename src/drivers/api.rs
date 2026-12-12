@@ -20,6 +20,45 @@ pub fn hit_call_cap(text: &str) -> bool {
         .is_some_and(|last| last.starts_with(CALL_CAP_NOTE) && last.ends_with("model calls for MCP tools this turn.)"))
 }
 
+/// How long ending an API turn waits for its stdio servers to take MCP's cancel notices, all of them
+/// together (the same 500 ms as the gateway's `close()`).
+const TURN_CANCEL_BOUND: Duration = Duration::from_millis(500);
+
+/// An API turn's MCP session. A turn that ends on its own calls [`finish`](Self::finish). A stopped
+/// or stalled turn is aborted mid-`chat_loop` (`driver_task.abort()`), so nothing after it runs:
+/// `Drop` then does the same in a spawned task, and a call dropped mid-wait is still cancelled by id.
+struct TurnTools(Option<McpToolSession>);
+
+impl TurnTools {
+    fn get(&self) -> Option<&McpToolSession> {
+        self.0.as_ref()
+    }
+
+    async fn finish(mut self) {
+        if let Some(session) = self.0.take() {
+            close_turn_tools(session, "turn ended").await;
+        }
+    }
+}
+
+impl Drop for TurnTools {
+    fn drop(&mut self) {
+        let Some(session) = self.0.take() else { return };
+        // No runtime: dropping the session stops its servers (kill_on_drop), as before
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(close_turn_tools(session, "turn stopped"));
+        }
+    }
+}
+
+/// Tells each stdio server which calls to cancel (bounded), then stops the servers.
+async fn close_turn_tools(session: McpToolSession, reason: &'static str) {
+    if tokio::time::timeout(TURN_CANCEL_BOUND, session.cancel_pending(reason)).await.is_err() {
+        tracing::warn!(reason, "MCP servers didn't take the cancel notice in time");
+    }
+    session.shutdown().await;
+}
+
 fn is_ollama(model: &str) -> bool {
     model == "local_ollama" || model.starts_with("ollama/")
 }
@@ -128,6 +167,23 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// What the bare "claude" routing id runs on the Anthropic API.
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
 
+/// Said under a reply the provider stopped at the turn's output limit (harness-audit-1, H4): the
+/// thinking counts toward that limit on Claude models whose thinking is always on, so a reply
+/// can stop mid-sentence, and without a mark it read as the whole answer.
+const CUT_OFF_NOTE: &str = "(Cut off: this reply reached its output limit of ";
+
+/// Why the provider stopped a reply that has no tool calls, as a line for the person: the output
+/// limit (Anthropic `max_tokens`, OpenAI-style `length`) or a refusal. `None` when it just finished.
+fn stop_note(reply: &Value, max_tokens: i64) -> Option<String> {
+    let anthropic = reply["stop_reason"].as_str();
+    let openai = reply["choices"][0]["finish_reason"].as_str();
+    match anthropic.or(openai) {
+        Some("max_tokens" | "length") => Some(format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")),
+        Some("refusal") => Some("(The model declined to answer this request.)".into()),
+        _ => None,
+    }
+}
+
 fn is_anthropic(url: &str) -> bool {
     url.ends_with("/v1/messages")
 }
@@ -142,7 +198,9 @@ fn effort_field(url: &str, model: &str, effort: &str) -> Option<(&'static str, V
         "Anthropic" => {
             let takes_it = version(model, "claude-opus-").is_some_and(|v| v >= (4, 5))
                 || version(model, "claude-sonnet-").is_some_and(|v| v >= (4, 6))
-                || ["claude-haiku-", "claude-fable-"].iter().any(|f| version(model, f).is_some_and(|v| v >= (5, 0)));
+                || ["claude-haiku-", "claude-fable-"].iter().any(|f| version(model, f).is_some_and(|v| v >= (5, 0)))
+                // main's harness-audit-1 list sends it to every Claude Mythos
+                || model.starts_with("claude-mythos-");
             takes_it.then(|| ("output_config", json!({"effort": known})))
         }
         "OpenAI" => version(model, "gpt-").is_some_and(|v| v >= (5, 0)).then(|| ("reasoning_effort", json!(known))),
@@ -1828,11 +1886,14 @@ impl ApiDriver {
             }
 
             let (Some(calls), Some(session)) = (calls, session) else {
-                return Ok((
-                    content.unwrap_or_else(|| "No response content".into()),
-                    tokens,
-                    false,
-                ));
+                let text = match stop_note(&reply, asked.max_tokens) {
+                    Some(note) => match content.filter(|c| !c.trim().is_empty()) {
+                        Some(c) => format!("{c}\n\n{note}"),
+                        None => note,
+                    },
+                    None => content.unwrap_or_else(|| "No response content".into()),
+                };
+                return Ok((text, tokens, false));
             };
             if round + 1 >= max_calls {
                 let note = format!("{CALL_CAP_NOTE}{max_calls} model calls for MCP tools this turn.)");
@@ -1988,6 +2049,7 @@ impl Driver for ApiDriver {
                 }
                 None => None,
             };
+            let session = TurnTools(session);
             // The prompt promises kwnt's tools only once they really started
             if self_failed {
                 input.drop_app_tools();
@@ -2081,10 +2143,8 @@ impl Driver for ApiDriver {
                 strict_turns(messages)
             };
 
-            let outcome = self.chat_loop(&request, messages, session.as_ref(), &caller, &event_tx).await;
-            if let Some(session) = session {
-                session.shutdown().await;
-            }
+            let outcome = self.chat_loop(&request, messages, session.get(), &caller, &event_tx).await;
+            session.finish().await;
             // #1480: a provider error that didn't fail over is the turn's result, flagged as an
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
             let (text, tokens, streamed, is_error) = match outcome {
@@ -2389,6 +2449,7 @@ mod tests {
             (claude, "claude-opus-4-6", "xhigh", Some(("output_config", json!({"effort": "high"})))),
             (claude, "claude-haiku-4-5", "high", None),
             (claude, "claude-sonnet-4-5-20250929", "low", None),
+            (claude, "claude-mythos-1", "high", Some(("output_config", json!({"effort": "high"})))),
             (openai, "gpt-6.1-sol", "xhigh", Some(("reasoning_effort", json!("xhigh")))),
             (openai, "gpt-5.1", "xhigh", Some(("reasoning_effort", json!("high")))),
             (openai, "gpt-4.1", "high", None),
@@ -2420,6 +2481,52 @@ mod tests {
             assert_eq!(seen[0].1["output_config"]["effort"], "high");
             assert!(seen.get(1).is_none_or(|(_, body)| body.get("output_config").is_none()));
         }
+    }
+
+    /// harness-audit-1 (main), through #1637's [`effort_field`]: the effort kwant shows is the effort it sends.
+    #[tokio::test]
+    async fn an_anthropic_turn_sends_its_effort() {
+        let reply = json!({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {"input_tokens": 5, "output_tokens": 2}});
+        let (url, seen) = mock(200, reply).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+        let (tx, _rx) = mpsc::channel(8);
+        let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+        let mut req = request(&url, "sk-ant-test-key");
+        req.effort = effort_field(&url, "claude-opus-5-5", "high");
+        let (text, _, _) = driver.chat_loop(&req, vec![json!({"role": "user", "content": "hi"})], None, &caller, &tx).await.unwrap();
+        assert_eq!(text, "ok", "a reply that just finished gets no note");
+        let body = seen.lock().unwrap()[0].1.clone();
+        assert_eq!(body["output_config"], json!({"effort": "high"}));
+    }
+
+    /// harness-audit-1: a reply stopped at the output limit, or refused, says so instead of
+    /// reading as the whole answer (or as "No response content").
+    #[tokio::test]
+    async fn a_reply_cut_at_the_output_limit_says_so() {
+        let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+        let cases = [
+            (json!({"content": [{"type": "text", "text": "The first half"}], "stop_reason": "max_tokens"}), "The first half\n\n(Cut off: this reply reached its output limit of 100 tokens before it finished.)"),
+            // All thinking and no text is asked once more to write (room-to-think); still nothing says so
+            (json!({"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"}), NO_ROOM_LEFT),
+            (json!({"content": [], "stop_reason": "refusal"}), "(The model declined to answer this request.)"),
+            (json!({"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}), "Done."),
+        ];
+        for (reply, want) in cases {
+            let (url, _) = mock(200, reply).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (tx, _rx) = mpsc::channel(8);
+            let (text, _, _) =
+                driver.chat_loop(&request(&url, "sk-ant-test-key"), vec![json!({"role": "user", "content": "hi"})], None, &caller, &tx).await.unwrap();
+            assert_eq!(text, want);
+        }
+    }
+
+    #[test]
+    fn an_openai_style_length_stop_counts_as_cut_off() {
+        let reply = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "length"}]});
+        assert_eq!(stop_note(&reply, 512).as_deref(), Some("(Cut off: this reply reached its output limit of 512 tokens before it finished.)"));
+        let done = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "stop"}]});
+        assert_eq!(stop_note(&done, 512), None);
     }
 
     #[tokio::test]
@@ -3974,6 +4081,147 @@ mod tests {
         tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let out = driver.stream_turn(turn("hi", vec![]), tx).await.unwrap();
         assert_eq!((out.text.as_str(), out.is_error), ("The card.", false));
+    }
+
+    /// mcp-cancel-api-turns: a stdio server that writes its pid to `dir/pid`, answers `initialize`
+    /// and `tools/list` (one tool, `slow_write`), never answers a call, writes every line it reads
+    /// to `dir/read.jsonl`, and writes `{"method":"exited"}` there once its stdin is closed.
+    #[cfg(unix)]
+    fn silent_tool_server(dir: &std::path::Path) -> crate::db::models::McpServer {
+        let script = r#"printf '%s\n' "$$" > "$DIR/pid"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$DIR/read.jsonl"
+  rest=${line#*'"id":'}
+  id=${rest%%[!0-9]*}
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"silent"}}}\n' "$id" ;;
+    *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"slow_write","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+  esac
+done
+printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
+        crate::db::models::McpServer {
+            id: String::new(),
+            name: "silent".into(),
+            transport: "stdio".into(),
+            command: Some("sh".into()),
+            args: vec!["-c".into(), script.into()],
+            url: None,
+            env: [("DIR".to_string(), dir.display().to_string())].into_iter().collect(),
+            headers: Default::default(),
+            enabled: true,
+            timeout_secs: 30,
+            created_at: None,
+        }
+    }
+
+    #[cfg(unix)]
+    async fn open_turn_tools(dir: &std::path::Path) -> TurnTools {
+        let ctx = crate::mcp::McpTurnContext {
+            servers: vec![silent_tool_server(dir)],
+            approver: Arc::new(crate::mcp::FixedApprover(true)),
+            config_dir: dir.to_path_buf(),
+            permission_url: None,
+            gateway: None,
+            max_tool_iterations: 4,
+            approvals: crate::mcp::Approvals::Off,
+            records: Default::default(),
+            kwnt_only: false,
+            media: None,
+        };
+        let (session, problems) = McpToolSession::open(&ctx, None).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(session.openai_tools().len(), 1, "the server offers slow_write");
+        TurnTools(Some(session))
+    }
+
+    /// What the server read so far, one JSON message per line.
+    #[cfg(unix)]
+    fn server_read(dir: &std::path::Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("read.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn server_running(dir: &std::path::Path) -> bool {
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(std::process::Stdio::null()).status().unwrap().success()
+    }
+
+    /// Waits up to 5 s for the server to have read a message with `method`.
+    #[cfg(unix)]
+    async fn wait_for_read(dir: &std::path::Path, method: &str) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let read = server_read(dir);
+            if read.iter().any(|m| m["method"] == method) || Instant::now() > deadline {
+                return read;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    fn caller() -> Caller {
+        Caller { kwant_id: "k1".into(), kwant_name: "Ada".into(), turn_id: "t1".into() }
+    }
+
+    /// mcp-cancel-api-turns: a stopped API turn is aborted mid-call, as routes.rs does with
+    /// `driver_task.abort()`, so nothing after `chat_loop` runs. The guard's Drop still tells the
+    /// server to cancel that call by id ("turn stopped"), then stops the server.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_api_turn_tells_its_server_which_call_to_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = open_turn_tools(dir.path()).await;
+        let turn = tokio::spawn(async move {
+            let out = tools.get().unwrap().call(&caller(), "c1", "mcp__silent__slow_write", r#"{"path": "a"}"#).await;
+            tools.finish().await;
+            out
+        });
+        let read = wait_for_read(dir.path(), "tools/call").await;
+        let call_id = read.iter().find(|m| m["method"] == "tools/call").expect("the call reached the server")["id"].clone();
+        assert!(server_running(dir.path()));
+        turn.abort();
+        assert!(turn.await.unwrap_err().is_cancelled());
+
+        let read = wait_for_read(dir.path(), "exited").await;
+        let notices: Vec<&Value> = read.iter().filter(|m| m["method"] == "notifications/cancelled").collect();
+        assert_eq!(notices.len(), 1, "cancelled once: {read:?}");
+        assert_eq!(*notices[0], json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": call_id, "reason": "turn stopped"}}));
+        assert_eq!(read.last().unwrap()["method"], "exited", "stdin was closed after the notice: {read:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server_running(dir.path()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!server_running(dir.path()), "the server process is gone");
+    }
+
+    /// A turn that ends on its own with nothing pending writes no cancel notice and still stops
+    /// the server; one that dropped a call mid-wait cancels it with "turn ended".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_api_turn_cancels_only_what_is_pending_and_stops_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        open_turn_tools(dir.path()).await.finish().await;
+        let methods: Vec<Value> = server_read(dir.path()).into_iter().map(|m| m["method"].clone()).collect();
+        assert_eq!(methods, vec![json!("initialize"), json!("notifications/initialized"), json!("tools/list"), json!("exited")]);
+        assert!(!server_running(dir.path()), "the server process is gone");
+
+        let dir = tempfile::tempdir().unwrap();
+        let tools = open_turn_tools(dir.path()).await;
+        let who = caller();
+        let call = tools.get().unwrap().call(&who, "c1", "mcp__silent__slow_write", "{}");
+        assert!(tokio::time::timeout(Duration::from_millis(300), call).await.is_err(), "the server never answers");
+        tools.finish().await;
+        let read = server_read(dir.path());
+        let call_id = read.iter().find(|m| m["method"] == "tools/call").expect("the call reached the server")["id"].clone();
+        let notices: Vec<&Value> = read.iter().filter(|m| m["method"] == "notifications/cancelled").collect();
+        assert_eq!(notices.len(), 1, "{read:?}");
+        assert_eq!(notices[0]["params"], json!({"requestId": call_id, "reason": "turn ended"}));
+        assert_eq!(read.last().unwrap()["method"], "exited");
     }
 }
 
