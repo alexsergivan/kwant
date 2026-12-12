@@ -144,6 +144,9 @@ import { SmartActionsSlot } from './results/SmartActions';
 import { WorkingStrip } from './WorkingStrip';
 import { ScrollRow } from './ScrollRow';
 import { liveBubble, liveTurnStart, waitingOn } from '../workingStrip';
+import { continuationOf, foldContinuations, showsGroup, type WorkingRow } from '../workingGroup';
+import { WorkingGroup } from './WorkingGroup';
+import { ContinuedHead, ContinuedPart } from './ContinuedPart';
 import { COMPOSE_PREFILL_EVENT, withPrefill } from './results/SmartResult';
 import { FilesPreviewOnly } from './results/Files';
 import { ReactionButtons, ReplyButton, ReplyChip, ReplyQuote } from './MessageReactions';
@@ -544,6 +547,14 @@ export interface ChatViewProps {
   awaitingBot?: { id: string; name: string } | null;
   /** The running reply's steps so far (thinking, tools, waits). */
   liveActivity?: LiveActivity | null;
+  /** one-ask-one-reply F1 (#1808): every bot working in this chat, one row per turn. 2 or more draw the group card. */
+  working?: WorkingRow[] | null;
+  /** Turn ids whose Stop was pressed and that haven't ended yet ("Stopping…"). */
+  workingStopping?: ReadonlySet<string>;
+  /** Stops one working row's turn. */
+  onStopTurn?: (row: WorkingRow) => void;
+  /** The composer's "Stop all N" while the group card shows. */
+  onStopAll?: () => void;
   /** 16b: the running turn double-checks another bot's work: its line and a way to the audited task. */
   liveAudit?: { line: string; short?: string; onOpenTask?: () => void } | null;
   /** Draws a bot's browser-step card (message meta kind "human_step"). */
@@ -842,6 +853,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   awaitingTools,
   awaitingBot,
   liveActivity,
+  working,
+  workingStopping,
+  onStopTurn,
+  onStopAll,
   liveAudit,
   renderHumanStep,
   contextKey,
@@ -1475,6 +1490,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     : headWorking
       ? { kind: 'working', detail: subtitle || undefined }
       : { kind: 'standing', detail: subtitle || undefined };
+  // one-ask-one-reply F1: the group card takes over from the single scene with 2 or more working rows (D1).
+  const grouped = showsGroup(working) && !discussionState?.inProgress;
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;
   // #1278: when the live turn started, for the time on its name line. Taken once, when the row stops waiting in line,
   // so it never ticks or moves; a step that started well before that (the chat was reopened mid-turn) moves it back.
@@ -1561,7 +1578,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // new-look-monitor B2a (audit C12): desktop has no strip. The header's monitor pill and the bot's own status line
   // carry who is working; the question card in the stream and the approval pill carry "Answer", and the header's
   // Bot browser button carries "Watch". Phones (≤ 767 px) keep the strip exactly as before.
-  const workingStrip = askOnly || !phone ? null : (
+  const workingStrip = askOnly || !phone || (grouped && !stripWaitsOn) ? null : (
     <WorkingStrip
       active={isStreaming}
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
@@ -2337,16 +2354,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
   // P4: each turn's shared files move under their bot's reply, and repeats of one file fold into the newest.
   // While a bot's live row is on screen, its shares this turn sit under that row from the start (Mira, P4).
-  const liveRowShown = isStreaming && !deciding && routingState?.phase !== 'deciding' && !discussionState?.inProgress;
+  const liveRowShown = isStreaming && !grouped && !deciding && routingState?.phase !== 'deciding' && !discussionState?.inProgress;
   const liveBot = liveRowShown && streamingSpeakerName ? streamingSpeakerName : null;
   const arranged = useMemo(() => arrangeSharedFiles(messages, knownBots, liveBot), [messages, knownBots, liveBot]);
   const liveShareIds = useMemo(() => new Set(arranged.live.map((m) => m.id)), [arranged.live]);
   // 14c: an answer given on a question card shows once, on the card; its saved "You" message is not
   // drawn while that card is loaded (nothing folds when this chat doesn't draw question cards).
   const askCards = !!renderQuestion;
-  const listed = useMemo(() => {
+  // one-ask-one-reply F2 (#1808): a reply kwant's check continued folds into the reply it continues (`under`); one whose
+  // first reply isn't loaded stays a reply of its own with the same head line (`loose`).
+  const { listed, continued } = useMemo(() => {
     const folded = askCards ? foldedAnswerIds(arranged.messages) : null;
-    return folded?.size ? arranged.messages.filter((m) => !folded.has(m.id)) : arranged.messages;
+    const kept = folded?.size ? arranged.messages.filter((m) => !folded.has(m.id)) : arranged.messages;
+    const f = foldContinuations(kept);
+    return { listed: f.list, continued: { under: f.under, loose: f.loose } };
   }, [arranged.messages, askCards]);
   // 32l: a teammate that waits on another gets a second `delegation_started` (same delegation_id) when it starts.
   // Only the first one on screen is the live handoff card; later ones are the quiet line with their own text.
@@ -2866,8 +2887,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <DeskHandoffChip reason={handoff.reason} />
               </>
             ) : (
-              <MarkdownRenderer content={text} results={msg.results} messageId={msg.id} />
+              <>
+                {continued.loose.has(msg.id) && (
+                  <div className="mb-1.5">
+                    <ContinuedHead reason={continuationOf(msg.meta)?.reason} />
+                  </div>
+                )}
+                <MarkdownRenderer content={text} results={msg.results} messageId={msg.id} />
+              </>
             )}
+            {!isUser &&
+              continued.under.get(msg.id)?.map((c) => (
+                <ContinuedPart key={c.id} id={c.id} reason={continuationOf(c.meta)?.reason}>
+                  <MarkdownRenderer content={c.text} results={c.results} messageId={c.id} />
+                </ContinuedPart>
+              ))}
           </div>
           </div>
           )}
@@ -3051,7 +3085,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
-    listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
+    listed, continued, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
     deskGuest, deskBot, desk.lines, newestSetup, guideId,
@@ -3658,8 +3692,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* 36d: "Quant replied." / "Quant stopped." once, after the scene (and its region) goes */}
         <p className="sr-only" role="status" aria-live="polite" data-turn-end-said="">{turnEndSaid}</p>
 
+        {/* one-ask-one-reply F1 / D1: 2 or more bots working here get one group card, one row each, instead of one scene */}
+        {grouped && !deciding && routingState?.phase !== 'deciding' && !askOnly && (
+          <WorkingGroup rows={working} stopping={workingStopping} onStop={onStopTurn} phone={phone} />
+        )}
+
         {/* Live Streaming Assistant Message (or its place in the queue, in the same frame) */}
-        {isStreaming && !deciding && routingState?.phase !== 'deciding' && !askOnly && (
+        {isStreaming && !deciding && routingState?.phase !== 'deciding' && !grouped && !askOnly && (
           <div className="flex items-start gap-3.5 w-full max-w-5xl" data-live-row="">
             {/* The finished reply's geometry (16a): avatar column from sm up, in the name line on phones. While the scene
                 shows, its bot at the laptop is the row's only bot: an empty slot of the avatar's size holds the place, so
@@ -4135,7 +4174,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
             />
           )}
 
-          {isStreaming && !askOnly && (
+          {grouped && !askOnly && !inputVal.trim() ? (
+            // D1: while 2 or more bots work, Send is "Stop all": quiet, never red (nothing failed); typing brings Send back.
+            <button
+              type="button"
+              onClick={() => {
+                stopPressedRef.current = true;
+                (onStopAll ?? onCancelDiscussion)?.();
+              }}
+              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors motion-reduce:transition-none flex-shrink-0 bg-surface-raised hover:bg-surface-overlay text-ink border border-hairline-strong cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              title={`Stop all ${working.length}`}
+              aria-label={`Stop all ${working.length}`}
+              data-stop-all=""
+            >
+              <Square size={10} fill="currentColor" aria-hidden="true" />
+            </button>
+          ) : isStreaming && !askOnly && (
             <button
               type="button"
               onClick={() => {
