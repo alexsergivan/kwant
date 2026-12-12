@@ -629,6 +629,126 @@ fn newest(mut rows: Vec<AwayRow>, limit: i64) -> Vec<AwayRow> {
     rows
 }
 
+// ---- needs-you-one-count: the review window (R3) and "worked later" (R4) ----
+
+/// When a task last moved to review, as a julianday: its newest event into review, else its
+/// last update (the SQL twin of the Inbox's `review_since`). Timestamps here are written both as
+/// sqlx RFC 3339 and as SQLite's `CURRENT_TIMESTAMP` text, so they are compared as julianday.
+const REVIEW_SINCE: &str = "COALESCE((SELECT julianday(e.created_at) FROM task_events e
+          WHERE e.task_id = t.id AND e.to_state = 'review' ORDER BY e.id DESC LIMIT 1), julianday(t.updated_at))";
+
+/// A later finish of the same bot that answers a failed hand-off ([`Database::later_finish`]).
+#[derive(Debug, Clone, FromRow, PartialEq)]
+pub struct LaterFinish {
+    /// `delegation` (a finished hand-off), `routine_run` (a run that ended ok) or `task` (the
+    /// hand-off's own board task, retried and now in review or verified).
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    pub at: DateTime<Utc>,
+    pub thread_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub direct_kwant_id: Option<String>,
+}
+
+impl Database {
+    /// needs-you-one-count R3: the space's tasks in review that moved there at or after `cutoff`
+    /// (`older` false, in the board's order) or before it (`older` true, newest first), at most
+    /// `limit`, with how many match in all.
+    pub async fn review_tasks_by_age(
+        &self,
+        space: &SpaceId,
+        cutoff: DateTime<Utc>,
+        older: bool,
+        limit: i64,
+    ) -> Result<(Vec<super::missions::Task>, i64), DbError> {
+        let (cmp, order) = match older {
+            false => (">=", "t.priority DESC, t.created_at, t.rowid"),
+            true => ("<", "since DESC, t.rowid DESC"),
+        };
+        let filter = format!("t.space_id = ?1 AND t.state = 'review' AND {REVIEW_SINCE} {cmp} julianday(?2)");
+        let tasks = sqlx::query_as::<_, super::missions::Task>(&format!(
+            "SELECT t.*, {REVIEW_SINCE} AS since FROM tasks t WHERE {filter} ORDER BY {order} LIMIT ?3"
+        ))
+        .bind(space.as_str())
+        .bind(cutoff)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(&self.pool)
+        .await?;
+        let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM tasks t WHERE {filter}"))
+            .bind(space.as_str())
+            .bind(cutoff)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((tasks, total))
+    }
+
+    /// needs-you-one-count R4: the first finish after `after` that answers failed hand-off
+    /// `delegation_id` of bot `kwant_id`, if any:
+    /// - its own board task (`source_kind = 'delegation'`) was retried and is now in review or
+    ///   verified;
+    /// - the same bot finished a later hand-off in the same thread (`thread_id`);
+    /// - only when `any_run`: the same bot finished any later hand-off, or a routine run of its
+    ///   ended ok.
+    ///
+    /// Read-only. The earliest of these wins; the board task counts first when it finished.
+    pub async fn later_finish(
+        &self,
+        delegation_id: &str,
+        kwant_id: &str,
+        thread_id: Option<&str>,
+        after: DateTime<Utc>,
+        any_run: bool,
+    ) -> Result<Option<LaterFinish>, DbError> {
+        let task: Option<LaterFinish> = sqlx::query_as(
+            "SELECT 'task' AS kind, t.id, t.title, COALESCE(t.finished_at, t.updated_at) AS at, t.thread_id, t.channel_id,
+                    t.direct_kwant_id
+             FROM tasks t WHERE t.source_kind = 'delegation' AND t.source_id = ?1 AND t.state IN ('review', 'verified')
+             ORDER BY t.updated_at DESC LIMIT 1",
+        )
+        .bind(delegation_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if task.is_some() {
+            return Ok(task);
+        }
+        let hand_off: Option<LaterFinish> = sqlx::query_as(
+            "SELECT 'delegation' AS kind, d.id, d.title, d.ended_at AS at, d.thread_id, NULL AS channel_id, NULL AS direct_kwant_id
+             FROM delegations d
+             WHERE d.specialist_kwant_id = ?1 AND d.status = 'completed' AND d.id != ?2
+               AND julianday(d.ended_at) > julianday(?3) AND (?4 = 1 OR d.thread_id = ?5)
+             ORDER BY julianday(d.ended_at), d.rowid LIMIT 1",
+        )
+        .bind(kwant_id)
+        .bind(delegation_id)
+        .bind(after)
+        .bind(any_run)
+        .bind(thread_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if !any_run {
+            return Ok(hand_off);
+        }
+        let run: Option<LaterFinish> = sqlx::query_as(
+            "SELECT 'routine_run' AS kind, r.id, rt.name AS title, r.ended_at AS at,
+                    CASE WHEN EXISTS (SELECT 1 FROM threads th WHERE th.id = rt.thread_id) THEN rt.thread_id END AS thread_id,
+                    rt.channel_id, CASE WHEN rt.channel_id IS NULL THEN rt.kwant_id END AS direct_kwant_id
+             FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id
+             WHERE rt.kwant_id = ?1 AND r.status = 'ok' AND julianday(r.ended_at) > julianday(?2)
+             ORDER BY julianday(r.ended_at), r.rowid LIMIT 1",
+        )
+        .bind(kwant_id)
+        .bind(after)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match (hand_off, run) {
+            (Some(a), Some(b)) => Some(if b.at < a.at { b } else { a }),
+            (a, b) => a.or(b),
+        })
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
