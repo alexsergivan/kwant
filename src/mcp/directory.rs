@@ -996,6 +996,17 @@ impl Directory {
         }
     }
 
+    /// Drops the copy, but only if it is still `stale` (the one a search read from): a sync that
+    /// finished meanwhile set a newer one, which stays. The row file goes with the last `Arc` of
+    /// `stale`; the next sync, finding no copy, does a full one into a fresh row file.
+    fn clear(&self, stale: &Arc<Copy>) {
+        if let Ok(mut c) = self.copy.write() {
+            if c.as_ref().is_some_and(|now| Arc::ptr_eq(now, stale)) {
+                *c = None;
+            }
+        }
+    }
+
     /// A fresh row file: in kwnt's data folder, or a unique name in the temp folder.
     fn new_row_file(&self) -> Result<RowFile, String> {
         let n = ROW_FILES.fetch_add(1, Ordering::Relaxed);
@@ -1021,13 +1032,30 @@ impl Directory {
     }
 
     /// Answers from the copy; before the first sync, from the registry's own search. The first
-    /// search starts the armed sync.
+    /// search starts the armed sync. A copy answers only when every hit's row reads back; if one
+    /// doesn't (its row file was cut or overwritten on disk), the copy is dropped and this search
+    /// asks the registry, as before the first sync (Rigel's perf-regressions F1).
     pub async fn search(self: &Arc<Self>, registry: &McpRegistry, query: &str) -> SearchAnswer {
         self.start_sync();
         if let Some(copy) = self.copy() {
-            let entries = rank(query, &copy.items, MAX_RESULTS).into_iter().filter_map(|i| copy.rows.read(i.row)).collect();
-            return SearchAnswer { entries, source: Source::Copy, unavailable: false };
+            let ranked = rank(query, &copy.items, MAX_RESULTS);
+            let read: Vec<Row> = ranked.iter().filter_map(|i| copy.rows.read(i.row)).collect();
+            if read.len() == ranked.len() {
+                return SearchAnswer { entries: read, source: Source::Copy, unavailable: false };
+            }
+            tracing::warn!(
+                hits = ranked.len(),
+                unreadable = ranked.len() - read.len(),
+                path = %copy.rows.path.display(),
+                "MCP directory: the copy's rows didn't read back; dropping it and searching the registry until the next sync"
+            );
+            self.clear(&copy);
         }
+        Self::search_live(registry, query).await
+    }
+
+    /// The registry's own search, ranked like the copy's.
+    async fn search_live(registry: &McpRegistry, query: &str) -> SearchAnswer {
         if normalize(query).chars().count() < MIN_QUERY_CHARS {
             return SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: false };
         }
@@ -1038,7 +1066,7 @@ impl Directory {
                 SearchAnswer { entries, source: Source::Live, unavailable: false }
             }
             Err(e) => {
-                tracing::info!(error = %e, "MCP directory: no copy yet and the registry search failed");
+                tracing::info!(error = %e, "MCP directory: no copy and the registry search failed");
                 SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: true }
             }
         }
@@ -1601,6 +1629,32 @@ mod tests {
         assert!(rows.read(RowAt { offset: at[0].offset, len: at[0].len - 1 }).is_none(), "a cut row isn't half read");
         drop(rows);
         assert!(!path.exists(), "the row file is removed with its copy");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A search that found the copy's rows unreadable drops that copy, never a newer one a sync
+    /// set meanwhile.
+    #[test]
+    fn clearing_a_stale_copy_keeps_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-clear-test-{}", std::process::id()));
+        let d = Directory::new(dir.clone());
+        let copy = |d: &Directory| Copy { items: Vec::new(), rows: Arc::new(d.new_row_file().unwrap()), synced_from: None };
+        d.set(copy(&d));
+        let a = d.copy().unwrap();
+        d.set(copy(&d));
+        let b = d.copy().unwrap();
+        d.clear(&a);
+        assert!(d.copy().is_some_and(|now| Arc::ptr_eq(&now, &b)), "a newer copy stays");
+        let a_rows = a.rows.path.clone();
+        drop(a);
+        assert!(!a_rows.exists(), "the stale copy's row file goes with it");
+
+        d.clear(&b);
+        assert!(d.copy().is_none(), "the copy the search read from goes");
+        let b_rows = b.rows.path.clone();
+        assert!(b_rows.exists(), "kept while the search still holds it");
+        drop(b);
+        assert!(!b_rows.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
