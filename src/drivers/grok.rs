@@ -241,8 +241,9 @@ pub fn add_gateway(config: &mut toml::Table, url: &str, slowest: u64) {
     let token_env = crate::mcp::GATEWAY_TOKEN_ENV;
     // The gateway connects to every server on grok's first tools/list
     let startup_secs = (slowest + 15).max(30);
-    // A call may wait for the user's approval; grok must not give up first
-    let tool_secs = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30).max(slowest);
+    // A call first waits for the user's approval, then runs for up to its server's own limit;
+    // grok's deadline covers both together, so it never gives up first
+    let tool_secs = crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + slowest;
     let mut headers = toml::Table::new();
     headers.insert(
         "Authorization".into(),
