@@ -2448,7 +2448,9 @@ mod tests {
         let (tx, _rx) = mpsc::channel(8);
         let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
         let mut req = request(&url, "sk-ant-test-key");
-        req.effort = effort_field(&url, "claude-opus-5-5", "high");
+        // The mock's address isn't Anthropic's, so ask for the field as Anthropic would be told it
+        req.effort = effort_field("https://api.anthropic.com/v1/messages", "claude-opus-5-5", "high");
+        assert!(req.effort.is_some(), "Opus 5.5 takes an effort");
         let (text, _, _) = driver.chat_loop(&req, vec![json!({"role": "user", "content": "hi"})], None, &caller, &tx).await.unwrap();
         assert_eq!(text, "ok", "a reply that just finished gets no note");
         let body = seen.lock().unwrap()[0].1.clone();
