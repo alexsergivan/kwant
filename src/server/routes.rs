@@ -4254,6 +4254,20 @@ async fn run_kwant_turn_inner(
         let mcp_records = mcp_ctx.map(|c| c.take_records()).filter(|r| !r.is_empty());
         // Ends what still runs; kept on the reply so the steps show after a reload
         let activity = event_broadcast.activity.finish();
+        // cb5a: the watchdog's rules look at what the turn did, after it, in the background
+        let watch_place = super::watchdog::Place {
+            channel_id: scope.channel_id.clone(),
+            direct_kwant_id: scope.kwant_id.clone(),
+            thread_id: scope.thread_id.clone(),
+        };
+        super::watchdog::turn_ended(
+            state,
+            &event_broadcast.activity,
+            &target_kwant.id,
+            &tag.turn_id,
+            watch_place.clone(),
+            chrono::Utc::now().timestamp_millis() - turn_start.elapsed().as_millis() as i64,
+        );
 
         let with_notices = |reasoning: Option<String>| -> Option<String> {
             if notices.is_empty() {
@@ -4315,6 +4329,8 @@ async fn run_kwant_turn_inner(
             // and the bot's monthly budget (G2; one booking, the same numbers). An engine without
             // usage (Codex) books its estimate, as an unreported turn
             super::spend_stop::book_turn(state, &target_kwant.id, fresh, output.usage.and_then(|u| u.cost_usd), output.usage.is_some()).await;
+            // cb5a: …and toward the watchdog's spend-spike rule (its own ledger; never a stop)
+            super::watchdog::turn_spent(state, &target_kwant.id, &tag.turn_id, watch_place, output.usage.and_then(|u| u.cost_usd));
             // …and toward the task the bot holds, if any (see `super::missions`)
             let turn_started_ms = chrono::Utc::now().timestamp_millis() - turn_start.elapsed().as_millis() as i64;
             // (less what a task the bot handed in mid-turn already paid for)
@@ -5906,6 +5922,8 @@ pub struct SettingsResponse {
     pub mission_default_task_budget_tokens: i64,
     /// Time Machine: checkpoints before and after each task run (see `super::missions::checkpoints`).
     pub checkpoints: bool,
+    /// cb5a: the watchdog's rule-based findings (see `super::watchdog`); on by default.
+    pub watchdog: bool,
     /// Largest checkpoint, in MB (10–2000).
     pub checkpoint_max_mb: i64,
     /// Checkpoints kept per task (1–20), plus its first `before_run`.
@@ -6002,6 +6020,7 @@ pub struct SaveSettingsPayload {
     pub mission_default_budget_tokens: Option<i64>,
     pub mission_default_task_budget_tokens: Option<i64>,
     pub checkpoints: Option<bool>,
+    pub watchdog: Option<bool>,
     pub checkpoint_max_mb: Option<i64>,
     pub checkpoint_keep: Option<i64>,
     pub autofix: Option<String>,
@@ -6087,6 +6106,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         mission_default_budget_tokens: super::missions::default_budget(&state).await,
         mission_default_task_budget_tokens: super::missions::default_task_budget(&state).await,
         checkpoints: super::missions::checkpoints::enabled(&state).await,
+        watchdog: super::watchdog::enabled(&state).await,
         checkpoint_max_mb: super::missions::checkpoints::max_mb(&state).await,
         checkpoint_keep: super::missions::checkpoints::keep(&state).await,
         autofix: super::missions::autofix::mode(&state).await.into(),
@@ -6368,6 +6388,9 @@ pub async fn save_settings(
     }
     if let Some(n) = payload.mission_default_task_budget_tokens {
         let _ = state.db.set_setting(super::missions::TASK_BUDGET_SETTING, &n.to_string()).await;
+    }
+    if let Some(on) = payload.watchdog {
+        let _ = state.db.set_setting(super::watchdog::SETTING, if on { "true" } else { "false" }).await;
     }
     if let Some(on) = payload.checkpoints {
         let _ = state.db.set_setting(super::missions::checkpoints::SETTING, if on { "true" } else { "false" }).await;

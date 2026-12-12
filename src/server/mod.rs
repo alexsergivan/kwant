@@ -63,6 +63,7 @@ pub mod page_source;
 pub mod bot_files;
 pub mod tool_failures;
 pub mod tool_notes;
+pub mod watchdog;
 pub mod openai_key;
 pub mod transcribe;
 pub mod connection_suggest;
@@ -734,6 +735,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/skills/:id/reject", post(skills::reject))
         .route("/api/away", get(away::get))
         .route("/api/tool-notes", get(tool_notes::list).post(tool_notes::create))
+        .route("/api/watchdog/findings", get(watchdog::list))
+        .route("/api/watchdog/findings/:id/dismiss", post(watchdog::dismiss))
+        .route("/api/watchdog/mute", post(watchdog::mute))
         .route("/api/tool-notes/:id", axum::routing::patch(tool_notes::edit).delete(tool_notes::delete))
         .route("/api/away/seen", post(away::seen))
         .route("/api/inbox", get(inbox::get))
