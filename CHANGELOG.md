@@ -7,8 +7,42 @@ app ship from `main`, so changes under **Unreleased** are already on `main` but 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
+
+## [Mac 0.12.6] - 2026-12-12
+
+kwant 0.12.6: smaller changes and fixes.
+
 ### Added
-- A box can name its Telegram bot in a new setting, `pocket_telegram_bot` (off by default). While it's set, guest pages tell the page which bot opens them, and Telegram's web client may show them inside Telegram. Over https, its guests' sign-in is kept there too. Nothing else may frame them, and the owner app and bot-made apps keep their headers (tg-mini-app)
+- With Dev mode on, the project map also lists what the folders you linked depend on, read from their own manifests (Cargo.toml, package.json and the like) without running anything, and a linked folder's parts get the same sign-in, payment, database and deploy marks as the repo's (server and API) (#1599)
+- Pocket apps you make: money and people fields, and a money block that shows the total, balances and who pays whom, with Mark paid and Undo on your own lines (behind Make your own) (#1603)
+- A routine can start from a webhook: a new secret URL call starts it and passes the request body to the bot as data, never as instructions (API only for now; no panel yet) (#1764)
+- Guest pages of pocket apps, such as santa.kwant.si, can open inside Telegram as a Mini App: the box names its Telegram bot in the new `pocket_telegram_bot` setting (off by default), the page takes Telegram's colours and buttons, and Send in Telegram shares the link in a chat. Nothing else may frame guest pages (#1911, #1912)
+
+### Changed
+- Needs you: the spending stop, fact and budget rows now look like every other row, with a face or tile, the name, one short status line ("Limit reached", "Fact to confirm", "Paused · monthly budget") and their buttons under the text. A review that failed its last round says the round once (#1677)
+
+### Fixed
+- Project map: kwant deletes a public repo's copy once no project links it any more, instead of keeping it on disk (#1604)
+- Project map: a repo copy that fails to refresh never damages the copy kwant already had (#1610)
+- While the bot list can't load, the New team dialog says "Couldn't load bots" with a Retry button instead of "No bots to add yet" (#1738)
+- Errors are said once, in plain words: a problem shows as one message with at most one action, raw server text becomes a short reason (kwant's database was busy, kwant is restarting, kwant needs your access token again, this one is gone, or kwant didn't answer) with the raw text kept behind Show details or in the console, and the same failure no longer stacks pop-ups: it updates the one already shown, each stack keeps at most 3, and each pop-up's icon matches what happened (#1835)
+- The bot browser now closes pages and contexts an earlier kwant process left open in a shared browser sidecar, so they don't pile up across restarts; a browser kwant can't reach tells the bot kwant is bringing its own browser back rather than asking anyone to fix Docker or the host; and pressing Restart now re-dials even when cleaning up the old session fails. The VM browser container now restarts itself when Chromium and its 9222 bridge are both still up but a fork is silently refused by the container's pids cap (the zygote unable to start a new tab's renderer), instead of staying "Up" and unreachable to new pages until someone restarts it by hand. The browser status/screenshot/restart endpoints Oleks's own screen reads now show the calm "this browser stopped answering" text when the browser is unreachable, instead of the wording meant for a bot ("retry this step... or end your turn"); on a Mac running locally, that text instead stays whatever Chrome setup actually failed with. The 60s orphan-page sweep no longer closes a sign-in popup (or a popup of a popup) opened from a page kwant is still using. A VM sidecar's Chromium restart no longer signs bots back out of sites, like RSS.com, whose sign-in lives in a session cookie (#1853)
+- Accessibility: the sidebar's Edit and Remove buttons are bigger (24 px), touch tablets get the ⋯ menu for a bot, the message box is named for screen readers, focus rings match, and with Dev mode off its Turn on button no longer looks like a second main button (#1892)
+- Stopping a turn of an API bot now also tells its tool servers which calls to cancel (#1656)
+- In Dev mode, uploading files to a server now always shows the production approval card, with the server in its Where row: lftp put and mirror -R, git ftp push, phploy, Deployer dep deploy and rollback, scp and rsync to another machine, ncftpput and curl -T to an FTP or SFTP address. Before, these could run without asking. Passwords never show on the card (#1910)
+- A new quiz's Ready card in chat no longer says it was deleted before the quiz opens (#1621)
+- A slow MCP tool that reports progress now keeps running past its "Give up after" time, up to 30 minutes in total, instead of failing while it still works (#1919)
+- A criterion that needs a check's output is no longer counted as proven by the output of a check that failed, errored or is still waiting: only a passing check backs it (#1920)
+- The New channel and edit-bots dialog keeps Tab inside it, and Escape or Cancel gives focus back to the button that opened it (#1924)
+- Money apps you make take an id with each new cost, so the same cost sent again by the same person, say from a phone that slept mid-send, is counted once (#1927)
+- Memory: a search you typed no longer comes back by itself after the note count drops to 8 and climbs back, so a new note isn't hidden (#1929)
+- Smart results: on a phone, a Pros or Cons cell that only says "—", "n/a" or "None" no longer gets a + or − in front of it (#1930)
+- Pocket: a queue whose title, line or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat (#1932)
+- Pocket: a front desk whose title, place or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat (#1934)
+- Pocket: an RSVP, sign-up or vote whose title looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat (#1938)
+- Teams: when you answer a teammate's sign-in or other browser step after the task its lead handed it had already ended, the teammate's new result now goes back to the lead, instead of the task stalling in the teammate's thread (#1940)
+- Trip split: a cost someone deleted stays deleted, even when a phone that was offline sends it again later (#1946)
+- Booking Desk: a guest's plain yes/no request, such as "can I come 10 minutes late?", now gets a one-tap Yes, as on a Guide desk; a request that names a time still offers Book a time (#1951)
 
 ## [Mac 0.12.5] - 2026-12-11
 
