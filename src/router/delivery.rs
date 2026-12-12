@@ -84,6 +84,12 @@ pub struct DeliveryPlan {
     /// message is firm and of the same kind ([`super::analyzer::plan`]).
     #[serde(default = "firm_by_default")]
     pub firm: bool,
+    /// one-ask-one-reply (#1808): the person's words only asked a question ([`only_asks`]), even
+    /// when the plan (an analyzer's, or one carried from an earlier ask) reads as a change. A
+    /// missing link never continues it: the delivery check's continuation would only say "There's
+    /// no PR or branch to link" in a second reply. Set by [`plan_for_turn`]; carried plans keep it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question: bool,
 }
 
 fn firm_by_default() -> bool {
@@ -102,7 +108,7 @@ impl DeliveryPlan {
             Deliverable::Explain | Deliverable::Other => (vec![Show::Text], &[]),
         };
         let done_when = done_when.iter().map(|s| s.to_string()).collect();
-        Self { kind, show, who: Vec::new(), done_when, source, firm: true }
+        Self { kind, show, who: Vec::new(), done_when, source, firm: true, question: false }
     }
 
     /// The plan for a change to something the person looks at (a button, the styling, a page):
@@ -115,6 +121,7 @@ impl DeliveryPlan {
             done_when: vec!["the PR link is in the reply".into(), BEFORE_AFTER_DONE.into()],
             source,
             firm: true,
+            question: false,
         }
     }
 
@@ -623,9 +630,24 @@ pub fn plan_for_turn(t: TurnPlanInput<'_>) -> Option<DeliveryPlan> {
     if t.no_tools || t.read_only || t.fresh_eyes {
         return None;
     }
+    // A question the person asked stays a question, whichever plan the turn takes (#1808)
+    let question = t.person_message.is_some_and(only_asks);
     t.carried
         .or_else(|| t.person_message.map(|m| keyword_plan(m, t.recent)))
         .filter(|p| p.kind != Deliverable::Change || t.git_repo)
+        .map(|p| DeliveryPlan { question: p.question || question, ..p })
+}
+
+/// one-ask-one-reply (#1808): `text` only asks a question. Its words without thanks read as
+/// [`Deliverable::Explain`] (a `?` or a question word opens it, and no change verb leads it) and
+/// ask for no change anywhere ("why is it red? fix it" asks for one). "Can you fix the footer?"
+/// leads with a change verb, so it asks for the fix; a message that is only thanks is no
+/// question. A short retry ("do it", "go ahead and do it") asks for the last ask again, even
+/// though "do" opens a question to [`classify`].
+pub fn only_asks(text: &str) -> bool {
+    without_acknowledgements(text).is_some_and(|own| {
+        !asks_to_redo(&own) && classify(&own) == Some(Deliverable::Explain) && !has_change_verb(&tokens(&own))
+    })
 }
 
 /// How many folders [`in_git_repo`] looks at: `dir` and its parents.
@@ -1090,6 +1112,50 @@ mod tests {
         assert!(plan_for_turn(TurnPlanInput { carried: Some(held), fresh_eyes: true, ..Default::default() }).is_none());
     }
 
+    /// one-ask-one-reply (#1808): a plan made for a question says so, whichever plan the turn
+    /// takes, so the delivery check never continues it for a link.
+    #[test]
+    fn a_question_plan_says_it_came_from_a_question() {
+        for q in ["why does the login time out?", "What's wrong with the footer?", "how does the export work", "Thanks! Why is CI red?"] {
+            assert!(only_asks(q), "{q}");
+        }
+        for not in [
+            "Can you fix the login timeout?",
+            "Fix the login timeout.",
+            "why is CI red? fix it",
+            "What cool feature can we add?",
+            "show me how it looks",
+            "Thanks!",
+            "",
+            "do it",
+            "Do it.",
+            "do it again",
+            "go ahead and do it",
+        ] {
+            assert!(!only_asks(not), "{not}");
+        }
+        let plan = |m: &str, carried: Option<DeliveryPlan>| {
+            plan_for_turn(TurnPlanInput { person_message: Some(m), carried, git_repo: true, ..Default::default() }).unwrap()
+        };
+        assert!(plan("why does the login time out?", None).question);
+        assert!(!plan("Fix the login timeout.", None).question);
+        // An analyzer's Change for a question stays a question; a fix asked for isn't one
+        let change = DeliveryPlan::for_kind(Change, PlanSource::Analyzer);
+        assert!(plan("why does the login time out?", Some(change.clone())).question);
+        assert!(!plan("Can you fix the login timeout?", Some(change.clone())).question);
+        // The decided reply and the continuation keep it (no person message of their own)
+        let asked = DeliveryPlan { question: true, ..change };
+        let carried = plan_for_turn(TurnPlanInput { carried: Some(asked.clone()), git_repo: true, ..Default::default() });
+        assert_eq!(carried, Some(asked.clone()));
+        // Saved with the reply only when set, and read back from an older plan without it
+        let json = serde_json::to_value(&asked).unwrap();
+        assert_eq!(json["question"], true);
+        assert!(serde_json::to_value(keyword_plan("Fix it", &[])).unwrap().get("question").is_none());
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("question");
+        assert!(!serde_json::from_value::<DeliveryPlan>(old).unwrap().question);
+    }
+
     #[test]
     fn a_change_plan_needs_a_git_project() {
         // Ada's review of #469 round 3, must-fix 3: CHANGE_VERBS has write, set, create, add…
@@ -1170,6 +1236,7 @@ mod tests {
             done_when: vec!["the branch is pushed".into()],
             source: PlanSource::Analyzer,
             firm: true,
+            question: false,
         };
         let hint = analyzer.hint();
         assert!(hint.contains("Show in the chat: a link (the PR or page), an image. Done when: the branch is pushed."), "{hint}");
