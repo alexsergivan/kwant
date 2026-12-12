@@ -240,6 +240,9 @@ async fn account_connections(state: &AppState, space: &SpaceId, kwants: &[Kwant]
                 }
             } else if p.last_error.as_deref() == Some("auth") || p.signed_in == Some(false) {
                 ("needs_sign_in", None)
+            } else if p.last_error.as_deref() == Some(crate::profiles::key_check::UNCHECKED) {
+                // Saved while the provider couldn't be reached: not green, and nothing to fix yet
+                ("unknown", Some(crate::profiles::key_check::UNCHECKED_DETAIL.into()))
             } else if p.signed_in == Some(true) {
                 ("connected", None)
             } else if let Some(e) = p.last_error.clone() {

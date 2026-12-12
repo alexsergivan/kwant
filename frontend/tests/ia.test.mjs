@@ -297,7 +297,9 @@ test('QA c: Grok has an Install link under "Not available on this computer"', as
 test('QA d: nothing tells the person to look in Settings → Profiles any more', () => {
   const turn = readFileSync(new URL('../../src/server/profile_turn.rs', import.meta.url), 'utf8');
   assert.doesNotMatch(turn, /Settings → Profiles/);
-  assert.match(turn, /Sign in again \(or update the key\) under Settings › This space › Accounts\./);
+  // #1798: the page is Apps & accounts, and the notice names it
+  assert.match(turn, /pub const ACCOUNTS_PAGE: &str = "Settings › This space › Apps & accounts";/);
+  assert.doesNotMatch(turn, /This space › Accounts/);
   for (const f of ['App.tsx', 'components/SettingsModal.tsx', 'components/EnginesPanel.tsx', 'components/ModelPicker.tsx', 'automationDiscovery.ts']) {
     assert.doesNotMatch(src(f), /Settings (?:→|›|>) Profiles/, f);
   }

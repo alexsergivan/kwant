@@ -111,7 +111,8 @@ export function accountGroups(order: Profile[], engineOf: (p: Profile) => Engine
 }
 
 /** Which account a row is, under the AI's name: "Signed in on this computer", or the account's own name. */
-export const accountWhere = (p: Pick<Profile, 'kind' | 'name'>): string => (p.kind === 'system' ? 'Signed in on this computer' : p.name);
+export const accountWhere = (p: Pick<Profile, 'kind' | 'name'> & { account_label?: string | null }): string =>
+  p.kind !== 'system' ? p.name : p.account_label === 'API key' ? 'API key on this computer' : 'Signed in on this computer';
 
 /** Where a drag or an arrow press puts an account: the new order, or null when nothing moves. */
 export function moveAccount(order: Profile[], from: number, to: number): Profile[] | null {

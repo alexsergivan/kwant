@@ -38,7 +38,8 @@ export interface Profile {
   signed_in: boolean | null;
   account_label: string | null;
   limited_until: string | null;
-  last_error: 'quota' | 'auth' | null;
+  /** 'unchecked': an API key saved while its provider couldn't be reached; kwant checks it again by itself. */
+  last_error: 'quota' | 'auth' | 'unchecked' | null;
   /** Custom API accounts only. */
   custom?: CustomServer | null;
   /** How much of its 5-hour and weekly limit a Claude or Codex sign-in has left, as last read. null or
@@ -330,7 +331,12 @@ export function accountState(p: Profile, now = Date.now()): AccountState {
   if (limit) return { label: 'Out of usage', tone: 'warn', detail: `Back ${formatUntil(limit, now)}` };
   if (p.last_error === 'auth') return { label: 'Needs sign-in', tone: 'error', detail: 'Its login stopped working. Sign in again.' };
   if (p.kind === 'custom_api') return customState(p.custom ?? null);
-  if (p.kind === 'api_key') return p.has_key ? { label: 'Ready', tone: 'ok', detail: 'Key saved' } : { label: 'No key', tone: 'warn', detail: 'Add a key to use it' };
+  if (p.kind === 'api_key') {
+    if (!p.has_key) return { label: 'No key', tone: 'warn', detail: 'Add a key to use it' };
+    // Saved while the provider couldn't be reached: not green, and nothing for the person to do yet.
+    if (p.last_error === 'unchecked') return { label: 'Not checked', tone: 'muted', detail: 'Saved; the key couldn’t be checked yet' };
+    return { label: 'Ready', tone: 'ok', detail: 'Key saved' };
+  }
   if (p.signed_in === true) {
     if (isThirdPartyLabel(p.account_label)) {
       const via = providerName(p.account_label!);

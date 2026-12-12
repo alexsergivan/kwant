@@ -4,7 +4,7 @@
 import { awayTarget, type AwayItem } from './away';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
-import { retryTargets, type RetryTarget } from './interruptions';
+import { parseInterruption, retryTargets, type RetryTarget } from './interruptions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
 import { plainError, plainLine, type PlainError } from './plainWords';
@@ -451,6 +451,19 @@ export const stripStepsAside = (s: {
   holdInView?: boolean;
   followingHold?: boolean;
 }): boolean => s.strip && ((s.onlyApproval && (s.cardInView || s.followingCard)) || (!!s.onlyHold && (!!s.holdInView || !!s.followingHold)));
+
+/**
+ * #1798 (errors-said-once): the strip's one ask is a stopped turn whose notice in this chat is a gave-up notice with
+ * its own Update key and Retry. The notice says it once, where it happened, so the strip steps aside while it's loaded.
+ */
+export const stripOnlyGaveUpNotice = (
+  asks: Array<Pick<AwayItem, 'kind'> & { message_id?: string | null }>,
+  messages: ChatMessage[],
+): boolean => {
+  if (asks.length !== 1 || asks[0].kind !== 'stopped' || !asks[0].message_id) return false;
+  const notice = messages.find((m) => m.id === asks[0].message_id);
+  return !!notice && !!parseInterruption(notice)?.account;
+};
 
 
 /**

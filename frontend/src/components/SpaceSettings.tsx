@@ -91,7 +91,7 @@ interface Props {
   /** Apps & accounts › Advanced: tool servers, Telegram and notes from bots; gets Composio's "Choose bots". */
   connections: (chooseComposioBots: () => void) => React.ReactNode;
   /** Apps & accounts opens at this section (seq changes to scroll there again). */
-  appsSection?: { section: AppsSection; seq: number } | null;
+  appsSection?: { section: AppsSection; seq: number; account?: string } | null;
   /** A bot's tool note was asked for: Advanced opens on it. */
   toolNoteOpen?: boolean;
   /** A bot's "suggests a connection" card: Apps & accounts opens the Connect <App> sheet with these bots ticked (seq: a fresh sheet per press). */
@@ -375,6 +375,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   kwants={p.kwants}
                   section={p.appsSection?.section}
                   sectionSeq={p.appsSection?.seq}
+                  focusAccount={p.appsSection?.account}
                   focusClaudeSignIn={p.focusClaudeSignIn}
                   openAdvanced={p.toolNoteOpen}
                   initialSheet={p.connectApp ? { slug: p.connectApp.slug, name: p.connectApp.name, initial: p.connectApp.initial } : undefined}
