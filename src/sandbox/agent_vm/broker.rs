@@ -1446,6 +1446,46 @@ mod tests {
         assert!(!log.contains(tok) && !log.contains("Bearer gw"), "tokens are hashed in the log: {log}");
     }
 
+    /// vm-broker-gateway-timeout: kwnt answers a gateway `tools/call` only once the tool is done,
+    /// after its approval card (up to APPROVAL_TIMEOUT_SECS) and a run of up to MAX_TIMEOUT_SECS, so
+    /// the kwnt leg outwaits both. A stalled model stream still gives up after 10 minutes.
+    #[test]
+    fn the_kwnt_leg_outwaits_the_longest_mcp_call_and_the_anthropic_leg_stays_at_ten_minutes() {
+        let longest_run = Duration::from_secs(crate::mcp::MAX_TIMEOUT_SECS as u64);
+        assert!(KWNT_READ_TIMEOUT >= longest_run, "{KWNT_READ_TIMEOUT:?} cuts a {longest_run:?} tool");
+        let with_card = longest_run + Duration::from_secs(crate::mcp::APPROVAL_TIMEOUT_SECS);
+        assert!(KWNT_READ_TIMEOUT > with_card, "{KWNT_READ_TIMEOUT:?} cuts a {longest_run:?} tool that waited for its card");
+        assert_eq!(UPSTREAM_READ_TIMEOUT, Duration::from_secs(600), "the Anthropic leg keeps its 10 minutes");
+    }
+
+    /// The two legs have their own read limits: a reply that stays silent longer than the
+    /// Anthropic leg's limit still comes back on the kwnt leg, and times out on the Anthropic one.
+    #[tokio::test]
+    async fn a_silent_kwnt_reply_outlasts_the_anthropic_read_limit() {
+        const SILENT: Duration = Duration::from_millis(1500);
+        let dir = tempfile::tempdir().unwrap();
+        let late = || async {
+            tokio::time::sleep(SILENT).await;
+            "late"
+        };
+        let app = Router::new().route("/v1/messages", post(late)).route("/api/mcp/self", post(late));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let cfg = BrokerConfig { anthropic_origin: origin.clone(), oauth_token_url: format!("{origin}/oauth"), log_path: dir.path().join("broker.log") };
+        let b = Broker::with_read_timeouts(cfg, Duration::from_millis(300), Duration::from_secs(10));
+        let lease = b.register(TurnSpec { kwnt_origin: Some(origin), ..spec("bot-a", Credential::ApiKey(Secret::new("sk-ant-api03-REAL"))) });
+        assert!(lease.allow_kwnt_path("/api/mcp/self"));
+        let k = lease.key().to_string();
+        let tool = b.handle("bot-a", test_request(Method::POST, &format!("/t/{k}/kwnt/api/mcp/self"), &[], "{}")).await;
+        assert_eq!(tool.status(), StatusCode::OK);
+        assert_eq!(body_text(tool).await, "late");
+        let model = b.handle("bot-a", test_request(Method::POST, &format!("/t/{k}/anthropic/v1/messages?beta=true"), KEY, "{}")).await;
+        assert_eq!(model.status(), StatusCode::BAD_GATEWAY);
+        let text = body_text(model).await;
+        assert!(text.contains(codes::UPSTREAM_UNREACHABLE) && text.contains("timed out"), "{text}");
+    }
+
     #[tokio::test]
     async fn refuses_rather_than_normalizes_odd_targets() {
         let dir = tempfile::tempdir().unwrap();
