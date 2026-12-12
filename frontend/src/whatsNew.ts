@@ -6,7 +6,7 @@
 import { whatsNewFor } from './whatsNewContent';
 
 export const NEW_VERSION = '0.6.9';
-export type NewId = 'mention' | 'starters' | 'home-team' | 'home-assistant' | 'frameworks' | 'pocket-apps' | 'new-pocket-app' | 'dev-map';
+export type NewId = 'mention' | 'starters' | 'home-team' | 'home-assistant' | 'frameworks' | 'pocket-apps' | 'new-pocket-app' | 'dev-map' | 'space-move';
 
 /** How long a sticker lasts after its release date, by the device clock. */
 export const NEW_DAYS = 14;
@@ -21,6 +21,7 @@ const NEW_SINCE: Record<NewId, string> = {
   'pocket-apps': '0.10.3',
   'new-pocket-app': '0.10.3',
   'dev-map': '0.10.9',
+  'space-move': '0.12.0',
 };
 
 export const NEW_IDS = Object.keys(NEW_SINCE) as NewId[];

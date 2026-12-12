@@ -28,6 +28,10 @@ export interface Space {
   paused_routines?: number;
   /** The approvals switch; older servers leave it out ("ask"). */
   approvals?: 'ask' | 'smart' | 'off';
+  /** away-p1a: on the Mac, the space now runs on the person's own server (the copy here is paused). */
+  moved?: { server_url: string; server_space_id: string; moved_at: string } | null;
+  /** away-p1b: on the server, the space came here from a Mac. */
+  moved_in?: { moved_at: string; source_version: string } | null;
 }
 
 export interface NewSpace {
@@ -147,6 +151,8 @@ const GLOBAL_PREFIXES = [
   '/api/mcp/permission',
   '/api/mcp/gateway',
   '/api/mcp/self',
+  // away-p1b: the servers this Mac signed in to are the Mac's, not a space's
+  '/api/move',
 ];
 
 /** Adds `space=<id>` to a same-origin `/api` URL that's space-scoped and doesn't already name one. */

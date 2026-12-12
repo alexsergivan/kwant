@@ -281,6 +281,8 @@ const REPLY_PLAIN = 'kw-reply-plain text-ui leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** away-p1b-move-ui: a moved space's turned-off composer, shown in place of the composer. */
+  movedComposer?: React.ReactNode;
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
   helpButton?: React.ReactNode;
   /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
@@ -703,6 +705,7 @@ let panelHandledSolve = 0;
 let panelHandledPagePick = 0;
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  movedComposer,
   helpButton,
   monitor,
   guideLiveLine,
@@ -3764,7 +3767,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
       {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
-      {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
+      {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun: movedComposer ? false : canRun, streaming: isStreaming }) && (
         <ScrollRow
           className="kw-scroll-row px-3 sm:px-6 py-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
           role="group"
@@ -3835,7 +3838,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
 
         {/* desk-host-reply-composer: a front desk guest's thread gets "Reply to Tom", never the bot's composer. */}
-        {deskGuest ? (
+        {movedComposer ? (
+          movedComposer
+        ) : deskGuest ? (
           <DeskReplyComposer
             guest={deskGuest}
             bot={deskBot}
