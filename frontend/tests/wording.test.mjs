@@ -56,6 +56,13 @@ const RULED_HA = /\bkwant (?:will connect to|reached Home Assistant|can’t reac
 // new-look-phone-tabs: More › Help › "Ask {guide} about kwant" (screens-2 M4); the template's tail is " about kwant".
 const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\bAnswers come from the kwant\b|\bWhat can kwant do\b|\bkwant (?:guide|manual|itself)\b|\b(?:[Ff]rom|in) the kwant\b|^ about kwant$/g;
 
+// Review runs elsewhere (review-runs-elsewhere, Oleks Dec 7 "kwant tries another reviewer itself"; errors-said-once
+// mockup 02): kwant, the program that picks the reviewer, is the subject of the moved-review line "so kwant moved it
+// to …". The row itself says "Couldn't run here. Tried …" with no kwant. RAW_REVIEW_ERROR in src/dev/prepushFixtures.ts
+// is the server's raw driver text from Oleks's screen, kept word for word as test input; only tests import that file,
+// and prepushReviewElsewhere and errorsOnceIris prove the card never shows it. Ruled as that exact sample, nothing wider.
+const RULED_RRE = /\bso kwant moved it to\b|\bgrok CLI offered tools … so kwnt st$/g;
+
 /** Whether a literal reads like text a person sees (a sentence, or a capitalised word). */
 const looksVisible = (text, node) => {
   const p = node.parent;
@@ -74,7 +81,7 @@ const looksVisible = (text, node) => {
 
 // errors-said-once (Dec 7 2026): the copy table in mockup-kit/MESSAGES.md names kwant as the thing that was busy or
 // restarting, so the person knows it isn't their bot or their network. src/plainWords.ts is that table.
-const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwant hit an error\b|\bkwant didn’t answer\b|\bkwant needs your access token\b|\bthe disk kwant runs on\b/g;
+const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwant hit an error\b|\bkwant didn’t answer\b|\bkwant needs your access token\b|\bthe disk kwant runs on\b|\bkwant hasn’t come back\b/g;
 
 export function findBareWording() {
   const hits = [];
@@ -87,7 +94,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_DEPLOY, '').replace(RULED_MSG, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MSG, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
