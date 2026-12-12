@@ -1,5 +1,5 @@
 {
-  "_about": "UI speed and size budget (perf-regressions part D; autonomy/ui-perf-budget/impl.md). Checked by perf/ui_budget.mjs in CI job ui-perf, blocking. Frame limits: median of the 3 CI runners' medians on main + 15%. Byte limits: the CI build of main + 5% (gzip level 9), and the guest page's first load never over 80 KB gz (pocket-apps). App byte limits re-baselined Dec 1 2026 to main fd2e5ffb because the frozen Nov 21 base made +5% a cumulative cap, and again Dec 4 2026 to main 1c8352a4 because the Dec 1 base had used up its 5% the same way; limits stay main + 5%. A metric with no limit fails; a metric too noisy to block is listed under dropped with its numbers.",
+  "_about": "UI speed and size budget (perf-regressions part D; autonomy/ui-perf-budget/impl.md). Checked by perf/ui_budget.mjs in CI job ui-perf, blocking. Frame limits: median of the 3 CI runners' medians on main + 15%. Byte limits: the CI build of main + 5% (gzip level 9), and the guest page's first load never over 80 KB gz (pocket-apps). App byte limits re-baselined Dec 1 2026 to main fd2e5ffb because the frozen Nov 21 base made +5% a cumulative cap, again Dec 4 2026 to main 1c8352a4 because the Dec 1 base had used up its 5% the same way, and Dec 12 2026 to main eb987248 (0.12.6); limits stay main + 5%. A metric with no limit fails; a metric too noisy to block is listed under dropped with its numbers.",
   "harness": {
     "args": [
       "--n",
@@ -45,14 +45,14 @@
   },
   "bytes": {
     "appInitialGz": {
-      "max": 1402641,
-      "main": 1335849,
-      "why": "re-baselined Dec 4 2026: main 1c8352a4 as built by ui-perf job 145067046193 (PR #1611 merge ref, backend-only; job 145078818365 for #1613 gave the same bytes); max = floor(main x 1.05)"
+      "max": 1454510,
+      "main": 1385248,
+      "why": "re-baselined Dec 12 2026: main eb987248 (Release kwant 0.12.6) as built by ui-perf job 150479220354, identical to a local build; the Dec 4 base 1c8352a4 had used 4.2% of its 5% the same way. max = floor(main x 1.05)"
     },
     "appAllGz": {
-      "max": 1471851,
-      "main": 1401763,
-      "why": "re-baselined Dec 4 2026: main 1c8352a4 as built by ui-perf job 145067046193 (PR #1611 merge ref, backend-only; job 145078818365 for #1613 gave the same bytes); max = floor(main x 1.05)"
+      "max": 1534379,
+      "main": 1461314,
+      "why": "re-baselined Dec 12 2026: main eb987248 (Release kwant 0.12.6) as built by ui-perf job 150479220354, identical to a local build; the Dec 4 base 1c8352a4 had used 4.2% of its 5% the same way. max = floor(main x 1.05)"
     },
     "appRichGz": {
       "max": 1045296,
