@@ -292,3 +292,52 @@ test('vite.config.ts: mermaid and KaTeX build into assets/rich/ and the service 
   const rr = fs.readFileSync(new URL('../src/richReply.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(rr, /^import [^\n]*from '(mermaid|katex|remark-math|rehype-katex)'/m, 'no static import of the rich code in the main chunk');
 });
+
+// sticky-math-failure-retries: a failed load of the math or mermaid code (offline for a moment, or an old tab after a
+// deploy) is tried again later instead of being remembered for the whole tab. A fresh copy of richReply, so the
+// tests above (which loaded KaTeX for real) don't count.
+const fresh = await loadBundled(`export { richLoaders, loadMath, drawDiagram, diagramDrawn } from './src/richReply';`);
+const offline = () => Promise.reject(new TypeError('Failed to fetch dynamically imported module'));
+
+test('a mermaid load that failed once is tried again: the next draw of the same diagram gives the diagram', async () => {
+  const src = 'flowchart LR\n  Retry --> Works';
+  let loads = 0;
+  fresh.richLoaders.mermaid = () => (++loads === 1 ? offline() : Promise.resolve({ initialize() {}, render: async (id) => ({ svg: `<svg xmlns="http://www.w3.org/2000/svg" id="${id}" viewBox="0 0 100 50"/>` }) }));
+  assert.equal(await fresh.drawDiagram(src, 'dark'), null, 'offline: no diagram this time');
+  assert.equal(fresh.diagramDrawn(src, 'dark'), undefined, 'a load failure is not remembered');
+  const d = await fresh.drawDiagram(src, 'dark');
+  assert.ok(d && d.src.startsWith('data:image/svg+xml'), 'back online: the diagram draws');
+  assert.equal(loads, 2);
+});
+
+test('a diagram whose source mermaid cannot read is still remembered: one render for two draws', async () => {
+  const src = 'flowchart LR\n  BAD -->';
+  let renders = 0;
+  fresh.richLoaders.mermaid = async () => ({ initialize() {}, render: async () => { renders++; throw new Error('Parse error on line 2'); } });
+  assert.equal(await fresh.drawDiagram(src, 'light'), null);
+  assert.equal(await fresh.drawDiagram(src, 'light'), null);
+  assert.equal(renders, 1, 'the broken source is not rendered again');
+  assert.equal(fresh.diagramDrawn(src, 'light'), null, 'cached as "couldn\'t draw"');
+});
+
+test('a math load that failed once is tried again on a later call, but not within 30 s of the failure', async () => {
+  const plugins = { remark: [], rehype: [] };
+  let loads = 0;
+  fresh.richLoaders.math = () => (++loads === 1 ? offline() : Promise.resolve(plugins));
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    assert.equal(await fresh.loadMath(), null, 'offline: formulas stay text');
+    now += 5_000;
+    assert.equal(await fresh.loadMath(), null, 'within 30 s: no new attempt');
+    assert.equal(loads, 1, 'a dead network is not hit on every mount');
+    now += 30_000;
+    assert.equal(await fresh.loadMath(), plugins, 'past 30 s: the math code loads');
+    assert.equal(loads, 2);
+    assert.equal(await fresh.loadMath(), plugins, 'and stays loaded');
+    assert.equal(loads, 2);
+  } finally {
+    Date.now = realNow;
+  }
+});

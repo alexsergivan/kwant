@@ -3,6 +3,8 @@
 //! or its turn is stopped (`cancelled`). A CAPTCHA step also closes by itself when the check
 //! is gone from the page (`resolved_auto`) or nobody solved it in time (`timed_out`). A file
 //! the person sends in the chat while a turn waits on the step closes it as `left_for_message`.
+//! signin-clears-siblings: a sign-in step closed because the person signed in to the same site
+//! in the same bot browser for another step keeps why in `closed_reason`.
 
 use super::models::{Message, MessageExtra, NewMessage};
 use super::{Database, DbError};
@@ -67,6 +69,12 @@ pub struct HumanStep {
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools_server_id: Option<String>,
+    /// signin-clears-siblings: why kwnt closed the step rather than the person, in one line
+    /// ("You signed in for EpisodeLead"). Left out of the JSON when the person (or the bot's own
+    /// turn) closed it.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_reason: Option<String>,
 }
 
 fn target_object<S: serde::Serializer>(target: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
@@ -155,6 +163,30 @@ pub fn sign_in_site(url: &str) -> Option<String> {
     origin.is_tuple().then(|| format!("{}/", origin.ascii_serialization()))
 }
 
+/// The registrable domain of a sign-in URL's host, the part a site's cookies can share
+/// (`rss.com` for `https://dashboard.rss.com/auth/sign-in/`, `bbc.co.uk` for `www.bbc.co.uk`): two
+/// sign-in steps for one such domain in one bot browser are the same sign-in. An IP address or a
+/// one-label host (`localhost`) is its own domain. No public-suffix list: the common two-part
+/// suffixes of [`crate::mcp::covers::TWO_PART_SUFFIXES`], else the last two labels. `None` when the
+/// URL has no host.
+pub fn registrable_domain(url: &str) -> Option<String> {
+    let host = url::Url::parse(url).ok()?.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    if host.starts_with('[') || host.parse::<std::net::IpAddr>().is_ok() {
+        return Some(host);
+    }
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    let last_two = labels.len().checked_sub(2).map(|i| labels[i..].join("."));
+    let keep = match last_two {
+        Some(l2) if labels.len() >= 3 && crate::mcp::covers::TWO_PART_SUFFIXES.contains(&l2.as_str()) => 3,
+        Some(_) => 2,
+        None => 1,
+    };
+    Some(labels[labels.len() - keep..].join("."))
+}
+
 /// Where a step is asked.
 #[derive(Debug, Clone, Default)]
 pub struct HumanStepPlace {
@@ -192,9 +224,10 @@ fn same_sign_in([kwant, channel, direct, thread, browser, site]: [&str; 6]) -> S
 }
 
 /// Every column of `human_steps`, as [`CREATE_HUMAN_STEPS`] makes it.
-const HUMAN_STEP_COLUMNS: [&str; 20] = [
+const HUMAN_STEP_COLUMNS: [&str; 21] = [
     "id", "kwant_id", "channel_id", "direct_kwant_id", "thread_id", "turn_id", "kind", "reason", "url", "sandbox_target",
     "target", "source", "status", "message_id", "created_at", "closed_at", "page_key", "fix_in", "tools_server", "tools_server_id",
+    "closed_reason",
 ];
 
 const CREATE_HUMAN_STEPS: &str = "CREATE TABLE IF NOT EXISTS human_steps (
@@ -217,7 +250,8 @@ const CREATE_HUMAN_STEPS: &str = "CREATE TABLE IF NOT EXISTS human_steps (
     page_key TEXT,
     fix_in TEXT,
     tools_server TEXT,
-    tools_server_id TEXT
+    tools_server_id TEXT,
+    closed_reason TEXT
 )";
 
 impl Database {
@@ -250,8 +284,9 @@ impl Database {
             sqlx::query("ALTER TABLE human_steps ADD COLUMN page_key TEXT").execute(&self.pool).await?;
         }
         // 0.9.55 sign-in-wall-uses-tools: what a "fix it in Tools" step is about (additive; NULL
-        // on every other step)
-        for column in ["fix_in", "tools_server", "tools_server_id"] {
+        // on every other step). signin-clears-siblings: why kwnt closed a step (additive; NULL
+        // on every step the person closed)
+        for column in ["fix_in", "tools_server", "tools_server_id", "closed_reason"] {
             let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('human_steps') WHERE name = ?")
                 .bind(column)
                 .fetch_one(&self.pool)
@@ -471,13 +506,44 @@ impl Database {
 
     /// Closes an open step; `false` when it wasn't open any more (someone else closed it).
     pub async fn close_human_step(&self, id: &str, status: &str) -> Result<bool, DbError> {
-        let done = sqlx::query("UPDATE human_steps SET status = ?, closed_at = ? WHERE id = ? AND status = 'open'")
+        self.close_human_step_with_reason(id, status, None).await
+    }
+
+    /// [`Self::close_human_step`], keeping why kwnt closed it (`closed_reason`) when given.
+    pub async fn close_human_step_with_reason(&self, id: &str, status: &str, reason: Option<&str>) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE human_steps SET status = ?1, closed_at = ?2, closed_reason = ?3 WHERE id = ?4 AND status = 'open'")
             .bind(status)
             .bind(Utc::now())
+            .bind(reason)
             .bind(id)
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected() == 1)
+    }
+
+    /// signin-clears-siblings: the open browser sign-in steps (kind `sign_in` with a URL, never a
+    /// tools step) in bot browser `sandbox_target`, or in every bot browser when `None`, oldest
+    /// first. The caller compares their sites ([`registrable_domain`]).
+    pub async fn open_browser_sign_ins(&self, sandbox_target: Option<&str>) -> Result<Vec<HumanStep>, DbError> {
+        Ok(sqlx::query_as::<_, HumanStep>(
+            "SELECT * FROM human_steps WHERE status = 'open' AND kind = 'sign_in' AND url IS NOT NULL AND fix_in IS NULL \
+             AND sandbox_target IS NOT NULL AND (?1 IS NULL OR sandbox_target = ?1) ORDER BY created_at",
+        )
+        .bind(sandbox_target)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// signin-clears-siblings heal: the browser sign-in steps the person marked done in bot
+    /// browser `sandbox_target`, newest answer first.
+    pub async fn done_browser_sign_ins(&self, sandbox_target: &str) -> Result<Vec<HumanStep>, DbError> {
+        Ok(sqlx::query_as::<_, HumanStep>(
+            "SELECT * FROM human_steps WHERE status = 'done' AND kind = 'sign_in' AND url IS NOT NULL AND fix_in IS NULL \
+             AND sandbox_target = ?1 AND closed_at IS NOT NULL ORDER BY closed_at DESC",
+        )
+        .bind(sandbox_target)
+        .fetch_all(&self.pool)
+        .await?)
     }
 }
 
@@ -664,6 +730,52 @@ mod tests {
         let full = db.create_human_step_with_card(&place("t99"), "other", "Do it", None, None, "bot", |_| None).await;
         assert_eq!(full.err(), Some(HumanStepError::TooManyOpen));
         assert_eq!(db.list_human_steps(Some("open"), Some("k"), None).await.unwrap().len() as i64, MAX_OPEN_PER_KWANT);
+    }
+
+    /// signin-clears-siblings: two sign-ins are for one site when their hosts share a registrable
+    /// domain (`dashboard.rss.com` and `rss.com`), never across domains or two-part suffixes.
+    #[test]
+    fn a_sign_in_domain_is_the_registrable_part_of_its_host() {
+        let d = |u: &str| registrable_domain(u);
+        assert_eq!(d("https://dashboard.rss.com/auth/sign-in/").as_deref(), Some("rss.com"));
+        assert_eq!(d("https://rss.com/login").as_deref(), Some("rss.com"));
+        assert_eq!(d("http://WWW.RSS.COM./").as_deref(), Some("rss.com"));
+        assert_eq!(d("https://account.bbc.co.uk/signin").as_deref(), Some("bbc.co.uk"));
+        assert_eq!(d("https://bbc.co.uk/").as_deref(), Some("bbc.co.uk"));
+        assert_eq!(d("https://co.uk/").as_deref(), Some("co.uk"), "a bare suffix is only itself");
+        assert_ne!(d("https://foo.co.uk/"), d("https://bar.co.uk/"));
+        assert_ne!(d("https://rss.com/"), d("https://rss.co/"));
+        assert_eq!(d("http://localhost:8080/login").as_deref(), Some("localhost"));
+        assert_eq!(d("http://127.0.0.1:3000/login").as_deref(), Some("127.0.0.1"));
+        assert_eq!(d("http://[::1]:3000/login").as_deref(), Some("[::1]"));
+        assert_eq!(d("not a url"), None);
+    }
+
+    /// signin-clears-siblings: a step closed with a reason keeps it and shows it in its JSON; a
+    /// step the person closed has none, and an old table gains the column.
+    #[tokio::test]
+    async fn a_step_kwnt_closes_keeps_why_and_old_tables_gain_the_column() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        sqlx::query("DROP TABLE human_steps").execute(&db.pool).await.unwrap();
+        sqlx::query(&CREATE_HUMAN_STEPS.replace(",\n    closed_reason TEXT", "")).execute(&db.pool).await.unwrap();
+        sqlx::query("INSERT INTO human_steps (id, kwant_id, kind, reason, url, sandbox_target, source, status, created_at) VALUES ('old', 'k', 'sign_in', 'Log in', 'https://rss.com/', 't', 'bot', 'open', ?)")
+            .bind(Utc::now()).execute(&db.pool).await.unwrap();
+        db.pool.close().await;
+        let db = Database::init(tmp.path()).await.unwrap();
+        assert_eq!(db.open_browser_sign_ins(Some("t")).await.unwrap().len(), 1);
+        assert!(db.open_browser_sign_ins(Some("other")).await.unwrap().is_empty());
+        assert_eq!(db.open_browser_sign_ins(None).await.unwrap().len(), 1);
+        assert!(db.close_human_step_with_reason("old", "done", Some("You signed in for Ann")).await.unwrap());
+        let old = serde_json::to_value(db.get_human_step("old").await.unwrap().unwrap()).unwrap();
+        assert_eq!((old["status"].as_str(), old["closed_reason"].as_str()), (Some("done"), Some("You signed in for Ann")));
+        assert_eq!(db.done_browser_sign_ins("t").await.unwrap().len(), 1);
+        let place = HumanStepPlace { kwant_id: "k".into(), turn_id: Some("t2".into()), sandbox_target: Some("t".into()), ..Default::default() };
+        let (s, ..) = db.create_human_step_with_card(&place, "sign_in", "Log in", Some("https://rss.com/"), None, "bot", |_| None).await.unwrap();
+        assert!(db.close_human_step(&s.id, "done").await.unwrap());
+        let json = serde_json::to_value(db.get_human_step(&s.id).await.unwrap().unwrap()).unwrap();
+        assert!(json.get("closed_reason").is_none(), "the person closed it: no reason {json}");
+        db.migrate_human_steps().await.unwrap();
     }
 
     #[test]

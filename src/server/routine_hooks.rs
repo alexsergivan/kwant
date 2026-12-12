@@ -73,6 +73,28 @@ fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
+/// webhook-errors-say-why: what the person's own routine calls answer for an unknown routine.
+const NO_ROUTINE: &str = "No routine with this id";
+
+/// Why a database write failed, as the end of a sentence: plain words, never SQL, paths or table
+/// names. The full error goes to the log.
+fn db_reason(e: &crate::db::DbError) -> &'static str {
+    use crate::db::bot_actions::SqliteCause;
+    reason_for_code(e.sqlite_code())
+}
+
+/// See [`db_reason`].
+fn reason_for_code(code: Option<i32>) -> &'static str {
+    // The primary result code is the low byte of the extended one
+    match code.map(|c| c & 0xff) {
+        Some(5 | 6) => "kwant is busy saving something else, try again in a moment",
+        Some(13) => "the disk is full, free some space and try again",
+        Some(8 | 10 | 14) => "kwant can't write to its database file, check the disk and its permissions",
+        Some(11 | 26) => "kwant's database file looks damaged, back up kwnt.db before trying again",
+        _ => "kwant couldn't save it, the details are in kwant's log",
+    }
+}
+
 /// `POST /api/hooks/routines/:id`: starts the routine with the call's body as its event (202
 /// `{"run_id", "status"}`), or records the call as skipped (200 `{"skipped": why}`). Exempt from
 /// the API token: the routine's own secret is the check.
@@ -99,7 +121,10 @@ pub async fn call(State(state): State<AppState>, Path(id): Path<String>, headers
     let routine = match state.db.get_routine(&id).await {
         Ok(Some(r)) => r,
         Ok(None) => return refused(),
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(e) => {
+            tracing::warn!(routine_id = %id, error = %e, "could not read the routine for a webhook call");
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "kwant couldn't read the routine, try again");
+        }
     };
     let (space, kwant_id) = (routine.space_id.clone(), routine.kwant_id.clone());
     match scheduler::start_run_with_event(&state, routine, scheduler::WEBHOOK, None, Some(text)).await {
@@ -111,18 +136,27 @@ pub async fn call(State(state): State<AppState>, Path(id): Path<String>, headers
         None => match super::bot_budget::held(&state, &kwant_id).await {
             Some(why) => (StatusCode::OK, Json(json!({ "skipped": why }))).into_response(),
             None => {
-                tracing::warn!(space = %space, "could not record a webhook run");
-                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                tracing::warn!(routine_id = %id, space = %space, "could not record a webhook run");
+                error(StatusCode::INTERNAL_SERVER_ERROR, "kwant couldn't start the routine because it couldn't record the run, try again")
             }
         },
     }
 }
 
 /// `POST /api/routines/:id/webhook` (person only): a new secret for the routine, replacing any
-/// old one. The only time the secret is shown: `{"path", "header", "secret"}`.
+/// old one. The only time the secret is shown: `{"path", "header", "secret"}`. A failure answers
+/// `{"error"}` in plain words and changes nothing: the old secret, if any, keeps working, so a
+/// retry is safe (one UPDATE, which SQLite applies whole or not at all).
 pub async fn set(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    // Whether there is an old secret only shapes the words; the UPDATE below is the real check
+    let had_secret = match state.db.routine_hook(&id).await {
+        Ok(None) => return error(StatusCode::NOT_FOUND, NO_ROUTINE),
+        Ok(Some(h)) => h.secret_sha256.is_some(),
+        Err(_) => false,
+    };
     let Some(secret) = new_secret() else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        tracing::warn!(routine_id = %id, "could not make a routine webhook secret (no random bytes)");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "kwant couldn't make a secret, try again");
     };
     match state.db.set_routine_webhook(&id, Some(&super::agents_connect::token_sha256(&secret))).await {
         Ok(true) => Json(json!({
@@ -131,8 +165,18 @@ pub async fn set(State(state): State<AppState>, Path(id): Path<String>) -> Respo
             "secret": secret,
         }))
         .into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(false) => error(StatusCode::NOT_FOUND, NO_ROUTINE),
+        Err(e) => {
+            // The database error never holds the secret: only its SHA-256 is bound
+            tracing::warn!(routine_id = %id, error = %e, "the routine's webhook secret wasn't saved");
+            let why = db_reason(&e);
+            let message = if had_secret {
+                format!("The new secret wasn't saved, the old one still works: {why}")
+            } else {
+                format!("The webhook wasn't turned on: {why}")
+            };
+            error(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
     }
 }
 
@@ -141,8 +185,11 @@ pub async fn set(State(state): State<AppState>, Path(id): Path<String>) -> Respo
 pub async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.set_routine_webhook(&id, None).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(false) => error(StatusCode::NOT_FOUND, NO_ROUTINE),
+        Err(e) => {
+            tracing::warn!(routine_id = %id, error = %e, "the routine's webhook wasn't turned off");
+            error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The webhook is still on: {}", db_reason(&e)))
+        }
     }
 }
 
@@ -150,6 +197,26 @@ pub async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> Re
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn a_failed_write_says_why_in_plain_words() {
+        let cases = [
+            (Some(5), "busy"),
+            (Some(517), "busy"),
+            (Some(13), "disk is full"),
+            (Some(8), "can't write"),
+            (Some(1546), "can't write"),
+            (Some(11), "damaged"),
+            (Some(26), "damaged"),
+            (Some(19), "details are in kwant's log"),
+            (None, "details are in kwant's log"),
+        ];
+        for (code, want) in cases {
+            let why = reason_for_code(code);
+            assert!(why.contains(want), "{code:?}: {why}");
+            assert!(!why.to_lowercase().contains("sql") && !why.ends_with('.'), "{code:?}: {why}");
+        }
+    }
 
     #[test]
     fn a_secret_is_long_random_and_marked() {

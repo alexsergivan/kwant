@@ -420,3 +420,106 @@ async fn the_secret_is_in_no_log_line_and_no_routine_response() {
         assert!(!logged.contains(s.as_str()), "a secret is in the log:\n{logged}");
     }
 }
+
+// webhook-errors-say-why: turning a webhook on or off never fails with a bare status. Every
+// failure answers `{"error": "<plain words>"}` without SQL, table names or the secret, and a failed
+// `set` keeps the old secret working, so a retry is safe.
+
+/// A second connection to the test's database, to plant a failure the server can't get past.
+async fn raw(env: &Env) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("kwnt.db").display())).await.unwrap()
+}
+
+/// The `error` of a JSON error answer; fails on a bare status or a body without one.
+fn plain_error(what: &str, s: StatusCode, v: &Value) -> String {
+    let msg = v["error"].as_str().unwrap_or_else(|| panic!("{what}: {s} with no JSON error: {v}")).to_string();
+    assert!(!msg.is_empty(), "{what}: {v}");
+    for leak in ["sql", "SQL", "RAISE", "routines", "routine_runs", "webhook_sha256", "database error", "planted", "kwh_"] {
+        assert!(!msg.contains(leak), "{what} shows {leak}: {msg}");
+    }
+    msg
+}
+
+#[tokio::test]
+async fn turning_a_webhook_on_or_off_for_an_unknown_routine_says_so() {
+    let env = setup().await;
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let (s, v) = call(&env.app, "POST", &format!("/api/routines/{unknown}/webhook"), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(plain_error("set", s, &v), "No routine with this id");
+    let (s, v) = call(&env.app, "DELETE", &format!("/api/routines/{unknown}/webhook"), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(plain_error("remove", s, &v), "No routine with this id");
+}
+
+#[tokio::test]
+async fn a_new_secret_that_isnt_saved_says_why_keeps_the_old_one_and_a_retry_works() {
+    let env = setup().await;
+    let id = env.daily("Thank the customer MARKER-KEEP.").await;
+    let (_, old) = env.webhook(&id).await;
+
+    let pool = raw(&env).await;
+    sqlx::query(
+        "CREATE TRIGGER block_hook BEFORE UPDATE OF webhook_sha256 ON routines \
+         BEGIN SELECT RAISE(ABORT, 'planted sql text from routines'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (s, v) = call(&env.app, "POST", &format!("/api/routines/{id}/webhook"), None).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    let msg = plain_error("set", s, &v);
+    assert!(msg.starts_with("The new secret wasn't saved, the old one still works: "), "{msg}");
+    assert!(v.get("secret").is_none(), "an unsaved secret is never shown: {v}");
+
+    // The old secret still starts the routine
+    let (s, b) = hook(&env.app, &id, Secret::Header(&old), "MARKER-KEEP-EVENT").await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&b));
+    env.runs_ended(&id, 1).await;
+
+    // Turning it off fails the same way and leaves it on
+    let (s, v) = call(&env.app, "DELETE", &format!("/api/routines/{id}/webhook"), None).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    let msg = plain_error("remove", s, &v);
+    assert!(msg.starts_with("The webhook is still on: "), "{msg}");
+    let got = ok(&env.app, "GET", &format!("/api/routines/{id}"), None).await;
+    assert_eq!(got["webhook"], true, "{got}");
+
+    // Once the database takes it again, a retry gives a new secret and the old one stops
+    sqlx::query("DROP TRIGGER block_hook").execute(&pool).await.unwrap();
+    let (_, new) = env.webhook(&id).await;
+    assert_ne!(new, old);
+    assert_eq!(hook(&env.app, &id, Secret::Header(&old), "x").await.0, StatusCode::UNAUTHORIZED);
+    let (s, b) = hook(&env.app, &id, Secret::Header(&new), "MARKER-KEEP-RETRY").await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&b));
+    env.runs_ended(&id, 2).await;
+
+    let logged = String::from_utf8_lossy(&logs().lock().unwrap()).to_string();
+    assert!(logged.contains("the routine's webhook secret wasn't saved") && logged.contains(&id), "{logged}");
+    for secret in [&old, &new] {
+        assert!(!logged.contains(secret.as_str()), "a secret is in the log:\n{logged}");
+    }
+}
+
+#[tokio::test]
+async fn a_webhook_call_whose_run_cant_be_recorded_says_so() {
+    let env = setup().await;
+    let id = env.daily("Thank the customer MARKER-NORUN.").await;
+    let (_, secret) = env.webhook(&id).await;
+    let pool = raw(&env).await;
+    sqlx::query("CREATE TRIGGER block_run BEFORE INSERT ON routine_runs BEGIN SELECT RAISE(ABORT, 'planted sql text from routine_runs'); END")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (s, b) = hook(&env.app, &id, Secret::Header(&secret), "MARKER-NORUN-EVENT").await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{}", String::from_utf8_lossy(&b));
+    let msg = plain_error("call", s, &json_of(&b));
+    assert!(msg.starts_with("kwant couldn't start the routine"), "{msg}");
+    assert!(prompts_with("MARKER-NORUN").is_empty());
+
+    let logged = String::from_utf8_lossy(&logs().lock().unwrap()).to_string();
+    assert!(logged.contains("could not record a webhook run") && logged.contains(&id), "{logged}");
+    assert!(!logged.contains(secret.as_str()), "the secret is in the log:\n{logged}");
+}

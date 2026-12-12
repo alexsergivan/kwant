@@ -644,7 +644,7 @@ export const VoteBars: React.FC<{ counts: GatherCount[]; total: number; lead: st
           className={`grid grid-cols-[116px_minmax(0,1fr)_36px] items-center gap-2.5 text-body sm:grid-cols-[150px_minmax(0,1fr)_44px] sm:text-ui ${on ? 'font-semibold text-zinc-50' : 'text-zinc-200'}`}
           data-lead={on || undefined}
         >
-          <span className="truncate">{c.name}</span>
+          <span className="line-clamp-2 break-words leading-tight">{c.name}</span>
           <span className="h-2.5 overflow-hidden rounded-[3px] border border-hairline bg-surface-main" role="img" aria-label={`${c.name}: ${c.votes} of ${total}`}>
             <i
               className={`block h-full w-full origin-left ${on ? 'bg-sky-400' : 'bg-zinc-600'}`}

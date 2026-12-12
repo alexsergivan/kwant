@@ -24,6 +24,8 @@ import { paneFrame, useSteadyFrame } from '../steadyFrame';
 import { browserFooterLabel, browserOwnerWord, isBlankPage, showsLocalWindow } from '../computerMode';
 import { paneStatus } from '../browserPanel';
 import { ModernAvatar } from './ModernAvatar';
+import { BrowserOutageBlock, useOutageFade } from './BrowserOutage';
+import { isBrowserOutage, outageCopy, useBrowserOutage } from '../browserOutage';
 import { loginMatchesPage } from '../savedPasswords';
 import { PendingLoginPrompt, SavedPasswordsPanel, useSavedPasswords } from './SavedPasswordsPanel';
 import { usePasswordStore } from './PasswordStorePanel';
@@ -571,6 +573,14 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
     setWaitBot(null);
   }, [heldElsewhere]);
 
+  // BR-01/BR-06: kwant's own browser stopped answering. kwant brings it back by itself, so the pane says it once,
+  // calmly, after ~10 s (no flicker on a quick reconnect); no red banner, no button, nothing points at Restart.
+  const outageCause = !botBusy && !heldElsewhere && !browserReady && isBrowserOutage(controlError, { local: isLocal });
+  const outage = useBrowserOutage(outageCause, browserReady);
+  const outageFade = useOutageFade(outage.show);
+  // The headline names the browser as the title does ("NewsScout's browser", else "The team's browser")
+  const outageText = outageCopy(whoBrowses, { long: outage.long, raw: controlError });
+
   // The frame the side pane shows is acknowledged once drawn; one image, its source swapped
   const paneFrameId = useRef<number | null>(null);
   // The picture on screen: its <img> load acknowledges it (a held one was acknowledged when it came)
@@ -1050,7 +1060,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               </div>
             )}
 
-            {controlError && !botBusy && !heldElsewhere && (
+            {controlError && !botBusy && !heldElsewhere && !outageCause && (
               <div role="alert" className="px-2.5 py-2 rounded-lg border border-bad/30 bg-bad-soft/40 text-meta text-bad">
                 {controlError}
               </div>
@@ -1164,6 +1174,11 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               ) : 'hold' in panePicture ? (
                 /* The first picture of this view is blank or still being checked: the dark pane, not "Browser idle" */
                 <div data-frame-holding="" aria-hidden="true" className="absolute inset-0" />
+              ) : outageFade.mounted ? (
+                <BrowserOutageBlock bot={whoBrowses ?? teamName} copy={outageText} leaving={outageFade.leaving} className="p-6" />
+              ) : outageCause || (!browserReady && outage.pending) ? (
+                /* Down for under ~10 s (or between two retries): the dark pane, nothing new yet */
+                <div data-outage-waiting="" aria-hidden="true" className="absolute inset-0" />
               ) : (
                 <div className="text-center p-6 text-zinc-500 text-meta">
                   <Globe size={32} className="mx-auto mb-2 opacity-40 text-zinc-500" />
@@ -1322,7 +1337,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           }}
           send={stream.send}
           busy={isInteracting}
-          error={controlError ?? null}
+          error={outageCause ? null : controlError ?? null}
+          outage={outage.show ? outageText : null}
           tapFocus={stream.tapFocus}
           captcha={captchaOpen ? { target: captchaStep?.target ?? null } : null}
           solved={solvedNote}

@@ -46,9 +46,10 @@ const ToastItem: React.FC<{ toast: Toast; onDismiss: (id: number) => void }> = (
         type="button"
         onClick={() => onDismiss(toast.id)}
         aria-label="Dismiss"
-        className="p-0.5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+        // Mira, PR 1 note 3: 32 px to hit at 1440, 44 px on a phone; the negative margin keeps the toast's look.
+        className="kw-focus shrink-0 inline-flex items-center justify-center w-8 h-8 -m-1.5 max-sm:w-11 max-sm:h-11 max-sm:-m-3 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
       >
-        <X size={13} />
+        <X size={14} aria-hidden="true" />
       </button>
     </div>
   );

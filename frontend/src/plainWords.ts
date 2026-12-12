@@ -57,7 +57,8 @@ export function rawOf(err: unknown): { text: string; status?: number } {
     const o = err as { message?: unknown; error?: unknown; status?: unknown };
     const text = (typeof o.message === 'string' ? o.message : typeof o.error === 'string' ? o.error : '').trim();
     // Call sites throw new Error(`HTTP ${res.status}`) with no .status, so read it from the text then.
-    const fromText = /^(?:HTTP\s+)?([45]\d\d)\b/i.exec(text);
+    // Only "HTTP 503" or a bare "503" (F7): "500 files changed" is a sentence, not a status.
+    const fromText = /^(?:HTTP\s+)?([45]\d\d)$/i.exec(text);
     const status = typeof o.status === 'number' ? o.status : fromText ? Number(fromText[1]) : undefined;
     return { text, status };
   }
@@ -74,7 +75,7 @@ function looksRaw(text: string): boolean {
     return true;
   }
   return (
-    /HTTP \d{3}|\b[45]\d\d\b|Execution failed|at [\w.$<>]+ \(|\bstack\b|::|[{}[\]]|errno|ECONN|ENOENT|EACCES|panicked|Traceback|0x[0-9a-f]+/i.test(
+    /HTTP \d{3}|Cannot read|is not a function|is not defined|\bundefined\b|\bnull\b|\b[45]\d\d\b|Execution failed|at [\w.$<>]+ \(|\bstack\b|::|[{}[\]]|errno|ECONN|ENOENT|EACCES|panicked|Traceback|0x[0-9a-f]+/i.test(
       text,
     ) ||
     // starts lower case (a driver string like "database is locked"), or is cut mid-word.
@@ -100,7 +101,8 @@ export function plainError(err: unknown, ctx: PlainContext): PlainError {
   if (/database is locked|database is busy|sqlite_busy/.test(low)) {
     return { kind: 'db-busy', tone: 'bad', head: failed, why: `kwant’s database was busy.${unchanged}`, raw, retry: true };
   }
-  if (/kwant is restarting|restarting|service unavailable/.test(low) || status === 503) {
+  // 502/504 too: a deploy behind a proxy answers 502 while kwant comes back (Iris qa-pr2 F5).
+  if (/kwant is restarting|restarting|service unavailable|bad gateway|gateway time-?out/.test(low) || status === 502 || status === 503 || status === 504) {
     return { kind: 'restarting', tone: 'warn', head: 'kwant is restarting.', why: 'This comes back by itself.', raw, retry: false };
   }
   if (/disk is full|no space left|disk full|enospc/.test(low)) {
@@ -139,4 +141,17 @@ export function plainError(err: unknown, ctx: PlainContext): PlainError {
 /** The headline and reason as one line, for a toast or a chip's title. */
 export function plainLine(p: Pick<PlainError, 'head' | 'why'>): string {
   return p.why ? `${p.head} ${p.why}` : p.head;
+}
+
+/**
+ * A message that didn't go (errors-said-once PX-01/11/13): "Not sent to Pike" + why + "Your text is kept.".
+ * The composer keeps the text, so the words say so; the one action is "Send again" (only when `retry`).
+ */
+export function notSentTo(err: unknown, to: string): PlainError {
+  const kept = 'Your text is kept.';
+  const p = plainError(err, { what: `send to ${to}`, unchanged: kept });
+  if (p.kind === 'restarting') return { ...p, why: `This comes back by itself. ${kept}` };
+  if (p.kind === 'already-answered' || p.kind === 'gone') return p;
+  if (p.kind === 'disk-full') return { ...p, head: `Not sent to ${to}`, why: `The disk kwant runs on is full. ${kept}` };
+  return { ...p, head: `Not sent to ${to}`, why: p.why ?? kept };
 }
