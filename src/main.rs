@@ -45,9 +45,9 @@ pub enum Commands {
     /// the command that fixes each missing part on this platform. Exits 1 if a required part is missing
     Doctor,
 
-    /// Install what kwant needs on this Mac or Linux machine: Laya, a browser and an AI CLI
-    /// (Claude Code unless you pick with --clis). Asks before each part; never runs sudo (it
-    /// prints those commands for you). Safe to run again
+    /// Install what kwant needs on this Mac, Linux or Windows computer: Laya, a browser and an AI
+    /// CLI (Claude Code unless you pick with --clis; the Grok CLI isn't on Windows yet). Asks before
+    /// each part; never runs sudo (it prints those commands for you). Safe to run again
     Setup {
         /// Install without asking
         #[arg(long, short = 'y')]
