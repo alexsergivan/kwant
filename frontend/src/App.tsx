@@ -35,6 +35,7 @@ import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
 import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
 import { liveNamingOrder, namesToFill } from './workingStrip';
+import { WorkingRow, workingRows, cancelTurn, stopAllTargets } from './workingGroup';
 import { doneLines, stepWaitFlags } from './waitingState';
 import { botOf } from './sharedFiles';
 import {
@@ -391,6 +392,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Chat the last send or discussion started in; untagged events (team discussions) go here.
   const streamingContextIdRef = useRef<string | null>(null);
   const [turns, setTurns] = useState<TurnMap>({});
+  // one-ask-one-reply F1: the turns whose row Stop was pressed, until they leave `turns`.
+  const [stoppingTurns, setStoppingTurns] = useState<Set<string>>(() => new Set());
   // Chats where a held reply is being decided ("Team is deciding…"), from decide_updated.
   const [deciding, setDeciding] = useState<DecidingMap>({});
   const turnsRef = useRef(turns);
@@ -4263,6 +4266,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [auditHere?.audit_id, auditHere?.stage, auditHere?.task_title, kwantNames, missionBoard],
   );
+  // one-ask-one-reply F1 (D1): one row per running or queued turn in the open chat, keyed by turn id.
+  const workingHere: WorkingRow[] = workingRows(turns, activity, openCtx, {
+    nameOf: (id) => kwantName(id) ?? 'The bot',
+    awaiting: awaitingTurns,
+    messages,
+  });
+  // A stopped turn leaves `turns`; its "Stopping…" mark goes with it.
+  useEffect(() => {
+    setStoppingTurns((s) => {
+      if (![...s].some((id) => !turns[id])) return s;
+      return new Set([...s].filter((id) => turns[id]));
+    });
+  }, [turns]);
+  const stoppingHere = stoppingTurns.size ? new Set(workingHere.filter((r) => stoppingTurns.has(r.turnId)).map((r) => r.turnId)) : undefined;
   const needsYouByKwant = openStepsByKwant(humanSteps);
   const needsYouToolsByKwant = openStepsByKwant(humanSteps, true);
   const chatQueue = queuedInChat(turns, openCtx);
@@ -4826,6 +4843,25 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (ch) handleSelectChannel(ch);
     else handleSelectKwant(r.kwant);
   };
+  // one-ask-one-reply F1: a row's Stop ends only that turn (the server matches turn_id first); the others keep going.
+  const stopTurn = async (row: WorkingRow) => {
+    setStoppingTurns((s) => new Set(s).add(row.turnId));
+    try {
+      await cancelTurn(row.turnId, (url, init) => fetch(url, init));
+    } catch (err) {
+      setStoppingTurns((s) => {
+        const n = new Set(s);
+        n.delete(row.turnId);
+        return n;
+      });
+      pushToast(`Couldn't stop ${row.name}`, errText(err));
+      return;
+    }
+    void rereadTurns().catch(() => {});
+  };
+  const stopAllHere = () => {
+    for (const r of stopAllTargets(workingHere, stoppingTurns)) void stopTurn(r);
+  };
   const stopRunning = async (r: MonitorRow<Kwant>): Promise<string | void> => {
     const t = r.turn;
     // B2b (Rigel N3): busy with no turn yet means the reply hasn't started, not that it ended
@@ -5340,6 +5376,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           discussionState={isDiscussionActiveHere ? discussionState : { inProgress: false }}
           routingState={isCurrentContextStreaming ? routingState : null}
           onCancelDiscussion={handleCancelDiscussion}
+          working={workingHere}
+          workingStopping={stoppingHere}
+          onStopTurn={stopTurn}
+          onStopAll={stopAllHere}
           teamMembers={currentTeamMembers}
           teamLeadId={currentTeam?.lead_kwant_id ?? null}
           frameworkTeam={currentTeam ? (currentTeam as FrameworkTeam) : null}
