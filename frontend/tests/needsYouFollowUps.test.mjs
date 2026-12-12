@@ -44,17 +44,12 @@ const inboxRow = (d) => d.querySelector('[data-needs-you-row]');
 const pill = (d) => inboxRow(d).querySelector('span.rounded-full');
 const ACTIVE = /bg-accent-soft|bg-zinc-800 text-zinc-100/;
 
-test('(a) Inbox pill: neutral with only rank 3–4 rows (one finished routine run), amber once a real ask waits', () => {
-  for (const attention of [[review], [review, finished], undefined]) {
+// needs-you-one-count R1 replaces the calm pill: the count is only what waits on you, so it is amber whenever it shows.
+test('(a) Inbox pill: the count waiting on you, amber whatever the bots are doing', () => {
+  for (const attention of [[review], [review, finished], undefined, [ask, review], [failed]]) {
     const p = pill(doc({ attention }));
     assert.ok(p, 'the count still shows');
-    assert.equal(p.textContent, '1 new');
-    assert.doesNotMatch(p.getAttribute('class'), /amber|warn/, 'no amber when nothing needs you');
-    assert.match(p.getAttribute('class'), /bg-ink\/10 text-zinc-200/);
-    assert.equal(p.getAttribute('data-inbox-pill'), 'calm');
-  }
-  for (const attention of [[ask, review], [failed]]) {
-    const p = pill(doc({ attention }));
+    assert.equal(p.textContent, '1');
     assert.match(p.getAttribute('class'), /bg-warn-soft text-warn/);
     assert.equal(p.getAttribute('data-inbox-pill'), 'ask');
   }
@@ -66,7 +61,7 @@ const tabBar = (tone, noun) => new DOMParser().parseFromString(`<body>${m.render
 }))}</body>`, 'text/html');
 const tabs = (tone) => tabBar(tone).querySelector('[data-tab="inbox"] [data-tab-badge]');
 
-test('(a) phone: the Inbox tab badge has a neutral tone (not amber) and App picks it by the same rank 1–2 rule', () => {
+test('(a) phone: the tab bar still draws a neutral tone, but App always picks amber for the Needs you count', () => {
   const calm = tabs('neutral');
   assert.equal(calm.getAttribute('data-tone'), 'neutral');
   assert.doesNotMatch(calm.getAttribute('class'), /\bbg-warn\b/);
@@ -76,9 +71,9 @@ test('(a) phone: the Inbox tab badge has a neutral tone (not amber) and App pick
   // Neutral reads "Inbox, 1 new" (Mira, design-check.md fix 1), like the desktop pill; amber keeps "waiting"
   assert.equal(tabBar('neutral', 'new').querySelector('[data-tab="inbox"]').getAttribute('aria-label'), 'Inbox, 1 new');
   assert.equal(tabBar('amber').querySelector('[data-tab="inbox"]').getAttribute('aria-label'), 'Inbox, 1 waiting');
-  assert.match(app, /const inboxAsk = realAskCount\(attention\) > 0;/);
-  // new-look-phone-tabs: the Inbox tab is now Needs you, with the same count and tone rule
-  assert.match(app, /id: 'needs', label: NEEDS_YOU_LABEL[^\n]*badge: inboxCount, badgeTone: inboxAsk \? 'amber' : 'neutral', badgeNoun: inboxAsk \? undefined : 'new' \}/);
+  // needs-you-one-count R1: the Needs you tab shows the one waiting count, amber
+  assert.doesNotMatch(app, /realAskCount/);
+  assert.match(app, /id: 'needs', label: NEEDS_YOU_LABEL[^\n]*badge: inboxCount, badgeTone: 'amber', badgeNoun: 'waiting on you' \}/);
   assert.match(app, /onChat=\{page === 'chat'\}/);
 });
 

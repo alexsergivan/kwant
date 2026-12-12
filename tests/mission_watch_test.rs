@@ -289,8 +289,13 @@ async fn the_person_picks_the_watcher_and_its_report_sends_back_what_doesnt_hold
     let away_waiting = away["waiting"].as_array().unwrap().len() as i64;
     let inbox_waiting_away = items.iter().filter(|i| i["group"] == "waiting_on_you" && i["kind"] != "review").count() as i64;
     assert_eq!(inbox_waiting_away, away_waiting, "{inbox}");
-    let reviews = items.iter().filter(|i| i["kind"] == "review").count() as i64 + i64::from(!inbox["batch"].is_null());
-    assert_eq!(inbox["counts"]["badge"].as_i64().unwrap() - reviews, away["unseen"]["total"].as_i64().unwrap(), "{inbox}");
+    // needs-you-one-count decision A (0.12.6), changed on purpose (was badge minus review rows ==
+    // /api/away's unseen total): Needs you, and the badge with it, is the rows the Needs you list
+    // shows: Waiting on you, Failed or stuck, the recent review rows and the Low-risk card as one
+    let listed = |i: &&Value| i["group"] == "waiting_on_you" || i["group"] == "failed_or_stuck" || (i["group"] == "to_review" && i["older"] != true);
+    let needs_rows = items.iter().filter(listed).count() as i64 + i64::from(!inbox["batch"].is_null());
+    assert_eq!(inbox["counts"]["needs_you"].as_i64().unwrap(), needs_rows, "{inbox}");
+    assert_eq!(inbox["counts"]["badge"], inbox["counts"]["needs_you"], "{inbox}");
     assert_eq!(person(&e, "GET", &base, None).await["watch"]["state"], "dont_hold");
 
     // Off: a check that ends after the watch was removed applies nothing
