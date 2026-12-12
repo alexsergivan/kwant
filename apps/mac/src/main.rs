@@ -562,11 +562,13 @@ fn fix_path() {
 
 /// With NVIDIA's driver on Wayland, a recent WebKitGTK ends the app at start ("Error 71 (Protocol error)
 /// dispatching to Wayland display"). Without the driver's explicit sync it runs, still on the GPU.
-/// Runs before any thread exists, like [`fix_path`]. A value the person set stays.
+/// Runs before any thread exists, like [`fix_path`]. A value the person set stays, and on X11 (no
+/// `WAYLAND_DISPLAY`) nothing is set, so the bots kwant starts there don't inherit it.
 #[cfg(target_os = "linux")]
 fn fix_nvidia_wayland() {
     const VAR: &str = "__NV_DISABLE_EXPLICIT_SYNC";
-    if std::path::Path::new("/proc/driver/nvidia/version").exists() && std::env::var_os(VAR).is_none() {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    if wayland && std::path::Path::new("/proc/driver/nvidia/version").exists() && std::env::var_os(VAR).is_none() {
         std::env::set_var(VAR, "1");
     }
 }
@@ -906,7 +908,40 @@ fn make_window<R: Runtime>(app: &AppHandle<R>, place: &Place, goto: Goto, visibl
             return;
         }
     };
+    #[cfg(target_os = "linux")]
+    media_off_without_gstreamer(&window);
     begin(window, place.clone(), goto);
+}
+
+/// An AppImage without GStreamer's audio output would end WebKitWebProcess (SIGABRT) at the first
+/// sound, video or microphone use, and the window would go blank ([`startup::appimage_can_play_media`]).
+/// There WebKit's media, Web Audio and microphone are turned off before the place loads, and the log
+/// says so: the app keeps working without sound, video or dictation. A .deb or a build from source
+/// uses the system's GStreamer and is left alone.
+#[cfg(target_os = "linux")]
+fn media_off_without_gstreamer<R: Runtime>(window: &WebviewWindow<R>) {
+    let appdir = std::env::var_os("APPIMAGE").and(std::env::var_os("APPDIR")).map(PathBuf::from);
+    if startup::appimage_can_play_media(appdir.as_deref()) {
+        return;
+    }
+    tracing::error!(
+        "this AppImage carries no GStreamer audio output, so sound, video and dictation are off; \
+         an AppImage built with bundleMediaFramework, the .deb or a build from source has them"
+    );
+    let turned_off = window.with_webview(|webview| {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        match WebViewExt::settings(&webview.inner()) {
+            Some(settings) => {
+                settings.set_enable_media(false);
+                settings.set_enable_webaudio(false);
+                settings.set_enable_media_stream(false);
+            }
+            None => tracing::error!("WebKit gave no settings: media stays on and may end the page"),
+        }
+    });
+    if let Err(e) = turned_off {
+        tracing::error!(error = %e, "couldn't turn WebKit's media off: it may end the page");
+    }
 }
 
 /// Waits for the place (This Mac: /api/health on loopback; a server: the native check), then

@@ -102,6 +102,16 @@ sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3
 npx @tauri-apps/cli@2 build --bundles deb,appimage
 ```
 
+On Fedora or openSUSE (`sudo dnf install webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel
+librsvg2-devel patchelf`), tell the AppImage's GStreamer plugin where the 64-bit plugins and the
+helpers are, or it bundles the 32-bit plugins from `/usr/lib` and no `gst-plugin-scanner`, and the
+app turns sound off. `NO_STRIP` because linuxdeploy's `strip` is older than the system's libraries:
+
+```sh
+GSTREAMER_PLUGINS_DIR=/usr/lib64/gstreamer-1.0 GSTREAMER_HELPERS_DIR=/usr/libexec/gstreamer-1.0 NO_STRIP=true \
+  npx @tauri-apps/cli@2 build --bundles appimage
+```
+
 `tauri.linux.conf.json` (merged over `tauri.conf.json` on Linux only) sets the targets, the .deb's
 `Depends` (python3 and python3-venv for the Laya router; Tauri adds WebKitGTK, GTK and the tray
 library itself) and `Recommends` (zenity for the folder picker, xdg-utils for `xdg-open`). The
