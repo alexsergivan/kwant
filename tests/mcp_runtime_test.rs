@@ -427,10 +427,11 @@ async fn claude_cli_gets_mcp_config_without_secrets_in_argv() {
     // claude's own auto mode would approve tools without asking kwnt
     assert!(out.contains("--permission-mode default"), "{out}");
     assert!(out.contains("MODE: 600"), "{out}");
-    assert!(out.contains("TOOL_TIMEOUT: 330000"), "{out}");
+    // The deadline covers the approval wait (300 s) and the slowest server's own limit (30 s) together, plus 30 s
+    assert!(out.contains("TOOL_TIMEOUT: 360000"), "{out}");
     // claude's own idle limit on a tool call is raised with it, so kwnt's 300 s approval timeout
     // ends an unanswered card first (QA F-2)
-    assert!(out.contains("IDLE_TIMEOUT: 330000"), "{out}");
+    assert!(out.contains("IDLE_TIMEOUT: 360000"), "{out}");
     assert!(!out.contains("sk-very-secret") && !out.contains("hdr-secret"), "secrets leaked into argv: {out}");
     assert_eq!(std::fs::read_dir(tmp.path().join("mcp")).unwrap().count(), 0, "config file left behind");
 
@@ -438,6 +439,47 @@ async fn claude_cli_gets_mcp_config_without_secrets_in_argv() {
     let plain = fake_cli_run("claude", None).await;
     assert!(plain.contains("--strict-mcp-config") && !plain.contains("--mcp-config") && !plain.contains("permission-prompt"), "{plain}");
     assert!(plain.contains("--permission-mode default"), "{plain}");
+}
+
+/// `ctx()` with its first server at the longest "Give up after" a server may have (30 min).
+fn slow_ctx(dir: &std::path::Path) -> McpTurnContext {
+    let mut c = ctx(dir, Arc::new(FixedApprover(true)));
+    c.servers[0].timeout_secs = kwnt::mcp::MAX_TIMEOUT_SECS;
+    c
+}
+
+/// A slow server's call first waits for the approval card, then runs for its own limit: claude
+/// must wait for both together (300 + 30 + 1800 s), not only the bigger of the two.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_cli_waits_for_approval_and_a_slow_tool_together() {
+    let tmp = tempdir().unwrap();
+    let out = fake_cli_run("claude", Some(slow_ctx(tmp.path()))).await;
+    assert!(out.contains("TOOL_TIMEOUT: 2130000"), "{out}");
+    assert!(out.contains("IDLE_TIMEOUT: 2130000"), "{out}");
+}
+
+/// The same for codex; the one-time connect wait stays the slowest server's limit plus 15 s.
+#[test]
+fn codex_cli_waits_for_approval_and_a_slow_tool_together() {
+    let tmp = tempdir().unwrap();
+    let plain = kwnt::drivers::cli::codex_mcp_servers(Some(&ctx(tmp.path(), Arc::new(FixedApprover(true)))), &[]);
+    assert!(plain.contains("startup_timeout_sec=45,tool_timeout_sec=360}"), "{plain}");
+    let slow = kwnt::drivers::cli::codex_mcp_servers(Some(&slow_ctx(tmp.path())), &[]);
+    assert!(slow.contains("startup_timeout_sec=1815,tool_timeout_sec=2130}"), "{slow}");
+}
+
+/// The same for grok's gateway entry.
+#[test]
+fn grok_waits_for_approval_and_a_slow_tool_together() {
+    let gateway = |slowest: u64| {
+        let mut config = toml::Table::new();
+        kwnt::drivers::grok::add_gateway(&mut config, "http://127.0.0.1:1/api/mcp/gateway", slowest);
+        let kwnt = &config["mcp_servers"][kwnt::mcp::RESERVED_SERVER_NAME];
+        (kwnt["startup_timeout_sec"].as_integer().unwrap(), kwnt["tool_timeout_sec"].as_integer().unwrap())
+    };
+    assert_eq!(gateway(30), (45, 360));
+    assert_eq!(gateway(1800), (1815, 2130));
 }
 
 /// The servers the fake codex reports for `codex mcp list --json`, one with a quoted name.
@@ -495,7 +537,7 @@ async fn codex_cli_reaches_mcp_only_through_kwnts_gateway() {
         fake_agent_run("codex", Some(ctx(tmp.path(), Arc::new(FixedApprover(true)))), Some(USER_SERVERS)).await;
     // The user's own servers are switched off by (quoted) name
     assert!(
-        argv.contains(r#"-c mcp_servers={kwnt={url="http://127.0.0.1:1/api/mcp/gateway",bearer_token_env_var="KWNT_MCP_GATEWAY_TOKEN",default_tools_approval_mode="approve",startup_timeout_sec=45,tool_timeout_sec=330},"userdummy"={enabled=false},"user.dot \"q\""={enabled=false}} "#),
+        argv.contains(r#"-c mcp_servers={kwnt={url="http://127.0.0.1:1/api/mcp/gateway",bearer_token_env_var="KWNT_MCP_GATEWAY_TOKEN",default_tools_approval_mode="approve",startup_timeout_sec=45,tool_timeout_sec=360},"userdummy"={enabled=false},"user.dot \"q\""={enabled=false}} "#),
         "{argv}"
     );
     assert!(argv.contains(r#"-c shell_environment_policy.set.KWNT_MCP_GATEWAY_TOKEN="""#), "token not blanked for codex's shell: {argv}");

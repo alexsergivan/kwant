@@ -319,8 +319,9 @@ pub fn codex_mcp_servers(ctx: Option<&crate::mcp::McpTurnContext>, user_servers:
         let slowest = ctx.servers.iter().map(|s| s.timeout_secs.max(0) as u64).max().unwrap_or(0);
         // The gateway connects to every server on codex's first tools/list
         let startup_secs = (slowest + 15).max(30);
-        // A call may wait for the user's approval; codex must not give up first
-        let tool_secs = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30).max(slowest);
+        // A call first waits for the user's approval, then runs for up to its server's own limit;
+        // codex's deadline covers both together, so it never gives up first
+        let tool_secs = crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + slowest;
         entries.push(format!(
             "{}={{url={},bearer_token_env_var={},default_tools_approval_mode=\"approve\",startup_timeout_sec={},tool_timeout_sec={}}}",
             crate::mcp::RESERVED_SERVER_NAME,
@@ -2003,9 +2004,10 @@ impl Driver for CliDriver {
                                 crate::mcp::RESERVED_SERVER_NAME,
                                 crate::mcp::PERMISSION_TOOL
                             ));
-                            // A tool call may wait for the user's approval; claude must not give up first
+                            // A tool call first waits for the user's approval, then runs for up to its
+                            // server's own limit; claude's deadline covers both together, so it never gives up first
                             let slowest = ctx.servers.iter().map(|s| s.timeout_secs.max(0) as u64).max().unwrap_or(0);
-                            let tool_timeout_ms = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30).max(slowest) * 1000;
+                            let tool_timeout_ms = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + slowest) * 1000;
                             cmd.env("MCP_TOOL_TIMEOUT", tool_timeout_ms.to_string());
                             // claude also gives up on a tool call with no progress for 300 s, which
                             // MCP_TOOL_TIMEOUT doesn't raise: the same limit, so kwnt's own approval
