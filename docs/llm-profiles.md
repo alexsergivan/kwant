@@ -57,6 +57,13 @@ or port. A bot sends about 8,500 tokens with its first message, so give llama-se
 model's `--tool-call-parser`. Port 8000 is also where kwant runs its own router, Laya: when another
 program has it, kwant puts Laya on a free port.
 
+What a model thinks counts in its reply's tokens, so on an API account or your own server a bot at high effort
+gets at least 16,000 (Anthropic, OpenAI, xAI), 20,000 (OpenRouter) or 10,000 (the rest), or its own "max tokens"
+when that is more, or when the model or its context is too small for it. Low effort gets 4,096 at most. kwant
+waits about a minute per 1,200 tokens of that room for a reply from a provider (5 to 30 minutes), and 15 to 60
+minutes for one from your own server, which may have others to answer first. A reply that was all thinking is asked for once more; if
+nothing comes then, the turn fails and says so.
+
 The accounts need database schema version 2; if that change failed at start (see the log),
 creating one answers `503`.
 
