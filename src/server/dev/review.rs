@@ -41,33 +41,134 @@ impl Picked {
 /// nor the author's mission or delegation lead), then the first bot on another engine than the
 /// author's, else the first on auto, else the first.
 pub async fn pick_reviewer(state: &AppState, space_id: &str, author: &Author) -> Option<Picked> {
+    pick_reviewers(state, space_id, author).await.into_iter().next()
+}
+
+/// Every bot that may review a PR by `author`, in the order they are tried (see [`candidates`]).
+pub async fn pick_reviewers(state: &AppState, space_id: &str, author: &Author) -> Vec<Picked> {
     let task = stand_in_task(space_id, author);
     let ranked = crate::server::missions::auditor::ranked(state, &task, true).await;
-    choose(ranked.into_iter().map(|(k, _)| k).collect(), author)
+    candidates(ranked.into_iter().map(|(k, _)| k).collect(), author)
 }
 
 /// The ranked bots' pick (see [`pick_reviewer`]). The author's own bot never reviews.
 pub fn choose(ranked: Vec<Kwant>, author: &Author) -> Option<Picked> {
+    candidates(ranked, author).into_iter().next()
+}
+
+/// The ranked bots that may review, in the order they are tried: those on another engine than
+/// the author's, then those on auto, then those on the author's own engine, each in rank order.
+/// The author's own bot never reviews.
+pub fn candidates(ranked: Vec<Kwant>, author: &Author) -> Vec<Picked> {
     let author_id = author.bot.as_ref().map(|b| b.id.as_str());
     let author_engine = author.bot.as_ref().map(|b| b.engine.trim().to_ascii_lowercase()).filter(|e| !e.is_empty() && e != "auto");
-    let cands: Vec<(Kwant, Option<String>)> = ranked
-        .into_iter()
-        .filter(|k| Some(k.id.as_str()) != author_id)
-        .map(|k| {
-            let engine = crate::router::parse_pin(&k.preferred_model).family;
-            (k, engine)
-        })
-        .collect();
     let other = |e: &Option<String>| match (e, &author_engine) {
         (Some(e), Some(a)) => e != a,
         // A person's PR: any bot is another engine
         (Some(_), None) => true,
         (None, _) => false,
     };
-    let at = cands.iter().position(|(_, e)| other(e)).or_else(|| cands.iter().position(|(_, e)| e.is_none())).or(if cands.is_empty() { None } else { Some(0) })?;
-    let (bot, engine) = cands.into_iter().nth(at)?;
-    let same_engine = matches!((&engine, &author_engine), (Some(e), Some(a)) if e == a);
-    Some(Picked { bot, engine, same_engine })
+    let mut picks: Vec<(u8, Picked)> = ranked
+        .into_iter()
+        .filter(|k| Some(k.id.as_str()) != author_id)
+        .map(|bot| {
+            let engine = crate::router::parse_pin(&bot.preferred_model).family;
+            let same_engine = matches!((&engine, &author_engine), (Some(e), Some(a)) if e == a);
+            let order = if other(&engine) {
+                0
+            } else if engine.is_none() {
+                1
+            } else {
+                2
+            };
+            (order, Picked { bot, engine, same_engine })
+        })
+        .collect();
+    // Stable: rank order within each group
+    picks.sort_by_key(|(o, _)| *o);
+    picks.into_iter().map(|(_, p)| p).collect()
+}
+
+/// How many reviewers a review card tries at most: the first pick and at most 2 more
+/// (review-runs-elsewhere A2), all inside the pre-push check's own time limit.
+pub const REVIEWER_TURNS: usize = 3;
+
+/// `review_tried[].why` for a reviewer whose engine refused a turn with no tools.
+pub const NO_TOOLS_WHY: &str = "its engine can't review with tools off";
+/// `review_tried[].why` for a reviewer whose turn failed some other way.
+pub const DIDNT_FINISH_WHY: &str = "its turn didn't finish";
+/// The card's `review_reason` when the reviewer's turn failed some other way.
+pub const DIDNT_FINISH: &str = "The reviewer's turn didn't finish, so the review couldn't be done.";
+/// The card's `error` when no reviewer here could run the review: kwant's own words, never a
+/// driver's (the full text is only in the log).
+pub const COULDNT_RUN: &str = "No bot in this space could run the review with no tools.";
+
+/// The review card (as `card_for` makes it) on the first of `cands` that can run it (review-runs-elsewhere A2). A reviewer
+/// whose engine refuses a turn with no tools hands it to the next candidate, and any other one
+/// on that engine is passed over; at most [`REVIEWER_TURNS`] reviewers are asked. A reviewer
+/// that answered (with findings or not) or failed some other way ends it: a flaky turn is
+/// retried by the caller, never swapped for another bot. The card names the reviewer used (when
+/// nobody could run it, the last one tried) and lists every reviewer tried, in order, in
+/// `review_tried`: `{id, name, engine, ran, why}`, `why` a fixed phrase of kwant's when `ran` is
+/// false, else null (the shape agreed with Iris's card, impl.md). When nobody could run it, the
+/// card fails with `review_cant_run`, and [`COULDNT_RUN`] as its error and `review_reason`.
+pub(super) async fn card_on_first_that_runs<M: Model>(
+    facts: &DevFacts,
+    cands: &[Picked],
+    model_for: impl FnMut(&Picked) -> M,
+    ticket: Option<&TicketCheck>,
+) -> (&'static str, Value) {
+    let (status, card, _) = card_on_first_that_runs_with_map(facts, cands, model_for, ticket, None).await;
+    (status, card)
+}
+
+/// [`card_on_first_that_runs`] for a repo with a drawn project map (project-map-cards): each
+/// reviewer asked also sees the map ([`card_with_map`]); the proposal is the one from the reviewer
+/// whose turn ended it (`None` when nobody could run it, or without a map).
+pub(super) async fn card_on_first_that_runs_with_map<M: Model>(
+    facts: &DevFacts,
+    cands: &[Picked],
+    mut model_for: impl FnMut(&Picked) -> M,
+    ticket: Option<&TicketCheck>,
+    map: Option<&MapView>,
+) -> (&'static str, Value, Option<Proposal>) {
+    if cands.is_empty() {
+        return card_with_map::<M>(facts, None, None, ticket, map).await;
+    }
+    let mut tried: Vec<Value> = Vec::new();
+    let mut refused_engines: Vec<String> = Vec::new();
+    let mut last = None;
+    let entry = |p: &Picked, why: Option<&str>| json!({"id": p.bot.id, "name": p.bot.name, "engine": p.engine.as_deref().unwrap_or("auto"), "ran": why.is_none(), "why": why});
+    for p in cands {
+        if tried.len() == REVIEWER_TURNS {
+            break;
+        }
+        if p.engine.as_ref().is_some_and(|e| refused_engines.contains(e)) {
+            continue;
+        }
+        let mut model = model_for(p);
+        let (status, mut card, proposal) = card_with_map(facts, Some(p), Some(&mut model), ticket, map).await;
+        let refused = status == FAILED && card["error"].as_str().is_some_and(super::generate::refused_card_turn);
+        if !refused {
+            tried.push(entry(p, (status == FAILED).then_some(DIDNT_FINISH_WHY)));
+            card["review_tried"] = Value::Array(tried);
+            return (status, card, proposal);
+        }
+        tracing::warn!(reviewer = %p.bot.id, "dev: the reviewer couldn't run the review with no tools: {}", card["error"].as_str().unwrap_or(""));
+        tried.push(entry(p, Some(NO_TOOLS_WHY)));
+        if let Some(e) = &p.engine {
+            refused_engines.push(e.clone());
+        }
+        last = Some((status, card));
+    }
+    let Some((status, mut card)) = last else {
+        return card_with_map::<M>(facts, None, None, ticket, map).await;
+    };
+    card["error"] = json!(COULDNT_RUN);
+    card["review_reason"] = json!(COULDNT_RUN);
+    card["review_cant_run"] = json!(true);
+    card["review_tried"] = Value::Array(tried);
+    (status, card, None)
 }
 
 /// The auditor picks for a task; a PR has none, so this stands in: owned by the author's bot, in
@@ -340,13 +441,15 @@ pub(super) async fn card<M: Model>(facts: &DevFacts, picked: Option<&Picked>, mo
 
 /// [`card`], checked against a ticket's brief when the PR works on one (J12): the card also gets
 /// `matches`, "Matches the ticket", with a verdict and one item per done-when line. It is its own
-/// block (api-decisions 17): the intent check and the findings are as for any PR.
+/// block (api-decisions 17): the intent check and the findings are as for any PR. Only tests
+/// call it now: kwant's own callers go through [`card_with_map`] (or the reviewer fallback).
+#[cfg(test)]
 pub(super) async fn card_for<M: Model>(facts: &DevFacts, picked: Option<&Picked>, model: Option<&mut M>, ticket: Option<&TicketCheck>) -> (&'static str, Value) {
     let (status, card, _) = card_with_map(facts, picked, model, ticket, None).await;
     (status, card)
 }
 
-/// [`card_for`] for a repo with a drawn project map (project-map-cards): the reviewer also sees
+/// The review card (as `card_for` makes it) for a repo with a drawn project map (project-map-cards): the reviewer also sees
 /// the map and may name parts and arrows the diff adds or removes, and one sentence when it makes
 /// the map wrong. Their proposal comes back as it is (`None` without a map or an answer); the
 /// caller checks it against the map and puts `touched` on the card.
@@ -578,6 +681,149 @@ mod tests {
         assert_eq!(choose(ranked, &person).unwrap().bot.name, "Pixel");
     }
 
+    // review-runs-elsewhere A2/A3 (Oleks, Dec 7: "this situation is very confusing!"): a reviewer
+    // whose engine can't run a turn with no tools hands the review to the next bot.
+
+    /// What the grok driver said on Oleks's Mac: its own MCP server offered tools.
+    const GROK_STOPPED: &str = "this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply";
+
+    /// A stub per candidate, answering from `replies` by bot id; `asked` lists who got a model.
+    fn stubs<'a>(replies: Vec<(&'static str, Vec<Result<String, String>>)>, asked: &'a std::cell::RefCell<Vec<String>>) -> impl FnMut(&Picked) -> Stub + 'a {
+        let mut replies: std::collections::HashMap<String, Vec<Result<String, String>>> = replies.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        move |p: &Picked| {
+            asked.borrow_mut().push(p.bot.id.clone());
+            let mut m = Stub::new(replies.remove(&p.bot.id).unwrap_or_default());
+            m.bot = p.bot.clone();
+            m
+        }
+    }
+
+    #[test]
+    fn candidates_are_other_engines_then_auto_then_the_same_engine_never_the_author() {
+        let ranked = vec![
+            bot("kw_demo_pixel", "Pixel", "claude"),
+            bot("kw_demo_lin", "Lin", "claude"),
+            bot("kw_demo_juno", "Juno", "auto"),
+            bot("kw_demo_iris", "Iris", "grok"),
+            bot("kw_demo_rigel", "Rigel", "codex"),
+        ];
+        let names: Vec<String> = candidates(ranked.clone(), &author("claude")).into_iter().map(|p| p.bot.name).collect();
+        assert_eq!(names, ["Iris", "Rigel", "Juno", "Lin"]);
+        // `choose` is the first of them, as before
+        assert_eq!(choose(ranked, &author("claude")).unwrap().bot.name, "Iris");
+        assert!(candidates(vec![bot("kw_demo_pixel", "Pixel", "claude")], &author("claude")).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_cant_run_with_no_tools_hands_the_review_to_the_next_bot() {
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        // Iris would answer a second ask: a refusal is never asked again on the same bot
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into()), Ok(GOOD.into())]), ("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked);
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!(status, READY, "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"]);
+        // The reviewer actually used, and who couldn't run and why (short, internal)
+        assert_eq!(c["reviewer"]["name"], "Rigel");
+        assert_eq!(c["fresh_eyes"]["checked"], true);
+        assert_eq!(c["fresh_eyes"]["reviewer_kwant_id"], "kw_demo_rigel");
+        assert_eq!(
+            c["review_tried"],
+            json!([
+                {"id": "kw_demo_iris", "name": "Iris", "engine": "grok", "ran": false, "why": NO_TOOLS_WHY},
+                {"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": true, "why": null}
+            ])
+        );
+        assert!(c.get("review_reason").is_none(), "{c}");
+        assert!(c.get("error").is_none() && c.get("review_cant_run").is_none(), "{c}");
+        assert_eq!(c["findings"][0]["source"], "review");
+        assert!(!c.to_string().contains("honeycomb"), "no driver text on the card: {c}");
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_runs_first_time_is_the_only_one_tried() {
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_iris", "Iris", "grok")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (status, c) = card_on_first_that_runs(&f, &cands, stubs(vec![("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked), None).await;
+        assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")));
+        assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
+        assert_eq!(c["review_tried"], json!([{"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": true, "why": null}]));
+    }
+
+    #[tokio::test]
+    async fn another_bot_on_an_engine_that_refused_is_skipped() {
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_gem", "Gem", "grok"), bot("kw_demo_rigel", "Rigel", "codex")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Ok(GOOD.into())])], &asked);
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")), "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"], "Gem's engine already refused");
+    }
+
+    #[tokio::test]
+    async fn when_no_reviewer_can_run_the_card_says_so_in_kwants_words() {
+        let f = review_facts(303);
+        let ranked = vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_juno", "Juno", "auto"), bot("kw_demo_lin", "Lin", "gemini")];
+        let cands = candidates(ranked, &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let gemini = "this turn must run with no tools, and kwnt can't switch off the gemini CLI's own tools, so it didn't run it";
+        let model_for = stubs(
+            vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Err(gemini.into())]), ("kw_demo_lin", vec![Err(gemini.into())]), ("kw_demo_juno", vec![Err(gemini.into())])],
+            &asked,
+        );
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!(status, FAILED);
+        // At most 2 more reviewers after the first
+        assert_eq!(asked.borrow().len(), REVIEWER_TURNS, "{:?}", asked.borrow());
+        assert_eq!(REVIEWER_TURNS, 3);
+        assert_eq!(c["review_cant_run"], true, "{c}");
+        assert_eq!(c["error"], COULDNT_RUN);
+        assert_eq!(c["review_reason"], COULDNT_RUN);
+        let tried = c["review_tried"].as_array().unwrap();
+        assert_eq!(tried.len(), 3, "{c}");
+        assert!(tried.iter().all(|t| t["ran"] == false && t["why"] == NO_TOOLS_WHY), "{c}");
+        let ids: Vec<&str> = tried.iter().map(|t| t["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, *asked.borrow(), "in the order asked");
+        // The card names the last reviewer tried
+        assert_eq!(c["reviewer"]["id"].as_str(), ids.last().copied(), "{c}");
+        let text = c.to_string();
+        for raw in ["honeycomb", "kwnt stopped", "dropped its reply", "can't switch off", "CLI"] {
+            assert!(!text.contains(raw), "no driver text ({raw}) on the card: {c}");
+        }
+        // The rules still ran
+        assert!(c["risk"]["level"].is_string(), "{c}");
+        assert_eq!(c["fresh_eyes"]["checked"], false);
+    }
+
+    #[tokio::test]
+    async fn a_reviewer_that_errored_is_not_swapped_for_another() {
+        // A flaky turn isn't a refusal: the card fails as before, and the pre-push check's own
+        // one retry handles it
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_iris", "Iris", "grok")], &f.author);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_rigel", vec![Err("engine down".into()), Err("engine down".into())])], &asked);
+        let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+        assert_eq!(status, FAILED);
+        assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
+        assert!(c.get("review_cant_run").is_none(), "{c}");
+        assert!(c["error"].as_str().unwrap().starts_with("Rigel couldn't write the card's text twice in a row"), "{c}");
+        assert_eq!(c["review_tried"], json!([{"id": "kw_demo_rigel", "name": "Rigel", "engine": "codex", "ran": false, "why": DIDNT_FINISH_WHY}]));
+    }
+
+    #[tokio::test]
+    async fn no_candidates_means_rules_only_as_before() {
+        let f = review_facts(290);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (status, c) = card_on_first_that_runs(&f, &[], stubs(vec![], &asked), None).await;
+        assert_eq!(status, READY);
+        assert_eq!(c["note"], NO_REVIEWER);
+        assert!(asked.borrow().is_empty());
+    }
+
     #[test]
     fn the_engine_comes_from_the_bots_pinned_model() {
         let p = choose(vec![bot("kw_demo_rigel", "Rigel", "codex/gpt-5.5")], &author("claude")).unwrap();
@@ -737,6 +983,29 @@ mod tests {
         let (_, _, proposal) = card_with_map(&f, Some(&picked), Some(&mut m), None, None).await;
         assert_eq!(proposal, None);
         assert!(!m.prompts[0].contains("<map>"));
+    }
+
+    #[tokio::test]
+    async fn with_a_map_the_bot_the_review_is_handed_to_sees_it_too() {
+        // review-runs-elsewhere A2 meets project-map-cards: the map goes to every reviewer asked,
+        // and the proposal is the one from the reviewer whose turn made the card
+        let f = review_facts(303);
+        let view = crate::server::dev::map::cards::tests::view();
+        let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex")], &f.author);
+        let reply = GOOD.trim_end_matches('}').to_string() + r#", "map": {"disagrees": "Risk rules now call GitHub."}}"#;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Ok(reply)])], &asked);
+        let (status, c, proposal) = card_on_first_that_runs_with_map(&f, &cands, model_for, None, Some(&view)).await;
+        assert_eq!((status, c["reviewer"]["name"].as_str()), (READY, Some("Rigel")), "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"]);
+        assert_eq!(proposal.expect("Rigel's proposal").disagrees.as_deref(), Some("Risk rules now call GitHub."));
+
+        // Nobody could run it: the card says so and there is no proposal
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Err(GROK_STOPPED.into())])], &asked);
+        let (status, c, proposal) = card_on_first_that_runs_with_map(&f, &cands, model_for, None, Some(&view)).await;
+        assert_eq!((status, c["review_cant_run"].as_bool()), (FAILED, Some(true)), "{c}");
+        assert_eq!(proposal, None);
     }
 
     #[tokio::test]

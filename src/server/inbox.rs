@@ -31,7 +31,7 @@ use super::spaces::Scope;
 use super::AppState;
 use crate::db::checkpoints::Checkpoint;
 use crate::db::dev_mode::DevCardRow;
-use crate::db::dev_prepush::{PrepushRow, BLOCKED, NEEDS_YOU_TRIES, PREPUSH_FAILED};
+use crate::db::dev_prepush::PrepushRow;
 use crate::db::missions::{Evidence, OpenCard, OutcomeCheck, Task, TaskEvent};
 use crate::db::spaces::SpaceId;
 use crate::db::verifier::TaskVerdict;
@@ -845,10 +845,10 @@ fn review_since(task: &Task, events: &[TaskEvent]) -> DateTime<Utc> {
     events.iter().rev().find(|e| e.to_state.as_deref() == Some("review")).map(|e| e.created_at).unwrap_or(task.updated_at)
 }
 
-/// The pre-push cards that need the person: blocked or failed [`NEEDS_YOU_TRIES`] times in a row
-/// (the Inbox badge's `prepush_needs_you`).
+/// The pre-push cards that need the person, by the one rule in [`super::dev::prepush::needs_you`]
+/// (the Inbox badge's `prepush_needs_you`, and each space's needs-you count).
 pub fn prepush_needs_you(cards: &[PrepushRow]) -> i64 {
-    cards.iter().filter(|c| (c.status == BLOCKED || c.status == PREPUSH_FAILED) && c.tries >= NEEDS_YOU_TRIES).count() as i64
+    cards.iter().filter(|c| super::dev::prepush::needs_you(c)).count() as i64
 }
 
 // ---- space-needs-you-count: Waiting on you, counted per space ----
