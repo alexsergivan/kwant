@@ -102,7 +102,7 @@ import { ManageTeamModal } from './components/ManageTeamModal';
 import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
 import { showToast, type ToastTone } from './toastStore';
-import { plainError, type PlainContext } from './plainWords';
+import { notSentTo, plainError, type PlainContext, type PlainError } from './plainWords';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
 import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
@@ -361,6 +361,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [messagesError, setMessagesError] = useState<string | null>(null);
+  /** errors-said-once PX-01: the open chat's last send that didn't go; shown once, right above the composer. */
+  const [sendFail, setSendFail] = useState<{ ctx: string; error: PlainError } | null>(null);
   /** The chat whose messages have finished loading at least once since it opened (What's new waits for it). */
   const [messagesLoadedFor, setMessagesLoadedFor] = useState<string | null>(null);
   // The open thread of the selected bot; null for its direct chat (and for channels).
@@ -2370,6 +2372,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     }
     const speakerName = !isTargetChannel ? (currentKwant?.name || 'Bot') : chatTitle;
+    // PX-01: a new send clears this chat's "Not sent" line; a failure below sets it again.
+    setSendFail((f) => (f?.ctx === targetId ? null : f));
 
     if (!threadId) {
       discussionInProgressRef.current = false;
@@ -2435,7 +2439,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         } catch {
           // no JSON body
         }
-        throw new Error(message);
+        // QA F3: keep the status with the body's words, so a 401 "unauthorized" still reads as the access token.
+        throw Object.assign(new Error(message), { status: res.status });
       }
       const reply = await res.json().catch(() => null);
       // Paused while this was on its way (the list caught up since): drop the working state it started
@@ -2466,7 +2471,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const rest = (messagesCacheRef.current[targetId] || []).filter((m) => m.id !== tempId);
       messagesCacheRef.current[targetId] = rest;
       if (openCtxRef.current === targetId) setMessages(rest);
-      if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');
+      // PX-01: while this chat's composer is on screen, the composer keeps the text and says "Not sent to Pike"
+      // right above it, once. A toast only when the person has moved to another chat.
+      // IR-03 (#1838): a quiet send (the card's own Send again) says it on the card, so neither the line nor a toast.
+      if (openCtxRef.current === targetId) {
+        if (!opts.quiet) {
+          const failed = notSentTo(err, speakerName);
+          if (failed.raw) console.warn('[send]', failed.raw);
+          setSendFail({ ctx: targetId, error: failed });
+        }
+      } else {
+        if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');
+      }
       if (turnsIn(turnsRef.current, targetId).length === 0) clearLive(targetId);
       if (streamingContextIdRef.current === targetId) {
         setRoutingState(null);
@@ -5268,6 +5284,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         <ChatView
           spaceId={space.id}
           cardLines={teamCardLines}
+          sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
+          onDismissSendFail={() => setSendFail(null)}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
           heldNotes={heldNotes}
