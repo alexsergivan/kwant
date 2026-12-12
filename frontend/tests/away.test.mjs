@@ -158,8 +158,10 @@ test('sidebar entry shows the unseen badge only when there is something new', ()
   const withNew = ui.sidebar({ ...base, inboxCount: 7 });
   assert.match(withNew, /data-needs-you-row/, 'new-look-shell B1: the Inbox row is the Needs you row');
   assert.doesNotMatch(withNew, /While you were away/);
-  assert.match(withNew, />7<span class="sr-only"> new<\/span>/);
-  assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /sr-only"> new/);
+  // needs-you-one-count R1: the pill is the waiting count; the row's label says it
+  assert.match(withNew, /aria-label="Needs you, 7 waiting on you"/);
+  assert.match(withNew, /data-inbox-pill="ask"[^>]*>7</);
+  assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /data-inbox-pill|waiting on you/);
   assert.match(ui.sidebar({ ...base, inboxCount: 3, inboxActive: true }), /aria-current="page"/);
 });
 

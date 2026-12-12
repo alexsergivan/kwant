@@ -133,7 +133,7 @@ test('queue (E1): Needs you · 2 then Done while you were away · 1, kicker and 
   assert.equal(q('[data-row="r-prices"] [data-unread]').textContent, 'New');
   assert.ok(q('[data-row="ap-1"] [data-unread]'));
   assert.equal(q('[data-row="tj-spring"] [data-unread]'), null, 'a read row has no dot');
-  assert.equal(q('[data-done-footer]').textContent, 'Done items stay here for 7 days.');
+  assert.equal(q('[data-done-footer]').textContent, 'Finished work stays here for 7 days.');
   assert.equal(q('[data-earlier]'), null, 'Earlier this week is gone: the list already holds 7 days');
   root.unmount();
 });

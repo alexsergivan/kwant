@@ -271,14 +271,15 @@ test('team rollup: its own second line, a tone per part, the full text in its ti
   assert.equal(r.textContent, '1 needs you ·1 stuck ·1 finished ·1 working', 'B2b (Rigel N5): the dot ends the part before it; the gap stands in for the space after it');
   assert.ok([...r.children].every((c) => !c.textContent.startsWith('·')), 'a wrapped line never starts with "·"');
   assert.equal(r.getAttribute('title'), '1 needs you · 1 stuck · 1 finished · 1 working');
-  assert.equal(r.getAttribute('aria-hidden'), 'true');
+  // team-needs-you-lands: only "1 needs you" is a control (it opens Pike's ask); the other words stay hidden
+  for (const s of r.querySelectorAll('span[data-rollup-part]')) assert.equal(s.getAttribute('aria-hidden'), 'true');
   assert.match(r.getAttribute('class'), /basis-full/, 'its own line under the name');
   // Mira M2: it wraps between parts instead of cutting off; a part never breaks inside
   assert.doesNotMatch(r.getAttribute('class'), /truncate/);
   assert.match(r.getAttribute('class'), /\bflex flex-wrap gap-x-1\b/);
   assert.deepEqual([...r.children].map((c) => c.getAttribute('class')), ['whitespace-nowrap', 'whitespace-nowrap', 'whitespace-nowrap', 'whitespace-nowrap']);
   const tone = (k) => r.querySelector(`[data-rollup-part="${k}"]`).getAttribute('class');
-  assert.equal(tone('needs'), 'text-warn');
+  assert.equal(tone('needs').split(' ')[0], 'text-warn');
   assert.equal(tone('stuck'), 'text-bad');
   assert.equal(tone('finished'), 'text-zinc-400');
   assert.equal(tone('working'), 'text-zinc-400');

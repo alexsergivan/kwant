@@ -9,6 +9,8 @@ import { useKwantMood } from './AvatarMood';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import type { ChatMessage } from './ChatView';
 import { useEscapeLayer } from '../escape';
+import { Message } from './Message';
+import { notSentTo, type PlainError } from '../plainWords';
 import {
   type GuideInfo,
   type GuideScreen,
@@ -412,7 +414,8 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   const [msgs, setMsgs] = useState<ChatMessage[] | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // PX-11: a failed send keeps the text and says so once, with one "Send again".
+  const [error, setError] = useState<PlainError | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const refresh = useCallback(() => loadPipMessages(id).then(setMsgs), [id]);
   // Pip's turns change its mood; each change can mean a new answer.
@@ -445,8 +448,8 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
       if (!res.ok) throw new Error(String(res.status));
       setText('');
       await refresh();
-    } catch {
-      setError("Couldn't send that. Try again.");
+    } catch (err) {
+      setError(notSentTo(err, 'Pip'));
     } finally {
       setSending(false);
     }
@@ -506,7 +509,17 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
           void send(text);
         }}
       >
-        {error && <p role="alert" className="mb-1.5 text-meta text-bad">{error}</p>}
+        {error && (
+          <Message
+            tone={error.tone}
+            problem="pip-send"
+            head={error.head}
+            why={error.why}
+            details={error.raw}
+            className="mb-2"
+            action={error.retry ? { label: 'Send again', busy: sending, busyLabel: 'Sending…', onClick: () => void send(text) } : undefined}
+          />
+        )}
         <div className="flex items-center gap-2 rounded-[12px] border border-hairline-strong bg-surface-main pl-3 pr-1.5 focus-within:border-sky-700">
           <input
             ref={fieldRef}

@@ -158,8 +158,9 @@ async fn a_posted_pocket_shows_once_in_done_with_its_winner_and_source() {
     assert_eq!(i["link"]["direct_kwant_id"], json!(k.id), "opens the chat with the results post: {i}");
     assert!(!i.to_string().contains("Zyxqv"), "names and scores only: {i}");
 
-    // Counted like every other Done item, on both badges
-    assert_eq!(body["counts"]["badge"].as_i64().unwrap(), before + 1);
+    // needs-you-one-count R1, changed on purpose (was before + 1): a finished pocket is Done
+    // work, so the Inbox badge (Needs you) doesn't move; /api/away still counts it unseen
+    assert_eq!(body["counts"]["badge"].as_i64().unwrap(), before);
     let (_, away_body) = send(&t.main, "GET", "/api/away").await;
     assert_eq!(away_body["unseen"]["pockets"], json!(1));
     let total = away_body["unseen"]["total"].as_i64().unwrap();
@@ -172,7 +173,7 @@ async fn a_posted_pocket_shows_once_in_done_with_its_winner_and_source() {
     let items = pockets(&body);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["unread"], json!(false));
-    assert_eq!(body["counts"]["badge"].as_i64().unwrap(), before, "seen items aren't counted");
+    assert_eq!(body["counts"]["badge"].as_i64().unwrap(), before, "seen or not, Done isn't counted");
     let (_, away_body) = send(&t.main, "GET", "/api/away").await;
     assert_eq!(away_body["unseen"]["pockets"], json!(0));
 }
