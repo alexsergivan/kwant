@@ -238,7 +238,7 @@ async fn the_space_key_transcribes_and_nothing_is_stored() {
     let audio: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     let (code, v) = call(&app, audio_post(DEF, "?lang=DE", "audio/webm;codecs=opus", audio)).await;
     assert_eq!(code, StatusCode::OK, "{v}");
-    assert_eq!(v, json!({"text": "hello from sk-space via gpt-4o-mini-transcribe", "source": "openai"}));
+    assert_eq!(v, json!({"text": "hello from sk-space via gpt-4o-mini-transcribe", "lang": "de", "source": "openai"}));
     assert_eq!(
         calls_with("sk-space"),
         vec![("sk-space".into(), "gpt-4o-mini-transcribe".into(), Some("de".into()), "audio.webm".into(), 300_000)],
@@ -688,7 +688,20 @@ async fn dictation_on_this_computer_beats_the_key_until_it_is_removed() {
     let before = files(tmp.path());
     let (code, v) = call(&app, audio_post(DEF, "?lang=IT", "audio/wav", vec![1; 300_000])).await;
     assert_eq!(code, StatusCode::OK, "{v}");
-    assert_eq!(v, json!({"text": "got 300000 bytes -l it -nt -np -sns -otxt -f -", "source": "local"}));
+    // The language the person chose holds for any length: Whisper told another one would translate
+    assert_eq!(v, json!({"text": "got 300000 bytes -l it -mc 0 -sns -otxt -f -", "lang": "it", "source": "local"}));
+    // No language: Whisper listens for it, and says which it heard, for the rest of the recording
+    fake_whisper(tmp.path(), r#"cat >/dev/null; echo 'whisper_full_with_state: auto-detected language: de (p = 0.97)' >&2; echo ' Guten Tag.'"#);
+    let (_, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 300_000])).await;
+    assert_eq!(v, json!({"text": "Guten Tag.", "lang": "de", "source": "local"}));
+    // Heard as Chinese: asked again in Chinese, with the prompt for simplified characters
+    fake_whisper(tmp.path(), r#"cat >/dev/null; case " $* " in *" -l zh "*) echo " $*";; *) echo 'auto-detected language: zh (p = 0.9)' >&2; echo ' 繁體';; esac"#);
+    let (_, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 10])).await;
+    assert!(v["text"].as_str().unwrap().contains(&format!("--prompt {}", kwnt::whisper::ZH_PROMPT)), "{v}");
+    assert_eq!(v["lang"], "zh");
+    fake_whisper(tmp.path(), r#"n=$(wc -c); echo; echo "  got $n bytes "; shift 2; echo " $*""#);
+    let (_, v) = call(&app, audio_post(DEF, "?lang=IT", "audio/wav", vec![1; 10])).await;
+    assert!(v["text"].as_str().unwrap().contains("-l it"), "{v}");
     // whisper.cpp stops on a code it doesn't know, such as a Norwegian browser's nb
     let (_, v) = call(&app, audio_post(DEF, "?lang=nb", "audio/wav", vec![1; 10])).await;
     assert!(v["text"].as_str().unwrap().contains("-l auto"), "{v}");
@@ -702,6 +715,22 @@ async fn dictation_on_this_computer_beats_the_key_until_it_is_removed() {
     fake_whisper(tmp.path(), r#"cat >/dev/null; case " $* " in *" -otxt "*) printf ' Ask not what your country can do for you.\n';; esac"#);
     let (code, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 300_000])).await;
     assert_eq!((code, v["text"].clone()), (StatusCode::OK, json!("Ask not what your country can do for you.")), "{v}");
+
+    // With the VAD model there it is asked for a voice first, and a noise's "..." is no text
+    let vad = kwnt::whisper::vad(tmp.path());
+    std::fs::write(&vad, b"vad").unwrap();
+    fake_whisper(tmp.path(), r#"cat >/dev/null; echo "$*""#);
+    let (_, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 10])).await;
+    let asked = format!("--vad -vm {} -vsd 1000 -vp 1000 -m ", vad.display());
+    assert!(v["text"].as_str().unwrap().starts_with(&asked), "{v}");
+    // An older whisper-cli doesn't know --vad: it says so on stderr, exits 0 and prints nothing.
+    // The recording is sent again without the VAD, so the words still come through
+    fake_whisper(tmp.path(), r#"cat >/dev/null; case " $* " in *" --vad "*) echo 'error: unknown argument: --vad' >&2; exit 0;; esac; echo ' Hello there.'"#);
+    let (code, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 10])).await;
+    assert_eq!((code, v["text"].clone()), (StatusCode::OK, json!("Hello there.")), "{v}");
+    fake_whisper(tmp.path(), "cat >/dev/null; echo ' ...'");
+    let (code, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 10])).await;
+    assert_eq!((code, v["text"].clone()), (StatusCode::OK, json!("")), "{v}");
 
     fake_whisper(tmp.path(), "echo 'no such thing' >&2; exit 3");
     let (code, v) = call(&app, audio_post(DEF, "", "audio/wav", vec![1; 300_000])).await;

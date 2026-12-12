@@ -11,7 +11,7 @@ export interface Availability {
 
 /** The answer to a recording: the words, or the server's refusal as it sent it. */
 export type TranscribeResult =
-  | { ok: true; text: string }
+  | { ok: true; text: string; lang: string | null }
   | { ok: false; status: number; code: string | null; error: string; why?: string | null };
 
 /** A network failure (status 0): nothing came back from kwant. */
@@ -147,7 +147,7 @@ export async function transcribe(spaceId: string, blob: Blob, lang: string | nul
   } catch {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   }
-  if (res.ok && body && typeof body.text === 'string') return { ok: true, text: body.text };
+  if (res.ok && body && typeof body.text === 'string') return { ok: true, text: body.text, lang: typeof body.lang === 'string' ? body.lang : null };
   const error = body && typeof body.error === 'string' && body.error.trim() ? body.error : res.ok ? 'The answer couldn’t be read.' : `Dictation failed (${res.status}).`;
   return {
     ok: false,
@@ -229,10 +229,58 @@ export function wordsLabel(n: number): string {
   return n === 1 ? '1 word' : `${n.toLocaleString('en-US')} words`;
 }
 
-/** The browser's language as a two-letter hint, or null. */
-export function langHint(navigatorLanguage: string | null | undefined): string | null {
-  const l = (navigatorLanguage ?? '').slice(0, 2).toLowerCase();
-  return /^[a-z]{2}$/.test(l) ? l : null;
+/**
+ * The languages dictation offers. Whisper writes what is said in the language it is said in; told
+ * another language, it translates. So kwant gives it only the person's choice, or the language it heard
+ * earlier in the same recording, never the browser's.
+ */
+export const DICTATION_LANGS: readonly (readonly [code: string, name: string])[] = [
+  ['auto', 'Detect it'],
+  ['en', 'English'],
+  ['de', 'Deutsch'],
+  ['fr', 'Français'],
+  ['es', 'Español'],
+  ['it', 'Italiano'],
+  ['ru', 'Русский'],
+  ['pl', 'Polski'],
+  ['pt', 'Português'],
+  ['nl', 'Nederlands'],
+  ['zh', '简体中文'],
+  ['ja', '日本語'],
+];
+const LANG_KEY = 'kwnt:dictation-lang';
+
+/** The language chosen for dictation in this browser, or null to detect it. */
+export function dictationLang(): string | null {
+  try {
+    const l = localStorage.getItem(LANG_KEY);
+    return l && l !== 'auto' && DICTATION_LANGS.some(([c]) => c === l) ? l : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setDictationLang(code: string): void {
+  try {
+    if (code === 'auto') localStorage.removeItem(LANG_KEY);
+    else localStorage.setItem(LANG_KEY, code);
+  } catch {
+    // private mode: the choice lasts this page only
+  }
+}
+
+/** A piece of at least 3 seconds (16 kHz mono 16-bit WAV): the language heard in it holds for the rest of the recording. */
+export const LANG_LOCK_BYTES = 3 * 32000;
+
+/** Under this, Whisper often guesses the language wrong (German heard as Turkish), so a recording
+ * with no language chosen or heard goes with the browser's. Longer ones are left to Whisper, which
+ * hears them right: the browser's language there turned speech in another one into a translation. */
+export const SHORT_SECONDS = 4;
+
+/** The browser's language, when dictation offers it ("de-AT" is "de"), else null. */
+export function browserLang(langs: readonly string[] = navigator.languages ?? [navigator.language]): string | null {
+  const code = (langs[0] ?? '').split('-')[0].toLowerCase();
+  return code !== 'auto' && DICTATION_LANGS.some(([c]) => c === code) ? code : null;
 }
 
 /** What to say when the browser refuses the microphone (design §7), by the error's `name`. */
