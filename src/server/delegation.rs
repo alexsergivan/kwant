@@ -1542,6 +1542,7 @@ async fn continue_lead(
     let beside_running = lead_turn_runs(state, batch.iter().chain([d]));
     let mut opts = TurnOpts::default();
     opts.beside_running = beside_running;
+    opts.lead_resume = true;
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let before = super::keep_going::snapshot(state, &context, &lead).await;
     let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
