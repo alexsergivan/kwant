@@ -404,6 +404,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Away P1a: only the person moves a space in, out or back, or deletes a half copy; the
         // archive, finish and back routes are this computer only on top of that
         ["", "api", "spaces", "move", ..] | ["", "api", "spaces", _, "move", ..] => true,
+        // Away P1b: the servers this Mac signed in to hold the person's sessions there
+        ["", "api", "move", "servers", ..] => true,
         // Connected coding agents (0.7.4): only the person creates, lists and revokes their tokens
         ["", "api", "agent-connections", ..] => true,
         // Loose ends read the person's mail: bots never see or change them
@@ -1078,6 +1080,14 @@ mod tests {
         assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
         assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
         assert!(person_only(&del, "/api/spaces/spc_a/move"));
+        assert!(person_only(&get, "/api/move/servers"));
+        assert!(person_only(&post, "/api/move/servers"));
+        assert!(person_only(&del, "/api/move/servers/srv_a"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/preview"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/start"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/now"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/stop"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/status"));
         assert!(!person_only(&get, "/api/spaces/spc_a"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));

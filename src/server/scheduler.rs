@@ -1310,11 +1310,16 @@ fn missed_plan(schedule: &Schedule, first: DateTime<Utc>, now: DateTime<Utc>, ne
 /// Moves every missed or unset next run to its first slot after `now`. A dated routine missed
 /// while kwnt was down runs once now, or gets one skipped History row saying why it didn't
 /// ([`missed_plan`]); interval routines and archived spaces' routines just move on, as before.
+/// A space moved to another kwant (or held by a move job) is left as it is, as [`tick`] leaves
+/// it: its routines run where it went, and moving it back drops the slots that passed meanwhile.
 pub async fn reschedule_all(state: &AppState, now: DateTime<Utc>) {
     let mut routines = Vec::new();
     for space in state.db.list_spaces().await.unwrap_or_default() {
         let archived = space.archived_at.is_some();
         let space = crate::db::spaces::SpaceId::new(&space.id);
+        if state.db.space_moved_to(&space).await.ok().flatten().is_some() {
+            continue;
+        }
         routines.extend(state.db.list_routines(&space).await.unwrap_or_default().into_iter().map(|r| (r, archived)));
     }
     // A slot still ahead is kept: recomputing it would push interval routines back on every restart
