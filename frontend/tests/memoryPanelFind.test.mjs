@@ -19,6 +19,7 @@ const m = await loadBundled(`
   export { createRoot } from 'react-dom/client';
   export { flushSync } from 'react-dom';
   export { MemoryPanel } from './src/components/MemoryPanel';
+  export { emitContinuity } from './src/continuity';
 `);
 const h = m.React.createElement;
 const settle = (ms = 10) => new Promise((r) => setTimeout(r, ms));
@@ -124,4 +125,27 @@ test('the clear button empties the field; 8 notes or fewer: no field', async () 
   const nine = await mount();
   assert.ok(field(nine.host));
   nine.done();
+});
+
+// memory-panel-stale-search (memory-panel-find/qa.md Findings note 1): a search typed at 9 notes must not come back by
+// itself, and hide a new note, after the count drops to 8 (field gone) and climbs back to 9.
+test('a search goes away with the field: back at 9 notes the field is empty and every note shows', async () => {
+  list = notes(9);
+  const { host, done } = await mount();
+  type(field(host), 'number 7');
+  await settle();
+  assert.deepEqual(rows(host), ['Note number 7 about the bakery']);
+  list = notes(8);
+  m.emitContinuity({ type: 'memory_changed', data: { kwant_id: 'k1' } });
+  await settle(30);
+  assert.equal(field(host), null, '8 notes: no field');
+  assert.equal(rows(host).length, 8);
+  list = [...notes(8), { id: 'm99', text: 'Oven repair on Friday', source: 'user', pinned: false, created_at: day(29), updated_at: day(29) }];
+  m.emitContinuity({ type: 'memory_changed', data: { kwant_id: 'k1' } });
+  await settle(30);
+  assert.ok(field(host), '9 notes: the field is back');
+  assert.equal(field(host).value, '', 'and empty, not the old search');
+  assert.equal(rows(host).length, 9);
+  assert.ok(rows(host).includes('Oven repair on Friday'), 'the new note shows');
+  done();
 });

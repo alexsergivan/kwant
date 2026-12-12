@@ -94,7 +94,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_MSG, '').replace(RULED_DEPLOY, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MSG, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

@@ -196,13 +196,15 @@ test('IR-03: the message to the bot fails: one card line with one "Send again", 
   assert.equal(line(), null, 'sent: the line goes');
 });
 
-test('IR-03: the card’s chat send is quiet (no "Message not sent." toast) and the error carries the message', () => {
+test('IR-03: the card’s chat send is quiet (no send-failed toast) and the error carries the message', () => {
   const app = src('src/App.tsx');
   const act = app.slice(app.indexOf('const prepushAct = async'), app.indexOf('const prepushRetry ='));
   assert.match(act, /handleSendMessage\(message, \[\], \{ quiet: true \}\)/);
   assert.match(act, /'message_not_sent', message\)/);
   const send = app.slice(app.indexOf('const handleSendMessage = async'), app.indexOf('const handleChangeDecision'));
-  assert.match(send, /if \(!opts\.quiet\) (?:pushToast\('Message not sent\.'|failToast\(err, \{ what: 'send your message' \})/);
+  // main's #1835 says a failed send in plain words (failToast); the card's quiet send still skips it.
+  assert.match(send, /if \(!opts\.quiet\) failToast\(err, \{ what: 'send your message' \}, 'send'\)/);
+  assert.doesNotMatch(send, /^\s*failToast\(err, \{ what: 'send your message' \}/m);
   assert.match(src('src/components/ChatView.tsx'), /quiet\?: boolean/);
   assert.match(app, /onSendAgain=\{/);
 });

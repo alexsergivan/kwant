@@ -122,6 +122,34 @@ test('a network failure says kwant didn’t answer', () => {
   assert.deepEqual([p.tone, p.head, p.why], ['bad', 'Couldn’t send your message.', 'kwant didn’t answer. Check the connection.']);
 });
 
+test('F1: a status that only exists as text ("HTTP 503", as the call sites throw it) still reaches the map', () => {
+  const r = m.plainError(new Error('HTTP 503'), { what: 'send your message' });
+  assert.deepEqual([r.kind, r.tone, r.head, r.retry], ['restarting', 'warn', 'kwant is restarting.', false]);
+  assert.equal(m.plainError(new Error('HTTP 401'), ctx).kind, 'no-access');
+  assert.equal(m.plainError(new Error('HTTP 404'), ctx).kind, 'gone');
+  assert.equal(m.plainError(new Error('HTTP 500'), ctx).kind, 'server-error');
+  assert.equal(m.plainError(Object.assign(new Error('x'), { status: 503 }), ctx).kind, 'restarting');
+});
+
+test('F2: a toast never points at "Show details" (a toast has none); a block still does', () => {
+  const toast = m.plainError(new Error('HTTP 500'), { what: 'send your message', surface: 'toast' });
+  assert.doesNotMatch(m.plainLine(toast), /Show details/);
+  assert.equal(toast.why, 'kwant hit an error.');
+  const block = m.plainError(new Error('HTTP 500'), { what: 'send your message' });
+  assert.match(block.why, /Show details has the log line/);
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /plainError\(err, \{ \.\.\.ctx, surface: 'toast' \}\)/, 'failToast asks for toast words');
+});
+
+test('F3/F4: a code bug or "offline" in a sentence is not the network; a missing tool is not "gone"', () => {
+  assert.notEqual(m.plainError(new TypeError('Cannot read properties of undefined (reading \'id\')'), ctx).kind, 'offline');
+  assert.notEqual(m.plainError(new Error('Pike is offline right now.'), ctx).kind, 'offline');
+  assert.equal(m.plainError(new TypeError('NetworkError when attempting to fetch resource.'), ctx).kind, 'offline');
+  assert.equal(m.plainError(new TypeError('Load failed'), ctx).kind, 'offline');
+  assert.notEqual(m.plainError(new Error('Executable not found in PATH: git'), ctx).kind, 'gone');
+  assert.equal(m.plainError(new Error('Task not found'), ctx).kind, 'gone');
+});
+
 test('PlainMessage: a retry only where the map says one belongs', () => {
   const retry = { label: 'Try again', onClick: () => {} };
   const busy = html(h(m.PlainMessage, { error: m.plainError('database is locked', ctx), retry }));
@@ -145,6 +173,14 @@ test('the same problem key never stacks: it updates the one toast in place', () 
   m.showToast({ title: 'Writer finished a task', tone: 'news' });
   m.showToast({ title: 'Writer finished a task', tone: 'news' });
   assert.equal(m.currentToasts().length, 2, 'without a key, the same words dedupe too');
+  m.clearToasts();
+});
+
+test('F5: without a key, the same words with a different action stay two toasts', () => {
+  m.clearToasts();
+  m.showToast({ title: 'Needs you', detail: 'Approve the plan', tone: 'warn', action: { label: 'Open in Alpha', onClick: () => {} } });
+  m.showToast({ title: 'Needs you', detail: 'Approve the plan', tone: 'warn', action: { label: 'Open in Beta', onClick: () => {} } });
+  assert.deepEqual(m.currentToasts().map((t) => t.action.label), ['Open in Alpha', 'Open in Beta']);
   m.clearToasts();
 });
 

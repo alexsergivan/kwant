@@ -45,6 +45,8 @@ export interface PlainContext {
   unchanged?: string;
   /** For driver failures: "The {check} couldn’t run." Default "check". */
   check?: string;
+  /** Where the words show. A toast has no Show details, so its reason never points there. Default 'block'. */
+  surface?: 'block' | 'toast';
 }
 
 /** The text and HTTP status of anything thrown or returned: an Error (with a `status`), a Response body, a string. */
@@ -53,9 +55,11 @@ export function rawOf(err: unknown): { text: string; status?: number } {
   if (typeof err === 'string') return { text: err.trim() };
   if (typeof err === 'object') {
     const o = err as { message?: unknown; error?: unknown; status?: unknown };
-    const status = typeof o.status === 'number' ? o.status : undefined;
-    const text = typeof o.message === 'string' ? o.message : typeof o.error === 'string' ? o.error : '';
-    return { text: text.trim(), status };
+    const text = (typeof o.message === 'string' ? o.message : typeof o.error === 'string' ? o.error : '').trim();
+    // Call sites throw new Error(`HTTP ${res.status}`) with no .status, so read it from the text then.
+    const fromText = /^(?:HTTP\s+)?([45]\d\d)\b/i.exec(text);
+    const status = typeof o.status === 'number' ? o.status : fromText ? Number(fromText[1]) : undefined;
+    return { text, status };
   }
   return { text: String(err).trim() };
 }
@@ -108,20 +112,22 @@ export function plainError(err: unknown, ctx: PlainContext): PlainError {
   if (/already answered|already resolved|already decided/.test(low) || (status === 409 && /answer|resolv|decid/.test(low))) {
     return { kind: 'already-answered', tone: 'info', head: 'Already answered.', raw, retry: false };
   }
-  if (status === 404 || status === 410 || /no longer exists|not found|is gone/.test(low)) {
+  // Only the thing itself being gone ("Task not found."), not a tool that is missing ("Executable not found in PATH: git").
+  if (status === 404 || status === 410 || /no longer exists|is gone/.test(low) || /^(?:[\w-]+ ){0,2}not found\.?$/i.test(text)) {
     return { kind: 'gone', tone: 'info', head: 'This one is gone.', raw, retry: false };
   }
   if (/^execution failed/i.test(text) || /\bdriver\b/.test(low)) {
     return { kind: 'driver', tone: 'bad', head: `The ${ctx.check ?? 'check'} couldn’t run.`, why: ctx.unchanged ? sentence(ctx.unchanged) : undefined, raw, retry: true };
   }
-  if (/failed to fetch|networkerror|network error|load failed|err_internet|offline/.test(low) || (err instanceof TypeError && !status)) {
+  // Only the browser's own fetch failures; a code bug (TypeError "Cannot read properties…") or "Pike is offline" is not the network.
+  if (/^(?:typeerror: )?(?:failed to fetch|networkerror\b|network error|load failed)|err_internet/.test(low)) {
     return { kind: 'offline', tone: 'bad', head: failed, why: `kwant didn’t answer. Check the connection.${unchanged}`, raw, retry: true };
   }
   if (status === 401 || status === 403) {
     return { kind: 'no-access', tone: 'bad', head: failed, why: `kwant needs your access token again.${unchanged}`, raw, retry: true };
   }
   if ((status !== undefined && status >= 500) || /something went wrong|internal server error|http 5\d\d/.test(low)) {
-    return { kind: 'server-error', tone: 'bad', head: failed, why: `kwant hit an error. Show details has the log line.${unchanged}`, raw, retry: true };
+    return { kind: 'server-error', tone: 'bad', head: failed, why: `kwant hit an error.${ctx.surface === 'toast' ? '' : ' Show details has the log line.'}${unchanged}`, raw, retry: true };
   }
   // Anything else: a server sentence written for people stays as the reason; anything raw goes behind Show details.
   if (text && !looksRaw(text)) {
