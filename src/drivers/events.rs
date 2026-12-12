@@ -436,6 +436,15 @@ pub enum RuntimeEvent {
     /// `status` is then `deleted`); `GET /api/ideas/:id` has the rest.
     #[serde(rename = "idea_updated", alias = "IdeaUpdated")]
     IdeaUpdated { id: String, status: String, space_id: String },
+    /// #1814: the person deleted a bot (`DELETE /api/kwants/:id`, or Undo of a card that made it).
+    /// It carries the bot's space because the bot can no longer be looked up. Every open tab of
+    /// that space drops it from its lists; one with its chat open shows that chat as removed.
+    #[serde(rename = "bot_removed", alias = "BotRemoved")]
+    BotRemoved { space_id: String, kwant_id: String, name: String },
+    /// #1814: a bot's settings were saved (`PUT /api/kwants/:id`), its name perhaps among them;
+    /// open tabs of its space read `GET /api/kwants` again.
+    #[serde(rename = "bot_updated", alias = "BotUpdated")]
+    BotUpdated { space_id: String, kwant_id: String, name: String },
     /// Something the user asked to be told about. `kind` is one of `continuity::NOTIFY_KINDS`
     /// ("turn_finished", "approval_needed", "human_step", …). `body` never holds chat text, tool arguments or secrets,
     /// except a reply's own closing `Blocked:` / `Done:` line (33e) and the bot's one-line description of a

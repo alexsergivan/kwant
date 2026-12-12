@@ -399,6 +399,12 @@ pub async fn update_kwant(
     if covers.is_some() || avoids.is_some() {
         state.db.set_scope(&id, covers.as_deref(), avoids.as_deref()).await.map_err(|e| db_error(&e, ""))?;
     }
+    // #1814: other open tabs of the space show the new name without a reload
+    let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
+        space_id: space.as_str().to_string(),
+        kwant_id: id.clone(),
+        name: payload.base.name.clone(),
+    });
     kwant_view_json(&state, &id).await.map_err(IntoResponse::into_response)
 }
 
@@ -472,6 +478,9 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     state.broker.forget_kwant(&id).await;
     super::passwords::forget_deleted_owners(&state, &[&id]).await;
     state.scheduler_wake.notify_one();
+    // #1814: every open tab of the space drops it, and one with its chat open says it was deleted.
+    // The space rides on the event: the bot can no longer be looked up to place it.
+    let _ = state.event_sender.send(RuntimeEvent::BotRemoved { space_id: space.as_str().to_string(), kwant_id: id.clone(), name: bot.name.clone() });
     tracing::info!(kwant_id = %id, name = %bot.name, "the person deleted a bot");
     let folder = crate::db::spaces::space_data_dir(&state.config.data_dir, &space).join("bot-workspaces").join(&id);
     Json(json!({
@@ -4669,6 +4678,12 @@ pub async fn send_chat(
     if let Err((status, msg)) = super::reactions::check_reply_target(&state, &payload).await {
         return super::reactions::error(status, msg);
     }
+    // #1814: a bot deleted in another tab. Said in plain words, before anything is saved
+    match direct_bot_gone(&state, &payload).await {
+        Ok(false) => {}
+        Ok(true) => return bot_gone_response(),
+        Err(e) => return db_error(&e, ""),
+    }
     let from_person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
     // 22q: a bot's message is saved with the name and id of the bot whose turn token sent it, so
     // its frame names that bot, not the `sender_id` it passed (often "user"). Both save paths
@@ -4690,9 +4705,30 @@ pub async fn send_chat(
     if let Some(r) = super::attachments::too_many_points(&state, &payload.attachment_ids).await {
         return r;
     }
+    let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     match send_chat_inner(state, payload, from_person).await {
         Ok(json) => json.into_response(),
+        // Deleted while this send was on its way (the check above passed)
+        Err(StatusCode::NOT_FOUND) if direct => bot_gone_response(),
         Err(status) => status.into_response(),
+    }
+}
+
+/// What a send to a deleted bot's chat answers (#1814): 404 `bot_removed`, so the app can show
+/// that chat as removed instead of a generic failure.
+pub(crate) const BOT_GONE: &str = "That bot no longer exists in this space.";
+
+fn bot_gone_response() -> axum::response::Response {
+    (StatusCode::NOT_FOUND, Json(json!({"error": BOT_GONE, "code": "bot_removed"}))).into_response()
+}
+
+/// A message for a bot's direct chat (`kwant_id`, no thread) whose bot no longer exists. Without
+/// this, [`chat_space`] fell back to the default space and the person's message was saved with a
+/// dead `direct_kwant_id` before the send failed (#1814).
+async fn direct_bot_gone(state: &AppState, payload: &SendChatPayload) -> Result<bool, DbError> {
+    match (payload.thread_id.as_deref(), payload.kwant_id.as_deref()) {
+        (None, Some(id)) => Ok(state.db.get_kwant(id).await?.is_none()),
+        _ => Ok(false),
     }
 }
 
@@ -4804,6 +4840,10 @@ async fn send_chat_routed(
     let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids).await?;
     if let Some(thread_id) = payload.thread_id.clone() {
         return send_to_thread(state, thread_id, payload, uploads, from_person).await;
+    }
+    // #1814: nothing is saved for a bot that no longer exists
+    if direct_bot_gone(&state, &payload).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
+        return Err(StatusCode::NOT_FOUND);
     }
     // Everything this message can reach (mentions, teams, Laya's candidates) is in its space
     let space = chat_space(&state, &payload).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;

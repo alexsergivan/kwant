@@ -597,6 +597,8 @@ export const hiresApi = {
  * action on a bot that was applied, undone or confirmed, or a hire that was accepted or undone.
  */
 export function changesBots(type: string, data: unknown): boolean {
+  // #1814: a bot deleted or renamed in another tab.
+  if (['bot_removed', 'BotRemoved', 'bot_updated', 'BotUpdated'].includes(type)) return true;
   const d = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
   if (!d) return false;
   const action = (card: BotActionMeta | null) => !!card && card.target_kind === 'bot' && ['applied', 'undone', 'confirmed'].includes(card.status);

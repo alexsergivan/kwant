@@ -133,7 +133,9 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::DevTicketProgress { space_id, .. }
         | E::TelegramPaired { space_id, .. }
         | E::TelegramExpired { space_id }
-        | E::TelegramStatus { space_id } => vec![Owner::Space(space_id.clone())],
+        | E::TelegramStatus { space_id }
+        | E::BotRemoved { space_id, .. }
+        | E::BotUpdated { space_id, .. } => vec![Owner::Space(space_id.clone())],
         E::Notify { space_id, kwant_id, channel_id, .. } => {
             let mut out: Vec<Owner> = space_id.iter().cloned().map(Owner::Space).collect();
             out.extend(contexts([channel_id, &Some(kwant_id.clone())]));
@@ -364,6 +366,8 @@ mod tests {
             E::RecordingUpdated { recording: json!({"id": "rec_1", "space_id": "spc_x", "kwant_id": "k"}) },
             E::TrialEnded { skill_id: s("s"), recording_id: Some(s("rec_1")), bot: s("k"), outcome: s("done") },
             E::IdeaUpdated { id: s("i"), status: s("ready"), space_id: s("spc_x") },
+            E::BotRemoved { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
+            E::BotUpdated { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
             E::Notify {
                 kind: s("x"),
                 kwant_id: s("k"),
@@ -443,6 +447,8 @@ mod tests {
                 | E::TelegramExpired { .. }
                 | E::TelegramStatus { .. }
                 | E::IdeaUpdated { .. }
+                | E::BotRemoved { .. }
+                | E::BotUpdated { .. }
                 | E::Notify { .. } => {}
             }
         }

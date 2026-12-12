@@ -57,6 +57,7 @@ import { ConnectionSuggestionCard } from './components/ConnectionSuggestionCard'
 import { connectSheetFor, type ConnectionSuggestionMeta } from './connectionSuggestions';
 import { Suggestion, SuggestionMeta, applySuggestion, suggestionsApi } from './mcpSuggestions';
 import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestionServerState } from './suggestionServerState';
+import { removedBotOf, sendFoundBotGone, type RemovedBot } from './botRemoved';
 import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionsApi, changesBots, decisionError, hiresApi, parseBotActionMeta } from './botActions';
 import { Reloader, debouncedReload, reloadListsFor } from './liveLists';
 import { BotActionCard, type BotActionDecision } from './components/BotActionCard';
@@ -363,6 +364,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [messagesError, setMessagesError] = useState<string | null>(null);
   /** errors-said-once PX-01: the open chat's last send that didn't go; shown once, right above the composer. */
   const [sendFail, setSendFail] = useState<{ ctx: string; error: PlainError } | null>(null);
+  // deleted-bot-says-so (#1814): bots deleted elsewhere (another tab, the API) while this tab had them, by id.
+  // An open chat with one stays on screen with one calm "Ava was deleted" line and the composer read-only.
+  const [removedBots, setRemovedBots] = useState<Record<string, string>>({});
+  /** A bot deleted somewhere else: out of the lists and its teams; its open chat says so. */
+  const botWentAway = useCallback((id: string, name: string) => {
+    setRemovedBots((prev) => (prev[id] === name ? prev : { ...prev, [id]: name }));
+    setKwants((prev) => (prev.some((k) => k.id === id) ? prev.filter((k) => k.id !== id) : prev));
+    setTeams((prev) => dropBotFromTeams(prev, id));
+  }, []);
   /** The chat whose messages have finished loading at least once since it opened (What's new waits for it). */
   const [messagesLoadedFor, setMessagesLoadedFor] = useState<string | null>(null);
   // The open thread of the selected bot; null for its direct chat (and for channels).
@@ -1083,6 +1093,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           fetch('/api/teams').then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
         if (seq !== rosterSeqRef.current || !Array.isArray(kRes)) return;
+        // #1814: the open bot's chat lost its bot while no event reached this tab (asleep, reconnecting).
+        const openBot = !isChannelRef.current ? kwantsRef.current.find((k) => k.id === selectedIdRef.current) : undefined;
+        if (openBot && !kRes.some((k: Kwant) => k.id === openBot.id)) {
+          setRemovedBots((prev) => ({ ...prev, [openBot.id]: openBot.name }));
+        }
         kwantsLandedRef.current++;
         setKwants(kRes);
         setRosterFresh(true);
@@ -1335,6 +1350,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       if (!rereadDue(last, now, document.visibilityState === 'hidden')) return;
       last = now;
       rereadTurnsRef.current(true).catch(() => undefined);
+      // #1814: a bot deleted in another tab while this one slept.
+      refreshRoster();
     };
     window.addEventListener('focus', onBack);
     document.addEventListener('visibilitychange', onBack);
@@ -1682,6 +1699,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }
         }
         if (affectsAway(event.type)) refreshAwayCount(800);
+        const goneBot = removedBotOf(event.type, event.data);
+        if (goneBot) botWentAway(goneBot.id, goneBot.name);
         if (changesBots(event.type, event.data)) {
           setRosterFresh(false);
           refreshRoster();
@@ -2433,14 +2452,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       });
       if (!res.ok) {
         let message = attachments.length ? sendAttachmentErrorText(res.status) ?? `HTTP ${res.status}` : `HTTP ${res.status}`;
+        let code: string | undefined;
         try {
           const data = await res.json();
           if (typeof data?.error === 'string') message = data.error;
+          if (typeof data?.code === 'string') code = data.code;
         } catch {
           // no JSON body
         }
         // QA F3: keep the status with the body's words, so a 401 "unauthorized" still reads as the access token.
-        throw Object.assign(new Error(message), { status: res.status });
+        // #1814: and the code, so "bot_removed" shows the chat as removed rather than "Not sent".
+        throw Object.assign(new Error(message), { status: res.status, code });
       }
       const reply = await res.json().catch(() => null);
       // Paused while this was on its way (the list caught up since): drop the working state it started
@@ -2471,6 +2493,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const rest = (messagesCacheRef.current[targetId] || []).filter((m) => m.id !== tempId);
       messagesCacheRef.current[targetId] = rest;
       if (openCtxRef.current === targetId) setMessages(rest);
+      // #1814: deleted elsewhere, nothing saved: its chat says so once (text kept, read-only), no "Not sent" on top.
+      const botGone = sendFoundBotGone(err) && !isTargetChannel && !threadId;
+      if (botGone) {
+        botWentAway(targetId, speakerName);
+        refreshRoster(); // the space header's bot count too
+      }
       // PX-01: while this chat's composer is on screen, the composer keeps the text and says "Not sent to Pike"
       // right above it, once. A toast only when the person has moved to another chat.
       // IR-03 (#1838): a quiet send (the card's own Send again) says it on the card, so neither the line nor a toast.
@@ -2478,7 +2506,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (!opts.quiet) {
           const failed = notSentTo(err, speakerName);
           if (failed.raw) console.warn('[send]', failed.raw);
-          setSendFail({ ctx: targetId, error: failed });
+          if (!botGone) setSendFail({ ctx: targetId, error: failed });
         }
       } else {
         if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');
@@ -4023,8 +4051,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // 0.8.1 F3: whose pre-push lines a team chat or channel shows (membership, like approvalsForChat).
   const pointerMemberIds: string[] = currentTeam ? currentTeamMemberIds : openChat?.kind === 'channel' ? openChat.memberIds.filter((id): id is string => !!id) : [];
 
+  // #1814: the open chat's bot was deleted elsewhere.
+  const removedHere: RemovedBot | null =
+    !isChannel && selectedId && !currentKwant && removedBots[selectedId] ? { id: selectedId, name: removedBots[selectedId] } : null;
   const chatTitle = !isChannel
-    ? currentKwant?.name || 'Bot'
+    ? currentKwant?.name || removedHere?.name || 'Bot'
     : currentTeam
     ? `@${currentTeam.name}`
     : currentChannel?.name.startsWith('team-')
@@ -4035,7 +4066,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Pip is the space's guide, not one of "your bots".
   const ownBotCount = withoutGuide(kwants, guide.id).length;
   const chatSubtitle = !isChannel
-    ? currentKwant?.title || 'Kwant bot'
+    ? currentKwant?.title || (removedHere ? 'Deleted' : 'Kwant bot')
     : isGeneral
       ? kwantsFailed
         ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
@@ -5284,6 +5315,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           cardLines={teamCardLines}
           sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
           onDismissSendFail={() => setSendFail(null)}
+          removed={removedHere}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
           heldNotes={heldNotes}

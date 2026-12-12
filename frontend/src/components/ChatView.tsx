@@ -154,6 +154,7 @@ import { useAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
+import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -330,6 +331,8 @@ export interface ChatViewProps {
   /** errors-said-once PX-01: the last send in this chat that didn't go. Shown once, right above the composer. */
   sendFail?: PlainError | null;
   onDismissSendFail?: () => void;
+  /** deleted-bot-says-so (#1814): this bot was deleted (another tab, the API). One calm line, composer read-only. */
+  removed?: RemovedBot | null;
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
   onReact?: (msg: ChatMessage, reaction: Reaction | null) => Promise<ReactResult> | void;
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
@@ -727,6 +730,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendMessage,
   sendFail,
   onDismissSendFail,
+  removed = null,
   onReact,
   onResolveApproval,
   kwants: kwantsProp,
@@ -2025,6 +2029,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   /** Files from the picker, a drop or a paste: checked here, then uploaded right away. */
   const addFiles = (files: File[], extraNotes: string[] = []): string[] => {
+    if (removed) return []; // #1814: a deleted bot's chat takes no files (drop, paste or pick).
     if (!files.length) {
       if (extraNotes.length) setUploadNote(extraNotes.join(' '));
       return [];
@@ -2117,14 +2122,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // Send waits for dictation to finish, like it waits for uploads.
-  const canSend = !dict.busy && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
+  const canSend = !removed && !dict.busy && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
   // The line under the field: too long or a file shows at once; an empty idea only once Enter was tried.
   const ideaLine = (ideaError && ideaError.text === inputVal ? ideaError.line : null) ?? (ideaBlocked && (ideaTried || ideaLength(inputVal) > 0 || uploads.length > 0) ? ideaBlocked : null);
   const stillUploading = uploads.some((u) => u.state === 'uploading');
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (dict.busy) return;
+    // #1814: a deleted bot gets nothing; the text stays in the box.
+    if (removed || dict.busy) return;
     dict.noteSent();
     // A reply in progress doesn't block the next message (it waits its turn); a team discussion does.
     if (ideaMode) {
@@ -2329,12 +2335,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 36d (working-scene/design.md §5): the scene's region goes with the scene, so the end of the turn is said once
   // here: "Quant replied." or, after the composer's Stop, "Quant stopped.". Not on opening another chat.
   const [turnEndSaid, setTurnEndSaid] = useState('');
-  const liveTurnRef = useRef<{ name: string; key: string | undefined } | null>(null);
+  // #1814: "replied." only once a reply is really here (a failed send or a deleted bot ends the live row too).
+  const replyIdNow = useMemo(() => lastReplyId(messages), [messages]);
+  const replyIdRef = useRef(replyIdNow);
+  replyIdRef.current = replyIdNow;
+  const liveTurnRef = useRef<{ name: string; key: string | undefined; replyBefore: string | null } | null>(null);
+  const [replyAwaited, setReplyAwaited] = useState<{ name: string; key: string | undefined; replyBefore: string | null } | null>(null);
   const stopPressedRef = useRef(false);
   useEffect(() => {
     if (isStreaming) {
-      liveTurnRef.current = { name: streamingSpeakerName || title, key: contextKey };
+      liveTurnRef.current = { name: streamingSpeakerName || title, key: contextKey, replyBefore: replyIdRef.current };
       setTurnEndSaid('');
+      setReplyAwaited(null);
       return;
     }
     const was = liveTurnRef.current;
@@ -2342,10 +2354,31 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const stopped = stopPressedRef.current;
     stopPressedRef.current = false;
     if (!was || was.key !== contextKey) return;
-    setTurnEndSaid(`${was.name} ${stopped ? 'stopped' : 'replied'}.`);
+    const replied = !!replyIdRef.current && replyIdRef.current !== was.replyBefore;
+    const words = turnEndWords(was.name, { stopped, replied });
+    if (words) setTurnEndSaid(words);
+    // The saved reply can land a moment after the live row goes: wait for it a little, then say nothing.
+    else setReplyAwaited(was);
+  }, [isStreaming, contextKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!replyAwaited) return;
+    if (replyAwaited.key !== contextKey || removed) {
+      setReplyAwaited(null);
+      return;
+    }
+    if (replyIdNow && replyIdNow !== replyAwaited.replyBefore) {
+      setReplyAwaited(null);
+      setTurnEndSaid(turnEndWords(replyAwaited.name, { stopped: false, replied: true }) ?? '');
+      return;
+    }
+    const id = window.setTimeout(() => setReplyAwaited(null), REPLY_GRACE_MS);
+    return () => window.clearTimeout(id);
+  }, [replyAwaited, replyIdNow, contextKey, removed]);
+  useEffect(() => {
+    if (!turnEndSaid) return;
     const id = window.setTimeout(() => setTurnEndSaid(''), 5000);
     return () => window.clearTimeout(id);
-  }, [isStreaming, contextKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [turnEndSaid]);
 
   // Replies that arrive while the chat is open slide in; the first load and a stream handing over to its saved copy do not
   // `landed`: bot replies that are a stream handing over to its saved copy (Ada's "one bot on screen while it works":
@@ -3213,14 +3246,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const toolPhone = 'w-11 h-11 text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.06] focus-visible:outline-accent-ink';
   // Phone hint row (spec A2): no "@ mention · attach files" on touch, and "Answers:" only where it isn't
   // obvious (channels and team chats, or a direct chat with an @mention typed).
-  const showAnswers = !ideaMode && (!phone || home?.kind !== 'bot' || target.kind === 'mention');
-  const showHintText = hintLineShows({ phone, touch, learned: hintDone });
+  // #1814: a deleted bot's chat has nobody to answer.
+  const showAnswers = !ideaMode && !removed && (!phone || home?.kind !== 'bot' || target.kind === 'mention');
+  const showHintText = !removed && hintLineShows({ phone, touch, learned: hintDone });
   // composer-diet a: the lead's face and name ride in the Answers chip while the team answers (not after an @mention).
   const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
   // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
   const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
+  const removedLine = removed ? removedWords(removed.name, !!inputVal.trim() || uploads.length > 0) : null;
   const placeholder = dict.phase === 'recording' && !inputVal
     ? 'Speak now…'
     : changeFor && replyTo
@@ -3849,7 +3884,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <>
         {/* PX-01/11/13: one line, 8 px above the composer, that keeps the text; never a toast while this is on screen.
             Above the New tag's room: the room is measured from the last box above it, so below it would chase itself. */}
-        {sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
+        {removed ? (
+          <Message
+            tone="info"
+            problem="bot-removed"
+            head={removedLine!.head}
+            why={removedLine!.why}
+            className="max-w-4xl mx-auto mb-2"
+          />
+        ) : sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
           <Message
             tone={sendFail.tone}
             problem="chat-send"
@@ -4005,7 +4048,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }
             }}
             // Phones: "Message {name}" only when it fits on one line, else "Message" (the header names the chat)
-            placeholder={placeholder}
+            placeholder={removed ? `${removed.name} was deleted` : placeholder}
+            readOnly={!!removed}
+            aria-readonly={removed ? true : undefined}
             title="Enter to send, Shift+Enter for a new line, @ to mention"
 
             className={
@@ -4028,7 +4073,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Phone, in use: the tools get their own 44 px row under the text. Elsewhere this wrapper is
               display: contents, so the buttons sit beside the field as before. */}
           <div data-composer-tools className={stacked ? 'basis-full flex items-center h-11' : 'contents'}>
-          {onNewPocketApp ? (
+          {onNewPocketApp && !removed ? (
             <ComposerPlusMenu
               phone={phone}
               toolClass={phone ? toolPhone : toolDesk}
@@ -4042,7 +4087,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            disabled={uploadSlotsLeft(uploads) === 0}
+            disabled={!!removed || uploadSlotsLeft(uploads) === 0}
             title={uploadSlotsLeft(uploads) === 0 ? `Up to ${MAX_ATTACHMENTS} files per message` : ATTACH_TITLE}
             aria-label="Attach files"
             className={`${phone ? toolPhone : toolDesk} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
@@ -4058,7 +4103,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             title="Mention a bot: it answers instead of the default"
             aria-label="Mention a bot"
-            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 transition-colors focus-visible:outline focus-visible:outline-2`}
+            disabled={!!removed}
+            className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
             {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
@@ -4066,7 +4112,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 on the border or over the glyph; --kw-at-lift is how far this button's top is below the field's
                 top (measured; 9 px when on one row). Same hide rules as desktop's tag below. */}
             {phone && !isStreaming && (
-              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
+              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked || removed ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
             )}
           </button>
           {stacked && <span className="flex-1" aria-hidden="true" />}
@@ -4079,7 +4125,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {!phone && !isStreaming && (
             <NewTag
               id="mention"
-              className={`absolute bottom-full mb-1.5 [--kw-cbtn-step:50px] sm:[--kw-cbtn-step:42px] ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`}
+              className={`absolute bottom-full mb-1.5 [--kw-cbtn-step:50px] sm:[--kw-cbtn-step:42px] ${isMentionOpen || removed ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`}
               style={{ right: dict.view === 'hidden' ? 'calc(11px + var(--kw-cbtn-step))' : 'calc(11px + 2 * var(--kw-cbtn-step))' }}
             />
           )}
@@ -4107,7 +4153,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {ideaLength(inputVal).toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
             </span>
           )}
-          <MicButton d={dict} phone={phone} />
+          {!removed && <MicButton d={dict} phone={phone} />}
           {ideaMode ? (
             <button
               type="submit"
