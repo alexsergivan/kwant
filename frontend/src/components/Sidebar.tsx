@@ -23,7 +23,7 @@ import { layaRoutes } from '../channels';
 import { PhoneAppTip } from './PhoneAppTip';
 import { useMoreBelow } from './ScrollRow';
 import { trapFocusTarget } from '../imports';
-import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel } from '../chatsTab';
+import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel, waitingMembers } from '../chatsTab';
 import { askAction, askKind, askLine, isAsk } from '../askHere';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
@@ -481,7 +481,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ] as const)
     : [];
   const directBots = chatsTab && attention ? directIds(kwants, new Set(attention.filter((a) => a.rank < 7).map((a) => a.kwant.id))) : directBotsOld;
-  const inboxAsk = realAskCount(attention) > 0;
   const waitingNames = chatsTab ? (attention ? byRank(1).map((a) => a.kwant) : needsRows.map((r) => kwants.find((k) => k.id === r.kwant_id)!).filter(Boolean)) : [];
   // new-look-shell B1: no pinned copies. A bot's own row in Bots carries its attention line (ranks 1–4: what it
   // asks, what broke, what waits for review, what finished) and opens where that happened, as the copy did.
@@ -876,6 +875,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  // team-needs-you-lands: where a waiting bot's ask opens, the same as its own row's `open` in botRow.
+  const openAttention = (a: AttentionRow<Kwant>) => {
+    if (a.needs && onOpenNeedsYou) return onOpenNeedsYou(a.needs);
+    if (a.review && onOpenReview) return onOpenReview(a.review);
+    if (a.item && onOpenNeedsYou) return onOpenNeedsYou({ kwant_id: a.kwant.id, line: a.line ?? '', item: a.item });
+    onSelectKwant(a.kwant);
+  };
+
   // The same per-rank counts feed the visual rollup (teamRollup) and the team row's accessible name;
   // kept in one place so they can't drift apart.
   const teamCounts = (t: Team) => {
@@ -908,20 +915,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ].filter((x): x is { k: string; text: string; tone: string } => !!x);
     if (!parts.length) return null;
     const full = parts.map((x) => x.text).join(' · ');
+    // team-needs-you-lands: "N needs you" is its own target. It opens the oldest waiting member's ask the way that
+    // member's row does (22i landing: its chat or thread, scrolled to the card, ringed), not the team chat, where
+    // that ask never shows. The others stay on their own rows and in Needs you.
+    const waiting = c.needs ? waitingMembers(attention, memberIdsOf(t)) : [];
+    const first = waiting[0];
+    const needsName = first
+      ? waiting.length === 1
+        ? `${first.kwant.name} needs you: open`
+        : `${waiting.length} need you. Open ${first.kwant.name}, waiting longest`
+      : undefined;
     return (
       <span
         data-team-rollup={t.id}
-        aria-hidden="true"
         title={full}
-        // Above the row's covering button so its title shows on hover; a click still opens the team chat.
+        // Above the row's covering button so its title shows on hover; a click outside "N needs you" still opens
+        // the team chat. Only the needs part is a control; the rest is read by the row's own name.
         onClick={open}
         className="relative cursor-pointer basis-full order-last min-w-0 flex flex-wrap gap-x-1 pl-[42px] pr-1 -mt-0.5 text-meta leading-4 text-zinc-400"
       >
         {parts.map((x, i) => (
           // B2b (Rigel N5): the dot ends the part before it, so a wrapped second line never starts with "·"
           <span key={x.k} className="whitespace-nowrap">
-            <span data-rollup-part={x.k} className={x.tone}>{x.text}</span>
-            {i < parts.length - 1 && <span className="text-zinc-500"> ·</span>}
+            {x.k === 'needs' && first ? (
+              <button
+                type="button"
+                data-rollup-part={x.k}
+                data-rollup-open={first.kwant.id}
+                aria-label={needsName}
+                title={needsName}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  playSfx('click');
+                  openAttention(first);
+                }}
+                // WCAG 2.2 target-size: a 24 px tall box (py-1) handed back with -my-1, so the line doesn't move.
+                className={`${x.tone} relative -my-1 -mx-0.5 py-1 px-0.5 rounded leading-4 hover:underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              >
+                {x.text}
+              </button>
+            ) : (
+              <span data-rollup-part={x.k} className={x.tone} aria-hidden="true">{x.text}</span>
+            )}
+            {i < parts.length - 1 && <span className="text-zinc-500" aria-hidden="true"> ·</span>}
           </span>
         ))}
       </span>
@@ -1246,14 +1282,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onOpenInbox}
             aria-current={inboxActive ? 'page' : undefined}
             className={navRow(inboxActive)}
+            aria-label={inboxCount > 0 ? `${NEEDS_YOU_LABEL}, ${inboxCount} waiting on you` : undefined}
             data-needs-you-row
           >
-            <Hand size={15} className={inboxActive ? 'text-sky-400' : inboxAsk && inboxCount > 0 ? 'text-warn' : 'text-zinc-500'} aria-hidden="true" />
+            <Hand size={15} className={inboxActive ? 'text-sky-400' : inboxCount > 0 ? 'text-warn' : 'text-zinc-500'} aria-hidden="true" />
             <span className="truncate flex-1">{NEEDS_YOU_LABEL}</span>
+            {/* needs-you-one-count R1: the one Needs you number, always amber when shown, nothing at 0. */}
             {inboxCount > 0 && (
-              <span data-inbox-pill={inboxAsk ? 'ask' : 'calm'} className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(inboxAsk)} text-meta font-semibold text-center tabular-nums`}>
+              <span data-inbox-pill="ask" aria-hidden="true" className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(true)} text-meta font-semibold text-center tabular-nums`}>
                 {badgeText(inboxCount)}
-                <span className="sr-only"> new</span>
               </span>
             )}
           </button>
