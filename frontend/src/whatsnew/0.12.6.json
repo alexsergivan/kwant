@@ -1,0 +1,30 @@
+{
+  "version": "0.12.6",
+  "date": "2026-12-12",
+  "highlights": [
+    {
+      "id": "project-map-copy-sweep",
+      "title": "Linked repo copies no longer pile up on disk",
+      "text": "With Dev mode on, kwant deletes its copy of a public repo once no project links it any more, so removed projects give their disk space back.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "While the bot list can't load, the New team dialog says \"Couldn't load bots\" with a Retry button.",
+    "A routine can now start from a webhook: its secret URL starts it and hands the request body to the bot as data, never as orders.",
+    "Error messages now say what went wrong once, in plain words, without stacking the same pop-up or showing raw server text.",
+    "The bot browser now brings itself back when it stops answering, and a restart no longer signs bots out of sites or closes sign-in popups.",
+    "Sidebar buttons are easier to hit, tablets get the bot menu, and screen readers name the message box.",
+    "Stopping an API bot's turn now also tells its tool servers which calls to cancel.",
+    "In Dev mode, file uploads to a server (FTP, scp, rsync, phploy, Deployer) now always ask first on the production card.",
+    "Pocket app guest pages can open inside Telegram as a Mini App once the box names its Telegram bot.",
+    "A new quiz's Ready card in chat no longer says it was deleted before the quiz opens.",
+    "A slow MCP tool that reports progress keeps going past its time limit, up to 30 minutes, instead of failing mid-work.",
+    "A mission criterion is no longer counted as proven by a check that failed or is still running; only a passing check counts.",
+    "The New channel dialog keeps Tab inside it and gives focus back to its button when it closes.",
+    "A money app you make can now tell a cost sent again from a new one, so a phone that resends it doesn't count it twice.",
+    "In Memory, a search you typed no longer comes back by itself and hides a note you just added.",
+    "Plus 7 more fixes: kwant.si's \"New in 0.12.6\" lists them all."
+  ]
+}

@@ -4410,6 +4410,9 @@ async fn run_kwant_turn_inner(
                         declined,
                         home: super::delivery_check::home_steps_in(activity.as_ref(), &home_servers),
                         other_changed: super::delivery_check::other_change_in(activity.as_ref(), &home_servers),
+                        // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
+                        // this turn's future is already large, see #1262 round 6)
+                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref())).await,
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {
@@ -4574,9 +4577,11 @@ async fn run_kwant_turn_inner(
                         use super::delivery_check::Missing;
                         let follow = verdict.missing.contains(&Missing::FollowThrough);
                         let home = verdict.missing.iter().any(|m| matches!(m, Missing::HomeChange | Missing::HomeRead));
+                        // kd4: a claimed deploy no deploy step backs
+                        let deploy = verdict.missing.contains(&Missing::DeployClaim);
                         let label = super::delivery_check::continuation_label(&verdict.missing);
-                        // A plan's misses continue only with that plan; follow-through and the home need none
-                        if plan.is_some() || follow || home {
+                        // A plan's misses continue only with that plan; follow-through, the home and a deploy need none
+                        if plan.is_some() || follow || home || deploy {
                             if let Ok(mut next) = next.lock() {
                                 *next = Some(NextTurn { prompt: prompt.clone(), plan: plan.clone(), label });
                             }
@@ -5966,6 +5971,8 @@ pub struct SettingsResponse {
     pub pocket_make: String,
     /// santa-public: "Made with kwant" on every guest page's `/info`, `on` or `off` (the default).
     pub pocket_made_with: String,
+    /// tg-mini-app: the Telegram bot whose Mini App opens guest pages, or `off` (the default).
+    pub pocket_telegram_bot: String,
     /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
     pub pocket_public_url: String,
     /// Every kit this build has, for the Settings control.
@@ -6039,6 +6046,9 @@ pub struct SaveSettingsPayload {
     pub pocket_make: Option<String>,
     /// santa-public: `on` or `off` (`crate::pocket::made_with_setting_value`); anything else is refused.
     pub pocket_made_with: Option<String>,
+    /// tg-mini-app: `off` or a Telegram bot username (`crate::pocket::telegram_bot_setting_value`);
+    /// anything else is refused.
+    pub pocket_telegram_bot: Option<String>,
     /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
     /// links); "" removes it. Anything else (http, a path, user info) is refused.
     pub pocket_public_url: Option<String>,
@@ -6117,6 +6127,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         pocket_apps: crate::pocket::stored_setting(&state.db).await,
         pocket_make: if crate::pocket::make_on(&state.db).await { "on" } else { "off" }.into(),
         pocket_made_with: if crate::pocket::made_with_on(&state.db).await { "on" } else { "off" }.into(),
+        pocket_telegram_bot: crate::pocket::telegram_bot(&state.db).await.unwrap_or_else(|| "off".into()),
         pocket_public_url: state
             .db
             .get_setting(crate::pocket::address::PUBLIC_URL_SETTING)
@@ -6223,6 +6234,11 @@ pub async fn save_settings(
         None => None,
     };
     let pocket_made_with = match payload.pocket_made_with.as_deref().map(crate::pocket::made_with_setting_value) {
+        Some(Err(e)) => return bad(e),
+        Some(Ok(v)) => Some(v),
+        None => None,
+    };
+    let pocket_telegram_bot = match payload.pocket_telegram_bot.as_deref().map(crate::pocket::telegram_bot_setting_value) {
         Some(Err(e)) => return bad(e),
         Some(Ok(v)) => Some(v),
         None => None,
@@ -6457,6 +6473,12 @@ pub async fn save_settings(
         if let Err(e) = state.db.set_setting(crate::pocket::MADE_WITH_SETTING, v).await {
             tracing::warn!("pocket apps: saving pocket_made_with failed: {e}");
             return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_made_with" }))));
+        }
+    }
+    if let Some(v) = pocket_telegram_bot {
+        if let Err(e) = state.db.set_setting(crate::pocket::TELEGRAM_BOT_SETTING, &v).await {
+            tracing::warn!("pocket apps: saving pocket_telegram_bot failed: {e}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_telegram_bot" }))));
         }
     }
     if let Some(v) = pocket_make {

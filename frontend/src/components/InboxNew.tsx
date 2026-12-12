@@ -23,6 +23,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
+import { Message, MessageChip } from './Message';
+import { plainError } from '../plainWords';
 import { buttonClass } from './Button';
 import { Sticker } from './Sticker';
 import { SpaceGlyph } from './Spaces';
@@ -31,7 +33,7 @@ import { ModernApprovalCard } from './ModernApprovalCard';
 import { ReviewDone, VERDICT_STYLE } from './ReviewItemStub';
 import { ReviewItemView } from './ReviewItemView';
 import { type DoneApi, type DoneDetailData, type MessageTarget, DoneChipsAndCheck, DoneItemView, DoneSections, defaultDoneApi, useDoneDetail } from './DoneDetail';
-import { DONE_EMPTY, DONE_FOOTER, changedState, doneTitle, foldedLine, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
+import { DONE_EMPTY, DONE_FOOTER, changedState, needsYouTotal, olderCount, workedLaterLine, doneTitle, foldedLine, isDoneGroup, isRoutineItem, isUnread, metaLine, rowKicker, sectionItems, teamSize, unreadLine } from '../doneAway';
 import { knownChecked, listsCriteria } from '../doneCheck';
 import { CheckMarker, DoneCheck } from './DoneCheck';
 import { usePhoneLayout } from '../usePhoneLayout';
@@ -48,7 +50,11 @@ import {
   batchItems,
   clearBatch,
   loadInbox,
-  nextAfter,
+  loadOlder,
+  refreshInbox,
+  showMoreOlder,
+  toggleOlder,
+  leaveInbox, nextAfter,
   resolvePending,
   select,
   setCrumb,
@@ -64,6 +70,7 @@ import {
 import { localClock } from '../clock';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
+import { OlderResults } from './OlderResults';
 import { type DeskChatLink, type DeskItem, DeskNeedsRow, openDeskItems, useDeskAnswers, useDeskItems, withoutDeskItems } from './results/PocketDesk';
 
 export const WIDE_QUERY = '(min-width: 1024px)';
@@ -180,7 +187,8 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
   const lastRoundFail = item.verdict.result === 'fail' && item.round.n >= item.round.max;
   return (
     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-      {item.round.n > 1 && (
+      {/* N2 (Mira, E2): a last-round fail says the round once, in "round N of M · your call", so no chip. */}
+      {item.round.n > 1 && !lastRoundFail && (
         <span className="px-1.5 rounded-md border border-sky-400/40 bg-sky-500/10 text-sky-200 text-meta" data-round-chip>
           Round {item.round.n}
         </span>
@@ -192,7 +200,7 @@ const ReviewSubline: React.FC<{ item: ReviewItem }> = ({ item }) => {
       {item.verdict.confidence && <span className="text-zinc-400">· {item.verdict.confidence}</span>}
       {lastRoundFail && (
         <span className="text-zinc-400">
-          · round {item.round.n} of {item.round.max} <span className="text-zinc-300">your call</span>
+          · round {item.round.n} of {item.round.max} · <span className="text-zinc-300">your call</span>
         </span>
       )}
       {item.risk.level === 'high' && <span className="px-1.5 rounded-md border border-warn/40 bg-warn/10 text-warn text-meta">High risk</span>}
@@ -263,6 +271,8 @@ interface RowProps {
   onRetryTask?: (i: InboxItem, taskId: string) => void;
   /** That Retry's outcome on this row: sent (until the row leaves the list) or the error line. */
   retried?: { sent: true } | { error: string; final?: boolean } | null;
+  /** The Inbox's clock, so "Worked later" names the day the same way the rest of the page does. */
+  now?: number;
 }
 
 /** pa4c: a finished quiz's Done meta, "24 players". The end time sits on the row's top line, like every Done row.
@@ -343,14 +353,14 @@ const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boole
 
 const QueueRow: React.FC<RowProps> = (props) => (props.item.kind === 'pocket' ? <PocketRow item={props.item} selected={props.selected} focusable={props.focusable} onPick={props.onPick} /> : <AnyRow {...props} />);
 
-const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, onWall, doneSummary, place, onOpenConnections, onOpenTools, steps, onRetryTask, retried }) => {
+const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy, onPick, onAnswer, onResolve, onRetry, onRunAgain, onWall, doneSummary, place, onOpenConnections, onOpenTools, steps, onRetryTask, retried, now }) => {
   // 0.9.55 (#1262): a step fixed in Tools › MCP servers says so, from the item or else from the step's own record
   const stepId = raw.kind === 'stopped' ? (raw as AwayItem).human_step_id : null;
   const toolsFix = stepId ? toolsFixOf(raw as AwayItem) ?? toolsFixOf(steps?.[stepId]) : null;
   const item: InboxItem = toolsFix && (raw as AwayItem).fix_in !== 'tools' ? ({ ...raw, fix_in: 'tools', tools_server: toolsFix.server, tools_server_id: toolsFix.serverId } as InboxItem) : raw;
   const stopped = isReview(item) ? null : stoppedAction(item as AwayItem);
   const runId = isReview(item) || !onRunAgain ? null : runAgainId(item as AwayItem);
-  const handOffTask = isReview(item) || !onRetryTask ? null : handOffRetryTask(item as AwayItem);
+  const handOffTask = isReview(item) || !onRetryTask || (isDoneGroup(item.group) && item.worked_later) ? null : handOffRetryTask(item as AwayItem);
   const sentAgain = !!retried && 'sent' in retried;
   const retryError = retried && 'error' in retried ? retried.error : null;
   // A 409 or 404 can only repeat itself, so the row keeps the line and drops the button.
@@ -370,13 +380,23 @@ const AnyRow: React.FC<RowProps> = ({ item: raw, selected, focusable, wide, busy
   // m8: which job a teammate's question belongs to, "for Compare three caterers · Planner"
   const job = questionJob(item);
   const wall = wallNext(item);
+  // needs-you-one-count R4: a failed hand-off a later run finished reads "Worked later", calm, no Retry.
+  const worked = isDoneGroup(item.group) ? workedLaterLine(item, now) : null;
   // Mira's design check fix 3: only the tapped wall button shows it is working; both stay disabled.
   const [wallTap, setWallTap] = useState<'approve' | 'hide' | null>(null);
   const wallBusy = busy === item.id ? wallTap : null;
   const doneFirst = item.group === 'finished'; // E1: Done rows lead with what was made; Needs rows (a review too) with the status
   const statusLine = (
     <span className="block mt-0.5 text-meta" data-row-status>
-      {review && (doneSummary || check) ? (
+      {worked ? (
+        <span className="block" data-worked-later>
+          <span className="inline-flex items-center gap-1 font-medium text-ok">
+            <CheckCircle2 size={13} aria-hidden="true" />
+            Worked later
+          </span>
+          <span className="block text-muted line-clamp-2" title={worked} data-worked-later-line>{worked}</span>
+        </span>
+      ) : review && (doneSummary || check) ? (
         <span className="block text-zinc-400 max-md:line-clamp-2 md:truncate" data-done-summary>
           {check ? <CheckMarker state={check.state} summary={doneSummary || item.summary || null} /> : doneSummary}
         </span>
@@ -609,6 +629,29 @@ export function batchProgress(rows: BatchRow[]) {
   };
 }
 
+/**
+ * IN-08: the one summary of a finished Approve all that didn't approve everything (mockup 04). Null when nothing
+ * failed. The cause comes from the plain-words map, raw text goes behind Show details, grouped ("… (5 times)").
+ */
+export function batchSummary(rows: BatchRow[], halted: string | null = null): { head: string; why: string; details: string[]; retry: number; tone: 'bad' | 'warn' } | null {
+  const failedRows = rows.filter((r) => r.status === 'error');
+  const left = rows.filter((r) => r.status === 'stopped').length;
+  if (!failedRows.length && !halted) return null;
+  const total = rows.length;
+  const ok = rows.filter((r) => r.status === 'approved').length;
+  const retry = failedRows.length + left;
+  const counts = new Map<string, number>();
+  for (const r of failedRows) if (r.raw) counts.set(r.raw, (counts.get(r.raw) ?? 0) + 1);
+  const details = [...counts].map(([raw, n]) => (n > 1 ? `${raw} (${n} times)` : raw));
+  const p = failedRows.length ? plainError(failedRows[0].raw ?? '', { what: 'approve' }) : null;
+  const cause = p?.why ?? null;
+  const head = ok === 0 ? `None of the ${total} were approved` : `${retry} of ${total} ${retry === 1 ? 'wasn’t' : 'weren’t'} approved`;
+  const still = retry === 1 ? 'It is still waiting here.' : `${ok === 0 && retry === total ? 'All ' : ''}${retry} are still waiting here.`;
+  const first = cause ? cause.split(/(?<=[.!?])\s/)[0].replace(/[.!?]$/, '') : null;
+  const why = halted ? `${halted} ${still}` : first ? `${first}, so ${ok === 0 ? 'nothing changed' : retry === 1 ? 'it didn’t change' : 'they didn’t change'}. ${still}` : still;
+  return { head, why, details, retry, tone: p?.kind === 'restarting' ? 'warn' : 'bad' };
+}
+
 export function progressText(rows: BatchRow[]): string {
   const p = batchProgress(rows);
   const parts = [`${p.done} of ${p.total} done`, `${p.approved} approved`];
@@ -700,7 +743,8 @@ const ROW_STATUS: Record<BatchRow['status'], { word: string; tone: string; icon:
   came_back: { word: 'Came back', tone: 'text-bad', icon: <XCircle size={14} className="text-bad" aria-hidden="true" /> },
   approving: { word: 'Approving…', tone: 'text-sky-200', icon: <Loader2 size={14} className="text-sky-200 animate-spin motion-reduce:animate-none" aria-hidden="true" /> },
   waiting: { word: 'Waiting', tone: 'text-zinc-400', icon: <CircleDashed size={14} className="text-zinc-500" aria-hidden="true" /> },
-  error: { word: 'Couldn’t approve', tone: 'text-bad', icon: <AlertTriangle size={14} className="text-bad" aria-hidden="true" /> },
+  // IN-08 (mockup 04): the "Not approved" chip is the row's one red mark, so no red icon beside it; a 14 px space keeps the avatars lined up.
+  error: { word: 'Not approved', tone: 'text-bad', icon: <span className="w-[14px] shrink-0" aria-hidden="true" /> },
   stopped: { word: 'Left in To review', tone: 'text-zinc-400', icon: <MinusCircle size={14} className="text-zinc-500" aria-hidden="true" /> },
 };
 
@@ -712,6 +756,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
   const running = !!batch?.running;
   const finished = !!batch && !running;
   const p = batchProgress(rows);
+  const summary = finished ? batchSummary(rows, batch!.halted) : null;
   return (
     <div className="flex flex-col min-h-full" data-batch-pane>
       <div className="flex-1 space-y-4">
@@ -727,10 +772,21 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           </span>
         </header>
 
+        {summary ? (
+          /* IN-08: one summary, the only retry; rows get a chip, never the sentence again. */
+          <Message
+            tone={summary.tone}
+            problem="approve-all"
+            head={summary.head}
+            why={summary.why}
+            details={summary.details}
+            action={{ label: summary.retry === 1 ? 'Try again' : `Try all ${summary.retry} again`, busy: busy !== null, busyLabel: 'Approving…', onClick: () => void approveAll() }}
+          />
+        ) : (
         <section className="rounded-xl border border-ok/25 bg-ok/5 p-3 space-y-2">
           <p className="flex items-center gap-1.5 text-ui font-semibold text-zinc-100">
             <Layers size={15} className="text-ok" aria-hidden="true" />
-            {running ? `Approving ${rows.length} low-risk items, one at a time` : finished ? `Approve all finished` : `Approve ${rows.length} low-risk items, one at a time`}
+            {running ? `Approving ${rows.length} low-risk items, one at a time` : finished ? (rows.some((r) => r.status === 'stopped') ? 'Approve all stopped' : 'Approve all finished') : `Approve ${rows.length} low-risk items, one at a time`}
           </p>
           <p className="text-meta text-zinc-300">
             Before each one, the app checks that its files haven’t changed since the checker looked. One that changed goes back to the queue on its own; the rest carry on.
@@ -739,8 +795,8 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           <p className="text-meta text-zinc-400" data-batch-progress>
             {progressText(rows)}
           </p>
-          {batch?.halted && <p className="text-meta text-bad">{batch.halted}</p>}
         </section>
+        )}
 
         <section aria-labelledby="batch-rows">
           <h3 id="batch-rows" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
@@ -749,7 +805,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           <ul className="rounded-xl border border-zinc-800 divide-y divide-zinc-800 overflow-hidden">
             {rows.map((r) => {
               const s = ROW_STATUS[r.status];
-              const back = r.status === 'came_back' || r.status === 'error';
+              const back = r.status === 'came_back';
               return (
                 <li key={r.id} className={back ? 'bg-bad-soft/20' : ''} data-batch-row={r.id} data-status={r.status}>
                   <button
@@ -762,10 +818,14 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
                     <span className="min-w-0 flex-1">
                       <span className="text-ui font-semibold text-zinc-100">{r.title}</span>
                       <span className="text-meta text-zinc-400"> · {r.kwant_name}{r.status !== 'came_back' && r.status !== 'error' ? ' · pass, high' : ''}</span>
-                      {r.note && <span className="block text-meta text-bad">{r.note}</span>}
+                      {r.note && r.status === 'came_back' && <span className="block text-meta text-bad">{r.note}</span>}
                     </span>
-                    {/* V1-4: "Came back" is drawn; an error row's note already starts with "Couldn’t approve". */}
-                    <span className={`shrink-0 text-meta ${s.tone}`} data-batch-word>{r.status === 'error' ? '' : s.word}</span>
+                    {/* IN-08: an error row says "Not approved" as a chip; the cause is in the summary above, once. */}
+                    {r.status === 'error' ? (
+                      <MessageChip tone="bad" className="shrink-0">Not approved</MessageChip>
+                    ) : (
+                      <span className={`shrink-0 text-meta ${s.tone}`} data-batch-word>{s.word}</span>
+                    )}
                   </button>
                 </li>
               );
@@ -773,10 +833,13 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           </ul>
         </section>
 
-        <p className="flex items-start gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-meta text-zinc-300">
-          <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-          You can leave this page. The batch keeps going, and the Inbox shows what came back.
-        </p>
+        {/* Mira D1: only while it runs; a finished batch has stopped, so "keeps going" would be false under its summary. */}
+        {!finished && (
+          <p className="flex items-start gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 text-meta text-zinc-300" data-batch-leave>
+            <Info size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+            You can leave this page. The batch keeps going, and the Inbox shows what came back.
+          </p>
+        )}
       </div>
 
       <div className="sticky bottom-0 mt-4 -mx-4 sm:-mx-6 px-4 sm:px-6 py-3 border-t border-zinc-800 bg-zinc-950/95 flex flex-wrap gap-2">
@@ -792,7 +855,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
           </>
         ) : finished ? (
           <button type="button" onClick={clearBatch} className={plainBtn} data-batch-done>
-            Done
+            {summary ? 'Close' : 'Done'}
           </button>
         ) : (
           <button type="button" disabled={rows.length < 2 || busy !== null} onClick={() => void approveAll()} className={okBtn} data-approve-all-pane>
@@ -1026,7 +1089,9 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const folded = new Set([...Object.values(sections?.runFor ?? {}), ...Object.values(sections?.handoffFor ?? {})].map((r) => r.id));
   const selectable = data ? [...data.items.filter((i) => opensInPane(i) && !folded.has(i.id)).map((i) => i.id), ...(showBatch ? ['batch'] : [])] : [];
   const selItem =
-    selectedId && selectedId !== 'batch' ? (data?.items.find((i) => i.id === selectedId) ?? bItems.find((i) => i.id === selectedId) ?? null) : null;
+    selectedId && selectedId !== 'batch'
+      ? (data?.items.find((i) => i.id === selectedId) ?? bItems.find((i) => i.id === selectedId) ?? st.older.items?.find((i) => i.id === selectedId) ?? null)
+      : null;
   const selValid = selectedId === 'batch' ? showBatch || !!st.batch : !!selItem && opensInPane(selItem);
 
   // Desktop: something is always open. The first item (in queue order) on load, the next one after.
@@ -1188,13 +1253,21 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     }
     setNotice({ text: r.text, tone: 'ok' });
     const id = s.selectedId;
-    if (id) select(nextAfter(s.data, id));
+    // The item the pane just settled: the selected one, else the one with this task (F1: an Older row
+    // approved from its pane left the open Older list only on reload, which never re-reads that list).
+    const gone = findItem(s.data, id)?.task_id === r.task_id ? id : (findItem(s.data, r.task_id)?.id ?? null);
+    if (id) select(id === gone ? nextAfter(s.data, id) : id);
+    if (gone) leaveInbox(gone);
     void loadInbox();
   };
 
   const firstRow = sections ? [...sections.needs, ...sections.done][0]?.id : undefined;
   const firstFocusable = selectable.includes(selectedId ?? '') ? selectedId : (firstRow ?? (showBatch ? 'batch' : null));
-  const empty = !!data && data.items.length === 0 && !showBatch && desk.length === 0;
+  // R3: review items over 14 days old (the Older row at the end of Done).
+  const older = olderCount(data);
+  const empty = !!data && data.items.length === 0 && !showBatch && desk.length === 0 && older === 0;
+  // R1: the one Needs you number, the same as the sidebar pill and the phone tab (`needsYouTotal`).
+  const waitingTotal = inbox ? needsYouTotal(inbox, extraNeeds) : undefined;
   const header = (
     <div className={`h-16 shrink-0 border-b border-hairline ${onBack && !wide ? 'px-2' : 'px-4'} flex items-center justify-between gap-3 select-none`}>
       {onBack && !wide && (
@@ -1206,11 +1279,11 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       <div className="min-w-0 flex-1 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2">
         <Hand size={18} className="shrink-0 text-warn" aria-hidden="true" />
         <h2 className="text-title font-semibold text-zinc-100 truncate">Needs you</h2>
-        <p className="col-span-2 text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length + extraNeeds) ?? windowLabel(data.since, now)) : 'Everything that waits on you, in one place'}</p>
+        <p className="col-span-2 text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length + extraNeeds, waitingTotal) ?? windowLabel(data.since, now)) : 'Everything that waits on you, in one place'}</p>
       </div>
       <button
         type="button"
-        onClick={() => void loadInbox()}
+        onClick={() => void refreshInbox()}
         disabled={loading}
         className={`shrink-0 ${buttonClass({ variant: 'quiet', size: 'sm', edge: true })}`}
       >
@@ -1270,7 +1343,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
               const withBatch = key === 'needs' && showBatch;
               const deskRows = key === 'needs' ? desk : [];
               const extra = key === 'needs' ? extraNeeds : 0;
-              const count = rows.length + deskRows.length + extra;
+              // Decision A: the batch card is one row of Needs you, so the section's n is the one number.
+              const count = rows.length + deskRows.length + extra + (withBatch ? 1 : 0);
               const sec = SECTION[key];
               const row = (i: InboxItem) => (
                 <QueueRow
@@ -1289,6 +1363,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                   retried={retried[i.id] ?? null}
                   onWall={onWall}
                   doneSummary={foldedLine(sections, i)}
+                  now={now}
                   place={i.link?.channel_id ? (placeName?.(i.link.channel_id) ?? null) : null}
                   onOpenConnections={onOpenConnections}
                   onOpenTools={onOpenTools}
@@ -1309,7 +1384,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                       {top}
                     </div>
                   )}
-                  {count - extra > 0 || withBatch ? (
+                  {count - extra > 0 ? (
                     <ul role="presentation" className="space-y-2">
                       {deskRows.map((it) => (
                         <DeskNeedsRow key={it.id} item={it} onOpenChat={openDeskChat} />
@@ -1330,6 +1405,10 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                   ) : (
                     // A strip row above says something needs you, so "Nothing needs you" would contradict it.
                     <p className={`px-1 text-meta text-zinc-400${key === 'needs' ? ' [[data-needs-strips]:has([data-needs-you])~&]:hidden' : ''}`}>{sec.empty}</p>
+                  )}
+                  {/* Decision A (Mira, 0.12.6): the Older row closes the Needs you list, after the reviews and the batch. */}
+                  {key === 'needs' && (
+                    <OlderResults count={older} older={st.older} onToggle={toggleOlder} onRetry={() => void loadOlder()} onMore={showMoreOlder} row={row} />
                   )}
                   {key === 'done' && count > 0 && (
                     <p className="mt-3 px-1 text-meta text-zinc-400" data-done-footer>

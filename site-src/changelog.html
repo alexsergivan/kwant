@@ -27,6 +27,18 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-0126" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.6</p>
+      <h2>Smaller changes in 0.12.6</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0126" class="span3"><h3>Smaller changes in 0.12.6</h3><p>While the bot list can't load, the New team dialog says "Couldn't load bots" with a Retry button. A routine can start from a webhook: calling its secret URL starts it and passes the request body to the bot as data (API only for now). Errors are said once, in plain words: one message with one action, a short reason instead of raw server text, and no stack of identical pop-ups. The bot browser restarts itself when it stops answering, no longer piles up pages left over from earlier runs, keeps bots signed in to sites across restarts, and says it is coming back instead of asking you to fix Docker. Bigger Edit and Remove buttons in the sidebar, a ⋯ bot menu on touch tablets, a named message box for screen readers, and one focus ring style. Stopping an API bot's turn now also tells its tool servers which calls to cancel. In Dev mode, file uploads to a server (lftp, git ftp, phploy, Deployer, scp, rsync, ncftpput, curl -T) now always ask first on the production card, which names the server and never shows a password. Pocket app guest pages, such as santa.kwant.si, can open inside Telegram as a Mini App once the box names its bot in pocket_telegram_bot, with Send in Telegram to share the link. A new quiz's Ready card in chat no longer says it was deleted before the quiz opens. A slow MCP tool that keeps reporting progress now runs past its "Give up after" time, up to 30 minutes in all, instead of failing while it still works. A criterion that needs a check's output now counts as proven only by a check that passed, never by one that failed, errored or is still waiting. The New channel and edit-bots dialog keeps Tab inside it, and Escape or Cancel gives focus back to the button that opened it. Money apps you make take an id with each new cost, so the same cost sent again, say from a phone that slept mid-send, is counted once. In the Memory panel, a search typed at 9 or more notes no longer comes back by itself after the count drops to 8 and climbs again, so a new note isn't hidden. On a phone, a Pros or Cons cell in a comparison that only says n/a, None or a dash now shows as plain text, as in the wide table, with no + or − in front. A queue whose title, line or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat. A front desk whose title, place or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat. An RSVP, sign-up or vote whose title looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat. When you press Done or Skip on a teammate's sign-in or other browser step after the task its lead handed it had already ended, the teammate carries on and its new result now goes back to the lead, instead of the task stalling in the teammate's thread. On a trip split, a cost someone deleted stays deleted, even when a phone that was offline sends that cost again later. On a Booking Desk, a guest's plain yes/no request, like asking to come 10 minutes late, now gets the same one-tap Yes, that's fine a Guide desk has, with Undo, on its card and in the Inbox; a request that names a time still offers Book a time.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-0125" class="fgroup">
   <div class="wrap">
     <div class="section-head">

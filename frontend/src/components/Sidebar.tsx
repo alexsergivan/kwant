@@ -23,7 +23,7 @@ import { layaRoutes } from '../channels';
 import { PhoneAppTip } from './PhoneAppTip';
 import { useMoreBelow } from './ScrollRow';
 import { trapFocusTarget } from '../imports';
-import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel } from '../chatsTab';
+import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel, waitingMembers } from '../chatsTab';
 import { askAction, askKind, askLine, isAsk } from '../askHere';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
@@ -446,7 +446,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (memberMenu || !r) return;
     memberReturn.current = null;
     const box = asideRef.current;
-    (box?.querySelector<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"] button`))?.focus();
+    // A removable member has two openers (the hover ✕ and the touch-tablet ⋯); only one is rendered,
+    // and focusing a display:none one is a silent no-op, so take the first one with a box (else the first, e.g. no layout).
+    const openers = [...(box?.querySelectorAll<HTMLElement>(`[data-member-opener="${r.team}:${r.kwant}"]`) ?? [])];
+    (openers.find((e) => e.getClientRects().length) ?? openers[0] ?? box?.querySelector<HTMLElement>(`[data-bot-row="${r.kwant}"] button`))?.focus();
   }, [memberMenu]);
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
   const showChats = section !== 'bots';
@@ -478,7 +481,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ] as const)
     : [];
   const directBots = chatsTab && attention ? directIds(kwants, new Set(attention.filter((a) => a.rank < 7).map((a) => a.kwant.id))) : directBotsOld;
-  const inboxAsk = realAskCount(attention) > 0;
   const waitingNames = chatsTab ? (attention ? byRank(1).map((a) => a.kwant) : needsRows.map((r) => kwants.find((k) => k.id === r.kwant_id)!).filter(Boolean)) : [];
   // new-look-shell B1: no pinned copies. A bot's own row in Bots carries its attention line (ranks 1–4: what it
   // asks, what broke, what waits for review, what finished) and opens where that happened, as the copy did.
@@ -627,7 +629,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const hasRowActions = !!onEditKwant || canRemove;
     // Desktop: the one-line status under the name makes room for Edit and Remove on hover or focus.
     // It never wraps, so the room costs a few letters of the status, never the row's height.
-    const actionRoom = !phone && hasRowActions ? ' group-hover/fleet:pr-9 group-focus-within/fleet:pr-9' : '';
+    // a11y-pass (#1817): each button is 24×24 now, so Edit + Remove need 2×24 + the gap + the inset (pr-14).
+    const actionRoom = !phone && hasRowActions
+      ? !!onEditKwant && canRemove
+        ? ' group-hover/fleet:pr-14 group-focus-within/fleet:pr-14'
+        : ' group-hover/fleet:pr-9 group-focus-within/fleet:pr-9'
+      : '';
     // An open browser step: the status line says so in words while it is open (the name line only has the hand)
     const needs = needsYou[k.id] ?? 0;
     // 0.9.55: every open step is a Tools fix (its tools can't connect): the words say Tools, not the browser
@@ -776,9 +783,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {budget?.state === 'warn' && <BudgetMeter budget={budget!} size="row" className="ml-0.5 self-center" />}
             {onWatchBrowser && <GlobeSlot browsing={botBrowsing} name={k.name} phone={phone} className="ml-auto mt-1" onWatch={onWatchBrowser} />}
             {/* Edit and Remove sit at the right end of the one-line status below the name, which makes room
-                for them on hover: the name keeps its width and the row its height */}
+                for them on hover: the name keeps its width and the row its height. a11y-pass (#1817): each is
+                24×24 (WCAG 2.5.8) around the same 11px icon. Touch tablets have no hover, so they get the ⋯ below. */}
             {!phone && (
-              <span data-bot-row-actions className="absolute right-1.5 bottom-2 flex items-center gap-0.5 rounded-md bg-zinc-800/95 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 empty:hidden">
+              <span data-bot-row-actions className="absolute right-1.5 bottom-2 flex items-center gap-0.5 rounded-md bg-zinc-800/95 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 empty:hidden [@media(min-width:768px)_and_(pointer:coarse)]:hidden">
                 {onEditKwant && (
                   <button
                     type="button"
@@ -786,7 +794,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       e.stopPropagation();
                       onEditKwant(k);
                     }}
-                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-sky-300 hover:bg-sky-500/10 transition-all motion-reduce:transition-none"
+                    className="kw-focus focus-visible:outline-offset-0 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 inline-flex items-center justify-center w-6 h-6 rounded text-zinc-500 hover:text-sky-300 hover:bg-sky-500/10 transition-[opacity,color,background-color] motion-reduce:transition-none"
                     title={`Edit or delete ${k.name}`}
                     aria-label={`Edit or delete ${k.name}`}
                   >
@@ -803,7 +811,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       // Asks first, like the phone sheet: a stray click can't take a bot out of its team.
                       setMemberMenu({ team: team!, kwant: k, confirmRemove: true });
                     }}
-                    className="opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 p-0.5 rounded text-zinc-500 hover:text-bad hover:bg-bad/10 transition-all motion-reduce:transition-none"
+                    className="kw-focus focus-visible:outline-offset-0 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 focus-visible:opacity-100 inline-flex items-center justify-center w-6 h-6 rounded text-zinc-500 hover:text-bad hover:bg-bad/10 transition-[opacity,color,background-color] motion-reduce:transition-none"
                     title={`Remove ${k.name} from @${team!.name}`}
                     aria-label={`Remove ${k.name} from @${team!.name}`}
                   >
@@ -843,7 +851,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         {/* Phones' Bots tab: the same ⋯ at every row's end (B4), 44×44; it opens the bot's actions,
             with Edit, and Remove when it is in a team. The Chats tab's rows have no actions. */}
-        {phone && !chat && (onEditKwant || (team && onUpdateTeamMembers && !isLead)) && (
+        {/* a11y-pass (#1817): a touch tablet (≥768px, coarse pointer) shows the desktop list, where Edit and
+            Remove only appear on hover. It gets the phone's 44px ⋯ instead; a mouse never sees it. */}
+        {!chat && (phone || hasRowActions) && (onEditKwant || (team && onUpdateTeamMembers && !isLead)) && (
           <button
             type="button"
             onClick={(e) => {
@@ -856,13 +866,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
             aria-haspopup="dialog"
             aria-label={`More for ${k.name}`}
             title={`More for ${k.name}`}
-            className="relative -mr-1.5 -my-1 w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-lg text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.08] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+            className={`${phone ? 'inline-flex' : 'hidden [@media(min-width:768px)_and_(pointer:coarse)]:inline-flex'} relative -mr-1.5 -my-1 w-11 h-11 shrink-0 items-center justify-center rounded-lg text-muted hover:text-zinc-100 hover:bg-ink/[0.06] active:bg-ink/[0.08] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
           >
             <MoreHorizontal size={16} aria-hidden="true" />
           </button>
         )}
       </div>
     );
+  };
+
+  // team-needs-you-lands: where a waiting bot's ask opens, the same as its own row's `open` in botRow.
+  const openAttention = (a: AttentionRow<Kwant>) => {
+    if (a.needs && onOpenNeedsYou) return onOpenNeedsYou(a.needs);
+    if (a.review && onOpenReview) return onOpenReview(a.review);
+    if (a.item && onOpenNeedsYou) return onOpenNeedsYou({ kwant_id: a.kwant.id, line: a.line ?? '', item: a.item });
+    onSelectKwant(a.kwant);
   };
 
   // The same per-rank counts feed the visual rollup (teamRollup) and the team row's accessible name;
@@ -897,20 +915,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ].filter((x): x is { k: string; text: string; tone: string } => !!x);
     if (!parts.length) return null;
     const full = parts.map((x) => x.text).join(' · ');
+    // team-needs-you-lands: "N needs you" is its own target. It opens the oldest waiting member's ask the way that
+    // member's row does (22i landing: its chat or thread, scrolled to the card, ringed), not the team chat, where
+    // that ask never shows. The others stay on their own rows and in Needs you.
+    const waiting = c.needs ? waitingMembers(attention, memberIdsOf(t)) : [];
+    const first = waiting[0];
+    const needsName = first
+      ? waiting.length === 1
+        ? `${first.kwant.name} needs you: open`
+        : `${waiting.length} need you. Open ${first.kwant.name}, waiting longest`
+      : undefined;
     return (
       <span
         data-team-rollup={t.id}
-        aria-hidden="true"
         title={full}
-        // Above the row's covering button so its title shows on hover; a click still opens the team chat.
+        // Above the row's covering button so its title shows on hover; a click outside "N needs you" still opens
+        // the team chat. Only the needs part is a control; the rest is read by the row's own name.
         onClick={open}
         className="relative cursor-pointer basis-full order-last min-w-0 flex flex-wrap gap-x-1 pl-[42px] pr-1 -mt-0.5 text-meta leading-4 text-zinc-400"
       >
         {parts.map((x, i) => (
           // B2b (Rigel N5): the dot ends the part before it, so a wrapped second line never starts with "·"
           <span key={x.k} className="whitespace-nowrap">
-            <span data-rollup-part={x.k} className={x.tone}>{x.text}</span>
-            {i < parts.length - 1 && <span className="text-zinc-500"> ·</span>}
+            {x.k === 'needs' && first ? (
+              <button
+                type="button"
+                data-rollup-part={x.k}
+                data-rollup-open={first.kwant.id}
+                aria-label={needsName}
+                title={needsName}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  playSfx('click');
+                  openAttention(first);
+                }}
+                // WCAG 2.2 target-size: a 24 px tall box (py-1) handed back with -my-1, so the line doesn't move.
+                className={`${x.tone} relative -my-1 -mx-0.5 py-1 px-0.5 rounded leading-4 hover:underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+              >
+                {x.text}
+              </button>
+            ) : (
+              <span data-rollup-part={x.k} className={x.tone} aria-hidden="true">{x.text}</span>
+            )}
+            {i < parts.length - 1 && <span className="text-zinc-500" aria-hidden="true"> ·</span>}
           </span>
         ))}
       </span>
@@ -962,7 +1009,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               // keeps the old 4px corners) so it hugs the chip. Touch phones: the global 44px icon-button rule
               // (modern.css) only matches a direct svg child, so its 44px box, centring and zero margin are
               // restated here, with the fill and ring on the 44px button exactly as before.
-              className="group/toggle relative -m-1 p-1 rounded-lg outline-offset-[-4px] text-zinc-500 hover:text-zinc-200 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center [@media(max-width:767px)_and_(pointer:coarse)]:rounded [@media(max-width:767px)_and_(pointer:coarse)]:outline-offset-0 [@media(max-width:767px)_and_(pointer:coarse)]:hover:bg-zinc-700/60"
+              className="group/toggle kw-focus focus-visible:outline-offset-[-4px] [@media(max-width:767px)_and_(pointer:coarse)]:focus-visible:outline-offset-0 relative -m-1 p-1 rounded-lg outline-offset-[-4px] text-zinc-500 hover:text-zinc-200 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center [@media(max-width:767px)_and_(pointer:coarse)]:rounded [@media(max-width:767px)_and_(pointer:coarse)]:outline-offset-0 [@media(max-width:767px)_and_(pointer:coarse)]:hover:bg-zinc-700/60"
             >
               <span className="block p-0.5 rounded group-hover/toggle:bg-zinc-700/60 [@media(max-width:767px)_and_(pointer:coarse)]:group-hover/toggle:bg-transparent">
                 <ChevronDown size={12} className={`block transition-transform duration-150 motion-reduce:transition-none ${expanded ? '' : '-rotate-90'}`} />
@@ -984,7 +1031,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               // WCAG 2.2 target-size (axe): a 24x24 box (p-1.5 around 12px), -m-0.5 hands the extra back so the row
               // keeps its spacing; touch phones restate the 44px icon-button rule, as on the chevron
-              className="relative -m-0.5 p-1.5 hover:text-zinc-100 hover:bg-ink/[0.06] rounded transition-colors motion-reduce:transition-none text-zinc-500 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center"
+              className="kw-focus focus-visible:outline-offset-[-2px] relative -m-0.5 p-1.5 hover:text-zinc-100 hover:bg-ink/[0.06] rounded transition-colors motion-reduce:transition-none text-zinc-500 [@media(max-width:767px)_and_(pointer:coarse)]:m-0 [@media(max-width:767px)_and_(pointer:coarse)]:min-w-11 [@media(max-width:767px)_and_(pointer:coarse)]:min-h-11 [@media(max-width:767px)_and_(pointer:coarse)]:inline-flex [@media(max-width:767px)_and_(pointer:coarse)]:items-center [@media(max-width:767px)_and_(pointer:coarse)]:justify-center"
               title={`Team settings for @${t.name}`}
               aria-label={`Team settings for @${t.name}`}
             >
@@ -1027,7 +1074,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="rounded-lg border border-zinc-700/60 bg-zinc-900/90 p-1 space-y-0.5">
         <div className="flex items-center justify-between px-1.5 pt-0.5 pb-1 text-meta text-zinc-500">
           <span>Add to @{t.name}</span>
-          <button type="button" onClick={() => setAddingTo(null)} className="p-0.5 rounded hover:text-zinc-200 hover:bg-zinc-700/60" title="Cancel" aria-label="Cancel">
+          <button type="button" onClick={() => setAddingTo(null)} className="kw-focus -my-1 inline-flex items-center justify-center w-6 h-6 rounded hover:text-zinc-200 hover:bg-zinc-700/60" title="Cancel" aria-label="Cancel">
             <X size={11} />
           </button>
         </div>
@@ -1235,14 +1282,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onOpenInbox}
             aria-current={inboxActive ? 'page' : undefined}
             className={navRow(inboxActive)}
+            aria-label={inboxCount > 0 ? `${NEEDS_YOU_LABEL}, ${inboxCount} waiting on you` : undefined}
             data-needs-you-row
           >
-            <Hand size={15} className={inboxActive ? 'text-sky-400' : inboxAsk && inboxCount > 0 ? 'text-warn' : 'text-zinc-500'} aria-hidden="true" />
+            <Hand size={15} className={inboxActive ? 'text-sky-400' : inboxCount > 0 ? 'text-warn' : 'text-zinc-500'} aria-hidden="true" />
             <span className="truncate flex-1">{NEEDS_YOU_LABEL}</span>
+            {/* needs-you-one-count R1: the one Needs you number, always amber when shown, nothing at 0. */}
             {inboxCount > 0 && (
-              <span data-inbox-pill={inboxAsk ? 'ask' : 'calm'} className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(inboxAsk)} text-meta font-semibold text-center tabular-nums`}>
+              <span data-inbox-pill="ask" aria-hidden="true" className={`shrink-0 min-w-[18px] px-1.5 py-px rounded-full ${inboxPillClass(true)} text-meta font-semibold text-center tabular-nums`}>
                 {badgeText(inboxCount)}
-                <span className="sr-only"> new</span>
               </span>
             )}
           </button>
