@@ -43,11 +43,12 @@ timed is kwnt, not a model or the network. Per run it takes:
                     cold_start_ratio (PAIRED_REPLACES), which then only WARNs; without a base (pushes to main, or a base
                     that did not build) cold_start_ratio blocks as before.
 
-Confirm on a miss (perf-ratio-steady, release only): when a blocking time row (a ratio to the yardstick or to the base)
-is over its limit after the --runs runs, --confirm-runs more runs are taken on the same runner (times only: no memory,
-no browser; the base again next to each) and the time rows are judged on the median of all the samples. A burst that
-slowed 5 of the first 9 samples then no longer fails the job, and a kwnt that is really slower is slower in every
-sample, so it still does.
+Confirm on a miss (perf-ratio-steady; debug too since ln5 timing-rows-confirm): when a blocking time row (a ratio to
+the yardstick or to the base; in debug, the raw cold_start_s and first_reply_s seconds) is over its limit after the
+--runs runs, --confirm-runs more runs are taken on the same runner (times only: no memory, no browser; the base again
+next to each) and the time rows are judged on the median of all the samples. A burst that slowed 5 of the first 9
+samples then no longer fails the job, and a kwnt that is really slower is slower in every sample, so it still does.
+Memory rows never confirm: a miss there fails at once, as before. A run with no time miss takes no extra runs.
 
 Memory is read in the first --memory-runs runs only (each costs 2 x --idle-seconds of waiting); the other measures
 are taken in all --runs (default 5; 9 for --profile release, so a median outlasts up to 4 samples that a busy
@@ -151,7 +152,10 @@ PAIRED_MEASURES = {"cold_start_vs_base": "cold_start_s", "first_reply_vs_base": 
 # only WARNs: the yardstick ratio still moves with the runner (Dec 4: 1.35 or 1.76 on runners with the same yardstick)
 PAIRED_REPLACES = {"cold_start_vs_base": "cold_start_ratio", "first_reply_vs_base": "first_reply_ratio"}
 BASE_KEYS = ("cold_start_s", "first_reply_s", "yardstick_s")   # what a base run keeps (as base_<key>)
-TIME_MEASURES = {*RATIO_MEASURES, *PAIRED_MEASURES}            # the rows a confirm can take more samples for
+# ln5 timing-rows-confirm (Dec 9): the debug build blocks on raw seconds, not ratios, so a confirm takes more samples for
+# those too. In release the raw seconds only WARN (never FAIL), so they never start a release confirm.
+RAW_TIME_MEASURES = {"cold_start_s", "first_reply_s"}
+TIME_MEASURES = {*RATIO_MEASURES, *PAIRED_MEASURES, *RAW_TIME_MEASURES}   # the rows a confirm can take more samples for
 YARDSTICK_REPEATS = 1   # yardstick runs per sample (the median is the sample's yardstick_s); 1 is what was calibrated
 # The yardstick: a fixed job that does not touch kwnt: start a fresh Python and run a pure CPU loop, timed from the spawn
 # to its exit, as cold_start_s is. Chosen on 20 GitHub runners (release-ci-flakes impl.md, Dec 2): it tracked kwnt's
@@ -313,6 +317,13 @@ DEFAULT_RELEASE_BLOCKING = {"cold_start_ratio", "first_reply_ratio", "cold_start
 DEFAULT_RELEASE_REQUIRED = {"cold_start_ratio", "first_reply_ratio"}
 RELEASE_RUNS = 9  # release runs per measure (release-ci-flakes): a median of 9 outlasts 4 slowed samples, 5 only 2
 RELEASE_CONFIRM_RUNS = 9  # perf-ratio-steady: more runs when a time row misses; the time rows are then judged on all 18
+# ln5 timing-rows-confirm (Dec 9): debug (fresh-machine) confirms a miss too, with 9 more runs, so its time rows are judged
+# on the median of 14, which outlasts 6 slowed samples (5 outlast 2). On 300 fresh-machine runs (Dec 7-9) 4 went red on
+# cold_start_s; #1892's was a burst (3 of 5 samples at 1.14-1.35 s, the other two 0.75-0.79 s). A burst can go on into the
+# confirm runs, so 9 rather than 5. A confirm run is one cold start, one reply and a yardstick (no memory, no browser):
+# seconds each, and only a miss pays for them. The 3 other reds were slow runners steady at ~1.02 s; a confirm does not
+# change those (impl.md: autonomy/timing-rows-confirm).
+DEBUG_CONFIRM_RUNS = 9
 RELEASE_HEADROOM = 1.15                      # release limits: the median of 3 CI runs + 15% (Ada's brief, Nov 26)
 RELEASE_DECIMALS = {"s": 2, "MB": 0, "x": 2}  # rounded up to 0.01 s, to whole MB and to 0.01 x the yardstick
 # A pull request runs the perf-release job only when it touches one of these (a release build adds ~10+ minutes).
@@ -482,6 +493,25 @@ def summary_markdown(rows, profile="debug"):
         out.append(f"| {what} | {med} | {lim} | {r['status']} |")
     out += [f"\n**{r['status']} {r['id']}**: {r['reason']}" for r in rows if r.get("reason")]
     return "\n".join(out) + "\n"
+
+
+def missed_time_rows(rows):
+    """The rows a confirm takes more samples for: blocking time rows (TIME_MEASURES) that FAIL on a measured median.
+    Memory rows, and time rows that only WARN, never start a confirm."""
+    return [r["id"] for r in rows if r["status"] == "FAIL" and r["id"] in TIME_MEASURES and r["median"] is not None]
+
+
+def confirm_line(confirm, rows, samples):
+    """The job summary's line about a confirm: what missed, its median before and after the confirm runs, and what is
+    still over."""
+    final = {r["id"]: r for r in rows}
+    first = {r["id"]: r for r in confirm["first_rows"]}
+    moves = ", ".join(f"{k} {first[k]['median']:.2f} -> {final[k]['median']:.2f} {MEASURES[k][1]}"
+                      for k in confirm["missed"] if first.get(k, {}).get("median") is not None
+                      and final.get(k, {}).get("median") is not None)
+    return (f"confirmed on a miss ({', '.join(confirm['missed'])}): {confirm['runs']} more runs, the time rows judged "
+            f"over all {samples} samples" + (f" ({moves})" if moves else "")
+            + f"; still over: {', '.join(confirm['confirmed']) or 'none'}")
 
 
 def exit_code(rows):
@@ -824,8 +854,9 @@ def main():
     ap.add_argument("--runs", type=int, help=f"runs per measure (default 5; {RELEASE_RUNS} for --profile release)")
     ap.add_argument("--base-kwnt", help="the base build's kwnt (CI: the pull request's base), started next to every run on "
                                         "the same runner for cold_start_vs_base and first_reply_vs_base")
-    ap.add_argument("--confirm-runs", type=int, help="more runs when a blocking time row misses (default 0; "
-                                                     f"{RELEASE_CONFIRM_RUNS} for --profile release)")
+    ap.add_argument("--confirm-runs", type=int, help="more runs when a blocking time row misses (default "
+                                                     f"{DEBUG_CONFIRM_RUNS}; {RELEASE_CONFIRM_RUNS} for --profile "
+                                                     "release; 0 never confirms)")
     ap.add_argument("--memory-runs", type=int, default=3, help="runs that also read memory (default 3; each waits 2 x idle-seconds)")
     ap.add_argument("--idle-seconds", type=float, default=30, help="how long kwnt idles before memory is read (default 30)")
     ap.add_argument("--browser-wait", type=float, default=60, help="how long to wait for Chrome's debugging port before the browser row is skipped (default 60)")
@@ -853,7 +884,7 @@ def main():
     if args.runs is None:
         args.runs = RELEASE_RUNS if profile == "release" else 5
     if args.confirm_runs is None:
-        args.confirm_runs = RELEASE_CONFIRM_RUNS if profile == "release" else 0
+        args.confirm_runs = RELEASE_CONFIRM_RUNS if profile == "release" else DEBUG_CONFIRM_RUNS
     if args.update_baseline and profile != "debug":
         ap.error("--update-baseline rewrites the debug limits only; use --set-release-limits for release")
     try:
@@ -935,7 +966,7 @@ def main():
     medians = medians_of_samples(samples)
     rows = judge(medians, limits, skipped, blocking, required)
     confirm = None
-    missed = [r["id"] for r in rows if r["status"] == "FAIL" and r["id"] in TIME_MEASURES and r["median"] is not None]
+    missed = missed_time_rows(rows)
     if missed and args.confirm_runs > 0:
         print(f"\n{', '.join(missed)} over the limit after {args.runs} runs: confirming on this runner with "
               f"{args.confirm_runs} more runs (times only)\n" + table(rows), flush=True)
@@ -968,8 +999,7 @@ def main():
             f.write(summary_markdown(rows, profile) + f"\n{yardstick_line(yard)}\n\nrunner CPU: {cpu}; "
                     + ("compared with the base build on this runner" if base else "no base build") + "\n")
             if confirm:
-                f.write(f"\nconfirmed on a miss ({', '.join(confirm['missed'])}): {confirm['runs']} more runs, the time "
-                        f"rows judged over all {len(runs)} samples; still over: {', '.join(confirm['confirmed']) or 'none'}\n")
+                f.write("\n" + confirm_line(confirm, rows, len(runs)) + "\n")
             if diagnosis:
                 f.write("\n<details><summary>Why Chrome did not start</summary>\n\n```\n" + diagnosis + "\n```\n</details>\n")
 

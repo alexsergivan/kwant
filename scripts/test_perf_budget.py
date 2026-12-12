@@ -14,6 +14,9 @@
 - release-ci-flakes (0.10.5): release times block on their ratio to a runner yardstick taken on the same runner, so a
   slow runner passes and a slower kwnt fails; a release run without yardstick samples (or a ratio without a limit)
   FAILS instead of skipping; --set-release-limits --measures rewrites only the named measures (memory kept).
+- ln5 timing-rows-confirm (Dec 9): the debug run (fresh-machine) confirms a cold start or first reply miss with 9 more
+  runs, so #1892's burst passes and a kwnt slower in every sample still fails; memory never confirms, no miss costs
+  no run, and the release profile's raw seconds still only WARN.
 """
 import json
 import os
@@ -954,14 +957,158 @@ class ConfirmOnAMiss(unittest.TestCase):
         self.assertEqual(next(r for r in saved["measures"] if r["id"] == "cold_start_ratio")["status"], "FAIL")
         self.assertEqual(code, 1)
 
-    def test_debug_never_confirms(self):
-        _, saved, calls = self.go(lambda i: (0.5, 0.2), profile="debug")
-        self.assertEqual(len(calls), 5)
+    def test_confirm_runs_0_never_confirms(self):
+        _, saved, calls = self.go(lambda i: (0.5, 0.2), extra=("--confirm-runs", "0"))
+        self.assertEqual(len(calls), 9)
         self.assertIsNone(saved["confirm"])
+
+    def test_raw_release_seconds_over_their_limit_only_warn_and_never_start_a_confirm(self):
+        # ln5 put the raw seconds in TIME_MEASURES for debug; in release they are not blocking, so nothing changes there
+        self.LIMITS = {**self.LIMITS, "cold_start_s": 0.3}
+        code, saved, calls = self.go(lambda i: (0.34, 0.245))           # 0.34 s > 0.3 s, ratio 1.39 x < 1.72 x
+        self.assertEqual(next(r for r in saved["measures"] if r["id"] == "cold_start_s")["status"], "WARN")
+        self.assertEqual(len(calls), 9)
+        self.assertIsNone(saved["confirm"])
+        self.assertEqual(code, 0)
 
     def test_the_runner_cpu_is_saved(self):
         _, saved, _ = self.go(lambda i: (0.34, 0.245))
         self.assertTrue(saved["cpu_model"])
+
+
+# ---- ln5 timing-rows-confirm (Dec 9) ---------------------------------------------------------------------------------
+# PR #1892 (frontend only, head 5744eeece, run 48249401320, job 148154656444): fresh-machine's debug cold start went red
+# at a median of 1.14 s against 1.0 s on a burst; the other two samples were 0.75-0.79 s.
+PR1892_COLD = [1.314, 0.790, 0.751, 1.137, 1.352]
+PR1892_FIRST = [0.039, 0.034, 0.034, 0.035, 0.144]
+# iris-errors-once-iris (run 48210867768, Dec 9): a slow runner, steady just over the limit in every sample
+SLOW_RUNNER_COLD = [1.655, 0.979, 1.013, 1.018, 1.050]
+
+
+class DebugConfirmOnAMiss(unittest.TestCase):
+    """fresh-machine's debug run confirms a miss in a blocking time row (raw seconds) with more runs before it fails."""
+
+    def go(self, cold, first=lambda i: 0.04, anon=lambda i: 36.0, extra=(), summary=False):
+        """main() on the debug profile against the shipped top-level limits and blocking list, with one_run faked:
+        `cold(i)`, `first(i)` and `anon(i)` give run i's values. Returns (code, saved, calls, summary text)."""
+        import tempfile
+        calls = []
+
+        def fake_run(kwnt, browser, idle, take_memory, log, *a):
+            i = len(calls)
+            calls.append((browser, take_memory))
+            out = {"cold_start_s": cold(i), "first_reply_s": first(i), "yardstick_s": 0.25}
+            out.update({k: out[raw] / 0.25 for k, raw in pb.RATIO_MEASURES.items()})
+            if take_memory:
+                out.update({k: anon(i) for k in pb.ANON_MEASURES})
+            return out
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "kwnt").write_text("")
+            data = shipped()
+            data.pop("release")
+            (Path(d) / "limits.json").write_text(json.dumps(data))
+            env = {"GITHUB_STEP_SUMMARY": str(Path(d) / "summary.md")} if summary else {}
+            args = ["perf_budget.py", "--kwnt", str(Path(d) / "kwnt"), "--memory-runs", "3", "--no-registry",
+                    "--limits", str(Path(d) / "limits.json"), "--out", str(Path(d) / "out.json"), *extra]
+            with mock.patch.object(sys, "argv", args), mock.patch.object(pb, "one_run", side_effect=fake_run), \
+                    mock.patch.object(pb, "find_browser", return_value=None), mock.patch("builtins.print"), \
+                    mock.patch.dict(os.environ, env):
+                code = pb.main()
+            saved = json.loads((Path(d) / "out.json").read_text())
+            text = (Path(d) / "summary.md").read_text() if summary else ""
+        return code, saved, calls, text
+
+    def test_the_shipped_limits_and_blocking_list_are_unchanged(self):
+        data = shipped()
+        self.assertEqual(data["limits"]["cold_start_s"], 1.0)
+        self.assertEqual(data["limits"]["first_reply_s"], 0.2)
+        self.assertEqual(sorted(data["blocking"]), ["after_reply_anon_mb", "after_search_anon_mb", "cold_start_s",
+                                                   "first_reply_s", "idle_anon_mb"])
+
+    def test_debug_confirms_with_9_more_runs_and_release_keeps_9(self):
+        self.assertEqual(pb.DEBUG_CONFIRM_RUNS, 9)
+        self.assertEqual(pb.RELEASE_CONFIRM_RUNS, 9)
+        self.assertLessEqual({"cold_start_s", "first_reply_s"}, pb.TIME_MEASURES)
+        self.assertFalse(pb.TIME_MEASURES & set(pb.ANON_MEASURES))     # memory never confirms
+
+    def test_pr_1892s_burst_passes_once_the_confirm_runs_are_clean(self):
+        self.assertGreater(pb.median(PR1892_COLD), 1.0)                   # red on main's script: 1.14 s
+        code, saved, calls, _ = self.go(lambda i: PR1892_COLD[i] if i < 5 else 0.78)
+        self.assertEqual(len(calls), 14)
+        self.assertEqual(saved["confirm"]["missed"], ["cold_start_s"])
+        self.assertEqual(saved["confirm"]["confirmed"], [])
+        self.assertEqual(len(saved["samples"]["cold_start_s"]), 14)
+        self.assertEqual(next(r for r in saved["measures"] if r["id"] == "cold_start_s")["status"], "PASS")
+        self.assertEqual(code, 0)
+
+    def test_the_confirm_runs_take_no_memory_and_no_browser(self):
+        _, _, calls, _ = self.go(lambda i: PR1892_COLD[i] if i < 5 else 0.78)
+        self.assertEqual(calls[5:], [(None, False)] * 9)
+        self.assertEqual([m for _, m in calls[:5]], [True, True, True, False, False])
+
+    def test_a_burst_that_goes_on_into_the_confirm_runs_still_passes_on_most_clean_samples(self):
+        # 3 of the first 5 and 3 of the 9 confirm runs slowed: 6 of 14, which a median of 14 outlasts (5+5 would not)
+        cold = PR1892_COLD + [1.3, 1.2, 1.25, 0.77, 0.78, 0.76, 0.79, 0.77, 0.80]
+        code, saved, _, _ = self.go(lambda i: cold[i])
+        self.assertEqual(saved["confirm"]["confirmed"], [])
+        self.assertEqual(code, 0)
+        self.assertGreater(pb.median(cold[:10]), 1.0)
+
+    def test_a_kwnt_that_is_really_slower_is_confirmed_and_still_fails(self):
+        code, saved, calls, _ = self.go(lambda i: 1.3)                   # +30% over the limit in every sample
+        self.assertEqual(len(calls), 14)
+        self.assertEqual(saved["confirm"]["confirmed"], ["cold_start_s"])
+        self.assertEqual(code, 1)
+
+    def test_a_steady_slow_runner_is_not_rescued_by_a_confirm(self):
+        # The limit of this change (impl.md follow-up): a runner steady at ~1.02 s stays over 1.0 s on every sample
+        code, saved, _, _ = self.go(lambda i: SLOW_RUNNER_COLD[i] if i < 5 else 1.02)
+        self.assertEqual(saved["confirm"]["confirmed"], ["cold_start_s"])
+        self.assertEqual(code, 1)
+
+    def test_a_first_reply_burst_is_confirmed_the_same_way(self):
+        spikes = [0.768, 1.278, 0.04, 0.9, 0.05]                          # the worst first-reply samples of Dec 7-9
+        self.assertGreater(pb.median(spikes), 0.2)
+        code, saved, _, _ = self.go(lambda i: 0.8, first=lambda i: spikes[i] if i < 5 else 0.04)
+        self.assertEqual(saved["confirm"]["missed"], ["first_reply_s"])
+        self.assertEqual(saved["confirm"]["confirmed"], [])
+        self.assertEqual(code, 0)
+
+    def test_no_miss_takes_no_more_runs(self):
+        code, saved, calls, _ = self.go(lambda i: 0.78)
+        self.assertEqual(len(calls), 5)
+        self.assertIsNone(saved["confirm"])
+        self.assertEqual(code, 0)
+
+    def test_a_heap_miss_fails_at_once_without_a_confirm(self):
+        code, saved, calls, _ = self.go(lambda i: 0.78, anon=lambda i: 45.0)   # 45 MB > 39 MB
+        self.assertEqual(len(calls), 5)
+        self.assertIsNone(saved["confirm"])
+        self.assertEqual(next(r for r in saved["measures"] if r["id"] == "idle_anon_mb")["status"], "FAIL")
+        self.assertEqual(code, 1)
+
+    def test_a_heap_miss_next_to_a_time_miss_still_fails_after_the_confirm(self):
+        code, saved, calls, _ = self.go(lambda i: PR1892_COLD[i] if i < 5 else 0.78, anon=lambda i: 45.0)
+        self.assertEqual(len(calls), 14)
+        self.assertEqual(saved["confirm"]["missed"], ["cold_start_s"])
+        self.assertEqual(next(r for r in saved["measures"] if r["id"] == "idle_anon_mb")["status"], "FAIL")
+        self.assertEqual(code, 1)
+
+    def test_the_job_summary_says_what_was_confirmed_and_how_the_median_moved(self):
+        _, _, _, text = self.go(lambda i: PR1892_COLD[i] if i < 5 else 0.78, summary=True)
+        self.assertIn("### Performance budget\n", text)
+        self.assertIn("confirmed on a miss (cold_start_s): 9 more runs, the time rows judged over all 14 samples "
+                      "(cold_start_s 1.14 -> 0.78 s); still over: none", text)
+        _, _, _, text = self.go(lambda i: 1.3, summary=True)
+        self.assertIn("(cold_start_s 1.30 -> 1.30 s); still over: cold_start_s", text)
+        _, _, _, text = self.go(lambda i: 0.78, summary=True)
+        self.assertNotIn("confirmed on a miss", text)
+
+    def test_the_ci_debug_step_keeps_the_default(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        step = next(l for l in ci.splitlines() if "perf_budget.py --kwnt target/debug/kwnt" in l)
+        self.assertNotIn("--confirm-runs", step)
+        self.assertNotIn("--runs", step)
 
 
 class BusyBrowser(unittest.TestCase):
