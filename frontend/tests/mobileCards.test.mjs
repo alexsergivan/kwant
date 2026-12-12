@@ -243,7 +243,8 @@ test('ChatView puts the strip inside the composer section, right above the box, 
   // 29w: inside its slot, which only hides it while it repeats the approval card on screen.
   // desk-host-reply-composer: in a front desk guest's thread "Reply to Tom" takes the box's place, so the swap opens here.
   // away-p1b-move-ui: a moved space's turned-off composer takes it first.
-  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(\{(?:movedComposer \? \(\s*movedComposer\s*\) : )?deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?(\s*\{newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room=[^\n]*\/>\})?$/, 'directly above the box, under the Needs-you strip');
+  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(\{(?:movedComposer \? \(\s*movedComposer\s*\) : )?deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?(\s*\{sendFail && [^\n]*\(\s*<Message\b[\s\S]*?problem="chat-send"[\s\S]*?\/>\s*\)\})?(\s*\{newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room=[^\n]*\/>\})?$/, 'directly above the box, under the Needs-you strip');
+  // errors-once PX-01: a failed send's one line (mockup 03) sits right above the box too.
   // bot-remembers-minors c: only the "New" tag's empty room may part the strip and the box (it keeps the tag 4 px clear of both).
   assert.doesNotMatch(src, /\{!?phone && workingStrip\}/, 'no layout-specific place (Rigel: 390 sat outside the section)');
   assert.equal(src.split('{workingStrip}').length - 1, 1, 'rendered once');

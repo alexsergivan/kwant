@@ -148,6 +148,8 @@ make run          # builds the web app (frontend/dist), then runs `cargo run -- 
 
 Open **http://127.0.0.1:8799** in your browser. A new person's `#general` opens with the **Get started** card: choose your AI, sign in, pick a team ([guide](https://kwant.si/docs/quickstart#get-started)). A fresh install starts with the **@helpers** team in `#general`: Assistant leads, with Researcher and Writer. Make more with **New bot**, from a ready-made persona or blank.
 
+Slow clone? Most of the repository is kwant.si's screenshots and videos, which you don't need to build or run kwant. [CONTRIBUTING.md](CONTRIBUTING.md#set-up) shows a clone that skips them: about 26 MB instead of about 330 MB.
+
 The binary embeds `frontend/dist`, so on a fresh clone `cargo build`, `cargo test` and `cargo run -- serve` fail to compile until you've run `make run` or `make frontend` once.
 
 **The first start takes a few minutes:** kwant installs its Laya router and downloads its model (about 420 MB) in the background. Bots answer meanwhile, and the routing rules still pick who answers. To skip Laya, run `cargo run -- serve --no-laya`.
