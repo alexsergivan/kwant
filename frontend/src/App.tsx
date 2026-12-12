@@ -28,7 +28,9 @@ import { PhoneTabBar, type PhoneTabItem } from './components/PhoneTabBar';
 import { ThreadHeader, ThreadPicker, type ThreadBarProps } from './components/ThreadBar';
 import { DelegationCard } from './components/DelegationCard';
 import { ApprovalsOffBadge } from './components/ApprovalsSetting';
-import { APPROVALS_CHANGED_EVENT, approvalsOff } from './approvalMode';
+import { APPROVALS_CHANGED_EVENT, approvalModeApi, approvalsOff } from './approvalMode';
+import { closeTip, recordAllow, tipDue } from './approvalsTip';
+import { ApprovalsTip, TIP_DONE } from './components/ApprovalsTip';
 import { QuestionCard } from './components/QuestionCard';
 import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
@@ -88,8 +90,8 @@ import { Hand, HelpCircle, ListChecks, Loader2, MessageSquare, MoreHorizontal, P
 import { NewMenu } from './components/NewMenu';
 import { PhoneMore, PhonePinned } from './components/PhoneTabs';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
-import { approvalAction } from './components/ModernApprovalCard';
-import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
+import { approvalAction, grantOf } from './components/ModernApprovalCard';
+import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
 import type { AgentFormData } from './components/NewAgentModal';
 import { NewTeamModal } from './components/NewTeamModal';
 import { ReadyTeamsProvider, TeamNeedsTop, type ReadyTeam } from './components/ReadyTeams';
@@ -2059,6 +2061,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             playSfx('alert');
             break;
           }
+          case 'ApprovalWaiting':
+            // Lighter approvals part 3: the bot carried on without this step; its card becomes "Waiting for your OK".
+            setPendingApprovals((prev) => markApprovalWaiting(prev, event.data));
+            break;
           case 'ApprovalWithdrawn': {
             // Answered in Telegram (when the server says so): kept in the chat as a resolved row (G4).
             // Allowed in Telegram: the card stays as one line. Old {id}-only events just close it.
@@ -2515,6 +2521,31 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (prompt && !(await handleSendMessage(prompt))) return 'Your choice is saved, but the bot wasn’t told. Ask it in this chat to redo it with your choice.';
   };
 
+  // Lighter approvals part 4: the one-time "Ask only when risky" offer after the 3rd allow today here.
+  const [approvalsTip, setApprovalsTip] = useState<{ allows: number; busy: boolean; error: string | null } | null>(null);
+  const noteAllowed = () => {
+    const allows = recordAllow(space.id);
+    if (tipDue(space)) setApprovalsTip((t) => t ?? { allows, busy: false, error: null });
+  };
+  const acceptApprovalsTip = async () => {
+    setApprovalsTip((t) => (t ? { ...t, busy: true, error: null } : t));
+    try {
+      await approvalModeApi.setSpace(space.id, 'smart');
+      closeTip(space.id);
+      setApprovalsTip(null);
+      pushToast('Ask only when risky', TIP_DONE);
+      window.dispatchEvent(new Event(APPROVALS_CHANGED_EVENT));
+      onSpacesChanged();
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Couldn’t change approvals. Try again.';
+      setApprovalsTip((t) => (t ? { ...t, busy: false, error } : t));
+    }
+  };
+  const dismissApprovalsTip = () => {
+    closeTip(space.id);
+    setApprovalsTip(null);
+  };
+
   const handleResolveApproval = async (
     ticketId: string,
     decision: 'allow_once' | 'always_allow' | 'deny',
@@ -2550,11 +2581,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         // 33a: Allow once leaves "✓ You allowed once" in the chat, as Telegram's Allow once does.
         // deny-row-stays: a Deny leaves "✕ You said no", with the Say-why words that were sent.
         if (res.ok) setSettledApprovals((prev) => keepDenied(keepAllowedOnce(prev, card, decision), card, decision, resolveBody(decision, opts).reason));
+        if (res.ok && decision !== 'deny') noteAllowed();
         if (!res.ok) pushToast('This request expired', 'The bot is no longer waiting for this answer.', 'info');
-        else if (card?.waiting && decision !== 'deny') {
-          const bot = typeof card.details.kwant_name === 'string' ? card.details.kwant_name : null;
-          const text = lateAnswerText(await res.json().catch(() => null), bot);
-          if (text) pushToast('Card answered', text);
+        else if (decision !== 'deny') {
+          // A late Allow resumes the bot; an Always allow on a card with a grant saved it bot-wide (lighter approvals part 2).
+          const bot = typeof card?.details.kwant_name === 'string' ? card.details.kwant_name : null;
+          // #1712: the reply has no grant_saved; the card's own always_allow says what was saved.
+          const saved = decision === 'always_allow' && card ? grantOf(card) : null;
+          const text = lateAnswerText(await res.json().catch(() => null), bot, saved);
+          if (text) pushToast(card?.waiting ? 'Card answered' : 'Always allowed', text);
         }
         refreshAwayCount(300);
       } else if (res.status === 401) {
@@ -5334,6 +5369,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           pocketTeaser={kitsTeaser(galleryKits(pocketSettings.kits))}
           onReact={handleReact}
           onResolveApproval={handleResolveApproval}
+          approvalsTip={
+            approvalsTip ? (
+              <ApprovalsTip
+                spaceName={space.name}
+                allows={approvalsTip.allows}
+                busy={approvalsTip.busy}
+                error={approvalsTip.error}
+                onAccept={acceptApprovalsTip}
+                onDismiss={dismissApprovalsTip}
+              />
+            ) : undefined
+          }
           kwants={kwants}
           teams={teams}
           suggestions={chatSuggestions}
