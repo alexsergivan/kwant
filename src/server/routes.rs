@@ -4400,6 +4400,9 @@ async fn run_kwant_turn_inner(
                         declined,
                         home: super::delivery_check::home_steps_in(activity.as_ref(), &home_servers),
                         other_changed: super::delivery_check::other_change_in(activity.as_ref(), &home_servers),
+                        // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
+                        // this turn's future is already large, see #1262 round 6)
+                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref())).await,
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {
@@ -4564,9 +4567,11 @@ async fn run_kwant_turn_inner(
                         use super::delivery_check::Missing;
                         let follow = verdict.missing.contains(&Missing::FollowThrough);
                         let home = verdict.missing.iter().any(|m| matches!(m, Missing::HomeChange | Missing::HomeRead));
+                        // kd4: a claimed deploy no deploy step backs
+                        let deploy = verdict.missing.contains(&Missing::DeployClaim);
                         let label = super::delivery_check::continuation_label(&verdict.missing);
-                        // A plan's misses continue only with that plan; follow-through and the home need none
-                        if plan.is_some() || follow || home {
+                        // A plan's misses continue only with that plan; follow-through, the home and a deploy need none
+                        if plan.is_some() || follow || home || deploy {
                             if let Ok(mut next) = next.lock() {
                                 *next = Some(NextTurn { prompt: prompt.clone(), plan: plan.clone(), label });
                             }
