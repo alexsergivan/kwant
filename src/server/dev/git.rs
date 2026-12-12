@@ -922,7 +922,8 @@ pub fn ok_clone_ref(r: &str) -> bool {
 /// no LFS or other smudge filter. Public repos only: no token is sent.
 ///
 /// The copy is made beside `dest` and renamed into place only when it is whole, so `dest` is
-/// either a full copy or not there. Errors: [`GitError::Refused`] (an address or ref kwant won't
+/// either a full copy or not there; a copy already there stays whole until the new one replaces
+/// it, and stays as it was when that fails ([`swap_in`]). Errors: [`GitError::Refused`] (an address or ref kwant won't
 /// pass on, or a host on this machine), `Unreachable`, `Auth`, `NotFound` (no such repo or ref),
 /// `RepoTooBig`, `Timeout`.
 pub async fn clone_linked(dest: &Path, url: &str, git_ref: Option<&str>, cap: u64) -> Result<(), GitError> {
@@ -954,11 +955,37 @@ async fn clone_from(dest: &Path, from: &str, git_ref: Option<&str>, pin: &[Strin
         let _ = tokio::fs::remove_dir_all(&part).await;
         return Err(e);
     }
-    // A copy left from before (a crash, Dev mode switched off) gives way to the fresh one
-    let _ = tokio::fs::remove_dir_all(dest).await;
-    if tokio::fs::rename(&part, dest).await.is_err() {
-        let _ = tokio::fs::remove_dir_all(&part).await;
+    // A copy left from before (a crash, Dev mode switched off, a refresh) gives way to the fresh one
+    swap_in(&part, dest, parent, name).await
+}
+
+/// Puts the finished copy `part` at `dest` (linked-copy-safe-swap). A copy already at `dest` is
+/// moved aside to `.<name>.old-<id>` first and deleted only once the new one is in place; if
+/// that rename fails it goes back. So a failed swap leaves `dest` as it was, never half deleted or
+/// gone, and a crash between the two renames leaves the old copy as the only `.old-*` of `dest`,
+/// which the copy sweep puts back. A failed delete of the `.old-*` is only a leftover for the sweep,
+/// never an error. `part` is gone after an error. The caller holds [`linked_lock`] of `dest`.
+async fn swap_in(part: &Path, dest: &Path, parent: &Path, name: &str) -> Result<(), GitError> {
+    let had = tokio::fs::symlink_metadata(dest).await.is_ok();
+    let old = parent.join(format!(".{name}.old-{}", uuid::Uuid::new_v4().simple()));
+    if had && tokio::fs::rename(dest, &old).await.is_err() {
+        // Windows: a file in the copy is held open. The copy stays as it is
+        let _ = tokio::fs::remove_dir_all(part).await;
         return Err(GitError::Failed);
+    }
+    if tokio::fs::rename(part, dest).await.is_err() {
+        if had {
+            if let Err(e) = tokio::fs::rename(&old, dest).await {
+                tracing::warn!("dev: could not put a repo copy back after a failed swap (the copy sweep will): {}", e.kind());
+            }
+        }
+        let _ = tokio::fs::remove_dir_all(part).await;
+        return Err(GitError::Failed);
+    }
+    if had {
+        if let Err(e) = tokio::fs::remove_dir_all(&old).await {
+            tracing::warn!("dev: could not delete a replaced repo copy (the copy sweep will): {}", e.kind());
+        }
     }
     Ok(())
 }
@@ -2982,6 +3009,71 @@ mod tests {
         let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["head-00000000", "tag-00000000"], "a failed copy leaves nothing, not even its .part");
+    }
+
+    /// Every file under `dir` (relative path, bytes), in order.
+    fn tree_of(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        fn walk(base: &Path, at: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            for e in std::fs::read_dir(at).unwrap().map(|e| e.unwrap()) {
+                let p = e.path();
+                if e.file_type().unwrap().is_dir() {
+                    walk(base, &p, out);
+                } else {
+                    out.push((p.strip_prefix(base).unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        n.sort();
+        n
+    }
+
+    /// linked-copy-safe-swap: a copy already at `dest` gives way to the new one with nothing left
+    /// beside it, and a swap that fails at either rename leaves it byte for byte as it was.
+    #[tokio::test]
+    async fn a_failed_swap_leaves_the_old_copy_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (w, _) = upstream(tmp.path());
+        let from = w.to_str().unwrap();
+        let root = tmp.path().join("data/dev/s1/linked");
+        let dest = root.join("lib-00000000");
+
+        // A copy there, refreshed: the new one is in, the old one is gone, no `.old-*` or `.part-*`
+        clone_from(&dest, from, Some("v0.1.0"), &[], MIRROR_CAP, true).await.unwrap();
+        write(&dest, "stale.txt", b"old");
+        clone_from(&dest, from, None, &[], MIRROR_CAP, true).await.unwrap();
+        assert!(!dest.join("stale.txt").exists() && dest.join("src/renamed.rs").is_file(), "the fresh copy");
+        assert_eq!(names_in(&root), ["lib-00000000"], "nothing beside it");
+
+        // The second rename fails (no finished copy where `part` points): the old copy goes back
+        write(&dest, "mine.txt", b"still here");
+        let before = tree_of(&dest);
+        let missing = root.join(".lib-00000000.part-0000");
+        assert_eq!(swap_in(&missing, &dest, &root, "lib-00000000").await, Err(GitError::Failed));
+        assert_eq!(tree_of(&dest), before, "byte for byte as before");
+        assert_eq!(names_in(&root), ["lib-00000000"], "no .old-* left");
+
+        // The first rename fails (the copy can't be moved aside): it stays, and the new one is deleted
+        let part = root.join(".lib-00000000.part-1111");
+        write(&part, "new.txt", b"new");
+        assert_eq!(swap_in(&part, &dest, &root.join("not-there"), "lib-00000000").await, Err(GitError::Failed));
+        assert_eq!(tree_of(&dest), before);
+        assert_eq!(names_in(&root), ["lib-00000000"], "the half copy is deleted");
+
+        // No copy there yet: the new one simply goes in
+        let fresh = root.join("new-00000000");
+        let part = root.join(".new-00000000.part-2222");
+        write(&part, "a.txt", b"a");
+        swap_in(&part, &fresh, &root, "new-00000000").await.unwrap();
+        assert_eq!(tree_of(&fresh), vec![("a.txt".to_string(), b"a".to_vec())]);
+        assert_eq!(names_in(&root), ["lib-00000000", "new-00000000"]);
     }
 
     /// The brief's "hooks in the cloned repo never run": hooks planted in a copy's own `.git` (and

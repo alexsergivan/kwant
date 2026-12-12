@@ -7,8 +7,17 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpFromLine, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import { DiffStat, Led } from './parts';
 import { DevModeError } from '../../devMode';
+import { Message, PlainMessage } from '../Message';
+import { plainError, type PlainError } from '../../plainWords';
 import {
   CHECK_NAME,
+  COULDNT_RUN_HEAD,
+  ELSEWHERE_HEAD,
+  couldntRunWhy,
+  elsewhereDetails,
+  elsewhereWhy,
+  notSentLine,
+  showsCouldntRun,
   STATE_LED,
   STATE_WORD,
   canOverride,
@@ -18,12 +27,15 @@ import {
   footer,
   storyOf,
   needsYouLead,
+  nothingToFix,
   openCount,
   overriddenLine,
   passedRows,
   phaseOf,
   reasonOk,
+  reviewDetails,
   rowBlocks,
+  rowWords,
   rowFindingGroups,
   statusChip,
   toolLine,
@@ -40,7 +52,7 @@ import {
 const BTN =
   'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 text-meta font-medium transition-colors min-h-11 sm:min-h-[32px] max-sm:w-full outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 disabled:cursor-not-allowed disabled:opacity-50';
 const PLAIN = `${BTN} border border-hairline-strong bg-zinc-800 text-zinc-200 hover:bg-zinc-700`;
-const PRIMARY = `${BTN} text-ink`;
+const PRIMARY = `${BTN} text-on-accent`;
 const AMBER = `${BTN} bg-warn-soft text-warn shadow-sm hover:bg-warn/25`;
 const AMBER_OUTLINE = `${BTN} border border-warn/60 bg-transparent text-warn hover:bg-warn/10`;
 const LINK = 'inline-flex items-center gap-0.5 rounded px-1 text-meta font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sky-400 min-h-11 sm:min-h-0';
@@ -69,7 +81,11 @@ export interface PrepushCardProps {
   onOpenCard?: (id: string) => void;
   /** Open the approval the push still needs (floor, payment) in this chat. */
   onOpenApproval?: (id: string) => void;
+  /** errors-once IR-03: send the chat message that didn't go again, quietly. Resolves true once it went. */
+  onSendAgain?: (message: string) => Promise<boolean>;
 }
+
+const rowDetails = (k: PrepushCheck, card: Card): string[] => (k.key === 'review' && k.state === 'error' ? reviewDetails(card) : []);
 
 const where = (f: PrepushFinding) => (f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ''}` : null);
 
@@ -87,7 +103,8 @@ const Finding: React.FC<{ f: PrepushFinding; holds: boolean }> = ({ f, holds }) 
   </li>
 );
 
-const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?: boolean }> = ({ k, card, hidePhone, needsYou = false }) => {
+// `said`: the card's message block already says this row's problem, so the row keeps its one line only (errors-once).
+const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?: boolean; said?: boolean }> = ({ k, card, hidePhone, needsYou = false, said = false }) => {
   const { holds, noted } = k.state === 'hit' ? rowFindingGroups(card, k.key) : { holds: [], noted: [] };
   // prepush-last-try F (Ada, Dec 3): when the card needs the person, every row with a finding that holds
   // the push starts open (secrets, packages, tamper, review alike); rows with only noted findings stay
@@ -98,7 +115,11 @@ const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?
     if (openFirst) setShow(true);
   }, [openFirst]);
   const id = useId();
-  const count = holds.length + noted.length;
+  // B2: a review that couldn't run says so in one line; each reviewer's short reason waits behind Show.
+  const details = said && k.key === 'review' ? [] : rowDetails(k, card);
+  const words = rowWords(k, card);
+  const quiet = said && k.key === 'review' ? null : words.quiet;
+  const count = holds.length + noted.length + details.length;
   const dim = k.state === 'not_installed';
   // A hit the server doesn't count as a blocker (risk, a low tamper or review finding): the LED stays
   // "found a problem", the words say it doesn't hold the push (Mira Later 4, contract §4.3).
@@ -116,19 +137,29 @@ const Row: React.FC<{ k: PrepushCheck; card: Card; hidePhone: boolean; needsYou?
             <p className="text-meta leading-[15px] text-zinc-500 [overflow-wrap:anywhere]">{toolLine(k.key, card)}</p>
           </div>
           <p className={`min-w-0 flex-1 text-meta [overflow-wrap:anywhere] ${tone}`}>
-            {k.text}
+            {words.text}
             {soft && <span data-soft className="text-zinc-400"> · doesn't block</span>}
+            {quiet && <span data-review-quiet className="text-zinc-400"> · {quiet}</span>}
           </p>
         </div>
         {count > 0 && (
           <button type="button" className={LINK} aria-expanded={show} aria-controls={id} onClick={() => setShow((s) => !s)}>
             {show ? 'Hide' : 'Show'}
-            <span className="sr-only"> {CHECK_NAME[k.key]} findings</span>
+            <span className="sr-only"> {CHECK_NAME[k.key]} {details.length > 0 ? 'details' : 'findings'}</span>
           </button>
         )}
       </div>
       {show && count > 0 && (
         <div id={id} className="mt-1.5 pl-[18px] sm:pl-[198px]">
+          {details.length > 0 && (
+            <ul role="list" aria-label={`Why ${CHECK_NAME[k.key]} couldn't run`} data-review-details className="space-y-1 text-meta text-zinc-400">
+              {details.map((d) => (
+                <li key={d} className="min-w-0 [overflow-wrap:anywhere]">
+                  {d}
+                </li>
+              ))}
+            </ul>
+          )}
           {holds.length > 0 && (
             <ul role="list" aria-label="Holds the push" className="space-y-1.5">
               {holds.map((f, i) => (
@@ -270,6 +301,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   after = null,
   onOpenCard,
   onOpenApproval,
+  onSendAgain,
 }) => {
   const phase = phaseOf(card);
   const [form, setForm] = useState(startOverride && canOverride(card));
@@ -277,8 +309,13 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   const [busy, setBusy] = useState<null | 'retry' | 'override'>(null);
   // `keep`: how many status changes the error survives. Only a 409 keeps one, for the refetch it
   // starts; the change after that clears it like any other error (#475 review 1).
-  const [error, setErrorState] = useState<{ text: string; keep: number } | null>(null);
-  const setError = (text: string | null, keep = 0) => setErrorState(text ? { text, keep } : null);
+  // errors-once IR-03: `resend`, the chat message that didn't go. That error stays through every status change until
+  // Send again gets it out: the card moved on, but the bot still hasn't heard.
+  // errors-once IR-02: `plain` is the failure in plain words (plainWords.ts); raw server text sits behind Show details.
+  const [error, setErrorState] = useState<{ plain: PlainError; keep: number; resend: string | null } | null>(null);
+  const setError = (plain: PlainError | null, keep = 0, resend: string | null = null) => setErrorState(plain ? { plain, keep, resend } : null);
+  const [resending, setResending] = useState(false);
+  const notSentRef = useRef<HTMLDivElement>(null);
   const statusNow = useRef(card.status);
   statusNow.current = card.status;
   const [collapsed, setCollapsed] = useState(phase === 'P2' && !live);
@@ -314,7 +351,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   // The server moved the card on: drop a form that no longer applies.
   useEffect(() => {
     if (!canOverride(card)) setForm(false);
-    setErrorState((e) => (e && e.keep > 0 ? { ...e, keep: e.keep - 1 } : null));
+    setErrorState((e) => (e && e.resend ? e : e && e.keep > 0 ? { ...e, keep: e.keep - 1 } : null));
   }, [card.status, card.id]);
 
   useEffect(() => {
@@ -329,6 +366,40 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       opener.current?.focus({ preventScroll: true });
     }
   }, [form]);
+
+  // On phone the card can sit under the composer: bring the unsent line into view once (IR-03).
+  const unsent = error?.resend ?? null;
+  useEffect(() => {
+    if (unsent) notSentRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [unsent]);
+  const sendAgain = async () => {
+    if (!error?.resend || !onSendAgain || resending) return;
+    setResending(true);
+    try {
+      if (await onSendAgain(error.resend)) setErrorState(null);
+    } catch {
+      // Still unsent: the same line stays, with its one button.
+    } finally {
+      setResending(false);
+    }
+  };
+  // One block in the card (errors-said-once). The card's own buttons stay the one retry, so a failed press adds none;
+  // only the unsent chat message gets its own "Send again" (IR-03).
+  const errorLine = (cls: string) =>
+    !error ? null : error.resend && onSendAgain ? (
+      <div ref={notSentRef} data-not-sent className={cls}>
+        <Message
+          tone="bad"
+          problem="prepush-not-sent"
+          head={notSentLine(bot)}
+          action={{ label: 'Send again', busyLabel: 'Sending…', busy: resending, onClick: () => void sendAgain() }}
+        />
+      </div>
+    ) : (
+      <div data-prepush-error className={cls}>
+        <PlainMessage error={error.plain} problem="prepush-action-failed" />
+      </div>
+    );
 
   const openForm = () => {
     setError(null);
@@ -379,12 +450,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       >
         <p className="min-w-0 text-zinc-300 [overflow-wrap:anywhere]">{withBranch(lead, card.branch)}</p>
         {story && <StoryLine story={story} card={card} bot={bot} onOpenCard={onOpenCard} onOpenApproval={onOpenApproval} />}
-        {error && (
-          // A retry that applied but whose chat message failed lands here, on the retried line (#475 review 2).
-          <p role="alert" className="mt-1 w-full text-meta text-bad [overflow-wrap:anywhere]">
-            {error.text}
-          </p>
-        )}
+        {/* A retry that applied but whose chat message failed lands here, on the retried line (#475 review 2). */}
+        {errorLine('mt-1 w-full')}
       </div>
     );
   }
@@ -426,6 +493,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
 
   const chip = statusChip(card);
   const fold = foldable(card) && passedRows(card).length > 1;
+  // B1: nothing for the bot to fix (a check couldn't run): the button runs the checks, it doesn't ask for a fix.
+  const retryLabel = card.status === 'failed' || nothingToFix(card) ? 'Run the checks again' : `Ask ${bot} to try again`;
   const run = async (kind: 'retry' | 'override') => {
     if (busy) return;
     setBusy(kind);
@@ -442,13 +511,30 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       // message_not_sent: the card already moved before the chat send, so the next change may clear it.
       // 409: keep it through the refetch, unless the card already moved on its own while we waited.
       const keep = e instanceof DevModeError && e.status === 409 && statusNow.current === from ? 1 : 0;
-      setError(e instanceof Error && e.message ? e.message : 'Something went wrong. Try again.', keep);
+      const resend = e instanceof DevModeError && e.code === 'message_not_sent' ? e.resend : null;
+      const what = kind === 'override' ? 'push it anyway' : retryLabel.charAt(0).toLowerCase() + retryLabel.slice(1);
+      // The server's own sentence when it wrote one for people: a 409 ("This card moved on…") is calm news, and
+      // message_not_sent means the press worked, so neither starts with "Couldn’t …".
+      const own = e instanceof DevModeError && (e.status === 409 || e.code === 'message_not_sent') && e.message.trim() ? e : null;
+      const plain: PlainError = own
+        ? { kind: own.status === 409 ? 'already-answered' : 'other', tone: own.status === 409 ? 'info' : 'bad', head: own.message.trim(), retry: false }
+        : plainError(e, { what, check: 'fresh-eyes review' });
+      setError(plain, keep, resend);
     } finally {
       setBusy(null);
     }
   };
-  const retryLabel = card.status === 'failed' ? 'Run the checks again' : `Ask ${bot} to try again`;
   const ok = reasonOk(reason);
+  // errors-once IR-01: mockup 01 (the review couldn't run: one red block, its one retry) and mockup 02 (kwant moved the
+  // review: calm, no button). Each says the review's problem once; the row and the chip stay quiet about it.
+  const couldnt = !form && showsCouldntRun(card);
+  const moved = !form && phase === 'P1' ? elsewhereWhy(card) : null;
+  const anyway = (cls: string) =>
+    onOverride && (
+      <button type="button" className={cls} disabled={busy !== null} ref={opener} onClick={openForm}>
+        Push anyway…
+      </button>
+    );
 
   return (
     <article
@@ -460,7 +546,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
     >
       {after && (
         <p data-after-retry={after.id} className="-mt-0.5 mb-2 flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta text-zinc-400">
-          <span className="min-w-0 [overflow-wrap:anywhere]">{afterRetryLine(card)}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{afterRetryLine(card, undefined, after)}</span>
           {onOpenCard && (
             <button type="button" className={LINK} onClick={() => onOpenCard(after.id)}>
               See your request <ArrowUp size={12} aria-hidden="true" />
@@ -493,7 +579,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           </p>
         </div>
         {chip && (
-          <span data-prepush-chip aria-live="polite" className={`${CHIP[chip.tone]} shrink-0 max-[420px]:order-last max-[420px]:ml-10`}>
+          <span data-prepush-chip aria-live={couldnt || moved ? undefined : 'polite'} className={`${CHIP[chip.tone]} shrink-0 max-[420px]:order-last max-[420px]:ml-10`}>
             {chip.led && <Led s={chip.led} className="dv-led-still mx-0.5" />}
             {chip.text}
           </span>
@@ -516,13 +602,33 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             </li>
           )}
           {card.checks.map((k) => (
-            <Row key={k.key} k={k} card={card} needsYou={phase === 'P4'} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
+            <Row key={k.key} k={k} card={card} needsYou={phase === 'P4'} said={couldnt || !!moved} hidePhone={(fold && k.state === 'pass' && !unfold) || k.state === 'not_installed'} />
           ))}
         </ul>
       )}
 
       {/* Footer per phase */}
       {!form && phase === 'P1' && <p className="mt-3 text-meta text-zinc-400">{footer(card, bot)}</p>}
+      {moved && <Message className="mt-3" problem="prepush-review-elsewhere" tone="warn" head={ELSEWHERE_HEAD} why={moved} details={elsewhereDetails(card)} />}
+
+      {couldnt && (
+        <>
+          <Message
+            className="mt-3"
+            problem="prepush-review-couldnt-run"
+            tone="bad"
+            head={COULDNT_RUN_HEAD}
+            why={couldntRunWhy(card, bot)}
+            details={reviewDetails(card)}
+            action={
+              onRetry
+                ? { label: 'Run the checks again', busy: busy !== null, busyLabel: busy === 'retry' ? 'Starting…' : 'Run the checks again', onClick: () => void run('retry') }
+                : undefined
+            }
+          />
+          {onOverride && <div className="mt-2.5 flex flex-col sm:flex-row">{anyway(PLAIN)}</div>}
+        </>
+      )}
 
       {!form && phase === 'P2' && (
         <p className="mt-3 flex items-center gap-2 text-meta text-zinc-300">
@@ -540,36 +646,29 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           <p className="flex min-w-0 flex-1 items-start gap-2 text-meta text-zinc-300">
             <Led s="run" className="dv-led-still mt-[5px] shrink-0" />
             <span className="min-w-0">
+              {/* phaseOf sends a card with nothing to fix to P7, so P3 always has a finding for the bot. */}
               <strong className="font-semibold text-zinc-100">{bot} is fixing {openCount(card) === 1 ? 'it' : 'them'}.</strong> {footer(card, bot)}
             </span>
           </p>
-          {onOverride && (
-            <button type="button" className={PLAIN} ref={opener} onClick={openForm}>
-              Push anyway…
-            </button>
-          )}
+          {anyway(PLAIN)}
         </div>
       )}
 
-      {!form && phase === 'P7' && (
+      {!couldnt && !form && phase === 'P7' && (
         <div className="mt-3 flex flex-col gap-2">
           <p className="text-meta text-zinc-300">{footer(card, bot)}</p>
           <div data-prepush-actions className="flex flex-col gap-2 sm:flex-row">
             {onRetry && (
               <button type="button" className={PLAIN} disabled={busy !== null} onClick={() => void run('retry')}>
-                {busy === 'retry' ? 'Asking…' : 'Run the checks again'}
+                {busy === 'retry' ? 'Starting…' : 'Run the checks again'}
               </button>
             )}
-            {onOverride && (
-              <button type="button" className={PLAIN} ref={opener} onClick={openForm}>
-                Push anyway…
-              </button>
-            )}
+            {anyway(PLAIN)}
           </div>
         </div>
       )}
 
-      {!form && phase === 'P4' && (
+      {!couldnt && !form && phase === 'P4' && (
         <div data-needs-you role={announceP4 ? 'alert' : undefined} className="mt-3 rounded-xl border border-warn/40 bg-warn/[.06] p-3">
           <p className="text-meta text-zinc-200">
             <strong className="font-semibold text-warn">{needsYouLead(card, bot)}</strong> {footer(card, bot)}
@@ -578,14 +677,10 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             <div data-prepush-actions className="mt-2.5 flex flex-col gap-2 sm:flex-row">
               {onRetry && (
                 <button type="button" className={PRIMARY} style={{ background: 'var(--accent-gradient)' }} disabled={busy !== null} onClick={() => void run('retry')}>
-                  {busy === 'retry' ? 'Asking…' : retryLabel}
+                  {busy === 'retry' ? (retryLabel === 'Run the checks again' ? 'Starting…' : 'Asking…') : retryLabel}
                 </button>
               )}
-              {onOverride && (
-                <button type="button" className={AMBER_OUTLINE} disabled={busy !== null} ref={opener} onClick={openForm}>
-                  Push anyway…
-                </button>
-              )}
+              {anyway(AMBER_OUTLINE)}
             </div>
           )}
         </div>
@@ -650,11 +745,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
         </div>
       )}
 
-      {error && (
-        <p role="alert" className="mt-2 text-meta text-bad [overflow-wrap:anywhere]">
-          {error.text}
-        </p>
-      )}
+      {errorLine('mt-2')}
     </article>
   );
 };
