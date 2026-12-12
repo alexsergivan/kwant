@@ -79,6 +79,13 @@ pub const MADE_WITH_URL: &str = "https://kwant.si";
 pub const TELEGRAM_BOT_SETTING: &str = "pocket_telegram_bot";
 /// The only site that may frame a guest page while [`TELEGRAM_BOT_SETTING`] is set.
 pub const TELEGRAM_WEB_ORIGIN: &str = "https://web.telegram.org";
+/// pocket-telegram: every pocket app opens in Telegram through kwant's one shared bot, `on` (the
+/// default) or `off`. See [`telegram_allowed`] and [`address::telegram_url`].
+pub const TELEGRAM_SETTING: &str = "pocket_telegram";
+/// pocket-telegram: the public bot every kwant shares. Its Main Mini App is the static launcher
+/// at <https://kwant.si/tg/>, which opens the pocket a `k1` start param names
+/// ([`address::shared_start_param`]). No token or server of it lives in kwant.
+pub const SHARED_TELEGRAM_BOT: &str = "kwantAppsBot";
 /// The version every guest response names (`"api": "pocket/1"`).
 pub const API_VERSION: &str = "pocket/1";
 /// Wrong PIN tries before a 10-minute wait.
@@ -274,6 +281,65 @@ pub async fn telegram_bot(db: &Database) -> Option<String> {
     match db.get_setting(TELEGRAM_BOT_SETTING).await {
         Ok(Some(v)) if telegram_bot_name(v.trim()) => Some(v.trim().to_string()),
         _ => None,
+    }
+}
+
+/// pocket-telegram: what `pocket_telegram` may be set to: `on` (or empty, the default) or `off`.
+pub fn telegram_setting_value(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "on" => Ok("on"),
+        "off" => Ok("off"),
+        _ => {
+            let shown: String = raw.trim().chars().take(60).collect();
+            Err(format!("pocket_telegram must be on or off, not {shown}"))
+        }
+    }
+}
+
+/// pocket-telegram: `pocket_telegram` is on. Missing (the default) or anything but `off` is on;
+/// an unreadable setting is off, so a broken database keeps today's headers.
+pub async fn telegram_on(db: &Database) -> bool {
+    match db.get_setting(TELEGRAM_SETTING).await {
+        Ok(Some(v)) => !v.trim().eq_ignore_ascii_case("off"),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+/// pocket-telegram: whether a request came over https, the way the session cookie's `Secure`
+/// has always been decided: the `X-Forwarded-Proto` the proxy or tunnel in front of the guest
+/// port sends (a quick tunnel, Funnel and the usual reverse proxies all do).
+pub fn over_https(headers: &axum::http::HeaderMap) -> bool {
+    headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+}
+
+/// pocket-telegram: Telegram may open this guest answer (its web client may frame the page, and
+/// the session cookie is the D1 one): the box names its own bot (tg-mini-app), or `pocket_telegram`
+/// is on and the page came over https. Plain http (Same Wi-Fi) never: Telegram opens https only.
+pub async fn telegram_allowed(db: &Database, https: bool) -> bool {
+    telegram_frame(db, https).await.is_some()
+}
+
+/// pocket-telegram relay: which page Telegram opens around a guest page, when it may
+/// ([`telegram_allowed`]). The box's own bot's Mini App URL is the box itself, so only Telegram's
+/// web client frames it; kwant's shared bot opens kwant.si/tg/, which shows the guest page in its
+/// own full-screen frame and relays the bridge (Telegram's web clients take bridge events only
+/// from the Mini App URL's origin), so kwant.si frames it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramFrame {
+    /// `pocket_telegram_bot` is set: web.telegram.org only.
+    OwnBot,
+    /// `pocket_telegram` on, over https: web.telegram.org and the kwant.si/tg/ launcher.
+    SharedBot,
+}
+
+pub async fn telegram_frame(db: &Database, https: bool) -> Option<TelegramFrame> {
+    if telegram_bot(db).await.is_some() {
+        Some(TelegramFrame::OwnBot)
+    } else if https && telegram_on(db).await {
+        Some(TelegramFrame::SharedBot)
+    } else {
+        None
     }
 }
 
