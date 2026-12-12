@@ -2,6 +2,7 @@ use super::{events::RuntimeEvent, Driver, DriverError, TurnInput, TurnOutput};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::Client;
+use crate::mcp::repeat_guard::{Step, CIRCLES_NOTE, IN_CIRCLES, LAST_WORD};
 use crate::mcp::session::{Caller, McpToolSession};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -166,30 +167,6 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// What the bare "claude" routing id runs on the Anthropic API.
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
 
-/// Anthropic models that take `output_config.effort` at every level kwant names (low, medium,
-/// high, xhigh, max). Claude Opus 4.6 and Sonnet 4.6 take low, medium, high and max but answer
-/// `xhigh` with a 400; Opus 4.5 takes only low, medium and high; Haiku 4.5 and Sonnet 4.5 have no
-/// effort at all. Those keep getting the body without the field, as before.
-const EFFORT_MODELS: [&str; 7] =
-    ["claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable-", "claude-mythos-"];
-
-/// The effort to send an Anthropic `model` (harness-audit-1, H4): kwant picks one per turn and
-/// shows it ("[Effort: high]"), but sent none, so every turn ran at the model's own default
-/// (`medium` on Claude Opus 5.5). `None` for a model without the field or a word that isn't a level.
-fn anthropic_effort<'a>(model: &str, effort: &'a str) -> Option<&'a str> {
-    let level = ["low", "medium", "high", "xhigh", "max"].contains(&effort);
-    (level && EFFORT_MODELS.iter().any(|m| model.starts_with(m))).then_some(effort)
-}
-
-/// Adds the turn's effort to an Anthropic body, for the model the body names (see [`anthropic_effort`]).
-fn with_effort(mut body: Value, effort: &str) -> Value {
-    let model = body["model"].as_str().unwrap_or_default().to_string();
-    if let Some(level) = anthropic_effort(&model, effort) {
-        body["output_config"] = json!({"effort": level});
-    }
-    body
-}
-
 /// Said under a reply the provider stopped at the turn's output limit (harness-audit-1, H4): the
 /// thinking counts toward that limit on Claude models whose thinking is always on, so a reply
 /// can stop mid-sentence, and without a mark it read as the whole answer.
@@ -211,6 +188,30 @@ fn is_anthropic(url: &str) -> bool {
     url.ends_with("/v1/messages")
 }
 
+/// How `url`'s provider is told the effort, as a field of the request, for the providers whose docs
+/// say how. `None` for the rest (Mistral, Ollama, other servers) and for models known to refuse it:
+/// those run at their own default.
+fn effort_field(url: &str, model: &str, effort: &str) -> Option<(&'static str, Value)> {
+    use super::engines::{effort_for_model, version};
+    let known = effort_for_model(effort, Some(model));
+    match provider_name(url).as_str() {
+        "Anthropic" => {
+            let takes_it = version(model, "claude-opus-").is_some_and(|v| v >= (4, 5))
+                || version(model, "claude-sonnet-").is_some_and(|v| v >= (4, 6))
+                || ["claude-haiku-", "claude-fable-"].iter().any(|f| version(model, f).is_some_and(|v| v >= (5, 0)))
+                // main's harness-audit-1 list sends it to every Claude Mythos
+                || model.starts_with("claude-mythos-");
+            takes_it.then(|| ("output_config", json!({"effort": known})))
+        }
+        "OpenAI" => version(model, "gpt-").is_some_and(|v| v >= (5, 0)).then(|| ("reasoning_effort", json!(known))),
+        "xAI" => version(model, "grok-").is_some_and(|v| ((4, 5)..(4, 20)).contains(&v)).then(|| ("reasoning_effort", json!(known))),
+        // It brings a level the model doesn't have to the nearest one. "medium" would turn reasoning on
+        // for models that don't reason unless asked, so there the model keeps its default
+        "OpenRouter" => ["low", "high", "xhigh"].contains(&effort).then(|| ("reasoning", json!({"effort": effort}))),
+        _ => None,
+    }
+}
+
 /// Room for a reply at `effort`, or the bot's `own` max tokens when that is more: what the model thinks
 /// counts too, and at 4,096 tokens a lead ran out while still thinking about who does what. Sized per
 /// provider: OpenRouter lets a model think for 80% of it, and a server of one's own often has a small
@@ -228,25 +229,31 @@ fn reply_room(url: &str, effort: &str, own: i64) -> i64 {
     }
 }
 
-/// A request's room for the reply, until the provider refuses it: then it is sent again with the bot's
-/// own `max_tokens`, for the rest of the turn.
+/// A request's effort and room for the reply, until the provider refuses one: then it is sent again
+/// with less, for the rest of the turn.
 struct Asked {
+    effort: Option<(&'static str, Value)>,
     max_tokens: i64,
-    /// For a model or a context too small for [`reply_room`].
+    /// The bot's own `max_tokens`, for a model or a context too small for [`reply_room`].
     own: i64,
 }
 
 impl Asked {
-    /// Whether `body` was refused for its room, and now has less.
+    /// Whether `body` was refused for something it can go without, and now does.
     fn give_way(&mut self, body: &mut Value, why: &ApiError) -> bool {
         let says = why.message.to_lowercase();
-        let room = ["max_tokens", "max_completion_tokens", "context length", "context size"].iter().any(|w| says.contains(w));
-        if self.max_tokens <= self.own || !matches!(why.status, Some(400 | 422)) || !room {
+        let about = |words: &[&str]| matches!(why.status, Some(400 | 422)) && words.iter().any(|w| says.contains(w));
+        if self.effort.is_some() && about(&["effort", "reasoning", "output_config"]) {
+            if let (Some((field, _)), Some(body)) = (self.effort.take(), body.as_object_mut()) {
+                body.remove(field);
+            }
+        } else if self.max_tokens > self.own && about(&["max_tokens", "max_completion_tokens", "context length", "context size"]) {
+            self.max_tokens = self.own;
+            body["max_tokens"] = json!(self.own);
+        } else {
             return false;
         }
-        self.max_tokens = self.own;
-        body["max_tokens"] = json!(self.own);
-        tracing::info!(error = %why, "the model refused the room for its reply; sending with less");
+        tracing::info!(error = %why, "the model refused the effort or the room; sending with less");
         true
     }
 }
@@ -838,6 +845,12 @@ fn tool_menu(all: Vec<Value>, prompt: &str) -> ToolMenu {
     menu
 }
 
+/// Tells the turn's repeat guard about a lookup the driver answered itself.
+fn looked_up(session: &McpToolSession, tool: &str, raw_args: &str, result: &str) {
+    let arguments = serde_json::from_str(raw_args).unwrap_or_default();
+    session.repeats().result(tool, &arguments, true, "ok", result);
+}
+
 /// `FIND_TOOLS`: the deferred tools matching any of the query's words, most matches first.
 fn find_tools(deferred: &[Value], raw_args: &str) -> String {
     let query = serde_json::from_str::<Value>(raw_args).ok().and_then(|a| a["query"].as_str().map(str::to_lowercase)).unwrap_or_default();
@@ -1333,8 +1346,8 @@ struct ChatRequest<'a> {
     max_tokens: i64,
     /// The bot's own setting, when a provider refuses `max_tokens` (see [`Asked`]).
     own_max_tokens: i64,
-    /// The turn's effort word (low, medium, high …); sent to Anthropic models that take it.
-    effort: &'a str,
+    /// The effort as this provider takes it (see [`effort_field`]).
+    effort: Option<(&'static str, Value)>,
     /// Model calls allowed this turn; each round of MCP tool calls costs one.
     max_calls: usize,
     /// The turn's own prompt: tools it names are sent in full (see [`tool_menu`]).
@@ -1740,11 +1753,15 @@ impl ApiDriver {
         let mut wire_ids = WireIds::for_request(request.url, request.model);
         let max_calls = request.max_calls.max(1);
         let mut tokens = 0usize;
-        let mut asked = Asked { max_tokens: request.max_tokens, own: request.own_max_tokens };
+        // Set once the turn went round in circles: the model's last reply, without tools
+        let mut last_word = false;
+        // Mistral takes no user message right after a tool's result
+        let strict_roles = wire_ids.is_some();
+        let mut asked = Asked { effort: request.effort.clone(), max_tokens: request.max_tokens, own: request.own_max_tokens };
         let mut told_to_write = false;
         if request.stream && tools.is_empty() {
             let mut body = if is_anthropic(request.url) {
-                with_effort(anthropic_body(request.model, &messages, request.max_tokens), request.effort)
+                anthropic_body(request.model, &messages, request.max_tokens)
             } else {
                 json!({
                     "model": request.model,
@@ -1754,6 +1771,9 @@ impl ApiDriver {
                 })
             };
             body["stream"] = json!(true);
+            if let Some((field, value)) = &asked.effort {
+                body[*field] = value.clone();
+            }
             let mut sent = self.with_retry(|| self.send_chat(request, &body)).await;
             while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
                 sent = self.with_retry(|| self.send_chat(request, &body)).await;
@@ -1781,7 +1801,7 @@ impl ApiDriver {
                 tracing::info!("API turn: trimmed {trimmed} older tool results ({saved} bytes) before model call {}", round + 1);
             }
             let mut body = if is_anthropic(request.url) {
-                let mut body = with_effort(anthropic_body(request.model, &messages, asked.max_tokens), request.effort);
+                let mut body = anthropic_body(request.model, &messages, asked.max_tokens);
                 if !tools.is_empty() {
                     body["tools"] = json!(anthropic_tools(tools));
                 }
@@ -1802,6 +1822,19 @@ impl ApiDriver {
                 }
                 body
             };
+            if last_word && !tools.is_empty() {
+                if is_anthropic(request.url) {
+                    body["tool_choice"] = json!({"type": "none"});
+                } else if strict_roles {
+                    body["tool_choice"] = json!("none");
+                } else if let Some(body) = body.as_object_mut() {
+                    // Not "none": with the tools still listed a model on llama-server wrote its call as text
+                    body.remove("tools");
+                }
+            }
+            if let Some((field, value)) = &asked.effort {
+                body[*field] = value.clone();
+            }
             let mut sent = self.post_with_retry(request, &body).await;
             while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
                 sent = self.post_with_retry(request, &body).await;
@@ -1846,6 +1879,11 @@ impl ApiDriver {
             }
             let content = reply_text(&reply);
             let calls = reply_tool_calls(&reply);
+            if last_word {
+                let text = content.unwrap_or_default();
+                let text = text.split("<tool_call>").next().unwrap_or_default().trim();
+                return Ok((format!("{text}\n\n{CIRCLES_NOTE}").trim().to_string(), tokens, false));
+            }
 
             let (Some(calls), Some(session)) = (calls, session) else {
                 let text = match stop_note(&reply, asked.max_tokens) {
@@ -1882,6 +1920,7 @@ impl ApiDriver {
             let calls = assistant["tool_calls"].as_array().cloned().unwrap_or_default();
             messages.push(assistant);
             results.start_round();
+            let step = Instant::now();
 
             for call in &calls {
                 let id = call["id"].as_str().unwrap_or_default();
@@ -1889,6 +1928,7 @@ impl ApiDriver {
                 let mut raw_args = call["function"]["arguments"].as_str().unwrap_or("{}").to_string();
                 if name == FIND_TOOLS {
                     let found = find_tools(&menu.deferred, &raw_args);
+                    looked_up(session, name, &raw_args, &found);
                     results.push(&mut messages, id, name, found, true);
                     continue;
                 }
@@ -1896,6 +1936,7 @@ impl ApiDriver {
                     // The model may name a result by the id it was sent (see `WireIds`)
                     let raw_args = wire_ids.as_ref().map_or(raw_args.clone(), |w| w.read_args(&raw_args));
                     let full = results.read(&raw_args);
+                    looked_up(session, name, &raw_args, &full);
                     results.push(&mut messages, id, name, full, true);
                     continue;
                 }
@@ -1916,6 +1957,21 @@ impl ApiDriver {
                     .send(RuntimeEvent::ToolCallCompleted { id: id.to_string(), result: live_result(&outcome, name) })
                     .await;
                 results.push(&mut messages, id, name, outcome.model_text(), outcome.status == "ok");
+            }
+            let told = match session.repeats().step(step.elapsed()) {
+                Step::Working => continue,
+                Step::InCircles => IN_CIRCLES,
+                Step::Stop => {
+                    last_word = true;
+                    LAST_WORD
+                }
+            };
+            tracing::info!(kwant = %caller.kwant_id, stopped = last_word, "the turn's last steps brought nothing new");
+            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(told.to_string())).await;
+            if last_word && !strict_roles {
+                messages.push(json!({"role": "user", "content": told}));
+            } else if let Some(last) = messages.last_mut() {
+                last["content"] = json!(format!("{}\n\n{told}", last["content"].as_str().unwrap_or_default()));
             }
         }
         Err(ApiError {
@@ -1977,6 +2033,7 @@ impl Driver for ApiDriver {
                 Ok(m) => m,
                 Err(why) => return Err(DriverError::Execution(why)),
             };
+            let effort_field = effort_field(&url, &model, effort);
             let max_tokens = reply_room(&url, effort, input.kwant.max_tokens);
             let mut self_failed = false;
             let session = match input.mcp.as_ref() {
@@ -2013,7 +2070,7 @@ impl Driver for ApiDriver {
                 temperature: input.kwant.temperature,
                 max_tokens,
                 own_max_tokens: input.kwant.max_tokens,
-                effort,
+                effort: effort_field,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
                 prompt: &input.prompt,
                 stream: custom,
@@ -2370,7 +2427,7 @@ mod tests {
             temperature: 0.7,
             max_tokens: 100,
             own_max_tokens: 100,
-            effort: "medium",
+            effort: None,
             max_calls: 1,
             prompt: "",
             stream: false,
@@ -2380,38 +2437,53 @@ mod tests {
         }
     }
 
-    /// harness-audit-1: the effort kwant shows is the effort it sends, to the models that take it.
     #[test]
-    fn anthropic_effort_is_sent_only_to_models_that_take_every_level() {
-        for model in ["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-7", "claude-fable-5-2"] {
-            for level in ["low", "medium", "high", "xhigh", "max"] {
-                assert_eq!(anthropic_effort(model, level), Some(level), "{model} {level}");
-            }
-        }
-        // No effort field, or a shorter ladder: the body stays as it was
-        for model in ["claude-haiku-4-5", "claude-opus-4-6", "claude-sonnet-4-6", "claude-3-5-sonnet-latest", "claude"] {
-            assert_eq!(anthropic_effort(model, "high"), None, "{model}");
-        }
-        // A word that isn't a level is never sent
-        for word in ["", "deep", "HIGH", "medium "] {
-            assert_eq!(anthropic_effort("claude-opus-5-5", word), None, "{word:?}");
+    fn each_provider_is_told_the_effort_its_own_way() {
+        let claude = "https://api.anthropic.com/v1/messages";
+        let openai = "https://api.openai.com/v1/chat/completions";
+        let xai = "https://api.x.ai/v1/chat/completions";
+        let router = "https://openrouter.ai/api/v1/chat/completions";
+        for (url, model, effort, want) in [
+            (claude, "claude-opus-5-5", "xhigh", Some(("output_config", json!({"effort": "xhigh"})))),
+            (claude, "claude-haiku-5-5", "high", Some(("output_config", json!({"effort": "high"})))),
+            (claude, "claude-opus-4-6", "xhigh", Some(("output_config", json!({"effort": "high"})))),
+            (claude, "claude-haiku-4-5", "high", None),
+            (claude, "claude-sonnet-4-5-20250929", "low", None),
+            (claude, "claude-mythos-1", "high", Some(("output_config", json!({"effort": "high"})))),
+            (openai, "gpt-6.1-sol", "xhigh", Some(("reasoning_effort", json!("xhigh")))),
+            (openai, "gpt-5.1", "xhigh", Some(("reasoning_effort", json!("high")))),
+            (openai, "gpt-4.1", "high", None),
+            (xai, "grok-4.6", "xhigh", Some(("reasoning_effort", json!("xhigh")))),
+            (xai, "grok-4.5", "xhigh", Some(("reasoning_effort", json!("high")))),
+            (xai, "grok-4.20-multi-agent", "high", None),
+            (router, "deepseek/deepseek-v4-pro", "high", Some(("reasoning", json!({"effort": "high"})))),
+            (router, "qwen/qwen3-max", "medium", None),
+            ("https://api.mistral.ai/v1/chat/completions", "mistral-large-latest", "high", None),
+            ("http://localhost:8080/v1/chat/completions", "ornith", "high", None),
+        ] {
+            assert_eq!(effort_field(url, model, effort), want, "{model} {effort}");
         }
     }
 
-    #[test]
-    fn with_effort_reads_the_model_the_body_names() {
-        let body = with_effort(anthropic_body("claude", &[json!({"role": "user", "content": "hi"})], 100), "high");
-        assert_eq!(body["model"], DEFAULT_CLAUDE_MODEL);
-        assert_eq!(body["output_config"], json!({"effort": "high"}));
-        let old = with_effort(anthropic_body("claude-haiku-4-5", &[json!({"role": "user", "content": "hi"})], 100), "low");
-        assert!(old.get("output_config").is_none(), "{old}");
-        // Nothing else in the body moves: the cache breakpoints stay where they were
-        let plain = anthropic_body("claude-opus-5-5", &[json!({"role": "system", "content": "s"}), json!({"role": "user", "content": "hi"})], 100);
-        let mut sent = with_effort(plain.clone(), "medium");
-        sent.as_object_mut().unwrap().remove("output_config");
-        assert_eq!(sent, plain);
+    #[tokio::test]
+    async fn a_refused_effort_is_sent_again_without_it() {
+        for (why, calls) in [("This model does not support the effort parameter.", 2), ("messages: too long", 1)] {
+            let (url, seen) = mock(400, json!({"error": {"message": why}})).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (tx, _rx) = mpsc::channel(8);
+            let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+            let mut request = request(&url, "sk-ant-test-key");
+            request.effort = Some(("output_config", json!({"effort": "high"})));
+            let sent = driver.chat_loop(&request, vec![json!({"role": "user", "content": "a"})], None, &caller, &tx).await;
+            assert!(sent.is_err());
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), calls, "{why}");
+            assert_eq!(seen[0].1["output_config"]["effort"], "high");
+            assert!(seen.get(1).is_none_or(|(_, body)| body.get("output_config").is_none()));
+        }
     }
 
+    /// harness-audit-1 (main), through #1637's [`effort_field`]: the effort kwant shows is the effort it sends.
     #[tokio::test]
     async fn an_anthropic_turn_sends_its_effort() {
         let reply = json!({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {"input_tokens": 5, "output_tokens": 2}});
@@ -2420,7 +2492,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(8);
         let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
         let mut req = request(&url, "sk-ant-test-key");
-        req.effort = "high";
+        req.effort = effort_field(&url, "claude-opus-5-5", "high");
         let (text, _, _) = driver.chat_loop(&req, vec![json!({"role": "user", "content": "hi"})], None, &caller, &tx).await.unwrap();
         assert_eq!(text, "ok", "a reply that just finished gets no note");
         let body = seen.lock().unwrap()[0].1.clone();

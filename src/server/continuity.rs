@@ -1433,7 +1433,7 @@ fn delegation_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "to": {"type": "string", "description": "The agent's name"},
-                    "task": {"type": "string", "description": "What to do and what to report back (max 8000 characters)"},
+                    "task": {"type": "string", "description": "What to do and what to report back (max 8000 characters). It can start with the model and effort it needs: (fast, high) for simple, clear work, (balanced, medium), or (deep, low) for hard work you planned"},
                     "title": {"type": "string", "description": "A short title for the task"},
                 },
                 "required": ["to", "task"],
