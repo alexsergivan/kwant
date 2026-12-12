@@ -31,7 +31,7 @@ use kwnt::{
         auth::{ApiToken, Require},
         continuity::{SelfScope, TurnOrigin},
         create_router,
-        dev::map::{draw, linked},
+        dev::map::{deps, draw, linked},
         mcp_runtime, AppState,
     },
     tools::ToolRunner,
@@ -614,6 +614,93 @@ async fn each_folder_the_checks_refuse_gets_one_line() {
     drawn(&w).await;
     let link = &w.get().await["map"]["deps"]["links"][0];
     assert_eq!((link["can_add"].clone(), link["why_not"].clone()), (json!(false), json!(linked::MISSING)));
+}
+
+// project-map-linked-deps -----------------------------------------------------------------------
+
+fn link_opt<'a>(map: &'a Value, id: &str) -> Option<&'a Value> {
+    map["deps"]["links"].as_array().unwrap().iter().find(|l| l["id"] == id)
+}
+
+#[tokio::test]
+async fn a_linked_folders_own_manifests_reach_the_map_and_only_its_parts_use_them() {
+    let w = World::new("you/linked-deps").await;
+    drawn(&w).await;
+    let tmp = w.tmp();
+    // engine-core: a plain folder (no git), read on disk
+    let engine = tmp.join("engine-core");
+    write(
+        &engine,
+        "Cargo.toml",
+        "[package]\nname = \"engine-core\"\n\n[dependencies]\nsqlx = \"0.7\"\npayments-sdk = { git = \"https://u:tok@github.com/you/payments-sdk\", tag = \"v1\" }\napp = { path = \"../app\" }\n",
+    );
+    write(&engine, "src/stripe/payment.rs", "pub fn pay() {}\n");
+    write(&engine, "node_modules/x/package.json", "{\"dependencies\": {\"evil\": \"file:../../../evil\"}}\n");
+    // web-ui: a git repo with more manifests than a map reads
+    let web = tmp.join("web-ui");
+    write(&web, "package.json", "{\n  \"dependencies\": {\n    \"react\": \"^18\",\n    \"charts\": \"github:you/charts#v2\"\n  }\n}\n");
+    for i in 0..deps::MAX_MANIFESTS {
+        write(&web, &format!("pkgs/p{i:03}/package.json"), &format!("{{\"dependencies\": {{\"left-{i}\": \"1\"}}}}\n"));
+    }
+    git(&web, &["init", "-q", "-b", "main"]);
+    git(&web, &["add", "-A"]);
+    git(&web, &["commit", "-q", "-m", "Start"]);
+    for f in [&engine, &web] {
+        let (status, body) = w.add(json!({"path": f.display().to_string()}), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    // A drawing with a part in each linked folder
+    assert_eq!(w.press().await.0, StatusCode::ACCEPTED);
+    let thread = w.thread();
+    let mut args = map_args(json!([{"from": "app", "to": "core", "kind": "calls"}]));
+    let parts = args["parts"].as_array_mut().unwrap();
+    parts.push(json!({"id": "core", "name": "Engine core", "does": "Takes payments", "icon": "cpu", "where": "inside", "folder_id": "engine-core", "rank": 0, "order": 0, "paths": ["Cargo.toml", "src/"]}));
+    parts.push(json!({"id": "ui", "name": "Screens", "does": "Shows charts", "icon": "layout", "where": "inside", "folder_id": "web-ui", "rank": 0, "order": 0, "paths": ["package.json"]}));
+    let (line, is_error) = draw::call(&w.state, &thread, draw::SAVE_TOOL, &args).await;
+    assert!(!is_error, "{line}");
+    draw::after_turn(&w.state, &thread, None).await;
+    let map = w.get().await["map"].clone();
+
+    // engine-core's own git dep: its folder on the line, its part uses it, no password kept
+    let pay = link_opt(&map, "payments-sdk").expect("engine-core's dep is on the map");
+    assert_eq!(pay["kind"], json!("git_repo"));
+    assert_eq!(pay["where"], json!({"url": "github.com/you/payments-sdk", "ref": "v1", "copy_here": false}));
+    assert_eq!(
+        pay["declared_in"],
+        json!([{"file": "Cargo.toml", "line": 6, "text": "payments-sdk = { git = \"https://github.com/you/payments-sdk\", tag = \"v1\" }", "folder_id": "engine-core"}])
+    );
+    assert_eq!(pay["used_by"], json!(["core"]));
+    // web-ui's, read from its git
+    let charts = link_opt(&map, "charts").expect("web-ui's dep is on the map");
+    assert_eq!((charts["declared_in"][0]["folder_id"].clone(), charts["used_by"].clone()), (json!("web-ui"), json!(["ui"])));
+    // The repo's own link stays its own folder's; engine-core's path back into the repo is an arrow
+    assert_eq!(link_opt(&map, "engine-core").unwrap()["used_by"], json!(["app"]));
+    assert!(link_opt(&map, "app").is_none() && link_opt(&map, "evil").is_none(), "{}", map["deps"]["links"]);
+    assert!(map["deps"]["inside_links"].as_array().unwrap().iter().any(|i| i["folder_id"] == "engine-core" && i["note"] == deps::INTO_MAIN));
+    // kwant's own flags reach a linked folder's part, from that folder's files
+    let core = part(&map, "core").unwrap();
+    assert!(core["flags"].as_array().unwrap().iter().any(|f| f["kind"] == "money" && f["source"] == "risk_rule"), "{core}");
+    // Caps: all folders together read at most MAX_MANIFESTS manifests (the repo's own first)
+    let regs = map["deps"]["registries"].as_array().unwrap();
+    let read: usize = regs.iter().map(|r| r["manifests"].as_array().unwrap().len() + r.get("in_linked").and_then(Value::as_array).map_or(0, Vec::len)).sum();
+    assert_eq!(read, deps::MAX_MANIFESTS, "{regs:?}");
+    let cargo = regs.iter().find(|r| r["ecosystem"] == "cargo").unwrap();
+    assert_eq!((cargo["count"].clone(), cargo["manifests"].clone()), (json!(2), json!(["Cargo.toml"])), "serde and sqlx");
+    assert_eq!(cargo["in_linked"], json!([{"folder_id": "engine-core", "file": "Cargo.toml"}]));
+
+    // A linked folder that is gone adds nothing, and the repo's link to it says why
+    std::fs::remove_dir_all(&engine).unwrap();
+    assert_eq!(w.press().await.0, StatusCode::ACCEPTED);
+    let thread = w.thread();
+    let (line, is_error) = draw::call(&w.state, &thread, draw::SAVE_TOOL, &map_args(json!([]))).await;
+    assert!(!is_error, "{line}");
+    draw::after_turn(&w.state, &thread, None).await;
+    let map = w.get().await["map"].clone();
+    assert!(link_opt(&map, "payments-sdk").is_none(), "{}", map["deps"]["links"]);
+    assert!(link_opt(&map, "charts").is_some(), "web-ui is still there");
+    let ec = link_opt(&map, "engine-core").unwrap();
+    assert_eq!((ec["can_add"].clone(), ec["why_not"].clone()), (json!(false), json!(linked::MISSING)));
 }
 
 /// What kwnt answers claude's permission prompt for `tool` in a turn whose linked folders are
