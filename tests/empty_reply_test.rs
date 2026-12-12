@@ -58,9 +58,11 @@ fn fake_claude() {
 
 const THOUGHT: &str = "The person wants a short answer. I should think about it carefully first";
 
-/// An Anthropic Messages server whose model thinks until its room is gone and writes nothing:
-/// a stream with one thinking block and `stop_reason: max_tokens`, or the same as one JSON body.
-async fn all_thinking_server() -> String {
+/// An Anthropic Messages server whose model thinks and writes nothing: a stream with one thinking
+/// block and `stop_reason` `stop`, or the same as one JSON body. With `end_turn` the model just
+/// stopped with no text block; with `max_tokens` it ran out of room thinking (#1636 asks it once
+/// more to write, then says so).
+async fn all_thinking_server(stop: &'static str) -> String {
     let app = Router::new()
         .route(
             "/v1/models",
@@ -68,12 +70,12 @@ async fn all_thinking_server() -> String {
         )
         .route(
             "/v1/messages",
-            post(|Json(body): Json<Value>| async move {
+            post(move |Json(body): Json<Value>| async move {
                 if body["stream"] != true {
                     return Json(json!({
                         "type": "message", "role": "assistant",
                         "content": [{"type": "thinking", "thinking": THOUGHT, "signature": "sig"}],
-                        "stop_reason": "max_tokens",
+                        "stop_reason": stop,
                         "usage": {"input_tokens": 40, "output_tokens": 512},
                     }))
                     .into_response();
@@ -84,7 +86,7 @@ async fn all_thinking_server() -> String {
                     event("content_block_start", json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})),
                     event("content_block_delta", json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": THOUGHT}})),
                     event("content_block_stop", json!({"type": "content_block_stop", "index": 0})),
-                    event("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 512}})),
+                    event("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 512}})),
                     event("message_stop", json!({"type": "message_stop"})),
                 ]
                 .concat();
@@ -278,7 +280,7 @@ async fn assert_failed_once(env: &Env, kwant_id: &str, space: Option<&str>, name
 #[tokio::test]
 async fn an_anthropic_reply_with_no_text_ends_as_a_failed_turn_not_a_blank_message() {
     let env = setup().await;
-    let root = all_thinking_server().await;
+    let root = all_thinking_server("end_turn").await;
     let (kid, space) = env.anthropic_bot(&root).await;
 
     let events = env.turn(&kid, "what's 2+2? answer in one word").await;
@@ -286,6 +288,23 @@ async fn an_anthropic_reply_with_no_text_ends_as_a_failed_turn_not_a_blank_messa
     assert!(!shown.contains("No response content"), "no stand-in text is streamed: {shown:?}");
     assert!(shown.trim().is_empty(), "{shown:?}");
     assert_failed_once(&env, &kid, Some(&space), "Haiku").await;
+}
+
+/// With #1636 on main, a model that thought until its room was gone is asked once more to write;
+/// when it still writes nothing, the one line says so. Never blank, never "No response content".
+#[tokio::test]
+async fn an_anthropic_reply_that_ran_out_of_room_thinking_says_so_not_a_blank_message() {
+    let env = setup().await;
+    let root = all_thinking_server("max_tokens").await;
+    let (kid, _space) = env.anthropic_bot(&root).await;
+
+    let events = env.turn(&kid, "what's 2+2? answer in one word").await;
+    assert!(!streamed(&events).contains("No response content"), "no stand-in text is streamed");
+    let saved = env.bot_messages(&kid).await;
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    let text = saved[0]["text"].as_str().unwrap_or("");
+    assert!(text.contains("The model used all its room for thinking and wrote no reply"), "{text:?}");
+    assert!(!text.contains("No response content"), "{text:?}");
 }
 
 #[tokio::test]
