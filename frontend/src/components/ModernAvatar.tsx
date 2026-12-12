@@ -761,7 +761,7 @@ export const snapAvatarSize = (size: number): number =>
 export const buddyArtSize = (size: number): number => (size < 24 ? size : Math.max(12, Math.floor(size / 12) * 12));
 export type AvatarRing = 'working' | 'waiting' | 'done';
 /** A status line's kind as the avatar's ring: Stuck and Standing by wear none. */
-const LINE_RING: Record<StatusKind | 'none', AvatarRing | undefined> = { working: 'working', waiting: 'waiting', done: 'done', stuck: undefined, standing: undefined, none: undefined };
+const LINE_RING: Record<StatusKind | 'none', AvatarRing | undefined> = { working: 'working', waiting: 'waiting', done: 'done', stuck: undefined, standing: undefined, resting: undefined, none: undefined };
 
 const cellKey = ([x, y, w, h]: BuddyCell, i: number, prefix: string) => `${prefix}${x}-${y}-${w}-${h}-${i}`;
 const rect = (c: Creature, cell: BuddyCell, key: string, className?: string) => (

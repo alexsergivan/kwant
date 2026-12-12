@@ -4,7 +4,7 @@ import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, type RunTone, 
 import type { NotifiedChat } from '../chatTarget';
 import { useUndoableDelete } from '../undoDelete';
 import { UndoNotice } from './UndoNotice';
-import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, History, Loader2, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Clock, History, Loader2, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import {
   Routine,
   RoutineInput,
@@ -34,6 +34,8 @@ import { SuggestedRoutines } from './SuggestedRoutines';
 import { ModernAvatar } from './ModernAvatar';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { editorProps } from '../escape';
+import { useBrowserWaits } from '../browserOutageStore';
+import { WAITING_FOR_BROWSER } from '../browserOutage';
 import type { MessageTarget } from './DoneDetail';
 
 const smallBtn =
@@ -683,9 +685,14 @@ export const RoutineRow: React.FC<{
   // Mira's 0945 pass Minor k: paused reads as paused. The pill says plain "Paused" and the last result joins the
   // "last ran" line in the existing status words. A run still going on a paused routine keeps its live badge.
   const liveWait = liveWaitOf(waits, routine.id);
+  // BR-03: its last run stopped on the browser outage and waits for the browser: a calm word instead of Failed.
+  const waitsNow = useBrowserWaits();
+  const browserWait = waitsNow.routines.has(routine.id) && !liveWait?.waiting;
+  // Mira D1 (#1846): back, and its newest run is the one the outage stopped: the strip's amber "Stopped", not Failed.
+  const browserStopped = !browserWait && !liveWait?.waiting && waitsNow.stopped.has(routine.id) && routine.last_status !== 'ok' && routine.last_status !== 'running';
   const lastState = routine.last_status ? runRowState({ status: routine.last_status, error: routine.last_error ?? null, answered_later: routine.last_answered_later }, liveWait) : null;
   const pausedPill = !routine.enabled && !!lastState && lastState.tone !== 'running' && lastState.tone !== 'waiting';
-  const lastWord = pausedPill && lastState ? (lastState.label === 'OK' ? 'OK' : lastState.label.charAt(0).toLowerCase() + lastState.label.slice(1)) : null;
+  const lastWord = pausedPill && browserStopped ? 'stopped' : pausedPill && lastState ? (lastState.label === 'OK' ? 'OK' : lastState.label.charAt(0).toLowerCase() + lastState.label.slice(1)) : null;
   const lastResult = lastWord ? `, ${lastWord}` : '';
 
   if (removal.pending) return <UndoNotice as="li" text={`Deleted “${routine.name}”. It won’t run again.`} onUndo={removal.undo} />;
@@ -720,7 +727,18 @@ export const RoutineRow: React.FC<{
                 Paused
               </span>
             ) : (
-              routine.last_status && <StatusBadge status={routine.last_status} error={routine.last_error ?? null} answeredLater={routine.last_answered_later} wait={liveWait} />
+              browserWait ? (
+                <span className="inline-flex items-center gap-1 text-meta font-medium text-warn" data-routine-browser-wait>
+                  <Clock size={12} strokeWidth={2.25} aria-hidden="true" />
+                  {WAITING_FOR_BROWSER}
+                </span>
+              ) : browserStopped ? (
+                <span className="inline-flex items-center gap-1 text-meta font-medium text-warn" data-routine-browser-stopped>
+                  Stopped
+                </span>
+              ) : (
+                routine.last_status && <StatusBadge status={routine.last_status} error={routine.last_error ?? null} answeredLater={routine.last_answered_later} wait={liveWait} />
+              )
             )}
           </div>
           {/* Routines setup F: what it does, then when it runs next, then the schedule, bot and place. */}

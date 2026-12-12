@@ -2,6 +2,7 @@
 // then channels, team chats and every other bot's direct chat (spec 0.6.13 B1).
 import type { AwayItem } from './away';
 import type { InboxItem } from './api/inbox';
+import { stoppedByOutage } from './browserOutage';
 import { type H4Status, h4StuckAt, h4StuckLine, h4StartedAt } from './h4Status';
 
 /** One bot waiting on you: the newest approval or question it asked, or an open browser step. */
@@ -128,9 +129,9 @@ export interface AttentionInput<K> {
 const FAILED_WINDOW_MS = 24 * 3600_000;
 const ts = (i?: AwayItem) => (i ? Date.parse(i.timestamp) || 0 : 0);
 
-/** Rank 2's line: what broke, in the Inbox's words. */
+/** Rank 2's line: what broke, in the Inbox's words. Mira D2 (#1846): a run the browser outage stopped says Stopped (amber). */
 export const stuckLine = (i: AwayItem): string => {
-  const what = i.status === 'stuck' ? 'Stuck' : i.kind === 'routine_run' ? 'Routine failed' : i.status === 'interrupted' ? 'Interrupted' : 'Failed';
+  const what = stoppedByOutage(i) && i.status !== 'ok' ? 'Stopped' : i.status === 'stuck' ? 'Stuck' : i.kind === 'routine_run' ? 'Routine failed' : i.status === 'interrupted' ? 'Interrupted' : 'Failed';
   return i.title ? `${what}: ${i.title}` : what;
 };
 

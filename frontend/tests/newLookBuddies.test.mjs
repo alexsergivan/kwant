@@ -140,7 +140,8 @@ test('provider and model stay reachable: the avatar tooltip carries the model la
 // ---- StatusLine ----
 
 test('the five words, and "Waiting for you" replaces the "!"', () => {
-  assert.deepEqual(s.STATUS_WORD, { working: 'Working', waiting: 'Waiting for you', standing: 'Standing by', done: 'Done', stuck: 'Stuck' });
+  // BR-03 (browser-outage-self-heals design): a sixth word, only for a bot whose run waits for its browser.
+  assert.deepEqual(s.STATUS_WORD, { working: 'Working', waiting: 'Waiting for you', standing: 'Standing by', done: 'Done', stuck: 'Stuck', resting: 'Waiting for the browser' });
   assert.equal(s.statusLineText({ kind: 'working', detail: 'writes the tests' }), 'Working · writes the tests');
   assert.equal(s.statusLineText({ kind: 'standing' }), 'Standing by');
   assert.equal(s.statusLineText({ kind: 'standing', word: 'Queued', detail: 'in #general' }), 'Queued · in #general');
