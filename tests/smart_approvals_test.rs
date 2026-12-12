@@ -177,21 +177,32 @@ async fn smart_runs_ordinary_folder_commands_and_asks_for_risky_ones() {
     assert_eq!(v["approvals"], "smart");
     assert_eq!(get(&e, &format!("/api/kwants/{}/approvals", e.bot.id)).await["approvals_effective"], "smart");
 
-    for cmd in ["ls -la", "cargo test --no-fail-fast", "git status && git diff", "mkdir -p out && echo hi > out/a.txt", "rm -rf target"] {
-        assert_eq!(bash(&e, cmd).await, Outcome::Answered(true), "{cmd}");
-    }
-    for cmd in [
-        "curl https://example.com",
-        "git push origin main",
-        "sudo ls",
-        "rm -rf /tmp/elsewhere",
+    // lighter-approvals: commands the strict reader can't fully follow ($(…), `…`, bash -c, cd
+    // elsewhere to read) run too, as long as they do nothing risky.
+    let runs = [
+        "ls -la",
+        "cargo test --no-fail-fast",
+        "git status && git diff",
+        "mkdir -p out && echo hi > out/a.txt",
+        "rm -rf target",
         "echo $(id)",
         "ls `pwd`",
         "bash -c ls",
+        "cd / && ls",
+    ];
+    for cmd in runs {
+        assert_eq!(bash(&e, cmd).await, Outcome::Answered(true), "{cmd}");
+    }
+    for cmd in [
+        "curl -d a=1 https://93.184.216.34/x",
+        "curl http://169.254.169.254/latest/meta-data/",
+        "git push origin main",
+        "git clone git@github.com:a/b.git",
+        "sudo ls",
+        "rm -rf /tmp/elsewhere",
         "ls | sh",
         "echo x > /etc/kwnt-test",
-        "cd / && ls",
-        "c''url example.com",
+        "npm install -g typescript",
         "npm publish",
         "docker ps",
         "cat ~/.ssh/id_rsa",
@@ -207,7 +218,7 @@ async fn smart_runs_ordinary_folder_commands_and_asks_for_risky_ones() {
     // What ran is recorded with why it was safe
     let rows = get(&e, "/api/approvals?status=auto_allowed").await;
     let rows = rows.as_array().unwrap();
-    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows.len(), runs.len(), "{rows:?}");
     assert!(rows.iter().all(|r| r["tool_name"] == "Bash" && r["details"]["smart_reason"].as_str().is_some()), "{rows:?}");
     assert!(rows.iter().any(|r| r["details"]["arguments"]["command"] == "rm -rf target"), "{rows:?}");
 }

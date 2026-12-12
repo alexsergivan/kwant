@@ -60,10 +60,12 @@ async fn space_json(state: &AppState, space: &SpaceId) -> Result<Value, Response
         item["kwant_id"] = json!(k.id);
         bots.push(item);
     }
-    Ok(json!({"space_id": space.as_str(), "approvals": mode, "bots": bots}))
+    let chosen = state.db.space_approvals_chosen(space).await.map_err(|_| internal())?;
+    Ok(json!({"space_id": space.as_str(), "approvals": mode, "approvals_chosen": chosen, "bots": bots}))
 }
 
-/// `GET /api/spaces/:id/approvals`: `{space_id, approvals: "ask"|"smart"|"off", bots: [{kwant_id,
+/// `GET /api/spaces/:id/approvals`: `{space_id, approvals: "ask"|"smart"|"off", approvals_chosen:
+/// bool (the person ever set it; the app's one-time tip), bots: [{kwant_id,
 /// approvals: "inherit"|"ask"|"smart"|"off", approvals_effective: "ask"|"smart"|"off"}]}`.
 pub async fn get_space(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let space = SpaceId::new(&id);

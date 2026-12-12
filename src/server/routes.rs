@@ -5811,6 +5811,18 @@ pub(crate) async fn resolve_approval_inner(
     if let Some(via) = via {
         let _ = state.db.set_answered_via("approvals", ticket_id, via).await;
     }
+    // lighter-approvals: an "Always allow" on a card that offered a bot-wide grant saves it now
+    // (the waiting call saves it too; both are idempotent), and the reply says what was saved
+    let mut grant_saved: Option<serde_json::Value> = None;
+    if decision == ApprovalDecision::AlwaysAllowSession {
+        if let Ok(Some(approval)) = state.db.get_approval(ticket_id).await {
+            let details = serde_json::from_str::<serde_json::Value>(&approval.parameters).unwrap_or_default();
+            if let Some(key) = super::mcp_runtime::card_grant(&details) {
+                state.broker.allow_bot_wide(&approval.kwant_id, &key, &approval.tool_name).await;
+                grant_saved = Some(key.details());
+            }
+        }
+    }
     if let Some(details) = &skipped_backup {
         super::dev::floor::record_without_backup(&state.db, ticket_id, details, via).await;
     }
@@ -5832,6 +5844,9 @@ pub(crate) async fn resolve_approval_inner(
             });
             if skipped_backup.is_some() {
                 body["without_backup"] = json!(true);
+            }
+            if let Some(saved) = grant_saved {
+                body["grant_saved"] = saved;
             }
             body
         },

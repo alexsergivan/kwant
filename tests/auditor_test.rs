@@ -757,8 +757,11 @@ async fn free_in_audit_turn(bot: &Kwant, tool: &str, args: Value) -> bool {
     approver.approve(req).await
 }
 
+/// lighter-approvals rule 6: an audit turn asks always, but `audit_challenge` and `audit_rebut`
+/// only record something in kwant for the person, so they run without a card (before: one card
+/// per challenge). The tool itself still refuses calls the audit isn't waiting for.
 #[tokio::test]
-async fn one_challenge_is_one_card() {
+async fn audit_calls_run_without_a_card() {
     let e = setup().await;
     let owner = bot(&e, "Owner").await;
     auditor_on(&e, 5).await;
@@ -768,37 +771,23 @@ async fn one_challenge_is_one_card() {
     let challenger = e.state.db.get_kwant(&a.challenger_kwant_id).await.unwrap().unwrap();
     let call_args = json!({"audit_id": a.id, "risks": []});
 
-    // The first call asks the person
-    assert!(!free_in_audit_turn(&challenger, "audit_challenge", call_args.clone()).await);
-
-    // Allowed, then refused for its input (live: the task's id given as an evidence id): the
-    // corrected call doesn't ask again, once per refusal
-    let bad = json!({"audit_id": a.id, "risks": [{"risk": "r", "evidence": "e", "evidence_ids": ["nope"]}]});
-    let (_, err, _) = tool(&e, &challenger, "audit_challenge", bad.clone()).await;
-    assert!(err);
     for (who, name, args) in [
-        (&owner, "audit_challenge", call_args.clone()),
-        (&challenger, "audit_rebut", json!({"audit_id": a.id, "answers": []})),
-        (&challenger, "audit_challenge", json!({"audit_id": "other", "risks": []})),
+        (&challenger, "audit_challenge", call_args.clone()),
+        (&owner, "audit_rebut", json!({"audit_id": a.id, "answers": []})),
         (&challenger, "memory_add", json!({"audit_id": a.id, "text": "x"})),
     ] {
-        assert!(!free_in_audit_turn(who, name, args).await, "{name} by {} still asks", who.name);
+        assert!(free_in_audit_turn(who, name, args).await, "{name} by {} runs", who.name);
     }
-    assert!(free_in_audit_turn(&challenger, "audit_challenge", call_args.clone()).await);
-    assert!(!free_in_audit_turn(&challenger, "audit_challenge", call_args.clone()).await, "one pass per refusal");
+    for name in ["routine_create", "mail_send", "memory_remove"] {
+        assert!(!free_in_audit_turn(&challenger, name, json!({})).await, "{name} still asks");
+    }
 
-    // At most two corrections without a card in a stage
-    let (_, err, _) = tool(&e, &challenger, "audit_challenge", bad.clone()).await;
-    assert!(err);
-    assert!(free_in_audit_turn(&challenger, "audit_challenge", call_args.clone()).await);
-    let (_, err, _) = tool(&e, &challenger, "audit_challenge", bad).await;
-    assert!(err);
-    assert!(!free_in_audit_turn(&challenger, "audit_challenge", call_args.clone()).await, "a third try asks");
-
-    // A refusal by someone the audit isn't waiting on leaves nothing behind
+    // The tool still refuses someone the audit isn't waiting on, and a bad evidence id
     let (_, err, _) = tool(&e, &owner, "audit_challenge", call_args.clone()).await;
     assert!(err);
-    assert!(!free_in_audit_turn(&owner, "audit_challenge", call_args).await);
+    let bad = json!({"audit_id": a.id, "risks": [{"risk": "r", "evidence": "e", "evidence_ids": ["nope"]}]});
+    let (_, err, _) = tool(&e, &challenger, "audit_challenge", bad).await;
+    assert!(err);
 
     // The task's own id among the evidence ids is dropped, not refused
     let own = json!({"audit_id": a.id, "risks": [{"risk": "No export attached", "evidence": "The brief lists no evidence.", "evidence_ids": [t.id]}]});
@@ -807,13 +796,6 @@ async fn one_challenge_is_one_card() {
     assert_eq!(v["risks"].as_array().unwrap().len(), 1);
     let risks = e.state.db.risks_of_audit(&a.id).await.unwrap();
     assert!(risks[0].evidence_ids().is_empty());
-
-    // The owner's rebuttal: same rule
-    let rebut = json!({"audit_id": a.id, "answers": []});
-    assert!(!free_in_audit_turn(&owner, "audit_rebut", rebut.clone()).await);
-    let (_, err, _) = tool(&e, &owner, "audit_rebut", json!({"audit_id": a.id, "answers": [{"risk_id": "nope", "stance": "accepted", "answer": "ok"}]})).await;
-    assert!(err);
-    assert!(free_in_audit_turn(&owner, "audit_rebut", rebut).await);
 }
 
 /// What an audit turn's approvers (kwnt's own tools first, then the card broker, both always
@@ -830,6 +812,7 @@ async fn in_audit_turn(e: &Env, bot: &Kwant, tool: &str, args: Value) -> Approva
         always_ask: true,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     };
     let approver = SelfToolsApprover { inner: std::sync::Arc::new(broker), always_ask: true, browser: None };
     let req = ToolApprovalRequest {
@@ -856,7 +839,7 @@ async fn approval_rows(e: &Env) -> Vec<(String, String)> {
 
 /// With Approvals off, `audit_challenge` and `audit_rebut` run without a card (logged
 /// `auto_allowed`), and so does every other tool of an audit turn (0.9.7). With approvals on or "Ask only
-/// when risky", each audit call asks.
+/// when risky", audit calls run too (lighter-approvals rule 6) and a change still asks.
 #[tokio::test]
 async fn audit_calls_follow_the_approval_mode() {
     let e = setup().await;
@@ -888,15 +871,19 @@ async fn audit_calls_follow_the_approval_mode() {
     // a turn kwnt started on its own)
     assert_eq!(in_audit_turn(&e, &challenger, "memory_add", json!({"text": "x"})).await, ApprovalOutcome::Allowed);
 
-    // Approvals on, or "Ask only when risky": one card per audit call, as before
+    // lighter-approvals rule 6: with approvals on, or "Ask only when risky", an audit call is
+    // kwant's own record and runs without a card too; a tool that changes something still asks
     for mode in ["ask", "smart"] {
         e.state.db.set_space_approvals(&space, mode).await.unwrap();
         let call = json!({"audit_id": a.id, "risks": []});
-        assert_eq!(in_audit_turn(&e, &challenger, "audit_challenge", call).await, ApprovalOutcome::Unanswered, "{mode} asks");
+        assert_eq!(in_audit_turn(&e, &challenger, "audit_challenge", call).await, ApprovalOutcome::Allowed, "{mode}");
+        let routine = json!({"name": "r", "instructions": "x", "schedule": {"type": "daily", "time": "09:00"}});
+        assert_eq!(in_audit_turn(&e, &challenger, "routine_create", routine).await, ApprovalOutcome::Unanswered, "{mode} asks");
     }
     let rows = approval_rows(&e).await;
     let cards: Vec<&str> = rows.iter().filter(|(_, s)| s != "auto_allowed").map(|(t, _)| t.as_str()).collect();
-    assert_eq!(cards, ["audit_challenge", "audit_challenge"], "{rows:?}");
+    assert!(!cards.contains(&"audit_challenge"), "{rows:?}");
+    assert_eq!(cards.iter().filter(|t| **t == "routine_create").count(), 2, "{rows:?}");
 }
 
 #[tokio::test]
