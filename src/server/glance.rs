@@ -331,15 +331,28 @@ const GIT_SIGNAL_WORDS: &[&str] = &["git", "gh", "origin", "upstream", "remote",
 /// Whole words ([`words`]) in a value that name a tool people type before a ship verb, so a push
 /// word with them is a command, not prose (22u, Rigel's F1 on #697): `npm publish`, `docker push`,
 /// `helm push chart.tgz oci://reg`, `kubectl rollout restart deploy/app`. Counted like
-/// [`GIT_SIGNAL_WORDS`], anywhere in the value.
+/// [`GIT_SIGNAL_WORDS`], anywhere in the value, so only names nobody writes in prose belong here;
+/// an everyday word or a first name goes in [`SHIP_TOOL_VERB_WORDS`]. ship-tool-words-n1 (Rigel's
+/// N1 on #736) added the tools whose push word often sits a word or two away: `gcloud run deploy`,
+/// `heroku container:push web`, `supabase db push`, `prisma migrate deploy`, `mvn clean deploy`.
 const SHIP_TOOL_WORDS: &[&str] = &[
     "docker", "npm", "npx", "yarn", "pnpm", "cargo", "helm", "kubectl", "terraform", "vercel", "wrangler", "firebase", "netlify", "twine", "rsync", "scp",
+    // ship-tool-words-n1
+    "flyctl", "podman", "buildah", "nerdctl", "skopeo", "mvn", "mvnw", "gradle", "gradlew", "deployctl", "gcloud", "heroku", "pulumi", "supabase", "prisma", "doctl",
+    "lerna", "goreleaser",
 ];
 
-/// Ship tools whose names are everyday words too, so they count only right before a push word
-/// (22u): `make deploy`, `fly deploy`, `make release`. "Make sure we merge it" and "fly to the
-/// release party" stay prose.
-const SHIP_TOOL_VERB_WORDS: &[&str] = &["make", "fly"];
+/// Ship tools whose names are everyday words, first names or common short forms too, so they
+/// count only right before a push word (22u): `make deploy`, `fly deploy`, `make release`.
+/// "Make sure we merge it" and "fly to the release party" stay prose. ship-tool-words-n1 added
+/// `gem push`, `poetry publish`, `sam deploy`, `bun publish`, `aws deploy` and the rest, plus
+/// tools named like a product people write about (`deno`, `cdk`, `oras`) whose ship command
+/// always puts the push word right after the name.
+const SHIP_TOOL_VERB_WORDS: &[&str] = &[
+    "make", "fly", //
+    // ship-tool-words-n1
+    "hg", "crane", "gem", "bun", "sam", "sls", "serverless", "railway", "changeset", "expo", "hugo", "poetry", "fastlane", "aws", "deno", "cdk", "oras", "nuget",
+];
 
 /// Whether a value carries a git signal: a [`GIT_SIGNAL_WORDS`] or [`SHIP_TOOL_WORDS`] word, a
 /// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, `refs/`, or `HEAD`.
