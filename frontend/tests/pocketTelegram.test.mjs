@@ -1,0 +1,361 @@
+// pocket-telegram (pocket-telegram/spec.md "Pixel"; design/design.md items 1 and 2, mocks 01-06 and 10-13):
+// Send in Telegram in the Share sheet (a described row, t.me/share/url with the box's telegram_url and the invite
+// without its own link), the Wi-Fi-only box with its one fix (Turn on join from anywhere: starting, on, failed),
+// the stays-only sentence, nothing on an older box or with the setting off; and Settings › Pocket apps › Open in
+// Telegram with the folded own-bot field.
+import assert from 'node:assert/strict';
+import test, { afterEach } from 'node:test';
+import { JSDOM } from 'jsdom';
+import { loadBundled } from './bundle.mjs';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
+const g = globalThis;
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'CustomEvent', 'MouseEvent', 'KeyboardEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'localStorage', 'sessionStorage', 'HTMLTextAreaElement', 'HTMLInputElement']) {
+  if (!(k in dom.window)) continue;
+  Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
+}
+g.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+g.matchMedia = g.window.matchMedia;
+localStorage.setItem('kwnt_sfx_muted', 'true');
+const clipboard = { text: null, writeText: async (t) => void (clipboard.text = t) };
+Object.defineProperty(g.navigator, 'clipboard', { value: clipboard, configurable: true });
+
+// Every fetch goes through `impl`, which each test's server sets.
+let impl = async () => ({ ok: false, status: 404, json: async () => ({}) });
+dom.window.fetch = (...a) => impl(...a);
+g.fetch = (...a) => impl(...a);
+
+const m = await loadBundled(`
+  export { default as React } from 'react';
+  export { createRoot } from 'react-dom/client';
+  export * from './src/pocketShare';
+  export { PocketShareSheet, forgetTelegramSetting } from './src/components/PocketShareSheet';
+  export { PocketAppsSetting, TelegramSetting } from './src/components/SettingsModal';
+`);
+const h = m.React.createElement;
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+};
+const mounted = new Set();
+afterEach(() => {
+  for (const v of mounted) v.done();
+  mounted.clear();
+  m.forgetTelegramSetting();
+  impl = async () => ({ ok: false, status: 404, json: async () => ({}) });
+});
+async function mount(el) {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  root.render(el);
+  await settle();
+  const v = { host, done: () => (root.unmount(), host.remove()) };
+  mounted.add(v);
+  return v;
+}
+const click = async (el) => {
+  assert.ok(el, 'element to click');
+  el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  await settle();
+};
+const $ = (sel) => document.body.querySelector(sel);
+const typeIn = async (el, value) => {
+  Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(el, value);
+  el.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await settle();
+};
+const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
+
+/** A fake box: settings (pocket_telegram), the pocket read and the tunnel. Records every call. */
+function server({ telegram = 'on', read = null, tunnel = null, save = 200 } = {}) {
+  const calls = [];
+  impl = async (url, init = {}) => {
+    const u = String(url);
+    const method = init.method ?? 'GET';
+    calls.push({ url: u, method, body: init.body ? JSON.parse(init.body) : undefined });
+    if (u === '/api/settings' && method === 'GET') return json(200, { pocket_telegram: telegram });
+    if (u === '/api/settings') return save === 200 ? json(200, { status: 'saved' }) : json(save, { error: 'pocket_telegram_bot must be off or a Telegram bot username' });
+    if (u.endsWith('/tunnel')) return typeof tunnel === 'function' ? tunnel() : tunnel;
+    if (/\/api\/pockets\/[a-z0-9]+$/.test(u)) return json(200, typeof read === 'function' ? read() : read);
+    return json(404, {});
+  };
+  return calls;
+}
+
+const CODE = '23wwfw';
+const ANY = `https://lisbon-demo.trycloudflare.com/p/${CODE}`;
+const WIFI = `http://192.168.1.23:8790/p/${CODE}`;
+const TG = 'https://t.me/kwantAppsBot?startapp=k1bGlzYm9uLWRlbW8udHJ5Y2xvdWRmbGFyZS5jb20vMjN3d2Z3';
+const OWN = `https://t.me/lisbontrips_bot?startapp=${CODE}`;
+const J_ANY = { mode: 'anywhere', anywhere_url: ANY, wifi_url: WIFI, telegram_url: TG };
+const J_WIFI = { mode: 'wifi', anywhere_url: null, wifi_url: WIFI, telegram_url: null, quick_tunnel: true, tunnel: { state: 'off', url: null, note: null } };
+const POCKET = { code: CODE, title: 'Lisbon trip', kit: 'split' };
+const sheet = (join, phone = false) => h(m.PocketShareSheet, { pocket: { ...POCKET, join }, onClose: () => {}, phone });
+const readOf = (join) => ({ pocket: { code: CODE, kit: 'split', title: 'Lisbon trip', state: 'open' }, summary: null, removed: 0, join });
+
+// ---------------------------------------------------------------------------------------------------
+// The pure parts
+
+test('telegramLink keeps only a plain t.me Mini App link; telegramOwnBot names an own bot only', () => {
+  assert.equal(m.telegramLink(J_ANY), TG);
+  assert.equal(m.telegramLink({ ...J_ANY, telegram_url: OWN }), OWN);
+  for (const bad of ['http://t.me/kwantAppsBot?startapp=abc', 'https://t.me/kwantAppsBot?startapp=a#host=x', 'https://evil.example/?startapp=x', 'https://t.me/share/url?url=x', 'javascript:alert(1)', 42, null]) {
+    assert.equal(m.telegramLink({ ...J_ANY, telegram_url: bad }), null, String(bad));
+  }
+  assert.equal(m.telegramOwnBot(TG), null, 'the shared bot is not an own bot');
+  assert.equal(m.telegramOwnBot(OWN), 'lisbontrips_bot');
+  assert.equal(m.telegramRowLine(null), 'Pick a chat. Friends join right in Telegram, name filled in.');
+  assert.equal(m.telegramRowLine('lisbontrips_bot'), 'Opens in @lisbontrips_bot. Friends join right in Telegram, name filled in.');
+});
+
+test('the share href: t.me/share/url with the Telegram link and the invite without its own link, both encoded', () => {
+  const msg = m.inviteMessage('Lisbon trip', ANY);
+  assert.equal(m.telegramText(msg, ANY), 'Join Lisbon trip!');
+  assert.equal(m.telegramText(`Come along & bring snacks ${ANY} ok?`, ANY), 'Come along & bring snacks  ok?');
+  const href = m.telegramShareHref(TG, msg, ANY);
+  assert.equal(href, `https://t.me/share/url?url=${encodeURIComponent(TG)}&text=${encodeURIComponent('Join Lisbon trip!')}`);
+  assert.ok(!href.includes('trycloudflare'), 'the plain link never rides along');
+  assert.equal(m.telegramShareHref(TG, ANY, ANY), `https://t.me/share/url?url=${encodeURIComponent(TG)}`, 'nothing left: no text');
+});
+
+test('telegramPlace: row, wifi, stays, or nothing (old box, off, from-anywhere without a link, no link)', () => {
+  assert.equal(m.telegramPlace(J_ANY, true), 'row');
+  assert.equal(m.telegramPlace(J_ANY, false), 'row', 'an own bot link wins even when off (the box decides)');
+  assert.equal(m.telegramPlace(J_WIFI, true), 'wifi');
+  assert.equal(m.telegramPlace({ ...J_WIFI, quick_tunnel: false }, true), 'stays');
+  assert.equal(m.telegramPlace(J_WIFI, false), null, 'Open in Telegram off');
+  const { telegram_url, ...old } = J_WIFI;
+  assert.equal(m.telegramPlace(old, true), null, 'a box before 0.12.5 sends no field: nothing changes');
+  assert.equal(m.telegramPlace({ ...J_ANY, telegram_url: null }, true), null, 'from anywhere over http: no Telegram');
+  assert.equal(m.telegramPlace({ mode: 'none', anywhere_url: null, wifi_url: null, telegram_url: null }, true), null);
+  assert.equal(m.telegramPlace(null, true), null);
+});
+
+test('cleanBotName follows the server rule; savedOwnBot, miniAppAddress, telegramSettingOn', () => {
+  assert.equal(m.cleanBotName('@lisbontrips_bot'), 'lisbontrips_bot');
+  assert.equal(m.cleanBotName(' https://t.me/LisbonBot '), 'LisbonBot');
+  assert.equal(m.cleanBotName('t.me/x_bot'), 'x_bot', '5 characters is the shortest');
+  assert.equal(m.cleanBotName('abot'), null, '4 is too short');
+  for (const bad of ['', 'lisbon', 'bot', '1shop_bot', 'shop-bot', 'shopBOT', `a${'x'.repeat(29)}bot`]) assert.equal(m.cleanBotName(bad), null, bad);
+  assert.equal(m.savedOwnBot('off'), null);
+  assert.equal(m.savedOwnBot(''), null);
+  assert.equal(m.savedOwnBot('lisbontrips_bot'), 'lisbontrips_bot');
+  assert.equal(m.miniAppAddress('https://lisbon-demo.example.com'), 'https://lisbon-demo.example.com/tg/');
+  assert.equal(m.miniAppAddress('https://lisbon-demo.example.com/'), 'https://lisbon-demo.example.com/tg/');
+  assert.equal(m.miniAppAddress(''), null);
+  assert.equal(m.miniAppAddress('http://x.example'), null);
+  assert.equal(m.telegramSettingOn(undefined), true, 'on by default');
+  assert.equal(m.telegramSettingOn('off'), false);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// The Share sheet
+
+test('from anywhere: the row sits between the link and the invite, opens Telegram in a new tab, Copy invite stays the one primary', async () => {
+  const calls = server();
+  await mount(sheet(J_ANY));
+  const row = $('[data-telegram-row]');
+  assert.ok(row, 'the row');
+  assert.equal(row.tagName, 'A');
+  assert.equal(row.dataset.telegramRow, 'shared');
+  assert.equal(row.getAttribute('target'), '_blank');
+  assert.match(row.getAttribute('rel'), /noopener/);
+  assert.equal(row.getAttribute('href'), m.telegramShareHref(TG, m.inviteMessage('Lisbon trip', ANY), ANY));
+  assert.match(row.textContent, /Send in Telegram/);
+  assert.match(row.textContent, /Pick a chat/);
+  // Order: link field, then the row, then the invite message.
+  const order = [...$('[data-share-sheet]').querySelectorAll('[data-telegram-row], textarea[data-invite]')].map((e) => e.tagName);
+  assert.deepEqual(order, ['A', 'TEXTAREA']);
+  assert.ok($('[data-invite]').value.includes(ANY), 'the invite box keeps its link');
+  assert.equal(calls.filter((c) => c.url === '/api/settings').length, 0, 'no settings read when the box gave a link');
+  assert.equal(row.className.includes('min-h-[52px]'), true, 'desktop height');
+});
+
+test('an own bot names itself; a phone gets the 60 high row', async () => {
+  server();
+  await mount(sheet({ ...J_ANY, telegram_url: OWN }, true));
+  const row = $('[data-telegram-row]');
+  assert.equal(row.dataset.telegramRow, 'own');
+  assert.match(row.textContent, /Opens in @lisbontrips_bot/);
+  assert.ok(row.className.includes('min-h-[60px]'));
+});
+
+test('an edited invite goes to Telegram without its link', async () => {
+  server();
+  await mount(sheet(J_ANY));
+  const ta = $('[data-invite]');
+  Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(ta, `Pastéis on me! ${ANY}`);
+  ta.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await settle();
+  assert.equal($('[data-telegram-row]').getAttribute('href'), `https://t.me/share/url?url=${encodeURIComponent(TG)}&text=${encodeURIComponent('Pastéis on me!')}`);
+});
+
+test('an older box (no telegram_url field) and Open in Telegram off: the sheet is as before', async () => {
+  const { telegram_url, ...old } = J_WIFI;
+  server();
+  const a = await mount(sheet(old));
+  assert.equal($('[data-telegram-row]'), null);
+  assert.equal($('[data-telegram-box]'), null);
+  a.done();
+  mounted.delete(a);
+  m.forgetTelegramSetting();
+  server({ telegram: 'off' });
+  await mount(sheet(J_WIFI));
+  assert.equal($('[data-telegram-box]'), null, 'off: nothing');
+});
+
+test('Wi-Fi only: the dashed box with its one fix; tapping turns the box into the row in place, focus follows', async () => {
+  const calls = server({ tunnel: () => json(200, readOf(J_ANY)) });
+  await mount(sheet(J_WIFI, true));
+  const box = $('[data-telegram-box]');
+  assert.equal(box.dataset.telegramBox, 'wifi');
+  assert.match(box.textContent, /Telegram needs a link that works away from your Wi-Fi\./);
+  const btn = $('[data-action="turn-on-anywhere"]');
+  assert.equal(btn.textContent, 'Turn on join from anywhere');
+  assert.ok(btn.className.includes('w-full'), 'full width on phone');
+  btn.focus();
+  await click(btn);
+  const post = calls.find((c) => c.url.endsWith('/tunnel'));
+  assert.deepEqual(post && { method: post.method, body: post.body }, { method: 'POST', body: { on: true } });
+  assert.equal($('[data-telegram-box]'), null);
+  const row = $('[data-telegram-row]');
+  assert.ok(row, 'the row took its place');
+  assert.equal($('[data-share-sheet] [data-link-field], [data-share-sheet] input[readonly]')?.value ?? ANY, ANY);
+  assert.ok($('[data-invite]').value.includes(ANY), 'the invite switched to the new link');
+  assert.ok(!$('[data-invite]').value.includes(WIFI));
+  assert.equal(document.activeElement, row, 'focus moved from the button to the row');
+});
+
+test('starting: "Turning on…", disabled, a status line; then the re-read brings the row', async () => {
+  let reads = 0;
+  server({
+    tunnel: () => json(200, readOf({ ...J_WIFI, tunnel: { state: 'starting', url: null, note: null } })),
+    read: () => (reads++, readOf(J_ANY)),
+  });
+  await mount(sheet(J_WIFI));
+  await click($('[data-action="turn-on-anywhere"]'));
+  const btn = $('[data-action="turn-on-anywhere"]');
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.textContent, 'Turning on…');
+  assert.equal($('[data-telegram-box]').dataset.telegramBox, 'starting');
+  assert.equal($('[data-telegram-status]').getAttribute('role'), 'status');
+  assert.equal($('[data-telegram-status]').textContent, m.TELEGRAM_STARTING);
+  await new Promise((r) => setTimeout(r, 1700));
+  await settle();
+  assert.ok(reads >= 1);
+  assert.ok($('[data-telegram-row]'), 'the row arrived');
+});
+
+test('failed: one red block, the note behind Show details, one Try again (the box button hidden)', async () => {
+  let fail = true;
+  const calls = server({
+    tunnel: () => (fail ? json(200, readOf({ ...J_WIFI, tunnel: { state: 'failed', url: null, note: 'cloudflared exited: no network' } })) : json(200, readOf(J_ANY))),
+  });
+  await mount(sheet(J_WIFI));
+  await click($('[data-action="turn-on-anywhere"]'));
+  const block = $('[data-telegram-failed]');
+  assert.equal(block.getAttribute('role'), 'alert');
+  assert.match(block.textContent, /Couldn’t turn on join from anywhere\./);
+  assert.equal($('[data-telegram-note]').textContent, 'cloudflared exited: no network');
+  assert.equal($('[data-action="turn-on-anywhere"]'), null, 'one retry only');
+  assert.match($('[data-telegram-box]').textContent, /Telegram needs a link that works away/, 'the why stays');
+  fail = false;
+  await click($('[data-action="telegram-retry"]'));
+  assert.equal(calls.filter((c) => c.url.endsWith('/tunnel')).length, 2);
+  assert.ok($('[data-telegram-row]'));
+});
+
+test('a tunnel call that errors shows the failed block with the box’s message', async () => {
+  server({ tunnel: () => json(409, { error: 'Quick links are off on this box.' }) });
+  await mount(sheet(J_WIFI));
+  await click($('[data-action="turn-on-anywhere"]'));
+  assert.ok($('[data-telegram-failed]'));
+  assert.ok($('[data-telegram-note]').textContent.length > 0, 'pocketApi’s own line goes behind Show details');
+  assert.ok($('[data-action="telegram-retry"]'));
+});
+
+test('stays-only kits: the sentence, no button', async () => {
+  server();
+  await mount(sheet({ ...J_WIFI, quick_tunnel: false }));
+  const box = $('[data-telegram-box]');
+  assert.equal(box.dataset.telegramBox, 'stays');
+  assert.match(box.textContent, /an address that stays: your own https address or Tailscale Funnel/);
+  assert.equal(box.querySelector('button'), null);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Settings › Pocket apps › Open in Telegram
+
+const TG_SET = { value: 'on', bot: 'off', publicUrl: '' };
+const sw = (id) => $(`[data-switch="${id}"]`);
+
+test('the switch is a child of Pocket apps: shown only while Pocket apps is on, and only when the box knows it', async () => {
+  server();
+  const a = await mount(h(m.PocketAppsSetting, { value: 'on', kits: [], telegram: TG_SET }));
+  assert.ok(sw('pocket-telegram'));
+  assert.equal($('#pocket-telegram-label').textContent, 'Open in Telegram');
+  assert.equal($('#pocket-telegram-hint').textContent, m.TELEGRAM_HINT_ON);
+  await click(sw('pocket-apps'));
+  assert.equal(sw('pocket-telegram'), null, 'Pocket apps off hides it');
+  a.done();
+  mounted.delete(a);
+  await mount(h(m.PocketAppsSetting, { value: 'on', kits: [] }));
+  assert.equal(sw('pocket-telegram'), null, 'an older box sends no pocket_telegram');
+});
+
+test('flipping saves only pocket_telegram; off hides the fold; a failed save puts it back', async () => {
+  const calls = server();
+  await mount(h(m.TelegramSetting, TG_SET));
+  assert.ok($('[data-own-bot]'));
+  assert.equal($('[data-own-bot]').open, false, 'folded by default');
+  await click(sw('pocket-telegram'));
+  assert.deepEqual(calls.at(-1), { url: '/api/settings', method: 'POST', body: { pocket_telegram: 'off' } });
+  assert.equal(sw('pocket-telegram').getAttribute('aria-checked'), 'false');
+  assert.equal($('#pocket-telegram-hint').textContent, m.TELEGRAM_HINT_OFF);
+  assert.equal($('[data-own-bot]'), null, 'off: no fold');
+  server({ save: 500 });
+  await click(sw('pocket-telegram'));
+  assert.equal(sw('pocket-telegram').getAttribute('aria-checked'), 'false', 'put back');
+  assert.equal($('#pocket-telegram-error').getAttribute('role'), 'alert');
+  assert.match($('#pocket-telegram-error').textContent, /still off/);
+});
+
+test('own bot: a bad name stays local with an alert; a good one saves and shows the saved line; Use shared bot clears it', async () => {
+  const calls = server();
+  await mount(h(m.TelegramSetting, TG_SET));
+  const input = $('#pocket-telegram-bot');
+  assert.equal(input.getAttribute('placeholder'), 'yourshop_bot');
+  await typeIn(input, 'lisbon');
+  await click($('[data-action="save-own-bot"]'));
+  assert.equal($('#pocket-telegram-bot-error').textContent, m.OWN_BOT_BAD);
+  assert.equal($('#pocket-telegram-bot-error').getAttribute('role'), 'alert');
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.match(input.getAttribute('aria-describedby'), /pocket-telegram-bot-error/);
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 0, 'nothing saved');
+  await typeIn(input, '@lisbontrips_bot');
+  input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle();
+  assert.deepEqual(calls.at(-1).body, { pocket_telegram_bot: 'lisbontrips_bot' });
+  assert.equal($('[data-own-bot-saved]').getAttribute('role'), 'status');
+  assert.equal($('[data-own-bot-saved]').textContent, 'Saved. New Telegram links open in @lisbontrips_bot.');
+  assert.equal($('[data-own-bot-name]').textContent, '@lisbontrips_bot');
+  await click($('[data-action="use-shared-bot"]'));
+  assert.deepEqual(calls.at(-1).body, { pocket_telegram_bot: '' });
+  assert.equal($('[data-own-bot-name]'), null);
+  assert.equal($('#pocket-telegram-bot').value, '');
+});
+
+test('the Main Mini App address with Copy, or the needs-an-address line', async () => {
+  server();
+  const a = await mount(h(m.TelegramSetting, { ...TG_SET, bot: 'lisbontrips_bot', publicUrl: 'https://lisbon-demo.example.com' }));
+  assert.equal($('[data-mini-app-address]').textContent, 'https://lisbon-demo.example.com/tg/');
+  assert.equal($('[data-own-bot-name]').textContent, '@lisbontrips_bot');
+  assert.ok($('[data-action="use-shared-bot"]'), 'a saved bot offers the way back');
+  await click($('[data-action="copy-mini-app-address"]'));
+  assert.equal(clipboard.text, 'https://lisbon-demo.example.com/tg/');
+  assert.match($('[data-action="copy-mini-app-address"]').textContent, /Copied/);
+  a.done();
+  mounted.delete(a);
+  await mount(h(m.TelegramSetting, TG_SET));
+  assert.equal($('[data-mini-app-none]').textContent, m.OWN_BOT_NO_ADDRESS);
+});

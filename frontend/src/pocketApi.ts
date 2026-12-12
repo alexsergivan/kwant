@@ -47,6 +47,8 @@ export interface PocketJoin {
   quick_tunnel?: boolean;
   /** The quick tunnel as this pocket sees it; `note` is the box's own line. */
   tunnel?: { state: 'off' | 'starting' | 'on' | 'failed'; url: string | null; note: string | null };
+  /** pocket-telegram (0.12.5): the guest link that opens in Telegram, or null (Wi-Fi only, off). Absent on older boxes. */
+  telegram_url?: string | null;
 }
 
 export interface PocketRead {

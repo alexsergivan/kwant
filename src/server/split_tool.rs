@@ -174,13 +174,14 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
     };
     let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
     super::santa_tool::remember_join(&snap.row.code, join.clone());
+    let telegram = super::santa_tool::telegram_for(state, &snap.row.code, join.as_ref()).await;
     let people = snap.kit_state["members"].as_array().map_or(0, Vec::len);
-    (made_text(&snap.row.code, &snap.row.title, people, join.as_ref()), false)
+    (made_text(&snap.row.code, &snap.row.title, people, join.as_ref(), telegram.as_deref()), false)
 }
 
 /// The answer to a call that made one: the head the chat card is found by, then what the bot
 /// tells the person.
-fn made_text(code: &str, title: &str, people: usize, join: Option<&Value>) -> String {
+fn made_text(code: &str, title: &str, people: usize, join: Option<&Value>, telegram: Option<&str>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
     let link_line = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
         (Some(u), Some(true)) => format!("Trip link: {u}\nIt works only on the same Wi-Fi as this computer."),
@@ -191,10 +192,11 @@ fn made_text(code: &str, title: &str, people: usize, join: Option<&Value>) -> St
         "{CARD_TEXT_HEAD}{code}] \"{title}\" is made for {people} people. It's open now: anyone on the list can add a cost, even \
          before everyone has joined.\n\
          The person's chat already shows its card (who has joined, the costs, Copy invite, Lock trip), so don't repeat what's on it.\n\
-         {link_line}\n\
+         {link_line}{tg}\n\
          Keep your reply to two or three lines, like \"Your trip is open. Send the link to the group chat: everyone picks their name \
          and adds what they paid, and I work out who pays whom. kwant only does the maths; nobody pays through it.\"\n\
-         Never say kwant sends or holds money, and never promise a payment link or a reminder."
+         Never say kwant sends or holds money, and never promise a payment link or a reminder.",
+        tg = super::santa_tool::telegram_line(telegram),
     )
 }
 
@@ -265,13 +267,13 @@ mod tests {
 
     #[test]
     fn the_made_answer_starts_with_the_head_and_never_promises_money_moves() {
-        let t = made_text("PS7XK2", "Lisbon trip", 5, None);
+        let t = made_text("PS7XK2", "Lisbon trip", 5, None, None);
         assert!(t.starts_with("Pocket app · Split costs [PS7XK2] \"Lisbon trip\" is made for 5 people."), "{t}");
         assert!(t.contains("No trip link works yet") && t.contains("don't write a link yourself."), "{t}");
         assert!(t.contains("kwant only does the maths; nobody pays through it."), "{t}");
-        let t = made_text("PS7XK2", "T", 2, Some(&json!({"mode": "anywhere", "anywhere_url": "https://t.example/j/PS7XK2"})));
+        let t = made_text("PS7XK2", "T", 2, Some(&json!({"mode": "anywhere", "anywhere_url": "https://t.example/j/PS7XK2"})), None);
         assert!(t.contains("Trip link: https://t.example/j/PS7XK2"), "{t}");
-        let t = made_text("PS7XK2", "T", 2, Some(&json!({"mode": "wifi", "wifi_url": "http://192.168.1.5:8787/j/PS7XK2"})));
+        let t = made_text("PS7XK2", "T", 2, Some(&json!({"mode": "wifi", "wifi_url": "http://192.168.1.5:8787/j/PS7XK2"})), None);
         assert!(t.contains("only on the same Wi-Fi"), "{t}");
     }
 
@@ -290,5 +292,18 @@ mod tests {
         let sample: Value = serde_json::from_str(&RULES[start..end]).unwrap();
         assert_eq!(sample, lisbon());
         assert_eq!(split::Split.validate_spec(&build_spec(&sample).unwrap()), Ok(()));
+    }
+
+    /// pocket-telegram: the made answer names the Telegram link in one line when the pocket has
+    /// one, and is exactly the old answer when it has none.
+    #[test]
+    fn the_made_answer_names_the_telegram_link_only_when_there_is_one() {
+        let join = json!({"mode": "anywhere", "anywhere_url": "https://box.example.com/p/AB12CD"});
+        let tg = "https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL0FCMTJDRA";
+        let with = made_text("AB12CD", "Lisbon trip", 4, Some(&join), Some(tg));
+        let without = made_text("AB12CD", "Lisbon trip", 4, Some(&join), None);
+        assert!(with.contains(&format!("\nOpen in Telegram: {tg}\nName it in one short line of your reply too")), "{with}");
+        assert!(!without.contains("Telegram") && !without.contains("t.me/"), "{without}");
+        assert_eq!(with.replacen(&crate::server::santa_tool::telegram_line(Some(tg)), "", 1), without);
     }
 }
