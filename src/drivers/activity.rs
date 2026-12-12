@@ -902,6 +902,13 @@ pub fn step_end(result: &Value) -> (&'static str, Option<String>) {
     }
 }
 
+/// Whether `text` holds something [`redact`] would hide: a token-shaped word, a credential
+/// pattern or a key. The same patterns as `redact`, nothing new; the watchdog asks this of what a
+/// bot sends.
+pub fn looks_secret(text: &str) -> bool {
+    redact(text, &[]) != text
+}
+
 pub fn redact(text: &str, secrets: &[String]) -> String {
     let text = crate::mcp::redact(text, secrets);
     let text = crate::profiles::classify::mask_credentials(&text);

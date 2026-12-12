@@ -1809,6 +1809,12 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
     let Some(session) = session else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // cb5a: a result the bot read, for the watchdog's steered-send rule (it only notes)
+    if msg["hook_event_name"] == "PostToolUse" {
+        if let Some(tool) = msg["tool_name"].as_str() {
+            super::watchdog::saw_result_json(&session.turn_id, tool, &msg["tool_response"]);
+        }
+    }
     if let Some((server, tool)) = mcp::cli_hooks::mcp_call(&msg) {
         let Some(cfg) = session.ctx.servers.iter().find(|s| s.name == server && mcp::cli_hooks::saves_media_for(server)) else {
             return StatusCode::NO_CONTENT.into_response();
