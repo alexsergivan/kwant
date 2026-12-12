@@ -236,6 +236,8 @@ export class Api<V = GuestView> {
   statePath = 'state';
   /** The box's `made_with` strip from the last envelope that had one (madewith.ts). */
   madeWith: MadeWith | undefined;
+  /** tg-mini-app: `/info`'s `telegram.bot` (Lin's `pocket_telegram_bot`), when the box has one. */
+  tgBot: string | undefined;
   wsPath = 'ws';
   constructor(private env: Env, readonly code: string, private parse: Parse<V> = fromState as unknown as Parse<V>) {
     this.base = `/api/pocket/${encodeURIComponent(code)}`;
@@ -276,6 +278,8 @@ export class Api<V = GuestView> {
     // santa-public v2: a box with `made_with` on sends it in every envelope; a 204 or a reply without it keeps the last.
     const mw = madeWithFrom(json);
     if (mw) this.madeWith = mw;
+    const tb = obj(obj(json)?.telegram)?.bot;
+    if (typeof tb === 'string' && /^[A-Za-z][A-Za-z0-9_]{1,28}[Bb]ot$/.test(tb)) this.tgBot = tb;
     const s = this.parse(json, this.memo);
     if (s?.version !== undefined && this.version !== undefined && s.version < this.version) return undefined;
     if (s?.version !== undefined) this.version = s.version;

@@ -183,6 +183,8 @@ export interface ChatMessage {
 
 /** Extra details of a message being sent. */
 export interface SendOptions {
+  /** errors-once IR-03: the caller says the failure itself (a card's own line), so no "Message not sent." toast. */
+  quiet?: boolean;
   /** The bot message this one replies to. */
   replyTo?: ChatMessage;
   /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
@@ -412,6 +414,8 @@ export interface ChatViewProps {
    * Retry, since sending the message again here would rerun the helper without ever reaching the lead.
    */
   handOffTaskId?: string | null;
+  /** errors-once IR-18: the strip here has the one Run again for a failed routine run, so notices offer no second Retry. */
+  stripRetry?: boolean;
   /** The open thread's `created_by` and title: "pocket-guest" is a front desk guest's thread (its composer replies to the guest). */
   threadCreatedBy?: string | null;
   threadTitle?: string | null;
@@ -778,6 +782,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onContinueFrom,
   threadKind,
   handOffTaskId = null,
+  stripRetry = false,
   threadCreatedBy,
   threadTitle,
   continuedFrom,
@@ -2259,7 +2264,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
   const handOffThread = threadKind === 'delegation';
-  const retryFor = (id: string) => (handOffThread && !handOffTaskId ? null : retries.get(id));
+  const retryFor = (id: string) => (stripRetry || (handOffThread && !handOffTaskId) ? null : retries.get(id));
   const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
 
   const switchNoteFor = useMemo(
@@ -2978,7 +2983,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderBotPlan, renderHire, renderRouteChoice, onSendMessage,
     onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
-    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId,
+    onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
     listed, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,

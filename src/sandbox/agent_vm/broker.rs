@@ -108,6 +108,12 @@ pub fn kwnt_path_allowed(path: &str) -> bool {
 #[cfg(unix)]
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest the Anthropic leg may go without a byte: a stalled model stream gives up after 10 minutes.
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(600);
+/// Longest kwnt's MCP leg may go without a byte: kwnt answers a gateway `tools/call` only when the
+/// tool is done, after its approval card and a run of up to the 30-minute server limit, plus a minute.
+const KWNT_READ_TIMEOUT: Duration =
+    Duration::from_secs(crate::mcp::MAX_TIMEOUT_SECS as u64 + crate::mcp::APPROVAL_TIMEOUT_SECS + 60);
 /// Open connections one bot's socket serves at once; more are closed straight away.
 pub const MAX_CONNECTIONS: usize = 64;
 
@@ -364,7 +370,10 @@ struct Listener {
 
 pub struct Broker {
     cfg: BrokerConfig,
+    /// The Anthropic leg and the sign-in refresh ([`UPSTREAM_READ_TIMEOUT`]).
     client: reqwest::Client,
+    /// kwnt's MCP leg ([`KWNT_READ_TIMEOUT`]).
+    kwnt_client: reqwest::Client,
     turns: StdMutex<HashMap<String, Arc<TurnEntry>>>,
     listeners: tokio::sync::Mutex<HashMap<String, Listener>>,
     refresh_locks: StdMutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
@@ -384,16 +393,24 @@ const DROP_RESPONSE: &[&str] = &[
 
 impl Broker {
     pub fn new(cfg: BrokerConfig) -> Arc<Self> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(600))
-            .no_proxy()
-            .build()
-            .unwrap_or_default();
+        Self::with_read_timeouts(cfg, UPSTREAM_READ_TIMEOUT, KWNT_READ_TIMEOUT)
+    }
+
+    /// [`Broker::new`] with the two legs' idle limits given (tests use short ones).
+    fn with_read_timeouts(cfg: BrokerConfig, upstream: Duration, kwnt: Duration) -> Arc<Self> {
+        let client = |read: Duration| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(30))
+                .read_timeout(read)
+                .no_proxy()
+                .build()
+                .unwrap_or_default()
+        };
         Arc::new(Self {
             cfg,
-            client,
+            client: client(upstream),
+            kwnt_client: client(kwnt),
             turns: StdMutex::new(HashMap::new()),
             listeners: tokio::sync::Mutex::new(HashMap::new()),
             refresh_locks: StdMutex::new(HashMap::new()),
@@ -624,7 +641,7 @@ impl Broker {
             }
         }
         let resp = self
-            .client
+            .kwnt_client
             .request(parts.method.clone(), &url)
             .headers(headers)
             .body(body)
@@ -1444,6 +1461,46 @@ mod tests {
         assert_eq!(*got.lock().unwrap(), vec![format!("{tok} Bearer gw")]);
         let log = std::fs::read_to_string(dir.path().join("broker.log")).unwrap();
         assert!(!log.contains(tok) && !log.contains("Bearer gw"), "tokens are hashed in the log: {log}");
+    }
+
+    /// vm-broker-gateway-timeout: kwnt answers a gateway `tools/call` only once the tool is done,
+    /// after its approval card (up to APPROVAL_TIMEOUT_SECS) and a run of up to MAX_TIMEOUT_SECS, so
+    /// the kwnt leg outwaits both. A stalled model stream still gives up after 10 minutes.
+    #[test]
+    fn the_kwnt_leg_outwaits_the_longest_mcp_call_and_the_anthropic_leg_stays_at_ten_minutes() {
+        let longest_run = Duration::from_secs(crate::mcp::MAX_TIMEOUT_SECS as u64);
+        assert!(KWNT_READ_TIMEOUT >= longest_run, "{KWNT_READ_TIMEOUT:?} cuts a {longest_run:?} tool");
+        let with_card = longest_run + Duration::from_secs(crate::mcp::APPROVAL_TIMEOUT_SECS);
+        assert!(KWNT_READ_TIMEOUT > with_card, "{KWNT_READ_TIMEOUT:?} cuts a {longest_run:?} tool that waited for its card");
+        assert_eq!(UPSTREAM_READ_TIMEOUT, Duration::from_secs(600), "the Anthropic leg keeps its 10 minutes");
+    }
+
+    /// The two legs have their own read limits: a reply that stays silent longer than the
+    /// Anthropic leg's limit still comes back on the kwnt leg, and times out on the Anthropic one.
+    #[tokio::test]
+    async fn a_silent_kwnt_reply_outlasts_the_anthropic_read_limit() {
+        const SILENT: Duration = Duration::from_millis(1500);
+        let dir = tempfile::tempdir().unwrap();
+        let late = || async {
+            tokio::time::sleep(SILENT).await;
+            "late"
+        };
+        let app = Router::new().route("/v1/messages", post(late)).route("/api/mcp/self", post(late));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let cfg = BrokerConfig { anthropic_origin: origin.clone(), oauth_token_url: format!("{origin}/oauth"), log_path: dir.path().join("broker.log") };
+        let b = Broker::with_read_timeouts(cfg, Duration::from_millis(300), Duration::from_secs(10));
+        let lease = b.register(TurnSpec { kwnt_origin: Some(origin), ..spec("bot-a", Credential::ApiKey(Secret::new("sk-ant-api03-REAL"))) });
+        assert!(lease.allow_kwnt_path("/api/mcp/self"));
+        let k = lease.key().to_string();
+        let tool = b.handle("bot-a", test_request(Method::POST, &format!("/t/{k}/kwnt/api/mcp/self"), &[], "{}")).await;
+        assert_eq!(tool.status(), StatusCode::OK);
+        assert_eq!(body_text(tool).await, "late");
+        let model = b.handle("bot-a", test_request(Method::POST, &format!("/t/{k}/anthropic/v1/messages?beta=true"), KEY, "{}")).await;
+        assert_eq!(model.status(), StatusCode::BAD_GATEWAY);
+        let text = body_text(model).await;
+        assert!(text.contains(codes::UPSTREAM_UNREACHABLE) && text.contains("timed out"), "{text}");
     }
 
     #[tokio::test]
