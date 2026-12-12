@@ -1127,7 +1127,9 @@ fn execute_single_turn(
         let mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
         // A full link in the person's own message may open the bot browser first
         let opts = TurnOpts { routing, nav_prompt: Some(prompt.clone()), source: Some(source), held_place, mention_push, ..TurnOpts::default() };
-        if let Some(reply) = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await {
+        let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
+        let answered = reply.is_some();
+        if let Some(reply) = reply {
             let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply)], &prompt).await;
             if let Some(gate) = gate {
                 gate.handed(handed);
@@ -1136,6 +1138,11 @@ fn execute_single_turn(
             super::asks::consolidate(&scope).await;
         }
         super::delivery_plan::forget(&scope.job_id);
+        // #1784: a step this chain ended lets the next one start without the person's nudge (after
+        // the plan for the person's message is gone: that turn isn't an answer to it)
+        if answered {
+            super::stage_engine::start_next(&scope, &target_kwant).await;
+        }
     });
 }
 
