@@ -1,5 +1,6 @@
 // Human steps: a bot asks the person to do one thing in its browser (sign in, a CAPTCHA, a code),
 // then waits for Done or Skip (docs/live-activity.md, part 2).
+import { atClock } from './clock';
 import { parseMetaObject } from './questions';
 import { request } from './threads';
 
@@ -36,6 +37,9 @@ export interface HumanStep {
   message_id: string | null;
   created_at: string;
   closed_at: string | null;
+  /** team-needs-you-closed-chip (#1901): why kwnt closed the step for the person ("Signed in for EpisodeLead", or
+   *  "The sign-in page is gone in <bot>'s browser"). Left out when the person, or the bot's own turn, closed it. */
+  closed_reason?: string | null;
   /** 0.9.55 (#1262): `"tools"` when the fix is in Tools › MCP servers, not in the browser: the bot has tools for the site, but they can't connect. */
   fix_in?: string | null;
   /** The tool server to fix (its name, and its id for opening its row). */
@@ -64,6 +68,10 @@ export interface HumanStepMeta {
   status: HumanStepStatus;
   /** 0.9.55: set when the step is fixed in Tools › MCP servers rather than in the browser (`fix_in: "tools"`). */
   tools: ToolsFix | null;
+  /** team-needs-you-closed-chip: why kwnt closed it, and when. From the live record, or from kwnt's
+   *  `human_step_reply` line in the same chat (the card's saved meta doesn't carry them). */
+  closed_reason?: string | null;
+  closed_at?: string | null;
 }
 
 const STEP_KINDS: HumanStepKind[] = ['sign_in', 'captcha', 'two_factor', 'other'];
@@ -96,6 +104,8 @@ export function parseHumanStepMeta(raw: unknown): HumanStepMeta | null {
     source: m.source === 'auto' ? 'auto' : 'bot',
     status: statusOf(m.status),
     tools: toolsFixOf(m),
+    closed_reason: text(m.closed_reason),
+    closed_at: text(m.closed_at),
   };
 }
 
@@ -140,7 +150,45 @@ export function humanStepView(meta: HumanStepMeta, live?: HumanStep | null): Hum
     page_key: live.page_key ?? meta.page_key,
     target: parseCaptchaTarget(live.target) ?? meta.target,
     tools: meta.tools ?? toolsFixOf(live),
+    closed_reason: text(live.closed_reason) ?? meta.closed_reason ?? null,
+    closed_at: live.closed_at ?? meta.closed_at ?? null,
   };
+}
+
+/** kwnt's chat line for a step it closed for the person (#1901): a `system` message with meta `kind: human_step_reply`
+ *  and a `closed_reason`. The person's own Done or Skip (`sender_role: user`, no reason) is never one. */
+export interface HumanStepClosedNote {
+  human_step_id: string;
+  closed_reason: string;
+  closed_at: string | null;
+}
+
+export function parseHumanStepClosedNote(raw: unknown): HumanStepClosedNote | null {
+  const m = parseMetaObject(raw);
+  if (!m || m.kind !== 'human_step_reply' || typeof m.human_step_id !== 'string') return null;
+  const reason = text(m.closed_reason);
+  if (!reason) return null;
+  return { human_step_id: m.human_step_id, closed_reason: reason, closed_at: text(m.closed_at) };
+}
+
+/** A card's meta with the reason from kwnt's line in the same chat, when the meta has none. */
+export function withClosedNote(meta: HumanStepMeta, note: HumanStepClosedNote | null | undefined): HumanStepMeta {
+  if (!note || note.human_step_id !== meta.human_step_id || meta.closed_reason) return meta;
+  return { ...meta, closed_reason: note.closed_reason, closed_at: meta.closed_at ?? note.closed_at };
+}
+
+/**
+ * The quiet past-tense line for a step kwnt closed for the person: "Closed: signed in for EpisodeLead at 9:01 AM"
+ * ("on Dec 9 at 09:01" on another day). The server's own words, first letter lowered so it reads on after "Closed:",
+ * and `closed_at` in this device's zone. Null without a reason, so every other card keeps its line.
+ */
+export function closedReasonLine(reason: string | null | undefined, closedAt: string | null | undefined, now: number = Date.now(), locale?: string): string | null {
+  const r = text(reason)?.replace(/[.\s]+$/, '');
+  if (!r) return null;
+  // "Signed in for X" reads on as "signed in for X"; an acronym ("AWS sign-in …") keeps its capitals
+  const words = /^[A-Z][a-z]/.test(r) ? r[0].toLowerCase() + r.slice(1) : r;
+  const at = atClock(closedAt, now, locale);
+  return `Closed: ${words}${at ? ` ${at}` : ''}.`;
 }
 
 /** Keeps the latest known record per step; a closed step never reopens. */
