@@ -91,7 +91,7 @@ test('the failed hand-off row has Retry, saying where the result goes; a finishe
   assert.ok(b, 'Retry on the failed hand-off row');
   assert.equal(b.textContent.trim(), 'Retry');
   assert.equal(b.tagName, 'BUTTON');
-  assert.match(b.className, /\bh-11\b/, '44 px tap target on the phone');
+  assert.match(b.className, /\bkw-button\b/, '44 px tap target on the phone (A2 .kw-button)');
   const hint = document.getElementById(b.getAttribute('aria-describedby'));
   assert.equal(hint.textContent, 'The result goes back to the chat that asked.');
   assert.equal(q('[data-handoff-retry="d-spring"]'), null, 'a finished hand-off has no Retry');
@@ -123,7 +123,7 @@ test('a 409 keeps the line on the row and drops Retry, because tapping again can
   assert.ok(hint, 'the line still shows');
   assert.equal(hint.getAttribute('role'), 'alert');
   assert.match(hint.className, /text-bad/);
-  assert.match(q('[data-handoff-retry-wrap="d-venues"]').className, /pl-\[54px\]/, 'at the row text inset');
+  assert.match(q('[data-handoff-retry-wrap="d-venues"]').className, /sm:pl-\[60px\]/, 'at the row text inset');
   assert.equal(hint.textContent, 'Already running again or finished, so there’s nothing to retry.', 'not the approval wording “expired”');
   assert.ok(q('[data-inbox-notice], [role="status"]')?.textContent.includes('Already running again or finished, so there’s nothing to retry. (“Compare three venues”)'), 'the notice reuses the line');
   root.unmount();

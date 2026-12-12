@@ -359,7 +359,7 @@ test('Inbox: one amber item per card that needs you; it resolves when the card m
   const items = [...host.querySelectorAll('[data-needs-prepush-item]')];
   assert.equal(items.length, 2);
   assert.deepEqual(items.map((i) => i.getAttribute('data-needs-prepush-item')).sort(), ['pp_needs', 'pp_other']);
-  assert.match(text(items[0]), /Needs you.*Pixel's push is waiting for you/);
+  assert.match(text(items[0]), /Pixel.*Push waiting.*Pixel's push is waiting for you/);
   await click(items[0]);
   assert.equal(opened.length, 1);
   await rerender({ cards: [card(fx.PP_OVERRIDDEN), card(fx.PP_RETRIED)], names: { k_pixel: 'Pixel' }, onOpen: () => {} });

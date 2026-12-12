@@ -220,7 +220,7 @@ async fn add_starts_exactly_one_chat_and_turn_and_a_second_add_is_already_starte
     for f in FILES {
         assert!(p.contains(&format!("`{f}`")), "{f} in {p}");
     }
-    assert!(p.contains("Add BMad Method files (v7.1.0)") && p.contains("Never merge the pull request"), "{p}");
+    assert!(p.contains("Add BMad Method files (v7.2.1)") && p.contains("Never merge the pull request"), "{p}");
 
     // A second add while the chat is open: 409, no second chat or turn
     let (s, v) = add(&env, &web).await;

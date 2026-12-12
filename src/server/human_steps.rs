@@ -959,18 +959,16 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     Json(json!({"step": s, "resumed": if live { "turn" } else { "new_turn" }})).into_response()
 }
 
-/// A late answer: a new turn in the step's chat, queued like any other turn.
+/// A late answer: a new turn in the step's chat, queued like any other turn. In an ended
+/// delegation's thread the specialist's new result also goes back to the lead, as for a late
+/// answer to a question ([`super::delegation::resume_after_answer`]).
 async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(Some(kwant)) = state.db.get_kwant(&s.kwant_id).await else {
         return;
     };
-    let depth = match &s.thread_id {
-        Some(t) => state.db.delegation_for_thread(t).await.ok().flatten().map(|d| d.depth).unwrap_or(0),
-        None => 0,
-    };
-    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
-    let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
-        return;
+    let delegation = match &s.thread_id {
+        Some(t) => state.db.delegation_for_thread(t).await.ok().flatten(),
+        None => None,
     };
     let prompt = match outcome {
         Outcome::Done if is_tools_step(s) => format!(
@@ -1005,6 +1003,18 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         // Not an answer: nothing to tell a new turn. A message's own turn reads the message.
         Outcome::AlreadyAsked | Outcome::Message => return,
     };
+    // The specialist of an ended delegation asked for the step: its new result goes back to the
+    // lead (a late Done in the thread used to end there, so the task just stalled for the person)
+    if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
+        if super::delegation::resume_after_answer(state, d, &s.id, prompt.clone()).await {
+            return;
+        }
+    }
+    let depth = delegation.map(|d| d.depth).unwrap_or(0);
+    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
+    let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
+        return;
+    };
     spawn_turn(scope, kwant, prompt, job);
 }
 
@@ -1019,7 +1029,9 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 /// handoff-after-signin: like any reply in a chat, the new turn's @mentions hand work on (a lead's
 /// "@PublishPrep, please upload Episode 9 now" after a sign-in's Done used to end there, because
 /// this turn never reached [`super::routes::run_handoffs`]). A delegation thread's turn doesn't:
-/// threads are one bot's own conversation, as for a late answer ([`super::questions`]).
+/// threads are one bot's own conversation. A late Done in an ended delegation's thread never gets
+/// here: [`resume`] hands it to [`super::delegation::resume_after_answer`], which posts the new
+/// result to the lead.
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,

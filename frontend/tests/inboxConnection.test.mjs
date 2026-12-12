@@ -49,7 +49,7 @@ test('a connection row says who needs what, with Sign in again (34h: never Recon
   const btn = li.querySelector('[data-reconnect="msg1"]');
   assert.ok(btn);
   assert.equal(btn.textContent, 'Sign in again', 'named by cause, even on a line stored with "Reconnect"');
-  assert.match(btn.className, /h-11/, '44 px on a phone');
+  assert.match(btn.className, /\bkw-button\b/, '44 px on a phone (A2 .kw-button)');
   assert.deepEqual(m.itemLabel({ kind: 'connection', status: 'open' }), { label: 'Needs sign-in', tone: 'amber' });
   assert.deepEqual(m.itemLabel({ kind: 'connection', status: 'open', cause: 'sign_in' }), { label: 'Needs sign-in', tone: 'amber' });
 });
