@@ -5244,6 +5244,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       names={missionNames}
       avatars={missionAvatars}
       onBack={backToList}
+      // #1813: the empty board's one action lands in the first team's chat (Home when there is no team yet)
+      onGiveTask={() => (teams[0] ? handleSelectTeam(teams[0]) : openHome())}
       onOpenChat={(t, place) => {
         const c = place ?? sourceChat(t);
         if (!c) return;

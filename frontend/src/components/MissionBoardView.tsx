@@ -2750,6 +2750,8 @@ export interface MissionBoardViewProps {
   busyCard?: boolean;
   onRefresh: () => void;
   onBack?: () => void;
+  /** The empty board's one action: open a team chat to hand out the first task (#1813). */
+  onGiveTask?: () => void;
   /** With a mission picked: the board, or how its tasks connect. */
   view?: 'board' | 'graph';
   onView?: (v: 'board' | 'graph') => void;
@@ -2808,6 +2810,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
   busyCard = false,
   onRefresh,
   onBack,
+  onGiveTask,
   view = 'board',
   onView,
   graph = null,
@@ -2933,7 +2936,8 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
               {liveShown && <LiveStrip bots={liveShown} teams={teams} workingCards={workingCards} now={now} onOpen={onOpenLive} />}
 
               {firstVerified && !firstDone && <FirstMomentLine kind="verified" onDone={() => setFirstDone(true)} />}
-              <ThisWeek insights={insights} needsYou={needsYouCount(tasks) + goalsNeedYou} />
+              {/* #1813: no wall of zeros before there is any work; once there is, the zero tiles stay put. */}
+              {!empty && <ThisWeek insights={insights} needsYou={needsYouCount(tasks) + goalsNeedYou} />}
               <div className="order-1 lg:order-none space-y-4" data-board-notes>
                 <FactsLedger names={names} taskTitles={taskTitles} onOpenTask={openTaskById} now={now} />
 
@@ -3064,6 +3068,11 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                   <p className="text-meta text-zinc-500 max-w-sm">
                     When a lead plans a mission, hands work to a teammate, or a routine runs, the task shows up here. It reaches Verified only when a check passes.
                   </p>
+                  {onGiveTask && (
+                    <button type="button" onClick={onGiveTask} className={`${mainBtn} mt-2 focus-visible:outline-offset-2`} data-give-task>
+                      Give your team a task
+                    </button>
+                  )}
                 </div>
               ) : (
                 <Board
@@ -3092,8 +3101,8 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                 </p>
               )}
 
-              {showPerformance && !mission && !needsToken && (
-                <div className="order-2 lg:order-none">
+              {showPerformance && !mission && !needsToken && !empty && (
+                <div className="order-2 lg:order-none" data-board-performance>
                   <PerformancePanel names={names} refreshKey={refreshCount} />
                 </div>
               )}
@@ -3113,6 +3122,8 @@ export const MissionBoardPage: React.FC<{
   /** Bot id → avatar sprite; owners not in it show their initials. */
   avatars?: Record<string, string>;
   onBack?: () => void;
+  /** The empty board's "Give your team a task": opens a team chat (#1813). */
+  onGiveTask?: () => void;
   onOpenChat?: (t: Task, place?: ChatPlace | null) => void;
   /** The space's running and queued turns, for the Live strip. */
   turns?: BoardTurn[];
@@ -3132,7 +3143,7 @@ export const MissionBoardPage: React.FC<{
   /** 0.9.0 P1: the watch API; tests and the shots pass a fake. */
   watchApi?: WatchApi;
   onOpenedMissionId?: () => void;
-}> = ({ spaceId, names, avatars, onBack, onOpenChat, turns, teams = NO_TEAMS, rooms, threadTitles, onOpenPlace, openTaskId = null, onOpenedTaskId, openMissionId = null, onOpenedMissionId, openWatchReport = false, watchApi: watchClient = watchApi }) => {
+}> = ({ spaceId, names, avatars, onBack, onGiveTask, onOpenChat, turns, teams = NO_TEAMS, rooms, threadTitles, onOpenPlace, openTaskId = null, onOpenedTaskId, openMissionId = null, onOpenedMissionId, openWatchReport = false, watchApi: watchClient = watchApi }) => {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
   const [insights, setInsights] = useState<Insights | null>(null);
@@ -3882,6 +3893,7 @@ export const MissionBoardPage: React.FC<{
           if (view === 'graph' && missionId) loadGraph(missionId);
         }}
         onBack={onBack}
+        onGiveTask={onGiveTask}
         view={view}
         onView={setView}
         graph={graph && graph.mission_id === missionId ? graph : null}
