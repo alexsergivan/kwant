@@ -261,6 +261,14 @@ impl St {
     }
 }
 
+/// Anything that could open an HTML tag, comment or declaration (`<b`, `</`, `<!`, `<?`).
+/// Mirrors `smart_results::validate::has_html`, which isn't reachable from here on main.
+fn looks_like_html(s: &str) -> bool {
+    s.char_indices().any(|(i, c)| {
+        c == '<' && s[i + 1..].chars().next().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
+    })
+}
+
 fn spec_str<'a>(spec: &'a Value, field: &str) -> Option<&'a str> {
     spec.get(field).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
@@ -458,6 +466,11 @@ impl Santa {
                 let t = v.as_str().ok_or(format!("{f} must be text."))?;
                 if t.chars().count() > max {
                     return Err(format!("{f} is at most {max} characters."));
+                }
+                // Every guest sees "Hosted by {host_name}" as text, so "Oleks <b>" would show as-is.
+                // budget stays out ("€25"-style text), as desk's "what" does.
+                if f == "host_name" && looks_like_html(t) {
+                    return Err("host_name can't look like HTML.".into());
                 }
             }
         }
@@ -1095,6 +1108,27 @@ mod tests {
     fn spec() -> Value {
         json!({ "title": "Family Secret Santa", "gift_on": "2026-12-18", "reveal_at": "2026-12-18T18:00:00Z", "budget": "€25",
                 "host_name": "Oleks", "keep_apart": [["Mia", "Sam"]] })
+    }
+
+    #[test]
+    fn validate_spec_refuses_html_in_host_name() {
+        // A fixed "now" before the spec's gift day, so the test doesn't start failing after it.
+        let now = DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(Santa.validate_spec_at(&spec(), now), Ok(()));
+        for bad in ["Oleks <b>", "Oleks </b>", "Oleks <!--", "<?xml"] {
+            let mut s = spec();
+            s["host_name"] = json!(bad);
+            assert_eq!(Santa.validate_spec_at(&s, now), Err("host_name can't look like HTML.".to_string()), "{bad}");
+        }
+        for ok in ["Oleks <3", "A < B", "Mia & Sam"] {
+            let mut s = spec();
+            s["host_name"] = json!(ok);
+            assert_eq!(Santa.validate_spec_at(&s, now), Ok(()), "{ok}");
+        }
+        // budget isn't checked for HTML ("€25"-style text).
+        let mut s = spec();
+        s["budget"] = json!("€25 <not a tag>");
+        assert_eq!(Santa.validate_spec_at(&s, now), Ok(()));
     }
 
     /// The kit's state after these people joined and the names were drawn.
