@@ -105,6 +105,39 @@ const CUSTOM = {
   collections: { ...SHELF.collections, shelf: { ...SHELF.collections.shelf, fields: { ...SHELF.collections.shelf.fields, author: { type: 'text', max: 60 } } } },
 };
 
+// pa12-money-widgets: shared costs from blocks only (pa12/money-widgets/brief.md). The costs are write "server", so they
+// come in only through split_add; the money block draws `view.money`, which this fake box works out the way the
+// toolkit does (equal shares, the leftover cent to the payer, biggest debtor pays biggest creditor). Amounts are sample.
+const TRIP = {
+  format: 'made/1',
+  title: 'Lisbon trip costs',
+  collections: {
+    costs: { read: 'everyone', write: 'server', fields: { amount: { type: 'money', currency: 'EUR' }, paid_by: { type: 'people', max: 1 }, split: { type: 'people' }, what: { type: 'text', max: 60 } } },
+  },
+  actions: { split: { collection: 'costs' } },
+  words: { join: 'Join the trip costs', done: 'Trip closed. Thanks!' },
+  screens: {
+    phone: { blocks: [
+      { type: 'form', into: 'costs', action: 'split_add', label: 'Add a cost you paid', noun: ['cost', 'costs'], submit: 'Add the cost', done: 'Last added:', fields: [
+        { name: 'amount', type: 'money', label: 'How much', currency: 'EUR' },
+        { name: 'split', type: 'people', label: "Who it's for" },
+        { name: 'what', type: 'text', label: 'What for', max: 60 },
+      ] },
+      { type: 'money', label: 'Who owes what' },
+    ] },
+    screen: { blocks: [
+      { type: 'say', text: 'Lisbon trip: who owes what', size: 'big' },
+      { type: 'money', label: 'Balances' },
+    ] },
+    remote: { blocks: [
+      { type: 'form', into: 'costs', label: 'Costs', noun: ['cost', 'costs'], fields: [{ name: 'what', type: 'text', label: 'What for' }] },
+      { type: 'money', label: 'Who owes what' },
+    ] },
+  },
+};
+const EURO = { code: 'EUR', symbol: '€', minor: 2, after: false };
+const eur = (c) => `${c < 0 ? '−' : ''}€${Math.floor(Math.abs(c) / 100).toLocaleString('en-US')}.${String(Math.abs(c) % 100).padStart(2, '0')}`;
+
 const PLAYERS = [
   { id: 'g1', name: 'Mo', avatar: 'antenna' },
   { id: 'g2', name: 'Ana', avatar: 'beret' },
@@ -118,6 +151,9 @@ const BOOKS = [
   row('s3', 'g1', { title: 'A Wizard of Earthsea', genre: 'novel' }),
   row('s4', 'g4', { title: 'Braiding Sweetgrass', genre: 'other' }),
 ];
+const COST = (id, owner, cents, split, what) => ({ id, owner, values: { amount: cents, paid_by: [owner], split, what }, at: at(-120) });
+const DINNER = COST('c1', 'g2', 4500, ['g1', 'g2', 'g3'], 'Dinner at the harbour');
+const PAY = (id, from, to, cents, by) => ({ id, from, to, cents, by, at: at(-30) });
 const VOTES = [row('p1', 'g1', { pick: 's1' }), row('p2', 'g2', { pick: 's1' }), row('p3', 'g3', { pick: 's3' }), row('p4', 'g4', { pick: 's1' })];
 const GUESSES = [row('q1', 'g1', { q: 0, text: 'Moby-Dick' }), row('q2', 'g2', { q: 0, text: 'Moby Dick' }), row('q3', 'g3', { q: 0, text: 'Robinson Crusoe' })];
 
@@ -144,6 +180,13 @@ export const madeScenes = {
   'custom-nav-old': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 3, custom: ['phone', 'screen'], by: 'Oleks', from: 'bot', no_hello: true, js: "if(location.search)kwant.act('vote',{collection:'picks',values:{pick:'s3'}});\n" } },
   // Only the big screen has code: the phone keeps the ready-made blocks.
   'custom-screen': { spec: CUSTOM, rows: { shelf: BOOKS, picks: VOTES }, app: { version: 2, custom: ['screen'], by: 'Oleks', from: 'bot' } },
+  // pa12-money-widgets: no costs, one cost (Ana paid dinner for three), Mo's line marked (by Mo), everyone square
+  // (Ben's line marked by Ana, the payee), and a payment the host marked.
+  'money-empty': { spec: TRIP, rows: { costs: [] } },
+  money: { spec: TRIP, rows: { costs: [DINNER] } },
+  'money-paid': { spec: TRIP, rows: { costs: [DINNER] }, payments: [PAY('m1', 'g1', 'g2', 1500, 'g1')] },
+  'money-settled': { spec: TRIP, rows: { costs: [DINNER] }, payments: [PAY('m1', 'g1', 'g2', 1500, 'g1'), PAY('m2', 'g3', 'g2', 1500, 'g2')] },
+  'money-host': { spec: TRIP, rows: { costs: [DINNER] }, payments: [PAY('m3', 'g1', 'g2', 1500, 'host')] },
   ended: { spec: SHELF, rows: { shelf: BOOKS, picks: VOTES }, ended: true },
   // Hostile text from guests: a name and a title that look like markup are drawn as text, never parsed.
   hostile: { spec: SHELF, rows: { shelf: [row('s9', 'g9', { title: '<img src=x onerror=alert(1)>', genre: 'other' }), ...BOOKS.slice(0, 1)], picks: [] }, extra: [{ id: 'g9', name: '"><svg onload=alert(1)>', avatar: 'horns' }] },
@@ -170,6 +213,94 @@ export class MadeBox {
     this.appLive = this.s?.app ? { ...this.s.app } : null;
     this.n = 100;
     this.actions = [];
+    this.payments = copy(this.s?.payments ?? []);
+  }
+  /** `view.money` as made/money.rs builds it, for this viewer (guest | screen | host). */
+  money(viewer) {
+    const coll = this.spec.actions?.split?.collection;
+    if (!coll) return undefined;
+    const ids = this.players.map((p) => p.id);
+    const b = Object.fromEntries(ids.map((id) => [id, { paid: 0, share: 0, sent: 0, received: 0 }]));
+    const mine = {};
+    for (const r of this.rows[coll] ?? []) {
+      const { amount, paid_by, split } = r.values;
+      const people = ids.filter((id) => split.includes(id));
+      const each = Math.floor(amount / people.length);
+      let left = amount - each * people.length;
+      b[paid_by[0]].paid += amount;
+      const order = people.includes(paid_by[0]) ? [paid_by[0], ...people.filter((x) => x !== paid_by[0])] : people;
+      for (const id of order) {
+        const s = each + (left > 0 ? 1 : 0);
+        left = Math.max(0, left - 1);
+        b[id].share += s;
+        if (viewer === 'guest' && id === this.me) mine[r.id] = s;
+      }
+    }
+    for (const p of this.payments) (b[p.from].sent += p.cents), (b[p.to].received += p.cents);
+    const net = Object.fromEntries(ids.map((id) => [id, b[id].paid - b[id].share + b[id].sent - b[id].received]));
+    const settle = [];
+    const left = { ...net };
+    for (;;) {
+      const d = ids.filter((id) => left[id] < 0).sort((x, y) => left[x] - left[y])[0];
+      const c = ids.filter((id) => left[id] > 0).sort((x, y) => left[y] - left[x])[0];
+      if (!d || !c) break;
+      const cents = Math.min(-left[d], left[c]);
+      settle.push({ from: d, from_name: this.players.find((p) => p.id === d).name, to: c, to_name: this.players.find((p) => p.id === c).name, cents, text: eur(cents) });
+      left[d] += cents;
+      left[c] -= cents;
+    }
+    const total = (this.rows[coll] ?? []).reduce((a, r) => a + r.values.amount, 0);
+    return {
+      currency: EURO,
+      total,
+      total_text: eur(total),
+      balances: this.players.map((p) => ({ id: p.id, name: p.name, ...b[p.id], net: net[p.id], net_text: eur(net[p.id]) })),
+      settle,
+      square: !settle.length,
+      payments: this.payments.slice(-20).map((p) => ({ ...p, text: eur(p.cents), mine: viewer === 'host' || (viewer === 'guest' && p.by === this.me) })),
+      payments_count: this.payments.length,
+      ...(viewer === 'guest' ? { my_shares: mine } : {}),
+    };
+  }
+  /** split_add / settle / undo_paid with made/money.rs's answers (pa12/money and money-undo "## Contract"). */
+  moneyAct(name, body, host) {
+    const err = (status, error, message) => ({ status, body: { error, message } });
+    const coll = this.spec.actions?.split?.collection;
+    if (!coll) return err(400, 'bad_action', 'This app has no split action.');
+    const who = host ? 'host' : this.me;
+    if (name === 'split_add') {
+      if (!host && this.locked.has(coll)) return err(409, 'not_now', 'Adding costs is closed right now.');
+      const raw = body.amount;
+      if (typeof raw === 'number' && !Number.isInteger(raw)) return err(400, 'bad_action', 'amount: send whole cents as a number (1250 is €12.50) or the amount as a text like "12.50", not a number with a point.');
+      const t = typeof raw === 'string' ? raw.trim() : '';
+      if (/\$|USD/.test(t)) return err(400, 'bad_action', 'amount: this app counts money in EUR only, not USD.');
+      const mm = /^€?\s*(\d{1,7})(?:[.,](\d{2}))?\s*(?:EUR)?$/.exec(t);
+      const cents = typeof raw === 'number' ? raw : mm ? Number(mm[1]) * 100 + Number(mm[2] ?? 0) : NaN;
+      if (!cents || cents < 1) return err(400, 'bad_action', t ? 'amount: write the amount like 12.50.' : 'amount: type how much it was.');
+      const split = Array.isArray(body.split) ? body.split : typeof body.split === 'string' ? [body.split] : [];
+      if (!split.length) return err(400, 'bad_action', 'split: pick at least one person.');
+      if (split.some((id) => !this.players.some((p) => p.id === id))) return err(400, 'bad_action', 'split: pick people who are in the app now.');
+      const paid_by = body.paid_by ? [body.paid_by] : host ? null : [this.me];
+      if (!paid_by) return err(400, 'bad_action', 'paid_by: say who paid.');
+      (this.rows[coll] ??= []).push({ id: `c${++this.n}`, owner: who, values: { amount: cents, paid_by, split: this.players.map((p) => p.id).filter((id) => split.includes(id)), ...(body.what ? { what: String(body.what) } : {}) }, at: at(0) });
+      return (this.version++, { status: 200, body: this.env(true) });
+    }
+    if (name === 'settle') {
+      if (!host && body.from !== this.me && body.to !== this.me) return err(403, 'not_yours', 'Only the two people in a line, or the host, can mark it paid.');
+      const line = this.money('host').settle.find((l) => l.from === body.from && l.to === body.to && l.cents === body.cents);
+      if (!line) return err(409, 'settle_changed', 'Someone changed the costs, so the lines moved. Here are the new ones.');
+      this.payments.push({ id: `m${++this.n}`, from: body.from, to: body.to, cents: body.cents, by: who, at: at(0) });
+      return (this.version++, { status: 200, body: this.env(true) });
+    }
+    if (name === 'undo_paid') {
+      const i = this.payments.findIndex((p) => p.id === body.payment_id);
+      if (i < 0) return err(404, 'gone', "That payment isn't marked paid any more.");
+      const by = this.payments[i].by;
+      if (!host && by !== this.me) return err(403, 'not_yours', by === 'host' ? 'Only the host can undo this.' : `Only ${this.players.find((p) => p.id === by)?.name ?? 'Someone'} (who marked it) or the host can undo this.`);
+      this.payments.splice(i, 1);
+      return (this.version++, { status: 200, body: this.env(true) });
+    }
+    return null;
   }
   ended() {
     return !!this.s?.ended;
@@ -203,9 +334,11 @@ export class MadeBox {
     const surface = viewer === 'guest' ? 'phone' : viewer === 'host' ? 'remote' : 'screen';
     const steps = this.spec.steps ?? [];
     const can = viewer === 'host' ? [...this.hostCan()] : [];
+    const money = this.money(viewer);
     return {
       title: this.spec.title,
       words: this.spec.words,
+      ...(money ? { money } : {}),
       collections,
       revealed: this.revealed ? { answers: this.spec.secrets?.answers?.map((a) => ({ text: a.text })) ?? [] } : {},
       step: steps.length ? { index: this.step, of: steps.length, say: steps.slice(0, this.step + 1).reverse().find((x) => x.say)?.say ?? null } : null,
@@ -244,6 +377,7 @@ export class MadeBox {
   act(name, body = {}, host = false) {
     const err = (status, error, message) => ({ status, body: { error, message } });
     this.actions.push({ name, body, host });
+    if (['split_add', 'settle', 'undo_paid'].includes(name)) return this.moneyAct(name, body, host);
     const col = body.collection;
     const c = this.spec.collections[col];
     const ok = () => (this.version++, { status: 200, body: this.env(true) });

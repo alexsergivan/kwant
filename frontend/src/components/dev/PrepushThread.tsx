@@ -177,7 +177,9 @@ export const PrepushThread: React.FC<{
   /** The chat's pending approvals: a floor or payment approval the pressed push still needs is linked. */
   approvals?: readonly ApprovalLike[];
   onOpenApproval?: (id: string) => void;
-}> = ({ cards, bot, live, onRetry, onOverride, all, approvals = [], onOpenApproval }) => {
+  /** errors-once IR-03: a card's "Send again" for the chat message to the bot that didn't go. */
+  onSendAgain?: (message: string) => Promise<boolean>;
+}> = ({ cards, bot, live, onRetry, onOverride, all, approvals = [], onOpenApproval, onSendAgain }) => {
   if (cards.length === 0) return null;
   const every = all ?? cards;
   return (
@@ -201,6 +203,7 @@ export const PrepushThread: React.FC<{
               live={live.has(c.id)}
               onRetry={onRetry}
               onOverride={onOverride}
+              onSendAgain={onSendAgain}
               story={story}
               after={after}
               onOpenCard={(id) => {

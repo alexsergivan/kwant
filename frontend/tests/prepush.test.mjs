@@ -262,7 +262,7 @@ test('P5 shows the server\'s refusal and keeps the reason', async () => {
   await type(host.querySelector('textarea'), '0123456789');
   host.querySelector('[data-override-form]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   await settle();
-  assert.match(text(host.querySelector('p[role="alert"]')), /at least 10 characters/);
+  assert.match(text(host.querySelector('[data-prepush-error] [role="alert"]')), /at least 10 characters/); // errors-once IR-02: the shared block
   assert.equal(host.querySelector('textarea').value, '0123456789');
 });
 
@@ -698,11 +698,11 @@ test('#475 review 1: a 409 line survives the refetch and goes on the next change
   });
   const { host, rerender } = await mount(m.PrepushCard, props(fx.PP_NEEDS_YOU));
   await click(button(host, 'Ask Pixel to try again'));
-  assert.equal(text(host.querySelector('[role="alert"]')), moved);
+  assert.equal(text(host.querySelector('[data-prepush-error] .kw-msg-head')), moved);
   await rerender(props({ ...fx.PP_NEEDS_YOU, status: 'overridden', override: fx.PP_OVERRIDDEN.override }));
-  assert.equal(text(host.querySelector('[role="alert"]')), moved, 'still there after the refetch');
+  assert.equal(text(host.querySelector('[data-prepush-error] .kw-msg-head')), moved, 'still there after the refetch');
   await rerender(props({ ...fx.PP_CHECKING, id: fx.PP_NEEDS_YOU.id }));
-  assert.equal(host.querySelector('[role="alert"]'), null, 'gone on the next change (checking)');
+  assert.equal(host.querySelector('[data-prepush-error] .kw-msg-head'), null, 'gone on the next change (checking)');
   await rerender(props({ ...fx.PP_CLEAR, id: fx.PP_NEEDS_YOU.id }));
   assert.doesNotMatch(text(host), /moved on in the meantime/);
 });
@@ -721,11 +721,12 @@ test('#475 review 1: a 409 after the card already moved, and message_not_sent, k
   r = (c) => rerender({ card: c, bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
   await click(button(host, 'Ask Pixel to try again'));
   await settle(); // onRetry's own rerender settles in parallel with click's; wait for the throw too
-  assert.match(text(host.querySelector('[role="alert"]')), /moved on/);
+  assert.match(text(host.querySelector('[data-prepush-error] .kw-msg-head')), /moved on/);
   await r(card({ ...fx.PP_CHECKING, id: fx.PP_NEEDS_YOU.id }));
-  assert.equal(host.querySelector('[role="alert"]'), null);
+  assert.equal(host.querySelector('[data-prepush-error] .kw-msg-head'), null);
   const src = await import('node:fs').then((fs) => fs.readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8'));
-  assert.doesNotMatch(src, /code === 'message_not_sent'/, 'message_not_sent is not kept');
+  // errors-once IR-03 changed this: a message_not_sent is kept only when it carries the message, with one "Send again".
+  assert.match(src, /e\.code === 'message_not_sent' \? e\.resend : null/, 'message_not_sent is kept only with the message to send again');
 });
 
 test('#475 review 2: a retry that applied but whose message failed shows the alert on the retried line', async () => {
@@ -743,10 +744,11 @@ test('#475 review 2: a retry that applied but whose message failed shows the ale
   await click(button(host, 'Ask Pixel to try again'));
   await settle(); // onRetry's own rerender settles in parallel with click's; wait for the throw too
   assert.ok(host.querySelector('[data-prepush-phase="RT"]'), 'the card is the retried line');
+  // errors-once IR-02: Pixel's shared block, red with role=alert, the server's own sentence as its headline.
   const alert = host.querySelector('[data-prepush-phase="RT"] [role="alert"]');
   assert.ok(alert, 'alert under the RT line');
-  assert.equal(text(alert), "Done, but the message to Pixel didn't send. Tell Pixel in the chat.");
-  assert.match(alert.className, /text-bad/);
+  assert.equal(text(alert.querySelector('.kw-msg-head')), "Done, but the message to Pixel didn't send. Tell Pixel in the chat.");
+  assert.ok(alert.classList.contains('kw-msg--bad'));
   await r(card({ ...fx.PP_CHECKING, id: fx.PP_RETRIED.id }));
   assert.equal(host.querySelector('[role="alert"]'), null, 'cleared by the next change');
 });

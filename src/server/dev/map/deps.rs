@@ -7,8 +7,12 @@
 //! `workspace:` and git deps and workspaces; go.mod `replace … => ../x`; pyproject and
 //! requirements path and git deps (`-e ../x`); `.gitmodules`; docker-compose `build` contexts
 //! outside the repo. Gradle, .csproj and SwiftPM come later.
+//!
+//! A project's linked folders (project-map-linked B2a) are read the same way, within the same
+//! per-map caps ([`read_folders`]): each line they declare keeps its folder's id, and only that
+//! folder's parts use it.
 
-use super::{path_holds, Part, WHY_NOT_YET};
+use super::{path_holds, Part, MAIN_FOLDER, WHY_NOT_YET};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +46,18 @@ pub struct Registry {
     pub label: String,
     pub count: usize,
     pub registry: String,
+    /// The repo's own manifests that declare these packages (repo paths).
     pub manifests: Vec<String>,
+    /// The linked folders' manifests that declare them, each with its folder's id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub in_linked: Vec<LinkedManifest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LinkedManifest {
+    pub folder_id: String,
+    /// From that folder's top.
+    pub file: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -63,18 +78,30 @@ pub struct Link {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Declared {
+    /// From the top of the folder that declares it.
     pub file: String,
     pub line: usize,
     pub text: String,
+    /// The linked folder whose manifest declares it; absent for the repo's own folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
 
-/// A path dep that stays inside the repo: drawn as an arrow, never a link.
+/// A path dep that stays inside the repo (or inside the linked folder that declares it, or
+/// points from a linked folder into the repo's own folder): drawn as an arrow, never a link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InsideLink {
     pub from: String,
     pub text: String,
     pub note: String,
+    /// The linked folder `from` is in; absent for the repo's own folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
 }
+
+pub const INSIDE_REPO: &str = "inside this repo";
+pub const INSIDE_LINKED: &str = "inside its own folder";
+pub const INTO_MAIN: &str = "inside this project's own folder";
 
 /// Whether repo path `path` is a manifest this reads.
 pub fn is_manifest(path: &str) -> bool {
@@ -109,6 +136,31 @@ pub fn pick<'a>(files: impl Iterator<Item = (&'a str, u64)>) -> Vec<&'a str> {
     picked
 }
 
+/// What's left of a map's manifest caps ([`MAX_MANIFESTS`] and the caller's byte cap) as its
+/// folders are read in turn, the repo's own first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub manifests: usize,
+    pub bytes: usize,
+}
+
+impl Left {
+    pub fn new(bytes: usize) -> Left {
+        Left { manifests: MAX_MANIFESTS, bytes }
+    }
+
+    /// Whether one more manifest may be read.
+    pub fn open(&self) -> bool {
+        self.manifests > 0 && self.bytes > 0
+    }
+
+    /// One manifest of `bytes` was read.
+    pub fn took(&mut self, bytes: usize) {
+        self.manifests = self.manifests.saturating_sub(1);
+        self.bytes = self.bytes.saturating_sub(bytes);
+    }
+}
+
 /// Where linked paths resolve: the repo's own folder on this machine, and the home folder
 /// shown as `~`. Without a folder, a link keeps its repo-relative path and `exists: false`.
 #[derive(Debug, Clone, Default)]
@@ -125,45 +177,113 @@ enum Found {
     Git { at: Declared, url: String, rev: Option<String>, copy_here: bool },
 }
 
+type Packages = (BTreeSet<String>, Vec<String>, Vec<LinkedManifest>);
+
+/// One folder's manifests for [`read_folders`]: the repo's own (`folder_id: None`) or a linked
+/// folder's, with paths from that folder's top.
+#[derive(Debug, Clone)]
+pub struct Folder<'a> {
+    pub folder_id: Option<&'a str>,
+    pub manifests: &'a [(String, String)],
+    pub place: Place,
+}
+
 /// The deps of `manifests` (`(repo path, text)`), resolved against `place`.
 pub fn read(manifests: &[(String, String)], place: &Place) -> Deps {
-    let mut packages: BTreeMap<&'static str, (BTreeSet<String>, Vec<String>)> = BTreeMap::new();
+    read_folders(&[Folder { folder_id: None, manifests, place: place.clone() }])
+}
+
+/// The deps of a project's folders together, the repo's own first: one link per place it points
+/// at, whichever folders declare it (each line keeps its folder's id), and at most [`MAX_LINKS`],
+/// [`MAX_DECLARED`] and [`MAX_INSIDE_LINKS`] in all. A linked folder's path into the repo's own
+/// folder is an inside arrow, not a link. The caller keeps all folders' manifests within
+/// [`MAX_MANIFESTS`] and the byte cap.
+pub fn read_folders(folders: &[Folder]) -> Deps {
+    // Per ecosystem: the package names, the repo's own manifests and the linked folders'
+    let mut packages: BTreeMap<&'static str, Packages> = BTreeMap::new();
     let mut deps = Deps::default();
     // Links in the order first seen, merged by where they point
     let mut links: Vec<(String, Link)> = Vec::new();
-    for (file, text) in manifests {
-        let name = file.rsplit('/').next().unwrap_or(file);
-        let found = match name {
-            "Cargo.toml" => cargo(file, text),
-            "package.json" => package_json(file, text),
-            "go.mod" => go_mod(file, text),
-            "pyproject.toml" => pyproject(file, text),
-            ".gitmodules" => gitmodules(file, text),
-            _ if is_requirements(file) => requirements(file, text),
-            _ if is_compose(&name.to_ascii_lowercase()) => compose(file, text),
-            _ => Vec::new(),
+    // The repo's own folder as written and as it really is (a linked folder's paths resolve from
+    // its real path, and /tmp or /var may be shortcuts)
+    let main_roots: Vec<PathBuf> = folders
+        .iter()
+        .find(|f| f.folder_id.is_none())
+        .and_then(|f| f.place.root.clone())
+        .map(|r| {
+            let real = std::fs::canonicalize(&r).ok().filter(|real| *real != r);
+            std::iter::once(r).chain(real).collect()
+        })
+        .unwrap_or_default();
+    for folder in folders {
+        let place = &folder.place;
+        let tag = |mut d: Declared| {
+            d.folder_id = folder.folder_id.map(str::to_string);
+            d
         };
-        for f in found {
-            match f {
-                Found::Package { eco, name } => {
-                    let (names, files) = packages.entry(eco).or_default();
-                    names.insert(name);
-                    if !files.contains(file) {
-                        files.push(file.clone());
-                    }
-                }
-                Found::Path { at, rel, note_inside } => match resolve(file, &rel, place) {
-                    Resolved::Inside => {
-                        if note_inside && deps.inside_links.len() < MAX_INSIDE_LINKS {
-                            deps.inside_links.push(InsideLink { from: at.file.clone(), text: at.text.clone(), note: "inside this repo".into() });
+        for (file, text) in folder.manifests {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            let found = match name {
+                "Cargo.toml" => cargo(file, text),
+                "package.json" => package_json(file, text),
+                "go.mod" => go_mod(file, text),
+                "pyproject.toml" => pyproject(file, text),
+                ".gitmodules" => gitmodules(file, text),
+                _ if is_requirements(file) => requirements(file, text),
+                _ if is_compose(&name.to_ascii_lowercase()) => compose(file, text),
+                _ => Vec::new(),
+            };
+            for f in found {
+                match f {
+                    Found::Package { eco, name } => {
+                        let (names, files, in_linked) = packages.entry(eco).or_default();
+                        names.insert(name);
+                        match folder.folder_id {
+                            None if !files.contains(file) => files.push(file.clone()),
+                            Some(id) => {
+                                let m = LinkedManifest { folder_id: id.into(), file: file.clone() };
+                                if !in_linked.contains(&m) {
+                                    in_linked.push(m);
+                                }
+                            }
+                            None => {}
                         }
                     }
-                    Resolved::Outside { key, shown, exists, name } => {
-                        add_link(&mut links, key, at, || Link {
+                    Found::Path { at, rel, note_inside } => match resolve(file, &rel, place) {
+                        Resolved::Inside => {
+                            if note_inside && deps.inside_links.len() < MAX_INSIDE_LINKS {
+                                let note = if folder.folder_id.is_some() { INSIDE_LINKED } else { INSIDE_REPO };
+                                deps.inside_links.push(InsideLink { from: at.file.clone(), text: at.text.clone(), note: note.into(), folder_id: folder.folder_id.map(Into::into) });
+                            }
+                        }
+                        Resolved::Outside { key, .. } if folder.folder_id.is_some() && main_roots.iter().any(|r| Path::new(&key).starts_with(r)) => {
+                            if note_inside && deps.inside_links.len() < MAX_INSIDE_LINKS {
+                                deps.inside_links.push(InsideLink { from: at.file.clone(), text: at.text.clone(), note: INTO_MAIN.into(), folder_id: folder.folder_id.map(Into::into) });
+                            }
+                        }
+                        Resolved::Outside { key, shown, exists, name } => {
+                            add_link(&mut links, key, tag(at), || Link {
+                                id: String::new(),
+                                name,
+                                kind: "local_folder".into(),
+                                place: json!({"path": shown, "exists": exists}),
+                                declared_in: Vec::new(),
+                                used_by: Vec::new(),
+                                linked: false,
+                                can_add: false,
+                                why_not: Some(WHY_NOT_YET.into()),
+                            });
+                        }
+                    },
+                    Found::Git { at, url, rev, copy_here } => {
+                        let shown = clean_url(&url);
+                        let name = shown.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(&shown).to_string();
+                        let key = format!("git:{shown}#{}", rev.as_deref().unwrap_or(""));
+                        add_link(&mut links, key, tag(at), || Link {
                             id: String::new(),
                             name,
-                            kind: "local_folder".into(),
-                            place: json!({"path": shown, "exists": exists}),
+                            kind: "git_repo".into(),
+                            place: json!({"url": shown, "ref": rev, "copy_here": copy_here}),
                             declared_in: Vec::new(),
                             used_by: Vec::new(),
                             linked: false,
@@ -171,22 +291,6 @@ pub fn read(manifests: &[(String, String)], place: &Place) -> Deps {
                             why_not: Some(WHY_NOT_YET.into()),
                         });
                     }
-                },
-                Found::Git { at, url, rev, copy_here } => {
-                    let shown = clean_url(&url);
-                    let name = shown.trim_end_matches('/').rsplit(['/', ':']).next().unwrap_or(&shown).to_string();
-                    let key = format!("git:{shown}#{}", rev.as_deref().unwrap_or(""));
-                    add_link(&mut links, key, at, || Link {
-                        id: String::new(),
-                        name,
-                        kind: "git_repo".into(),
-                        place: json!({"url": shown, "ref": rev, "copy_here": copy_here}),
-                        declared_in: Vec::new(),
-                        used_by: Vec::new(),
-                        linked: false,
-                        can_add: false,
-                        why_not: Some(WHY_NOT_YET.into()),
-                    });
                 }
             }
         }
@@ -203,7 +307,7 @@ pub fn read(manifests: &[(String, String)], place: &Place) -> Deps {
         link.id = id;
         deps.links.push(link);
     }
-    for (eco, (names, files)) in packages {
+    for (eco, (names, files, in_linked)) in packages {
         let (label, registry) = match eco {
             "cargo" => ("Rust crates", "crates.io"),
             "npm" => ("npm packages", "npmjs.com"),
@@ -211,17 +315,22 @@ pub fn read(manifests: &[(String, String)], place: &Place) -> Deps {
             "pypi" => ("Python packages", "pypi.org"),
             _ => ("Docker images", "Docker Hub"),
         };
-        deps.registries.push(Registry { ecosystem: eco.into(), label: label.into(), count: names.len(), registry: registry.into(), manifests: files });
+        deps.registries.push(Registry { ecosystem: eco.into(), label: label.into(), count: names.len(), registry: registry.into(), manifests: files, in_linked });
     }
     deps
 }
 
-/// Each link's `used_by`: the parts whose paths hold a manifest that declares it.
+/// Each link's `used_by`: the inside parts whose paths hold a manifest that declares it, in the
+/// folder that declares it (a part with no `folder_id` is the repo's own folder's).
 pub fn fill_used_by(deps: &mut Deps, parts: &[Part]) {
     for link in deps.links.iter_mut() {
         link.used_by = parts
             .iter()
-            .filter(|p| p.place == "inside" && link.declared_in.iter().any(|d| p.paths.iter().any(|path| path_holds(path, &d.file))))
+            .filter(|p| {
+                let folder = p.folder_id.as_deref().unwrap_or(MAIN_FOLDER);
+                p.place == "inside"
+                    && link.declared_in.iter().any(|d| d.folder_id.as_deref().unwrap_or(MAIN_FOLDER) == folder && p.paths.iter().any(|path| path_holds(path, &d.file)))
+            })
             .map(|p| p.id.clone())
             .collect();
     }
@@ -390,7 +499,7 @@ fn line_text(raw: &str) -> String {
 }
 
 fn at(file: &str, line: usize, raw: &str) -> Declared {
-    Declared { file: file.into(), line, text: line_text(raw) }
+    Declared { file: file.into(), line, text: line_text(raw), folder_id: None }
 }
 
 /// A line without its `#` comment (outside quotes).
@@ -926,7 +1035,7 @@ nix = "0.27"
             ]
         );
         assert_eq!(d.links[2].declared_in[0].text, r#"indicators = { git = "https://github.com/you/indicators.git", tag = "v0.4" }"#, "no password kept");
-        assert_eq!(d.inside_links, [InsideLink { from: "Cargo.toml".into(), text: r#"inner = { path = "crates/core" }"#.into(), note: "inside this repo".into() }]);
+        assert_eq!(d.inside_links, [InsideLink { from: "Cargo.toml".into(), text: r#"inner = { path = "crates/core" }"#.into(), note: "inside this repo".into(), folder_id: None }]);
         for l in &d.links {
             assert_eq!((l.linked, l.can_add, l.why_not.as_deref()), (false, false, Some(WHY_NOT_YET)));
         }
@@ -1074,5 +1183,138 @@ members = ["../plugins"]
         assert_eq!(clean_url("https://gitlab.com/g/d?private_token=abc"), "gitlab.com/g/d");
         assert_eq!(clean_url("you/e"), "github.com/you/e");
         assert_eq!(line_text("lib = { git = \"https://u:p@host.io/x\" }"), "lib = { git = \"https://host.io/x\" }");
+    }
+    fn part_in(id: &str, folder: Option<&str>, paths: &[&str]) -> Part {
+        Part {
+            id: id.into(),
+            name: id.into(),
+            does: String::new(),
+            icon: String::new(),
+            place: "inside".into(),
+            folder_id: folder.map(Into::into),
+            rank: 0,
+            order: 0,
+            paths: paths.iter().map(|s| s.to_string()).collect(),
+            key_files: vec![],
+            flags: vec![],
+        }
+    }
+
+    #[test]
+    fn a_linked_folders_manifests_add_its_links_with_its_folder_id_and_only_its_parts_use_them() {
+        let main = vec![(
+            "Cargo.toml".to_string(),
+            "[dependencies]\nserde = \"1\"\nengine-core = { path = \"../engine-core\" }\nindicators = { git = \"https://github.com/you/indicators.git\", tag = \"v0.4\" }\n".to_string(),
+        )];
+        let linked = vec![
+            (
+                "Cargo.toml".to_string(),
+                "[dependencies]\nsqlx = \"0.7\"\nserde = \"1\"\npayments-sdk = { git = \"https://u:tok@github.com/you/payments-sdk\", tag = \"v1\" }\nindicators = { git = \"https://github.com/you/indicators.git\", tag = \"v0.4\" }\napp-types = { path = \"../app/crates/types\" }\nshared = { path = \"../shared\" }\ninner = { path = \"crates/inner\" }\n".to_string(),
+            ),
+            ("web/package.json".to_string(), "{\"dependencies\": {\"react\": \"^18\"}}".to_string()),
+        ];
+        let home = Some(PathBuf::from("/home/me"));
+        let d = read_folders(&[
+            Folder { folder_id: None, manifests: &main, place: place() },
+            Folder { folder_id: Some("engine-core"), manifests: &linked, place: Place { root: Some(PathBuf::from("/home/me/dev/engine-core")), home } },
+        ]);
+        // One link per place, whichever folder declares it; each line keeps its folder
+        type Line<'a> = (Option<&'a str>, &'a str, usize);
+        let shown: Vec<(&str, Vec<Line>)> =
+            d.links.iter().map(|l| (l.id.as_str(), l.declared_in.iter().map(|x| (x.folder_id.as_deref(), x.file.as_str(), x.line)).collect())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("engine-core", vec![(None, "Cargo.toml", 3)]),
+                ("indicators", vec![(None, "Cargo.toml", 4), (Some("engine-core"), "Cargo.toml", 5)]),
+                ("payments-sdk", vec![(Some("engine-core"), "Cargo.toml", 4)]),
+                ("shared", vec![(Some("engine-core"), "Cargo.toml", 7)]),
+            ]
+        );
+        assert_eq!(d.links[2].place, json!({"url": "github.com/you/payments-sdk", "ref": "v1", "copy_here": false}));
+        assert!(!d.links[2].declared_in[0].text.contains("tok@"), "no password kept");
+        assert_eq!(d.links[3].place, json!({"path": "~/dev/shared", "exists": false}), "relative to the linked folder, home as ~");
+        // Into the repo's own folder, and inside the linked folder: arrows, not links
+        assert_eq!(
+            d.inside_links.iter().map(|i| (i.folder_id.as_deref(), i.note.as_str())).collect::<Vec<_>>(),
+            [(Some("engine-core"), INTO_MAIN), (Some("engine-core"), INSIDE_LINKED)]
+        );
+        // Packages: counted once across folders; the linked folder's manifests named apart
+        let cargo = d.registries.iter().find(|r| r.ecosystem == "cargo").unwrap();
+        assert_eq!((cargo.count, cargo.manifests.clone()), (2, vec!["Cargo.toml".to_string()]), "serde and sqlx");
+        assert_eq!(cargo.in_linked, [LinkedManifest { folder_id: "engine-core".into(), file: "Cargo.toml".into() }]);
+        let npm = d.registries.iter().find(|r| r.ecosystem == "npm").unwrap();
+        assert!(npm.manifests.is_empty());
+        assert_eq!(npm.in_linked[0].file, "web/package.json");
+
+        // The JSON: folder_id only on a linked folder's lines; the repo's own read as before
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["links"][0]["declared_in"][0], json!({"file": "Cargo.toml", "line": 3, "text": "engine-core = { path = \"../engine-core\" }"}));
+        assert_eq!(v["links"][1]["declared_in"][1]["folder_id"], json!("engine-core"));
+        let alone = serde_json::to_value(read(&main, &place())).unwrap();
+        assert!(alone["registries"][0].get("in_linked").is_none() && alone["links"][0]["declared_in"][0].get("folder_id").is_none(), "{alone}");
+
+        // used_by: only parts of the folder that declares it
+        let mut d = d;
+        fill_used_by(
+            &mut d,
+            &[
+                part_in("app", Some("main"), &["Cargo.toml", "src/"]),
+                part_in("core", Some("engine-core"), &["Cargo.toml", "src/"]),
+                part_in("site", Some("engine-core"), &["web/"]),
+                part_in("other", Some("design"), &["Cargo.toml"]),
+                part_in("old", None, &["Cargo.toml"]),
+            ],
+        );
+        let used: Vec<(&str, Vec<String>)> = d.links.iter().map(|l| (l.id.as_str(), l.used_by.clone())).collect();
+        assert_eq!(
+            used,
+            [
+                ("engine-core", vec!["app".to_string(), "old".to_string()]),
+                ("indicators", vec!["app".to_string(), "core".to_string(), "old".to_string()]),
+                ("payments-sdk", vec!["core".to_string()]),
+                ("shared", vec!["core".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn caps_hold_across_many_linked_folders() {
+        // Nine folders, each declaring 10 places of its own and one git repo they all share
+        let sets: Vec<(String, Vec<(String, String)>)> = (0..9)
+            .map(|f| {
+                let text: String = (0..10).map(|i| format!("d{f}-{i} = {{ path = \"../p{f}-{i}\" }}\n")).collect();
+                let text = format!("[dependencies]\nshared = {{ git = \"https://github.com/you/shared\" }}\n{text}");
+                (format!("f{f}"), vec![("Cargo.toml".to_string(), text)])
+            })
+            .collect();
+        let folders: Vec<Folder> = sets
+            .iter()
+            .enumerate()
+            .map(|(i, (id, m))| Folder {
+                folder_id: (i > 0).then_some(id.as_str()),
+                manifests: m,
+                place: Place { root: Some(PathBuf::from(format!("/home/me/dev/{id}"))), home: Some(PathBuf::from("/home/me")) },
+            })
+            .collect();
+        let d = read_folders(&folders);
+        assert_eq!(d.links.len(), MAX_LINKS);
+        let shared = d.links.iter().find(|l| l.id == "shared").unwrap();
+        assert_eq!(shared.declared_in.len(), 9, "one line per folder that declares it");
+        let more: Vec<(String, Vec<(String, String)>)> = (0..12).map(|f| (format!("g{f}"), vec![("Cargo.toml".to_string(), "[dependencies]\nshared = { git = \"https://github.com/you/shared\" }\n".to_string())])).collect();
+        let folders: Vec<Folder> = more.iter().map(|(id, m)| Folder { folder_id: Some(id), manifests: m, place: Place::default() }).collect();
+        assert_eq!(read_folders(&folders).links[0].declared_in.len(), MAX_DECLARED);
+
+        // The manifest budget: the repo's own go first, then each folder takes what's left
+        let mut left = Left::new(1000);
+        for _ in 0..MAX_MANIFESTS - 1 {
+            left.took(1);
+        }
+        assert!(left.open());
+        left.took(1);
+        assert!(!left.open(), "{MAX_MANIFESTS} manifests in all");
+        let mut left = Left::new(1000);
+        left.took(1000);
+        assert!(!left.open(), "and no more bytes than the cap");
     }
 }

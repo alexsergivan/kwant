@@ -289,6 +289,13 @@ export class MadeApp {
       return null;
     }
     if (r.status === 0) return "Couldn't reach the box. Try again.";
+    // pa12-money-undo: 404 `gone` means someone already undid that payment. Nobody did anything wrong: just redraw from
+    // the box. A stale settle line (409 `settle_changed`) keeps its line and redraws too, so the new lines show.
+    if (name === 'undo_paid' && r.status === 404 && r.error === 'gone') {
+      this.live.now();
+      return null;
+    }
+    if (name === 'settle' && r.error === 'settle_changed') this.live.now();
     return r.message ?? 'That didn’t go through. Try again.';
   };
 

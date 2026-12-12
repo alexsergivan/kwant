@@ -1334,7 +1334,7 @@ pub(super) fn has_plain_host(url: &str) -> bool {
 }
 
 /// Anything that could open an HTML tag, comment or declaration (`<b`, `</`, `<!`, `<?`).
-pub(super) fn has_html(s: &str) -> bool {
+pub(crate) fn has_html(s: &str) -> bool {
     s.char_indices().any(|(i, c)| {
         c == '<' && s[i + 1..].chars().next().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
     })

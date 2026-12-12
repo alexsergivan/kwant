@@ -267,6 +267,20 @@ pub struct RoutineRow {
     pub task_class: Option<String>,
     pub acceptance: Option<String>,
     pub checks: Option<String>,
+    /// cb2a: whether it has a webhook secret (`POST /api/hooks/routines/:id`). The secret's hash
+    /// never leaves the database layer; see [`Database::routine_hook`].
+    #[sqlx(default)]
+    pub webhook: bool,
+}
+
+/// What a webhook call is checked against (cb2a): the stored hash of the routine's secret and
+/// whether the routine may start at all.
+#[derive(Debug, Clone)]
+pub struct RoutineHook {
+    /// SHA-256 of the secret, lowercase hex; `None` when its webhook is off.
+    pub secret_sha256: Option<String>,
+    pub enabled: bool,
+    pub space_archived: bool,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
@@ -316,6 +330,7 @@ pub struct NewRoutine {
 const ROUTINE_SELECT: &str = "SELECT r.id, r.kwant_id, r.channel_id, r.name, r.instructions, r.schedule, r.enabled, \
      r.next_run_at, r.last_run_at, r.created_at, r.space_id, r.thread_id, r.context_message_id, \
      r.origin, r.suggestion_id, r.task_class, r.acceptance, r.checks, \
+     (r.webhook_sha256 IS NOT NULL) AS webhook, \
      (SELECT status FROM routine_runs x WHERE x.routine_id = r.id ORDER BY x.started_at DESC, x.rowid DESC LIMIT 1) AS last_status, \
      (SELECT error FROM routine_runs x WHERE x.routine_id = r.id ORDER BY x.started_at DESC, x.rowid DESC LIMIT 1) AS last_error, \
      EXISTS (SELECT 1 FROM questions q WHERE q.status = 'answered' AND q.routine_run_id = \
@@ -1165,6 +1180,75 @@ impl Database {
         Ok(())
     }
 
+    /// cb2a routines-on-webhook (additive): a routine can hold the hash of a webhook secret, and a
+    /// run can have trigger `webhook`. SQLite can't widen a CHECK, so `routine_runs` is rebuilt
+    /// once more with every row, column and index (after [`Self::migrate_run_triggers`]); old rows
+    /// keep their trigger, and older binaries ignore the column and read a `webhook` run as a
+    /// plain string.
+    pub(super) async fn migrate_routine_webhooks(&self) -> Result<(), DbError> {
+        let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('routines') WHERE name = 'webhook_sha256'")
+            .fetch_one(&self.pool)
+            .await?;
+        if has == 0 {
+            sqlx::query("ALTER TABLE routines ADD COLUMN webhook_sha256 TEXT").execute(&self.pool).await?;
+        }
+        let sql: Option<(String,)> = sqlx::query_as(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'routine_runs'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        if sql.is_none_or(|(sql,)| sql.contains("'webhook'")) {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        super::spaces::rebuild(
+            &mut tx,
+            "routine_runs",
+            "CREATE TABLE routine_runs__spaces_new (
+                id TEXT PRIMARY KEY,
+                routine_id TEXT NOT NULL,
+                trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry', 'webhook')),
+                started_at TIMESTAMP NOT NULL,
+                ended_at TIMESTAMP,
+                status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
+                error TEXT,
+                message_id TEXT,
+                note TEXT,
+                cause TEXT
+            )",
+            &[
+                "CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, started_at)",
+                "CREATE INDEX IF NOT EXISTS routine_runs_by_end ON routine_runs (status, ended_at) WHERE ended_at IS NOT NULL",
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// cb2a: stores the hash of a routine's new webhook secret, or `None` to turn its webhook off.
+    /// `false` when there is no such routine.
+    pub async fn set_routine_webhook(&self, id: &str, secret_sha256: Option<&str>) -> Result<bool, DbError> {
+        let res = sqlx::query("UPDATE routines SET webhook_sha256 = ? WHERE id = ?")
+            .bind(secret_sha256)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// cb2a: what a call to the routine's webhook is checked against; `None` for no such routine.
+    pub async fn routine_hook(&self, id: &str) -> Result<Option<RoutineHook>, DbError> {
+        let row: Option<(Option<String>, bool, bool)> = sqlx::query_as(
+            "SELECT r.webhook_sha256, r.enabled, \
+             r.space_id IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) FROM routines r WHERE r.id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(secret_sha256, enabled, space_archived)| RoutineHook { secret_sha256, enabled, space_archived }))
+    }
+
     /// browser-outage-cause: `routine_runs.cause` says why a run stopped when kwnt knows it from an
     /// error, not from text (`browser_down`: one of its browser calls found the browser unreachable).
     /// Added after [`Self::migrate_run_triggers`], so neither rebuild sees it; idempotent.
@@ -1499,5 +1583,80 @@ mod tests {
             sqlx::query_as("SELECT id, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
         assert_eq!(causes.len(), 3);
         assert!(causes.iter().all(|(_, c)| c.is_none()), "{causes:?}");
+    }
+
+    /// cb2a: a database from before webhooks keeps every run (trigger, note, cause, rowid order)
+    /// and its routines, then takes a `webhook` run and a webhook secret; a fresh one takes both at
+    /// once. Both old shapes: 0.12.1's, which has browser-outage-cause's `cause` column (the
+    /// rebuild must keep it, or start fails), and 0.11's, which doesn't (the rebuild adds it empty).
+    #[tokio::test]
+    async fn run_triggers_widen_to_webhook_and_keep_old_rows() {
+        for with_cause in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let db = Database::init(tmp.path()).await.unwrap();
+            let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
+            assert!(fresh.0.contains("'webhook'"), "{}", fresh.0);
+            // Back to the table as 0.12.1 (with `cause`) or 0.11 (without) has it
+            if !with_cause {
+                sqlx::query("ALTER TABLE routine_runs DROP COLUMN cause").execute(&db.pool).await.unwrap();
+            }
+            let create = format!(
+                "CREATE TABLE routine_runs__spaces_new (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL,
+                    trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry')), started_at TIMESTAMP NOT NULL,
+                    ended_at TIMESTAMP,
+                    status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),
+                    error TEXT, message_id TEXT, note TEXT{})",
+                if with_cause { ", cause TEXT" } else { "" }
+            );
+            let mut tx = db.pool.begin().await.unwrap();
+            super::super::spaces::rebuild(&mut tx, "routine_runs", &create, &[]).await.unwrap();
+            tx.commit().await.unwrap();
+            for (id, trigger, note) in [("a", "schedule", Some("Ran late")), ("b", "retry", None)] {
+                sqlx::query("INSERT INTO routine_runs (id, routine_id, trigger, started_at, status, note) VALUES (?, 'r1', ?, ?, 'error', ?)")
+                    .bind(id)
+                    .bind(trigger)
+                    .bind(Utc::now())
+                    .bind(note)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+            if with_cause {
+                db.set_routine_run_cause("a", Some("browser_down")).await.unwrap();
+            }
+            assert!(db.start_routine_run("r1", "webhook", "running", None).await.is_err(), "the old CHECK refuses webhook");
+
+            db.migrate_routine_webhooks().await.unwrap();
+            // Start runs it next (no-op when `cause` is already there)
+            db.migrate_run_cause().await.unwrap();
+            let rows: Vec<(String, String, Option<String>, Option<String>)> =
+                sqlx::query_as("SELECT id, trigger, note, cause FROM routine_runs ORDER BY rowid").fetch_all(&db.pool).await.unwrap();
+            let cause_a = with_cause.then(|| "browser_down".to_string());
+            assert_eq!(
+                rows,
+                vec![
+                    ("a".into(), "schedule".into(), Some("Ran late".into()), cause_a),
+                    ("b".into(), "retry".into(), None, None)
+                ],
+                "with_cause={with_cause}"
+            );
+            let run = db.start_routine_run("r1", "webhook", "running", None).await.unwrap();
+            assert_eq!(run.trigger, "webhook");
+            let idx: Vec<(String,)> =
+                sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'routine_runs' AND sql IS NOT NULL ORDER BY name").fetch_all(&db.pool).await.unwrap();
+            assert_eq!(idx, vec![("routine_runs_by_end".into(),), ("routine_runs_by_routine".into(),)]);
+            // Once is enough, and the older migrations leave it alone
+            db.migrate_routine_webhooks().await.unwrap();
+            db.migrate_run_triggers().await.unwrap();
+            db.migrate_run_statuses().await.unwrap();
+            db.migrate_run_cause().await.unwrap();
+            assert_eq!(db.list_routine_runs("r1", 10).await.unwrap().len(), 3);
+            let after: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
+            assert!(after.0.contains("'webhook'"), "{}", after.0);
+
+            // No such routine: no hook, and nothing to set
+            assert!(db.routine_hook("nope").await.unwrap().is_none());
+            assert!(!db.set_routine_webhook("nope", Some("ab")).await.unwrap());
+        }
     }
 }

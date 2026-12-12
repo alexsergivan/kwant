@@ -35,6 +35,9 @@ pub enum Schedule {
     },
     /// A five-field cron `expression` (minute hour day-of-month month day-of-week) in `tz`.
     Cron { expression: String, tz: String },
+    /// No clock time (cb2a routines-on-webhook): the routine starts only from its webhook (or Run
+    /// now). `next_run_at` stays empty, so the scheduler never picks it.
+    Webhook,
 }
 
 /// A day of the month for [`Schedule::Monthly`]: `1`..`31`, or `"last"`.
@@ -287,7 +290,7 @@ impl Schedule {
             Schedule::Daily { tz, .. } | Schedule::Weekly { tz, .. } | Schedule::Monthly { tz, .. } | Schedule::Cron { tz, .. } => {
                 Some(tz)
             }
-            Schedule::Once { .. } | Schedule::Interval { .. } => None,
+            Schedule::Once { .. } | Schedule::Interval { .. } | Schedule::Webhook => None,
         }
     }
 
@@ -319,7 +322,7 @@ impl Schedule {
     /// Checks every field; the API returns the message as a 400.
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Schedule::Once { .. } => Ok(()),
+            Schedule::Once { .. } | Schedule::Webhook => Ok(()),
             Schedule::Daily { time, tz } => {
                 parse_time(time)?;
                 parse_tz(tz).map(|_| ())
@@ -370,6 +373,7 @@ impl Schedule {
     ) -> Option<DateTime<Utc>> {
         match self {
             Schedule::Once { at } => (*at > after).then_some(*at),
+            Schedule::Webhook => None,
             Schedule::Interval { every_minutes } => {
                 let step = Duration::minutes(*every_minutes);
                 match last_run {
@@ -750,6 +754,19 @@ mod tests {
             Some(utc("2026-10-17T12:30:00Z"))
         );
         assert_eq!(s.next_after(now, None), Some(utc("2026-10-17T12:30:00Z")));
+    }
+
+    /// cb2a: a webhook-only schedule is `{"type":"webhook"}`, always valid, and never has a clock time.
+    #[test]
+    fn a_webhook_schedule_has_no_clock_time() {
+        let s: Schedule = serde_json::from_str(r#"{"type":"webhook"}"#).unwrap();
+        assert_eq!(s, Schedule::Webhook);
+        assert_eq!(serde_json::to_string(&s).unwrap(), r#"{"type":"webhook"}"#);
+        assert!(s.validate().is_ok());
+        assert_eq!(s.tz(), None);
+        assert_eq!(s.next_after(utc("2026-10-17T08:00:00Z"), None), None);
+        assert_eq!(s.next_after(utc("2026-10-17T08:00:00Z"), Some(utc("2026-10-17T07:00:00Z"))), None);
+        assert_eq!(s.clone().canonical(), s);
     }
 
     #[test]

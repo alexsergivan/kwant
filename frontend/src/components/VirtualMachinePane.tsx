@@ -24,6 +24,8 @@ import { paneFrame, useSteadyFrame } from '../steadyFrame';
 import { browserFooterLabel, browserOwnerWord, isBlankPage, showsLocalWindow } from '../computerMode';
 import { paneStatus } from '../browserPanel';
 import { ModernAvatar } from './ModernAvatar';
+import { BrowserOutageBlock, useOutageFade } from './BrowserOutage';
+import { isBrowserOutage, outageCopy, useBrowserOutage } from '../browserOutage';
 import { loginMatchesPage } from '../savedPasswords';
 import { PendingLoginPrompt, SavedPasswordsPanel, useSavedPasswords } from './SavedPasswordsPanel';
 import { usePasswordStore } from './PasswordStorePanel';
@@ -340,12 +342,16 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
   const controlError = stream.error || (!stream.connected ? browserError : null);
   // A live stream is ready; otherwise trust isRunning only while no error says the service is down.
   const browserReady = stream.connected || (isRunning && !controlError);
+  // team-needs-you-lands: a page listed with no address (the reply finished, a restart lost it) is not known to be
+  // blank. While an open step holds it, show its frames so Take over, and the step's Done with it, stay reachable.
+  const ownUrlKnown = (stream.location && stream.location.page === chosenPage) || !chosenPage || pageInfo?.url != null;
+  const pageBlank = isBlankPage(pageUrl) && (ownUrlKnown || !humanStep);
   // 28e: after a switch to another page's tab, the dark pane until that page's own frame, never another picture
-  const panePicture = paneFrame({ blank: isBlankPage(pageUrl), frame: steady.frame, holding: steady.holding, streaming: streaming && browserReady, switching: streamFor !== chosenPage || !pagesKnown, streamPage: stream.page, chosenPage, screenshot: screenshotBase64 });
+  const panePicture = paneFrame({ blank: pageBlank, frame: steady.frame, holding: steady.holding, streaming: streaming && browserReady, switching: streamFor !== chosenPage || !pagesKnown, streamPage: stream.page, chosenPage, screenshot: screenshotBase64 });
   const currentScreenshot = 'image' in panePicture ? panePicture.image : null;
   const frameSrc = currentScreenshot ? (currentScreenshot.startsWith('data:') ? currentScreenshot : `data:image/jpeg;base64,${currentScreenshot}`) : null;
   // A hidden frame never loads, so acknowledge it here or the stream stalls waiting for the ack.
-  const blankFrameId = isBlankPage(pageUrl) ? stream.frame?.id : undefined;
+  const blankFrameId = pageBlank ? stream.frame?.id : undefined;
   const { acknowledgeFrame } = stream;
   useEffect(() => {
     if (blankFrameId !== undefined) acknowledgeFrame(blankFrameId);
@@ -566,6 +572,14 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
     setFullScreen(false);
     setWaitBot(null);
   }, [heldElsewhere]);
+
+  // BR-01/BR-06: kwant's own browser stopped answering. kwant brings it back by itself, so the pane says it once,
+  // calmly, after ~10 s (no flicker on a quick reconnect); no red banner, no button, nothing points at Restart.
+  const outageCause = !botBusy && !heldElsewhere && !browserReady && isBrowserOutage(controlError, { local: isLocal });
+  const outage = useBrowserOutage(outageCause, browserReady);
+  const outageFade = useOutageFade(outage.show);
+  // The headline names the browser as the title does ("NewsScout's browser", else "The team's browser")
+  const outageText = outageCopy(whoBrowses, { long: outage.long, raw: controlError });
 
   // The frame the side pane shows is acknowledged once drawn; one image, its source swapped
   const paneFrameId = useRef<number | null>(null);
@@ -1046,7 +1060,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               </div>
             )}
 
-            {controlError && !botBusy && !heldElsewhere && (
+            {controlError && !botBusy && !heldElsewhere && !outageCause && (
               <div role="alert" className="px-2.5 py-2 rounded-lg border border-bad/30 bg-bad-soft/40 text-meta text-bad">
                 {controlError}
               </div>
@@ -1160,6 +1174,11 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
               ) : 'hold' in panePicture ? (
                 /* The first picture of this view is blank or still being checked: the dark pane, not "Browser idle" */
                 <div data-frame-holding="" aria-hidden="true" className="absolute inset-0" />
+              ) : outageFade.mounted ? (
+                <BrowserOutageBlock bot={whoBrowses ?? teamName} copy={outageText} leaving={outageFade.leaving} className="p-6" />
+              ) : outageCause || (!browserReady && outage.pending) ? (
+                /* Down for under ~10 s (or between two retries): the dark pane, nothing new yet */
+                <div data-outage-waiting="" aria-hidden="true" className="absolute inset-0" />
               ) : (
                 <div className="text-center p-6 text-zinc-500 text-meta">
                   <Globe size={32} className="mx-auto mb-2 opacity-40 text-zinc-500" />
@@ -1318,7 +1337,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           }}
           send={stream.send}
           busy={isInteracting}
-          error={controlError ?? null}
+          error={outageCause ? null : controlError ?? null}
+          outage={outage.show ? outageText : null}
           tapFocus={stream.tapFocus}
           captcha={captchaOpen ? { target: captchaStep?.target ?? null } : null}
           solved={solvedNote}

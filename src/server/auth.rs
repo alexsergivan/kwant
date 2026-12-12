@@ -337,7 +337,7 @@ pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> 
     Ok(())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -367,6 +367,8 @@ fn exempt(path: &str) -> bool {
         || path == "/api/mcp/self"
         // Connected coding agents: the handler checks its own `kag_` bearer on every call
         || path == super::agents_connect::ENDPOINT
+        // cb2a: another app starting a routine; the handler checks the routine's own secret
+        || path.starts_with(super::routine_hooks::PATH_PREFIX)
 }
 
 /// Routes only the person may call: saved passwords and the password vault (Bitwarden), changing app-wide settings, what bots wait on the person for, answering an approval card, Loose ends, Connections and Parallel Universe, the
@@ -386,6 +388,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,
+        // cb2a: a routine's webhook secret starts it from outside; only the person turns it on,
+        // rotates it (the one time it is shown) or turns it off
+        ["", "api", "routines", _, "webhook"] => true,
         // pa12 L8: saved kits and kit files are the person's own; a bot never saves, imports,
         // exports or deletes one, nor makes a pocket from one
         ["", "api", "pocket-kits", ..] => true,
@@ -1074,6 +1079,11 @@ mod tests {
         assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
         assert!(person_only(&del, "/api/spaces/spc_a/move"));
         assert!(!person_only(&get, "/api/spaces/spc_a"));
+        // cb2a: only the person turns a routine's webhook on, rotates or turns it off
+        assert!(person_only(&post, "/api/routines/r1/webhook"));
+        assert!(person_only(&del, "/api/routines/r1/webhook"));
+        assert!(!person_only(&post, "/api/routines/r1/run"));
+        assert!(!person_only(&post, "/api/hooks/routines/r1"));
         // Pocket apps (pa1): bots never list, make, end or delete pockets
         assert!(person_only(&get, "/api/pockets"));
         assert!(person_only(&post, "/api/pockets"));
@@ -1206,6 +1216,11 @@ mod tests {
         assert!(person_only(&get, "/api/agent-connections/agc_1/activity"));
         assert!(!person_only(&post, "/api/mcp/agents"));
         assert!(exempt("/api/mcp/agents"));
+        // cb2a: a routine's webhook carries its own secret; the rest of routines still needs the token
+        assert!(exempt("/api/hooks/routines/r1"));
+        assert!(!exempt("/api/routines/r1/webhook"));
+        assert!(!exempt("/api/routines/r1/run"));
+        assert!(!exempt("/api/hooks"));
         assert!(person_only(&post, "/api/messages/m1/decisions/0/change"));
         assert!(person_only(&put, "/api/messages/m1/reaction"));
         assert!(person_only(&post, "/api/messages/m1/reaction"));

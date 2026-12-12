@@ -987,7 +987,9 @@ test('source: never HTML from data, no style attributes, no third-party URLs, no
     assert.doesNotMatch(s, /setAttribute\(\s*['"]style['"]/, f);
     assert.doesNotMatch(s, /\beval\(|new Function\(/, f);
     assert.doesNotMatch(s, /\p{Extended_Pictographic}/u, `${f} has an emoji`);
-    for (const url of s.match(/https?:\/\/[^\s'"`)]+/g) ?? []) assert.ok(url === 'https://kwant.si' || url.startsWith('http://www.w3.org/2000/svg'), `${f}: ${url}`);
+    // tg-mini-app: only the Telegram bridge (a lazy chunk) names Telegram's two origins: the iframe parent it posts to and t.me.
+    const tg = f.replace(/\\/g, '/') === 'tg/bridge.ts' ? ['https://web.telegram.org', 'https://t.me'] : [];
+    for (const url of s.match(/https?:\/\/[^\s'"`)]+/g) ?? []) assert.ok(url === 'https://kwant.si' || tg.includes(url) || url.startsWith('http://www.w3.org/2000/svg'), `${f}: ${url}`);
   }
   assert.doesNotMatch(readFileSync(new URL('../guest/index.html', import.meta.url), 'utf8'), /style=|<style/);
 });

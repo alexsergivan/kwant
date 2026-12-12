@@ -106,7 +106,9 @@ test("each phase's copy matches Mira's table", () => {
   assert.equal(T(fx.PP_CHECKING), 'Ann is checking before pushing qa-skip');
   assert.equal(T(fx.PP_RETRIED), "Ann's push of qa-skip is being checked again");
   assert.equal(T(fx.PP_BLOCKED), 'Ann is fixing 1 finding before pushing qa-skip · Try 1 of 2');
-  assert.equal(T(fx.PP_BLOCKED, { blockers: [] }), 'Ann is fixing what blocked pushing qa-skip · Try 1 of 2');
+  // review-runs-elsewhere B1: blocked with nothing to fix is a check that couldn't run, never "fixing".
+  assert.equal(T(fx.PP_BLOCKED, { blockers: [] }), "A check couldn't run on Ann's push of qa-skip");
+  assert.equal(T(fx.PP_REVIEW_FAILED_OLD), "A check couldn't run on Ann's push of qa-skip");
   assert.equal(T(fx.PP_FAILED), "A check couldn't run on Ann's push of qa-skip");
   assert.equal(T(fx.PP_NEEDS_YOU), "Ann's push of qa-skip is waiting for you: 1 finding open");
   assert.equal(T(fx.PP_FAILED_NEEDS_YOU), "Ann's push of qa-skip is waiting for you: the checks couldn't run");

@@ -18,7 +18,7 @@ pub const BROWSER_PIDS_LIMIT: u64 = 512;
 /// The VM browser's image. Bump it whenever `docker/browser.Dockerfile` or
 /// `docker/browser-entrypoint.sh` change: kwant builds an image only when its tag is missing, and
 /// replaces a browser container made from another tag, so the bump is what ships the change.
-pub const BROWSER_IMAGE: &str = "kwnt-browser:v6";
+pub const BROWSER_IMAGE: &str = "kwnt-browser:v7";
 const BROWSER_DOCKERFILE: &str = include_str!("../../docker/browser.Dockerfile");
 const BROWSER_ENTRYPOINT: &str = include_str!("../../docker/browser-entrypoint.sh");
 
@@ -38,8 +38,17 @@ pub const BROWSER_DOWN_CAUSE: &str = "browser_down";
 pub const BROWSER_RECONNECTING: &str = "The browser isn't responding. Reconnecting…";
 /// How long the status check waits for the browser's answer before calling it busy.
 const PING_WAIT: Duration = Duration::from_secs(5);
-/// What the live view shows when nothing answers at the browser's address.
-pub const BROWSER_UNREACHABLE_VIEW: &str = "Browser service unavailable. Try Restart browser. If it keeps failing, the computer running kwant needs a look.";
+/// What the live view shows when nothing answers at the browser's address: calm, said once, and
+/// never a push to act. Headline + why from Mira's design (`design/design.md`,
+/// browser-outage-self-heals) — no "Sandbox", no Docker, no pointer at the host or at the
+/// Restart browser button; the raw reason belongs behind Show details, not here.
+pub const BROWSER_UNREACHABLE_VIEW: &str = "This browser stopped answering. kwant is starting it again by itself. Nothing to do here.";
+/// What a bot (and `require_browser` in `tools/sandbox.rs`) is told when the VM browser can't be
+/// reached at all (not just busy, see [`BROWSER_BUSY`]): kwant's own problem to fix, never the
+/// person's or the bot's (browser-outage-self-heals, 0.12.1 — no more telling a bot to start
+/// Docker or ask the person to restart the host).
+pub const BROWSER_DOWN_RETRY: &str = "kwant's own browser is down right now, not yours to fix. \
+kwant is bringing it back on its own: retry this step in a minute, or end your turn.";
 
 /// How a page was put to rest by the idle sweep (see `browser_pages::rest_idle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +83,52 @@ pub fn is_job_page(key: &str) -> bool {
 struct SessionTarget {
     context: String,
     target: String,
+}
+
+/// Among `targets` (a `Target.getTargets` answer's `targetInfos`), the pages `sessions` doesn't
+/// reference and whose opener chain never reaches one it does, and the (deduplicated) contexts
+/// that held only such pages: a context a kept session's page still uses is left alone even when
+/// another of its pages is orphaned (a job page sharing its team's context).
+///
+/// A page `window.open` or a `target=_blank` link opened from a kept page (a "Continue with
+/// Google" sign-in popup, say) is never itself in `sessions` — only the page that opened it is —
+/// so without following `openerId` back to a kept page, the 60s sweep would close it out from
+/// under the person mid sign-in (B2, #1853).
+fn orphans(sessions: &HashMap<String, SessionTarget>, targets: &[Value]) -> (Vec<String>, Vec<String>) {
+    let owned_targets: HashSet<&str> = sessions.values().map(|s| s.target.as_str()).collect();
+    let owned_contexts: HashSet<&str> = sessions.values().map(|s| s.context.as_str()).filter(|c| !c.is_empty()).collect();
+    let openers: HashMap<&str, &str> = targets.iter()
+        .filter(|info| info["type"] == "page")
+        .filter_map(|info| Some((info["targetId"].as_str()?, info["openerId"].as_str()?)))
+        .collect();
+    // Whether `id`'s opener chain reaches a kept page, transitively. A cycle (which CDP should
+    // never produce) falls through to "not kept" rather than looping.
+    let reaches_a_kept_page = |id: &str| -> bool {
+        let mut current = id;
+        let mut seen = HashSet::new();
+        loop {
+            if owned_targets.contains(current) { return true; }
+            if !seen.insert(current) { return false; }
+            match openers.get(current) {
+                Some(opener) => current = opener,
+                None => return false,
+            }
+        }
+    };
+    let mut pages = Vec::new();
+    let mut contexts = HashSet::new();
+    for info in targets {
+        if info["type"] != "page" { continue; }
+        let Some(id) = info["targetId"].as_str() else { continue };
+        if owned_targets.contains(id) || reaches_a_kept_page(id) { continue; }
+        pages.push(id.to_string());
+        if let Some(context) = info["browserContextId"].as_str().filter(|c| !c.is_empty()) {
+            if !owned_contexts.contains(context) {
+                contexts.insert(context.to_string());
+            }
+        }
+    }
+    (pages, contexts.into_iter().collect())
 }
 
 /// The page before the current one in the tab `target` of the browser at `endpoint`.
@@ -521,14 +576,14 @@ impl BrowserService {
 
     /// What to tell the person when the browser could not be reached. In local mode that is the
     /// reason kwant's Chrome did not start, not Docker, which local mode does not use.
-    /// In VM mode a browser that is there but didn't answer gets [`BROWSER_BUSY`]; the Docker
-    /// advice is kept for one that can't be reached at all.
+    /// In VM mode a browser that is there but didn't answer gets [`BROWSER_BUSY`]; one that can't
+    /// be reached at all gets [`BROWSER_DOWN_RETRY`] (kwant's own problem, never the person's).
     pub fn unavailable_reason(&self) -> String {
         if self.mode() != ComputerMode::Local {
             if self.last_outage() == Some(Outage::Busy) {
                 return BROWSER_BUSY.into();
             }
-            return "Sandbox browser is unavailable. Check that Docker is running, then restart the browser.".into();
+            return BROWSER_DOWN_RETRY.into();
         }
         let last = self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match last {
@@ -622,6 +677,45 @@ impl BrowserService {
         }
         self.note_answer(result.as_ref().map(|_| ()));
         result
+    }
+
+    /// Drops the cached connection so the next call reconnects from scratch, instead of reusing
+    /// one kwant already knows is bad (browser-outage-self-heals: "Restart browser" must really
+    /// re-dial an external sidecar, not reuse the connection that just failed).
+    pub async fn drop_cached_connection(&self) {
+        *self.state.lock().await = None;
+    }
+
+    /// Closes CDP pages, and disposes the browser contexts that held only such pages, that this
+    /// kwant doesn't own: left behind in the external sidecar by an earlier kwant process (VM mode
+    /// with an external endpoint only; a managed container is reaped whole instead, see
+    /// [`Self::spawn_reaper`], so this is the gap when the sidecar outlives the kwant process
+    /// across a redeploy). A context a kept page still uses is left alone, so sign-ins on it stay
+    /// (cookies also live in `browser-cookies/` on disk either way, see [`Self::cookie_jar`]).
+    /// Returns how many pages it closed.
+    pub async fn close_orphans(&self) -> usize {
+        if self.mode() != ComputerMode::Vm || self.endpoint.is_none() { return 0; }
+        let mut lock = self.state.lock().await;
+        if lock.is_none() {
+            match self.connect().await {
+                Ok(state) => *lock = Some(state),
+                Err(_) => return 0,
+            }
+        }
+        let state = lock.as_ref().unwrap();
+        let targets = match state.browser.send_cdp_command("Target.getTargets", json!({})).await {
+            Ok(result) => result,
+            Err(_) => return 0,
+        };
+        let infos = targets["targetInfos"].as_array().cloned().unwrap_or_default();
+        let (pages, contexts) = orphans(&state.sessions, &infos);
+        for id in &pages {
+            let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": id})).await;
+        }
+        for id in &contexts {
+            let _ = state.browser.send_cdp_command("Target.disposeBrowserContext", json!({"browserContextId": id})).await;
+        }
+        pages.len()
     }
 
     /// Whether this page (team or job page) is open, or kept from an earlier run, as far as
@@ -1157,7 +1251,7 @@ mod image_tests {
     use super::{BROWSER_DOCKERFILE, BROWSER_ENTRYPOINT, BROWSER_IMAGE};
     use sha2::{Digest, Sha256};
 
-    /// The browser files `kwnt-browser:v6` was built from. A change to them without a new
+    /// The browser files `kwnt-browser:v7` was built from. A change to them without a new
     /// [`BROWSER_IMAGE`] would never reach a computer that already has the old tag.
     #[test]
     fn the_browser_image_tag_moves_with_its_files() {
@@ -1167,7 +1261,7 @@ mod image_tests {
         let hash: String = files.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             (BROWSER_IMAGE, hash.as_str()),
-            ("kwnt-browser:v6", "56df9918286c7c98"),
+            ("kwnt-browser:v7", "5e3ea6f4408fd682"),
             "docker/browser files changed: bump BROWSER_IMAGE, then record the new hash here"
         );
     }
@@ -1175,20 +1269,136 @@ mod image_tests {
 
 #[cfg(test)]
 mod outage_reason_tests {
-    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY};
+    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY, BROWSER_DOWN_RETRY};
 
     #[test]
-    fn a_busy_browser_says_retry_and_never_blames_docker() {
+    fn a_busy_browser_says_retry_and_an_unreachable_one_is_kwants_own_problem() {
         let tmp = tempfile::tempdir().unwrap();
         let service = BrowserService::new(tmp.path().into(), Some("http://127.0.0.1:9".into()));
         // The VM browser, whatever this computer's default is (Windows defaults to local Chrome).
         *service.mode.write().unwrap() = ComputerMode::Vm;
-        assert!(service.unavailable_reason().contains("Docker"), "no answer yet: the old text");
+        assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY, "no answer yet");
         *service.last_outage.lock().unwrap() = Some(Outage::Busy);
         assert_eq!(service.unavailable_reason(), BROWSER_BUSY);
-        assert!(!BROWSER_BUSY.contains("Docker"));
         *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
-        assert!(service.unavailable_reason().contains("Docker"));
+        assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY);
+    }
+
+    /// Nobody, bot or person, is ever told to fix kwant's own host (review-runs-elsewhere,
+    /// errors-said-once: the fix belongs where the problem is, and the person can't act on this
+    /// one). Guards the exact wording, not just that it changed, so a future edit can't quietly
+    /// bring the old advice back.
+    #[test]
+    fn the_down_message_never_sends_anyone_to_fix_the_host() {
+        for message in [BROWSER_DOWN_RETRY, super::BROWSER_UNREACHABLE_VIEW] {
+            let lower = message.to_lowercase();
+            for blamed in ["sandbox", "docker", "restart the host", "reboot", "ssh", "try restart browser",
+                "needs a look", "the computer running kwant", "the machine running kwant"] {
+                assert!(!lower.contains(blamed), "{message:?} still blames {blamed:?}");
+            }
+        }
+        let lower = BROWSER_DOWN_RETRY.to_lowercase();
+        assert!(lower.contains("retry"), "{BROWSER_DOWN_RETRY:?} should tell a bot to retry");
+        assert!(lower.contains("end your turn"), "{BROWSER_DOWN_RETRY:?} should tell a bot it may stop");
+        assert!(!BROWSER_BUSY.to_lowercase().contains("docker"));
+    }
+}
+
+#[cfg(test)]
+mod orphans_tests {
+    use super::{orphans, SessionTarget};
+    use std::collections::HashMap;
+
+    fn page(target_id: &str, context: &str) -> serde_json::Value {
+        serde_json::json!({"type": "page", "targetId": target_id, "browserContextId": context})
+    }
+
+    fn popup(target_id: &str, context: &str, opener_id: &str) -> serde_json::Value {
+        serde_json::json!({"type": "page", "targetId": target_id, "browserContextId": context, "openerId": opener_id})
+    }
+
+    fn owned(team_target: &str, team_context: &str) -> HashMap<String, SessionTarget> {
+        let mut sessions = HashMap::new();
+        sessions.insert("team".to_string(), SessionTarget { context: team_context.into(), target: team_target.into() });
+        sessions
+    }
+
+    #[test]
+    fn a_page_no_session_references_is_an_orphan_and_takes_its_context_with_it() {
+        let sessions = owned("kept-page", "kept-context");
+        let targets = vec![page("kept-page", "kept-context"), page("stray-page", "stray-context")];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert_eq!(pages, vec!["stray-page".to_string()]);
+        assert_eq!(contexts, vec!["stray-context".to_string()]);
+    }
+
+    /// A job page shares its team's context: orphaning the job page must not take the context (and
+    /// the team page still in it) down too.
+    #[test]
+    fn a_context_a_kept_page_still_uses_is_left_alone() {
+        let sessions = owned("team-page", "shared-context");
+        let targets = vec![page("team-page", "shared-context"), page("orphan-job-page", "shared-context")];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert_eq!(pages, vec!["orphan-job-page".to_string()]);
+        assert!(contexts.is_empty(), "the context still holds a kept page");
+    }
+
+    #[test]
+    fn non_page_targets_and_contextless_pages_are_handled() {
+        let sessions = owned("kept-page", "kept-context");
+        let targets = vec![
+            serde_json::json!({"type": "worker", "targetId": "stray-worker", "browserContextId": "stray-context"}),
+            serde_json::json!({"type": "page", "targetId": "stray-blank"}),
+        ];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert_eq!(pages, vec!["stray-blank".to_string()], "only page targets are orphaned");
+        assert!(contexts.is_empty(), "a page without a context never orphans one");
+    }
+
+    #[test]
+    fn nothing_is_orphaned_when_every_page_is_still_owned() {
+        let sessions = owned("team-page", "team-context");
+        let targets = vec![page("team-page", "team-context")];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert!(pages.is_empty());
+        assert!(contexts.is_empty());
+    }
+
+    /// B2 (#1853): a sign-in popup (`window.open`/`target=_blank`) from a kept page is never
+    /// itself in `sessions`, so it must be kept by following `openerId` back to the kept page.
+    #[test]
+    fn a_popup_of_a_kept_page_is_kept() {
+        let sessions = owned("team-page", "team-context");
+        let targets = vec![page("team-page", "team-context"), popup("signin-popup", "popup-context", "team-page")];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert!(pages.is_empty(), "the sign-in popup must not be closed");
+        assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn a_popup_of_a_popup_of_a_kept_page_is_kept() {
+        let sessions = owned("team-page", "team-context");
+        let targets = vec![
+            page("team-page", "team-context"),
+            popup("signin-popup", "popup-context", "team-page"),
+            popup("oauth-picker", "picker-context", "signin-popup"),
+        ];
+        let (pages, contexts) = orphans(&sessions, &targets);
+        assert!(pages.is_empty(), "a popup of a popup must be kept transitively");
+        assert!(contexts.is_empty());
+    }
+
+    #[test]
+    fn a_popup_whose_opener_is_itself_an_orphan_is_still_closed() {
+        let sessions = owned("team-page", "team-context");
+        let targets = vec![
+            page("team-page", "team-context"),
+            page("stray-page", "stray-context"),
+            popup("stray-popup", "stray-popup-context", "stray-page"),
+        ];
+        let (mut pages, _contexts) = orphans(&sessions, &targets);
+        pages.sort();
+        assert_eq!(pages, vec!["stray-page".to_string(), "stray-popup".to_string()]);
     }
 }
 

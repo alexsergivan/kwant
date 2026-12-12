@@ -7,6 +7,7 @@ import type { ChatMessage } from './components/ChatView';
 import { retryTargets, type RetryTarget } from './interruptions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
+import { plainError, plainLine, type PlainError } from './plainWords';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
 export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
@@ -141,11 +142,11 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & { prepush_hold
   if (!action && !clearable) return `Write to ${bot} in the chat. This clears once it’s handled.`;
   // design.md §2 "no action", for a hand-off: the bot is asked again where the strip shows (its thread, else its chat).
   // A failed routine run never lives in a thread, and asking the bot again doesn't re-run it (Mira, round 2).
-  if (!action && item.kind === 'routine_run' && failed(item)) return 'There’s no button for this one. Press Run now on it in Routines, or clear it once it’s handled.';
-  if (!action && isHandOff(item) && failed(item)) return `There’s no button for this one. Ask ${bot} again here, or clear it once it’s handled.`;
+  if (!action && item.kind === 'routine_run' && failed(item)) return 'There’s no button for this one. Press Run now on it in Routines, or mark it handled once it’s done.';
+  if (!action && isHandOff(item) && failed(item)) return `There’s no button for this one. Ask ${bot} again here, or mark it handled once it’s done.`;
   switch (action) {
     case 'run_again':
-      return clearable ? 'Run it again here, or clear it once it’s handled.' : 'Run again starts the routine again now.';
+      return clearable ? 'Run it again here, or mark it handled once it’s done.' : 'Run again starts the routine again now.';
     case 'retry':
       return failed(item) ? 'Retry runs it again from the start.' : `Retry sends your last message to ${bot} again.`;
     case 'continue':
@@ -165,11 +166,11 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & { prepush_hold
     case 'check':
       return holdHint(item.prepush_hold?.choices ?? null, bot);
   }
-  return `There’s no button for this one. Write to ${bot}, or clear it once it’s handled.`;
+  return `There’s no button for this one. Write to ${bot}, or mark it handled once it’s done.`;
 }
 
 /** Run again while the routine is still running: nothing new started, and that is not an error (Mira's design check). */
-export const RUN_AGAIN_SKIPPED = 'It’s already running, so nothing new started. Clear this once that run is done.';
+export const RUN_AGAIN_SKIPPED = 'It’s already running, so nothing new started. Mark this handled once that run is done.';
 
 /** The action button's accessible name: its words plus whose ask it is (design.md §5). */
 export function actionName(action: AskAction, bot: string): string {
@@ -197,12 +198,23 @@ export function actionName(action: AskAction, bot: string): string {
   }
 }
 
-/** A failed press, in the server's own words when it gave some (design.md §2, error lines). */
-export function failLine(what: AskAction | 'dismiss', reason: string | null, bot: string): string {
-  const why = (reason ?? '').trim().replace(/[.\s]+$/, '');
-  if (what === 'dismiss') return why ? `Couldn’t clear it: ${why}.` : 'Couldn’t clear it.';
-  const verb = what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
-  return why ? `Couldn’t ${verb}: ${why}. Try again, or write to ${bot}.` : `Couldn’t ${verb}. Try again, or write to ${bot}.`;
+/**
+ * A failed press in plain words (errors-once IR-04/IR-18): plainError() picks the headline, a server sentence written
+ * for people stays as the reason, and raw text ("database is locked", HTTP codes) goes behind Show details. The
+ * strip's own button is the one retry, so the words never name a second one.
+ */
+export function failPlain(what: AskAction | 'dismiss', err: unknown, bot: string): PlainError {
+  const verb =
+    what === 'dismiss' ? 'mark it handled' : what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
+  const p = plainError(err ?? '', { what: verb });
+  if (what === 'dismiss' || p.tone !== 'bad') return p;
+  const tail = `If it keeps failing, write to ${bot}.`;
+  return { ...p, why: p.why ? `${p.why} ${tail}` : tail };
+}
+
+/** failPlain() as one line (headline and reason), for a title or a test. */
+export function failLine(what: AskAction | 'dismiss', err: unknown, bot: string): string {
+  return plainLine(failPlain(what, err, bot));
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
@@ -462,7 +474,16 @@ export const holdLine = (bot: string, branch: string): string =>
 
 /** The clear button's words when the ask points at a card: "Done, clear it" read as "clear the hold" (Mira, IR-01 d). */
 export const MARK_HANDLED = 'Mark handled';
-export const markHandledName = (bot: string): string => `Mark handled. Hides this, doesn’t answer ${bot} or push.`;
+/** errors-once IR-01/IR-19: every ask's clear button; `push` for a push its pre-push card holds. */
+export const markHandledName = (bot: string, push = true): string => `Mark handled. Hides this, doesn’t answer ${bot}${push ? ' or push' : ''}.`;
+/** The button's visible hint (its title): what pressing it does not do. */
+export const markHandledHint = (bot: string, push = false): string => `Hides this. Doesn’t answer ${bot}${push ? ' or push' : ''}.`;
+
+/**
+ * errors-once IR-18: the strip here shows a failed routine run with its one Run again, so the chat notices about the
+ * same failure don't add a second Retry, and its routine_failed toast isn't shown in this chat.
+ */
+export const stripOwnsRetry = (asks: readonly AwayItem[]): boolean => asks.some((a) => askAction(a) === 'run_again');
 
 type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'>;
 

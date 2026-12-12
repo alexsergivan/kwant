@@ -1,0 +1,45 @@
+/* tg-mini-app: light and dark follow Telegram's colour scheme (bridge.ts sets data-tg on <html>). The guest page is
+   Lantern dark by default (guest.css); inside a light Telegram the same token names take Lantern light from
+   frontend/src/styles/look.json (color.light, extra.light, ramps.light: the inverted zinc and sky ramps). Only tokens
+   change, so every component keeps the kwant look; Telegram's own colours are never used. This file loads only with
+   the bridge chunk, so it is never in a first load outside Telegram. tests/telegramGuest.test.mjs checks every value. */
+:root[data-tg='light'] {
+  --kw-surface-rail: #f3f1f9;
+  --kw-surface-side: #f3f1f9;
+  --kw-surface-main: #ffffff;
+  --kw-surface-raised: #f8f7fc;
+  --kw-surface-overlay: #ffffff;
+  --kw-hairline: rgb(30 24 64 / 0.09);
+  --kw-hairline-strong: rgb(30 24 64 / 0.16);
+  --kw-ok: #1b7a4c;
+  --kw-warn: #985000;
+  --kw-bad: #c22f4b;
+  --kw-info: #5340c9;
+  --kw-on-accent: #ffffff;
+  --zinc-50: #0f0c24;
+  --zinc-100: #1c1838;
+  --zinc-200: #3a3460;
+  --zinc-300: #4a4472;
+  --zinc-400: #5f5886;
+  --zinc-500: #6b6494;
+  --zinc-600: #857eab;
+  --zinc-700: #c8c3e0;
+  --zinc-800: #e4e1f1;
+  --sky-200: #3a2ca6;
+  --sky-300: #4a38bd;
+  --sky-400: #5340c9;
+  --sky-500: #6a55dc;
+  --sky-600: #5b44d4;
+  --sky-700: #4d37c0;
+  --sky-800: #d3ccff;
+  --sky-950: #eeeaff;
+  color-scheme: light;
+}
+:root[data-tg='dark'] { color-scheme: dark; }
+/* In light, zinc-50 is the darkest ink, so text on a sky fill takes Lantern's light onAccent (only where the base rule
+   uses zinc-50: the others already say white, and disabled and ghost buttons keep their own ink), and the QR keeps dark
+   modules on a light card (dark Lantern draws it light-on-dark with the same two tokens swapped). */
+:root[data-tg='light'] .sc-b.pri,
+:root[data-tg='light'] .sc-cbx:checked + .sc-box,
+:root[data-tg='light'] .send:not(:disabled):not(.off) { color: var(--kw-on-accent); }
+:root[data-tg='light'] .sc-qr { background: var(--kw-surface-main); color: var(--zinc-50); border: 1px solid var(--kw-hairline-strong); }

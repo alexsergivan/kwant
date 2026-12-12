@@ -49,6 +49,18 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// `clip`, saying under a cut text how much of it is shown and where the rest is
+/// (harness-audit-1, H4): the lead reviewed a result cut at 3000 characters with only a bare "…"
+/// at the end, so a missing part read as one the teammate never wrote.
+fn clip_noted(text: &str, max: usize, rest: &str) -> String {
+    let total = text.chars().count();
+    let out = clip(text, max);
+    if total <= max {
+        return out;
+    }
+    format!("{out}\n(Cut here: the first {} of {total} characters. {rest})", max.saturating_sub(1))
+}
+
 /// The message a hand-off passes on as what was asked in a chat (20b), among `msgs` (oldest
 /// first) that pass `fits`: the person's own newest message ([`super::routes::is_persons`]), else
 /// the newest other "user" message (a customer's, a connected agent's, a bot's chat-API message).
@@ -1466,7 +1478,7 @@ async fn continue_lead(
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
-            "completed" => clip(&result_of(state, b).await, budget),
+            "completed" => clip_noted(&result_of(state, b).await, budget, "The whole result is in the delegation's thread."),
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
         };
         results.push_str(&format!("### {who}: “{}”\n{}\n", b.title, crate::drivers::peer_message(&who, &body)));
@@ -1614,8 +1626,8 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
         let who = name_of(state, &b.specialist_kwant_id).await;
         // Logs the ask, so it counts towards the limit even if the turn below fails
         let Some(note) = super::missions::listener::lead_review_note(state, b, &who).await else { continue };
-        let result = clip(&result_of(state, b).await, 3000);
-        let brief = clip(&b.task, 1500);
+        let result = clip_noted(&result_of(state, b).await, 3000, "The whole result is in the delegation's thread.");
+        let brief = clip_noted(&b.task, 1500, "The whole brief is in the delegation's thread.");
         cards.push_str(&format!(
             "The brief you gave {who} (“{}”):\n\n{brief}\n\n{who}'s result:\n\n{}\n\n{note}\n\n",
             b.title,
@@ -1986,6 +1998,8 @@ pub(super) async fn thread_view(state: &AppState, t: &Thread) -> Value {
     v
 }
 
+/// `GET /api/kwants/:id/threads[?include_archived=1]`: the bot's conversations (at most 200), each with
+/// what is running in it. 404 for an unknown bot.
 pub async fn list_threads(State(state): State<AppState>, Path(kwant_id): Path<String>, Query(q): Query<ThreadsQuery>) -> Response {
     match state.db.get_kwant(&kwant_id).await {
         Ok(Some(_)) => {}
@@ -2088,6 +2102,8 @@ pub struct NewThreadPayload {
     pub title: Option<String>,
 }
 
+/// `POST /api/kwants/:id/threads {title?}`: a new conversation with the bot. Without a title it is
+/// [`DEFAULT_THREAD_TITLE`] until its first message names it. 201 with the thread, and a thread event.
 pub async fn create_thread(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -2108,6 +2124,7 @@ pub async fn create_thread(
     }
 }
 
+/// `GET /api/threads/:id`: one conversation, as in [`list_threads`]; 404 when it is gone.
 pub async fn get_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(t)) => Json(thread_view(&state, &t).await).into_response(),
@@ -2122,6 +2139,8 @@ pub struct PatchThreadPayload {
     pub archived: Option<bool>,
 }
 
+/// `PATCH /api/threads/:id {title?, archived?}`: renames or (un)archives a conversation. An empty title
+/// is a 400. Sends a thread event.
 pub async fn patch_thread(State(state): State<AppState>, Path(id): Path<String>, Json(p): Json<PatchThreadPayload>) -> Response {
     if p.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return error(StatusCode::BAD_REQUEST, "title can't be empty");
@@ -2155,6 +2174,8 @@ pub async fn thread_messages(
     }
 }
 
+/// `POST /api/threads/:id/cancel`: stops what runs in the conversation: its turns, listed turns nothing
+/// runs any more, and its hand-off. `{status: "cancelled", cancelled}` with how many turns ended.
 pub async fn cancel_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(_)) => {}
@@ -2180,6 +2201,9 @@ pub struct DelegatePayload {
     pub continue_lead: Option<bool>,
 }
 
+/// `POST /api/delegations {lead_kwant_id, specialist_kwant_id, task, …}`: the lead hands a task to
+/// another bot ([`start`]). 202 with the delegation, which runs on its own; the lead gets a results turn
+/// unless `continue_lead` is false. 404 when either bot is unknown.
 pub async fn create_delegation(State(state): State<AppState>, Json(p): Json<DelegatePayload>) -> Response {
     let (lead, specialist) = match (state.db.get_kwant(&p.lead_kwant_id).await, state.db.get_kwant(&p.specialist_kwant_id).await) {
         (Ok(Some(l)), Ok(Some(s))) => (l, s),
@@ -2215,6 +2239,7 @@ pub struct DelegationsQuery {
     pub status: Option<String>,
 }
 
+/// `GET /api/delegations[?lead_kwant_id=&status=]`: the latest 50 hand-offs, newest first.
 pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<DelegationsQuery>) -> Response {
     match state.db.list_delegations(q.lead_kwant_id.as_deref(), q.status.as_deref(), 50).await {
         Ok(d) => Json(d).into_response(),
@@ -2222,6 +2247,7 @@ pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<Del
     }
 }
 
+/// `GET /api/delegations/:id`: one hand-off and its status; 404 when it is unknown.
 pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(d)) => Json(d).into_response(),
@@ -2230,6 +2256,8 @@ pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String
     }
 }
 
+/// `POST /api/delegations/:id/cancel`: stops a hand-off and the specialist's turn ([`cancel`]); the
+/// delegation as it is afterwards.
 pub async fn cancel_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(_)) => {}
@@ -2683,5 +2711,23 @@ mod first_message_title_tests {
         for blank in ["", "   ", "\n\t\n", "@ShopHelper", "  @Ada  @Lin ", "#", "> ", "- ", "1.", "```", "@Bot\n\n#\n"] {
             assert_eq!(title(blank), None, "{blank:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod clip_noted_tests {
+    use super::*;
+
+    /// harness-audit-1: a result cut for the lead's review says how much is shown and where the rest is.
+    #[test]
+    fn a_cut_text_says_how_much_is_shown_and_where_the_rest_is() {
+        let long = "é".repeat(3005);
+        let cut = clip_noted(&long, 3000, "The whole result is in the delegation's thread.");
+        assert!(cut.starts_with(&format!("{}…\n", "é".repeat(2999))), "{}", &cut[..20]);
+        assert!(cut.ends_with("\n(Cut here: the first 2999 of 3005 characters. The whole result is in the delegation's thread.)"), "{cut}");
+        // A text that fits is passed on as it is, with no note
+        let short = "a whole result";
+        assert_eq!(clip_noted(short, 3000, "x"), short);
+        assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
     }
 }

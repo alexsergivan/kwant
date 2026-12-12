@@ -996,6 +996,17 @@ impl Directory {
         }
     }
 
+    /// Drops the copy, but only if it is still `stale` (the one a search read from): a sync that
+    /// finished meanwhile set a newer one, which stays. The row file goes with the last `Arc` of
+    /// `stale`; the next sync, finding no copy, does a full one into a fresh row file.
+    fn clear(&self, stale: &Arc<Copy>) {
+        if let Ok(mut c) = self.copy.write() {
+            if c.as_ref().is_some_and(|now| Arc::ptr_eq(now, stale)) {
+                *c = None;
+            }
+        }
+    }
+
     /// A fresh row file: in kwnt's data folder, or a unique name in the temp folder.
     fn new_row_file(&self) -> Result<RowFile, String> {
         let n = ROW_FILES.fetch_add(1, Ordering::Relaxed);
@@ -1021,13 +1032,30 @@ impl Directory {
     }
 
     /// Answers from the copy; before the first sync, from the registry's own search. The first
-    /// search starts the armed sync.
+    /// search starts the armed sync. A copy answers only when every hit's row reads back; if one
+    /// doesn't (its row file was cut or overwritten on disk), the copy is dropped and this search
+    /// asks the registry, as before the first sync (Rigel's perf-regressions F1).
     pub async fn search(self: &Arc<Self>, registry: &McpRegistry, query: &str) -> SearchAnswer {
         self.start_sync();
         if let Some(copy) = self.copy() {
-            let entries = rank(query, &copy.items, MAX_RESULTS).into_iter().filter_map(|i| copy.rows.read(i.row)).collect();
-            return SearchAnswer { entries, source: Source::Copy, unavailable: false };
+            let ranked = rank(query, &copy.items, MAX_RESULTS);
+            let read: Vec<Row> = ranked.iter().filter_map(|i| copy.rows.read(i.row)).collect();
+            if read.len() == ranked.len() {
+                return SearchAnswer { entries: read, source: Source::Copy, unavailable: false };
+            }
+            tracing::warn!(
+                hits = ranked.len(),
+                unreadable = ranked.len() - read.len(),
+                path = %copy.rows.path.display(),
+                "MCP directory: the copy's rows didn't read back; dropping it and searching the registry until the next sync"
+            );
+            self.clear(&copy);
         }
+        Self::search_live(registry, query).await
+    }
+
+    /// The registry's own search, ranked like the copy's.
+    async fn search_live(registry: &McpRegistry, query: &str) -> SearchAnswer {
         if normalize(query).chars().count() < MIN_QUERY_CHARS {
             return SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: false };
         }
@@ -1038,7 +1066,7 @@ impl Directory {
                 SearchAnswer { entries, source: Source::Live, unavailable: false }
             }
             Err(e) => {
-                tracing::info!(error = %e, "MCP directory: no copy yet and the registry search failed");
+                tracing::info!(error = %e, "MCP directory: no copy and the registry search failed");
                 SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: true }
             }
         }
@@ -1047,6 +1075,11 @@ impl Directory {
     /// One sync: the whole registry when there's no copy yet, else what changed since the last
     /// one. The copy is replaced only when every page arrived.
     pub async fn sync_once(&self, registry: &McpRegistry) -> Result<usize, String> {
+        self.sync_with(registry, Limits { max_pages: MAX_PAGES, max_entries: MAX_ENTRIES, pause: PAGE_PAUSE }).await
+    }
+
+    /// [`Directory::sync_once`] with its stops passed in, so tests can use small ones.
+    async fn sync_with(&self, registry: &McpRegistry, limits: Limits) -> Result<usize, String> {
         let started = SystemTime::now();
         let previous = self.copy();
         let since = previous.as_ref().and_then(|c| c.synced_from).map(|t| {
@@ -1059,30 +1092,11 @@ impl Directory {
             (Some(c), Some(_)) => (&c.items, c.rows.clone()),
             _ => (&[], Arc::new(self.new_row_file()?)),
         };
-        let mut changes = Vec::new();
-        let mut cursor: Option<String> = None;
-        let mut seen = 0usize;
-        for page_no in 0..MAX_PAGES {
-            if page_no > 0 {
-                tokio::time::sleep(PAGE_PAUSE).await;
-            }
-            let page = registry.page(cursor.as_deref(), since.as_deref()).await?;
-            seen += page.items.len();
-            for (name, entry) in page.items {
-                match entry.and_then(DirEntry::new) {
-                    Some(e) => changes.push(Change::Put(Item { row: rows.append(&e.row)?, key: e.key })),
-                    None => changes.push(Change::Gone(name)),
-                }
-            }
-            match page.next_cursor {
-                Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
-                _ => break,
-            }
-        }
-        let items = pack(merge(base, changes, MAX_ENTRIES));
+        let walk = walk_pages(registry, since.as_deref(), &rows, limits).await?;
+        let items = pack(merge(base, walk.changes, limits.max_entries));
         let kept = items.len();
         self.set(Copy { items, rows, synced_from: Some(started) });
-        tracing::info!(listed = seen, kept, full = since.is_none(), "MCP directory synced");
+        tracing::info!(listed = walk.listed, kept, full = since.is_none(), "MCP directory synced");
         Ok(kept)
     }
 
@@ -1134,6 +1148,59 @@ impl Directory {
             }
         })
     }
+}
+
+/// A sync's stops: pages and entries it reads at most, and the pause between pages.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    max_pages: usize,
+    max_entries: usize,
+    pause: Duration,
+}
+
+/// What one walk through the registry's pages read.
+struct Walk {
+    changes: Vec<Change>,
+    listed: usize,
+}
+
+/// Reads the registry page by page, appending every kept row to `rows`. Stops at the registry's
+/// last page or, for a registry that misbehaves, at the first of: `max_entries` changes read (Rigel's
+/// F2: the cap used to apply only after every page), a cursor it has already sent (A -> B -> A), or
+/// `max_pages`. What was read is kept either way, as before; a stop is logged by name.
+async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile, limits: Limits) -> Result<Walk, String> {
+    let mut changes = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut cursors_seen = std::collections::HashSet::new();
+    let mut listed = 0usize;
+    let mut pages = 0usize;
+    let stop = loop {
+        if pages >= limits.max_pages {
+            break "page cap";
+        }
+        if pages > 0 {
+            tokio::time::sleep(limits.pause).await;
+        }
+        let page = registry.page(cursor.as_deref(), since).await?;
+        pages += 1;
+        listed += page.items.len();
+        for (name, entry) in page.items {
+            match entry.and_then(DirEntry::new) {
+                Some(e) => changes.push(Change::Put(Item { row: rows.append(&e.row)?, key: e.key })),
+                None => changes.push(Change::Gone(name)),
+            }
+        }
+        if changes.len() >= limits.max_entries {
+            break "entry cap";
+        }
+        let Some(next) = page.next_cursor else { return Ok(Walk { changes, listed }) };
+        if !cursors_seen.insert(next.clone()) {
+            break "cursor repeated";
+        }
+        cursor = Some(next);
+    };
+    tracing::warn!(stop, pages, listed, changes = changes.len(), "MCP directory: the registry sync stopped early");
+    Ok(Walk { changes, listed })
 }
 
 #[cfg(test)]
@@ -1565,6 +1632,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A search that found the copy's rows unreadable drops that copy, never a newer one a sync
+    /// set meanwhile.
+    #[test]
+    fn clearing_a_stale_copy_keeps_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-clear-test-{}", std::process::id()));
+        let d = Directory::new(dir.clone());
+        let copy = |d: &Directory| Copy { items: Vec::new(), rows: Arc::new(d.new_row_file().unwrap()), synced_from: None };
+        d.set(copy(&d));
+        let a = d.copy().unwrap();
+        d.set(copy(&d));
+        let b = d.copy().unwrap();
+        d.clear(&a);
+        assert!(d.copy().is_some_and(|now| Arc::ptr_eq(&now, &b)), "a newer copy stays");
+        let a_rows = a.rows.path.clone();
+        drop(a);
+        assert!(!a_rows.exists(), "the stale copy's row file goes with it");
+
+        d.clear(&b);
+        assert!(d.copy().is_none(), "the copy the search read from goes");
+        let b_rows = b.rows.path.clone();
+        assert!(b_rows.exists(), "kept while the search still holds it");
+        drop(b);
+        assert!(!b_rows.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn ten_thousand_entries_answer_fast() {
         // Varied names, like the real copy (about 6,000 one-click entries on Nov 13)
@@ -1588,5 +1681,111 @@ mod tests {
         // Seven searches; a release build takes a few ms each. Debug builds are many times slower,
         // so this only guards against something going badly wrong.
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    /// A local registry answering `GET /v0.1/servers`: `pages` gives a cursor's rows (as names) and
+    /// next cursor. Every cursor asked for is recorded, in order (`None` for the first page).
+    async fn local_registry(
+        pages: impl Fn(Option<&str>) -> (Vec<String>, Option<String>) + Send + Sync + 'static,
+    ) -> (McpRegistry, Arc<std::sync::Mutex<Vec<Option<String>>>>) {
+        use axum::{extract::Query, routing::get, Router};
+        type Asked = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+        let asked: Asked = Arc::default();
+        let pages = Arc::new(pages);
+        let log = asked.clone();
+        let app = Router::new().route(
+            "/v0.1/servers",
+            get(move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                let (pages, log) = (pages.clone(), log.clone());
+                async move {
+                    let cursor = q.get("cursor").cloned();
+                    log.lock().unwrap().push(cursor.clone());
+                    let (names, next) = pages(cursor.as_deref());
+                    let servers: Vec<_> = names
+                        .iter()
+                        .map(|n| {
+                            serde_json::json!({"server": {"name": n, "title": n, "description": "d", "version": "1",
+                                "remotes": [{"type": "streamable-http", "url": "https://mcp.example.com/mcp"}]}})
+                        })
+                        .collect();
+                    axum::Json(serde_json::json!({"servers": servers, "metadata": {"nextCursor": next}}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        (McpRegistry::new(&url), asked)
+    }
+
+    fn rows_dir(test: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("kwnt-dir-{test}-{}", std::process::id()))
+    }
+
+    const TEST_PAGES: usize = 50;
+
+    fn small(max_entries: usize) -> Limits {
+        Limits { max_pages: TEST_PAGES, max_entries, pause: Duration::ZERO }
+    }
+
+    fn page_names(page: usize, n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("io.github.p{page:03}/tool-{i:02}")).collect()
+    }
+
+    /// Rigel's F2: a cursor that never ends stops at the entry cap, not after every page up to the
+    /// page cap (1.3 GB written and thrown away at the real ceiling).
+    #[tokio::test]
+    async fn a_cursor_that_never_ends_stops_at_the_entry_cap() {
+        let (registry, asked) = local_registry(|cursor| {
+            let n: usize = cursor.map_or(0, |c| c.parse().unwrap());
+            (page_names(n, 10), Some((n + 1).to_string()))
+        })
+        .await;
+        let dir = rows_dir("never-ends");
+        let d = Directory::new(dir.clone());
+        let kept = d.sync_with(&registry, small(25)).await.unwrap();
+        let asked = asked.lock().unwrap().len();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(asked, 3, "10 rows a page: the third page reaches 25");
+        assert_eq!(kept, 25);
+    }
+
+    /// A registry that sends A -> B -> A stops when a cursor comes back, with each page read once.
+    #[tokio::test]
+    async fn a_cursor_that_comes_back_stops_the_sync() {
+        let (registry, asked) = local_registry(|cursor| match cursor {
+            None => (page_names(0, 3), Some("A".into())),
+            Some("A") => (page_names(1, 3), Some("B".into())),
+            Some(_) => (page_names(2, 3), Some("A".into())),
+        })
+        .await;
+        let dir = rows_dir("loops");
+        let d = Directory::new(dir.clone());
+        let kept = d.sync_with(&registry, small(1000)).await.unwrap();
+        let asked = asked.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(asked, [None, Some("A".to_string()), Some("B".to_string())], "A and B once each, then the loop stops");
+        assert_eq!(kept, 9);
+    }
+
+    /// A normal registry (3 pages, no cursor at the end) keeps every entry, in name order.
+    #[tokio::test]
+    async fn a_normal_registry_keeps_every_page() {
+        let (registry, asked) = local_registry(|cursor| match cursor {
+            None => (page_names(0, 4), Some("c1".into())),
+            Some("c1") => (page_names(1, 4), Some("c2".into())),
+            Some(_) => (page_names(2, 4), None),
+        })
+        .await;
+        let dir = rows_dir("normal");
+        let d = Directory::new(dir.clone());
+        let kept = d.sync_with(&registry, small(MAX_ENTRIES)).await.unwrap();
+        let names: Vec<String> = d.copy().unwrap().items.iter().map(|i| i.key.name().to_string()).collect();
+        let asked = asked.lock().unwrap().len();
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+        let want: Vec<String> = (0..3).flat_map(|p| page_names(p, 4)).collect();
+        assert_eq!((asked, kept), (3, 12));
+        assert_eq!(names, want);
     }
 }

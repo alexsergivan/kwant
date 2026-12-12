@@ -110,6 +110,12 @@ async fn a_queue_is_a_queue_pocket_owned_by_the_bot_from_its_own_chat_and_until_
     assert!(text2.contains("stays open until the person closes it"), "{text2}");
     let st: Value = serde_json::from_str(&e.state.db.pocket_get(&code2).await.unwrap().unwrap().kit_state).unwrap();
     assert!(st["closes_at"].is_null() && st["hours_until"].is_null(), "{st}");
+
+    // queue-html-in-title: a heart, a "<5 min" and an "&" are not HTML, so the queue is still made
+    let (code3, _) = make_as(&e, &bot, json!({"title": "Pies <3 & more", "line": "Back in <5 min", "host_name": "Tine & Jo"})).await;
+    let spec: Value = serde_json::from_str(&e.state.db.pocket_get(&code3).await.unwrap().unwrap().spec).unwrap();
+    assert_eq!(spec["title"], "Pies <3 & more", "{spec}");
+    assert_eq!(spec["line"], "Back in <5 min", "{spec}");
 }
 
 #[tokio::test]
@@ -124,6 +130,9 @@ async fn a_bad_call_minutes_or_until_is_refused_in_words_and_makes_nothing() {
         (json!({"until": "8 to 12"}), "until must be a time written HH:MM"),
         (json!({"ask_name": "yes"}), "ask_name must be true or false."),
         (json!({"title": "A very long bakery name that goes on and on"}), "title is at most 40 characters."),
+        (json!({"title": "Tom <b>"}), "title can't look like HTML."),
+        (json!({"line": "Use <side> door"}), "line can't look like HTML."),
+        (json!({"host_name": "</Tine>"}), "host_name can't look like HTML."),
     ] {
         let mut q = bakery();
         q.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());

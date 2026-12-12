@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, RotateCcw, X } from 'lucide-react';
+import { Check, Hand, RotateCcw, X } from 'lucide-react';
 import { MissionError, factsApi, newIdempotencyKey } from '../missions';
 import { factConflictText, type Fact } from '../truthLedger';
-import { FACT_OUTCOME_TEXT, PROPOSED_FACT_SUB, factActionError, proposedFactLead, type FactOutcome } from '../proposedFacts';
+import { FACT_OUTCOME_TEXT, FACT_STATUS, PROPOSED_FACT_SUB, factActionError, proposedFactLead, type FactOutcome } from '../proposedFacts';
 import { ModernAvatar } from './ModernAvatar';
 import { buttonClass } from './Button';
 
@@ -86,51 +86,60 @@ export const ProposedFactsNeedYou: React.FC<{
               key={f.id}
               data-needs-fact={f.id}
               data-state={done ? done.outcome : fail ? 'failed' : doing ? 'saving' : 'open'}
-              className={`kw-card p-4 ${done ? 'opacity-80' : ''}`}
+              className={`kw-card ${done ? 'opacity-80' : ''}`}
             >
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <div className="flex min-w-0 flex-1 basis-56 items-start gap-3">
-                  <span className="mt-0.5 shrink-0">
-                    <ModernAvatar role={who} name={who} size={32} kwantId={f.author_kwant_id ?? undefined} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p id={id} className={`text-ui [overflow-wrap:anywhere] ${done ? 'text-zinc-400' : 'text-zinc-200'}`} data-needs-fact-line>
-                      <span className="font-semibold text-zinc-100">{proposedFactLead(f, names)}:</span> {f.statement}
+              {/* new-look-needs-you-2 (S1): author face, name line, status line, the fact, then the buttons in the text column. */}
+              <div className="flex items-start gap-3 p-4">
+                <span className="mt-0.5 shrink-0" aria-hidden="true">
+                  <ModernAvatar role={who} name={who} size={32} kwantId={f.author_kwant_id ?? undefined} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-meta font-semibold text-zinc-300 truncate" data-row-name>
+                    {who}
+                  </p>
+                  {done ? (
+                    <p className="mt-0.5 flex items-center gap-1 text-meta font-semibold text-zinc-300" data-needs-fact-done role="status">
+                      {done.outcome === 'accepted' ? (
+                        <Check size={12} strokeWidth={2.25} className="shrink-0 text-ok" aria-hidden="true" />
+                      ) : (
+                        <X size={12} strokeWidth={2.25} className="shrink-0 text-zinc-500" aria-hidden="true" />
+                      )}
+                      {FACT_OUTCOME_TEXT[done.outcome]}
                     </p>
-                    {done ? (
-                      <p className="mt-0.5 flex items-center gap-1.5 text-meta text-zinc-300" data-needs-fact-done role="status">
-                        {done.outcome === 'accepted' ? (
-                          <Check size={13} className="shrink-0 text-ok" aria-hidden="true" />
-                        ) : (
-                          <X size={13} className="shrink-0 text-zinc-500" aria-hidden="true" />
-                        )}
-                        {FACT_OUTCOME_TEXT[done.outcome]}
-                      </p>
-                    ) : (
-                      <p className="mt-0.5 text-meta text-warn" data-needs-fact-sub>
-                        {PROPOSED_FACT_SUB}
-                      </p>
-                    )}
-                    {fail && !done && (
-                      <p role="alert" className="mt-1 text-meta text-bad [overflow-wrap:anywhere]" data-needs-fact-error>
-                        {fail.text}
-                      </p>
-                    )}
-                  </div>
+                  ) : (
+                    <p className="mt-0.5 flex items-center gap-1 text-meta font-semibold text-warn" data-row-status>
+                      <Hand size={12} strokeWidth={2.25} aria-hidden="true" />
+                      {FACT_STATUS}
+                    </p>
+                  )}
+                  <p id={id} className={`mt-1.5 text-ui [overflow-wrap:anywhere] ${done ? 'text-zinc-400' : 'text-zinc-100'}`} data-needs-fact-line data-row-sentence>
+                    <span className="sr-only">{proposedFactLead(f, names)}: </span>
+                    {f.statement}
+                  </p>
+                  {!done && (
+                    <p className="mt-0.5 text-meta text-zinc-400" data-needs-fact-sub>
+                      {PROPOSED_FACT_SUB}
+                    </p>
+                  )}
+                  {fail && !done && (
+                    <p role="alert" className="mt-1 text-meta text-bad [overflow-wrap:anywhere]" data-needs-fact-error>
+                      {fail.text}
+                    </p>
+                  )}
                 </div>
-                {!done && (
-                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 max-sm:w-full max-sm:justify-start" data-needs-fact-actions>
-                    <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'accepted'); }} className={btnConfirm} aria-describedby={id} data-fact-confirm>
-                      {fail?.action === 'accepted' && !doing ? <RotateCcw size={13} aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
-                      {doing === 'accepted' ? 'Confirming…' : fail?.action === 'accepted' ? 'Try again' : 'Confirm'}
-                    </button>
-                    <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'rejected'); }} className={btnQuiet} aria-describedby={id} data-fact-reject>
-                      {fail?.action === 'rejected' && !doing && <RotateCcw size={13} aria-hidden="true" />}
-                      {doing === 'rejected' ? 'Saving…' : fail?.action === 'rejected' ? 'Try again' : 'Not true'}
-                    </button>
-                  </div>
-                )}
               </div>
+              {!done && (
+                <div className="flex flex-wrap items-center justify-start gap-2 px-4 pb-4 sm:pl-[60px]" data-needs-fact-actions>
+                  <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'accepted'); }} className={btnConfirm} aria-describedby={id} data-fact-confirm>
+                    {fail?.action === 'accepted' && !doing ? <RotateCcw size={13} aria-hidden="true" /> : <Check size={13} aria-hidden="true" />}
+                    {doing === 'accepted' ? 'Confirming…' : fail?.action === 'accepted' ? 'Try again' : 'Confirm'}
+                  </button>
+                  <button type="button" aria-disabled={doing ? true : undefined} onClick={() => { if (doing) return; void decide(f, 'rejected'); }} className={btnQuiet} aria-describedby={id} data-fact-reject>
+                    {fail?.action === 'rejected' && !doing && <RotateCcw size={13} aria-hidden="true" />}
+                    {doing === 'rejected' ? 'Saving…' : fail?.action === 'rejected' ? 'Try again' : 'Not true'}
+                  </button>
+                </div>
+              )}
             </li>
           );
         })}

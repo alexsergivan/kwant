@@ -215,13 +215,34 @@ test('a send that fails keeps the words and says why; a pocket that ended on sen
   v.done();
 });
 
-test('no guest message yet: nothing to send to, so no box', async () => {
+test('no guest message yet (the thread is loading): a quiet, disabled box, no "Replies open once" note, nothing sent', async () => {
+  // Rigel's #1377 QA, Finding 1: on a slow load the note read like a fault. The box keeps its shape, disabled.
   const calls = fakeBox();
-  const { host, done } = mount({ code: null, guestId: null, guestName: 'Tom' });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  const draw = (guest) => m.flushSync(() => root.render(m.React.createElement(m.Harness, { guest, count: 0 })));
+  draw({ code: null, guestId: null, guestName: 'Tom' });
   await settle();
-  assert.equal(host.querySelector('textarea'), null);
-  assert.equal(calls.length, 0);
-  done();
+  assert.doesNotMatch(host.textContent, /Replies open once/);
+  assert.equal(host.querySelector('[data-desk-composer="closed"]'), null);
+  assert.equal(host.querySelector('textarea:not([disabled])'), null, 'no enabled textarea');
+  const wait = host.querySelector('[data-desk-composer="loading"]');
+  assert.ok(wait, 'the reply box, waiting');
+  assert.equal(wait.getAttribute('aria-busy'), 'true');
+  assert.equal(host.querySelector('textarea[data-desk-reply]').placeholder, 'Reply to Tom');
+  const button = host.querySelector('button[type=submit]');
+  assert.equal(button.disabled, true);
+  host.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(calls.length, 0, 'nothing sent, nothing read');
+  // The guest's message arrives: the same box goes live in place
+  draw(GUEST);
+  await settle();
+  assert.equal(host.querySelector('[data-desk-composer="loading"]'), null);
+  assert.ok(host.querySelector('[data-desk-composer="open"] textarea[data-desk-reply]:not([disabled])'));
+  m.flushSync(() => root.unmount());
+  host.remove();
 });
 
 // ---- ChatView wiring (source): the desk composer replaces the bot's, and nothing in it starts a turn

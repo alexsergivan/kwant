@@ -68,6 +68,16 @@ export interface PrepushGrant {
   next_card_id: string | null;
 }
 
+/** review-runs-elsewhere: one reviewer kwant tried for the fresh-eyes review, in order. */
+export interface ReviewTry {
+  name: string;
+  engine: string | null;
+  /** This one ran the review. */
+  ran: boolean;
+  /** Short plain reason it couldn't, from the server (never driver text). */
+  why: string | null;
+}
+
 export interface PrepushCard {
   id: string;
   space_id: string | null;
@@ -86,6 +96,12 @@ export interface PrepushCard {
   override: { by: string | null; reason: string; at: number | null } | null;
   findings: PrepushFinding[];
   reviewer: { name: string; engine: string | null; model: string | null } | null;
+  /** No reviewer here could run the fresh-eyes review (the server's `review_failed`). */
+  review_failed: boolean;
+  /** Every reviewer kwant tried, when the server sends them (review-runs-elsewhere A2). */
+  review_tried: ReviewTry[];
+  /** Short plain reason the review couldn't run (A3), when the server sends one. */
+  review_reason: string | null;
   fresh_eyes: FreshEyes | null;
   error: string | null;
   grant: PrepushGrant | null;
@@ -112,6 +128,13 @@ function pfinding(v: unknown): PrepushFinding | null {
     detail: str(v.detail, 1200),
     open: (str(v.state, 20) ?? 'open') === 'open',
   };
+}
+
+function reviewTry(v: unknown): ReviewTry | null {
+  if (!isObj(v)) return null;
+  const name = str(v.name, 80);
+  if (!name) return null;
+  return { name, engine: str(v.engine, 40), ran: v.ran === true, why: str(v.why, 160) };
 }
 
 function check(v: unknown): PrepushCheck | null {
@@ -174,6 +197,9 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     override: ov ? { by: str(ov.by, 80), reason: str(ov.reason, MAX_REASON) ?? '', at: num(ov.at) } : null,
     findings: inner ? arr(inner.findings).map(pfinding).filter((f): f is PrepushFinding => !!f) : [],
     reviewer: rv && str(rv.name, 80) ? { name: str(rv.name, 80)!, engine: str(rv.engine, 40), model: str(rv.model, 80) } : null,
+    review_failed: inner?.review_failed === true,
+    review_tried: inner ? arr(inner.review_tried).map(reviewTry).filter((t): t is ReviewTry => !!t) : [],
+    review_reason: inner ? str(inner.review_reason, 160) : null,
     fresh_eyes: inner ? parseFreshEyes(inner.fresh_eyes) : null,
     error: inner ? str(inner.error, 400) : null,
     grant: grant(raw.grant),
@@ -195,10 +221,10 @@ export type Phase =
   | 'P0' // nothing to push
   | 'P1' // running
   | 'P2' // all clear
-  | 'P3' // blocked, the bot is fixing
+  | 'P3' // blocked on findings, the bot is fixing them
   | 'P4' // needs you
   | 'P6' // pushed anyway (overridden, or pushed: its one push went)
-  | 'P7' // a check couldn't run (failed, before needs_you)
+  | 'P7' // a check couldn't run (failed, or blocked with nothing to fix), before needs_you
   | 'RT' // the person asked for a re-check (retried)
   | 'SS' // superseded: a newer push of the branch replaced it
   | 'UN'; // a status this build can't read yet: a read-only line
@@ -210,7 +236,9 @@ export function phaseOf(c: PrepushCard): Phase {
     case 'clear':
       return c.no_change ? 'P0' : 'P2';
     case 'blocked':
-      return c.needs_you ? 'P4' : 'P3';
+      // review-runs-elsewhere B1: a card held only by a check that couldn't run (an old card's failed
+      // review, before the server says `failed`) has nothing for the bot to fix, so it is P7, never P3.
+      return c.needs_you ? 'P4' : nothingToFix(c) ? 'P7' : 'P3';
     case 'failed':
       return c.needs_you ? 'P4' : 'P7';
     case 'overridden':
@@ -229,12 +257,24 @@ export function phaseOf(c: PrepushCard): Phase {
 export const canOverride = (c: PrepushCard): boolean => c.status === 'blocked' || c.status === 'failed';
 export const canRetry = canOverride;
 
+/**
+ * The fresh-eyes review couldn't run (no reviewer here could take it). The server's `review_failed`;
+ * a card without it counts the review row's "error" with a reviewer named and a review blocker.
+ */
+export const reviewCouldntRun = (c: PrepushCard): boolean =>
+  // A strip HoldCard (askHere's holdChoices) carries only id, branch and status: no reviewer, rows or blockers.
+  !!c.review_failed || (!!c.reviewer && (c.checks ?? []).some((k) => k.key === 'review' && k.state === 'error') && (c.blockers ?? []).some((b) => b.source === 'review'));
+
 /** Open findings that hold the push. The server's `blockers` list; counted, never computed further. */
 export const openCount = (c: PrepushCard): number => {
   // "kwant couldn't check" and "the review didn't finish" hold the push too, but they aren't findings.
-  const reviewFailed = c.checks.some((k) => k.key === 'review' && k.state === 'error');
-  return c.blockers.filter((b) => b.source !== 'kwant' && !(reviewFailed && b.source === 'review')).length;
+  const reviewFailed = reviewCouldntRun(c) || (c.checks ?? []).some((k) => k.key === 'review' && k.state === 'error');
+  return (c.blockers ?? []).filter((b) => b.source !== 'kwant' && !(reviewFailed && b.source === 'review')).length;
 };
+
+/** Held, but not by anything the bot could fix: only a check kwant couldn't run holds it. */
+// A HoldCard without its blockers list isn't known to have nothing to fix (a blocked one stays P3 for the strip).
+export const nothingToFix = (c: PrepushCard): boolean => Array.isArray(c.blockers) && openCount(c) === 0;
 
 export type ChipTone = 'plain' | 'ok' | 'bad' | 'warn';
 export interface StatusChip {
@@ -427,9 +467,12 @@ export function footer(c: PrepushCard, bot: string): string {
     case 'P6':
       return '';
     case 'P7':
-      return "A check couldn't run, so this push can't count as checked. Run the checks again, or push anyway with a reason.";
+      // B1: say what holds it, and that it isn't the bot's to fix (Oleks, Dec 7).
+      return reviewCouldntRun(c)
+        ? `The fresh-eyes review couldn't run here, so this push can't count as checked. There's nothing for ${bot} to fix. Run the checks again, or push anyway with a reason.`
+        : "A check couldn't run, so this push can't count as checked. Run the checks again, or push anyway with a reason.";
     case 'RT':
-      return `You asked ${bot} to fix this and push again.`;
+      return nothingToFix(c) ? 'You asked for the checks to run again.' : `You asked ${bot} to fix this and push again.`;
     case 'SS':
       return `Replaced by a newer push of ${c.branch}.`;
     case 'UN':
@@ -476,7 +519,9 @@ export function inboxLine(c: PrepushCard, bot: string): string {
 
 /** What "Ask {bot} to try again" sends through the normal chat send after /retry. */
 export const retryMessage = (c: PrepushCard): string =>
-  `Fix what the pre-push check found on ${c.branch}, commit, and push again. I've given my OK for that push, so once the checks pass it goes without asking me.`;
+  nothingToFix(c)
+    ? `The pre-push checks on ${c.branch} couldn't run, so there is nothing for you to fix. Push ${c.branch} again as it is and the checks run again. I've given my OK for that push, so once the checks pass it goes without asking me.`
+    : `Fix what the pre-push check found on ${c.branch}, commit, and push again. I've given my OK for that push, so once the checks pass it goes without asking me.`;
 
 export const overrideMessage = (c: PrepushCard): string =>
   `I let your push of ${c.branch} go anyway, for this commit only. That was my OK, so run the same push again without asking me.`;
@@ -487,6 +532,8 @@ export const reasonOk = (s: string): boolean => reasonLength(s) >= MIN_REASON &&
 
 /** The card changed but the chat message to the bot didn't go (Ada Later 7). */
 export const messageNotSent = (bot: string): string => `Done, but the message to ${bot} didn't send. Tell ${bot} in the chat.`;
+/** errors-once IR-03: the same, when the card has its own "Send again" (the button is the way, not a sentence). */
+export const notSentLine = (bot: string): string => `Done, but the message to ${bot} didn’t send.`;
 
 // ---------------------------------------------------------------------------------------------
 // After the press (0.9.7 prepush-grant): one story from the person's press to the push
@@ -578,15 +625,23 @@ export function storyOf(c: PrepushCard, cards: PrepushCard[], bot: string, appro
     return { step: 'pushing', lead, now: `${bot} can push it now.`, next: null, at: null, approval: null };
   }
   // retried
-  const lead = covered
-    ? `You asked ${bot} to fix this and push again. That was your OK: once the checks pass, its next push of ${c.branch} goes without asking you.`
-    : `You asked ${bot} to fix this and push again. Its next push of ${c.branch} is checked from try 1.`;
+  // B1: a retry of a card nothing had to be fixed on is "run the checks again", never "fix this".
+  const again = nothingToFix(c);
+  const asked = again ? 'You asked for the checks to run again.' : `You asked ${bot} to fix this and push again.`;
+  // Mira design check (Dec 7) FIX 1: say why the checks wait on the bot.
+  const lead = again
+    ? covered
+      ? `${asked} They run when ${bot} pushes ${c.branch} again, and once they pass the push goes without asking you.`
+      : `${asked} They run from try 1 when ${bot} pushes ${c.branch} again.`
+    : covered
+      ? `${asked} That was your OK: once the checks pass, its next push of ${c.branch} goes without asking you.`
+      : `${asked} Its next push of ${c.branch} is checked from try 1.`;
   const next = followUp(c, cards);
   const at = usedAt(next, c);
   const base = { lead, next, approval: null, at: null };
   if (at !== null) return { ...base, step: 'pushed', now: pushedLine(at, now), at };
   // The lead says only what the person did once its promise no longer holds (Mira FIX 7, Ada round 3).
-  const plain = `You asked ${bot} to fix this and push again.`;
+  const plain = asked;
   const exp = c.grant?.expires_at ?? null;
   const blockedNext = next !== null && (next.status === 'blocked' || next.status === 'failed');
   // Round 3 (Rigel QA 5): an unused grant past its window has run out, even when a later push made a card
@@ -603,7 +658,7 @@ export function storyOf(c: PrepushCard, cards: PrepushCard[], bot: string, appro
   // the only sign of it. Show it while the card would otherwise still say "fixing" or "checking".
   if (approval && (!next || next.status === 'checking' || next.status === 'clear'))
     return { ...base, lead: plain, step: 'asks', now: asksLine(bot, approval), approval };
-  if (!next) return { ...base, step: 'fixing', now: `${bot} is fixing it…` };
+  if (!next) return { ...base, step: 'fixing', now: nothingToFix(c) ? `Waiting for ${bot} to push again…` : `${bot} is fixing it…` };
   switch (next.status) {
     case 'checking':
       return { ...base, step: 'checking', now: `Checking ${bot}'s new push…` };
@@ -612,7 +667,7 @@ export function storyOf(c: PrepushCard, cards: PrepushCard[], bot: string, appro
     case 'blocked':
     case 'failed': {
       const n = openCount(next);
-      const what = next.status === 'failed' && n === 0 ? "a check couldn't run" : plural(Math.max(n, 1), 'finding');
+      const what = n === 0 ? "a check couldn't run" : plural(n, 'finding');
       return { ...base, step: 'blocked', now: `Blocked again: ${what}. Nothing was pushed.` };
     }
     case 'superseded':
@@ -649,10 +704,102 @@ export const asksLine = (bot: string, a: PushApproval): string =>
   a.reason ? `${bot}'s push still needs your OK. ${a.reason.charAt(0).toUpperCase()}${a.reason.slice(1)}. Pushes like this always ask, every time.` : `${bot}'s push still needs your OK. Pushes like this always ask, every time.`;
 
 /** A follow-up card's own lead line, so the two cards read as one story. */
-export const afterRetryLine = (c: PrepushCard, now: number = Date.now()): string => {
+export const afterRetryLine = (c: PrepushCard, now: number = Date.now(), from: PrepushCard | null = null): string => {
   const at = atClock(c.grant?.at ?? null, now);
-  return `After you asked for a fix${at ? ` ${at}` : ''}.`;
+  // B1: after "Run the checks again" on a card with nothing to fix, it wasn't a fix that was asked for.
+  return `${from && nothingToFix(from) ? 'After you asked to run the checks again' : 'After you asked for a fix'}${at ? ` ${at}` : ''}.`;
 };
+
+// ---------------------------------------------------------------------------------------------
+// review-runs-elsewhere B2: the review row in one plain line, never the reviewer engine's own error
+
+const names = (list: string[]): string => (list.length <= 1 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`);
+const possessive = (list: string[]): string =>
+  list.length === 1 ? `${list[0]}'s engine` : `${names(list.map((n) => `${n}'s`))} engines`;
+
+/** The reviewers kwant tried, in order, once each; the card's reviewer when the server lists none. */
+export function reviewersTried(c: PrepushCard): string[] {
+  const out: string[] = [];
+  for (const t of c.review_tried) if (!out.includes(t.name)) out.push(t.name);
+  if (out.length === 0 && c.reviewer) out.push(c.reviewer.name);
+  return out;
+}
+
+/** Reviewers whose engine couldn't take the review, other than the one that ran it. */
+const couldntReview = (c: PrepushCard): string[] => {
+  const ran = c.reviewer?.name ?? null;
+  const out: string[] = [];
+  for (const t of c.review_tried) if (!t.ran && t.name !== ran && !out.includes(t.name)) out.push(t.name);
+  return out;
+};
+
+/** Driver output a check's own text may carry: never shown (errors-said-once rule 3). */
+const RAW = /execution failed|driver failed|stderr|exit (?:code|status)|panicked|traceback|\bpp_[0-9a-f]{6,}/i;
+
+/**
+ * A row's words when it couldn't run: the plain part only. A parenthesised tail or anything that reads
+ * like engine output is dropped, so a cut-off log line never reaches the screen.
+ */
+export function plainRowText(text: string): string {
+  if (!RAW.test(text)) return text;
+  const i = text.indexOf(' (');
+  const head = (i > 0 ? text.slice(0, i) : text).trim();
+  if (head && !RAW.test(head)) return /[.!?]$/.test(head) ? head : `${head}.`;
+  return "Didn't run.";
+}
+
+/** The review row's main line and its quiet note, from the server's fields only. */
+export function rowWords(k: PrepushCheck, c: PrepushCard): { text: string; quiet: string | null } {
+  if (k.key === 'review') {
+    if (k.state !== 'running' && reviewCouldntRun(c)) {
+      const tried = reviewersTried(c);
+      return { text: tried.length > 0 ? `Couldn't run here. Tried ${names(tried)}.` : "Couldn't run here.", quiet: null };
+    }
+    const off = couldntReview(c);
+    if (off.length > 0 && c.reviewer) {
+      if (k.state === 'running') return { text: k.text, quiet: `${possessive(off)} couldn't, trying ${c.reviewer.name}` };
+      return { text: k.text, quiet: `Reviewed by ${c.reviewer.name} (${possessive(off)} couldn't)` };
+    }
+  }
+  return { text: k.state === 'error' ? plainRowText(k.text) : k.text, quiet: null };
+}
+
+/** What Show opens on a review that couldn't run: each reviewer's short reason, never the raw error. */
+export function reviewDetails(c: PrepushCard): string[] {
+  if (!reviewCouldntRun(c)) return [];
+  const why = c.review_tried.filter((t) => !t.ran && t.why && !RAW.test(t.why)).map((t) => `${t.name}: ${t.why}`);
+  if (why.length > 0) return why;
+  return c.review_reason && !RAW.test(c.review_reason) ? [c.review_reason] : [];
+};
+
+// errors-once IR-01 (design.md mockups 01 and 02): the one in-card message for a review that couldn't run here, or
+// that kwant moved to another engine. The client only picks the words; every fact is the server's.
+
+/** Mockup 01: the review couldn't run and nothing holds the push but that. Red: only the person can move it on. */
+export const showsCouldntRun = (c: PrepushCard): boolean => {
+  const p = phaseOf(c);
+  return (p === 'P7' || p === 'P4') && reviewCouldntRun(c) && nothingToFix(c);
+};
+export const COULDNT_RUN_HEAD = 'The fresh-eyes review couldn’t run, so this push isn’t checked yet.';
+/** The why line: the server's plain reason when it sent one, then that the bot's code is fine. */
+export function couldntRunWhy(c: PrepushCard, bot: string): string {
+  const r = c.review_reason && !RAW.test(c.review_reason) ? c.review_reason.trim() : '';
+  const lead = r ? `${/[.!?]$/.test(r) ? r : `${r}.`} ` : '';
+  return `${lead}Nothing was found in ${bot}’s code.`;
+}
+
+/** Mockup 02: still checking, and a reviewer's engine couldn't take the review, so kwant moved it. Calm: nothing to do. */
+export const ELSEWHERE_HEAD = 'The review is running on another engine.';
+export function elsewhereWhy(c: PrepushCard): string | null {
+  if (c.status !== 'checking' || !c.reviewer) return null;
+  const off = couldntReview(c);
+  if (off.length === 0) return null;
+  const whose = off.length === 1 ? `${off[0]}’s engine` : `${names(off.map((n) => `${n}’s`))} engines`;
+  return `${whose} couldn’t take the review, so kwant moved it to ${c.reviewer.name}. Nothing to do here.`;
+}
+/** Mockup 02's Show details: each reviewer that couldn't, with its short reason (never raw driver text). */
+export const elsewhereDetails = (c: PrepushCard): string[] =>
+  c.review_tried.filter((t) => !t.ran && t.why && !RAW.test(t.why) && t.name !== c.reviewer?.name).map((t) => `${t.name}: ${t.why}`);
 
 /**
  * The approval a push the person already let go still has to get (floor or payment), from the chat's

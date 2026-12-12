@@ -16,7 +16,7 @@
 //! `drawn.after_changes` names those changes, and the start sends `dev_card` status `drawing`.
 
 use super::check::{self, MAX_FROM, MAX_SUMMARY};
-use super::deps::{self, Place, MAX_MANIFEST_BYTES};
+use super::deps::{self, Left, Place, MAX_MANIFEST_BYTES};
 use super::{flags, linked, Edge, Part, MAIN_FOLDER, VERSION};
 use crate::db::dev_mode::DevRepoRow;
 use crate::db::models::{Kwant, Team};
@@ -61,6 +61,8 @@ const MAX_FILES: usize = 50_000;
 /// All manifests' bytes read per save.
 const MAX_MANIFEST_TOTAL: usize = 4 << 20;
 const GIT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Listing a linked folder that isn't a git repo, per folder.
+const WALK_TIME: Duration = Duration::from_secs(5);
 
 /// What the bot is told when a call is refused in a drawing turn.
 pub const REFUSED_TEXT: &str = "Only reading works while drawing the project map: reading and searching files in the \
@@ -540,27 +542,75 @@ async fn read_repo(state: &AppState, s: &Session) -> RepoRead {
         .into_iter()
         .filter_map(|p| entries.iter().find(|e| e.path == p).and_then(|e| e.blob.clone().map(|b| (p.to_string(), b))))
         .collect();
-    let mut total = 0usize;
-    for (path, blob) in picked {
-        if total >= MAX_MANIFEST_TOTAL {
-            break;
-        }
-        if let Ok(bytes) = repo.blob(&blob, MAX_MANIFEST_BYTES as usize, GIT_TIMEOUT).await {
-            total += bytes.len();
-            out.manifests.push((path, String::from_utf8_lossy(&bytes).into_owned()));
-        }
-    }
+    let mut left = Left::new(MAX_MANIFEST_TOTAL);
+    out.manifests = blobs(&repo, picked, &mut left).await;
     out.files = entries.into_iter().take(MAX_FILES).map(|e| e.path).collect();
     out
 }
 
-/// A linked folder's files at its git HEAD, for kwant's flags on its parts; none when it isn't a
-/// git repo (its parts then carry only the bot's own flags).
-async fn linked_head_files(state: &AppState, folder: &Path) -> Vec<String> {
-    let Ok(repo) = Repo::local(folder, &state.config.data_dir).await else { return Vec::new() };
-    let Ok(sha) = repo.head().await else { return Vec::new() };
-    let Ok((listing, _more)) = repo.tree(&sha, MAX_TREE_BYTES, GIT_TIMEOUT).await else { return Vec::new() };
-    crate::teams::discover::parse_tree(&listing).into_iter().take(MAX_FILES).map(|e| e.path).collect()
+/// Manifests read: `(path from the folder's top, text)`.
+type Manifests = Vec<(String, String)>;
+
+/// The picked manifests' text from git, while `left` allows.
+async fn blobs(repo: &Repo, picked: Vec<(String, String)>, left: &mut Left) -> Manifests {
+    let mut out = Vec::new();
+    for (path, blob) in picked {
+        if !left.open() {
+            break;
+        }
+        if let Ok(bytes) = repo.blob(&blob, MAX_MANIFEST_BYTES as usize, GIT_TIMEOUT).await {
+            left.took(bytes.len());
+            out.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+    out
+}
+
+/// A linked folder as the save reads it: its files (for kwant's flags on its parts) and, within
+/// what `left` allows of the map's caps, its manifests (paths from its top). Its own git at HEAD
+/// when it is a repo; else the folder on disk, listed and read like a team folder without git
+/// (no symlink followed, [`deps::SKIP_DIRS`] never read). A folder no longer there as it was
+/// linked gives nothing.
+async fn read_linked(state: &AppState, folder: &Path, left: &mut Left) -> (Vec<String>, Manifests) {
+    if std::fs::canonicalize(folder).ok().filter(|real| real == folder && real.is_dir()).is_none() {
+        return (Vec::new(), Vec::new());
+    }
+    if let Ok(repo) = Repo::local(folder, &state.config.data_dir).await {
+        let Ok(sha) = repo.head().await else { return (Vec::new(), Vec::new()) };
+        let Ok((listing, _more)) = repo.tree(&sha, MAX_TREE_BYTES, GIT_TIMEOUT).await else { return (Vec::new(), Vec::new()) };
+        let entries = crate::teams::discover::parse_tree(&listing);
+        let picked: Vec<(String, String)> = deps::pick(entries.iter().map(|e| (e.path.as_str(), e.size)))
+            .into_iter()
+            .filter_map(|p| entries.iter().find(|e| e.path == p).and_then(|e| e.blob.clone().map(|b| (p.to_string(), b))))
+            .collect();
+        let manifests = blobs(&repo, picked, left).await;
+        return (entries.into_iter().take(MAX_FILES).map(|e| e.path).collect(), manifests);
+    }
+    let (root, mut l) = (folder.to_path_buf(), *left);
+    let read = tokio::task::spawn_blocking(move || {
+        use crate::teams::discover;
+        let listing = discover::walk(&root, std::time::Instant::now() + WALK_TIME);
+        let mut manifests = Vec::new();
+        for p in deps::pick(listing.entries.iter().map(|e| (e.path.as_str(), e.size))) {
+            if !l.open() {
+                break;
+            }
+            if let Ok(bytes) = discover::read_file(&root, p, MAX_MANIFEST_BYTES) {
+                l.took(bytes.len());
+                manifests.push((p.to_string(), String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        }
+        let files: Vec<String> = listing.entries.into_iter().take(MAX_FILES).map(|e| e.path).collect();
+        (files, manifests, l)
+    })
+    .await;
+    match read {
+        Ok((files, manifests, l)) => {
+            *left = l;
+            (files, manifests)
+        }
+        Err(_) => (Vec::new(), Vec::new()),
+    }
 }
 
 /// Checks the bot's map, adds kwant's flags and deps, fills `drawn`, and stores it.
@@ -579,9 +629,17 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
     folders.extend(s.linked.iter().map(|(id, _)| id.as_str()));
     check::check(&parts, &a.edges, &folders)?;
     let read = read_repo(state, s).await;
+    // Linked folders' manifests share the map's caps with the repo's own, which go first
+    let mut left = Left::new(MAX_MANIFEST_TOTAL);
+    for (_, text) in &read.manifests {
+        left.took(text.len());
+    }
     let mut linked_files: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut linked_manifests: Vec<(&str, &Path, Manifests)> = Vec::new();
     for (id, path) in &s.linked {
-        linked_files.insert(id.as_str(), linked_head_files(state, path).await);
+        let (files, manifests) = read_linked(state, path, &mut left).await;
+        linked_files.insert(id.as_str(), files);
+        linked_manifests.push((id.as_str(), path.as_path(), manifests));
     }
     for p in parts.iter_mut() {
         let folder = p.folder_id.clone().unwrap_or_else(|| MAIN_FOLDER.into());
@@ -589,10 +647,13 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
         flags::merge(p, files);
     }
     let home = dirs::home_dir();
-    let mut found = deps::read(&read.manifests, &Place { root: s.root.clone(), home: home.clone() });
-    // The repo's manifests are the repo's own: only its own folder's parts use what they declare
-    let own: Vec<Part> = parts.iter().filter(|p| p.place != "inside" || p.folder_id.as_deref() == Some(MAIN_FOLDER)).cloned().collect();
-    deps::fill_used_by(&mut found, &own);
+    let mut places = vec![deps::Folder { folder_id: None, manifests: &read.manifests, place: Place { root: s.root.clone(), home: home.clone() } }];
+    for (id, path, manifests) in &linked_manifests {
+        places.push(deps::Folder { folder_id: Some(id), manifests, place: Place { root: Some(path.to_path_buf()), home: home.clone() } });
+    }
+    let mut found = deps::read_folders(&places);
+    // Each folder's manifests are its own: only that folder's parts use what they declare
+    deps::fill_used_by(&mut found, &parts);
     let from: Vec<String> = a.from.into_iter().map(|f| f.trim().to_string()).filter(|f| f == "folders" || check::inside_repo(f)).take(MAX_FROM).collect();
     let Some(row) = state.db.dev_repo(&s.space_id, &s.repo_key).await.ok().flatten() else {
         return Err("Dev mode doesn't watch this repo any more; nothing was saved.".into());

@@ -29,16 +29,21 @@ const MATH = /\$\$\s*[^\s$][^$]*\$\$|(?:^|[^\\$])\$(?=[^\s$])[^$\n]*[^\s$\\]\$(?
 export const hasMath = (md: string): boolean => md.includes('$') && MATH.test(md);
 
 let mathReady: MathPlugins | null = null;
-let mathFailed = false;
 let mathLoading: Promise<MathPlugins | null> | null = null;
+let mathFailedAt = -Infinity;
+/** After a failed load, no new attempt for this long, so a dead network isn't asked again on every mount. */
+const MATH_RETRY_MS = 30_000;
 
-/** Loads the math plugins once. A failed load leaves the formulas as text for the rest of the session. */
+/** Loads the math plugins once. A failed load (offline, or an old tab after a deploy) leaves this reply's formulas
+ * as text; a later mount, 30 s or more after the failure, tries again. */
 export function loadMath(): Promise<MathPlugins | null> {
-  if (mathReady || mathFailed) return Promise.resolve(mathReady);
+  if (mathReady) return Promise.resolve(mathReady);
+  if (!mathLoading && Date.now() - mathFailedAt < MATH_RETRY_MS) return Promise.resolve(null);
   return (mathLoading ??= richLoaders.math().then(
     (p) => (mathReady = p),
     () => {
-      mathFailed = true;
+      mathFailedAt = Date.now();
+      mathLoading = null;
       return null;
     },
   ));
@@ -49,7 +54,7 @@ export function useMath(content: string, on: boolean): MathPlugins | null {
   const wanted = on && hasMath(content);
   const [, loaded] = useState(0);
   useEffect(() => {
-    if (!wanted || mathReady || mathFailed) return;
+    if (!wanted || mathReady) return;
     let live = true;
     void loadMath().then((p) => live && p && loaded((n) => n + 1));
     return () => {
@@ -196,8 +201,14 @@ export function drawDiagram(source: string, theme: Theme): Promise<Diagram | nul
     if (drawn.has(key)) return drawn.get(key) ?? null;
     const id = `kw-diagram-${++seq}`;
     let out: Diagram | null = null;
+    let m: MermaidApi;
     try {
-      const m = await richLoaders.mermaid();
+      m = await richLoaders.mermaid();
+    } catch {
+      // mermaid's code didn't load (offline, or an old tab after a deploy): not remembered, the next mount tries again
+      return null;
+    }
+    try {
       m.initialize(mermaidConfig(theme));
       out = svgImage((await m.render(id, source)).svg, true);
     } catch {

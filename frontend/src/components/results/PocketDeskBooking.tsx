@@ -13,7 +13,7 @@ import { pocketApi } from '../../pocketApi';
 import { parseSpacePath, spacePath } from '../../spaces';
 import { GuestCreature } from './PocketSanta';
 import { HALF, PRIMARY } from './pocketParts';
-import { AllowCard, DESK_FAILED, DESK_SORRY, deskAnswers, deskKey, isAnswered, shortWhen, useDeskAnswers, validDesk, type DeskItem } from './PocketDesk';
+import { AllowCard, DESK_FAILED, DESK_SORRY, DESK_YES, deskAnswers, deskKey, isAnswered, shortWhen, useDeskAnswers, validDesk, type DeskItem } from './PocketDesk';
 import {
   addDays,
   applyFill,
@@ -826,7 +826,9 @@ export const OddAllow: React.FC<{
   actions?: readonly string[] | null;
   /** The guest already holds a confirmed time: no "Book a time" for them. */
   booked?: boolean;
-}> = ({ code, guest, name, reason, quote, bot, host, askedAt, askStart, slots, actions = null, booked = false }) => {
+  /** A plain yes/no request (`ask`/`need` "request"): a one-tap Yes, as on a Guide desk. Never with a named time. */
+  yes?: boolean;
+}> = ({ code, guest, name, reason, quote, bot, host, askedAt, askStart, slots, actions = null, booked = false, yes = false }) => {
   useDeskAnswers();
   const k = deskKey(code, guest);
   const a = deskAnswers.get(k);
@@ -914,6 +916,12 @@ export const OddAllow: React.FC<{
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center" data-allow-actions>
+          {yes && !askStart && (
+            <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_YES)} className={OK_BTN} data-action="yes">
+              <Check size={14} aria-hidden="true" />
+              Yes, that&rsquo;s fine
+            </button>
+          )}
           {canBook && (
             <button type="button" onClick={() => setPicking(true)} className={OK_BTN} data-action="book-for">
               <CalendarClock size={14} aria-hidden="true" />
@@ -1220,6 +1228,7 @@ export const BookingNeedsRow: React.FC<{ item: DeskItem }> = ({ item }) => {
             slots={null}
             actions={item.actions ?? null}
             booked={!!item.booked}
+            yes={item.need === 'request'}
           />
         )}
       </div>
