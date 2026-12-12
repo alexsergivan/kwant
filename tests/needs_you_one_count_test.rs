@@ -4,7 +4,9 @@
 //! and moves a failed hand-off that worked later to Finished with `worked_later` (R4).
 //!
 //! The fixtures follow the shape of the live numbers (100 seen review items from November, one
-//! ask, one failed hand-off whose browser stayed busy), never their contents.
+//! ask, one failed hand-off whose browser stayed busy), never their contents. Since
+//! needs-you-fyi-leaves the older reviews carry a required check: without one they are FYI items,
+//! which leave Needs you and the Older count (needs_you_fyi_leaves_test).
 
 use axum::{
     body::{to_bytes, Body},
@@ -17,7 +19,7 @@ use kwnt::{
     config::Config,
     db::{
         continuity::NewRoutine,
-        missions::{NewTask, TaskChange},
+        missions::{NewCheck, NewTask, TaskChange},
         models::{Kwant, NewMessage},
         questions::QuestionPlace,
         spaces::SpaceId,
@@ -125,6 +127,24 @@ async fn review_task(state: &AppState, owner: &str, title: &str, backs: usize, s
     t.id
 }
 
+/// needs-you-fyi-leaves: a review with a required check has something to decide, so it isn't an
+/// FYI item and stays a review whatever its age.
+async fn required_check(state: &AppState, task: &str) {
+    state
+        .db
+        .add_check(&NewCheck {
+            task_id: task.into(),
+            kind: "command".into(),
+            spec: json!({"command": "cargo test"}),
+            required: true,
+            approved: true,
+            requested_by: "person".into(),
+            approved_by: Some("person".into()),
+        })
+        .await
+        .unwrap();
+}
+
 /// A hand-off from `lead` to `spec` in its own thread that ended `ago` ago with `status`.
 async fn hand_off(state: &AppState, lead: &Kwant, spec: &Kwant, title: &str, status: &str, error: Option<&str>, ago: Duration) -> (String, String) {
     let (thread, d) = state
@@ -208,11 +228,13 @@ async fn a_hundred_old_seen_reviews_one_ask_and_one_failure_need_you_twice() {
     let mut old = Vec::new();
     for n in 0..100 {
         let id = review_task(&state, &spec.id, &format!("Old result {n}"), 0, ("person", None)).await;
+        required_check(&state, &id).await;
         age_review(&state, &id, now - Duration::days(15 + n as i64 % 20)).await;
         old.push(id);
     }
     // Just inside the window, and fresh
     let edge = review_task(&state, &spec.id, "Thirteen days old", 0, ("person", None)).await;
+    required_check(&state, &edge).await;
     age_review(&state, &edge, now - Duration::days(13)).await;
     let q = state
         .db
@@ -275,6 +297,7 @@ async fn decision_a_new_server_counts_the_listed_reviews_not_the_older_ones() {
     let now = Utc::now();
     for n in 0..100 {
         let id = review_task(&state, &spec.id, &format!("Old result {n}"), 0, ("person", None)).await;
+        required_check(&state, &id).await;
         age_review(&state, &id, now - Duration::days(15 + n as i64 % 13)).await;
     }
     for q in ["Sign in to the host?", "Which cover?"] {
