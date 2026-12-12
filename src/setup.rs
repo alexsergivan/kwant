@@ -801,7 +801,10 @@ async fn run_cmd(cmd: &Cmd, log: &(dyn Fn(String) + Send + Sync)) -> Result<(), 
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("couldn't start {}: {e}", cmd.argv[0]))?;
+        .map_err(|e| {
+            let hint = if e.kind() == std::io::ErrorKind::NotFound { format!(". {NOT_FOUND}") } else { String::new() };
+            format!("couldn't start {}: {e}{hint}", cmd.argv[0])
+        })?;
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err("no output pipes".into());
     };
@@ -838,8 +841,36 @@ async fn run_cmd(cmd: &Cmd, log: &(dyn Fn(String) + Send + Sync)) -> Result<(), 
     if status.success() {
         Ok(())
     } else {
-        let tail = last.lock().map(|l| l.last().cloned().unwrap_or_default()).unwrap_or_default();
-        Err(format!("exited with {status}{}", if tail.is_empty() { String::new() } else { format!(" ({tail})") }))
+        let lines = last.lock().map(|l| l.clone()).unwrap_or_default();
+        let tail = lines.last().cloned().unwrap_or_default();
+        let hint = why_failed(status.code(), &lines.join("\n")).map(|h| format!(". {h}")).unwrap_or_default();
+        Err(format!("exited with {status}{}{hint}", if tail.is_empty() { String::new() } else { format!(" ({tail})") }))
+    }
+}
+
+/// Docker is optional: said when it's skipped or can't be installed here (#1674).
+const DOCKER_SKIPPED: &str = " (optional). VM mode won't work without it; Local mode does";
+
+const NOT_FOUND: &str = "A program this step needs isn't installed, or isn't on your PATH";
+
+/// What most likely went wrong, from a failed step's exit code and its last lines, and what to try.
+fn why_failed(code: Option<i32>, tail: &str) -> Option<&'static str> {
+    let t = tail.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    if has(&["no space left"]) {
+        Some("The disk is full. Free some space, then run kwnt setup again")
+    } else if has(&["eacces", "permission denied", "operation not permitted"]) || code == Some(126) {
+        Some("It wasn't allowed to write there. For npm, give it a folder of your own: npm config set prefix ~/.npm-global, \
+              add ~/.npm-global/bin to your PATH, then run kwnt setup again. Don't run kwnt setup with sudo")
+    } else if has(&["curl: (6)", "could not resolve host", "enotfound", "eai_again", "temporary failure in name resolution"]) {
+        Some("The download server's name couldn't be looked up. Check your internet connection, or your DNS")
+    } else if has(&["curl: (7)", "curl: (28)", "curl: (35)", "failed to connect", "econnrefused", "etimedout", "econnreset", "timed out"]) {
+        Some("Couldn't connect to the download server. Check your internet connection; behind a proxy, set HTTPS_PROXY; \
+              a firewall may block it")
+    } else if code == Some(127) || has(&["command not found"]) {
+        Some(NOT_FOUND)
+    } else {
+        None
     }
 }
 
@@ -1029,7 +1060,7 @@ pub async fn run_cli(config: &crate::config::Config, opts: Options) -> i32 {
             }
         }
         if !plan.automatic() {
-            println!("· {}: needs a step only you can do (listed at the end)", item.label());
+            println!("· {}: needs a step only you can do (listed at the end){}", item.label(), if item == ItemId::Docker { DOCKER_SKIPPED } else { "" });
             continue;
         }
         println!("▸ {}: kwant will run", item.label());
@@ -1050,7 +1081,7 @@ pub async fn run_cli(config: &crate::config::Config, opts: Options) -> i32 {
             let mut answer = String::new();
             let _ = std::io::stdin().lock().read_line(&mut answer);
             if matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no") {
-                println!("  skipped");
+                println!("  skipped{}", if item == ItemId::Docker { DOCKER_SKIPPED } else { "" });
                 skipped.push(item);
                 continue;
             }
@@ -1395,6 +1426,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_failed_step_says_what_most_likely_went_wrong() {
+        let net = why_failed(Some(7), "  % Total\ncurl: (7) Failed to connect to claude.ai port 443").unwrap();
+        assert!(net.contains("HTTPS_PROXY") && net.contains("firewall"));
+        assert!(why_failed(Some(6), "curl: (6) Could not resolve host: claude.ai").unwrap().contains("DNS"));
+        assert!(why_failed(Some(1), "npm error code EACCES\nnpm error syscall mkdir").unwrap().contains("npm config set prefix"));
+        assert!(why_failed(Some(127), "bash: line 1: node: command not found").unwrap().contains("PATH"));
+        assert!(why_failed(Some(1), "write error: No space left on device").unwrap().contains("disk is full"));
+        assert_eq!(why_failed(Some(1), "error: something else"), None);
+    }
+
     // Linux and Mac plans with their paths; Windows plans are windows_cli_steps' (tested everywhere)
     #[cfg(unix)]
     #[test]
@@ -1567,6 +1609,13 @@ mod tests {
         let failed = run_cmd(&Cmd::new("x", &["bash", "-c", "set -o pipefail; false | bash"]), &quiet).await;
         assert_eq!(failed, Err("exited with exit status: 1".into()));
         assert_eq!(run_cmd(&Cmd::new("x", &["bash", "-c", "set -o pipefail; true | bash"]), &quiet).await, Ok(()));
+        // A failure says what most likely went wrong (#1667)
+        let failed = run_cmd(&Cmd::new("x", &["bash", "-c", "echo 'curl: (7) Failed to connect to claude.ai port 443' >&2; exit 7"]), &quiet).await;
+        assert!(failed.unwrap_err().contains("HTTPS_PROXY"));
+        let failed = run_cmd(&Cmd::new("x", &["bash", "-c", "exit 127"]), &quiet).await;
+        assert!(failed.unwrap_err().contains("isn't on your PATH"));
+        let failed = run_cmd(&Cmd::new("x", &["kwnt-no-such-program-1667"]), &quiet).await;
+        assert!(failed.unwrap_err().contains("isn't on your PATH"));
     }
 
     // The real Claude step, pointed at a port nothing listens on: curl's own error ends the job,
