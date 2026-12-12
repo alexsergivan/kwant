@@ -138,6 +138,8 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
 
     let addr = format!("{}:{}", config.host, config.port);
     crate::mcp::shell_risk::set_serve_port(config.port);
+    // PROOF ONLY (perf-main-push-base red proof): 100 ms more cold start. Never merge.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
 
     tracing::info!(
