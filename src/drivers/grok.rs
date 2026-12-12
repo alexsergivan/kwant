@@ -500,7 +500,11 @@ allow = ["Bash(*)"]
             Some("Bearer ${KWNT_MCP_GATEWAY_TOKEN}")
         );
         assert_eq!(kwnt["startup_timeout_sec"].as_integer(), Some(415));
-        assert_eq!(kwnt["tool_timeout_sec"].as_integer(), Some(400));
+        // The approval wait and the slowest server's own limit together
+        assert_eq!(
+            kwnt["tool_timeout_sec"].as_integer(),
+            Some((crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + 400) as i64)
+        );
         assert_eq!(
             parsed["shell_environment_policy"]["exclude"]
                 .as_array()
