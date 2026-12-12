@@ -43,22 +43,29 @@ pub struct Criterion {
     pub needs: Option<String>,
 }
 
-/// One evidence item on the task as the contract reads it: its id and its kind.
+/// One evidence item on the task as the contract reads it: its id, its kind, and whether it can
+/// prove a criterion that `needs` its kind (a check's output only when that check passed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnTask {
     pub id: String,
     pub kind: String,
+    pub passed: bool,
 }
 
 impl OnTask {
     pub fn new(id: &str, kind: &str) -> Self {
-        OnTask { id: id.into(), kind: kind.into() }
+        OnTask { id: id.into(), kind: kind.into(), passed: true }
     }
 }
 
-/// The task's evidence as the contract reads it.
+/// The task's evidence as the contract reads it. A `check_output` is `passed` only when kwant's
+/// label says its check passed; a failed, errored or waiting run's output stays on the task but
+/// proves nothing.
 pub fn on_task(evidence: &[Evidence]) -> Vec<OnTask> {
-    evidence.iter().map(|e| OnTask { id: e.id.clone(), kind: e.kind.clone() }).collect()
+    evidence
+        .iter()
+        .map(|e| OnTask { id: e.id.clone(), kind: e.kind.clone(), passed: e.kind != "check_output" || super::checks::output_passed(&e.label) })
+        .collect()
 }
 
 fn round_one() -> i64 {
@@ -445,9 +452,9 @@ pub fn completeness(c: &Contract, evidence_on_task: &[OnTask]) -> (bool, Vec<Str
 }
 
 /// Whether `k` links evidence that is still on the task, and of the kind it `needs` when it has one
-/// (a `note` never proves a criterion that needs `check_output`).
+/// (a `note` never proves a criterion that needs `check_output`, and nor does a failed check's output).
 fn has_evidence(k: &Criterion, evidence_on_task: &[OnTask]) -> bool {
-    k.evidence.iter().any(|e| evidence_on_task.iter().any(|o| &o.id == e && k.needs.as_deref().is_none_or(|n| o.kind == n)))
+    k.evidence.iter().any(|e| evidence_on_task.iter().any(|o| &o.id == e && k.needs.as_deref().is_none_or(|n| o.kind == n && o.passed)))
 }
 
 /// Whether `k` is a claim: `met` with no evidence on the task (of the kind it needs, if any).
@@ -859,6 +866,52 @@ mod tests {
         // needs: note is met by a note
         let (n, _) = apply(Contract::default(), &json!({"criteria": [{"text": "write it down", "needs": "note", "status": "met", "evidence": ["e1"]}]}), Role::Person, &ev()).unwrap();
         assert!(!is_claim(&n.criteria[0], &ev()));
+    }
+
+    #[test]
+    fn a_failed_checks_output_does_not_satisfy_needs_check_output() {
+        use super::super::checks::output_label;
+        let out = |id: &str, status: &str| Evidence {
+            id: id.into(),
+            task_id: "t1".into(),
+            kind: "check_output".into(),
+            label: output_label("command", status),
+            uri: None,
+            path: None,
+            sha256: None,
+            bytes: None,
+            excerpt: None,
+            captured_by: "kwant".into(),
+            run_id: None,
+            captured_at: chrono::Utc::now(),
+        };
+        let c = tests_pass();
+        assert_eq!(c.criteria[0].needs.as_deref(), Some("check_output"));
+        // c2 (no needs) is met by the same output, which is on the task in every case below, so
+        // c1 is the only criterion the check's status can change
+        let (c, _) = apply(c, &json!({"criteria": [{"id": "c1", "status": "met", "evidence": ["e2"]}, {"id": "c2", "status": "met", "evidence": ["e2"]}]}), Role::Owner, &ev()).unwrap();
+        for status in ["failed", "error", "waiting"] {
+            let on = on_task(&[out("e2", status)]);
+            assert_eq!(on, [OnTask { id: "e2".into(), kind: "check_output".into(), passed: false }]);
+            assert!(is_claim(&c.criteria[0], &on), "a {status} check's output can't prove tests pass");
+            assert_eq!(completeness(&c, &on), (false, vec!["c1 met without check_output evidence (a claim)".to_string()]));
+            assert!(pass_blocker(&c, &on).is_some());
+            assert_eq!(view(&c, &on, "owner", chrono::Utc::now())["criteria"][0]["claim"].as_bool(), Some(true));
+        }
+        let on = on_task(&[out("e2", "passed")]);
+        assert!(on[0].passed && !is_claim(&c.criteria[0], &on) && completeness(&c, &on).0 && pass_blocker(&c, &on).is_none());
+        assert_eq!(view(&c, &on, "owner", chrono::Utc::now())["criteria"][0]["claim"].as_bool(), Some(false));
+        // A failed run next to a passed one: the passed one backs it
+        let both = on_task(&[out("e2", "failed"), out("e3", "passed")]);
+        let (c2, _) = apply(c.clone(), &json!({"criteria": [{"id": "c1", "evidence": ["e2", "e3"]}]}), Role::Owner, &both).unwrap();
+        assert!(!is_claim(&c2.criteria[0], &both) && completeness(&c2, &both).0);
+        // Without needs, any linked evidence still counts, a failed check's output included
+        let (n, _) = apply(Contract::default(), &json!({"criteria": [{"text": "ran it", "status": "met", "evidence": ["e2"]}]}), Role::Person, &ev()).unwrap();
+        assert!(!is_claim(&n.criteria[0], &on_task(&[out("e2", "failed")])));
+        // Other kinds are never held to a check's status, whatever their label says
+        let mut note = out("e1", "failed");
+        note.kind = "note".into();
+        assert!(on_task(&[note])[0].passed);
     }
 
     #[test]

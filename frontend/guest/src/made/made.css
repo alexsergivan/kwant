@@ -49,6 +49,21 @@ div.mvote { border-color: transparent; }
 .mbar rect { fill: var(--sky-400); }
 .mopt-row.on .mbar rect { fill: var(--sky-300); }
 
+/* pa12-money: money and people fields, and the money block (balances, who pays whom, marked paid) */
+.mmoney { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mmoney .input { flex: 1; min-width: 0; }
+.mcur { font-size: 15px; font-weight: 700; color: var(--zinc-300); flex: none; }
+.mchips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.mchip { min-height: 44px; padding: 0 12px 0 10px; gap: 8px; max-width: 100%; }
+.mchip > span { overflow-wrap: anywhere; }
+.mtotal { display: grid; gap: 2px; }
+.mb-money .mrow { flex-wrap: wrap; }
+.mb-money .mrow > .err { flex-basis: 100%; }
+.mb-money h3.mlbl { margin: 4px 0 0; }
+.mnet { color: var(--zinc-100); }
+.mnet.gets { color: var(--kw-ok); }
+.mpaid, .mshares { display: grid; gap: 8px; }
+
 /* timer, turn, scores, reveal */
 .mclock { font-size: 44px; line-height: 50px; font-weight: 800; color: var(--zinc-50); letter-spacing: -0.02em; }
 .mclock.run { color: var(--sky-200); }
@@ -135,4 +150,5 @@ html.mtvpage, html.mtvpage body { height: 100%; overflow: hidden; background: va
 .m-screen .mstopped .mstopicon .pi { width: 3vw; height: 3vw; }
 .g.m-screen .mstopped h2 { font-size: 3vw; line-height: 1.25; max-width: 60vw; }
 .g.m-screen .mstopped .lead { font-size: 1.8vw; line-height: 1.35; max-width: 60vw; }
+.m-screen .mb-money .mbal { max-width: 60vw; }
 .g.m-screen .mfailed .gbtn.mretry { min-height: 4.4vw; font-size: 1.8vw; padding: 0 2.4vw; border-radius: 1.2vw; }
