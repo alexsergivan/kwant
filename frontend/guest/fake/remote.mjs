@@ -202,6 +202,8 @@ export class RemoteBox {
       this.used.add(token);
       return { status: 200, body: this.env(), cookie: 'host' };
     }
+    // Like a real box, a pocket's info is public (pocket-telegram's Send in Telegram reads its link from it).
+    if (what === 'info') return { status: 200, body: { api: 'pocket/1', version: 1, viewer: 'anyone', pocket: { code: this.code, kit: 'quiz', title: this.title, state: 'open', opens_at: null, closes_at: null } } };
     if (!signed) return err(401, 'signed_out', 'Open the remote again from the card.');
     if (signed === 'screen') return err(403, 'screen_only', 'This browser is a big screen.');
     if (what === 'host/state') {

@@ -143,7 +143,7 @@ for (const dark of [false, true]) {
   if (span !== 100) problems.push(`${file}: Copy invite spans ${span}% of its row`);
   await p.page.click('[data-santa-card] .sc-tg');
   const sent = await events(p);
-  const want = '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa%3A%20Office%20Secret%20Santa';
+  const want = '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20Office%20Secret%20Santa!%20It%20opens%20right%20in%20Telegram%2C%20no%20sign-up.';
   expectEvents(`${file} send`, sent, [['web_app_open_tg_link', { path_full: want }]]);
   if (JSON.stringify(sent).includes('host')) problems.push(`${file}: the organizer link went to Telegram`);
   // Keyboard: Tab reaches Send in Telegram.

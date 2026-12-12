@@ -3,12 +3,13 @@
 // `gather`; the quiz and Santa screens are untouched. Plain DOM, no framework; text goes in as text only. Every number
 // shown comes from the server; this page only formats it ("1st", "Dec 12").
 import { Api, Env, Fail, Live } from '../api';
+import type { Tg } from '../tg/launch';
 import { AVATARS, creature, fmt, h, icon, Kid } from '../dom';
 import { clock, day } from '../app';
 import { cap, PinInput, pinCopy, Problem } from '../santa/pin';
 import { Ballots, Store } from './ballot';
 import { gaIcon, tally } from './look';
-import { Answer, FOOD_LABELS, gatherFrom, GatherView, move, nth, Screen, screenOf, Slot, Votes, whoSees } from './view';
+import { Answer, Face, FOOD_LABELS, gatherFrom, GatherView, move, nth, Screen, screenOf, Slot, Votes, whoSees } from './view';
 
 const TOAST_MS = 4000;
 const INFO_MS = 10_000;
@@ -27,7 +28,15 @@ export type GatherEnv = Env & {
   store?: Store | null;
   /** crypto.getRandomValues, for the ballot token. */
   random?: (b: Uint8Array) => Uint8Array;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
 };
+
+/** pocket-telegram: the invite's first sentence for each of Gather's faces (Mira's design check, fix 4); the Sender adds TG_TAIL. */
+export function gatherInvite(face: Face, title?: string): string {
+  const t = title?.trim();
+  return face === 'vote' ? (t ? `Vote in ${t}!` : 'Cast your vote!') : face === 'signup' ? `Pick a slot${t ? ` in ${t}` : ''}!` : `Are you coming${t ? ` to ${t}` : ''}?`;
+}
 
 /** "Dec 4" (en-US), "4 Dec" (en-GB): a calendar day in UTC, in the phone's locale, like ../app.ts `day`. */
 export function shortDay(iso: string): string {
@@ -150,6 +159,8 @@ export class GatherApp {
 
   constructor(root: HTMLElement, private env: GatherEnv, readonly code: string) {
     this.root = root;
+    // pocket-telegram: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name) this.jd.name = env.tg.name;
     this.ballots = new Ballots(env.store, code, env.random ?? ((b) => globalThis.crypto.getRandomValues(b)));
     this.api = new Api<GatherView>(env, code, gatherFrom);
     this.live = new Live<GatherView>(env, this.api, {
@@ -367,7 +378,9 @@ export class GatherApp {
     const sel = k && typeof active?.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
     const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
     const face = this.view?.facts.face ?? 'rsvp';
-    const page = h('main', { class: `g ga f-${face} s-${scr}`, 'data-screen': scr, 'data-face': face }, this.bar(scr), this.body(scr), this.madeWith());
+    // pocket-telegram: once this guest has answered, inside Telegram they can ask friends with one tap.
+    const tgSend = ['in', 'waiting', 'moved', 'voted'].includes(scr) && this.env.tg ? this.env.tg.send(gatherInvite(face, this.view?.title), { label: 'Invite friends' }) : null;
+    const page = h('main', { class: `g ga f-${face} s-${scr}`, 'data-screen': scr, 'data-face': face }, this.bar(scr), this.body(scr), tgSend, this.madeWith());
     this.root.replaceChildren(page);
     if (k) {
       const el = this.root.querySelector<HTMLInputElement>(`[data-k="${k}"]`);

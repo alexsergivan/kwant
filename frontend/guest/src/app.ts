@@ -1,4 +1,5 @@
 // The guest page: every phone screen in pa0a/design.md sections 2 and 3. Plain DOM, no framework.
+import type { Tg } from './tg/launch';
 import { Api, Env, Live } from './api';
 import { AVATARS, add, creature, fmt, h, icon, Kid, quizmaster } from './dom';
 import { CREATURE_NAMES } from './art';
@@ -99,8 +100,10 @@ export class GuestApp {
   /** Before joining there is no socket (pa1's ws needs a seat): the join screen re-reads `info` every 10 s. */
   private infoTimer = 0;
 
-  constructor(root: HTMLElement, private env: Env & { now: () => number; setInterval: (f: () => void, ms: number) => number; clearInterval: (id: number) => void }, code: string) {
+  constructor(root: HTMLElement, private env: Env & { now: () => number; setInterval: (f: () => void, ms: number) => number; clearInterval: (id: number) => void; tg?: Tg }, code: string) {
     this.root = root;
+    // pocket-telegram: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name) this.draft.name = env.tg.name;
     this.api = new Api(env, code);
     this.live = new Live(env, this.api, {
       view: (v) => this.show(v),
@@ -331,7 +334,9 @@ export class GuestApp {
       scr = !v.me && ['join', 'lobby', 'question'].includes(v.phase) ? 'join' : v.phase === 'join' || (v.phase === 'full' && v.me) ? 'lobby' : v.phase;
       kids[0] = this.screen(v);
     }
-    const page = h('main', { class: `g s-${scr}`, 'data-screen': scr }, this.bar(scr), ...kids, this.madeWith(scr));
+    // pocket-telegram: seated and waiting in the lobby, a guest inside Telegram can bring friends with one tap.
+    const tgSend = scr === 'lobby' && v?.me && this.env.tg ? this.env.tg.send(`Play along in ${v.title || 'our quiz'}!`, { label: 'Invite friends' }) : null;
+    const page = h('main', { class: `g s-${scr}`, 'data-screen': scr }, this.bar(scr), ...kids, tgSend, this.madeWith(scr));
     this.root.replaceChildren(page);
     const focus = this.root.querySelector<HTMLElement>('[data-autofocus]');
     focus?.focus({ preventScroll: true });
