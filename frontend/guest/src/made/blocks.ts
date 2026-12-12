@@ -31,6 +31,8 @@ export interface Ctx {
 const plural = (n: number, noun: [string, string]): string => `${n.toLocaleString(undefined)} ${n === 1 ? noun[0] : noun[1]}`;
 const shown = (x: Value | undefined): string => (x === undefined ? '' : typeof x === 'boolean' ? (x ? 'Yes' : 'No') : String(x));
 const can = (c: Ctx, action: string) => c.surface === 'remote' && c.v.can.includes(action);
+/** A cost's client_id, as desk/outbox.ts clientId (copied so the made chunk doesn't share a chunk with the desk). */
+const clientId = (now: number): string => `c${now.toString(36)}${Math.floor(Math.random() * 36 ** 6).toString(36).padStart(6, '0')}`;
 
 async function run(c: Ctx, key: string, name: string, body: Record<string, unknown>, after?: () => void, place?: (err: string) => boolean): Promise<void> {
   if (c.ui.busy.has(key)) return;
@@ -155,9 +157,13 @@ function form(c: Ctx, b: Extract<Block, { type: 'form' }>, i: number): HTMLEleme
       c.ui.errors.set(key, 'Fill in at least one box first.');
       return c.ui.redraw();
     }
-    // split_add takes the cost's fields at the top, and the guest who adds a cost is the one who paid it.
-    const body = b.action === 'split_add' ? { ...vals, ...(c.v.me ? { paid_by: c.v.me } : {}) } : { collection: b.into, values: vals };
-    void run(c, key, b.action, body, () => b.fields.forEach((f) => c.ui.drafts.delete(`${key}-${f.name}`)), (err) => {
+    // split_add takes the cost's fields at the top, and the guest who adds a cost is the one who paid it. One client_id
+    // per cost draft, kept while a send fails (the box stores it only with an added cost), so a resend after a dropped
+    // connection or a second tap is the same cost to money.rs, not another one. It goes with the drafts on success.
+    const cid = `${key}-client_id`;
+    if (b.action === 'split_add' && !c.ui.drafts.has(cid)) c.ui.drafts.set(cid, clientId(Date.now()));
+    const body = b.action === 'split_add' ? { ...vals, ...(c.v.me ? { paid_by: c.v.me } : {}), client_id: c.ui.drafts.get(cid) } : { collection: b.into, values: vals };
+    void run(c, key, b.action, body, () => [...b.fields.map((f) => `${key}-${f.name}`), cid].forEach((k) => c.ui.drafts.delete(k)), (err) => {
       // The box's line names its field ("amount: ..."): it goes under that field if the field draws its own line
       // (money and people), else under the form as the box wrote it ("title: ...").
       const f = b.fields.find((x) => (x.type === 'money' || x.type === 'people') && err.startsWith(`${x.name}: `));

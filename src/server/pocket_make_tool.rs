@@ -188,7 +188,7 @@ and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the
 or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
   split {\"collection\": c}: shared costs. Usually remix the split kit instead; use this only inside a bigger custom app. c has write \
 server, read everyone and the fields \"amount\" (money), \"paid_by\" (people, max 1), \"split\" (people) and optionally \"what\" (text). \
-Guests send split_add {amount, split, paid_by?, what?, id?}, settle {from, to, cents} and undo_paid {payment_id} (whoever marked a \
+Guests send split_add {amount, split, paid_by?, what?, id?, client_id?}, settle {from, to, cents} and undo_paid {payment_id} (whoever marked a \
 payment, or the host, takes it back; s.view.money.payments[i].mine is true where this viewer may); kwant works out every share, balance and \
 who pays whom (s.view.money), and nobody pays through kwant.
 - secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec. \
