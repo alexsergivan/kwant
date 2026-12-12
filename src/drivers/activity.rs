@@ -1105,6 +1105,14 @@ pub fn is_shell_tool(name: &str) -> bool {
     )
 }
 
+/// Whether `name` is a tool that edits or writes a file (`Edit`, `MultiEdit`, `Write`,
+/// `apply_patch`, `NotebookEdit`, `mcp__x__write_file`), ignoring an `mcp__server__` prefix and
+/// case: [`FileTool`]'s edits and writes. The delivery check reads it (one-ask-one-reply: only a
+/// turn that changed something is asked for a link).
+pub fn changes_files(name: &str) -> bool {
+    matches!(FileTool::of(&tool_part(name).to_ascii_lowercase()), Some(FileTool::Edit | FileTool::Write))
+}
+
 /// The tools whose argument is the bot's own words (a search pattern, a web query, a helper's
 /// brief), by kind. The one list of them: [`summarize`] titles them with the words ("Searching the
 /// web for “…”"), and the desktop island shows only the kind ([`island_kind_title`]).
