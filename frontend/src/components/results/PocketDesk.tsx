@@ -1316,6 +1316,7 @@ const Conversation: React.FC<{ code: string; d: DeskInfo; guestId: string; onBac
             slots={booking.slots}
             actions={d.actions ?? null}
             booked={holdingOf(booking.slots, guestId)?.state === 'confirmed'}
+            yes={fromList?.ask === 'request'}
           />
         ) : guest && (waiting || (a && a.phase !== 'sent' && isAnswered(a))) ? (
           <AllowCard code={code} guest={guestId} name={guest.name} reason={guest.handoff_reason ?? `${d.bot.name} asked you to reply`} quote={lastGuestWords(conv)} bot={d.bot.name} askedAt={handoffAt} yes={fromList?.ask === 'request'} />

@@ -58,7 +58,7 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::ToolCallCompleted { .. }
         | E::Activity { .. } => Vec::new(),
         // Never broadcast: the turn's stall watchdog and spend meter take them
-        E::Progress | E::UsageSoFar { .. } | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
+        E::Progress | E::UsageSoFar { .. } | E::UsageDetail(_) | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
         E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } => vec![Owner::Approval(id.clone())],
         E::TurnComplete { kwant_id, .. } => contexts([kwant_id]),
         E::TurnStarted { kwant_id, context_id, thread_id, .. }
@@ -67,6 +67,7 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::TurnRunsOn { kwant_id, context_id, thread_id, .. } => {
             contexts([context_id, thread_id, &Some(kwant_id.clone())])
         }
+        E::TurnLive(l) => contexts([&l.context_id, &l.thread_id, &Some(l.kwant_id.clone())]),
         E::ThreadUpdated { thread } => fields(thread, &["kwant_id", "id"], Owner::Context),
         E::DelegationUpdated { delegation } => fields(
             delegation,
@@ -249,6 +250,7 @@ mod tests {
             E::WaitingForRoom { reason: s("vm_busy"), position: 1, slots: 2 },
             E::RoomTaken,
             E::UsageSoFar { fresh: 1 },
+            E::UsageDetail(Box::default()),
             E::ApprovalRequired { id: s("a"), tool_name: s("x"), details: json!({}) },
             E::ApprovalWithdrawn { id: s("a"), answered_via: None, outcome: None },
             E::TurnComplete { tokens: 1, duration_ms: 1, kwant_id: Some(s("k")), profile_id: None },
@@ -267,6 +269,12 @@ mod tests {
                 tier: Some(s("balanced")),
                 picked_by: s("laya"),
             },
+            E::TurnLive(Box::new(crate::drivers::events::TurnLive {
+                kwant_id: s("k"),
+                turn_id: s("x"),
+                context_id: Some(s("c")),
+                ..Default::default()
+            })),
             E::ThreadUpdated { thread: json!({"id": "th", "kwant_id": "k"}) },
             E::DelegationUpdated { delegation: json!({"id": "d", "lead_kwant_id": "k", "thread_id": "th"}) },
             E::MessageAdded { message: json!({"id": "m", "channel_id": "c"}) },
@@ -381,6 +389,7 @@ mod tests {
                 | E::WaitingForRoom { .. }
                 | E::RoomTaken
                 | E::UsageSoFar { .. }
+                | E::UsageDetail(_)
                 | E::ApprovalRequired { .. }
                 | E::ApprovalWithdrawn { .. }
                 | E::TurnComplete { .. }
@@ -388,6 +397,7 @@ mod tests {
                 | E::TurnEnded { .. }
                 | E::TurnQueued { .. }
                 | E::TurnRunsOn { .. }
+                | E::TurnLive(_)
                 | E::ThreadUpdated { .. }
                 | E::DelegationUpdated { .. }
                 | E::MessageAdded { .. }
@@ -446,7 +456,7 @@ mod tests {
     #[test]
     fn every_event_is_placed_in_a_space_or_is_global() {
         // Only ever sent inside a turn; bare, they are dropped from scoped streams on purpose
-        let turn_only = ["TextDelta", "ThinkingDelta", "ToolCallPending", "ToolCallCompleted", "Progress", "WaitingForRoom", "RoomTaken", "UsageSoFar", "activity"];
+        let turn_only = ["TextDelta", "ThinkingDelta", "ToolCallPending", "ToolCallCompleted", "Progress", "WaitingForRoom", "RoomTaken", "UsageSoFar", "UsageDetail", "activity"];
         for e in samples() {
             let t = wire_type(&e);
             if turn_only.contains(&t.as_str()) && !matches!(e, RuntimeEvent::Scoped { .. }) {
@@ -478,6 +488,17 @@ mod tests {
                 picked_by: s("fallback"),
             };
             assert_eq!(owners(&runs_on), owners(&started));
+            let live = RuntimeEvent::TurnLive(Box::new(crate::drivers::events::TurnLive {
+                kwant_id: s("k"),
+                turn_id: s("t"),
+                context_id: Some(s("c")),
+                thread_id: match &started {
+                    RuntimeEvent::TurnStarted { thread_id, .. } => thread_id.clone(),
+                    _ => None,
+                },
+                ..Default::default()
+            }));
+            assert_eq!(owners(&live), owners(&started), "turn_usage is placed like turn_started");
         }
     }
 

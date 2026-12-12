@@ -125,6 +125,8 @@ struct St {
     host_seat: Option<String>,
     members: Vec<Member>,
     costs: Vec<Cost>,
+    /// (client_id, added_by) of deleted costs, newest last and at most [`MAX_COSTS`], so a late resend can't bring one back.
+    deleted_client_ids: Vec<(String, String)>,
     payments: Vec<Payment>,
     locked_at: Option<DateTime<Utc>>,
     last_change: Option<DateTime<Utc>>,
@@ -581,9 +583,11 @@ impl St {
             Some(_) => return Err(bad(format!("client_id is 1 to {CLIENT_ID_MAX} characters."))),
         };
         let tag = actor.tag();
-        // The same cost sent again (the page resends after the computer slept): already there
-        if client_id.is_some() && self.costs.iter().any(|c| c.client_id == client_id && c.added_by == tag) {
-            return Ok(());
+        // The same cost sent again (the page resends after the computer slept): already there, or deleted since
+        if let Some(cid) = &client_id {
+            if self.costs.iter().any(|c| c.client_id == client_id && c.added_by == tag) || self.deleted_client_ids.iter().any(|(d, by)| d == cid && *by == tag) {
+                return Ok(());
+            }
         }
         if self.costs.len() >= MAX_COSTS {
             return Err(coded(409, "too_many_costs", format!("This trip has {MAX_COSTS} costs, the most it can hold.")));
@@ -635,6 +639,12 @@ impl St {
     fn delete_cost(&mut self, body: &Value, actor: &Actor, now: DateTime<Utc>) -> Result<(), KitError> {
         let i = self.cost_for_change(body, actor)?;
         let c = self.costs.remove(i);
+        if let Some(cid) = &c.client_id {
+            if self.deleted_client_ids.len() >= MAX_COSTS {
+                self.deleted_client_ids.remove(0);
+            }
+            self.deleted_client_ids.push((cid.clone(), c.added_by.clone()));
+        }
         let who = self.name_of(&actor.tag());
         let text = format!("{who} deleted \"{}\"", c.what);
         for m in c.split.iter().filter(|m| actor.me.as_deref() != Some(m.as_str())) {
@@ -1326,6 +1336,44 @@ mod tests {
         assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", body), Ok(()));
         let c = load(&state).costs.last().cloned().unwrap();
         assert_eq!((c.cents, c.split.clone(), c.added_by.as_str(), c.rev), (450, vec!["m2".to_string(), "m3".to_string()], "m2", 1));
+    }
+
+    #[test]
+    fn a_deleted_cost_stays_deleted_when_its_add_is_sent_again() {
+        let (spec, mut state, ps) = joined();
+        let ana = guest("p2");
+        let add = |cid: &str| json!({"client_id": cid, "what": "Tram 28", "amount": "31.80", "paid_by": "m2", "split": ["m2", "m3", "m4"]});
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a1")), Ok(()));
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "delete_cost", json!({"id": "c1"})), Ok(()));
+        // Ana's phone was offline and sends its queued add again: nothing comes back
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a1")), Ok(()), "the deleted cost's client_id again");
+        assert_eq!(load(&state).costs.len(), 0);
+        // A new client_id after the delete is a new cost
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a2")), Ok(()));
+        assert_eq!(load(&state).costs.len(), 1);
+        // Another guest's same client_id is still their own cost
+        assert_eq!(act(&spec, &ps, &mut state, &guest("p3"), "add_cost", add("a1")), Ok(()));
+        assert_eq!(load(&state).costs.len(), 2);
+        // The host deleting Ana's cost counts too: her resend doesn't bring it back
+        assert_eq!(act(&spec, &ps, &mut state, &Viewer::Host, "delete_cost", json!({"id": "c2"})), Ok(()));
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a2")), Ok(()));
+        assert_eq!(load(&state).costs.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c3"]);
+        // Deleted client_ids stay on the server: no view shows them
+        for who in [&Viewer::Host, &ana] {
+            let v = view(&spec, &ps, &state, who).to_string();
+            assert!(!v.contains("deleted_client_ids") && !v.contains("\"a1\"") && !v.contains("\"a2\""), "{v}");
+        }
+        // At most MAX_COSTS are kept, oldest dropped first: after MAX_COSTS more deletes, a2 can be added again
+        for i in 0..MAX_COSTS {
+            assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add(&format!("d{i}"))), Ok(()));
+            let id = load(&state).costs.iter().find(|c| c.client_id.as_deref() == Some(format!("d{i}").as_str())).map(|c| c.id.clone()).unwrap();
+            assert_eq!(act(&spec, &ps, &mut state, &ana, "delete_cost", json!({"id": id})), Ok(()));
+        }
+        let before = load(&state).costs.len();
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add(&format!("d{}", MAX_COSTS - 1))), Ok(()));
+        assert_eq!(load(&state).costs.len(), before, "the newest deleted client_id is still kept");
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a2")), Ok(()));
+        assert_eq!(load(&state).costs.len(), before + 1, "the oldest one was dropped");
     }
 
     #[test]
