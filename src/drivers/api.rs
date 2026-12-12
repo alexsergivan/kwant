@@ -166,6 +166,47 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// What the bare "claude" routing id runs on the Anthropic API.
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
 
+/// Anthropic models that take `output_config.effort` at every level kwant names (low, medium,
+/// high, xhigh, max). Claude Opus 4.6 and Sonnet 4.6 take low, medium, high and max but answer
+/// `xhigh` with a 400; Opus 4.5 takes only low, medium and high; Haiku 4.5 and Sonnet 4.5 have no
+/// effort at all. Those keep getting the body without the field, as before.
+const EFFORT_MODELS: [&str; 7] =
+    ["claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-fable-", "claude-mythos-"];
+
+/// The effort to send an Anthropic `model` (harness-audit-1, H4): kwant picks one per turn and
+/// shows it ("[Effort: high]"), but sent none, so every turn ran at the model's own default
+/// (`medium` on Claude Opus 5.5). `None` for a model without the field or a word that isn't a level.
+fn anthropic_effort<'a>(model: &str, effort: &'a str) -> Option<&'a str> {
+    let level = ["low", "medium", "high", "xhigh", "max"].contains(&effort);
+    (level && EFFORT_MODELS.iter().any(|m| model.starts_with(m))).then_some(effort)
+}
+
+/// Adds the turn's effort to an Anthropic body, for the model the body names (see [`anthropic_effort`]).
+fn with_effort(mut body: Value, effort: &str) -> Value {
+    let model = body["model"].as_str().unwrap_or_default().to_string();
+    if let Some(level) = anthropic_effort(&model, effort) {
+        body["output_config"] = json!({"effort": level});
+    }
+    body
+}
+
+/// Said under a reply the provider stopped at the turn's output limit (harness-audit-1, H4): the
+/// thinking counts toward that limit on Claude models whose thinking is always on, so a reply
+/// can stop mid-sentence, and without a mark it read as the whole answer.
+const CUT_OFF_NOTE: &str = "(Cut off: this reply reached its output limit of ";
+
+/// Why the provider stopped a reply that has no tool calls, as a line for the person: the output
+/// limit (Anthropic `max_tokens`, OpenAI-style `length`) or a refusal. `None` when it just finished.
+fn stop_note(reply: &Value, max_tokens: i64) -> Option<String> {
+    let anthropic = reply["stop_reason"].as_str();
+    let openai = reply["choices"][0]["finish_reason"].as_str();
+    match anthropic.or(openai) {
+        Some("max_tokens" | "length") => Some(format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")),
+        Some("refusal") => Some("(The model declined to answer this request.)".into()),
+        _ => None,
+    }
+}
+
 fn is_anthropic(url: &str) -> bool {
     url.ends_with("/v1/messages")
 }
@@ -1215,6 +1256,8 @@ struct ChatRequest<'a> {
     ollama: bool,
     temperature: f64,
     max_tokens: i64,
+    /// The turn's effort word (low, medium, high …); sent to Anthropic models that take it.
+    effort: &'a str,
     /// Model calls allowed this turn; each round of MCP tool calls costs one.
     max_calls: usize,
     /// The turn's own prompt: tools it names are sent in full (see [`tool_menu`]).
@@ -1620,7 +1663,7 @@ impl ApiDriver {
         let mut tokens = 0usize;
         if request.stream && tools.is_empty() {
             let mut body = if is_anthropic(request.url) {
-                anthropic_body(request.model, &messages, request.max_tokens)
+                with_effort(anthropic_body(request.model, &messages, request.max_tokens), request.effort)
             } else {
                 json!({
                     "model": request.model,
@@ -1645,7 +1688,7 @@ impl ApiDriver {
                 tracing::info!("API turn: trimmed {trimmed} older tool results ({saved} bytes) before model call {}", round + 1);
             }
             let body = if is_anthropic(request.url) {
-                let mut body = anthropic_body(request.model, &messages, request.max_tokens);
+                let mut body = with_effort(anthropic_body(request.model, &messages, request.max_tokens), request.effort);
                 if !tools.is_empty() {
                     body["tools"] = json!(anthropic_tools(tools));
                 }
@@ -1695,11 +1738,14 @@ impl ApiDriver {
             let calls = reply_tool_calls(&reply);
 
             let (Some(calls), Some(session)) = (calls, session) else {
-                return Ok((
-                    content.unwrap_or_else(|| "No response content".into()),
-                    tokens,
-                    false,
-                ));
+                let text = match stop_note(&reply, request.max_tokens) {
+                    Some(note) => match content.filter(|c| !c.trim().is_empty()) {
+                        Some(c) => format!("{c}\n\n{note}"),
+                        None => note,
+                    },
+                    None => content.unwrap_or_else(|| "No response content".into()),
+                };
+                return Ok((text, tokens, false));
             };
             if round + 1 == max_calls {
                 let note = format!("{CALL_CAP_NOTE}{max_calls} model calls for MCP tools this turn.)");
@@ -1861,6 +1907,7 @@ impl Driver for ApiDriver {
                 ollama: ollama_engine,
                 temperature: input.kwant.temperature,
                 max_tokens,
+                effort,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
                 prompt: &input.prompt,
                 stream: custom,
@@ -2216,6 +2263,7 @@ mod tests {
             ollama: false,
             temperature: 0.7,
             max_tokens: 100,
+            effort: "medium",
             max_calls: 1,
             prompt: "",
             stream: false,
@@ -2223,6 +2271,82 @@ mod tests {
             turn_usage: Default::default(),
             tally: Default::default(),
         }
+    }
+
+    /// harness-audit-1: the effort kwant shows is the effort it sends, to the models that take it.
+    #[test]
+    fn anthropic_effort_is_sent_only_to_models_that_take_every_level() {
+        for model in ["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-7", "claude-fable-5-2"] {
+            for level in ["low", "medium", "high", "xhigh", "max"] {
+                assert_eq!(anthropic_effort(model, level), Some(level), "{model} {level}");
+            }
+        }
+        // No effort field, or a shorter ladder: the body stays as it was
+        for model in ["claude-haiku-4-5", "claude-opus-4-6", "claude-sonnet-4-6", "claude-3-5-sonnet-latest", "claude"] {
+            assert_eq!(anthropic_effort(model, "high"), None, "{model}");
+        }
+        // A word that isn't a level is never sent
+        for word in ["", "deep", "HIGH", "medium "] {
+            assert_eq!(anthropic_effort("claude-opus-5-5", word), None, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn with_effort_reads_the_model_the_body_names() {
+        let body = with_effort(anthropic_body("claude", &[json!({"role": "user", "content": "hi"})], 100), "high");
+        assert_eq!(body["model"], DEFAULT_CLAUDE_MODEL);
+        assert_eq!(body["output_config"], json!({"effort": "high"}));
+        let old = with_effort(anthropic_body("claude-haiku-4-5", &[json!({"role": "user", "content": "hi"})], 100), "low");
+        assert!(old.get("output_config").is_none(), "{old}");
+        // Nothing else in the body moves: the cache breakpoints stay where they were
+        let plain = anthropic_body("claude-opus-5-5", &[json!({"role": "system", "content": "s"}), json!({"role": "user", "content": "hi"})], 100);
+        let mut sent = with_effort(plain.clone(), "medium");
+        sent.as_object_mut().unwrap().remove("output_config");
+        assert_eq!(sent, plain);
+    }
+
+    #[tokio::test]
+    async fn an_anthropic_turn_sends_its_effort() {
+        let reply = json!({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {"input_tokens": 5, "output_tokens": 2}});
+        let (url, seen) = mock(200, reply).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+        let (tx, _rx) = mpsc::channel(8);
+        let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+        let mut req = request(&url, "sk-ant-test-key");
+        req.effort = "high";
+        let (text, _, _) = driver.chat_loop(&req, vec![json!({"role": "user", "content": "hi"})], None, &caller, &tx).await.unwrap();
+        assert_eq!(text, "ok", "a reply that just finished gets no note");
+        let body = seen.lock().unwrap()[0].1.clone();
+        assert_eq!(body["output_config"], json!({"effort": "high"}));
+    }
+
+    /// harness-audit-1: a reply stopped at the output limit, or refused, says so instead of
+    /// reading as the whole answer (or as "No response content").
+    #[tokio::test]
+    async fn a_reply_cut_at_the_output_limit_says_so() {
+        let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
+        let cases = [
+            (json!({"content": [{"type": "text", "text": "The first half"}], "stop_reason": "max_tokens"}), "The first half\n\n(Cut off: this reply reached its output limit of 100 tokens before it finished.)"),
+            (json!({"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"}), "(Cut off: this reply reached its output limit of 100 tokens before it finished.)"),
+            (json!({"content": [], "stop_reason": "refusal"}), "(The model declined to answer this request.)"),
+            (json!({"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}), "Done."),
+        ];
+        for (reply, want) in cases {
+            let (url, _) = mock(200, reply).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (tx, _rx) = mpsc::channel(8);
+            let (text, _, _) =
+                driver.chat_loop(&request(&url, "sk-ant-test-key"), vec![json!({"role": "user", "content": "hi"})], None, &caller, &tx).await.unwrap();
+            assert_eq!(text, want);
+        }
+    }
+
+    #[test]
+    fn an_openai_style_length_stop_counts_as_cut_off() {
+        let reply = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "length"}]});
+        assert_eq!(stop_note(&reply, 512).as_deref(), Some("(Cut off: this reply reached its output limit of 512 tokens before it finished.)"));
+        let done = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "stop"}]});
+        assert_eq!(stop_note(&done, 512), None);
     }
 
     #[tokio::test]
