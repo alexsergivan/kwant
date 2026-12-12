@@ -108,6 +108,12 @@ pub fn kwnt_path_allowed(path: &str) -> bool {
 #[cfg(unix)]
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest the Anthropic leg may go without a byte: a stalled model stream gives up after 10 minutes.
+const UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(600);
+/// Longest kwnt's MCP leg may go without a byte: kwnt answers a gateway `tools/call` only when the
+/// tool is done, after its approval card and a run of up to the 30-minute server limit, plus a minute.
+const KWNT_READ_TIMEOUT: Duration =
+    Duration::from_secs(crate::mcp::MAX_TIMEOUT_SECS as u64 + crate::mcp::APPROVAL_TIMEOUT_SECS + 60);
 /// Open connections one bot's socket serves at once; more are closed straight away.
 pub const MAX_CONNECTIONS: usize = 64;
 
@@ -364,7 +370,10 @@ struct Listener {
 
 pub struct Broker {
     cfg: BrokerConfig,
+    /// The Anthropic leg and the sign-in refresh ([`UPSTREAM_READ_TIMEOUT`]).
     client: reqwest::Client,
+    /// kwnt's MCP leg ([`KWNT_READ_TIMEOUT`]).
+    kwnt_client: reqwest::Client,
     turns: StdMutex<HashMap<String, Arc<TurnEntry>>>,
     listeners: tokio::sync::Mutex<HashMap<String, Listener>>,
     refresh_locks: StdMutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
@@ -384,16 +393,24 @@ const DROP_RESPONSE: &[&str] = &[
 
 impl Broker {
     pub fn new(cfg: BrokerConfig) -> Arc<Self> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(600))
-            .no_proxy()
-            .build()
-            .unwrap_or_default();
+        Self::with_read_timeouts(cfg, UPSTREAM_READ_TIMEOUT, KWNT_READ_TIMEOUT)
+    }
+
+    /// [`Broker::new`] with the two legs' idle limits given (tests use short ones).
+    fn with_read_timeouts(cfg: BrokerConfig, upstream: Duration, kwnt: Duration) -> Arc<Self> {
+        let client = |read: Duration| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(30))
+                .read_timeout(read)
+                .no_proxy()
+                .build()
+                .unwrap_or_default()
+        };
         Arc::new(Self {
             cfg,
-            client,
+            client: client(upstream),
+            kwnt_client: client(kwnt),
             turns: StdMutex::new(HashMap::new()),
             listeners: tokio::sync::Mutex::new(HashMap::new()),
             refresh_locks: StdMutex::new(HashMap::new()),
@@ -624,7 +641,7 @@ impl Broker {
             }
         }
         let resp = self
-            .client
+            .kwnt_client
             .request(parts.method.clone(), &url)
             .headers(headers)
             .body(body)
