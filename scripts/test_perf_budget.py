@@ -197,6 +197,17 @@ class ShippedFiles(unittest.TestCase):
         self.assertLessEqual(data["limits"]["idle_rss_mb"], 132)
         self.assertLessEqual(data["limits"]["after_reply_rss_mb"], 132)
 
+    def test_debug_cold_start_fits_the_slowest_runner_class_and_still_blocks(self):
+        # fresh-machine-cold-headroom (Dec 12): the slowest CPU class (AMD EPYC 7763) had medians up to 1.04 s with no code
+        # change, so the limit is 1.04 x 1.15 rounded = 1.2 s. It stays blocking, and isn't raised further as a fix.
+        data = json.loads((ROOT / "scripts" / "perf_budget.json").read_text())
+        self.assertIn("cold_start_s", pb.blocking_of(data))
+        self.assertEqual(data["limits"]["cold_start_s"], 1.2)
+        rows = pb.judge({"cold_start_s": 1.04}, data["limits"], blocking=pb.blocking_of(data))
+        self.assertEqual(status(rows, "cold_start_s"), "PASS")
+        rows = pb.judge({"cold_start_s": 1.21}, data["limits"], blocking=pb.blocking_of(data))
+        self.assertEqual(status(rows, "cold_start_s"), "FAIL")
+
 
 class Blocking(unittest.TestCase):
     """Only a FAIL in a blocking measure exits 1; over the limit elsewhere is WARN."""
