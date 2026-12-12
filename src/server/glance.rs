@@ -1712,11 +1712,12 @@ mod tests {
     fn more_ship_tools_in_free_text_need_the_full_card() {
         let rows = n1_ship_command_rows();
         assert_eq!(rows.len(), 38);
-        // Every word on both lists has a row (the 22u rows cover the older words)
+        // Every word on both lists has a row (the 22u rows cover the older words, the n2 rows pm2/playbook)
         let old = ship_command_rows();
+        let n2 = n2_ship_command_rows();
         for t in SHIP_TOOL_WORDS.iter().chain(SHIP_TOOL_VERB_WORDS) {
             let has = |r: &&str| words(r).iter().any(|w| w == t);
-            assert!(rows.iter().any(has) || old.iter().any(has), "no row for {t}");
+            assert!(rows.iter().any(has) || old.iter().any(has) || n2.iter().any(has), "no row for {t}");
         }
         let keys = ["text", "message", "value", "content", "prompt", "body", "note", "title"];
         for cmd in &rows {
@@ -1732,6 +1733,68 @@ mod tests {
         // Case and camelCase don't matter, as for docker and make
         for t in ["FLYCTL DEPLOY", "Poetry Publish", "gemPush", "sam_deploy", "GCLOUD run deploy"] {
             assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), Some(PUSHES), "{t}");
+        }
+    }
+
+    /// ship-tool-words-n2 (Juno's n1 impl.md "Seen, not fixed"): `pm2 deploy <env>` and
+    /// `ansible-playbook deploy.yml`, whose names were on neither list after ship-tool-words-n1.
+    fn n2_ship_command_rows() -> Vec<&'static str> {
+        vec![
+            "pm2 deploy production",
+            "pm2 deploy ecosystem.config.js production",
+            "PM2 Deploy Production",
+            "please pm2 deploy production for me",
+            "ansible-playbook deploy.yml",
+            "ANSIBLE-PLAYBOOK deploy.yml --limit web",
+        ]
+    }
+
+    /// [`push_value_counts`] with the lists as ship-tool-words-n1 left them (no `pm2`, no `playbook`).
+    fn push_value_counts_at_n1(s: &str, strict: bool) -> bool {
+        let n2 = ["pm2", "playbook"];
+        let w = words(s);
+        let signal = w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || (SHIP_TOOL_WORDS.contains(&w.as_str()) && !n2.contains(&w.as_str())))
+            || w.windows(2).any(|p| SHIP_TOOL_VERB_WORDS.contains(&p[0].as_str()) && !n2.contains(&p[0].as_str()) && has_push_word(&p[1]))
+            || s.contains("refs/")
+            || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD");
+        let toks: Vec<&str> = s.split_whitespace().collect();
+        has_push_word(s) && (strict || toks.len() <= 1 || signal || (toks.len() == 2 && (has_push_word(toks[0]) || toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())))))
+    }
+
+    #[test]
+    fn ship_tool_words_n2_need_the_full_card() {
+        let rows = n2_ship_command_rows();
+        assert_eq!(rows.len(), 6);
+        let keys = ["text", "message", "value", "content", "prompt", "body", "note", "title"];
+        for cmd in &rows {
+            // Allow once under every free-text key with the n1 lists
+            assert!(!push_value_counts_at_n1(cmd, false), "at n1: {cmd}");
+            for key in keys {
+                let d = mcp("x", "do_thing", json!({ key: cmd }));
+                assert_eq!(inline_refusal(&d), Some(PUSHES), "island: {key}: {cmd}");
+                // Telegram never read push words in arguments, before or after
+                assert_eq!(ships_or_runs(&d), None, "telegram: {key}: {cmd}");
+            }
+        }
+        // pm2 and playbook pair only right before a push word, as whole words, in any case
+        assert!(git_signal("pm2 deploy") && git_signal("Playbook Deploy") && git_signal("PM2_DEPLOY"));
+        assert!(!git_signal("pm2 5 release") && !git_signal("playbooks deploy") && !git_signal("deploy pm2"));
+        // "PM2.5" splits into pm2, 5, so pm2 can't count anywhere; "playbook" is an everyday word
+        let prose = [
+            "PM2.5 levels rose after the release",
+            "Merge the PM2.5 readings into the report",
+            "PM2.5 data release on Friday",
+            "Read the sales playbook before the release",
+            "Not in the playbook, but we merge on Fridays",
+        ];
+        for key in ["text", "message", "value", "content", "prompt", "title", "subject"] {
+            for t in prose {
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
+        }
+        // The tools alone aren't a push: no push word, nothing to count
+        for t in ["pm2 list", "pm2 logs web", "ansible-playbook site.yml --check"] {
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), None, "{t}");
         }
     }
 
