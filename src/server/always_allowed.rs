@@ -55,6 +55,9 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
     }
 }
 
+/// `GET /api/kwants/:id/always-allowed`: the bot's "always allow" answers, as the person gave them.
+/// Answers saved before this start are loaded first. A bot's own turn token gets 403, so a bot can't
+/// read or take back its own; an unknown bot is a 404.
 pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if let Err(r) = super::mcp_suggest::refuse_agent_tokens(&state, &headers, REFUSAL).await {
         return r;
@@ -70,6 +73,9 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, Path(id): P
     }
 }
 
+/// `DELETE /api/kwants/:id/always-allowed` with `{conversation, tool_name}` for one answer, or `{}` for
+/// all of them: the bot asks again from its next call. `{revoked, always_allowed}` with what is left;
+/// an empty body is a 400, so nothing is taken back by mistake.
 pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, body: Bytes) -> Response {
     if let Err(r) = super::mcp_suggest::refuse_agent_tokens(&state, &headers, REFUSAL).await {
         return r;

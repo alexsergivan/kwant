@@ -93,6 +93,15 @@ impl LayaRouter {
     }
 
     /// Routes a prompt dynamically choosing from the detected available models and determining needed effort.
+    ///
+    /// Which model and effort, not which bot ([`crate::router::team`] picks the bot):
+    /// 1. The candidates are the models this space can run, each with what it's good at; with none
+    ///    detected, four generic ones.
+    /// 2. Laya (`/v1/systemone`) answers within the routing limit. Its effort is then blended with the
+    ///    keyword estimate ([`super::fallback::blend_effort`]), so a deep word it missed still counts.
+    /// 3. Any failure (unreachable, timeout, an error status, an unreadable answer or one without a
+    ///    model choice) is never an error for the person: the keyword fallback decides, and the log
+    ///    says why.
     pub async fn route_prompt_with_models(
         &self,
         prompt: &str,
@@ -121,6 +130,7 @@ impl LayaRouter {
         let endpoint = format!("{}/v1/systemone", self.base_url.trim_end_matches('/'));
 
         let started = std::time::Instant::now();
+        // Keywords pick from the same candidates, so a fallback never names a model this space lacks
         let fallback = |why: &str| {
             // Info, not debug: on a slow machine Laya can miss the routing limit on most messages, and
             // then keywords are routing without anyone knowing.
@@ -132,6 +142,7 @@ impl LayaRouter {
             Ok(resp) if resp.status().is_success() => {
                 match resp.json::<serde_json::Value>().await {
                     Ok(data) => {
+                        // An answer without a model choice counts as no answer; a missing effort is "medium"
                         if let Some(mut decision) = super::parse_laya_response(&data) {
                             decision.effort_level = super::fallback::blend_effort(prompt, &decision.effort_level);
                             decision.reasoning = format!(
