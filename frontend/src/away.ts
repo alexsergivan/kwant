@@ -35,6 +35,8 @@ export interface AwayItem {
   /** Approvals only, from servers that send them: the tool and the card's details. */
   tool_name?: string;
   details?: Record<string, unknown>;
+  /** Lighter approvals part 3, approvals only: until when a `waiting` card can still be answered (newer servers). */
+  expires_at?: string;
   /** Approvals only: set when the payment floor asked, also on servers that send no details. */
   payment_reason?: string;
   /**
@@ -424,7 +426,7 @@ const AWAY_EVENTS = new Set([
   'question_updated', 'QuestionUpdated',
   'delegation_updated', 'DelegationUpdated',
   'routine_run', 'RoutineRun',
-  'ApprovalRequired', 'ApprovalWithdrawn',
+  'ApprovalRequired', 'ApprovalWithdrawn', 'ApprovalWaiting',
   // 22i: a stopped item closes when a later reply there ends, a browser step when it is done, and
   // any item when it is cleared; each refreshes Needs attention and the strip without a reload.
   'turn_ended', 'TurnEnded',
