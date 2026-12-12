@@ -14,6 +14,14 @@
 //! 22m: a file the person drops in the chat while a turn waits on its step closes the step as
 //! `left_for_message` and returns that turn at once ([`wake_chat`]), so the message's own turn
 //! (with the `[Attached files]` line) starts now instead of after the wait.
+//!
+//! signin-clears-siblings: every page of one bot browser shares one cookie jar (a job page is a
+//! page in its team page's browser context, `sandbox::service`), so once the person signs in for
+//! one step, every other open sign-in for the same site in that browser is done too. Done on a
+//! sign-in step closes those as done with why (`closed_reason`, "You signed in for EpisodeLead"), and
+//! each one's bot carries on like after its own Done ([`close_signed_in_siblings`]). At startup,
+//! asks an older kwnt left open after such a Done close the same way, without a new turn
+//! ([`heal_left_behind_sign_ins`]).
 
 use super::continuity::{notify, Notification, SelfScope};
 use super::routes::{scope_for, try_kwant_turn, TurnOpts};
@@ -372,7 +380,12 @@ async fn release_browser(state: &AppState, target: Option<&str>) {
 
 /// Closes an open step, hands the browser back and announces it; `None` if it wasn't open.
 async fn close(state: &AppState, id: &str, status: &'static str) -> Option<HumanStep> {
-    if !state.db.close_human_step(id, status).await.ok()? {
+    close_with(state, id, status, None).await
+}
+
+/// [`close`], keeping why kwnt closed it (`closed_reason`) when given.
+async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Option<&str>) -> Option<HumanStep> {
+    if !state.db.close_human_step_with_reason(id, status, reason).await.ok()? {
         return None;
     }
     let s = state.db.get_human_step(id).await.ok().flatten()?;
@@ -956,21 +969,130 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if !live {
         resume(state, &s, outcome).await;
     }
-    Json(json!({"step": s, "resumed": if live { "turn" } else { "new_turn" }})).into_response()
+    let siblings = match outcome {
+        Outcome::Done => close_signed_in_siblings(state, &s).await,
+        _ => Vec::new(),
+    };
+    Json(json!({"step": s, "resumed": if live { "turn" } else { "new_turn" }, "closed_siblings": siblings})).into_response()
 }
 
-/// A late answer: a new turn in the step's chat, queued like any other turn.
+/// The one line a sign-in step closed for another step's sign-in carries: who it was signed in
+/// for. The time is the step's `closed_at`, which the app shows in the person's own time zone.
+pub fn signed_in_reason(for_bot: &str) -> String {
+    format!("You signed in for {for_bot}").chars().take(crate::db::human_steps::MAX_REASON_CHARS).collect()
+}
+
+/// Whether `other` asks for the same sign-in as `done`: both browser sign-in steps (never a
+/// CAPTCHA, a code, an `other` or a tools step), in the same bot browser (one cookie jar), on the
+/// same site ([`crate::db::human_steps::registrable_domain`]). A step without a URL is never one.
+pub fn same_browser_sign_in(done: &HumanStep, other: &HumanStep) -> bool {
+    use crate::db::human_steps::registrable_domain;
+    let browser_sign_in = |s: &HumanStep| s.kind == "sign_in" && !is_tools_step(s) && s.sandbox_target.is_some();
+    if done.id == other.id || !browser_sign_in(done) || !browser_sign_in(other) || done.sandbox_target != other.sandbox_target {
+        return false;
+    }
+    match (done.url.as_deref().and_then(registrable_domain), other.url.as_deref().and_then(registrable_domain)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// signin-clears-siblings 1: the person pressed Done on sign-in step `done`. Every other open
+/// sign-in for the same site in the same bot browser ([`same_browser_sign_in`]) closes as done
+/// with why, and its bot carries on: the turn waiting on it wakes, or a new turn starts in its
+/// chat. Returns the ids it closed.
+pub async fn close_signed_in_siblings(state: &AppState, done: &HumanStep) -> Vec<String> {
+    let Some(target) = done.sandbox_target.as_deref() else { return Vec::new() };
+    if done.kind != "sign_in" || is_tools_step(done) {
+        return Vec::new();
+    }
+    let open = state.db.open_browser_sign_ins(Some(target)).await.unwrap_or_default();
+    let siblings: Vec<HumanStep> = open.into_iter().filter(|o| same_browser_sign_in(done, o)).collect();
+    if siblings.is_empty() {
+        return Vec::new();
+    }
+    let reason = signed_in_reason(&bot_name(state, &done.kwant_id).await);
+    let mut closed = Vec::new();
+    for sib in siblings {
+        if close_sibling(state, &sib.id, done, &reason, true).await {
+            tracing::info!(human_step_id = %sib.id, by = %done.id, sandbox_target = %target, "a sign-in for the same site in the same browser was done: closed this one too");
+            closed.push(sib.id);
+        }
+    }
+    closed
+}
+
+async fn bot_name(state: &AppState, kwant_id: &str) -> String {
+    state.db.get_kwant(kwant_id).await.ok().flatten().map(|k| k.name).unwrap_or_else(|| "another bot".into())
+}
+
+/// Closes sibling `id` as done because of `by`, says why in its chat (a `human_step_reply` with
+/// `closed_reason`, so it reads like the person's Done and is never passed on as a request), and
+/// tells its bot when `carry_on`: the waiting turn, or a new one. `false` when it wasn't open.
+async fn close_sibling(state: &AppState, id: &str, by: &HumanStep, reason: &str, carry_on: bool) -> bool {
+    let Some(s) = close_with(state, id, Outcome::Done.status(), Some(reason)).await else { return false };
+    let (msg, extra) = place_message(&s, "system", "kwnt", reason.to_string());
+    let meta = json!({
+        "kind": "human_step_reply",
+        "human_step_id": s.id,
+        "status": s.status,
+        "closed_reason": reason,
+        "closed_at": s.closed_at,
+        "closed_by_step": by.id,
+        "closed_by_kwant": by.kwant_id,
+    });
+    if let Ok(saved) = state.db.insert_message_with(&msg, &MessageExtra { meta: Some(meta), ..extra }).await {
+        if let Some(t) = &s.thread_id {
+            let _ = state.db.touch_thread(t).await;
+        }
+        let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
+    }
+    if carry_on && !state.human_steps.wake(&s.id, Outcome::Done) {
+        resume(state, &s, Outcome::Done).await;
+    }
+    true
+}
+
+/// signin-clears-siblings 3: once at startup, before any turn. An open sign-in step whose site
+/// the person signed in to later in the same bot browser (another step's Done, answered after this
+/// one was asked) was left behind by a kwnt before this rule: it closes as done with why. No turn
+/// starts for it: its ask is old, and its bot carrying on now (publishing, say) would surprise the
+/// person; the chat says it closed, and the person can tell the bot to carry on. A Done answered
+/// before the step was asked doesn't count (the bot met the wall again after it). Returns how
+/// many closed.
+pub async fn heal_left_behind_sign_ins(state: &AppState) -> usize {
+    let mut healed = 0;
+    let mut done_on: HashMap<String, Vec<HumanStep>> = HashMap::new();
+    for open in state.db.open_browser_sign_ins(None).await.unwrap_or_default() {
+        let Some(target) = open.sandbox_target.clone() else { continue };
+        if !done_on.contains_key(&target) {
+            let done = state.db.done_browser_sign_ins(&target).await.unwrap_or_default();
+            done_on.insert(target.clone(), done);
+        }
+        let by = done_on[&target]
+            .iter()
+            .find(|d| d.closed_at.is_some_and(|at| at > open.created_at) && same_browser_sign_in(d, &open))
+            .cloned();
+        let Some(by) = by else { continue };
+        let reason = signed_in_reason(&bot_name(state, &by.kwant_id).await);
+        if close_sibling(state, &open.id, &by, &reason, false).await {
+            healed += 1;
+            tracing::info!(human_step_id = %open.id, by = %by.id, sandbox_target = %target, "startup: closed a sign-in step left open after the same sign-in was done in its browser");
+        }
+    }
+    healed
+}
+
+/// A late answer: a new turn in the step's chat, queued like any other turn. In an ended
+/// delegation's thread the specialist's new result also goes back to the lead, as for a late
+/// answer to a question ([`super::delegation::resume_after_answer`]).
 async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(Some(kwant)) = state.db.get_kwant(&s.kwant_id).await else {
         return;
     };
-    let depth = match &s.thread_id {
-        Some(t) => state.db.delegation_for_thread(t).await.ok().flatten().map(|d| d.depth).unwrap_or(0),
-        None => 0,
-    };
-    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
-    let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
-        return;
+    let delegation = match &s.thread_id {
+        Some(t) => state.db.delegation_for_thread(t).await.ok().flatten(),
+        None => None,
     };
     let prompt = match outcome {
         Outcome::Done if is_tools_step(s) => format!(
@@ -978,10 +1100,18 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
              browser. If they still can't connect, tell the person plainly what the error says.",
             s.reason
         ),
-        Outcome::Done => format!(
-            "[The person did the browser step you asked for earlier]\nStep: {}\n\nLook at the browser page again and continue the task.",
-            s.reason
-        ),
+        Outcome::Done => match &s.closed_reason {
+            // signin-clears-siblings: closed for another step's sign-in to the same site
+            Some(why) => format!(
+                "[The person signed in to this site in your browser for another step, so the sign-in you asked for earlier is done]\n\
+                 Step: {}\nWhy: {why}\n\nLook at the browser page again and continue the task. If it still asks you to sign in, ask again.",
+                s.reason
+            ),
+            None => format!(
+                "[The person did the browser step you asked for earlier]\nStep: {}\n\nLook at the browser page again and continue the task.",
+                s.reason
+            ),
+        },
         // Skip on a tools step (#1262 F5): kwnt raised it, and it isn't a browser step
         Outcome::Declined if is_tools_step(s) => format!(
             "[The person skipped fixing your {} tools]\nStep: {}\n\nDon't ask them to fix those tools again unless they bring it up. \
@@ -1005,6 +1135,18 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         // Not an answer: nothing to tell a new turn. A message's own turn reads the message.
         Outcome::AlreadyAsked | Outcome::Message => return,
     };
+    // The specialist of an ended delegation asked for the step: its new result goes back to the
+    // lead (a late Done in the thread used to end there, so the task just stalled for the person)
+    if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
+        if super::delegation::resume_after_answer(state, d, &s.id, prompt.clone()).await {
+            return;
+        }
+    }
+    let depth = delegation.map(|d| d.depth).unwrap_or(0);
+    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
+    let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
+        return;
+    };
     spawn_turn(scope, kwant, prompt, job);
 }
 
@@ -1019,7 +1161,9 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 /// handoff-after-signin: like any reply in a chat, the new turn's @mentions hand work on (a lead's
 /// "@PublishPrep, please upload Episode 9 now" after a sign-in's Done used to end there, because
 /// this turn never reached [`super::routes::run_handoffs`]). A delegation thread's turn doesn't:
-/// threads are one bot's own conversation, as for a late answer ([`super::questions`]).
+/// threads are one bot's own conversation. A late Done in an ended delegation's thread never gets
+/// here: [`resume`] hands it to [`super::delegation::resume_after_answer`], which posts the new
+/// result to the lead.
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
@@ -1035,7 +1179,7 @@ pub(super) fn spawn_turn(
             return;
         }
         let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
-        let asked = asked_besides_steps(&msgs).unwrap_or(prompt);
+        let asked = asked_besides_steps(&msgs).unwrap_or_else(|| nothing_else_asked(&kwant.name));
         super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;
         super::asks::consolidate(&scope).await;
     });
@@ -1057,6 +1201,14 @@ fn is_step_reply(m: &crate::db::models::Message) -> bool {
 fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
     let asked: Vec<crate::db::models::Message> = msgs.iter().filter(|m| !is_step_reply(m)).cloned().collect();
     super::delegation::asked_text(&asked)
+}
+
+/// What a hand-off from a resumed turn passes on as the request when nothing but step replies was
+/// said in its chat (human-step-no-ask-no-prompt-leak): a plain, true line. Never the turn's own
+/// prompt, whose "[Nobody solved the CAPTCHA in time, so the step was closed]" stage direction
+/// became the teammate's task title and body.
+fn nothing_else_asked(name: &str) -> String {
+    format!("{name} carried on after a step it needed the person for\nNothing else was asked in this chat besides that step.")
 }
 
 /// 22m: the person sent a file to `kwant` in `chat` ([`chat_key`]) while a turn of that bot waits
@@ -1281,6 +1433,52 @@ mod tests {
         stopped.cancel();
         let _s = hub.track_turn("team", SelfScope { cancel: Some(stopped), ..turn_in("ann", "thread-a") });
         assert!(!hub.has_turn_in("team", "ann", "thread-a"), "a stopped turn uses no page");
+    }
+
+    fn step(id: &str, kind: &str, target: Option<&str>, url: Option<&str>) -> HumanStep {
+        HumanStep {
+            id: id.into(),
+            kwant_id: "k".into(),
+            channel_id: None,
+            direct_kwant_id: Some("k".into()),
+            thread_id: None,
+            turn_id: None,
+            kind: kind.into(),
+            reason: "Sign in".into(),
+            url: url.map(String::from),
+            sandbox_target: target.map(String::from),
+            target: None,
+            source: "bot".into(),
+            status: "open".into(),
+            message_id: None,
+            created_at: chrono::Utc::now(),
+            closed_at: None,
+            page_key: None,
+            fix_in: None,
+            tools_server: None,
+            tools_server_id: None,
+            closed_reason: None,
+        }
+    }
+
+    /// signin-clears-siblings: only a browser sign-in for the same site in the same bot browser.
+    #[test]
+    fn a_sibling_sign_in_is_the_same_site_in_the_same_browser() {
+        let rss = Some("https://rss.com/login");
+        let done = step("d", "sign_in", Some("team"), Some("https://dashboard.rss.com/auth/sign-in/"));
+        assert!(same_browser_sign_in(&done, &step("a", "sign_in", Some("team"), rss)));
+        assert!(!same_browser_sign_in(&done, &done), "never itself");
+        assert!(!same_browser_sign_in(&done, &step("b", "sign_in", Some("other-team"), rss)), "another browser");
+        assert!(!same_browser_sign_in(&done, &step("c", "sign_in", None, rss)), "no browser");
+        assert!(!same_browser_sign_in(&done, &step("e", "sign_in", Some("team"), Some("https://podbean.com/login"))), "another site");
+        assert!(!same_browser_sign_in(&done, &step("f", "sign_in", Some("team"), None)), "no url");
+        for kind in ["captcha", "two_factor", "other"] {
+            assert!(!same_browser_sign_in(&done, &step("g", kind, Some("team"), rss)), "{kind}");
+            assert!(!same_browser_sign_in(&step("h", kind, Some("team"), rss), &step("a", "sign_in", Some("team"), rss)), "Done on a {kind}");
+        }
+        let tools = HumanStep { fix_in: Some("tools".into()), ..step("i", "sign_in", Some("team"), rss) };
+        assert!(!same_browser_sign_in(&done, &tools), "a tools step");
+        assert_eq!(signed_in_reason("EpisodeLead"), "You signed in for EpisodeLead");
     }
 
     #[test]
