@@ -216,10 +216,16 @@ test('Rigel B2: phone tabs use 6 px sides and a 4 px label gap so four tabs fit 
   assert.match(css, /@media \(max-width: 639px\) \{ \.kw-dv-tab \{ min-height: 44px; padding: 0 6px; gap: 4px; \} \}/);
 });
 
-test('Rigel B1: a failed action says "Couldn’t finish", only a failed load says "Can’t load"', async () => {
+test('Rigel B1: a failed action never reads as a failed load, and only a failed load offers Try again', async () => {
   const { readFile } = await import('node:fs/promises');
   const src = await readFile(new URL('../src/components/DevDesk.tsx', import.meta.url), 'utf8');
-  const card = src.slice(src.indexOf('data-dev-desk-error'), src.indexOf('Try again'));
-  assert.match(card, /\{actionError \? 'Couldn’t finish' : 'Can’t load'\}/);
-  assert.match(card, /desk\.error && !actionError/, 'Try again only for a failed load');
+  // errors-once IR-05 (#1838) replaced main's chip card with two plain messages in one block.
+  const block = src.slice(src.indexOf('data-dev-desk-problem'), src.indexOf('data-dev-desk-problem') + 1200);
+  const load = block.slice(0, block.indexOf('{actionError && <PlainMessage'));
+  const action = block.slice(block.indexOf('{actionError && <PlainMessage'), block.indexOf('problem="devdesk-action"') + 30);
+  assert.match(load, /\{desk\.error && \(/, 'the load message shows only for a failed load');
+  assert.match(load, /retry=\{\{ label: 'Try again'/, 'Try again belongs to the load message');
+  assert.match(action, /plainError\(actionError\.err, \{ what: actionError\.what \}\)/, 'a failed action gets its own message');
+  assert.doesNotMatch(action, /retry=/, 'a failed action offers no Try again');
+  assert.doesNotMatch(block.slice(0, block.indexOf('</div>')), /Can’t load/, 'no "Can’t load" label for an action');
 });

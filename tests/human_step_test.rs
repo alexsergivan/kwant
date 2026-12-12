@@ -651,3 +651,157 @@ async fn skip_on_a_tools_step_starts_one_turn_that_carries_on_without_them() {
     assert!(!turns[0].contains("browser step"), "{}", turns[0]);
     assert_eq!(step(&env, &id).await["step"]["status"], "declined");
 }
+
+/// signin-clears-siblings: a sign-in step no turn waits on any more, asked in `kwant`'s direct
+/// chat in bot browser `browser`, as a turn that already ended left it.
+async fn browser_step(env: &Env, kwant: &str, turn: &str, kind: &str, browser: &str, url: Option<&str>, reason: &str) -> String {
+    use kwnt::db::human_steps::HumanStepPlace;
+    let place = HumanStepPlace {
+        kwant_id: kwant.into(),
+        direct_kwant_id: Some(kwant.into()),
+        turn_id: Some(turn.into()),
+        sandbox_target: Some(browser.into()),
+        ..Default::default()
+    };
+    let card = |s: &kwnt::db::human_steps::HumanStep| {
+        Some((
+            kwnt::db::models::NewMessage {
+                channel_id: None,
+                direct_kwant_id: Some(kwant.to_string()),
+                sender_role: "kwant".into(),
+                sender_id: kwant.to_string(),
+                text: format!("Sign in needed: {}", s.reason),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            },
+            kwnt::db::models::MessageExtra { thread_id: None, meta: Some(json!({"kind": "human_step", "human_step_id": s.id, "status": "open"})) },
+        ))
+    };
+    let (s, created, _) = env.state.db.create_human_step_with_card(&place, kind, reason, url, None, "bot", card).await.unwrap();
+    assert!(created, "{reason}");
+    s.id
+}
+
+/// The person's kwant.jumpin.games, Dec 8: EpisodeLead's RSS.com sign-in was done in the team
+/// browser, and PublishPrep's older ask for the same site in the same browser stayed open for
+/// 42 h ("1 needs you" that said "Sign in"). Done on one now closes the other, says why in its
+/// chat, and its bot carries on in a new turn.
+#[tokio::test]
+async fn done_on_a_sign_in_closes_the_same_sites_sign_in_in_the_same_browser() {
+    let env = setup().await;
+    let lead = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let sibling = browser_step(&env, &env.b, "sib-pp", "sign_in", "team-rss", Some("https://dashboard.rss.com/auth/sign-in/"), "SIB_RSS_PUBLISHPREP sign in to RSS.com").await;
+    let done = browser_step(&env, &env.a, "sib-el", "sign_in", "team-rss", Some("https://rss.com/login"), "SIB_RSS_LEAD sign in to RSS.com").await;
+
+    let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{done}/done"), None).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v["closed_siblings"], json!([sibling]), "{v}");
+    let sib = step(&env, &sibling).await["step"].clone();
+    assert_eq!(sib["status"], "done");
+    assert_eq!(sib["closed_reason"], format!("You signed in for {lead}"));
+    assert!(step(&env, &done).await["step"].get("closed_reason").is_none(), "the person's own Done has no reason");
+
+    // Its chat says why, as a step reply, and its card reads closed
+    let msgs = messages(&env, &env.b).await;
+    let why = msgs.iter().find(|m| m.meta.as_deref().is_some_and(|m| m.contains("closed_reason"))).expect("the closing line");
+    let meta: Value = serde_json::from_str(why.meta.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["kind"], "human_step_reply");
+    assert_eq!(meta["human_step_id"], sibling.as_str());
+    assert_eq!(meta["closed_by_step"], done.as_str());
+    assert_eq!(why.text, format!("You signed in for {lead}"));
+    assert_eq!(why.sender_role, "system");
+    let card = msgs.iter().find(|m| m.text.starts_with("Sign in needed")).unwrap();
+    let card: Value = serde_json::from_str(card.meta.as_deref().unwrap()).unwrap();
+    assert_eq!(card["status"], "done");
+
+    // Its bot hears it in a new turn, told why; the Done's own bot too
+    wait_for("the sibling's turn", || async { !invocations_with("Step: SIB_RSS_PUBLISHPREP").is_empty() }).await;
+    wait_for("the lead's turn", || async { !invocations_with("Step: SIB_RSS_LEAD").is_empty() }).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let turns = invocations_with("Step: SIB_RSS_PUBLISHPREP");
+    assert_eq!(turns.len(), 1, "one turn");
+    assert!(turns[0].contains(&format!("Why: You signed in for {lead}")) && turns[0].contains("Look at the browser page again"), "{}", turns[0]);
+    let (_, open) = call(&env.app, "GET", "/api/human-steps?status=open", None).await;
+    assert_eq!(open.as_array().unwrap().len(), 0, "nothing needs the person: {open}");
+}
+
+/// A sibling whose turn still waits on it hears the Done in that turn, not a new one.
+#[tokio::test]
+async fn done_on_a_sign_in_wakes_a_turn_waiting_on_the_same_sites_sign_in() {
+    let env = setup().await;
+    let waiting = ask_sign_in(&env, &turn_token(&env, "sib-wait").await, "https://www.instagram.com/accounts/login/");
+    let s = open_step(&env, &env.a).await;
+    let id = s["id"].as_str().unwrap().to_string();
+    wait_for("the turn waiting", || async { step(&env, &id).await["waiting"] == true }).await;
+    // Bot b's sign-in in bot a's browser (a team browser both use), on another page of the site
+    let done = browser_step(&env, &env.b, "sib-other", "sign_in", s["sandbox_target"].as_str().unwrap(), Some("https://instagram.com/"), "SIB_IG_OTHER").await;
+    let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{done}/done"), None).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v["closed_siblings"], json!([id]), "{v}");
+    let (text, is_error) = finished(waiting).await;
+    assert!(!is_error && text.contains("The person says the step is done"), "{text}");
+    assert_eq!(step(&env, &id).await["step"]["status"], "done");
+}
+
+/// Only the same site in the same browser: another browser, another site, a step without a URL,
+/// a CAPTCHA or a sign-in code on that site stay open, and a Decline closes nothing else.
+/// The same-site sign-in belongs to B: a second ask by A in A's chat for rss.com would get A's
+/// open one back (one open sign-in per bot, chat and site), and each bot keeps under
+/// MAX_OPEN_PER_KWANT open steps.
+#[tokio::test]
+async fn done_on_a_sign_in_leaves_other_browsers_sites_and_kinds_open() {
+    let env = setup().await;
+    let rss = Some("https://dashboard.rss.com/auth/sign-in/");
+    let others = [
+        browser_step(&env, &env.b, "keep-1", "sign_in", "team-other", rss, "KEEP other browser").await,
+        browser_step(&env, &env.b, "keep-2", "sign_in", "team-rss", Some("https://www.podbean.com/login"), "KEEP other site").await,
+        browser_step(&env, &env.b, "keep-3", "sign_in", "team-rss", None, "KEEP no url").await,
+        browser_step(&env, &env.a, "keep-4", "captcha", "team-rss", rss, "KEEP captcha").await,
+        browser_step(&env, &env.a, "keep-5", "two_factor", "team-rss", rss, "KEEP code").await,
+    ];
+    let same = browser_step(&env, &env.b, "keep-6", "sign_in", "team-rss", Some("https://rss.com/"), "KEEP same site").await;
+    let declined = browser_step(&env, &env.a, "keep-7", "sign_in", "team-rss", Some("https://rss.com/login"), "KEEP declined one").await;
+    let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{declined}/decline"), None).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert!(v.get("closed_siblings").is_some_and(|c| c == &json!([])), "a Decline closes nothing else: {v}");
+    assert_eq!(step(&env, &same).await["step"]["status"], "open");
+
+    let done = browser_step(&env, &env.a, "keep-8", "sign_in", "team-rss", Some("https://rss.com/login"), "KEEP done one").await;
+    let (code, v) = call(&env.app, "POST", &format!("/api/human-steps/{done}/done"), None).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v["closed_siblings"], json!([same]), "{v}");
+    for id in &others {
+        let s = step(&env, id).await["step"].clone();
+        assert_eq!(s["status"], "open", "{s}");
+    }
+}
+
+/// signin-clears-siblings 3: at startup, an ask an older kwnt left open after the same sign-in was
+/// done later in its browser closes with why (no new turn); a lone ask, and one asked after the
+/// Done (the bot met the wall again), stay open.
+#[tokio::test]
+async fn startup_closes_a_sign_in_left_open_after_the_same_sign_in_was_done() {
+    let env = setup().await;
+    let lead = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let orphan = browser_step(&env, &env.b, "heal-1", "sign_in", "team-rss", Some("https://dashboard.rss.com/auth/sign-in/"), "HEAL_ORPHAN sign in").await;
+    // EpisodeLead's ask, done by a kwnt before this rule: straight in the table, nothing else closed
+    let done = browser_step(&env, &env.a, "heal-2", "sign_in", "team-rss", Some("https://rss.com/login"), "HEAL_DONE sign in").await;
+    assert!(env.state.db.close_human_step(&done, "done").await.unwrap());
+    let lone = browser_step(&env, &env.b, "heal-3", "sign_in", "team-lone", Some("https://x.com/login"), "HEAL_LONE sign in").await;
+    let before = browser_step(&env, &env.a, "heal-4", "sign_in", "team-y", Some("https://y.com/login"), "HEAL_BEFORE sign in").await;
+    assert!(env.state.db.close_human_step(&before, "done").await.unwrap());
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let after = browser_step(&env, &env.b, "heal-5", "sign_in", "team-y", Some("https://y.com/login"), "HEAL_AFTER sign in").await;
+
+    assert_eq!(kwnt::server::human_steps::heal_left_behind_sign_ins(&env.state).await, 1);
+    let healed = step(&env, &orphan).await["step"].clone();
+    assert_eq!((healed["status"].as_str(), healed["closed_reason"].as_str()), (Some("done"), Some(format!("You signed in for {lead}").as_str())));
+    assert!(messages(&env, &env.b).await.iter().any(|m| m.meta.as_deref().is_some_and(|m| m.contains("closed_reason") && m.contains(&orphan))));
+    for id in [&lone, &after] {
+        assert_eq!(step(&env, id).await["step"]["status"], "open");
+    }
+    assert_eq!(kwnt::server::human_steps::heal_left_behind_sign_ins(&env.state).await, 0, "once");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(invocations_with("Step: HEAL_ORPHAN").is_empty(), "no turn for an old ask");
+}
