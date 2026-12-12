@@ -8,9 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Added
-- Doc comments for 15 server route handlers (always-allow answers, a bot's memories, conversations and hand-offs), and the routing rules written out where they run: how a bot is picked by words, and how Laya picks the model and effort (#1668, #1675)
-
 ## [Mac 0.12.5] - 2026-12-11
 
 kwant 0.12.5: one Needs you list.
