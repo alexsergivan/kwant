@@ -1,0 +1,397 @@
+// new-look-statusbar (C2): the 28 px bar at the bottom of the desktop window. Pure helpers and the one store of
+// live numbers; StatusBar.tsx only draws them. Design: autonomy/new-look/mockups/2 row 4 (statusbar-*-1440).
+// Data: Vega's `turn_usage` event (#1585, autonomy/new-look-model-data/impl.md §2) and `turns[].live` in
+// GET /api/turns for a turn that loads mid-way. Nothing here computes a number the server didn't send: the bar
+// only formats them, and a number the server left out is a cell the bar leaves out (never 0 or "—").
+import { compactTokens, formatCost } from './modelUsage';
+import { formatClock } from './activity';
+import type { BannerView } from './appUpdate';
+
+/** One `turn_usage` payload: the newest numbers of a running turn, per attempt. */
+export interface LiveUsage {
+  kwant_id: string;
+  turn_id: string;
+  context_id: string | null;
+  thread_id: string | null;
+  model: string | null;
+  model_name: string | null;
+  input_tokens: number;
+  fresh_input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  model_calls: number;
+  tool_calls: number;
+  context_tokens: number;
+  context_window: number | null;
+  context_pct: number | null;
+  cost_usd: number | null;
+  cost_basis: 'provider' | 'catalog' | null;
+  output_tps: number | null;
+  elapsed_ms: number;
+}
+
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+const maybe = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+const text = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+
+/** A `turn_usage` payload, or null when it isn't one (no bot or turn id). */
+export function parseLiveUsage(x: unknown): LiveUsage | null {
+  if (!x || typeof x !== 'object') return null;
+  const o = x as Record<string, unknown>;
+  const kwant = text(o.kwant_id);
+  const turn = text(o.turn_id);
+  if (!kwant || !turn) return null;
+  const cost = maybe(o.cost_usd);
+  const basis = o.cost_basis === 'provider' || o.cost_basis === 'catalog' ? o.cost_basis : null;
+  return {
+    kwant_id: kwant,
+    turn_id: turn,
+    context_id: text(o.context_id),
+    thread_id: text(o.thread_id),
+    model: text(o.model),
+    model_name: text(o.model_name),
+    input_tokens: count(o.input_tokens),
+    fresh_input_tokens: count(o.fresh_input_tokens),
+    cache_read_tokens: count(o.cache_read_tokens),
+    cache_write_tokens: count(o.cache_write_tokens),
+    output_tokens: count(o.output_tokens),
+    model_calls: count(o.model_calls),
+    tool_calls: count(o.tool_calls),
+    context_tokens: count(o.context_tokens),
+    context_window: maybe(o.context_window) || null,
+    context_pct: maybe(o.context_pct),
+    cost_usd: cost,
+    cost_basis: cost == null ? null : basis,
+    output_tps: maybe(o.output_tps) || null,
+    elapsed_ms: count(o.elapsed_ms),
+  };
+}
+
+// ---------------------------------------------------------------- the store
+
+type Listener = () => void;
+/** Newest numbers per chat (context id), kept after the turn ends so the bar can show the last reply. */
+const byContext = new Map<string, LiveUsage>();
+const listeners = new Set<Listener>();
+let version = 0;
+const notify = () => {
+  version++;
+  listeners.forEach((l) => l());
+};
+const keyOf = (u: LiveUsage) => u.context_id ?? u.thread_id ?? u.kwant_id;
+
+/** Per chat: the newest turn seen in it and the run (attempt) it is on, kept for every chat, open or not (Rigel F5). */
+const runOf = new Map<string, { turn: string; key: string }>();
+/** Turns a newer turn has replaced in their chat: their late numbers are ignored. Only ids, kept to the last 500. */
+const replaced = new Set<string>();
+/** The chat's newest turn is now `turn`: the one before it is replaced. True when it changed. */
+function moveTo(ctx: string, turn: string): boolean {
+  const prev = runOf.get(ctx);
+  if (prev?.turn === turn) return false;
+  if (prev) {
+    replaced.add(prev.turn);
+    if (replaced.size > 500) replaced.delete(replaced.values().next().value as string);
+  }
+  runOf.set(ctx, { turn, key: '' });
+  return true;
+}
+const ctxOfEvent = (o: Record<string, unknown>): string | null => text(o.context_id) ?? text(o.thread_id) ?? text(o.kwant_id);
+
+/** A `turn_usage` event came in. A newer turn in the same chat replaces the older one's numbers. */
+export function noteTurnUsage(data: unknown): void {
+  const u = parseLiveUsage(data);
+  if (!u) return;
+  if (replaced.has(u.turn_id)) return; // a late event from a turn that has since been replaced
+  // A turn whose start was missed (Rigel F6): its numbers make it the chat's newest turn.
+  moveTo(keyOf(u), u.turn_id);
+  byContext.set(keyOf(u), u);
+  notify();
+}
+
+/** Drops a chat's numbers when they belong to another turn, or to an attempt this turn has moved off. */
+function dropUnless(ctx: string, turn: string, sameAttempt: boolean): void {
+  const u = byContext.get(ctx);
+  if (u && (u.turn_id !== turn || !sameAttempt)) {
+    byContext.delete(ctx);
+    notify();
+  }
+}
+
+/** `turn_started` in any chat: an earlier turn's numbers there are gone, even when that turn sends none (F4/F5). */
+export function noteTurnStartedUsage(data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  const o = data as Record<string, unknown>;
+  const ctx = ctxOfEvent(o);
+  const turn = text(o.turn_id);
+  if (!ctx || !turn) return;
+  moveTo(ctx, turn);
+  dropUnless(ctx, turn, true);
+}
+
+/** `turn_runs_on` in any chat: a failover keeps the turn id, so the attempt it left takes its numbers with it. */
+export function noteRunsOnUsage(data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  const o = data as Record<string, unknown>;
+  const ctx = ctxOfEvent(o);
+  const turn = text(o.turn_id);
+  const engine = text(o.engine);
+  if (!ctx || !turn || !engine) return;
+  const key = attemptKey({ engine, model: text(o.model), picked_by: text(o.picked_by) });
+  const prev = moveTo(ctx, turn) ? undefined : runOf.get(ctx);
+  runOf.set(ctx, { turn, key });
+  dropUnless(ctx, turn, !prev || !prev.key || prev.key === key);
+}
+
+/** GET /api/turns after a (re)connect: each running turn's newest numbers (`turns[].live`), when it sent any. */
+export function seedTurnUsage(list: ReadonlyArray<{ live?: unknown; context_id?: string | null }> | undefined): void {
+  let changed = false;
+  for (const t of list ?? []) {
+    const u = parseLiveUsage(t?.live);
+    if (!u) continue;
+    if (!u.context_id && t.context_id) u.context_id = t.context_id;
+    const prev = byContext.get(keyOf(u));
+    // The event stream may already have something newer for the same turn.
+    if (prev && prev.turn_id === u.turn_id && prev.elapsed_ms > u.elapsed_ms) continue;
+    if (replaced.has(u.turn_id)) continue;
+    moveTo(keyOf(u), u.turn_id); // Rigel F6: the re-read turn is the chat's newest, so its live events count
+    byContext.set(keyOf(u), u);
+    changed = true;
+  }
+  if (changed) notify();
+}
+
+export const usageForContext = (contextId: string | null | undefined): LiveUsage | null => (contextId ? (byContext.get(contextId) ?? null) : null);
+export const usageVersion = (): number => version;
+export function subscribeUsage(l: Listener): () => void {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+}
+/** Tests and a space switch. */
+export function resetUsage(): void {
+  byContext.clear();
+  runOf.clear();
+  replaced.clear();
+  notify();
+}
+
+// ---------------------------------------------------------------- the line
+
+export interface BarInput {
+  bot: string;
+  /** The model in plain words: `model_name` from the numbers, else what the turn or the bot last ran on. */
+  model: string | null;
+  /** Lowercase words after "<Bot> is" (workingLabel), or null when the bot isn't working. */
+  action: string | null;
+  running: boolean;
+  /** This turn's numbers, or the last reply's when resting; null for engines that send none (Codex, Grok CLI). */
+  usage: LiveUsage | null;
+  /** ms since the running turn started; null when resting. */
+  elapsedMs: number | null;
+}
+
+export type CellKey = 'bot' | 'model' | 'action' | 'tools' | 'speed' | 'tokens' | 'context' | 'cost' | 'elapsed';
+/** A piece of a cell: values are drawn ink and medium weight, the words around them muted (Mira M1). */
+export interface CellPart {
+  text: string;
+  value?: boolean;
+}
+export interface Cell {
+  key: CellKey;
+  text: string;
+  parts: CellPart[];
+  /** Read by screen readers in the bar's label, in plain words. */
+  spoken: string;
+}
+
+const cap = (t: string) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** "1.2 s"-style figures stay as the server sent them: one decimal for speed, whole percent for context. */
+export const speedText = (tps: number): string => `${tps >= 100 ? Math.round(tps) : +tps.toFixed(1)} tok/s`;
+export const percentText = (pct: number): string => `${pct > 0 && pct < 1 ? '<1' : Math.round(pct)}%`;
+
+/** The cost as the bar writes it: "≈ $0.08" when it's the catalog's list price, not what the engine reported. */
+export function costText(u: Pick<LiveUsage, 'cost_usd' | 'cost_basis'> | null): string | null {
+  if (!u || u.cost_usd == null) return null;
+  const c = formatCost(u.cost_usd);
+  if (!c) return null;
+  return u.cost_basis === 'catalog' ? `≈ ${c}` : c;
+}
+
+/** "240k of 1M"; null without a window. */
+export function contextOf(u: Pick<LiveUsage, 'context_tokens' | 'context_window'> | null): string | null {
+  if (!u?.context_window) return null;
+  return `${compactTokens(u.context_tokens)} of ${compactTokens(u.context_window)}`;
+}
+
+/**
+ * The collapsed line, left to right: bot · model · action · tools · tok/s · in/out · context % · cost · elapsed.
+ * A cell with nothing to say is left out. While resting, the speed and elapsed cells go (they are live figures)
+ * and the rest are the last reply's.
+ */
+export function barCells(i: BarInput): Cell[] {
+  const cell = (key: CellKey, parts: CellPart[], spoken: string): Cell => ({
+    key,
+    parts,
+    text: parts.map((p) => p.text).join(''),
+    spoken,
+  });
+  const word = (t: string): CellPart => ({ text: t });
+  const val = (t: string): CellPart => ({ text: t, value: true });
+  const out: Cell[] = [cell('bot', [word(i.bot)], i.bot)];
+  if (i.model) out.push(cell('model', [word(i.model)], `on ${i.model}`));
+  const action = i.running ? cap(i.action ?? 'working on it') : 'Standing by';
+  out.push(cell('action', [word(action)], action));
+  const u = i.usage;
+  if (u) {
+    if (u.tool_calls > 0) out.push(cell('tools', [val(String(u.tool_calls)), word(u.tool_calls === 1 ? ' call' : ' calls')], plural(u.tool_calls, 'tool call')));
+    if (i.running && u.output_tps) {
+      const s = speedText(u.output_tps);
+      out.push(cell('speed', [val(s.replace(' tok/s', '')), word(' tok/s')], s.replace('tok/s', 'tokens a second')));
+    }
+    if (u.input_tokens > 0 || u.output_tokens > 0)
+      out.push(
+        cell(
+          'tokens',
+          [word('in '), val(compactTokens(u.input_tokens)), word(' · out '), val(compactTokens(u.output_tokens))],
+          `${compactTokens(u.input_tokens)} tokens in, ${compactTokens(u.output_tokens)} out`,
+        ),
+      );
+    if (u.context_pct != null) out.push(cell('context', [word('context '), val(percentText(u.context_pct))], `context ${percentText(u.context_pct)} full`));
+    const cost = costText(u);
+    if (cost) out.push(cell('cost', [val(cost)], u.cost_basis === 'catalog' ? `about ${cost.slice(2)} at list price` : cost));
+  }
+  if (i.running && i.elapsedMs != null) out.push(cell('elapsed', [val(formatClock(i.elapsedMs))], `running ${formatClock(i.elapsedMs)}`));
+  return out;
+}
+
+/** Cells that hold numbers: only these get tabular figures (a hyphen in a model name widens under tabular-nums). */
+export const NUMBER_CELLS: ReadonlySet<CellKey> = new Set<CellKey>(['tools', 'speed', 'tokens', 'context', 'cost', 'elapsed']);
+
+/** What the bar's name says after its visible cells: that resting numbers are the last reply's, then what Enter does. */
+export const barLabelTail = (cells: readonly Cell[], open: boolean, resting = false): string =>
+  `${resting && cells.some((c) => NUMBER_CELLS.has(c.key)) ? ', last reply' : ''}. ${open ? 'Hide details' : 'Show details'}`;
+
+/**
+ * The bar's accessible name, as the button builds it from its content: the visible text, cell by cell in the same
+ * order with commas between (WCAG 2.5.3, so a speech-control user can say what they see), then barLabelTail.
+ * The button has no aria-label; this is the same string, for tests.
+ */
+export const barLabel = (cells: readonly Cell[], open: boolean, resting = false): string => `${cells.map((c) => c.text).join(', ')}${barLabelTail(cells, open, resting)}`;
+
+// ---------------------------------------------------------------- which attempt the numbers belong to
+
+/**
+ * A failover keeps the turn id but moves the turn to another engine or model, and the new attempt's first
+ * `turn_usage` comes later (or never, for Codex and Grok CLI). So numbers are tied to the run they arrived under:
+ * engine, model and how it was picked. `at` is left out, because the bot list's `last_ran_on` restamps it.
+ */
+export const attemptKey = (r: { engine: string; model?: string | null; picked_by?: string | null } | null | undefined): string => (r ? `${r.engine}|${r.model ?? ''}|${r.picked_by ?? ''}` : '');
+
+export interface AttemptTag {
+  usage: LiveUsage | null;
+  key: string;
+  /** The newest turn seen running in this chat: numbers from an older turn never show after it (Rigel F4). */
+  turn: string | null;
+  ctx: string;
+}
+
+export const NO_TAG: AttemptTag = { usage: null, key: '', turn: null, ctx: '' };
+
+/**
+ * Picks the chat's numbers to show. They must belong to the newest turn seen running here (so a Codex turn that
+ * sent none doesn't bring back the Claude turn's numbers at rest), and to the run they arrived under (so a failover
+ * drops the attempt it left). New numbers take the current run's key; numbers that arrived before the run was
+ * known (a reload mid-turn) adopt the first run that shows up. Another chat starts over.
+ */
+export function tagAttempt(prev: AttemptTag, stored: LiveUsage | null, runKey: string, turnId: string | null = null, ctx = ''): { tag: AttemptTag; usage: LiveUsage | null } {
+  let tag = prev.ctx === ctx ? prev : { ...NO_TAG, ctx };
+  if (turnId && tag.turn !== turnId) tag = { ...tag, turn: turnId };
+  const mine = stored && (!tag.turn || stored.turn_id === tag.turn) ? stored : null;
+  if (mine !== tag.usage) tag = { ...tag, usage: mine, key: runKey };
+  else if (!tag.key && runKey) tag = { ...tag, key: runKey };
+  const same = !tag.key || !runKey || tag.key === runKey;
+  return { tag, usage: same ? mine : null };
+}
+
+/** Engines that never send `turn_usage` (model-data impl.md): the drawer says so instead of promising numbers. */
+export const NO_USAGE_ENGINES: Readonly<Record<string, string>> = {
+  codex: 'Codex',
+  grok: 'Grok',
+};
+
+// ---------------------------------------------------------------- the drawer
+
+/** Tool calls by name from the turn's steps, most first (ties keep their first-seen order). */
+export function toolsByName(steps: ReadonlyArray<{ kind: string; tool?: string; title: string }> | null | undefined): Array<{ name: string; calls: number }> {
+  const seen = new Map<string, number>();
+  for (const s of steps ?? []) {
+    if (s.kind !== 'tool') continue;
+    const name = (s.tool ?? '').trim();
+    if (!name) continue;
+    seen.set(name, (seen.get(name) ?? 0) + 1);
+  }
+  return [...seen.entries()].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls);
+}
+
+/** Engines that run on a subscription (the CLIs): a catalog cost is what the tokens would cost on the API. */
+export const isCliEngine = (engine: string | null | undefined): boolean => engine === 'claude' || engine === 'codex' || engine === 'grok';
+
+/** The line under a catalog cost. Provider costs need none. */
+export function costNote(u: Pick<LiveUsage, 'cost_basis'> | null, engine: string | null | undefined): string | null {
+  if (u?.cost_basis !== 'catalog') return null;
+  return isCliEngine(engine) ? 'At API prices; your plan may cover it' : 'Estimate at list price';
+}
+
+/** Today's cost for every bot, from GET /api/usage/daily rows (UTC days); null when no row reported a cost. */
+export function todayCost(rows: ReadonlyArray<{ day: string; cost_usd?: number | null }> | null | undefined, now: Date = new Date()): number | null {
+  const day = now.toISOString().slice(0, 10);
+  let sum: number | null = null;
+  for (const r of rows ?? []) {
+    if (r.day !== day || r.cost_usd == null || !Number.isFinite(r.cost_usd)) continue;
+    sum = (sum ?? 0) + r.cost_usd;
+  }
+  return sum;
+}
+
+/** "This month · limit $20" for the bot's budget row; plain "This month" without a dollar limit. */
+export function monthLabel(b: { budget_usd: number } | null | undefined): string {
+  return b && b.budget_usd > 0 ? `This month · limit ${formatCost(b.budget_usd)}` : 'This month';
+}
+
+// ---------------------------------------------------------------- the update chip
+
+/** The right-hand chip's words for the app update (what used to be the banner at the top of the window). */
+export function updateChipText(v: BannerView): string {
+  switch (v.kind) {
+    case 'available':
+      return `kwant ${v.version} is ready`;
+    case 'downloading':
+      return `Downloading kwant ${v.version}${v.progress != null ? ` ${Math.round(v.progress * 100)}%` : ''}`;
+    case 'restarting':
+      return 'Restarting…';
+    case 'error':
+      return `kwant ${v.version} didn’t install`;
+    case 'updated':
+      return `Updated to kwant ${v.version}`;
+  }
+}
+
+// ---------------------------------------------------------------- open or closed, per device
+
+const OPEN_KEY = 'kw.statusbar.open';
+export function readOpen(s: Pick<Storage, 'getItem'> | null = typeof localStorage === 'undefined' ? null : localStorage): boolean {
+  try {
+    return s?.getItem(OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+export function saveOpen(open: boolean, s: Pick<Storage, 'setItem'> | null = typeof localStorage === 'undefined' ? null : localStorage): void {
+  try {
+    s?.setItem(OPEN_KEY, open ? '1' : '0');
+  } catch {
+    /* private mode: it just isn't remembered */
+  }
+}
