@@ -1094,6 +1094,33 @@ pub async fn fill_pr_numbers(state: &AppState, team_id: &str, heads: &[(u64, &st
     }
 }
 
+// ── No code before the plan is approved (fw-no-build-before-ok, #1782) ─────────────────────
+
+/// Whether change `c` still waits at a stop before its build: a step before the build that the
+/// change stops after ([`stops_after`]) is upcoming, now or waiting. `before_build` (and an old
+/// change with no choice) waits until its one stop is passed, `every` until all its stops before
+/// the build are, `never` never. A closed or stale change never waits, so a forgotten change
+/// can't hold a team chat forever.
+pub(crate) fn locks_code(method: &Method, c: &Change) -> bool {
+    if c.closed_at.is_some() || stale(c) {
+        return false;
+    }
+    let build = build_index(method, &c.steps);
+    (0..build).any(|i| {
+        stops_after(method, &c.steps, &c.stop_mode, i) && matches!(c.steps[i].status.as_str(), "upcoming" | "now" | "waiting")
+    })
+}
+
+/// The plan lock for a turn in a team chat whose open change hasn't passed its stop before the
+/// build ([`locks_code`]): every bot's turn there, not only the step's own. Read after
+/// [`before_turn`], so a turn the person's approval starts is already free.
+pub(super) async fn code_lock(scope: &TurnScope) -> Option<super::plan_lock::PlanLock> {
+    let tt = team_turn(scope).await?;
+    let c = scope.state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id)?;
+    let (method, _) = resolve(&c.framework_id);
+    locks_code(method, &c).then(|| super::plan_lock::PlanLock::for_framework(&method.id))
+}
+
 // ── GET /api/teams/:id/changes ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize)]

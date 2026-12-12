@@ -197,6 +197,28 @@ pub(crate) fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
     Some(commands)
 }
 
+/// fw-no-build-before-ok (#1782): like [`simple_commands`], but stricter, for a turn that may
+/// only write planning documents: `None` also when a word has an unquoted glob or `~` (kwnt can't
+/// tell which files it names), or input or output goes to a file other than `/dev/null`.
+pub(crate) fn plain_commands(command: &str) -> Option<Vec<Vec<String>>> {
+    let mut commands = vec![Vec::new()];
+    let mut toks = lex(command).ok()?.into_iter();
+    while let Some(tok) = toks.next() {
+        match tok {
+            Tok::Word(w) if w.glob || w.tilde => return None,
+            Tok::Word(w) => commands.last_mut()?.push(w.text),
+            Tok::Sep => commands.push(Vec::new()),
+            Tok::Redirect => match toks.next() {
+                Some(Tok::Word(target)) if target.text == "/dev/null" => {}
+                _ => return None,
+            },
+            Tok::Dup => {}
+        }
+    }
+    commands.retain(|c| !c.is_empty());
+    Some(commands)
+}
+
 /// Programs that reach outside the folder by their nature, with what they do.
 const RISKY: &[(&str, &str)] = &[
     ("curl", "uses the network"),
@@ -3326,6 +3348,19 @@ mod tests {
             "GIT_EXTERNAL_DIFF=./x git diff",
         ] {
             assert!(!reads_only(cmd, &ws), "{cmd} must not count as read-only");
+        }
+    }
+
+    #[test]
+    fn plain_commands_refuse_globs_tildes_and_file_redirects() {
+        assert_eq!(plain_commands("mkdir -p 'specs/a b' && git add specs/x"), Some(vec![
+            vec!["mkdir".to_string(), "-p".into(), "specs/a b".into()],
+            vec!["git".to_string(), "add".into(), "specs/x".into()],
+        ]));
+        assert_eq!(plain_commands("git status 2>/dev/null; ls 2>&1"), Some(vec![vec!["git".to_string(), "status".into()], vec!["ls".to_string()]]));
+        assert_eq!(plain_commands("ls 'specs/*'"), Some(vec![vec!["ls".to_string(), "specs/*".into()]]), "quoted, so no glob");
+        for no in ["git add specs/*", "cat ~/x", "echo x > a", "echo x >> /dev/null2", "sort < a", "echo $HOME", "ls\nrm x", "echo `id`"] {
+            assert_eq!(plain_commands(no), None, "{no}");
         }
     }
 }

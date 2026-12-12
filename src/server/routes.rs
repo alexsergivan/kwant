@@ -3610,6 +3610,13 @@ async fn run_kwant_turn_inner(
                 delivery_kind_is_change(&opts, m)
             });
             let step = super::stage_engine::before_turn(scope, target_kwant, stage_message.as_ref(), asks_change).await;
+            // #1782: while the plan waits for the person, kwant itself refuses this turn's code
+            // edits and commits (claude asks kwant about each call; `finish_turn` drops the lock)
+            if mcp_turn.is_some() {
+                if let Some(lock) = super::stage_engine::code_lock(scope).await {
+                    super::plan_lock::hold(&tag.turn_id, lock);
+                }
+            }
             format!("{skills}{step}")
         } else {
             skills
