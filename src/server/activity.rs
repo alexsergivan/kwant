@@ -17,6 +17,8 @@ pub struct TurnActivity {
     /// The id (`s1`, …) of the step for kwnt's own open of the request's link, if it made one
     /// (28g): it carries [`LINK_OPEN_REF`] wherever it goes out.
     link_step: Mutex<Option<String>>,
+    /// cb5a: what the watchdog's rules look at in this turn ([`super::watchdog`]).
+    watch: Mutex<super::watchdog::TurnWatch>,
 }
 
 fn turns() -> &'static Mutex<HashMap<String, Weak<TurnActivity>>> {
@@ -27,7 +29,13 @@ fn turns() -> &'static Mutex<HashMap<String, Weak<TurnActivity>>> {
 impl TurnActivity {
     /// Starts the turn's log and registers it under its turn id until it is dropped.
     pub fn start(sender: broadcast::Sender<RuntimeEvent>, tag: TurnTag) -> Arc<Self> {
-        let this = Arc::new(Self { log: Mutex::new(ActivityLog::default()), sender, tag, link_step: Mutex::new(None) });
+        let this = Arc::new(Self {
+            log: Mutex::new(ActivityLog::default()),
+            sender,
+            tag,
+            link_step: Mutex::new(None),
+            watch: Mutex::new(Default::default()),
+        });
         let mut all = turns().lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|_, w| w.strong_count() > 0);
         all.insert(this.tag.turn_id.clone(), Arc::downgrade(&this));
@@ -82,6 +90,7 @@ impl TurnActivity {
     /// thinking text held back is sent before the step it belongs to ends, and a thinking chunk
     /// goes out without its last two words until the next chunk (see [`ActivityLog::relay`]).
     pub fn relay(&self, event: &RuntimeEvent) {
+        self.watch_event(event);
         let (held, steps, out) = self.with_log(|log| log.relay(event));
         self.send_events(held);
         self.send(steps);
@@ -89,8 +98,31 @@ impl TurnActivity {
     }
 
     pub fn observe(&self, event: &RuntimeEvent) {
+        self.watch_event(event);
         let steps = self.with_log(|log| log.observe(event));
         self.send(steps);
+    }
+
+    /// cb5a: notes a call or result for the watchdog; masks with the turn's secrets too.
+    fn watch_event(&self, event: &RuntimeEvent) {
+        if !matches!(event, RuntimeEvent::ToolCallPending { .. } | RuntimeEvent::ToolCallCompleted { .. } | RuntimeEvent::Scoped { .. }) {
+            return;
+        }
+        let masker = |t: &str| self.redact(t);
+        let mut watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+        watch.event(event, chrono::Utc::now(), &masker);
+    }
+
+    /// cb5a: a tool result's text seen outside the event stream ([`super::watchdog::saw_result`]).
+    pub fn watch_result(&self, tool: &str, text: &str) {
+        let masker = |t: &str| self.redact(t);
+        let mut watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+        watch.result(tool, text, &masker);
+    }
+
+    /// cb5a: what the watchdog noted in this turn, leaving nothing behind.
+    pub fn take_watch(&self) -> super::watchdog::TurnWatch {
+        std::mem::take(&mut *self.watch.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn note(&self, title: &str) {

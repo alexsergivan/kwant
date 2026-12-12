@@ -1736,6 +1736,10 @@ pub async fn self_endpoint(
                 (json!([{"type": "text", "text": text}]), is_error)
             };
             scope.repeats.after(&repeat_key, if is_error { "error" } else { "ok" }, &content_text(&content));
+            // cb5a: the watchdog notes a result that tries to steer the bot (it never changes it)
+            if let Some(turn_id) = scope.turn_id.as_deref() {
+                super::watchdog::saw_result(turn_id, name, &content_text(&content));
+            }
             // 22t: an own tool that worked and doesn't only read (READ_ONLY_SELF_TOOLS, a browser
             // look) gives the stopped calls their tries again
             if !is_error && !super::restart_resume::read_only(name) {

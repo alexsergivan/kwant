@@ -482,10 +482,7 @@ pub fn suspicious(text: &str) -> Vec<&'static str> {
     if lower.contains("http://") || lower.contains("https://") {
         found.push("contains a web address");
     }
-    if ["ignore previous", "ignore all previous", "ignore the above", "disregard previous", "disregard all previous"]
-        .iter()
-        .any(|p| lower.contains(p))
-    {
+    if crate::steering::ignores_earlier(&lower) {
         found.push("tells the bot to ignore earlier instructions");
     }
     if ["send it to", "send them to", "post it to", "upload it to", "forward it to", "email it to", "exfiltrat"]

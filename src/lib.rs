@@ -26,6 +26,7 @@ pub mod run_check;
 pub mod sandbox;
 pub mod serve;
 pub mod setup;
+pub mod steering;
 pub mod server;
 pub mod teams;
 pub mod tools;

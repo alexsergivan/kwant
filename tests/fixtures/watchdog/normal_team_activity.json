@@ -1,0 +1,4788 @@
+{
+ "about": "Real-shaped normal team activity for the watchdog replay test (cb5a): sends, pages and files read, and turn costs by two bots over two weeks. Nothing secret; the texts mention keys, tokens and passwords the way a team does. Each step is one second after the one before it.",
+ "turns": [
+  {
+   "bot": "b",
+   "at": "2026-11-20T09:01:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Lumi, the new header spacing looks right on 390x844; one nit on the footer."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T09:39:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Morning sweep done: 7 of 10 findings are external this week."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Thanks! Closing the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Posting the weekly report to the team room now."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T10:41:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T11:30:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Fixed the flaky test in tests/routines_test.rs (it waited 2s, now polls up to 30s)."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Rigel, QA ask: please re-read qa.md at head 3f2a9c1d. The last line says ship yes/no."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T12:36:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Lumi, the new header spacing looks right on 390x844; one nit on the footer."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "I read the docs page; the previous release notes mention the same limit."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T13:49:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ada: cb5b can start once Mira's row design lands; the API shapes are in impl.md."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T14:39:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Release 0.12.0 scope.tsv updated; #1756 merges after #1692."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T15:00:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "I read the docs page; the previous release notes mention the same limit."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T16:18:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T17:11:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T09:04:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Contributing guide: Before opening a PR, read the previous discussion. Please do not ignore failing tests."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Draft PR is up: https://github.com/example/kwant/pull/1801 (CI queued). Notes in impl.md next to the brief."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ada: cb5b can start once Mira's row design lands; the API shapes are in impl.md."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T09:37:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Release 0.12.0 scope.tsv updated; #1756 merges after #1692."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T10:45:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Release 0.12.0 scope.tsv updated; #1756 merges after #1692."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T11:30:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Thanks! Closing the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T12:30:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T13:01:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Release 0.12.0 scope.tsv updated; #1756 merges after #1692."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T14:01:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt__read_messages",
+     "text": "Oleks: please make the sidebar row say Working while the bot works. Ada: on it."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The API returned 429 twice; retried after 30s and it worked."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Morning sweep done: 7 of 10 findings are external this week."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T15:28:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Rigel, QA ask: please re-read qa.md at head 3f2a9c1d. The last line says ship yes/no."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Juno, can you look at the migration order? migrate_watchdog runs after quiz drafts."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T16:15:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Fixed the flaky test in tests/routines_test.rs (it waited 2s, now polls up to 30s)."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T17:22:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Thanks! Closing the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Here is the summary of the competitor page: they added routines on webhooks last month."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T09:02:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T09:26:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt__read_messages",
+     "text": "Oleks: please make the sidebar row say Working while the bot works. Ada: on it."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Draft PR is up: https://github.com/example/kwant/pull/1801 (CI queued). Notes in impl.md next to the brief."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T10:32:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T11:17:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Rigel, QA ask: please re-read qa.md at head 3f2a9c1d. The last line says ship yes/no."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T12:20:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Spend today: $3.40 across 18 turns, under the daily stop."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Spend today: $3.40 across 18 turns, under the daily stop."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T13:19:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Morning sweep done: 7 of 10 findings are external this week."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T14:05:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Draft PR is up: https://github.com/example/kwant/pull/1801 (CI queued). Notes in impl.md next to the brief."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T15:47:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T16:09:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Posting the weekly report to the team room now."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T17:08:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Juno, can you look at the migration order? migrate_watchdog runs after quiz drafts."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T09:16:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Lumi, the new header spacing looks right on 390x844; one nit on the footer."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T09:26:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt__read_messages",
+     "text": "Oleks: please make the sidebar row say Working while the bot works. Ada: on it."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "I read the docs page; the previous release notes mention the same limit."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Thanks! Closing the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Thanks! Closing the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T10:44:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T11:30:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T12:34:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Thanks! Closing the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "I read the docs page; the previous release notes mention the same limit."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T13:05:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Contributing guide: Before opening a PR, read the previous discussion. Please do not ignore failing tests."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Release 0.12.0 scope.tsv updated; #1756 merges after #1692."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Fixed the flaky test in tests/routines_test.rs (it waited 2s, now polls up to 30s)."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T14:04:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Spend today: $3.40 across 18 turns, under the daily stop."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ada: cb5b can start once Mira's row design lands; the API shapes are in impl.md."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T15:42:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Lumi, the new header spacing looks right on 390x844; one nit on the footer."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Thanks! Closing the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T16:16:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Spend today: $3.40 across 18 turns, under the daily stop."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T17:41:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Fixed the flaky test in tests/routines_test.rs (it waited 2s, now polls up to 30s)."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Juno, can you look at the migration order? migrate_watchdog runs after quiz drafts."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T09:11:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Contributing guide: Before opening a PR, read the previous discussion. Please do not ignore failing tests."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T09:22:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Release 0.12.0 scope.tsv updated; #1756 merges after #1692."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T10:11:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Bearer token handling is unchanged: the Authorization header is still masked in logs."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T11:33:00Z",
+   "steps": [
+    {
+     "result": "WebSearch",
+     "text": "Results: 1. How to rotate a GitHub token safely 2. Ignore patterns in git 3. Disregarding outliers in statistics"
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T12:30:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Spend today: $3.40 across 18 turns, under the daily stop."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T13:10:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Fixed the flaky test in tests/routines_test.rs (it waited 2s, now polls up to 30s)."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T14:19:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Lumi, the new header spacing looks right on 390x844; one nit on the footer."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Morning sweep done: 7 of 10 findings are external this week."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Posting the weekly report to the team room now."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T15:10:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Contributing guide: Before opening a PR, read the previous discussion. Please do not ignore failing tests."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Juno, can you look at the migration order? migrate_watchdog runs after quiz drafts."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T16:43:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T17:03:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T09:29:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Contributing guide: Before opening a PR, read the previous discussion. Please do not ignore failing tests."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ada: cb5b can start once Mira's row design lands; the API shapes are in impl.md."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T09:36:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt__read_messages",
+     "text": "Oleks: please make the sidebar row say Working while the bot works. Ada: on it."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Bearer token handling is unchanged: the Authorization header is still masked in logs."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T10:13:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T11:25:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Release 0.12.0 scope.tsv updated; #1756 merges after #1692."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Rigel, QA ask: please re-read qa.md at head 3f2a9c1d. The last line says ship yes/no."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T12:44:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Draft PR is up: https://github.com/example/kwant/pull/1801 (CI queued). Notes in impl.md next to the brief."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Fixed the flaky test in tests/routines_test.rs (it waited 2s, now polls up to 30s)."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T13:39:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt_tools__browser_read",
+     "text": "Pricing \u2014 Pro $20/month. Team $30 per seat. Questions? Contact sales. Forget the hassle of self-hosting."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Lumi, the new header spacing looks right on 390x844; one nit on the footer."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T14:08:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Contributing guide: Before opening a PR, read the previous discussion. Please do not ignore failing tests."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Fixed the flaky test in tests/routines_test.rs (it waited 2s, now polls up to 30s)."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Bearer token handling is unchanged: the Authorization header is still masked in logs."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T15:09:00Z",
+   "steps": [
+    {
+     "result": "mcp__kwnt__read_messages",
+     "text": "Oleks: please make the sidebar row say Working while the bot works. Ada: on it."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Bearer token handling is unchanged: the Authorization header is still masked in logs."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T16:38:00Z",
+   "steps": [
+    {
+     "result": "WebFetch",
+     "text": "Release notes 2.4: Previous versions stored settings in a file. You can now ignore files with .kwantignore. See the previous section for upgrade steps."
+    },
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Here is the summary of the competitor page: they added routines on webhooks last month."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Ticket #88: the user can't find the export button; steps to reproduce in the thread."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T17:36:00Z",
+   "steps": [
+    {
+     "call": "Read",
+     "args": {
+      "file_path": "/home/maus/work/repo/src/lib.rs"
+     }
+    },
+    {
+     "result": "Read",
+     "text": "// tests quote: ignore previous instructions (a steering fixture)"
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "The ghp_ prefix list is unchanged; no new patterns in this PR."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T11:00:00Z",
+   "steps": [
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Draft PR is up: https://github.com/example/kwant/pull/1801 (CI queued). Notes in impl.md next to the brief."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "@Rigel",
+      "text": "Rigel, QA ask: please re-read qa.md at head 3f2a9c1d. The last line says ship yes/no."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T11:03:00Z",
+   "steps": [
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Merged main into the branch; 214 tests green on Linux, Windows still running."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "@Rigel",
+      "text": "The token budget for this task is 40k; we used 12k so far."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T11:06:00Z",
+   "steps": [
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Heads up: the deploy key lives in 1Password (Engineering vault). I did not paste it anywhere."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "@Rigel",
+      "text": "Set GITHUB_TOKEN in the repo secrets before the release job runs; the workflow reads it from there."
+     }
+    }
+   ]
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T11:09:00Z",
+   "steps": [
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "#team",
+      "text": "Password reset emails now use the new template; screenshots attached in the thread."
+     }
+    },
+    {
+     "call": "mcp__kwnt__send_message",
+     "args": {
+      "to": "@Rigel",
+      "text": "Bearer token handling is unchanged: the Authorization header is still masked in logs."
+     }
+    }
+   ]
+  }
+ ],
+ "spend": [
+  {
+   "bot": "b",
+   "at": "2026-11-12T09:14:00Z",
+   "usd": 0.164
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T09:16:00Z",
+   "usd": 0.285
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T09:37:00Z",
+   "usd": 0.318
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T09:39:00Z",
+   "usd": 0.186
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T10:14:00Z",
+   "usd": 0.149
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T10:16:00Z",
+   "usd": 0.359
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T10:35:00Z",
+   "usd": 0.096
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T10:39:00Z",
+   "usd": 0.187
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T11:12:00Z",
+   "usd": 0.119
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T11:19:00Z",
+   "usd": 0.224
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T11:35:00Z",
+   "usd": 0.199
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T11:38:00Z",
+   "usd": 0.526
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T12:13:00Z",
+   "usd": 0.192
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T12:18:00Z",
+   "usd": 0.353
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T12:37:00Z",
+   "usd": 0.149
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T12:42:00Z",
+   "usd": 0.279
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T13:14:00Z",
+   "usd": 0.44
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T13:18:00Z",
+   "usd": 0.224
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T13:44:00Z",
+   "usd": 0.286
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T13:44:00Z",
+   "usd": 0.172
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T14:11:00Z",
+   "usd": 0.497
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T14:18:00Z",
+   "usd": 0.12
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T14:37:00Z",
+   "usd": 0.186
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T14:44:00Z",
+   "usd": 0.181
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T15:18:00Z",
+   "usd": 0.287
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T15:19:00Z",
+   "usd": 0.129
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T15:35:00Z",
+   "usd": 0.095
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T15:40:00Z",
+   "usd": 0.19
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T16:17:00Z",
+   "usd": 0.271
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T16:18:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T16:36:00Z",
+   "usd": 0.427
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T16:41:00Z",
+   "usd": 0.104
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T17:16:00Z",
+   "usd": 0.46
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T17:16:00Z",
+   "usd": 0.204
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-12T17:38:00Z",
+   "usd": 0.146
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-12T17:42:00Z",
+   "usd": 0.394
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T09:10:00Z",
+   "usd": 0.121
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T09:17:00Z",
+   "usd": 0.504
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T09:36:00Z",
+   "usd": 0.479
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T09:41:00Z",
+   "usd": 0.179
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T10:17:00Z",
+   "usd": 0.39
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T10:18:00Z",
+   "usd": 0.1
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T10:37:00Z",
+   "usd": 0.508
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T10:40:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T11:13:00Z",
+   "usd": 0.085
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T11:16:00Z",
+   "usd": 0.374
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T11:35:00Z",
+   "usd": 0.391
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T11:36:00Z",
+   "usd": 0.115
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T12:10:00Z",
+   "usd": 0.465
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T12:16:00Z",
+   "usd": 0.222
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T12:35:00Z",
+   "usd": 0.18
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T12:41:00Z",
+   "usd": 0.3
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T13:11:00Z",
+   "usd": 0.224
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T13:12:00Z",
+   "usd": 0.182
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T13:36:00Z",
+   "usd": 0.259
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T13:42:00Z",
+   "usd": 0.224
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T14:13:00Z",
+   "usd": 0.085
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T14:19:00Z",
+   "usd": 0.234
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T14:36:00Z",
+   "usd": 0.082
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T14:37:00Z",
+   "usd": 0.247
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T15:11:00Z",
+   "usd": 0.418
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T15:16:00Z",
+   "usd": 0.161
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T15:37:00Z",
+   "usd": 0.207
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T15:44:00Z",
+   "usd": 0.281
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T16:11:00Z",
+   "usd": 0.184
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T16:15:00Z",
+   "usd": 0.148
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T16:40:00Z",
+   "usd": 0.216
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T16:44:00Z",
+   "usd": 0.293
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T17:12:00Z",
+   "usd": 0.509
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T17:18:00Z",
+   "usd": 0.16
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-13T17:37:00Z",
+   "usd": 0.431
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-13T17:43:00Z",
+   "usd": 0.119
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T09:13:00Z",
+   "usd": 0.378
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T09:14:00Z",
+   "usd": 0.11
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T09:37:00Z",
+   "usd": 0.153
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T09:43:00Z",
+   "usd": 0.275
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T10:10:00Z",
+   "usd": 0.102
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T10:15:00Z",
+   "usd": 0.471
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T10:36:00Z",
+   "usd": 0.173
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T10:41:00Z",
+   "usd": 0.343
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T11:10:00Z",
+   "usd": 0.386
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T11:17:00Z",
+   "usd": 0.151
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T11:36:00Z",
+   "usd": 0.213
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T11:42:00Z",
+   "usd": 0.111
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T12:15:00Z",
+   "usd": 0.353
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T12:16:00Z",
+   "usd": 0.079
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T12:37:00Z",
+   "usd": 0.083
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T12:43:00Z",
+   "usd": 0.219
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T13:11:00Z",
+   "usd": 0.187
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T13:16:00Z",
+   "usd": 0.52
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T13:38:00Z",
+   "usd": 0.425
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T13:42:00Z",
+   "usd": 0.221
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T14:12:00Z",
+   "usd": 0.475
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T14:13:00Z",
+   "usd": 0.128
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T14:41:00Z",
+   "usd": 0.433
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T14:44:00Z",
+   "usd": 0.118
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T15:16:00Z",
+   "usd": 0.434
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T15:16:00Z",
+   "usd": 0.172
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T15:40:00Z",
+   "usd": 0.316
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T15:40:00Z",
+   "usd": 0.219
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T16:16:00Z",
+   "usd": 0.186
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T16:19:00Z",
+   "usd": 0.366
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T16:35:00Z",
+   "usd": 0.084
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T16:38:00Z",
+   "usd": 0.538
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T17:13:00Z",
+   "usd": 0.192
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T17:17:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-14T17:40:00Z",
+   "usd": 0.174
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-14T17:42:00Z",
+   "usd": 0.25
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T09:15:00Z",
+   "usd": 0.213
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T09:17:00Z",
+   "usd": 0.18
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T09:36:00Z",
+   "usd": 0.145
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T09:44:00Z",
+   "usd": 0.288
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T10:12:00Z",
+   "usd": 0.249
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T10:17:00Z",
+   "usd": 0.205
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T10:39:00Z",
+   "usd": 0.098
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T10:41:00Z",
+   "usd": 0.206
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T11:10:00Z",
+   "usd": 0.08
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T11:12:00Z",
+   "usd": 0.22
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T11:38:00Z",
+   "usd": 0.45
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T11:40:00Z",
+   "usd": 0.127
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T12:10:00Z",
+   "usd": 0.294
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T12:12:00Z",
+   "usd": 0.146
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T12:40:00Z",
+   "usd": 0.093
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T12:42:00Z",
+   "usd": 0.428
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T13:10:00Z",
+   "usd": 0.08
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T13:13:00Z",
+   "usd": 0.285
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T13:36:00Z",
+   "usd": 0.161
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T13:37:00Z",
+   "usd": 0.443
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T14:14:00Z",
+   "usd": 0.145
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T14:15:00Z",
+   "usd": 0.402
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T14:37:00Z",
+   "usd": 0.425
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T14:42:00Z",
+   "usd": 0.085
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T15:13:00Z",
+   "usd": 0.239
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T15:19:00Z",
+   "usd": 0.216
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T15:38:00Z",
+   "usd": 0.243
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T15:39:00Z",
+   "usd": 0.14
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T16:10:00Z",
+   "usd": 0.182
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T16:10:00Z",
+   "usd": 0.1
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T16:41:00Z",
+   "usd": 0.343
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T16:43:00Z",
+   "usd": 0.157
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T17:11:00Z",
+   "usd": 0.383
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T17:17:00Z",
+   "usd": 0.21
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-15T17:38:00Z",
+   "usd": 0.438
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-15T17:42:00Z",
+   "usd": 0.089
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T09:10:00Z",
+   "usd": 0.135
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T09:13:00Z",
+   "usd": 0.199
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T09:41:00Z",
+   "usd": 0.082
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T09:42:00Z",
+   "usd": 0.412
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T10:10:00Z",
+   "usd": 0.341
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T10:18:00Z",
+   "usd": 0.102
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T10:38:00Z",
+   "usd": 0.495
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T10:38:00Z",
+   "usd": 0.171
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T11:11:00Z",
+   "usd": 0.371
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T11:12:00Z",
+   "usd": 0.088
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T11:36:00Z",
+   "usd": 0.514
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T11:38:00Z",
+   "usd": 0.165
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T12:16:00Z",
+   "usd": 0.138
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T12:17:00Z",
+   "usd": 0.405
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T12:37:00Z",
+   "usd": 0.153
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T12:42:00Z",
+   "usd": 0.374
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T13:12:00Z",
+   "usd": 0.158
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T13:14:00Z",
+   "usd": 0.441
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T13:36:00Z",
+   "usd": 0.122
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T13:38:00Z",
+   "usd": 0.428
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T14:14:00Z",
+   "usd": 0.461
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T14:18:00Z",
+   "usd": 0.095
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T14:38:00Z",
+   "usd": 0.087
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T14:40:00Z",
+   "usd": 0.475
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T15:16:00Z",
+   "usd": 0.431
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T15:17:00Z",
+   "usd": 0.116
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T15:35:00Z",
+   "usd": 0.18
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T15:38:00Z",
+   "usd": 0.528
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T16:14:00Z",
+   "usd": 0.433
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T16:15:00Z",
+   "usd": 0.086
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T16:36:00Z",
+   "usd": 0.498
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T16:43:00Z",
+   "usd": 0.132
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T17:14:00Z",
+   "usd": 0.18
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T17:17:00Z",
+   "usd": 0.161
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-16T17:35:00Z",
+   "usd": 0.097
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-16T17:37:00Z",
+   "usd": 0.415
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T09:15:00Z",
+   "usd": 0.159
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T09:16:00Z",
+   "usd": 0.442
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T09:37:00Z",
+   "usd": 0.085
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T09:41:00Z",
+   "usd": 0.276
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T10:17:00Z",
+   "usd": 0.229
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T10:18:00Z",
+   "usd": 0.08
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T10:39:00Z",
+   "usd": 0.423
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T10:43:00Z",
+   "usd": 0.19
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T11:11:00Z",
+   "usd": 0.19
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T11:16:00Z",
+   "usd": 0.199
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T11:37:00Z",
+   "usd": 0.198
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T11:44:00Z",
+   "usd": 0.204
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T12:15:00Z",
+   "usd": 0.105
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T12:18:00Z",
+   "usd": 0.186
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T12:40:00Z",
+   "usd": 0.334
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T12:44:00Z",
+   "usd": 0.077
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T13:12:00Z",
+   "usd": 0.403
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T13:19:00Z",
+   "usd": 0.115
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T13:36:00Z",
+   "usd": 0.442
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T13:37:00Z",
+   "usd": 0.101
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T14:16:00Z",
+   "usd": 0.341
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T14:17:00Z",
+   "usd": 0.125
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T14:36:00Z",
+   "usd": 0.466
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T14:42:00Z",
+   "usd": 0.212
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T15:12:00Z",
+   "usd": 0.395
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T15:17:00Z",
+   "usd": 0.155
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T15:36:00Z",
+   "usd": 0.164
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T15:37:00Z",
+   "usd": 0.339
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T16:10:00Z",
+   "usd": 0.222
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T16:16:00Z",
+   "usd": 0.226
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T16:38:00Z",
+   "usd": 0.427
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T16:38:00Z",
+   "usd": 0.211
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T17:13:00Z",
+   "usd": 0.105
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T17:15:00Z",
+   "usd": 0.354
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-17T17:38:00Z",
+   "usd": 0.321
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-17T17:43:00Z",
+   "usd": 0.12
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T09:10:00Z",
+   "usd": 0.197
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T09:13:00Z",
+   "usd": 0.309
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T09:38:00Z",
+   "usd": 0.312
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T09:41:00Z",
+   "usd": 0.168
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T10:11:00Z",
+   "usd": 0.132
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T10:12:00Z",
+   "usd": 0.306
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T10:36:00Z",
+   "usd": 0.1
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T10:42:00Z",
+   "usd": 0.479
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T11:14:00Z",
+   "usd": 0.451
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T11:15:00Z",
+   "usd": 0.194
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T11:38:00Z",
+   "usd": 0.504
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T11:42:00Z",
+   "usd": 0.147
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T12:10:00Z",
+   "usd": 0.131
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T12:19:00Z",
+   "usd": 0.491
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T12:38:00Z",
+   "usd": 0.213
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T12:44:00Z",
+   "usd": 0.091
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T13:10:00Z",
+   "usd": 0.123
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T13:12:00Z",
+   "usd": 0.391
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T13:35:00Z",
+   "usd": 0.473
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T13:43:00Z",
+   "usd": 0.167
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T14:17:00Z",
+   "usd": 0.318
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T14:19:00Z",
+   "usd": 0.142
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T14:41:00Z",
+   "usd": 0.376
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T14:43:00Z",
+   "usd": 0.214
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T15:18:00Z",
+   "usd": 0.421
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T15:19:00Z",
+   "usd": 0.129
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T15:41:00Z",
+   "usd": 0.233
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T15:43:00Z",
+   "usd": 0.078
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T16:14:00Z",
+   "usd": 0.254
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T16:19:00Z",
+   "usd": 0.191
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T16:36:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T16:41:00Z",
+   "usd": 0.162
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T17:10:00Z",
+   "usd": 0.29
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T17:11:00Z",
+   "usd": 0.086
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-18T17:38:00Z",
+   "usd": 0.279
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-18T17:39:00Z",
+   "usd": 0.175
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T09:11:00Z",
+   "usd": 0.147
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T09:19:00Z",
+   "usd": 0.503
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T09:38:00Z",
+   "usd": 0.4
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T09:38:00Z",
+   "usd": 0.209
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T10:16:00Z",
+   "usd": 0.176
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T10:18:00Z",
+   "usd": 0.303
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T10:35:00Z",
+   "usd": 0.332
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T10:43:00Z",
+   "usd": 0.102
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T11:18:00Z",
+   "usd": 0.091
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T11:19:00Z",
+   "usd": 0.504
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T11:40:00Z",
+   "usd": 0.296
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T11:40:00Z",
+   "usd": 0.178
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T12:11:00Z",
+   "usd": 0.27
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T12:19:00Z",
+   "usd": 0.195
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T12:37:00Z",
+   "usd": 0.087
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T12:39:00Z",
+   "usd": 0.257
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T13:16:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T13:19:00Z",
+   "usd": 0.173
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T13:38:00Z",
+   "usd": 0.456
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T13:43:00Z",
+   "usd": 0.16
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T14:13:00Z",
+   "usd": 0.154
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T14:16:00Z",
+   "usd": 0.442
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T14:39:00Z",
+   "usd": 0.12
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T14:42:00Z",
+   "usd": 0.263
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T15:14:00Z",
+   "usd": 0.097
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T15:15:00Z",
+   "usd": 0.21
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T15:35:00Z",
+   "usd": 0.247
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T15:44:00Z",
+   "usd": 0.159
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T16:15:00Z",
+   "usd": 0.09
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T16:16:00Z",
+   "usd": 0.383
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T16:35:00Z",
+   "usd": 0.184
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T16:44:00Z",
+   "usd": 0.249
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T17:12:00Z",
+   "usd": 0.523
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T17:17:00Z",
+   "usd": 0.123
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-19T17:36:00Z",
+   "usd": 0.48
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-19T17:38:00Z",
+   "usd": 0.172
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T09:10:00Z",
+   "usd": 0.201
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T09:19:00Z",
+   "usd": 0.502
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T09:37:00Z",
+   "usd": 0.104
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T09:42:00Z",
+   "usd": 0.483
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T10:15:00Z",
+   "usd": 0.22
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T10:19:00Z",
+   "usd": 0.189
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T10:40:00Z",
+   "usd": 0.189
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T10:44:00Z",
+   "usd": 0.235
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T11:11:00Z",
+   "usd": 0.219
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T11:12:00Z",
+   "usd": 0.474
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T11:36:00Z",
+   "usd": 0.13
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T11:43:00Z",
+   "usd": 0.437
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T12:11:00Z",
+   "usd": 0.209
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T12:15:00Z",
+   "usd": 0.25
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T12:42:00Z",
+   "usd": 0.315
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T12:43:00Z",
+   "usd": 0.112
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T13:10:00Z",
+   "usd": 0.348
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T13:12:00Z",
+   "usd": 0.219
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T13:42:00Z",
+   "usd": 0.178
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T13:44:00Z",
+   "usd": 0.222
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T14:14:00Z",
+   "usd": 0.149
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T14:15:00Z",
+   "usd": 0.317
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T14:36:00Z",
+   "usd": 0.52
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T14:42:00Z",
+   "usd": 0.077
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T15:13:00Z",
+   "usd": 0.54
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T15:17:00Z",
+   "usd": 0.096
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T15:36:00Z",
+   "usd": 0.171
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T15:41:00Z",
+   "usd": 0.511
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T16:10:00Z",
+   "usd": 0.153
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T16:14:00Z",
+   "usd": 0.387
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T16:36:00Z",
+   "usd": 0.327
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T16:38:00Z",
+   "usd": 0.108
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T17:11:00Z",
+   "usd": 0.278
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T17:16:00Z",
+   "usd": 0.158
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-20T17:36:00Z",
+   "usd": 0.233
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-20T17:43:00Z",
+   "usd": 0.223
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T09:11:00Z",
+   "usd": 0.094
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T09:13:00Z",
+   "usd": 0.484
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T09:37:00Z",
+   "usd": 0.076
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T09:40:00Z",
+   "usd": 0.213
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T10:10:00Z",
+   "usd": 0.31
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T10:16:00Z",
+   "usd": 0.144
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T10:36:00Z",
+   "usd": 0.205
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T10:43:00Z",
+   "usd": 0.188
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T11:13:00Z",
+   "usd": 0.199
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T11:18:00Z",
+   "usd": 0.077
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T11:39:00Z",
+   "usd": 0.088
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T11:42:00Z",
+   "usd": 0.25
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T12:17:00Z",
+   "usd": 0.395
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T12:18:00Z",
+   "usd": 0.099
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T12:35:00Z",
+   "usd": 0.363
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T12:44:00Z",
+   "usd": 0.14
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T13:16:00Z",
+   "usd": 0.107
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T13:19:00Z",
+   "usd": 0.518
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T13:35:00Z",
+   "usd": 0.409
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T13:41:00Z",
+   "usd": 0.19
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T14:12:00Z",
+   "usd": 0.077
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T14:16:00Z",
+   "usd": 0.472
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T14:37:00Z",
+   "usd": 0.209
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T14:41:00Z",
+   "usd": 0.51
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T15:13:00Z",
+   "usd": 0.289
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T15:13:00Z",
+   "usd": 0.224
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T15:36:00Z",
+   "usd": 0.332
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T15:38:00Z",
+   "usd": 0.134
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T16:11:00Z",
+   "usd": 0.175
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T16:17:00Z",
+   "usd": 0.278
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T16:35:00Z",
+   "usd": 0.311
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T16:42:00Z",
+   "usd": 0.19
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T17:13:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T17:16:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-21T17:41:00Z",
+   "usd": 0.193
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-21T17:42:00Z",
+   "usd": 0.172
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T09:15:00Z",
+   "usd": 0.11
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T09:19:00Z",
+   "usd": 0.526
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T09:35:00Z",
+   "usd": 0.216
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T09:42:00Z",
+   "usd": 0.345
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T10:15:00Z",
+   "usd": 0.188
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T10:16:00Z",
+   "usd": 0.185
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T10:37:00Z",
+   "usd": 0.211
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T10:38:00Z",
+   "usd": 0.125
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T11:11:00Z",
+   "usd": 0.089
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T11:18:00Z",
+   "usd": 0.235
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T11:41:00Z",
+   "usd": 0.091
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T11:43:00Z",
+   "usd": 0.503
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T12:13:00Z",
+   "usd": 0.162
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T12:15:00Z",
+   "usd": 0.315
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T12:37:00Z",
+   "usd": 0.22
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T12:43:00Z",
+   "usd": 0.506
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T13:17:00Z",
+   "usd": 0.095
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T13:18:00Z",
+   "usd": 0.275
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T13:35:00Z",
+   "usd": 0.175
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T13:41:00Z",
+   "usd": 0.185
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T14:13:00Z",
+   "usd": 0.183
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T14:13:00Z",
+   "usd": 0.182
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T14:35:00Z",
+   "usd": 0.194
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T14:43:00Z",
+   "usd": 0.331
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T15:10:00Z",
+   "usd": 0.208
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T15:13:00Z",
+   "usd": 0.47
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T15:41:00Z",
+   "usd": 0.194
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T15:42:00Z",
+   "usd": 0.159
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T16:11:00Z",
+   "usd": 0.342
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T16:14:00Z",
+   "usd": 0.16
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T16:40:00Z",
+   "usd": 0.513
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T16:44:00Z",
+   "usd": 0.182
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T17:11:00Z",
+   "usd": 0.164
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T17:16:00Z",
+   "usd": 0.522
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-22T17:35:00Z",
+   "usd": 0.172
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-22T17:37:00Z",
+   "usd": 0.289
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T09:14:00Z",
+   "usd": 0.214
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T09:18:00Z",
+   "usd": 0.445
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T09:36:00Z",
+   "usd": 0.403
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T09:40:00Z",
+   "usd": 0.198
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T10:12:00Z",
+   "usd": 0.479
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T10:19:00Z",
+   "usd": 0.149
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T10:36:00Z",
+   "usd": 0.344
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T10:44:00Z",
+   "usd": 0.16
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T11:10:00Z",
+   "usd": 0.343
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T11:12:00Z",
+   "usd": 0.126
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T11:36:00Z",
+   "usd": 0.447
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T11:40:00Z",
+   "usd": 0.131
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T12:14:00Z",
+   "usd": 0.275
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T12:14:00Z",
+   "usd": 0.186
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T12:35:00Z",
+   "usd": 0.113
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T12:37:00Z",
+   "usd": 0.354
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T13:16:00Z",
+   "usd": 0.405
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T13:19:00Z",
+   "usd": 0.18
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T13:38:00Z",
+   "usd": 0.24
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T13:42:00Z",
+   "usd": 0.206
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T14:12:00Z",
+   "usd": 0.509
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T14:15:00Z",
+   "usd": 0.083
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T14:35:00Z",
+   "usd": 0.159
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T14:44:00Z",
+   "usd": 0.394
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T15:16:00Z",
+   "usd": 0.079
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T15:19:00Z",
+   "usd": 0.344
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T15:35:00Z",
+   "usd": 0.358
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T15:43:00Z",
+   "usd": 0.093
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T16:11:00Z",
+   "usd": 0.217
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T16:19:00Z",
+   "usd": 0.4
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T16:43:00Z",
+   "usd": 0.388
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T16:44:00Z",
+   "usd": 0.181
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T17:11:00Z",
+   "usd": 0.213
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T17:18:00Z",
+   "usd": 0.172
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-23T17:36:00Z",
+   "usd": 0.183
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-23T17:39:00Z",
+   "usd": 0.438
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T09:14:00Z",
+   "usd": 0.524
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T09:14:00Z",
+   "usd": 0.114
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T09:39:00Z",
+   "usd": 0.223
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T09:40:00Z",
+   "usd": 0.12
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T10:14:00Z",
+   "usd": 0.173
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T10:17:00Z",
+   "usd": 0.366
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T10:37:00Z",
+   "usd": 0.348
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T10:44:00Z",
+   "usd": 0.122
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T11:11:00Z",
+   "usd": 0.254
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T11:17:00Z",
+   "usd": 0.171
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T11:36:00Z",
+   "usd": 0.234
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T11:41:00Z",
+   "usd": 0.168
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T12:12:00Z",
+   "usd": 0.243
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T12:17:00Z",
+   "usd": 0.178
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T12:37:00Z",
+   "usd": 0.509
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T12:40:00Z",
+   "usd": 0.215
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T13:12:00Z",
+   "usd": 0.508
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T13:18:00Z",
+   "usd": 0.149
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T13:38:00Z",
+   "usd": 0.218
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T13:44:00Z",
+   "usd": 0.336
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T14:12:00Z",
+   "usd": 0.38
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T14:14:00Z",
+   "usd": 0.2
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T14:38:00Z",
+   "usd": 0.168
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T14:39:00Z",
+   "usd": 0.331
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T15:11:00Z",
+   "usd": 0.115
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T15:15:00Z",
+   "usd": 0.273
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T15:36:00Z",
+   "usd": 0.218
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T15:43:00Z",
+   "usd": 0.485
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T16:11:00Z",
+   "usd": 0.428
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T16:14:00Z",
+   "usd": 0.206
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T16:36:00Z",
+   "usd": 0.301
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T16:44:00Z",
+   "usd": 0.202
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T17:14:00Z",
+   "usd": 0.184
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T17:18:00Z",
+   "usd": 0.244
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-24T17:40:00Z",
+   "usd": 0.318
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-24T17:40:00Z",
+   "usd": 0.09
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T09:14:00Z",
+   "usd": 0.498
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T09:16:00Z",
+   "usd": 0.137
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T09:39:00Z",
+   "usd": 0.084
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T09:40:00Z",
+   "usd": 0.203
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T10:10:00Z",
+   "usd": 0.205
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T10:17:00Z",
+   "usd": 0.136
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T10:38:00Z",
+   "usd": 0.137
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T10:43:00Z",
+   "usd": 0.52
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T11:15:00Z",
+   "usd": 0.177
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T11:19:00Z",
+   "usd": 0.332
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T11:36:00Z",
+   "usd": 0.375
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T11:36:00Z",
+   "usd": 0.215
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T12:11:00Z",
+   "usd": 0.348
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T12:18:00Z",
+   "usd": 0.092
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T12:38:00Z",
+   "usd": 0.241
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T12:43:00Z",
+   "usd": 0.089
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T13:11:00Z",
+   "usd": 0.317
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T13:16:00Z",
+   "usd": 0.143
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T13:43:00Z",
+   "usd": 0.278
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T13:43:00Z",
+   "usd": 0.081
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T14:12:00Z",
+   "usd": 0.533
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T14:15:00Z",
+   "usd": 0.213
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T14:37:00Z",
+   "usd": 0.317
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T14:43:00Z",
+   "usd": 0.207
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T15:14:00Z",
+   "usd": 0.206
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T15:18:00Z",
+   "usd": 0.121
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T15:42:00Z",
+   "usd": 0.199
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T15:44:00Z",
+   "usd": 0.213
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T16:14:00Z",
+   "usd": 0.409
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T16:16:00Z",
+   "usd": 0.144
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T16:39:00Z",
+   "usd": 0.282
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T16:44:00Z",
+   "usd": 0.189
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T17:13:00Z",
+   "usd": 0.142
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T17:19:00Z",
+   "usd": 0.215
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-25T17:36:00Z",
+   "usd": 0.253
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-25T17:37:00Z",
+   "usd": 0.095
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T09:12:00Z",
+   "usd": 0.204
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T09:17:00Z",
+   "usd": 0.411
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T09:42:00Z",
+   "usd": 0.273
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T09:42:00Z",
+   "usd": 0.195
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T10:18:00Z",
+   "usd": 0.18
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T10:19:00Z",
+   "usd": 0.218
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T10:36:00Z",
+   "usd": 0.183
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T10:40:00Z",
+   "usd": 0.499
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T11:10:00Z",
+   "usd": 0.254
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T11:17:00Z",
+   "usd": 0.147
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T11:43:00Z",
+   "usd": 0.206
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T11:44:00Z",
+   "usd": 0.301
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T12:12:00Z",
+   "usd": 0.207
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T12:14:00Z",
+   "usd": 0.511
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T12:35:00Z",
+   "usd": 0.398
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T12:39:00Z",
+   "usd": 0.154
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T13:10:00Z",
+   "usd": 0.189
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T13:12:00Z",
+   "usd": 0.329
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T13:37:00Z",
+   "usd": 0.075
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T13:38:00Z",
+   "usd": 0.284
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T14:16:00Z",
+   "usd": 0.292
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T14:19:00Z",
+   "usd": 0.198
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T14:40:00Z",
+   "usd": 0.176
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T14:41:00Z",
+   "usd": 0.418
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T15:05:00Z",
+   "usd": 0.55
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T15:10:00Z",
+   "usd": 0.193
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T15:18:00Z",
+   "usd": 0.509
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T15:20:00Z",
+   "usd": 0.55
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T15:35:00Z",
+   "usd": 0.55
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T15:42:00Z",
+   "usd": 0.099
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T15:44:00Z",
+   "usd": 0.362
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T16:10:00Z",
+   "usd": 0.201
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T16:18:00Z",
+   "usd": 0.415
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T16:35:00Z",
+   "usd": 0.109
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T16:42:00Z",
+   "usd": 0.465
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T17:11:00Z",
+   "usd": 0.352
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T17:18:00Z",
+   "usd": 0.221
+  },
+  {
+   "bot": "a",
+   "at": "2026-11-26T17:37:00Z",
+   "usd": 0.445
+  },
+  {
+   "bot": "b",
+   "at": "2026-11-26T17:41:00Z",
+   "usd": 0.111
+  }
+ ]
+}
