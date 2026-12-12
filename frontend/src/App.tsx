@@ -182,7 +182,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
-import { askAction, asksHere, closedId, markHolds, onlyHeldPush, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL } from './chatsTab';
@@ -928,6 +928,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const openBoardForTier = () => showPage('board');
   // routine-run-again: the routine_failed toast's Open routine lands on that routine's row in Routines.
   const openFailedRoutineRef = useRef<(n: NotifyEvent) => Promise<unknown>>(async () => undefined);
+  // errors-once IR-18: the strip of the chat on screen already has this failed run's one Run again, so no toast too.
+  const stripAsksRef = useRef<AwayItem[]>([]);
+  const failedRoutineHere = (n: NotifyEvent) =>
+    openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id)) && stripOwnsRetry(stripAsksRef.current);
   const showNotification = (n: NotifyEvent) => {
     // Another space's news is the shell's to show, with a way to switch there.
     if (n.space_id && n.space_id !== space.id) return;
@@ -945,6 +949,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return;
     }
     if (!document.hidden && (TOAST_KINDS as string[]).includes(n.kind)) {
+      if (n.kind === 'routine_failed' && failedRoutineHere(n)) return;
       if (n.kind !== 'routine_failed' && n.kind !== 'skill_proposed' && n.kind !== 'automation_suggested' && n.kind !== 'tier_proposed' && n.kind !== 'fact_disputed' && n.kind !== 'fact_proposed' && openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id))) return;
       const action =
         n.kind === 'routine_failed'
@@ -2461,7 +2466,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const rest = (messagesCacheRef.current[targetId] || []).filter((m) => m.id !== tempId);
       messagesCacheRef.current[targetId] = rest;
       if (openCtxRef.current === targetId) setMessages(rest);
-      failToast(err, { what: 'send your message' }, 'send');
+      if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');
       if (turnsIn(turnsRef.current, targetId).length === 0) clearLive(targetId);
       if (streamingContextIdRef.current === targetId) {
         setRoutingState(null);
@@ -2935,11 +2940,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     let sent: boolean | string = false;
     try {
-      sent = await handleSendMessage(message);
+      // errors-once IR-03: quiet, since the card says it on its own line, with its one Send again.
+      sent = await handleSendMessage(message, [], { quiet: true });
     } catch {
       sent = false;
     }
-    if (sent !== true) throw new DevModeError(prepushMessageNotSent(kwantNames[c.kwant_id] || 'the bot'), 0, 'message_not_sent');
+    if (sent !== true) throw new DevModeError(prepushMessageNotSent(kwantNames[c.kwant_id] || 'the bot'), 0, 'message_not_sent', message);
   };
   const prepushRetry = (c: PrepushCardData) => prepushAct(c, () => prepushApi.retry(c.id), retryMessage(c));
   const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage(c));
@@ -5043,6 +5049,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // A failed hand-off or run also shows on its thread's strip (#700: Retry with a board task, else Done only).
   // errors-said-once B3: an ask about a push its pre-push card is holding only points at that card.
   const asks = markHolds(asksHere([...awayItems, ...awayFailed.filter(isHandOff)], askHere), devOn ? prepush.cards : []);
+  stripAsksRef.current = asks;
   // failed-handoff-retry: the thread's failed hand-off with a board task; its chat notice's Retry reruns that task.
   // Mira's fix 1: the strip's one ask is a held push, so it steps aside while that card's buttons are on screen.
   const stripHoldCard = onlyHeldPush(asks);
@@ -5284,6 +5291,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 live={prepush.live}
                 onRetry={prepushRetry}
                 onOverride={prepushOverride}
+                onSendAgain={(text) => handleSendMessage(text, [], { quiet: true }).then((r) => r === true, () => false)}
                 approvals={approvalsHere}
                 onOpenApproval={setHighlightMessageId}
               />
@@ -5378,6 +5386,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onContinueFrom={canContinueHere ? handleContinueFrom : undefined}
           threadKind={shownThread?.kind ?? null}
           handOffTaskId={handOffTaskId}
+          stripRetry={stripOwnsRetry(asks)}
           threadCreatedBy={shownThread?.created_by ?? null}
           threadTitle={shownThread?.title ?? null}
           continuedFrom={continuedFrom}
