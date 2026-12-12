@@ -232,6 +232,9 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let needs_you = super::inbox::needs_you_count(state, &id, approvals_waiting, watch_waiting).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
+    // first-run-tells-the-truth: the version this install first started at, so What's New can tell
+    // a fresh install from an update the browser never saw, instead of guessing from localStorage.
+    let first_version = state.db.get_setting(crate::db::FIRST_VERSION_SETTING).await?;
     let moved = state.db.space_moved_to(&id).await?;
     Ok(json!({
         "id": s.id,
@@ -246,6 +249,7 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "counts": { "bots": bots, "ready_accounts": ready, "unread": unread, "needs_you": needs_you },
         "paused_routines": paused,
         "approvals": approvals,
+        "first_version": first_version,
         // Away P1a: where the space runs now, once moved to a server (paused here)
         "moved": moved,
     }))

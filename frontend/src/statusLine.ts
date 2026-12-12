@@ -71,6 +71,10 @@ export interface RowStatusInput {
   doneLine?: string;
   /** The bot's title: an idle row's detail ("Standing by · Researcher"), so the row still says who the bot is. */
   title?: string;
+  /** Round 2 (Mira, #1829): the whole space can't run, so the sidebar footer already says it once for every
+   *  row. A cant_run row then shows plain "Standing by", not its own cut-off "needs a…" repeat. A single
+   *  pinned bot that can't run while the rest of the space can (pinnedTip) still gets its own "needs an account". */
+  spaceCantRun?: boolean;
 }
 
 /** The sidebar row's status line. Waiting for you replaces the old "!" on the avatar and the amber line. */
@@ -94,7 +98,7 @@ export function rowStatus(r: RowStatusInput): StatusLineValue {
   if (r.warn || r.status === 'needs_you') return { kind: 'waiting' };
   if (r.status === 'working') return { kind: 'working' };
   if (r.status === 'queued') return { kind: 'standing', detail: 'queued' };
-  if (r.status === 'cant_run') return { kind: 'standing', detail: "can't run yet" };
+  if (r.status === 'cant_run') return r.spaceCantRun ? { kind: 'standing' } : { kind: 'standing', detail: 'needs an account' };
   return { kind: 'standing', detail: r.title || undefined };
 }
 
@@ -105,7 +109,7 @@ export function botStatusLine(status: RowStatusInput['status'] | undefined, opts
   if (opts.working || status === 'working') return { kind: 'working' };
   if (opts.done) return { kind: 'done' };
   if (status === 'queued') return { kind: 'standing', detail: 'queued' };
-  if (status === 'cant_run') return { kind: 'standing', detail: "can't run yet" };
+  if (status === 'cant_run') return { kind: 'standing', detail: 'needs an account' };
   return { kind: 'standing' };
 }
 

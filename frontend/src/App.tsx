@@ -18,7 +18,7 @@ import { WhatsNewHost } from './components/WhatsNewSheet';
 import { GetStarted, GetStartedBanner } from './components/GetStarted';
 import { focusPhoneApp } from './components/PhoneAppTip';
 import { focusDevSettings } from './firstScreen';
-import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, showCard as showGetStarted, wasStarted as getStartedWasStarted, whatsNewEstablished as decideWhatsNewEstablished } from './gettingStarted';
+import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, shortNameList, showCard as showGetStarted, showSetupBanner, wasStarted as getStartedWasStarted } from './gettingStarted';
 import { useStartVersion } from './gettingStartedInstall';
 import { SpaceTile } from './components/Spaces';
 import { ChatView, ChatMessage, DiscussionState, RoutingState, QueuedState, SendOptions } from './components/ChatView';
@@ -4033,13 +4033,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const isGeneral = isChannel && !currentTeam && currentChannel?.name === 'general';
   // Pip is the space's guide, not one of "your bots".
-  const ownBotCount = withoutGuide(kwants, guide.id).length;
+  const ownBots = withoutGuide(kwants, guide.id);
+  const ownBotCount = ownBots.length;
   const chatSubtitle = !isChannel
     ? currentKwant?.title || 'Kwant bot'
     : isGeneral
       ? kwantsFailed
         ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
-        : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
+        : canRun === false
+          ? ownBotCount
+            ? shortNameList(ownBots.map((k) => k.name))
+            : 'No bots yet'
+          : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam
         ? currentTeam.description || `A team in ${space.name}`
         : // #1805 / D2: a channel is never called a team; what it's for lives in its home
@@ -4746,10 +4751,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (general) handleSelectChannel(general);
     window.setTimeout(() => document.querySelector('[data-get-started]')?.scrollIntoView({ block: 'start', behavior: 'auto' }), 60);
   };
-  const setupBanner =
-    loaded && kwants.length > 0 && canRun === false && !gsDismissed ? (
-      <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
-    ) : null;
   const getStartedEligible = showGetStarted({
     dismissed: gsDismissed,
     canRun,
@@ -4758,6 +4759,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     started: getStartedWasStarted(space.id),
     mainSpace: space.is_default,
   });
+  const setupBanner = showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+    <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
+  ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
   const reloadAfterImport = () => {
     refreshRoster();
@@ -5665,17 +5669,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
-  // What's new after an update: only for someone who has used kwant (they've written here, or an account
-  // works and Get started isn't showing). A brand-new person gets Get started instead (F-1); unknown until
-  // the space and the open chat's messages have loaded.
-  const wroteHere = messages.some((m) => m.sender_role === 'user');
-  const whatsNewEstablished = decideWhatsNewEstablished({
-    loaded,
-    messagesLoaded: !openCtx || messagesLoadedFor === openCtx,
-    canRun,
-    wroteHere,
-    getStartedShowing: getStartedEligible,
-  });
   const readyBots = useMemo(() => kwants.map((k) => ({ id: k.id, name: k.name, role: k.avatar_sprite })), [kwants]);
 
   return (
@@ -6043,7 +6036,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         {jarAnnouncement}
       </p>
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
-      <WhatsNewHost established={whatsNewEstablished} onOpen={(v) => applyViewRef.current(v)} />
+      <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
       <GuideLayer guide={guide} phone={isPhone} screen={guideScreen} version={whatsNewLatest?.version ?? null} onOpenChat={openPipChat} onRemove={removePip} />
       <ShowMeLayer phone={isPhone} navigate={showMeNavigate} guideId={guide.id} guideName={guide.name} />
     </div>

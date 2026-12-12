@@ -164,7 +164,12 @@ test('row status: asks, attention ranks, warn, done and idle', () => {
   assert.deepEqual(s.rowStatus({ ...base, doneLine: 'Done: size guide' }), { kind: 'done', detail: 'size guide' });
   assert.deepEqual(s.rowStatus({ ...base, title: 'Researcher' }), { kind: 'standing', detail: 'Researcher' });
   assert.deepEqual(s.rowStatus({ ...base, status: 'queued' }), { kind: 'standing', detail: 'queued' });
-  assert.deepEqual(s.rowStatus({ ...base, status: 'cant_run' }), { kind: 'standing', detail: "can't run yet" });
+  assert.deepEqual(s.rowStatus({ ...base, status: 'cant_run' }), { kind: 'standing', detail: 'needs an account' });
+  // Round 2 (Mira, #1829): the whole space can't run, so every row's cant_run reads plain "Standing by" —
+  // the sidebar footer already says it once for all of them. A single pinned bot that can't run while the
+  // rest of the space can (spaceCantRun left false, pinnedTip's own case) keeps its own "needs an account".
+  assert.deepEqual(s.rowStatus({ ...base, status: 'cant_run', spaceCantRun: true }), { kind: 'standing' });
+  assert.deepEqual(s.rowStatus({ ...base, status: 'cant_run', spaceCantRun: false }), { kind: 'standing', detail: 'needs an account' });
   assert.equal(s.rowStatus({ ...base, doneLine: 'Done: notes' }).detail, 'notes');
   assert.deepEqual(s.moodStatus('failed'), { kind: 'stuck' });
   assert.deepEqual(s.moodStatus(undefined, 'Writer'), { kind: 'standing', detail: 'Writer' });
