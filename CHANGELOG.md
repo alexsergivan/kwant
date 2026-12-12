@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - **A bot that goes round in circles is stopped.** On an API account or your own model server, a bot whose last 3 steps brought nothing new is told to try another way, and after 6 it has to say what it did and what is missing, and its reply says it was stopped. Before, it went on up to its limit of calls.
+- **Room to think.** On an API account or your own model server, a bot that plans has at least 10,000 tokens for thinking and its reply, and kwant waits longer for it. Before it had 4,096, and a local model could use them all up thinking and send an empty reply; now it is asked once more to write it. At low effort a reply is no longer cut off at 512 tokens: it has up to 4,096
 
 ## [Mac 0.12.5] - 2026-12-11
 
