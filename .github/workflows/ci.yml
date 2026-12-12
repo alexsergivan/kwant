@@ -266,7 +266,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A pull request checks out its merge commit: HEAD^1 is the base, so HEAD^1..HEAD is what the PR changes
+          # A pull request checks out its merge commit: HEAD^1 is the base, so HEAD^1..HEAD is what the PR changes. A push
+          # to main usually has its previous commit (github.event.before) as HEAD^1 too; otherwise the base step fetches it.
           fetch-depth: 2
       - name: Does this change touch the release build?
         id: gate
@@ -287,18 +288,26 @@ jobs:
         with:
           key: perf-release
       - name: Build the base kwnt (release), to start next to this build
-        if: steps.gate.outputs.run == 'true' && github.event_name == 'pull_request'
+        if: steps.gate.outputs.run == 'true'
+        # The base: a pull request's HEAD^1 (the base side of its merge commit), or on a push to main the commit main
+        # pointed at before the push (github.event.before; perf-main-push-base), so main is judged on cold_start_vs_base
+        # like a PR and no longer on the yardstick ratio, which moves with the runner's CPU class. No base (force push,
+        # a push that made the branch, or a base that does not build): judged on the yardstick ratio, as before.
         # Built first and copied out, in the same target folder so the dependencies are compiled once. Then kwnt's own
         # output is removed: the base package has the same name and fingerprint, and its worktree files are newer than
         # this checkout's, so without the clean Cargo calls target/release/kwnt fresh and the step below measures the
         # base twice (#1646 QA B1: "Finished in 0.15s", no "Compiling kwnt").
         run: |
-          if git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 && cp -R frontend/dist "$RUNNER_TEMP/base/frontend/dist" \
+          IFS=$'\t' read -r base why < <(python3 scripts/perf_budget.py --base-ref) || { base=-; why="perf_budget.py --base-ref failed"; }
+          if [ "$base" = - ] || [ -z "$base" ]; then echo "no base build ($why): cold start is judged on the yardstick ratio" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # A push checks out 2 commits: the commit before a push of several is not here yet
+          git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base" || true
+          if git worktree add --detach "$RUNNER_TEMP/base" "$base" && cp -R frontend/dist "$RUNNER_TEMP/base/frontend/dist" \
               && cargo build --release --locked --bin kwnt --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir target; then
             cp target/release/kwnt "$RUNNER_TEMP/kwnt-base"
-            echo "base build: $(git rev-parse --short HEAD^1)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "base build: $(git rev-parse --short "$base^{commit}") ($why)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::the base ($(git rev-parse --short HEAD^1)) did not build: cold start is judged on the yardstick ratio alone"
+            echo "::warning::the base ($base, $why) did not build: cold start is judged on the yardstick ratio alone"
           fi
           cargo clean --release -p kwnt
       - name: Build kwnt (release)

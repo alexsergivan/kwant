@@ -34,14 +34,15 @@ timed is kwnt, not a model or the network. Per run it takes:
                     (perf_budget.json "required"), it never skips them.
 
   cold_start_vs_base, first_reply_vs_base
-                    perf-ratio-steady (0.11): with --base-kwnt (CI: the pull request's base, built on the same runner),
+                    perf-ratio-steady (0.11): with --base-kwnt (CI: the pull request's base, built on the same runner;
+                    since perf-main-push-base (0.12.8) on a push to main, main as it was before the push),
                     a base kwnt is started next to every run, in alternating order, and these are the median of this
                     build's samples over the median of the base's. The CPU-loop yardstick cancels the runner's CPU but
                     not the rest of it: on Dec 4, runners with the same yardstick (0.245 s) started kwnt in 0.34 s or in
                     0.43 s, so the ratio limit false-failed 7 of 89 pull-request runs. The base build on the same
                     runner cancels all of it. When cold_start_vs_base is measured and has a limit, it blocks in place of
-                    cold_start_ratio (PAIRED_REPLACES), which then only WARNs; without a base (pushes to main, or a base
-                    that did not build) cold_start_ratio blocks as before.
+                    cold_start_ratio (PAIRED_REPLACES), which then only WARNs; without a base (a force push, a push that
+                    made the branch, or a base that did not build) cold_start_ratio blocks as before.
 
 Confirm on a miss (perf-ratio-steady, release only): when a blocking time row (a ratio to the yardstick or to the base)
 is over its limit after the --runs runs, --confirm-runs more runs are taken on the same runner (times only: no memory,
@@ -90,6 +91,7 @@ import http.client
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import socket
@@ -404,6 +406,48 @@ def medians_of_results(results):
 def needs_release_run(paths):
     """True when one of the changed paths can change the release build's numbers (RELEASE_RUN_PATHS)."""
     return any(p.strip().startswith(RELEASE_RUN_PATHS) for p in paths if p.strip())
+
+
+NO_COMMIT = "0" * 40
+
+
+def base_for_event(event_name, event):
+    """Which commit the perf-release job builds as the base, for a GitHub event (its name and its payload), and why:
+    (ref, reason), ref None when there is none and cold start is judged on the yardstick ratio (cold_start_ratio) alone.
+
+    - pull_request: HEAD^1, the base side of the merge commit the job checks out (perf-ratio-steady, #1646).
+    - push (main): the commit the branch pointed at before this push (payload "before"), so main is judged against the
+      main it replaced, on the same runner, like a pull request (perf-main-push-base). The yardstick ratio alone moved
+      with the runner's CPU class (1.39-1.41 x on EPYC 7763, 1.89 x on Xeon 8573C against a 1.72 x limit) and turned
+      main red twice with no slowdown (197e9ef9 Dec 11, 2ae91a97 Dec 12). Not on a force push (the old commit need not
+      be an ancestor, so the difference is not this push), nor on a push that made the branch (before is all zeros).
+    - anything else: no base."""
+    event = event or {}
+    if event_name == "pull_request":
+        return "HEAD^1", "the pull request's base (HEAD^1 of its merge commit)"
+    if event_name != "push":
+        return None, f"a {event_name or 'local'} run has no base build"
+    before = str(event.get("before") or "")
+    if event.get("forced"):
+        return None, "a force push: the commit before it need not be an ancestor of this one"
+    if not before or before == NO_COMMIT:
+        return None, "this push made the branch, so there is no commit before it"
+    if not re.fullmatch(r"[0-9a-f]{40}", before):
+        return None, f"the push's previous commit is not a commit id ({before[:40]!r})"
+    return before, "the commit the branch pointed at before this push"
+
+
+def base_for_this_run(environ=None):
+    """base_for_event for the GitHub Actions run this is (GITHUB_EVENT_NAME, and the payload at GITHUB_EVENT_PATH)."""
+    environ = os.environ if environ is None else environ
+    event = {}
+    path = environ.get("GITHUB_EVENT_PATH")
+    if path and Path(path).is_file():
+        try:
+            event = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            event = {}
+    return base_for_event(environ.get("GITHUB_EVENT_NAME", ""), event)
 
 
 def required_of(limits_file_data):
@@ -822,7 +866,7 @@ def main():
     ap.add_argument("--judge", metavar="RESULTS_JSON", help="judge a saved perf-results.json against the limits again, without running kwnt")
     ap.add_argument("--browser", help="Chrome or Chromium for the browser measure (default: found on PATH; none = skipped)")
     ap.add_argument("--runs", type=int, help=f"runs per measure (default 5; {RELEASE_RUNS} for --profile release)")
-    ap.add_argument("--base-kwnt", help="the base build's kwnt (CI: the pull request's base), started next to every run on "
+    ap.add_argument("--base-kwnt", help="the base build's kwnt (CI: the pull request's base, or main before this push), started next to every run on "
                                         "the same runner for cold_start_vs_base and first_reply_vs_base")
     ap.add_argument("--confirm-runs", type=int, help="more runs when a blocking time row misses (default 0; "
                                                      f"{RELEASE_CONFIRM_RUNS} for --profile release)")
@@ -836,8 +880,14 @@ def main():
     ap.add_argument("--profile", choices=PROFILES, help="which build this is, so which limits apply (default debug; --judge: the saved file's)")
     ap.add_argument("--set-release-limits", nargs="+", metavar="RESULTS_JSON", help="write the \"release\" limits from saved CI runs (median + 15%%)")
     ap.add_argument("--measures", nargs="+", metavar="ID", help="with --set-release-limits: rewrite only these measures (e.g. keep the memory limits)")
+    ap.add_argument("--base-ref", action="store_true", help="print the base commit the perf-release job builds for this "
+                                                             "GitHub event, a tab, and why (- : no base build)")
     ap.add_argument("--needs-release-run", action="store_true", help="read changed paths on stdin, print true when the perf-release job should run")
     args = ap.parse_args()
+    if args.base_ref:
+        ref, why = base_for_this_run()
+        print(f"{ref or '-'}\t{why}")
+        return 0
     if args.needs_release_run:
         print("true" if needs_release_run(sys.stdin.read().splitlines()) else "false")
         return 0
