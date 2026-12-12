@@ -5,7 +5,7 @@
 // the host's Inbox item, always as plain text in a bubble or a labelled quote; the answering bot's id is never kept.
 // No holo: answering a guest is the job, not a result a check earned. Hand-off, limits, Stopped and errors stay plain.
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -412,7 +412,9 @@ export type DeskAnswer = {
   /** pa13b: where `book` puts the guest. */
   to?: { slot: string } | { new_slot: { start: string; minutes: number } } | null;
   /** Failed: the server's error code and words (409 slot_taken, 400 bad_action...). */
-  error?: { code: string | null; text: string } | null;
+  error?: { code: string | null; text: string; status?: number } | null;
+  /** errors-once IR-08: the card copy the host pressed (the chat's or the Inbox's), so a failure shows there only. */
+  from?: string | null;
 };
 
 const answers = new Map<string, DeskAnswer>();
@@ -457,7 +459,7 @@ async function send(k: string) {
     if (read) readListeners.forEach((f) => f(p.code, read));
   } catch (e) {
     if (!still()) return;
-    answers.set(k, { ...a, phase: 'failed', error: e instanceof PocketApiError ? { code: e.code, text: e.message } : null });
+    answers.set(k, { ...a, phase: 'failed', error: e instanceof PocketApiError ? { code: e.code, text: e.message, status: e.status } : null });
   }
   emit();
 }
@@ -475,8 +477,8 @@ export const deskAnswers = {
     return () => void readListeners.delete(f);
   },
   /** Yes / Sorry: held for 5 s with Undo, then sent. */
-  hold(code: string, guest: string, text: string) {
-    deskAnswers.holdAs(deskKey(code, guest), code, guest, { kind: 'reply', text });
+  hold(code: string, guest: string, text: string, from: string | null = null) {
+    deskAnswers.holdAs(deskKey(code, guest), code, guest, { kind: 'reply', text, from });
   },
   /** Any answer under its own key (pa13b: a booking's Yes is held under bookingKey). */
   holdAs(k: string, code: string, guest: string, a: Omit<DeskAnswer, 'phase' | 'at'>) {
@@ -493,8 +495,8 @@ export const deskAnswers = {
     emit();
   },
   /** A written reply or "No reply needed": sent now. */
-  now(code: string, guest: string, kind: 'reply' | 'resolve', text: string | null) {
-    return deskAnswers.nowAs(deskKey(code, guest), code, guest, { kind, text });
+  now(code: string, guest: string, kind: 'reply' | 'resolve', text: string | null, from: string | null = null) {
+    return deskAnswers.nowAs(deskKey(code, guest), code, guest, { kind, text, from });
   },
   nowAs(k: string, code: string, guest: string, a: Omit<DeskAnswer, 'phase' | 'at'>) {
     deskAnswers.undo(k, false);
@@ -541,6 +543,50 @@ export const deskAnswers = {
 };
 
 if (typeof window !== 'undefined') window.addEventListener('pagehide', () => deskAnswers.flushAll());
+
+// errors-once IR-08: the same Allow card can be on screen twice (the chat and the Inbox). A failed answer is said once,
+// on the copy it was pressed on; when that copy is gone, on the first copy still shown.
+const shownCopies = new Map<string, string[]>();
+/** This copy's id, and whether a failure of `a` is this copy's to say. */
+function useDeskVoice(k: string): { id: string; speaks: (a: DeskAnswer | undefined) => boolean } {
+  const id = useId();
+  useEffect(() => {
+    shownCopies.set(k, [...(shownCopies.get(k) ?? []), id]);
+    return () => {
+      const rest = (shownCopies.get(k) ?? []).filter((x) => x !== id);
+      if (rest.length) shownCopies.set(k, rest);
+      else shownCopies.delete(k);
+      // The copy that spoke may be gone: the one left re-checks.
+      queueMicrotask(emit);
+    };
+  }, [k, id]);
+  return {
+    id,
+    speaks: (a) => {
+      if (!a || a.phase !== 'failed') return false;
+      const copies = shownCopies.get(k) ?? [];
+      if (a.from && copies.includes(a.from)) return a.from === id;
+      return (copies[0] ?? id) === id;
+    },
+  };
+}
+/** A 409 on an answer: the guest was already answered (elsewhere, or by an earlier press). Calm, never red. */
+export const DESK_ALREADY = 'Already answered.';
+const alreadyAnswered = (a: DeskAnswer | undefined) => a?.phase === 'failed' && a.error?.status === 409;
+
+/** The one line a failed answer gets on the copy that says it: calm on a 409, red otherwise. */
+const DeskFailLine: React.FC<{ a: DeskAnswer; className: string; iconClass?: string }> = ({ a, className, iconClass }) =>
+  alreadyAnswered(a) ? (
+    <p role="status" className={`${className} text-zinc-300`} data-already>
+      <Check size={13} className={iconClass} aria-hidden="true" />
+      {DESK_ALREADY}
+    </p>
+  ) : (
+    <p role="alert" className={`${className} text-bad`} data-failed>
+      <AlertTriangle size={13} className={iconClass} aria-hidden="true" />
+      {DESK_FAILED}
+    </p>
+  );
 
 export function useDeskAnswers(): number {
   const [, setV] = useState(version);
@@ -1113,13 +1159,14 @@ export const AllowCard: React.FC<{
   useDeskAnswers();
   const k = deskKey(code, guest);
   const a = deskAnswers.get(k);
+  const voice = useDeskVoice(k);
   const answered = isAnswered(a, stamp(askedAt ?? null));
   const [writing, setWriting] = useState(false);
   // Leaving the screen sends a held answer at once.
   useEffect(() => () => deskAnswers.flush(k), [k]);
   if (answered && a) return <DeskAnswered k={k} a={a} name={name} />;
   const send = (t: string) => {
-    void deskAnswers.now(code, guest, 'reply', t);
+    void deskAnswers.now(code, guest, 'reply', t, voice.id);
     setWriting(false);
   };
   return (
@@ -1136,23 +1183,18 @@ export const AllowCard: React.FC<{
           </blockquote>
         </figure>
       ) : null}
-      {a?.phase === 'failed' && (
-        <p role="alert" className="flex items-center gap-2 text-ui text-bad sm:text-meta" data-failed>
-          <AlertTriangle size={13} aria-hidden="true" />
-          {DESK_FAILED}
-        </p>
-      )}
+      {a && voice.speaks(a) && <DeskFailLine a={a} className="flex items-center gap-2 text-ui sm:text-meta" />}
       {writing ? (
         <DeskReplyField k={k} name={name} onSend={send} onClose={() => setWriting(false)} />
       ) : (
         <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center" data-allow-actions>
           {yes && (
-            <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_YES)} className={`kw-btn-ghost ${HALF} justify-center border-ok/40 text-ok`} data-action="yes">
+            <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_YES, voice.id)} className={`kw-btn-ghost ${HALF} justify-center border-ok/40 text-ok`} data-action="yes">
               <Check size={14} aria-hidden="true" />
               Yes, that&rsquo;s fine
             </button>
           )}
-          <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_SORRY)} className={`${HALF_BTN} justify-center`} data-action="sorry">
+          <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_SORRY, voice.id)} className={`${HALF_BTN} justify-center`} data-action="sorry">
             <X size={14} aria-hidden="true" />
             Sorry, not this time
           </button>
@@ -1996,6 +2038,7 @@ const CapCard: React.FC<{ item: DeskItem }> = ({ item }) => {
   const name = item.guest_name;
   const k = deskKey(code, guest);
   const a = deskAnswers.get(k);
+  const voice = useDeskVoice(k);
   const cap = useDeskCap(code, item.daily_cap);
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState(false);
@@ -2022,7 +2065,7 @@ const CapCard: React.FC<{ item: DeskItem }> = ({ item }) => {
     }
   };
   const send = (t: string) => {
-    void deskAnswers.now(code, guest, 'reply', t);
+    void deskAnswers.now(code, guest, 'reply', t, voice.id);
     setWriting(false);
   };
   // "Daily limit reached ·" then "13 messages wait": on a narrow row the dot stays on the first line, the count together.
@@ -2051,12 +2094,7 @@ const CapCard: React.FC<{ item: DeskItem }> = ({ item }) => {
           </blockquote>
         </figure>
       ) : null}
-      {a?.phase === 'failed' && (
-        <p role="alert" className={`${line} text-bad`} data-failed>
-          <AlertTriangle size={13} className={lineIcon} aria-hidden="true" />
-          {DESK_FAILED}
-        </p>
-      )}
+      {a && voice.speaks(a) && <DeskFailLine a={a} className={line} iconClass={lineIcon} />}
       {done?.kind === 'error' && (
         <p role="alert" className={`${line} text-bad`} data-cap-done="error">
           <AlertTriangle size={13} className={lineIcon} aria-hidden="true" />

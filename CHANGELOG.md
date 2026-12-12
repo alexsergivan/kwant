@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Dev mode: when the fresh-eyes review couldn't run before a push, the pre-push card no longer says the bot "is fixing them" with nothing to fix. It says the check couldn't run, names the reviewers kwant tried, keeps their reasons behind Show, and offers Run the checks again; a review that ran on another bot says so quietly. No card ids or raw engine errors on screen
+
 ## [Mac 0.12.6] - 2026-12-12
 
 kwant 0.12.6: smaller changes and fixes.
