@@ -89,6 +89,15 @@ export const newApprovalIds = (seen: ReadonlySet<string>, ids: readonly string[]
   ids.filter((id) => !seen.has(id));
 
 /** Whether a box (e.g. the card's button row) lies fully inside the scroll area's visible part. */
+/**
+ * The part of the stream the person can see: the floating composer (new-look-composer C1) covers its last
+ * `composerRoom` px, so a row in that band is not on screen (Rigel F1).
+ */
+export const streamView = (box: { top: number; bottom: number }, composerRoom: number) => ({
+  top: box.top,
+  bottom: box.bottom - Math.max(0, composerRoom),
+});
+
 export const fullyVisible = (box: { top: number; bottom: number }, view: { top: number; bottom: number }) =>
   box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
 
