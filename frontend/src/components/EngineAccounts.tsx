@@ -67,8 +67,12 @@ export interface RowStatus {
   detail: string | null;
 }
 
+/** The line under "This machine" when an API key, not the CLI's login, runs its turns. */
+export const SYSTEM_KEY_DETAIL = 'API key on this computer';
+
 /** The built-in login's title: "Signed in" only when it's on and signed in, so it never sits beside "Needs sign-in". */
 export function systemTitle(p: Profile, status: RowStatus): string {
+  if (status.detail === SYSTEM_KEY_DETAIL) return 'On this computer';
   const signedIn = p.enabled && (status.label === 'Ready' || status.label === 'In use' || status.label.startsWith('Out until'));
   return signedIn ? 'Signed in on this computer' : 'On this computer';
 }
@@ -78,6 +82,9 @@ export function accountStatus(p: Profile, engine: EngineInfo, now = Date.now()):
   if (engine.enabled === false || engine.status === 'disabled') return { tone: 'muted', label: 'Off', detail: `Not checked while ${engine.name} is off` };
   if (p.kind !== 'system') return accountState(p, now);
   if (!p.enabled) return { tone: 'muted', label: 'Off', detail: 'Bots skip it while another account here is on' };
+  // An API key in Settings or the environment runs turns without the CLI (#1797): the server says so as
+  // signed_in + "API key", and that wins over the CLI's own check (not installed, signed out).
+  if (p.signed_in === true && p.account_label === 'API key' && engine.status !== 'checking') return { tone: 'ok', label: 'Ready', detail: SYSTEM_KEY_DETAIL };
   switch (engine.status) {
     case 'ready':
       return isThirdPartyLabel(p.account_label) ? accountState(p, now) : { tone: 'ok', label: 'Ready', detail: p.account_label };
@@ -751,6 +758,7 @@ const AccountRow: React.FC<{
   return (
     <li
       data-account={p.kind}
+      data-profile-id={p.id}
       data-state={status.label}
       aria-labelledby={nameId}
       className={`rounded-lg border px-3 py-2.5 space-y-2 transition-colors ${
@@ -894,6 +902,7 @@ const AccountRow: React.FC<{
             // A key is optional on a custom server, unless its server just refused the one it has.
             className={p.custom?.status === 'key_rejected' || (!isCustom && !p.has_key) ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
+            data-key-button
           >
             <KeyRound size={11} aria-hidden="true" /> {p.has_key ? 'Replace key' : 'Add key'}
           </button>

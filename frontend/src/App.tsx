@@ -18,7 +18,7 @@ import { WhatsNewHost } from './components/WhatsNewSheet';
 import { GetStarted, GetStartedBanner } from './components/GetStarted';
 import { focusPhoneApp } from './components/PhoneAppTip';
 import { focusDevSettings } from './firstScreen';
-import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, showCard as showGetStarted, wasStarted as getStartedWasStarted, whatsNewEstablished as decideWhatsNewEstablished } from './gettingStarted';
+import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, shortNameList, showCard as showGetStarted, showSetupBanner, wasStarted as getStartedWasStarted } from './gettingStarted';
 import { useStartVersion } from './gettingStartedInstall';
 import { SpaceTile } from './components/Spaces';
 import { ChatView, ChatMessage, DiscussionState, RoutingState, QueuedState, SendOptions } from './components/ChatView';
@@ -36,8 +36,10 @@ import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
 import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
-import { liveNamingOrder, namesToFill } from './workingStrip';
+import { liveNamingOrder, namesToFill, workingLabel } from './workingStrip';
 import { WorkingRow, workingRows, cancelTurn, stopAllTargets } from './workingGroup';
+import { StatusBar } from './components/StatusBar';
+import { noteRunsOnUsage, noteTurnStartedUsage, noteTurnUsage, seedTurnUsage } from './statusBar';
 import { doneLines, stepWaitFlags } from './waitingState';
 import { botOf } from './sharedFiles';
 import {
@@ -198,6 +200,7 @@ import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { canRunNow, isUsable } from './engines';
+import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
@@ -485,13 +488,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Set by a routine card's Edit or Pause, so Routines opens at that routine.
   const [routineFocus, setRoutineFocus] = useState<RoutineFocus | null>(null);
   // Apps & accounts opens at a section (AI accounts, Advanced); seq re-scrolls on a second ask.
-  const [appsSection, setAppsSection] = useState<{ section: AppsSection; seq: number } | null>(() =>
+  const [appsSection, setAppsSection] = useState<{ section: AppsSection; seq: number; account?: string } | null>(() =>
     initialView?.kind === 'settings' && initialView.scope === 'space' && initialView.section ? { section: initialView.section, seq: 1 } : null,
   );
   // A connection card's button: the Connect <App> sheet to open in Apps & accounts (cleared by any other way in).
   const [connectApp, setConnectApp] = useState<{ slug: string; name?: string; initial: { picked: string[] }; seq: number } | null>(null);
-  const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection) => {
-    setAppsSection(section ? { section, seq: Date.now() } : null);
+  const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection, account?: string) => {
+    setAppsSection(section ? { section, seq: Date.now(), ...(account ? { account } : {}) } : null);
     setConnectApp(null);
     setClaudeSignInFocus(0);
     if (tab !== 'routines') setRoutineFocus(null);
@@ -523,7 +526,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSpaceSettingsTab((t) => t ?? 'general');
     playSfx('click');
   };
-  const openSettings = () => openSpaceSettings('apps', 'accounts');
+  // At one account when given (a gave-up notice's Update key); a click handler's event is not an account.
+  const openSettings = (account?: unknown) => openSpaceSettings('apps', 'accounts', typeof account === 'string' ? account : undefined);
   // Settings › All spaces › Usage, at the daily spending stop's fields.
   const openUsageSettings = () => {
     setSettingsFocusRow('spend-stop');
@@ -1340,6 +1344,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     const { turns: list } = await threadsApi.turns();
     if (fresh && turnEventsRef.current !== seen) return;
     const map = hydrateTurns(list);
+    seedTurnUsage(list);
     setDeciding(hydrateDeciding(list));
     for (const t of Object.values(map)) if (t.thread_id) knownThreadsRef.current.add(t.thread_id);
     turnsRef.current = map;
@@ -1755,6 +1760,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               else settle(ctx);
             } else {
               if (event.type === 'turn_started' || event.type === 'TurnStarted') {
+                noteTurnStartedUsage(d);
                 turnStarted(d.kwant_id, key);
                 moodTurnStarted(d.kwant_id);
               }
@@ -1762,9 +1768,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             }
             break;
           }
+          case 'turn_usage':
+            // new-look-statusbar: the running turn's tokens, cost and speed (per attempt; restarts on failover).
+            noteTurnUsage(event.data);
+            break;
           case 'turn_runs_on':
             // The engine and model a turn runs on: at its start, and again when it fails over (model badge).
             if (event.data?.kwant_id) turnRunsOn(event.data.kwant_id, event.data);
+            noteRunsOnUsage(event.data);
             break;
           case 'thread_updated':
           case 'ThreadUpdated': {
@@ -3701,6 +3712,41 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  // new-look-pickers (F): the big model picker saves what Edit bot's Model field saves, through the same route.
+  // new-look-pickers (F): the big model picker saves the bot's model the way Edit bot does. PUT /api/kwants/:id needs
+  // the editable fields (a missing soul would clear it), so they go back as they are, with the new preferred_model.
+  // A Custom API pick pins its account; a pick in another family drops an account that belongs to the old one.
+  const setBotModel = async (kwantId: string, value: string, accountId?: string) => {
+    const k = kwants.find((x) => x.id === kwantId);
+    if (!k) return;
+    const pinned = k.profile_id ? profiles.find((p) => p.id === k.profile_id) : undefined;
+    const profile_id = pinAfterPick(pinned?.engine, value, accountId);
+    try {
+      const res = await fetch(`/api/kwants/${kwantId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: k.name,
+          title: k.title ?? '',
+          persona_prompt: k.persona_prompt ?? '',
+          soul: k.soul ?? '',
+          avatar_sprite: k.avatar_sprite,
+          preferred_model: value,
+          ...(profile_id !== undefined ? { profile_id } : {}),
+        }),
+      });
+      if (!res.ok) {
+        pushToast("Couldn't change the model", (await serverError(res)) ?? `HTTP ${res.status}`);
+        return;
+      }
+      const updated: Kwant = await res.json();
+      setKwants((prev) => prev.map((k) => (k.id === updated.id ? updated : k)));
+      playSfx('click');
+    } catch {
+      pushToast("Couldn't change the model", 'Could not reach the server.');
+    }
+  };
+
   const handleCreateAgent = async (agentData: AgentFormData): Promise<string | void> => {
     try {
       const res = await fetch('/api/kwants', {
@@ -4142,13 +4188,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const isGeneral = isChannel && !currentTeam && currentChannel?.name === 'general';
   // Pip is the space's guide, not one of "your bots".
-  const ownBotCount = withoutGuide(kwants, guide.id).length;
+  const ownBots = withoutGuide(kwants, guide.id);
+  const ownBotCount = ownBots.length;
   const chatSubtitle = !isChannel
     ? currentKwant?.title || (removedHere ? 'Deleted' : 'Kwant bot')
     : isGeneral
       ? kwantsFailed
         ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
-        : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
+        : canRun === false
+          ? ownBotCount
+            ? shortNameList(ownBots.map((k) => k.name))
+            : 'No bots yet'
+          : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam
         ? currentTeam.description || `A team in ${space.name}`
         : // #1805 / D2: a channel is never called a team; what it's for lives in its home
@@ -4397,6 +4448,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     turnId: t.turn_id,
   });
   const queuedHere: QueuedState | null = chatQueue.alone ? asQueued(chatQueue.alone) : null;
+  // new-look-statusbar: the bottom bar follows the open chat's running turn, else the chat's own bot.
+  const barTurn = openTurns.find((t) => t.state === 'running') ?? null;
+  const barBot = (barTurn ? kwants.find((k) => k.id === barTurn.kwant_id) : null) ?? currentKwant ?? null;
+  const barAction = barTurn
+    ? workingLabel({ live: activityHere, queued: !!queuedHere, awaitingAnswer: awaitingHere, awaitingBrowser: awaitingBrowserHere, awaitingTools: awaitingToolsHere })
+    : null;
   // P6: a turn waiting behind the reply that runs here shows under it, not hidden until it starts.
   const queuedBeside: QueuedState[] = chatQueue.beside.map((t) => ({ ...asQueued(t), named: waitsForOtherBot(turns, openCtx, t) }));
 
@@ -4869,10 +4926,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (general) handleSelectChannel(general);
     window.setTimeout(() => document.querySelector('[data-get-started]')?.scrollIntoView({ block: 'start', behavior: 'auto' }), 60);
   };
-  const setupBanner =
-    loaded && kwants.length > 0 && canRun === false && !gsDismissed ? (
-      <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
-    ) : null;
   const getStartedEligible = showGetStarted({
     dismissed: gsDismissed,
     canRun,
@@ -4881,6 +4934,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     started: getStartedWasStarted(space.id),
     mainSpace: space.is_default,
   });
+  const setupBanner = showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+    <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
+  ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
   const reloadAfterImport = () => {
     refreshRoster();
@@ -5558,6 +5614,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               : undefined
           }
           onOpenSkills={(kwantId) => openSkillsRef.current(kwantId)}
+          engines={engines.engines}
+          profiles={profiles}
+          onSetBotModel={setBotModel}
           isVmPaneOpen={isVmPaneOpen}
           onToggleVmPane={() => setIsVmPaneOpen((prev) => !prev)}
           activeUrl={activeUrl}
@@ -5860,17 +5919,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
-  // What's new after an update: only for someone who has used kwant (they've written here, or an account
-  // works and Get started isn't showing). A brand-new person gets Get started instead (F-1); unknown until
-  // the space and the open chat's messages have loaded.
-  const wroteHere = messages.some((m) => m.sender_role === 'user');
-  const whatsNewEstablished = decideWhatsNewEstablished({
-    loaded,
-    messagesLoaded: !openCtx || messagesLoadedFor === openCtx,
-    canRun,
-    wroteHere,
-    getStartedShowing: getStartedEligible,
-  });
   const readyBots = useMemo(() => kwants.map((k) => ({ id: k.id, name: k.name, role: k.avatar_sprite })), [kwants]);
 
   return (
@@ -5950,6 +5998,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           </>
         )}
       </div>
+      {!isPhone && <StatusBar bot={barBot} contextId={openCtx || null} turn={barTurn} action={barAction} steps={barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}
 
       {/* New bot */}
       <Suspense fallback={null}>
@@ -6238,7 +6287,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         {jarAnnouncement}
       </p>
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
-      <WhatsNewHost established={whatsNewEstablished} onOpen={(v) => applyViewRef.current(v)} />
+      <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
       <GuideLayer guide={guide} phone={isPhone} screen={guideScreen} version={whatsNewLatest?.version ?? null} onOpenChat={openPipChat} onRemove={removePip} />
       <ShowMeLayer phone={isPhone} navigate={showMeNavigate} guideId={guide.id} guideName={guide.name} />
     </div>

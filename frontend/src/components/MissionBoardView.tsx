@@ -427,7 +427,7 @@ export const InsightsStrip: React.FC<{
   const items: Array<{ label: string; value: string; hint: string; tone?: Tone; sub?: string }> = [
     { label: 'Verified this week', value: String(insights.verified_7d), hint: 'Tasks a check confirmed in the last 7 days', tone: 'emerald' },
     {
-      label: 'False successes',
+      label: 'Said done, check failed',
       value: String(insights.false_success_7d),
       hint: 'A bot said done, then the check failed (last 7 days)',
       tone: insights.false_success_7d > 0 ? 'rose' : undefined,

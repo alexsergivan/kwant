@@ -5,6 +5,7 @@ use super::spaces::Scope;
 use super::AppState;
 use crate::db::models::{LlmProfile, LlmProfilePatch, NewLlmProfile};
 use crate::db::spaces::SpaceId;
+use crate::profiles::key_check::{self, KeyCheck};
 use crate::profiles::login::LoginView;
 use crate::profiles::{
     clean_key, clean_name, create_private_dir, managed_home, validate_user_home, Engine,
@@ -110,8 +111,45 @@ pub(super) async fn keyed_ids(state: &AppState, profiles: &[LlmProfile]) -> Hash
     ids
 }
 
+/// Marks an API-key account whose key was saved while its provider couldn't be reached: shown as
+/// not checked yet (never green), and tried again on its own no sooner than a minute from now.
+async fn mark_unchecked(state: &AppState, id: &str) {
+    let _ = state.db.record_profile_failure(id, key_check::UNCHECKED, None).await;
+    state.profiles.key_rechecks.claim(id);
+}
+
+/// Keys saved while their provider couldn't be reached are tried again, at most once a minute
+/// each, so a key that works turns green without being pasted again, and one the provider now
+/// refuses shows as needing a new key (#1798).
+async fn recheck_unchecked(state: &AppState, profiles: &[LlmProfile]) {
+    let states = state.db.list_profile_states().await.unwrap_or_default();
+    let due: Vec<&LlmProfile> = profiles
+        .iter()
+        .filter(|p| {
+            p.kind == "api_key"
+                && states.get(&p.id).and_then(|s| s.last_error.as_deref()) == Some(key_check::UNCHECKED)
+                && state.profiles.key_rechecks.claim(&p.id)
+        })
+        .collect();
+    futures::future::join_all(due.into_iter().map(|p| async move {
+        let Some(engine) = Engine::parse(&p.engine) else { return };
+        let Ok(Some(key)) = state.db.get_profile_key(&p.id).await else { return };
+        match key_check::check(engine, &key.0).await {
+            Some(KeyCheck::Accepted) => {
+                let _ = state.db.clear_profile_failure(&p.id).await;
+            }
+            Some(KeyCheck::Refused) => {
+                let _ = state.db.record_profile_failure(&p.id, "auth", None).await;
+            }
+            _ => {}
+        }
+    }))
+    .await;
+}
+
 pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<ProfileOut> {
     let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
+    recheck_unchecked(state, &profiles).await;
     // Stale checks of Custom API accounts run together, each bounded by its own timeout
     futures::future::join_all(
         profiles
@@ -129,7 +167,11 @@ pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<Pr
         .into_iter()
         .map(|p| {
             let st = states.get(&p.id);
-            let status = statuses.get(&p.id).cloned().unwrap_or_default();
+            let mut status = statuses.get(&p.id).cloned().unwrap_or_default();
+            // A key saved while its provider couldn't be reached isn't known to work: never green
+            if p.kind == "api_key" && st.and_then(|s| s.last_error.as_deref()) == Some(key_check::UNCHECKED) {
+                status.signed_in = None;
+            }
             let custom = endpoints.get(&p.id).map(|e| {
                 let check = state.profiles.last_custom_check(&p.id);
                 CustomOut {
@@ -346,6 +388,15 @@ pub async fn create(State(state): State<AppState>, Scope(space): Scope, Json(bod
         enabled: body.enabled.unwrap_or(true),
         is_default: body.is_default.unwrap_or(false),
     };
+    // #1798: a new key is tried before it's saved. One the provider refuses is never saved; one the
+    // check couldn't reach is saved but not shown as working
+    let checked = match (&key, body.kind.as_str()) {
+        (Some(k), "api_key") => key_check::check(engine, &k.0).await,
+        _ => None,
+    };
+    if checked == Some(KeyCheck::Refused) {
+        return err(StatusCode::BAD_REQUEST, key_check::refused_text(engine));
+    }
     let profile = match state.db.create_profile(&space, &input).await {
         Ok(p) => p,
         Err(e) => return db_err(e),
@@ -371,6 +422,9 @@ pub async fn create(State(state): State<AppState>, Scope(space): Scope, Json(bod
         if let Err(e) = state.db.set_profile_key(&profile.id, &key).await {
             let _ = state.db.delete_profile(&profile.id).await;
             return db_err(e);
+        }
+        if checked == Some(KeyCheck::Unchecked) {
+            mark_unchecked(&state, &profile.id).await;
         }
     }
     // Checked at once, so the response already says whether the server answers
@@ -508,10 +562,24 @@ pub async fn set_key(
         Ok(k) => k,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
     };
+    // #1798: as when adding one, a refused key never replaces the key there is
+    let checked = match Engine::parse(&existing.engine) {
+        Some(engine) if existing.kind == "api_key" => {
+            let c = key_check::check(engine, &key.0).await;
+            if c == Some(KeyCheck::Refused) {
+                return err(StatusCode::BAD_REQUEST, key_check::refused_text(engine));
+            }
+            c
+        }
+        _ => None,
+    };
     if let Err(e) = state.db.set_profile_key(&id, &key).await {
         return db_err(e);
     }
     let _ = state.db.clear_profile_state(&id).await;
+    if checked == Some(KeyCheck::Unchecked) {
+        mark_unchecked(&state, &id).await;
+    }
     state.profiles.invalidate(&id);
     StatusCode::NO_CONTENT.into_response()
 }

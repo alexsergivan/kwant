@@ -47,7 +47,7 @@ test('an empty board has no metric tiles, no chart and no Performance: one "No t
   assert.match(html, /No tasks yet/);
   assert.doesNotMatch(html, /data-this-week/, 'no This week fold');
   assert.doesNotMatch(html, /data-insights/, 'no metric tiles');
-  assert.doesNotMatch(html, /False successes/, 'no "False successes 0"');
+  assert.doesNotMatch(html, /Said done, check failed/, 'no "Said done, check failed 0"');
   assert.doesNotMatch(html, /data-board-performance/, 'no Performance panel');
   assert.match(html, giveTask, 'one "Give your team a task" button');
   assert.equal(html.match(/data-give-task/g).length, 1);
@@ -59,7 +59,8 @@ test('one task brings the tiles and Performance back, and the action goes', () =
   assert.match(html, /data-this-week/);
   assert.match(html, /data-insights/, 'tiles are back, zeros and all');
   assert.match(html, /Verified this week/);
-  assert.match(html, /False successes/);
+  assert.match(html, /Said done, check failed/);
+  assert.doesNotMatch(html, /False successes/, 'Mira f1: the tile says it plainly');
   assert.match(html, /data-board-performance/, 'Performance is back');
   assert.doesNotMatch(html, /data-give-task/);
 });

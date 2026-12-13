@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, KeyRound, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, KeyRound, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { parseMetaObject } from '../questions';
+import { RetryState, RetryTarget, runRetryOnce } from '../interruptions';
 
 /** A turn nothing could run (message meta kind `setup_needed`, from src/drivers/engines.rs).
  *  `ollama_down`: the bot is pinned to Ollama and Ollama isn't answering at `url`. */
@@ -40,13 +41,23 @@ interface Props {
    *  Accounts: an account can't start Ollama. */
   onRecheck?: () => void;
   rechecking?: boolean;
+  /** #1798: the person's message this card stands in for (none: it isn't the newest stop). Once fixed, Send again resends it. */
+  retry?: RetryTarget | null;
+  onSendAgain?: (target: RetryTarget) => void | Promise<unknown>;
   flash?: boolean;
 }
 
 /** Shown in place of the bot's reply when no account could run its turn, with a way to fix it. */
-export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, canRun, onOpenAccounts, ollamaReady, onRecheck, rechecking, flash }) => {
+export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, canRun, onOpenAccounts, ollamaReady, onRecheck, rechecking, retry, onSendAgain, flash }) => {
   const ollama = meta.reason === 'ollama_down';
   const fixed = ollama ? ollamaReady === true : canRun === true;
+  const [sendState, setSendState] = useState<RetryState>('idle');
+  // Set synchronously, so a second click before the re-render can't send twice.
+  const sendLock = useRef<RetryState>('idle');
+  const canSend = fixed && !!retry && !!onSendAgain;
+  const sendAgain = () => {
+    if (retry && onSendAgain) void runRetryOnce(sendLock, retry, onSendAgain, setSendState);
+  };
   // A Re-check that ends with Ollama still down says so, or the press looks like it did nothing.
   const [stillDown, setStillDown] = useState(false);
   const wasRechecking = useRef(rechecking);
@@ -55,9 +66,13 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
     wasRechecking.current = rechecking;
   }, [rechecking, ollamaReady]);
   const detail = fixed
-    ? ollama
-      ? 'Ollama is answering now. Send your message again to get a reply.'
-      : `An account works in ${spaceName} now. Send your message again to get a reply.`
+    ? canSend
+      ? ollama
+        ? 'Ollama is answering now.'
+        : `An account works in ${spaceName} now.`
+      : ollama
+        ? 'Ollama is answering now. Send your message again to get a reply.'
+        : `An account works in ${spaceName} now. Send your message again to get a reply.`
     : ollama
       ? ollamaDownDetail(meta.url, stillDown)
       : meta.reason === 'host_off'
@@ -92,6 +107,24 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
           >
             <RefreshCw size={13} aria-hidden="true" className={rechecking ? 'animate-spin motion-reduce:animate-none' : undefined} />
             {rechecking ? 'Checking…' : 'Re-check'}
+          </button>
+        )}
+        {canSend && (
+          <button
+            type="button"
+            onClick={sendAgain}
+            disabled={sendState !== 'idle'}
+            data-setup-send-again
+            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
+          >
+            {sendState === 'sending' ? (
+              <Loader2 size={13} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+            ) : sendState === 'sent' ? (
+              <Check size={13} aria-hidden="true" />
+            ) : (
+              <RotateCcw size={13} aria-hidden="true" />
+            )}
+            {sendState === 'sending' ? 'Sending…' : sendState === 'sent' ? 'Sent again' : 'Send again'}
           </button>
         )}
         {!fixed && !ollama && (

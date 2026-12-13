@@ -27,6 +27,32 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-0128" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.8</p>
+      <h2>A floating message box, and fewer approval cards</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="floating-composer">A floating message box</h3>
+        <p>The message box floats over the chat as one frosted card with bigger text. With the Panel open, Hide chat gives the Panel the whole width while you keep typing. Tool lists and reasoning stay folded unless you ask for more detail.</p>
+      </div>
+      <div class="frame">{{shot:v0128-composer|A kwant chat with TechLead in the dark theme. TechLead has opened pull request #482 for the waitlist branch and reports that the Ridgeline 2P tent page loads fine. The floating message box at the bottom holds "Nice. Can QA run the release check on the waitlist flag?", and the Panel on the right shows TechLead's browser on the shop.example.com tent page.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="lighter-approvals">Fewer approval cards</h3>
+        <p>Ask only when risky now asks only before steps that act in your name toward others, cost money or can't be undone. Reading, looking things up and everyday work in the space run on their own.</p>
+      </div>
+      <div class="frame">{{shot:v0128-fewer-approvals|TechLead asks to run npm publish --access public. The approval card says "Always allow: TechLead won't ask again before running npm publish" above Deny, Always allow for TechLead and Allow once. Below it is a compact "Waiting for your OK" row for git push origin release/2.4 with Skip and Allow, and a "2 things need you" bar sits above the message box.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0128" class="span3"><h3>Smaller changes in 0.12.8</h3><p>A push's fresh-eyes review moves to another bot when the picked one can't run it, and the pre-push card says when a check couldn't run, with Run the checks again. When the watchdog notices a bot sending a key or password, acting on text that tried to give it orders, or sending or spending far more than usual, Needs you shows it as a row you can open, dismiss, mute or stop. In a coding team that follows Framework steps, a hand-off to a bot whose step comes later now waits with a short reason in the chat, Apply is no longer marked done before its builder works on it, and the lead's Done: on a step it stood in for finishes that step instead of ending the change. While a bot's browser is down its routine runs wait quietly as Waiting for the browser, and once it's back a run that didn't finish shows once as Stopped with Run again. A bot with 60 or more memories tidies them overnight while it's idle: duplicates merge, finished one-offs go, pinned notes and yours stay, disagreements become a dispute for you, and the whole tidy can be undone (setting memory_tidy turns it off). In a coding team whose change stops before the build, a Claude bot can no longer edit code or commit until you approve the plan; it can still write the Framework's planning files. Bots on Codex, Grok or an API model aren't held this way yet. When a bot is deleted while its chat is open, the chat says so in one calm line, keeps your text, and the bot leaves your other tabs at once. When several bots work in one chat, each gets its own row with what it's on, a timer and its own Stop, and a guess in a draft shows as a small Guess chip. An empty reply from the model now says so and offers Retry instead of an empty bubble, and low-effort API replies are no longer cut off at 512 tokens. A new Mission board shows No tasks yet and one Give your team a task button, not six zero tiles and an empty chart. Bot, team and channel names are at most 40 characters with a counter as you type, and a bot's @handle is plain letters and digits (its old handle still reaches it). A sign-in card that closed because the same site was signed in for another bot now says who it was signed in for and when. Any pocket app with a join-from-anywhere address gets Send in Telegram in its share sheet; guests tap the link and the app opens inside Telegram with their name filled in. A task with more than 20 checks keeps its "N of M checks passed" proof in chat, listing the newest 20. A routine can start from new mail in the space's shared bot mailbox, optionally only when the subject contains a word you pick (no panel yet). Dictation writes in the language you speak, which you can pick in Settings, and on kwant's computer it no longer makes up words in silence or loses sentences. If Find a tool's saved copy of the tool registry gets damaged on disk, a search now asks the registry directly instead of showing wrong or no results, and the next sync builds a fresh copy. When a bot types a pm2 deploy or an Ansible playbook run into a tool's text, kwant now shows the full approval card instead of the quick Allow once, as it already does for other deploy commands. In Usage history, a day with AI use whose calls reported no cost now says "no cost reported" on the day chart instead of $0. In a made app, a cost a guest sends again after a dropped connection or a double tap is now added only once. Claude Code, Codex and Grok bots now wait for a tool's approval and its run together, so a slow tool approved late isn't cut off.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-0127" class="fgroup">
   <div class="wrap">
     <div class="section-head">

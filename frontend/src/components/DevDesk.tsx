@@ -309,7 +309,9 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
     if (!desk.error) setRestartTries(0);
   }, [desk.error]);
   const gaveUp = restartTries >= RESTART_TRIES;
-  const restarting = !!desk.error && !desk.loading && !gaveUp && loadPlain(desk.error, desk.errorStatus).kind === 'restarting';
+  // The load block's words, computed once: the block shows them and the header's Refresh reads them (Mira M1).
+  const loadWords = desk.error ? loadPlain(desk.error, desk.errorStatus, gaveUp) : null;
+  const restarting = !!loadWords && !desk.loading && !gaveUp && loadWords.kind === 'restarting';
   useEffect(() => {
     if (!restarting) return undefined;
     const t = window.setTimeout(() => {
@@ -610,8 +612,10 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             </p>
           ) : null}
         </div>
-        {/* Mira M1: while the desk's load block shows, its Try again is the one retry, so the header has no Refresh. */}
-        {!(desk.error && tab !== 'worktrees' && tab !== 'building' && tab !== 'map') && (
+        {/* Mira M1: while the desk's load block shows with its own Try again, or says kwant is restarting (it tries again by
+            itself), the header has no Refresh. When the block offers no way forward ("This one is gone.", "Already
+            answered."), the header keeps Refresh so the page is never a dead end (devdesk-gone-keeps-refresh). */}
+        {!(loadWords && (loadWords.retry || loadWords.kind === 'restarting') && tab !== 'worktrees' && tab !== 'building' && tab !== 'map') && (
           <button
             type="button"
             onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : tab === 'map' ? mapStore.load(spaceId, mapRepo) : deskStore.load(spaceId, repo))}
@@ -701,7 +705,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
             <div className="space-y-2" data-dev-desk-problem>
               {desk.error && (
                 <PlainMessage
-                  error={loadPlain(desk.error, desk.errorStatus, gaveUp)}
+                  error={loadWords ?? loadPlain(desk.error, desk.errorStatus, gaveUp)}
                   problem="devdesk-load"
                   retry={{ label: 'Try again', busy: desk.loading, busyLabel: 'Loading…', onClick: () => void deskStore.load(spaceId, repo) }}
                 />
@@ -772,6 +776,10 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                       Connect GitHub
                     </button>
                   </TermEmpty>
+                ) : desk.error ? (
+                  // desk-guest-home-and-landed-empty: while the load block above shows, it alone explains the pane;
+                  // a no-repo or "nothing landed" empty under it would say a second, contradicting thing.
+                  null
                 ) : dev?.status === 'no_repo' ? (
                   <TermEmpty out="(no repo yet)" title="Cards show up once there’s a repo." line="The production floor already works." />
                 ) : (

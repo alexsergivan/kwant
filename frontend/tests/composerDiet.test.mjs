@@ -207,6 +207,16 @@ test('d: desktop placeholder is "Message {title}" when it fits, "Message" when n
   assert.match(chat, /useEffect\(\(\) => \{\n    const el = textareaRef\.current;\n    if \(!el\) return;\n    const measure = \(\) => setFieldWidth\(el\.clientWidth\);/);
 });
 
+test('first-run-tells-the-truth: nothing can run → the placeholder says a reply needs an account, not "Message …"', () => {
+  const measure = (t) => t.length * 9;
+  assert.equal(m.accountNeededPlaceholder(600, measure), 'A reply needs an account');
+  assert.equal(m.accountNeededPlaceholder(10, measure), 'Needs an account', 'too narrow for the long form');
+  localStorage.clear();
+  const out = html({ spaceName: 'Binance desk', title: 'Quant', home: null, canRun: false });
+  assert.match(out, /placeholder="A reply needs an account"|placeholder="Needs an account"/);
+  assert.doesNotMatch(out, /placeholder="Message/, 'Send stays enabled; the field just says why first');
+});
+
 test('a: closing the chip\'s list with no pick takes its "@" back; a second tap closes the list (Mira F1, Rigel F2)', async () => {
   localStorage.clear();
   const host = document.createElement('div');

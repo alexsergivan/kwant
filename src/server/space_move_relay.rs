@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -203,23 +203,19 @@ pub struct Gate {
 pub struct Moves {
     jobs: Mutex<HashMap<String, Arc<Job>>>,
     files: tokio::sync::Mutex<()>,
-    client: reqwest::Client,
+    /// Built on first use: a client loads the TLS root store, and a relay nobody uses costs
+    /// nothing at idle (fresh-machine `idle_anon_mb`).
+    client: OnceLock<reqwest::Client>,
     last_retry: Mutex<Option<Instant>>,
     gate: Mutex<Option<Arc<Gate>>>,
 }
 
 impl Default for Moves {
     fn default() -> Self {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(CHECK_TIMEOUT)
-            .build()
-            .unwrap_or_default();
         Self {
             jobs: Mutex::default(),
             files: tokio::sync::Mutex::default(),
-            client,
+            client: OnceLock::new(),
             last_retry: Mutex::default(),
             gate: Mutex::default(),
         }
@@ -233,6 +229,18 @@ impl std::fmt::Debug for Moves {
 }
 
 impl Moves {
+    /// The HTTP client for the person's servers, built the first time a server is reached.
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(CHECK_TIMEOUT)
+                .build()
+                .unwrap_or_default()
+        })
+    }
+
     /// Sets the test gate (see [`Gate`]).
     #[doc(hidden)]
     pub fn set_gate(&self, at: &'static str) -> Arc<Gate> {
@@ -255,7 +263,7 @@ impl Moves {
     }
 
     async fn health(&self, url: &str) -> Check {
-        let resp = self.client.get(format!("{url}/api/health")).timeout(CHECK_TIMEOUT).send().await;
+        let resp = self.client().get(format!("{url}/api/health")).timeout(CHECK_TIMEOUT).send().await;
         let Ok(resp) = resp else { return Check::default() };
         let body: Value = resp.json().await.unwrap_or(Value::Null);
         Check {
@@ -273,7 +281,7 @@ impl Moves {
             return c;
         }
         let resp = self
-            .client
+            .client()
             .get(format!("{}/api/auth/status", s.url))
             .header(header::COOKIE, Self::cookie(s))
             .timeout(CHECK_TIMEOUT)
@@ -438,7 +446,7 @@ pub async fn add_server(
     }
     let resp = state
         .moves
-        .client
+        .client()
         .post(format!("{url}/api/auth/session"))
         .json(&json!({ "token": code }))
         .timeout(CALL_TIMEOUT)
@@ -504,7 +512,7 @@ pub async fn add_server(
 async fn end_session(state: &AppState, s: &StoredServer) {
     let _ = state
         .moves
-        .client
+        .client()
         .delete(format!("{}/api/auth/session", s.url))
         .header(header::COOKIE, Moves::cookie(s))
         .timeout(CHECK_TIMEOUT)
@@ -556,7 +564,7 @@ async fn server_space_names(state: &AppState, s: &StoredServer, space: &SpaceId)
     for q in ["", "?archived=1"] {
         let resp = state
             .moves
-            .client
+            .client()
             .get(format!("{}/api/spaces{q}", s.url))
             .header(header::COOKIE, Moves::cookie(s))
             .timeout(CALL_TIMEOUT)
@@ -993,7 +1001,7 @@ async fn clean_up(state: &AppState, space: &SpaceId, server: &StoredServer, undo
 async fn delete_half_copy(state: &AppState, server: &StoredServer, p: &PendingDelete) -> bool {
     let resp = state
         .moves
-        .client
+        .client()
         .delete(format!("{}/api/spaces/{}/move", server.url, p.server_space_id))
         .header(header::COOKIE, Moves::cookie(server))
         .timeout(CALL_TIMEOUT)
@@ -1040,7 +1048,7 @@ async fn fetch_move_key(state: &AppState, server: &StoredServer) -> Result<move_
     };
     let resp = state
         .moves
-        .client
+        .client()
         .get(format!("{}/api/spaces/move/key", server.url))
         .header(header::COOKIE, Moves::cookie(server))
         .timeout(CALL_TIMEOUT)
@@ -1231,7 +1239,7 @@ async fn upload(
     }
     let req = state
         .moves
-        .client
+        .client()
         .post(url)
         .header(header::COOKIE, Moves::cookie(server))
         .header(header::CONTENT_TYPE, "application/zip")
@@ -1297,7 +1305,7 @@ async fn sweep_leftovers(state: &AppState, server: &StoredServer, space: &SpaceI
     for q in ["", "?archived=1"] {
         let resp = state
             .moves
-            .client
+            .client()
             .get(format!("{}/api/spaces{q}", server.url))
             .header(header::COOKIE, Moves::cookie(server))
             .timeout(CALL_TIMEOUT)
@@ -1454,6 +1462,15 @@ pub async fn recover_after_restart(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_relay_builds_no_client() {
+        // fresh-machine idle_anon_mb: a client loads the TLS root store, so it waits for a move
+        let m = Moves::default();
+        assert!(m.client.get().is_none());
+        let _ = m.client();
+        assert!(m.client.get().is_some());
+    }
 
     #[test]
     fn links_parse() {
