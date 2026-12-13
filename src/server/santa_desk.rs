@@ -563,6 +563,20 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_name_that_looks_like_html_is_not_the_host_name() {
+        // The guest never typed it, so it mustn't get their Santa refused: no host name shown
+        for name in ["Mia <b>", "<script>x", "Al </i>", "Jo <!-- -->", "Kim <?x"] {
+            let s = maker_spec(spec(json!({})), name, now()).unwrap();
+            assert!(s.get("host_name").is_none_or(Value::is_null), "{name}: {s}");
+            assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()), "{name}");
+        }
+        // A '<' that opens nothing is still a name
+        let s = maker_spec(spec(json!({})), "Mia <3", now()).unwrap();
+        assert_eq!(s["host_name"], "Mia <3");
+        assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()));
+    }
+
+    #[test]
     fn people_from_3_to_30() {
         for n in [0, 2, 31, 60, 500] {
             assert_eq!(maker_spec(spec(json!({ "expected": n })), "Mia", now()), Err(TOO_MANY_PEOPLE.into()), "{n}");
