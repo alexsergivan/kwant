@@ -9,6 +9,7 @@ const m = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { SpaceRail, NewSpaceModal } from './src/components/Spaces';
   export * from './src/spaces';
+  export const el = React.createElement;
   export const rail = (props) => renderToStaticMarkup(React.createElement(SpaceRail, props));
   export const newSpace = (props) => renderToStaticMarkup(React.createElement(NewSpaceModal, props));
 `);
@@ -82,9 +83,29 @@ test('the rail marks the open space and shows one quiet neutral dot, no count, w
   // counts.unread is any unseen item, not an ask: neutral, and named "new activity" (Mira M2)
   assert.match(html, /aria-label="Side, new activity"/);
   assert.match(html, /title="Side, new activity/);
-  assert.match(html, /data-rail-dot[^>]*bg-zinc-300/);
-  assert.doesNotMatch(html, /data-rail-dot[^>]*bg-warn/);
+  // new-look-layers 2: the quiet dot is the capsule's icon colour; the warn count is only for needs_you
+  assert.match(html, /data-rail-dot="fresh" class="kw-rail-dot-quiet"/);
+  assert.doesNotMatch(html, /kw-rail-dot"/);
   assert.doesNotMatch(html, /\b[Aa]gents?\b/);
+});
+
+test('new-look-layers 2: rail capsules, a needs-you count on --kw-rail-dot, the current tile lifted, Help beside Settings', () => {
+  const html = m.rail({
+    spaces: [
+      space(),
+      space({ id: 'spc_b', name: 'Shop', is_default: false, counts: { bots: 1, ready_accounts: 1, unread: 4, needs_you: 2 } }),
+      space({ id: 'spc_c', name: 'Me', is_default: false, counts: { bots: 1, ready_accounts: 1, unread: 0, needs_you: 0 } }),
+    ],
+    currentId: 'spc_default', onSwitch: noop, onCreate: noop, onOpenAppSettings: noop,
+    help: m.el('button', { 'data-rail-help': '' }, 'Help'),
+  });
+  assert.equal((html.match(/class="kw-rail-cap/g) ?? []).length, 2);
+  assert.match(html, /data-rail-dot="needs" class="kw-rail-dot"[^>]*>2</);
+  assert.match(html, /aria-label="Shop, 2 need you"/);
+  assert.equal((html.match(/data-rail-dot=/g) ?? []).length, 1, 'needs-you replaces the quiet dot; none on the current or a calm space');
+  assert.match(html, /aria-current="true"[^>]*class="kw-rail-tile kw-rail-cur"|class="kw-rail-tile kw-rail-cur"[^>]*aria-current="true"/);
+  assert.match(html, /data-rail-capsule="settings"><button data-rail-help="">Help<\/button>[\s\S]*data-settings-opener/);
+  assert.doesNotMatch(html, /w-\[68px\]/);
 });
 
 test('a new space preselects the first unused colour and offers no Coming soon choice', () => {

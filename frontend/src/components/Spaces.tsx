@@ -232,74 +232,79 @@ interface RailProps {
   onSwitch: (id: string) => void;
   onCreate: () => void;
   onOpenAppSettings: () => void;
+  /** new-look-layers 2: Help for the current view, first in the small capsule (RailGuideHelp; none without a guide). */
+  help?: React.ReactNode;
 }
 
-export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, onCreate, onOpenAppSettings }) => {
+/** new-look-layers 2 (direction.md rule 6): the rail is two capsules on the canvas. The big one holds the spaces
+ * (each its own icon and colour, the `</>` Dev badge), a short rule and New space; the small one holds Help for the
+ * current view and Settings. The current space sits on the lifted --kw-rail-tile with a plain 2 px --kw-rail-ring
+ * after a 2 px capsule gap (D6, no foil). A space that needs you shows a --kw-rail-dot count; one with only unseen
+ * activity keeps today's quiet dot. */
+export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, onCreate, onOpenAppSettings, help }) => {
   useRailDevMode(spaces);
   // Living avatars: the space whose icon or colour was just saved plays one press + foil sweep (never on switch)
   const justId = useRailJust();
   return (
-  <nav aria-label="Spaces" className="hidden md:flex w-[68px] shrink-0 flex-col items-center gap-2 pt-1.5 pb-3 select-none">
-    {/* The list scrolls, so it clips whatever sticks out of it. pt-1.5/pb-1.5 leave room for the
-        active tile's ring (2px + 2px offset) and the unread badge (-6px); the nav's pt-1.5 keeps the
-        first tile where it was. */}
-    <ul className="flex flex-col items-center gap-2 flex-1 overflow-y-auto overflow-x-hidden w-full py-1.5">
-      {spaces.map((s, i) => {
-        const active = s.id === currentId;
-        // new-look-shell B1: one quiet dot, no counts on the rail. It comes from counts.unread (any unseen item), so it
-        // is neutral and says "new activity" (Mira M2); it turns amber "needs you" once the server sends a per-space ask count
-        const fresh = !active && (s.counts?.unread ?? 0) > 0;
-        return (
-          <li key={s.id} className="relative w-full flex justify-center">
-            {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-zinc-100" aria-hidden="true" />}
-            <button
-              type="button"
-              onClick={() => onSwitch(s.id)}
-              data-rail-space={s.id}
-              aria-current={active ? 'true' : undefined}
-              aria-label={`${s.name}${devStore.isOn(s.id) ? ', Dev mode on' : ''}${fresh ? ', new activity' : ''}`}
-              title={`${s.name}${fresh ? ', new activity' : ''}${i < 9 ? ` (Ctrl/⌘ ${i + 1})` : ''}`}
-              className={`relative rounded-xl transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                active ? 'ring-2 ring-offset-2 ring-offset-zinc-950' : 'opacity-75 hover:opacity-100'
-              }`}
-              style={active ? ({ '--tw-ring-color': spaceColor(s) } as React.CSSProperties) : undefined}
-            >
-              <SpaceTile
-                space={s}
-                size={40}
-                dev={devStore.isOn(s.id)}
-                devBehind="var(--kw-surface-rail)"
-                foil={justId === s.id}
-                just={justId === s.id}
-                onJustEnd={onRailJustEnd}
-              />
-              {fresh && <span data-rail-dot className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-zinc-300 ring-2 ring-surface-rail" aria-hidden="true" />}
-            </button>
-          </li>
-        );
-      })}
-      <li>
-        <button
-          type="button"
-          onClick={onCreate}
-          aria-label="New space"
-          title="New space"
-          className="w-10 h-10 rounded-xl border border-dashed border-zinc-700 text-zinc-400 hover:text-zinc-100 hover:border-zinc-500 flex items-center justify-center transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
-        >
-          <Plus size={18} />
-        </button>
-      </li>
-    </ul>
-    <button
-      type="button"
-      onClick={onOpenAppSettings}
-      data-settings-opener
-      aria-label="Settings (all spaces)"
-      title="Settings (all spaces)"
-      className="w-10 h-10 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 flex items-center justify-center transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
-    >
-      <Settings size={18} />
-    </button>
+  <nav aria-label="Spaces" data-rail className="kw-rail hidden md:flex shrink-0 flex-col justify-between select-none">
+    <div className="kw-rail-cap min-h-0" data-rail-capsule="spaces">
+      {/* The list scrolls inside the capsule, so it clips what sticks out: py-1 and px-1 leave room for the current
+          tile's ring (2 + 2 px) and the dot (-3 px). */}
+      <ul className="flex flex-col items-center gap-2 min-h-0 overflow-y-auto overflow-x-hidden -m-1 p-1">
+        {spaces.map((s, i) => {
+          const active = s.id === currentId;
+          const needs = active ? 0 : s.counts?.needs_you ?? 0;
+          const fresh = !active && !needs && (s.counts?.unread ?? 0) > 0;
+          const state = needs ? `, ${needs} ${needs === 1 ? 'needs' : 'need'} you` : fresh ? ', new activity' : '';
+          return (
+            <li key={s.id} className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => onSwitch(s.id)}
+                data-rail-space={s.id}
+                aria-current={active ? 'true' : undefined}
+                aria-label={`${s.name}${devStore.isOn(s.id) ? ', Dev mode on' : ''}${state}`}
+                title={`${s.name}${state}${i < 9 ? ` (Ctrl/⌘ ${i + 1})` : ''}`}
+                className={`kw-rail-tile${active ? ' kw-rail-cur' : ''}`}
+              >
+                <SpaceTile
+                  space={s}
+                  size={40}
+                  dev={devStore.isOn(s.id)}
+                  devBehind="var(--kw-rail-capsule)"
+                  foil={justId === s.id}
+                  just={justId === s.id}
+                  onJustEnd={onRailJustEnd}
+                />
+                {needs > 0 && (
+                  <span data-rail-dot="needs" className="kw-rail-dot" aria-hidden="true">
+                    {badge(needs)}
+                  </span>
+                )}
+                {fresh && <span data-rail-dot="fresh" className="kw-rail-dot-quiet" aria-hidden="true" />}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <hr className="kw-rail-rule" aria-hidden="true" />
+      <button type="button" onClick={onCreate} aria-label="New space" title="New space" data-rail-new className="kw-rail-tile kw-rail-btn">
+        <Plus size={20} aria-hidden="true" />
+      </button>
+    </div>
+    <div className="kw-rail-cap" data-rail-capsule="settings">
+      {help}
+      <button
+        type="button"
+        onClick={onOpenAppSettings}
+        data-settings-opener
+        aria-label="Settings (all spaces)"
+        title="Settings (all spaces)"
+        className="kw-rail-tile kw-rail-btn"
+      >
+        <Settings size={20} aria-hidden="true" />
+      </button>
+    </div>
   </nav>
   );
 };

@@ -71,3 +71,38 @@
   /* 640 to 767 has no shell gap: keep the sheet off the edges by 8 px and round it like a sheet. */
   .pnl-sheet { top: 8px; right: 8px; bottom: calc(var(--kw-tail-h, 0px) + 8px); border-radius: 16px; }
 }
+
+/* new-look-layers 2 (direction.md rule 6, mockup-kit v2 layers.css "rail capsule"): the rail is two capsules on the
+   canvas, --kw-size-rail wide. Dark in both themes; the current space is lifted on --kw-rail-tile with a plain
+   2 px --kw-rail-ring after a 2 px capsule gap (D6). Focus inside a capsule is a white 2 px ring. */
+.kw-rail { width: var(--kw-size-rail); gap: var(--kw-shell-gap); min-height: 0; }
+.kw-rail-cap {
+  display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px;
+  background: var(--kw-rail-capsule); color: var(--kw-rail-icon);
+  border-radius: var(--kw-rail-radius); box-shadow: var(--kw-sh-shell);
+}
+.kw-rail-tile {
+  position: relative; width: 40px; height: 40px; border-radius: 12px; flex: none;
+  display: grid; place-items: center; color: var(--kw-rail-icon);
+  transition: background-color 120ms var(--kw-ease), box-shadow 120ms var(--kw-ease);
+}
+.kw-rail-tile > [aria-hidden="true"]:first-child, .kw-rail-tile > [data-dev-tile] { border-radius: 12px; }
+.kw-rail-btn:hover { background: var(--kw-rail-tile); }
+.kw-rail-cur, .kw-rail-cur:hover {
+  background: var(--kw-rail-tile);
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule), 0 0 0 4px var(--kw-rail-ring);
+}
+.kw-rail-tile:focus-visible { outline: 2px solid var(--kw-rail-focus); outline-offset: 2px; }
+.kw-rail-dot {
+  position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--kw-rail-dot); color: var(--kw-rail-dot-ink);
+  font-size: var(--kw-fs-meta); line-height: 16px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule);
+}
+.kw-rail-dot-quiet {
+  position: absolute; top: -2px; right: -2px; width: 10px; height: 10px; border-radius: 999px;
+  background: var(--kw-rail-icon); box-shadow: 0 0 0 2px var(--kw-rail-capsule);
+}
+.kw-rail-rule { width: 24px; height: 1px; border: 0; margin: 0; flex: none; background: rgb(var(--kw-rail-icon-rgb) / 0.22); }
+.kw-rail .kw-dev-badge { box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px rgb(var(--kw-accent-ink-rgb) / 0.6); }
+@media (prefers-reduced-motion: reduce) { .kw-rail-tile { transition: none; } }

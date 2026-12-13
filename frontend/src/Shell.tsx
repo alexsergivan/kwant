@@ -6,6 +6,7 @@ import { AlertTriangle, Loader2 } from 'lucide-react';
 import { SpaceApp, SpaceTarget } from './App';
 import { SpaceView, sameView, viewAfterSpaceSwitch } from './nav';
 import { ArchivedSpacesModal, NewSpaceModal, SpaceRail } from './components/Spaces';
+import { RailGuideHelp } from './components/PipHome';
 import { ToastHost } from './components/Toasts';
 import { showToast } from './toastStore';
 import { InstallHint } from './components/InstallHint';
@@ -314,7 +315,7 @@ export const App: React.FC = () => {
       </a>
       {/* new-look-layers 1a: the rail and the space's panes float on the canvas, the shell gap between them */}
       <div className="kw-desk-row flex-1 min-h-0 flex">
-        <SpaceRail spaces={spaces} currentId={current.id} onSwitch={switchTo} onCreate={openCreate} onOpenAppSettings={() => requestView({ kind: 'settings', scope: 'app' })} />
+        <SpaceRail spaces={spaces} currentId={current.id} onSwitch={switchTo} onCreate={openCreate} onOpenAppSettings={() => requestView({ kind: 'settings', scope: 'app' })} help={<RailGuideHelp />} />
         {/* #1301: a crash inside the space shows a line and Reload here; the rail still switches spaces. */}
         <AppErrorBoundary resetKey={current.id}>
         <SpaceApp

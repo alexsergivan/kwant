@@ -385,6 +385,42 @@ export function GuideHelpButton({ guide, phone }: { guide: GuideInfo; phone: boo
   );
 }
 
+// new-look-layers 2: the rail's Help (direction.md rule 6). The rail lives outside the space, so the space's guide
+// reaches it through this one-value store, set by GuideLayer. It opens the same panel as the header "?" did, for
+// the view on screen (GuideLayer's screen, e.g. settings/routines).
+let railGuide: string | null = null;
+const railGuideListeners = new Set<() => void>();
+const setRailGuide = (id: string | null) => {
+  if (railGuide === id) return;
+  railGuide = id;
+  railGuideListeners.forEach((l) => l());
+};
+const subscribeRailGuide = (l: () => void) => {
+  railGuideListeners.add(l);
+  return () => void railGuideListeners.delete(l);
+};
+
+export function RailGuideHelp() {
+  const id = useSyncExternalStore(subscribeRailGuide, () => railGuide, () => null);
+  const { panel } = useGuideUi();
+  if (!id) return null;
+  const lit = panel === 'help';
+  return (
+    <button
+      type="button"
+      aria-label="Help for this view"
+      title="Help for this view"
+      aria-expanded={lit}
+      data-guide-help
+      data-rail-help
+      onClick={() => (lit ? closeGuidePanel() : openGuidePanel('help'))}
+      className={`kw-rail-tile kw-rail-btn${lit ? ' kw-rail-cur' : ''}`}
+    >
+      <CircleHelp size={20} aria-hidden="true" />
+    </button>
+  );
+}
+
 // ---------- the panel (Pip's DM) ----------
 
 async function loadPipMessages(id: string): Promise<ChatMessage[]> {
@@ -655,7 +691,9 @@ export function GuideLayer(props: GuideLayerProps) {
   // No guide (or it was removed): close whatever was open.
   useEffect(() => {
     if (!props.guide.id && (ui.panel || ui.menu || ui.confirm)) setUi({ panel: null, menu: null, confirm: false });
+    setRailGuide(props.guide.id ?? null);
   }, [props.guide.id]);
+  useEffect(() => () => setRailGuide(null), []);
   if (!props.guide.id) return null;
   return (
     <>
