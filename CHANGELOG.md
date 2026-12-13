@@ -8,6 +8,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.9] - 2026-12-13
+
+kwant 0.12.9: a status bar on the desktop and a model picker with prices.
+
+### Added
+- A status bar along the bottom of the desktop window: the bot, its model, what it's doing, and while it replies its tools, speed, tokens, how full its context is, the cost and the running time. Click it or press Enter for the details; Esc closes them, and each device remembers which you like. Engines that don't report numbers (Codex CLI, Grok CLI) show the model, what the bot is doing and the time. "Update available" now sits at the right of the bar instead of across the top of the window (#1608)
+- Chat with a bot: Skills and Model chips sit under the message box. The model picker has search, All, Cloud and Local, and Price, Context and Speed columns from the server's model catalog (blank, never guessed, when the server has none), with Auto first. The Skills sheet keeps favourites, and / jumps to its search (#1655)
+- Groundwork for moving a space to your own kwant server: the Mac app can sign in to the server, pause a space here and move it there, checking the counts on the server. The button comes in a later release (#1727)
+
+### Changed
+- A team's lead plans on the deepest model and its teammates do the planned parts on smaller ones, with the effort the lead names for each (a planned part with no name runs on the balanced model; a model you pinned on a bot still wins). Accounts with a Claude, OpenAI, xAI or OpenRouter key now get the effort kwant picks, not only a longer or shorter reply. Without a Claude key for the analyzer, a lead plans every message of more than 12 words that isn't a question, so team chats on API accounts can cost more than before. Your own Ollama models can be named per effort in OLLAMA_MODEL_FAST and OLLAMA_MODEL_DEEP (#1637)
+- Hard work, greetings and go-aheads are recognized in Italian and German too, and a message of 30 words no longer counts as hard work for its length alone (from 120 words it still does) (#1968)
+- A bot that goes round in circles is stopped: on an API account or your own model server, a bot whose last 3 steps brought nothing new is told to try another way, and after 6 it says what it did and what is missing, and its reply says it was stopped (#1630)
+- Results that are only for your information (nothing to decide: no required checks, nothing held, not sent back, not high risk, no pull request) leave Needs you 24 hours after they finish and move to Done for 7 days. While still in Needs you their row says "For your information · moves to Done at …", and in Done it reads "Finished · for your information". Nothing is approved or deleted, and the task's state doesn't change (#1988, #1990)
+- A fact waiting in Needs you says who it is for ("For your team" or "For everyone"), and the Mission Board's "False successes" tile now reads "Said done, check failed" (#2016)
+- Accounts with an OpenAI, xAI or OpenRouter key now get the effort kwant picked too, as newer Claude models already did, and Claude Opus 4.5, Opus 4.6 and Sonnet 4.6 get the nearest level they take. A provider that refuses the effort gets the request again without it (#1637)
+- Needs you lets go of results that only inform: a review with nothing to decide (no checks, nothing held, never sent back, risk not high), like a worked-ahead result, moves to Done a day after it finished and stops counting in the Needs you number. The task itself isn't approved or changed (#1988)
+- A result that only tells you something says "For your information · moves to Done" with the time in Needs you, and reads "Finished · for your information" once it's in Done (#1990)
+
+### Fixed
+- The first screen tells the truth once, where it concerns: when kwant finds an account already signed in it says "Claude is ready" instead of a nagging "Nothing to do"; the sticky setup banner hides while the Get started card already says the same thing; without a working account, the header, composer and status line say "needs an account" instead of promising replies that can't happen yet; What's New now checks this install's own first version before showing or hiding itself, instead of guessing from one browser's storage (#1829)
+- AI accounts: "This machine" shows Ready ("API key on this computer") when an API key in Settings or the environment runs its turns, even with the CLI not installed; AIs that aren't installed wait folded under "Not set up" and no longer count as "needs you". A new or changed API key is checked with its provider before it's saved: a refused key says so and nothing is saved; a key that couldn't be checked (no connection) is saved as "Not checked", never Ready, and kwant checks it again by itself. When every account gives up, the notice names the AI ("The Claude account"), no longer counts accounts you can't see, points to Settings › This space › Apps & accounts, and offers Update key (or Sign in again) before Retry; the Needs-you strip doesn't repeat it, and the "can't answer yet" card offers Send again once an account works (#1833)
+- A question, or a turn that changed no files, no longer gets an automatic second reply asking for a pull request or branch link, and a reply kwant's delivery check adds now names the reply it continues and why (#1875)
+- When the Dev desk can't find what it was loading, the header Refresh stays so the page is never a dead end (#2006)
+- A pre-push card whose review couldn't run says a failed "Run the checks again" inside its one red block, with its one button, instead of adding a second red block under it (#2009)
+- Share on a ready quiz that hasn't opened yet says the link is made when you open it, instead of "Couldn't read the link from your box." (#2011)
+- Find a tool's leftover cache files (up to ~40 MB each) are removed when kwnt starts, instead of piling up after kwnt was killed or crashed (#2014)
+- Signing in to one site on a shared host (`a.github.io`, `shop.vercel.app`, `netlify.app`, `pages.dev`, `herokuapp.com`, `web.app`, `firebaseapp.com`, and `co.za` addresses) no longer closes another site's sign-in step there; the "While you were away" list moves a failed hand-off that was dealt with later to Finished, as the Inbox does; and a retried board task counts as dealing with a failure only when it got to review after it (#2012)
+- A code edit could slip through before the plan was approved, if it came before the turn's permission session was set up: the plan lock is now held first (#2005)
+- Signing in in the browser panel now closes the bot's "sign in" ask by itself once you hand the browser back or open that page again, even if you never press Done: the card says "Closed: the sign-in page is gone in <bot>'s browser" and the bot carries on (#2007)
+- Opening a front desk guest's thread no longer shows the bot's "Try asking" home above "Reply to …" while its messages load. On the Dev desk's What landed tab, a failed load no longer shows "Cards show up once there's a repo." or "Nothing new on main" under the error (#2018)
+
 ## [Mac 0.12.8] - 2026-12-13
 
 kwant 0.12.8: a floating message box and fewer approval cards.
