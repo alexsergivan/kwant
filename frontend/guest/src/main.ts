@@ -6,6 +6,7 @@ import { GuestApp } from './app';
 import { isGone, renderGone } from './gone';
 import { hostKey, remoteToken } from './remote/link';
 import { screenToken } from './screen/link';
+import { tgLaunched, Tg } from './tg/launch';
 
 function boot(): unknown {
   const el = document.getElementById('pocket-boot');
@@ -66,6 +67,18 @@ async function main(): Promise<void> {
   const b = boot();
   // santa-gone-page: the pocket was deleted, expired or never existed. One static screen; nothing to ask or listen for.
   if (isGone(b)) return renderGone(root);
+  // tg-mini-app: only when Telegram launched this page does its bridge chunk load (tg/bridge.ts); a start param for
+  // another Santa moves the tab there first. Outside Telegram `tg` stays undefined and nothing else changes.
+  let tg: Tg | undefined;
+  if (tgLaunched(w)) {
+    try {
+      const t = (await import('./tg/bridge')).startTelegram(w as never, code);
+      if (t.routed) return;
+      tg = t;
+    } catch {
+      tg = undefined;
+    }
+  }
   let app: { start(boot: unknown): Promise<void>; wake(): void };
   if (screen !== undefined) {
     const still = w.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -101,7 +114,7 @@ async function main(): Promise<void> {
       app = new SantaHost(root, env, code, host || undefined);
     } else if (k === 'santa') {
       const { SantaApp } = await import('./santa/santa');
-      app = new SantaApp(root, { ...env, store: store() }, code);
+      app = new SantaApp(root, { ...env, store: store(), tg }, code);
     } else if (k === 'wall') {
       const { WallApp } = await import('./wall/wall');
       const blobs = { create: (f: Blob) => URL.createObjectURL(f), revoke: (u: string) => URL.revokeObjectURL(u) };
@@ -111,7 +124,7 @@ async function main(): Promise<void> {
       app = new GatherApp(root, { ...env, store: store(), random: (b: Uint8Array) => w.crypto.getRandomValues(b) }, code);
     } else if (k === 'desk') {
       const { DeskApp } = await import('./desk/desk');
-      app = new DeskApp(root, { ...env, store: store(), card: () => import('./desk/card') }, code);
+      app = new DeskApp(root, { ...env, store: store(), card: () => import('./desk/card'), tg }, code);
     } else if (k === 'queue') {
       // pa11b: the Queue ticket's own chunk; the buzz panel reads this window (vibrate, sound, wake lock).
       const { QueueApp } = await import('./queue/queue');

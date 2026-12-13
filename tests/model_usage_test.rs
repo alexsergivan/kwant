@@ -21,6 +21,7 @@ fn call_row(kwant: &str, purpose: &'static str, fresh: i64) -> NewUsage {
         system_chars: 5000,
         messages_chars: 700,
         cost_usd: None,
+        duration_ms: None,
     }
 }
 

@@ -55,7 +55,7 @@ pub fn branch_name(framework_id: &str) -> String {
     format!("kwant/add-{framework_id}-files")
 }
 
-/// "Add BMad Method files (v7.1.0)": the commit message and the pull request's title.
+/// "Add BMad Method files (v7.2.1)": the commit message and the pull request's title.
 pub fn commit_message(m: &Method) -> String {
     match m.source.as_ref().map(|s| s.version.trim()).filter(|v| !v.is_empty()) {
         Some(v) => format!("Add {} files ({v})", m.name),

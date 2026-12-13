@@ -150,7 +150,7 @@ async fn eligible_says_why_not_with_the_route_codes() {
 fn the_names_are_fixed() {
     let m = bmad();
     assert_eq!(branch_name("bmad"), "kwant/add-bmad-files");
-    assert_eq!(commit_message(m), "Add BMad Method files (v7.1.0)");
+    assert_eq!(commit_message(m), "Add BMad Method files (v7.2.1)");
     assert_eq!(chat_title(m, "acme/web"), "Add BMad Method files: acme/web");
 }
 
@@ -177,10 +177,10 @@ fn the_prompt_lists_only_the_packs_files_and_says_never_merge() {
         "Copy exactly these 3 files, byte for byte, and nothing else",
         "method_doc tool (method_id \"bmad\", path \"repo/<file>\")",
         "`--- bmad/repo/<file> ---`",
-        "the message \"Add BMad Method files (v7.1.0)\"",
+        "the message \"Add BMad Method files (v7.2.1)\"",
         "kwant checks every push",
         "Merging is your choice",
-        "v7.1.0",
+        "v7.2.1",
         "github.com/bmad-code-org/BMAD-METHOD",
         "Never merge the pull request",
         "never add, change or delete any other file",
@@ -216,8 +216,8 @@ fn the_prompt_is_fence_safe() {
 #[test]
 fn the_pr_body_says_what_the_files_are_the_pin_and_that_merging_is_yours() {
     let b = pr_body(bmad());
-    assert!(b.contains("BMad Method v7.1.0"), "{b}");
-    assert!(b.contains("commit `d3861524fe06`"), "{b}");
+    assert!(b.contains("BMad Method v7.2.1"), "{b}");
+    assert!(b.contains("commit `5b9138e610fb`"), "{b}");
     assert!(b.contains("- `_bmad/config.toml`"));
     assert!(b.contains("No other file in the repo changes."));
     assert!(b.contains("Merging is your choice"));

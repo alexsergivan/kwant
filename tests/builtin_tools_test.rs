@@ -143,16 +143,26 @@ async fn built_in_tools_follow_the_folder_policy() {
     person_post(&app, &state, &format!("/api/approvals/{id}/resolve"), json!({"decision": "allow_once"})).await;
     assert_eq!(ask.await.unwrap(), json!({"behavior": "allow", "updatedInput": bash("ls")}));
 
-    // Always this session: the next command runs without a card
+    // Always allow: the next `go test` runs without a card. lighter-approvals: it covers what the
+    // card said was risky (the program `go test`), for this bot in every chat, not every command
     let ask = tokio::spawn({
         let (app, token, input) = (app.clone(), token.clone(), bash("go test ./..."));
         async move { claude_asks(&app, &token, "Bash", input).await }
     });
-    let (id, _) = next_card(&mut events).await;
+    let (id, details) = next_card(&mut events).await;
+    assert_eq!(details["grant"], json!({"kind": "program", "target": "go test", "label": "running go test"}));
     person_post(&app, &state, &format!("/api/approvals/{id}/resolve"), json!({"decision": "always_allow"})).await;
     assert_eq!(ask.await.unwrap()["behavior"], "allow");
-    assert_eq!(claude_asks(&app, &token, "Bash", bash("ls -la")).await["behavior"], "allow");
-    assert!(state.broker.pending_ids().await.is_empty(), "always-this-session skips the card");
+    assert_eq!(claude_asks(&app, &token, "Bash", bash("go test -run TestX ./...")).await["behavior"], "allow");
+    assert!(state.broker.pending_ids().await.is_empty(), "always allow skips the card");
+    // Another program still asks
+    let ask = tokio::spawn({
+        let (app, token, input) = (app.clone(), token.clone(), bash("ls -la"));
+        async move { claude_asks(&app, &token, "Bash", input).await }
+    });
+    let (id, _) = next_card(&mut events).await;
+    person_post(&app, &state, &format!("/api/approvals/{id}/resolve"), json!({"decision": "allow_once"})).await;
+    assert_eq!(ask.await.unwrap()["behavior"], "allow");
 
     // A tool kwnt doesn't know asks too; servers the bot doesn't have are refused outright
     let ask = tokio::spawn({
@@ -213,13 +223,15 @@ async fn always_this_session_lasts_for_one_conversation() {
     let mut events = state.event_sender.subscribe();
     let bash = |cmd: &str| json!({"command": cmd, "description": "Run it"});
 
-    // Chat A: "Always this session" for Bash
+    // Chat A: "Always this session" for Bash. lighter-approvals: a compound command has no
+    // bot-wide key (one program, one site), so its "Always allow" stays in this chat.
     let a1 = turn_in_thread(&state, &bot, "turn-a1", "chat-a").await;
     let ask = tokio::spawn({
         let (app, token) = (app.clone(), a1.clone());
-        async move { claude_asks(&app, &token, "Bash", json!({"command": "touch x", "description": "Run it"})).await }
+        async move { claude_asks(&app, &token, "Bash", json!({"command": "touch x && touch x2", "description": "Run it"})).await }
     });
-    let (id, _) = next_card(&mut events).await;
+    let (id, details) = next_card(&mut events).await;
+    assert!(details.get("grant").is_none(), "{details}");
     person_post(&app, &state, &format!("/api/approvals/{id}/resolve"), json!({"decision": "always_allow"})).await;
     assert_eq!(ask.await.unwrap()["behavior"], "allow");
     mcp_runtime::finish_turn(&state, &a1).await;

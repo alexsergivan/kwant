@@ -351,6 +351,9 @@ pub fn codex_reserved_name_conflict(ctx: Option<&crate::mcp::McpTurnContext>, us
 
 /// How long `codex mcp list` may take before the turn is refused.
 const CODEX_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// `grok mcp list` answers in well under a second (57 ms on grok 1.0.62); a no-tools turn waits
+/// at most this long before it runs without the list.
+const GROK_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `codex exec` overrides limiting the model's shell commands to codex's "core" env
 /// (PATH, HOME, USER, SHELL...). codex's default passes its whole env, provider key included.
@@ -845,9 +848,14 @@ struct GrokRun {
 
 impl GrokRun {
     /// What makes this run unusable as a no-tools turn, if anything.
+    /// A run that printed nothing has no reply to use and is judged by the usual failure path
+    /// (a crash is a failed turn, not an engine that can't run with no tools).
     fn no_tools_problem(&self) -> Option<String> {
         if self.tool_calls {
             return Some("called a tool".into());
+        }
+        if self.offered_tools.is_none() && self.stdout.trim().is_empty() {
+            return None;
         }
         match &self.offered_tools {
             None => Some("didn't say which tools it offered".into()),
@@ -876,19 +884,15 @@ async fn read_tail<R: tokio::io::AsyncRead + Unpin>(mut pipe: R, max: usize) -> 
 impl CliDriver {
     /// One grok run in a fresh private `GROK_HOME` (see [`super::grok`]). The temp home lives
     /// until this returns or the turn is aborted; either way dropping it removes the directory.
-    async fn run_grok_once(
-        launch: &GrokLaunch<'_>,
-        auth: GrokAuth,
-        event_tx: &mpsc::Sender<RuntimeEvent>,
-    ) -> std::io::Result<GrokRun> {
-        let home = super::grok::GrokHome::create(&std::env::temp_dir(), &launch.config)?;
+    /// A grok command in temp home `home`, with kwnt's isolation env and the turn's folder.
+    fn grok_command(launch: &GrokLaunch<'_>, home: &Path) -> tokio::process::Command {
         let mut cmd = cli_command(launch.bin_path);
         if let Some(dir) = launch.input.workspace_dir.as_ref().filter(|d| d.exists()) {
             cmd.current_dir(dir);
         }
         cmd.env("BROWSER", "none");
         cmd.env("DISPLAY", "");
-        cmd.env("GROK_HOME", &home.path);
+        cmd.env("GROK_HOME", home);
         for (key, value) in super::grok::ISOLATION_ENV {
             cmd.env(key, value);
         }
@@ -898,6 +902,60 @@ impl CliDriver {
         for key in &launch.removed_env {
             cmd.env_remove(key);
         }
+        cmd
+    }
+
+    /// Names of the MCP servers grok would still load in temp home `home` (a system or managed
+    /// config, say: review-runs-elsewhere A1, Oleks's Mac, Dec 7), as grok itself lists them. The
+    /// listing holds server commands and args, so it is never logged.
+    async fn grok_mcp_servers(launch: &GrokLaunch<'_>, home: &Path) -> Result<Vec<String>, String> {
+        let mut cmd = Self::grok_command(launch, home);
+        cmd.args(["mcp", "list", "--json"]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        own_process_group(&mut cmd);
+        let output = match tokio::time::timeout(GROK_MCP_LIST_TIMEOUT, cmd.output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return Err(format!("could not run `grok mcp list`: {e}")),
+            Err(_) => return Err("`grok mcp list` timed out".into()),
+        };
+        if !output.status.success() {
+            return Err(format!("`grok mcp list` failed ({})", output.status));
+        }
+        super::grok::listed_mcp_servers(&output.stdout)
+    }
+
+    /// The temp home for one run. A no-tools turn first asks grok which MCP servers it would
+    /// load and switches each one off in the home's config; if they can't be listed it runs
+    /// anyway, and the stream guard stops it the moment it offers a tool.
+    async fn grok_home_for(launch: &GrokLaunch<'_>) -> std::io::Result<super::grok::GrokHome> {
+        let base = std::env::temp_dir();
+        let home = super::grok::GrokHome::create(&base, &launch.config)?;
+        if !launch.input.no_tools {
+            return Ok(home);
+        }
+        match Self::grok_mcp_servers(launch, &home.path).await {
+            Ok(names) if names.is_empty() => Ok(home),
+            Ok(names) => {
+                tracing::info!(servers = names.len(), "grok: no-tools turn, switching off the MCP servers grok would load");
+                let mut config = launch.config.clone();
+                super::grok::disable_mcp_servers(&mut config, &names);
+                drop(home);
+                super::grok::GrokHome::create(&base, &config)
+            }
+            Err(why) => {
+                tracing::warn!("grok: no-tools turn runs without listing its MCP servers: {why}");
+                Ok(home)
+            }
+        }
+    }
+
+    async fn run_grok_once(
+        launch: &GrokLaunch<'_>,
+        auth: GrokAuth,
+        event_tx: &mpsc::Sender<RuntimeEvent>,
+    ) -> std::io::Result<GrokRun> {
+        let home = Self::grok_home_for(launch).await?;
+        let mut cmd = Self::grok_command(launch, &home.path);
         match (launch.auth_file.as_deref(), auth) {
             (Some(file), GrokAuth::InPlace) => {
                 cmd.env("GROK_AUTH_PATH", file);
@@ -1212,6 +1270,23 @@ struct ClaudeStream {
     offered: Option<Vec<String>>,
     /// The account's windows from the last `rate_limit_event` line.
     rate_limits: Option<crate::profiles::usage::UsageReading>,
+    /// What else each model call said, by message id (for the live `turn_usage` numbers).
+    call_meta: std::collections::HashMap<String, ClaudeCall>,
+    /// The newest model call's id.
+    last_call: Option<String>,
+    /// Tokens and calls last sent as [`RuntimeEvent::UsageDetail`], so a repeat isn't sent again.
+    detail_sent: Option<(super::TurnUsage, u32)>,
+}
+
+/// One model call of a claude run, beside its token counts in [`ClaudeStream::calls`].
+struct ClaudeCall {
+    /// The model that answered (`message.model`).
+    model: Option<String>,
+    /// Prompt tokens read from the cache (the largest reported).
+    cache_read: u64,
+    /// When its first and newest usage arrived: how long it has been generating.
+    first: Instant,
+    last: Instant,
 }
 
 /// A `tool_result`'s text: a string, or the text blocks of an array.
@@ -1283,9 +1358,10 @@ impl ClaudeStream {
                     Some("message_start") => {
                         let id = v["event"]["message"]["id"].as_str().map(String::from);
                         self.current_call = id.clone();
-                        events.extend(self.saw_usage(id, &v["event"]["message"]["usage"]));
+                        let model = v["event"]["message"]["model"].as_str();
+                        events.extend(self.saw_usage(id, model, &v["event"]["message"]["usage"], now));
                     }
-                    Some("message_delta") => events.extend(self.saw_usage(self.current_call.clone(), &v["event"]["usage"])),
+                    Some("message_delta") => events.extend(self.saw_usage(self.current_call.clone(), None, &v["event"]["usage"], now)),
                     _ => {}
                 }
                 let delta = &v["event"]["delta"];
@@ -1297,7 +1373,12 @@ impl ClaudeStream {
                 }
             }
             Some("assistant") => {
-                events.extend(self.saw_usage(v["message"]["id"].as_str().map(String::from), &v["message"]["usage"]));
+                events.extend(self.saw_usage(
+                    v["message"]["id"].as_str().map(String::from),
+                    v["message"]["model"].as_str(),
+                    &v["message"]["usage"],
+                    now,
+                ));
                 if !self.thinking_streamed {
                     for b in blocks.iter().filter(|b| b["type"] == "thinking") {
                         if let Some(text) = b["thinking"].as_str().filter(|t| !t.trim().is_empty()) {
@@ -1353,17 +1434,77 @@ impl ClaudeStream {
 
     /// Takes one model call's usage (a `message_start`, `message_delta` or `assistant` line) and
     /// returns a [`RuntimeEvent::UsageSoFar`] when the turn's fresh total grew.
-    fn saw_usage(&mut self, id: Option<String>, usage: &serde_json::Value) -> Option<RuntimeEvent> {
-        let (id, usage) = (id?, usage.as_object()?);
+    /// A model call's usage (and model, when the line names it): [`RuntimeEvent::UsageSoFar`]
+    /// when the fresh tokens grew, and [`RuntimeEvent::UsageDetail`] when any count changed.
+    fn saw_usage(&mut self, id: Option<String>, model: Option<&str>, usage: &serde_json::Value, now: Instant) -> Vec<RuntimeEvent> {
+        let (Some(id), Some(usage)) = (id, usage.as_object()) else {
+            return Vec::new();
+        };
         let n = |k: &str| usage.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
-        let call = self.calls.entry(id).or_default();
+        let call = self.calls.entry(id.clone()).or_default();
         for (slot, value) in call.iter_mut().zip([n("input_tokens"), n("cache_creation_input_tokens"), n("output_tokens")]) {
             *slot = (*slot).max(value);
         }
+        let meta = self.call_meta.entry(id.clone()).or_insert(ClaudeCall { model: None, cache_read: 0, first: now, last: now });
+        meta.cache_read = meta.cache_read.max(n("cache_read_input_tokens"));
+        meta.last = meta.last.max(now);
+        if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty() && m.len() <= 200) {
+            meta.model = Some(m.to_string());
+        }
+        self.last_call = Some(id);
+        let mut events = Vec::new();
         let fresh: u64 = self.calls.values().flatten().sum();
-        (fresh > self.fresh_reported).then(|| {
+        if fresh > self.fresh_reported {
             self.fresh_reported = fresh;
-            RuntimeEvent::UsageSoFar { fresh }
+            events.push(RuntimeEvent::UsageSoFar { fresh });
+        }
+        if let Some(detail) = self.usage_detail() {
+            let key = (detail.so_far, detail.model_calls);
+            if self.detail_sent != Some(key) {
+                self.detail_sent = Some(key);
+                events.push(RuntimeEvent::UsageDetail(Box::new(detail)));
+            }
+        }
+        events
+    }
+
+    /// The run's model calls so far, for the live `turn_usage` numbers.
+    fn usage_detail(&self) -> Option<super::events::UsageDetail> {
+        use super::model_catalog;
+        let usage_of = |id: &str| {
+            let [fresh_input, cache_write, output] = self.calls.get(id).copied().unwrap_or_default();
+            let cache_read = self.call_meta.get(id).map_or(0, |m| m.cache_read);
+            super::TurnUsage { fresh_input, cache_read, cache_write, output, cost_usd: None }
+        };
+        let model_of = |id: &str| self.call_meta.get(id).and_then(|m| m.model.clone());
+        let mut so_far = super::TurnUsage::default();
+        let mut cost = Some(0.0);
+        let mut generating_ms = 0u64;
+        for id in self.calls.keys() {
+            let u = usage_of(id);
+            so_far.fresh_input += u.fresh_input;
+            so_far.cache_read += u.cache_read;
+            so_far.cache_write += u.cache_write;
+            so_far.output += u.output;
+            let priced = model_of(id).and_then(|m| model_catalog::facts(Some(super::engines::EngineId::Claude), &m).prices.call_cost(&u));
+            cost = cost.zip(priced).map(|(a, b)| a + b);
+            if let Some(m) = self.call_meta.get(id) {
+                generating_ms += m.last.duration_since(m.first).as_millis() as u64;
+            }
+        }
+        let last = self.last_call.as_deref()?;
+        let model = model_of(last);
+        let facts = model.as_deref().map(|m| model_catalog::facts(Some(super::engines::EngineId::Claude), m));
+        let lu = usage_of(last);
+        Some(super::events::UsageDetail {
+            model_name: facts.as_ref().and_then(|f| f.name.map(str::to_string)),
+            context_window: facts.as_ref().and_then(|f| f.context_window),
+            model,
+            so_far,
+            model_calls: u32::try_from(self.calls.len()).unwrap_or(u32::MAX),
+            last_prompt: lu.fresh_input + lu.cache_read + lu.cache_write,
+            generating_ms,
+            catalog_cost_usd: cost,
         })
     }
 
@@ -1376,9 +1517,14 @@ impl ClaudeStream {
     }
 
     /// What makes this run unusable as a no-tools turn, if anything.
+    /// A run that printed nothing has no reply to use and is judged by the usual failure path
+    /// (a crash is a failed turn, not an engine that can't run with no tools).
     fn no_tools_problem(&self) -> Option<String> {
         if !self.seen.is_empty() {
             return Some("called a tool".into());
+        }
+        if self.offered.is_none() && self.result_line.is_none() && self.plain.trim().is_empty() {
+            return None;
         }
         match &self.offered {
             None => Some("didn't say which tools it had".into()),
@@ -1507,6 +1653,9 @@ struct ClaudeResult {
     /// Per model: `{"claude-opus-5-5": {"outputTokens": …, "costUSD": …}, …}`.
     #[serde(default, rename = "modelUsage")]
     model_usage: Option<serde_json::Value>,
+    /// Time the run spent waiting on the model, in ms (tools and approvals excluded).
+    #[serde(default)]
+    duration_api_ms: Option<u64>,
 }
 
 impl ClaudeResult {
@@ -1564,7 +1713,8 @@ impl ClaudeResult {
 
 /// Saves a CLI turn's usage as one `model_usage` row, so the bot's Usage tab and the daily
 /// totals see CLI bots too. Never fails the turn.
-async fn record_cli_usage(input: &TurnInput, model: Option<String>, usage: &super::TurnUsage) {
+/// `api_ms` is the result's `duration_api_ms`: the run's time in model calls, for its speed.
+async fn record_cli_usage(input: &TurnInput, model: Option<String>, usage: &super::TurnUsage, api_ms: Option<u64>) {
     let Some(db) = input.store.as_ref().filter(|_| !input.thread_id.is_empty()) else {
         return;
     };
@@ -1579,6 +1729,7 @@ async fn record_cli_usage(input: &TurnInput, model: Option<String>, usage: &supe
         output: usage.output as i64,
         reported: true,
         cost_usd: usage.cost_usd,
+        duration_ms: api_ms.and_then(|ms| i64::try_from(ms).ok()),
         ..Default::default()
     };
     if let Err(e) = db.record_usage(&row).await {
@@ -2057,8 +2208,8 @@ impl Driver for CliDriver {
                 let stdout = claude_stream.into_stdout();
                 if let Some(t) = isolated.take() {
                     if let Some(notice) = isolated_end(&t, &input, &stdout, exit) {
-                        if let Some(u) = ClaudeResult::parse(&stdout).and_then(|r| r.split().map(|u| (r.main_model(), u))) {
-                            record_cli_usage(&input, u.0, &u.1).await;
+                        if let Some(u) = ClaudeResult::parse(&stdout).and_then(|r| r.split().map(|u| (r.main_model(), u, r.duration_api_ms))) {
+                            record_cli_usage(&input, u.0, &u.1, u.2).await;
                         }
                         return Ok(notice.with_usage(rate_limits));
                     }
@@ -2102,7 +2253,7 @@ impl Driver for CliDriver {
                             usage = result.split();
                             is_error = result.is_error;
                             if let Some(u) = &usage {
-                                record_cli_usage(&input, result.main_model(), u).await;
+                                record_cli_usage(&input, result.main_model(), u, result.duration_api_ms).await;
                             }
                             result.result
                         }
@@ -2360,6 +2511,77 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert_eq!(so_far(stream.line(whole, now)), None);
         let next = r#"{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":3,"output_tokens":7}}}"#;
         assert_eq!(so_far(stream.line(next, now)), Some(155), "a second model call adds up");
+    }
+
+    #[test]
+    fn claude_stream_reports_the_live_numbers_of_its_model_calls() {
+        let mut stream = ClaudeStream::default();
+        let t0 = Instant::now();
+        let detail = |events: Vec<RuntimeEvent>| events.into_iter().find_map(|e| match e {
+            RuntimeEvent::UsageDetail(d) => Some(*d),
+            _ => None,
+        });
+        let start = r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","model":"claude-sonnet-5-5","usage":{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":9000,"output_tokens":1}}}}"#;
+        let d = detail(stream.line(start, t0)).expect("first usage");
+        assert_eq!(d.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(d.model_name.as_deref(), Some("Claude Sonnet 5.5"));
+        assert_eq!(d.context_window, Some(1_000_000));
+        assert_eq!(d.model_calls, 1);
+        assert_eq!(d.last_prompt, 9105, "fresh + cache read + cache write");
+        assert_eq!(
+            (d.so_far.fresh_input, d.so_far.cache_read, d.so_far.cache_write, d.so_far.output),
+            (5, 9000, 100, 1)
+        );
+        assert_eq!(d.generating_ms, 0);
+        let delta = r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":40}}}"#;
+        let d = detail(stream.line(delta, t0 + Duration::from_millis(800))).expect("output grew");
+        assert_eq!(d.so_far.output, 40);
+        assert_eq!(d.generating_ms, 800, "from the call's first usage to its newest");
+        // Priced from the catalog row: $2 in, $10 out, $0.10 cache read, $2.50 cache write per 1M
+        let want = (5.0 * 2.0 + 9000.0 * 0.1 + 100.0 * 2.5 + 40.0 * 10.0) / 1e6;
+        assert!((d.catalog_cost_usd.unwrap() - want).abs() < 1e-12, "{:?} vs {want}", d.catalog_cost_usd);
+        // The whole message repeats the same usage: nothing new to send
+        let whole = r#"{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-5-5","content":[],"usage":{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":9000,"output_tokens":40}}}"#;
+        assert_eq!(detail(stream.line(whole, t0 + Duration::from_millis(900))), None);
+        // A second call: counts add up, the context is the newest call's prompt
+        let next = r#"{"type":"assistant","message":{"id":"m2","model":"claude-sonnet-5-5","content":[],"usage":{"input_tokens":3,"cache_read_input_tokens":9145,"output_tokens":7}}}"#;
+        let d = detail(stream.line(next, t0 + Duration::from_secs(5))).expect("second call");
+        assert_eq!(d.model_calls, 2);
+        assert_eq!(d.last_prompt, 9148);
+        assert_eq!(d.so_far.cache_read, 18145);
+        assert_eq!(d.so_far.output, 47);
+        assert_eq!(d.generating_ms, 900, "time between calls (tools) isn't generating");
+    }
+
+    #[test]
+    fn claude_stream_prices_nothing_it_does_not_know() {
+        let mut stream = ClaudeStream::default();
+        let now = Instant::now();
+        let detail = |events: Vec<RuntimeEvent>| events.into_iter().find_map(|e| match e {
+            RuntimeEvent::UsageDetail(d) => Some(*d),
+            _ => None,
+        });
+        let known = r#"{"type":"assistant","message":{"id":"m1","model":"claude-haiku-5-5","content":[],"usage":{"input_tokens":10,"output_tokens":10}}}"#;
+        assert!(detail(stream.line(known, now)).unwrap().catalog_cost_usd.is_some());
+        // A model the catalog doesn't have: no name, no window, and the turn's cost unknown
+        let unknown = r#"{"type":"assistant","message":{"id":"m2","model":"claude-future-9","content":[],"usage":{"input_tokens":10,"output_tokens":10}}}"#;
+        let d = detail(stream.line(unknown, now)).unwrap();
+        assert_eq!(d.model.as_deref(), Some("claude-future-9"));
+        assert_eq!((d.model_name, d.context_window, d.catalog_cost_usd), (None, None, None));
+        // No model named at all: the counts still go, the rest stays null
+        let mut stream = ClaudeStream::default();
+        let bare = r#"{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":1,"output_tokens":2}}}"#;
+        let d = detail(stream.line(bare, now)).unwrap();
+        assert_eq!((d.model, d.model_name, d.catalog_cost_usd), (None, None, None));
+        assert_eq!(d.so_far.output, 2);
+    }
+
+    #[test]
+    fn claude_result_keeps_how_long_it_waited_on_the_model() {
+        let line = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"hi","duration_ms":9000,"duration_api_ms":4200,"usage":{"input_tokens":1,"output_tokens":2}}"#;
+        assert_eq!(ClaudeResult::parse(line).unwrap().duration_api_ms, Some(4200));
+        let older = r#"{"type":"result","is_error":false,"result":"hi"}"#;
+        assert_eq!(ClaudeResult::parse(older).unwrap().duration_api_ms, None);
     }
 
     #[test]
@@ -3322,6 +3544,15 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(why.contains("didn't say which tools it had"), "{why}");
         }
 
+        /// review-runs-elsewhere: a no-tools claude that died with no output is a failed turn
+        /// (retried by its caller), not an engine that can't run with no tools.
+        #[tokio::test]
+        async fn no_tools_claude_that_dies_silently_is_a_failed_turn_not_a_refusal() {
+            let fake = Fake::new("claude", "exit 3");
+            let why = execution_error(fake.run(turn(true)).await);
+            assert!(why.contains("exited with status 3 and no output") && !why.contains("run with no tools"), "{why}");
+        }
+
         /// A fake codex: `mcp list --json` lists one user server; `exec` records its arguments,
         /// writes `reply` to its `-o` file and runs `body`.
         fn fake_codex(body: &str) -> Fake {
@@ -3422,10 +3653,14 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!std::path::Path::new(&out_file).exists(), "{out_file}");
         }
 
-        /// grok's line listing the tools it offers, before the first model call.
+        /// grok's line listing the tools it offers, before the first model call. A no-tools turn
+        /// first asks `grok mcp list --json`: this grok has no MCP servers of the user's.
         fn grok_tools(tools: &str) -> String {
-            format!(r#"echo '{{"type":"available_commands","tools":{tools}}}'"#)
+            format!(r#"{GROK_NO_SERVERS}
+echo '{{"type":"available_commands","tools":{tools}}}'"#)
         }
+
+        const GROK_NO_SERVERS: &str = r#"if [ "$1" = mcp ]; then echo '[]'; exit 0; fi"#;
 
         const GROK_TEXT: &str = r#"echo '{"type":"text","data":"The card."}'"#;
 
@@ -3443,6 +3678,41 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(argv.iter().any(|a| a == "--disable-web-search"), "{argv:?}");
             assert!(!argv.iter().any(|a| a == "--allow" || a == "--tools"), "{argv:?}");
             assert_eq!(argv.iter().filter(|a| *a == "--disallowed-tools").count(), 1, "{argv:?}");
+        }
+
+        /// review-runs-elsewhere A1 (Oleks's Mac, Dec 7): a grok reviewer whose own grok has an MCP
+        /// server of the user's offered that server's tools, so every card turn was stopped. A
+        /// no-tools turn lists the servers grok would load (same home, env and folder) and
+        /// switches each one off in the temp home's config; a turn with tools never lists them.
+        #[tokio::test]
+        async fn no_tools_grok_switches_off_the_users_own_mcp_servers() {
+            let list = r#"if [ "$1" = mcp ]; then printf '%s\0' "$@" > {dir}/listed; echo "$GROK_HOME" > {dir}/list_home; echo '[{"name":"honeycomb","scope":"user","enabled":true,"command":"hc","args":[]}]'; exit 0; fi"#;
+            let tools = r#"if grep -q 'disabled_mcp_servers' "$GROK_HOME/config.toml" && grep -q '"honeycomb"' "$GROK_HOME/config.toml"; then echo '{"type":"available_commands","tools":[]}'; else echo '{"type":"available_commands","tools":["honeycomb__query"]}'; fi"#;
+            let env = r#"echo "$GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED" > {dir}/gateway_tools"#;
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{env}\n{tools}\n{GROK_TEXT}"));
+            let out = fake.run(turn(true)).await.expect("the turn runs with the user's server switched off");
+            assert_eq!(out.text.trim(), "The card.");
+            let listed = std::fs::read_to_string(fake.path("listed")).expect("grok mcp list ran");
+            assert_eq!(listed.split('\0').filter(|a| !a.is_empty()).collect::<Vec<_>>(), ["mcp", "list", "--json"]);
+            // Listed with kwnt's own private home, never the user's
+            let home = std::fs::read_to_string(fake.path("list_home")).unwrap();
+            assert!(home.contains("kwnt-grok-"), "{home}");
+            // grok.com's managed connectors are switched off as well
+            assert_eq!(std::fs::read_to_string(fake.path("gateway_tools")).unwrap().trim(), "0");
+
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{}\n{GROK_TEXT}", r#"echo '{"type":"available_commands","tools":["run_terminal_cmd"]}'"#));
+            fake.run(turn(false)).await.expect("a turn with tools runs");
+            assert!(!fake.path("listed").exists(), "a turn with tools never lists the servers");
+        }
+
+        /// A grok whose `mcp list` fails still runs the turn: the stream guard stops it if it
+        /// offers a tool, as before.
+        #[tokio::test]
+        async fn no_tools_grok_runs_when_its_servers_cant_be_listed() {
+            let list = r#"if [ "$1" = mcp ]; then echo 'boom' >&2; exit 2; fi"#;
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{}\n{GROK_TEXT}", r#"echo '{"type":"available_commands","tools":[]}'"#));
+            let out = fake.run(turn(true)).await.expect("runs");
+            assert_eq!(out.text.trim(), "The card.");
         }
 
         #[tokio::test]

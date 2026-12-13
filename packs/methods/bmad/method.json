@@ -31,8 +31,8 @@
   "files_line": "Writes its files in _bmad-output/ in your repo.",
   "source": {
     "repo": "https://github.com/bmad-code-org/BMAD-METHOD",
-    "version": "v7.1.0",
-    "commit": "d3861524fe06d70d3acfe28e993b6671f50ee022",
+    "version": "v7.2.1",
+    "commit": "5b9138e610fb5f9d16e302b4be3f5f031f440864",
     "license": "MIT",
     "attribution": "BMad Code, LLC",
     "trademark_note": "BMad, BMad Method, BMad Core and BMad Code are trademarks of BMad Code, LLC. kwant is compatible with BMad Method; it is not endorsed by or affiliated with BMad Code, LLC.",

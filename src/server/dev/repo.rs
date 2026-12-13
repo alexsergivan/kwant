@@ -525,7 +525,8 @@ pub struct Reconciled {
 ///   poller reads it with git alone and makes landed cards. Without git it gets none (`no_git`).
 ///
 /// Existing rows are never checked again here: the poller reports their errors. Off, nothing is
-/// fetched (D12). A space with no Dev mode row is left alone. A removed row's git mirror is deleted.
+/// fetched (D12). A space with no Dev mode row is left alone. A removed row's git mirror is deleted,
+/// and so are its linked repo copies ([`super::map::linked::sweep_later`]).
 pub async fn reconcile(state: &AppState, space: &SpaceId) -> Reconciled {
     let _one = reconcile_lock().lock().await;
     reconciled().lock().unwrap().insert(space.as_str().to_string(), std::time::Instant::now());
@@ -570,6 +571,7 @@ pub async fn reconcile(state: &AppState, space: &SpaceId) -> Reconciled {
             (BY_TEAM, None) => {
                 if matches!(db.delete_dev_repo(sp, &r.key).await, Ok(true)) {
                     git::remove_mirror(&state.config.data_dir, sp, &r.key).await;
+                    super::map::linked::sweep_later(state, space);
                     tracing::info!(space = %space, repo = %r.repo, "dev: stopped watching a repo no team points at");
                     out.removed.push(r.key.clone());
                 }

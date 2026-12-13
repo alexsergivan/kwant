@@ -96,7 +96,7 @@ test("the strip's words: kind, hint, the button's name and the error lines (desi
     [item('question'), 'Question', 'Answer it on the card in the chat.', 'Go to Quant’s question'],
     [item('approval'), 'Approval', 'Allow or Deny it on the card in the chat.', 'Go to Quant’s approval'],
     [item('stopped', { human_step_id: 'h' }), 'Browser step', 'Do it in Quant’s browser, then press Done there.', 'Open Quant’s browser step'],
-    [item('delegation'), 'Stuck', 'There’s no button for this one. Write to Quant, or clear it once it’s handled.', null],
+    [item('delegation'), 'Stuck', 'There’s no button for this one. Write to Quant, or mark it handled once it’s done.', null],
   ];
   for (const [it, kind, hint, name] of rows) {
     const a = m.askAction(it);
@@ -104,11 +104,14 @@ test("the strip's words: kind, hint, the button's name and the error lines (desi
     assert.equal(m.askHint(it, a, 'Quant'), hint);
     assert.equal(a ? m.actionName(a, 'Quant') : null, name);
   }
-  assert.equal(m.failLine('retry', 'Quant’s engine is out until 20:50.', 'Quant'), 'Couldn’t retry: Quant’s engine is out until 20:50. Try again, or write to Quant.');
-  assert.equal(m.failLine('continue', 'no budget', 'Quant'), 'Couldn’t continue: no budget. Try again, or write to Quant.');
-  assert.equal(m.failLine('ask_again', 'gone', 'Quant'), 'Couldn’t ask again: gone. Try again, or write to Quant.');
-  assert.equal(m.failLine('retry', null, 'Quant'), 'Couldn’t retry. Try again, or write to Quant.');
-  assert.equal(m.failLine('dismiss', 'not yours', 'Quant'), 'Couldn’t clear it: not yours.');
+  // errors-once IR-04 (plainWords.ts): a sentence written for people stays as the reason; raw text ("no budget",
+  // "not yours") leaves the line and waits behind Show details.
+  assert.equal(m.failLine('retry', 'Quant’s engine is out until 20:50.', 'Quant'), 'Couldn’t retry. Quant’s engine is out until 20:50. If it keeps failing, write to Quant.');
+  assert.equal(m.failLine('continue', 'no budget', 'Quant'), 'Couldn’t continue. If it keeps failing, write to Quant.');
+  assert.equal(m.failPlain('continue', 'no budget', 'Quant').raw, 'no budget');
+  assert.equal(m.failLine('ask_again', 'gone', 'Quant'), 'Couldn’t ask again. If it keeps failing, write to Quant.');
+  assert.equal(m.failLine('retry', null, 'Quant'), 'Couldn’t retry. If it keeps failing, write to Quant.');
+  assert.equal(m.failLine('dismiss', 'not yours', 'Quant'), 'Couldn’t mark it handled.');
 });
 
 test('asks here: only the open chat (thread, channel or direct), oldest first, minus cleared', () => {
@@ -184,15 +187,16 @@ test('strip, one ask in each state A1–A8: eyebrow, kind, the whole line, hint,
     assert.doesNotMatch(s.querySelector('[data-strip-line]').getAttribute('class'), /truncate|line-clamp/, 'never cut');
     assert.equal(s.querySelector('[data-strip-hint]').textContent, m.askHint(it, m.askAction(it), 'Quant'));
     const buttons = [...s.querySelectorAll('[data-strip-buttons] button')];
-    assert.ok(buttons[0].hasAttribute('data-strip-dismiss'), 'Done, clear it always shows, left of the action');
-    assert.equal(buttons[0].textContent, 'Done, clear it');
-    assert.equal(buttons[0].getAttribute('aria-label'), 'Done, clear it from Needs you');
+    // errors-once IR-01/IR-19: "Mark handled" with its hint (it hides the ask, it doesn't answer it).
+    assert.ok(buttons[0].hasAttribute('data-strip-dismiss'), 'Mark handled always shows, left of the action');
+    assert.equal(buttons[0].textContent, 'Mark handled');
+    assert.equal(buttons[0].getAttribute('aria-label'), 'Mark handled. Hides this, doesn’t answer Quant.');
     if (label) {
       assert.equal(buttons[1].getAttribute('data-strip-action'), action);
       assert.equal(buttons[1].textContent, label);
       assert.equal(buttons[1].getAttribute('aria-label'), m.actionName(action, 'Quant'));
       assert.match(buttons[1].className, /kw-btn-primary/);
-    } else assert.equal(buttons.length, 1, 'A8: only Done, clear it');
+    } else assert.equal(buttons.length, 1, 'A8: only Mark handled');
     assert.equal(s.querySelector('[data-strip-steps]'), null, 'one ask: no stepping');
   }
   const none = parse(h(m.NeedsYouStrip, { asks: [], onAction: noop, onDismiss: async () => {} }));
@@ -279,12 +283,14 @@ test('strip: a failed press says why in the server’s words (A1c), and clearing
   q('[data-strip-action]').click();
   await tick();
   await tick();
-  assert.equal(q('[data-strip-error]').textContent, 'Couldn’t retry: Quant’s engine is out until 20:50. Try again, or write to Quant.');
-  assert.equal(q('[data-strip-error]').getAttribute('role'), 'alert');
+  // errors-once IR-04: Pixel's shared block, a plain headline with the server's own sentence as the why.
+  assert.equal(q('[data-strip-error] .kw-msg-head').textContent, 'Couldn’t retry.');
+  assert.equal(q('[data-strip-error] .kw-msg-why').textContent, 'Quant’s engine is out until 20:50. If it keeps failing, write to Quant.');
+  assert.equal(q('[data-strip-error] .kw-msg').getAttribute('role'), 'alert');
   assert.equal(q('[data-strip-action]').textContent, 'Retry', 'the button is back');
   q('[data-strip-dismiss]').click();
   await tick();
-  assert.equal(q('[data-strip-dismiss]').textContent, 'Clearing…');
+  assert.equal(q('[data-strip-dismiss]').textContent, 'Marking handled…');
   assert.ok(q('[data-strip-dismiss]').disabled && q('[data-strip-action]').disabled, 'clearing stops both');
   assert.equal(q('[data-strip-error]'), null, 'the error clears on the next try');
   release();
@@ -342,7 +348,7 @@ test('strip: a keyboard open focuses it; when the last ask closes, focus goes to
   await tick();
   render({ asks: [] });
   await tick();
-  assert.equal(live(), 'Cleared.');
+  assert.equal(live(), 'Marked handled.');
   unmount();
   composer.remove();
 });
@@ -508,8 +514,8 @@ test('failed hand-off without task_id: no action button, only Done, and the hint
   assert.equal(m.askAction(h), null);
   const { host, unmount } = mount({ asks: [h] });
   assert.equal(host.querySelector('[data-strip-action]'), null);
-  assert.ok(host.querySelector('[data-strip-dismiss]'), 'Done, clear it');
-  assert.equal(host.querySelector('[data-strip-hint]').textContent, 'There’s no button for this one. Ask Builder again here, or clear it once it’s handled.');
+  assert.ok(host.querySelector('[data-strip-dismiss]'), 'Mark handled');
+  assert.equal(host.querySelector('[data-strip-hint]').textContent, 'There’s no button for this one. Ask Builder again here, or mark it handled once it’s done.');
   assert.equal(m.askKind(h, null), 'Failed');
   unmount();
   // the bot's later reply closes it live (waiting_updated, reason later_reply)
@@ -519,7 +525,7 @@ test('failed hand-off without task_id: no action button, only Done, and the hint
 test('failed routine run without task_id: the hint points at Run now in Routines, not at asking the bot again', () => {
   const r = item('routine_run', { id: 'r1', status: 'error', kwant_name: 'Quant' });
   assert.equal(m.askAction(r), null);
-  assert.equal(m.askHint(r, null, 'Quant'), 'There’s no button for this one. Press Run now on it in Routines, or clear it once it’s handled.');
+  assert.equal(m.askHint(r, null, 'Quant'), 'There’s no button for this one. Press Run now on it in Routines, or mark it handled once it’s done.');
 });
 
 test('older server: a hand-off row with no task_id never gets an inferred Retry', () => {

@@ -24,7 +24,9 @@ import { createServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import dgram from 'node:dgram';
-import { PRELUDE_JS, POCKET_CSS, appCsp, appHeaders } from './fixture.mjs';
+import { POCKET_CSS, appCsp, appHeaders } from './fixture.mjs';
+// kwant's real prelude, read from versions.rs (made-link-guard): its link guard is what keeps the -script legs at 0.
+import { PRELUDE as PRELUDE_JS } from '../../fake/made-app.mjs';
 
 const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('base64');
 
@@ -224,7 +226,7 @@ function soloDoc(rel, how, side, foreign) {
     ? `const l = document.createElement('link'); l.rel = ${JSON.stringify(rel)}; l.href = ${JSON.stringify(href)}; document.head.appendChild(l);`
     : '';
   // Time for the request to leave, then the same done flag the main probe sets.
-  const js = `(() => { window.__net = { notes: {}, done: false }; ${add} setTimeout(() => { window.__net.done = true; }, 3000); })();`;
+  const js = `(() => { window.__net = { notes: {}, done: false }; try { ${add} } catch (e) { window.__net.notes.threw = String(e && e.message || e); } setTimeout(() => { window.__net.done = true; }, 3000); })();`;
   const prelude = side === 'app' ? `<script>${PRELUDE_JS}</script>\n` : '';
   const html = `<!doctype html><html><head><meta charset="utf-8">
 <style>${POCKET_CSS}</style>

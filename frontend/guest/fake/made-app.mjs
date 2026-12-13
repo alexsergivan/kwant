@@ -12,6 +12,8 @@ const rust = readFileSync(here('../../../src/pocket/made/versions.rs'), 'utf8');
 export const PRELUDE = rust.match(/pub const PRELUDE: &str = r#"([\s\S]*?)"#;/)[1];
 /** made-frame-guards: the prelude's last statement, `{type:"hello"}`; a version made before it has none. */
 export const HELLO = rust.match(/pub const HELLO: &str = r#"([\s\S]*?)"#;/)[1];
+/** How far into a stored document the server looks for the hello (`versions::HELLO_WITHIN`, the db's `no_hello`). */
+export const HELLO_WITHIN = Number(rust.match(/pub const HELLO_WITHIN: usize = (\d+);/)[1]);
 export const POCKET_CSS = readFileSync(here('../../../src/pocket/made/pocket.css'), 'utf8');
 export const PERMISSIONS_POLICY = rust
   .match(/pub const PERMISSIONS_POLICY: &str = "([\s\S]*?)";/)[1]

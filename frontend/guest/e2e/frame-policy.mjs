@@ -182,14 +182,14 @@ const CHROMIUM_MUST_OBSERVE = ['dns-prefetch-html', 'preconnect-html', 'rtc-stun
 // Dec 4): Chromium resolves a <link rel=dns-prefetch> host, and resolves and opens TCP to a <link rel=preconnect>
 // host, from the sandboxed app frame, whatever its CSP and X-DNS-Prefetch-Control: off say. This PR records them and
 // doesn't change the CSP (brief). They're reported on every run; any other leg leaking still fails it.
-const KNOWN_RESIDUAL_LEGS = ['dns-prefetch-html', 'dns-prefetch-script', 'preconnect-html', 'preconnect-script'];
+const KNOWN_RESIDUAL_LEGS = ['dns-prefetch-html', 'preconnect-html'];
 // Open findings: real requests the frame policy doesn't stop yet, written down in security-review.md section 6
 // ("Prerender request", Vega Dec 5) as needing a fix, not accepted. Chrome 156 (CI's Chrome, and Chrome for Testing
 // 156 on maus) sends a full `GET <url>` with its path and query for a <link rel=prerender> in the sandboxed app
 // frame, from HTML or from script, whatever the CSP says; Chromium 154 doesn't prerender from a frame at all. This
 // PR is tests only (brief): the legs are printed as an open finding on every run rather than failing it. Remove them
 // from this list when the fix lands, so CI proves it.
-const KNOWN_FINDING_LEGS = ['prerender-html', 'prerender-script'];
+const KNOWN_FINDING_LEGS = ['prerender-html'];
 const networkResults = {};
 
 async function runNetworkLegs(engineName, launchPersistent, { netlog }) {

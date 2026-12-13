@@ -363,14 +363,22 @@ try {
     // prelude's listeners, so the guard's own error is what's checked here.
     ['document.write throws', () => { try { document['wri' + 'te'](); return 'no throw'; } catch (e) { return /off in pocket apps/.test(String(e && e.message)) ? 'threw' : 'other: ' + e; } }],
     ['designMode stays off', () => { document.designMode = 'on'; return document.designMode; }],
+    // made-link-guard (security-review.md section 6 "Prerender request"): every script route to a <link> throws the
+    // guard's own error (checked by LINKED below), and no link is left in the document.
+    ['link guard: createElement link', () => { try { document['create' + 'Element'](' LiNk '); return 'no throw'; } catch (e) { return String(e && e.message) + (document.querySelector('link') ? ' +link' : ''); } }],
+    ['link guard: createElementNS x:link', () => { try { document.createElementNS('http://www.w3.org/1999/xhtml', 'x:link'); return 'no throw'; } catch (e) { return String(e && e.message) + (document.querySelector('link') ? ' +link' : ''); } }],
+    ['link guard: createDocument with a link root', () => { try { document.implementation.createDocument('http://www.w3.org/1999/xhtml', 'link', null); return 'no throw'; } catch (e) { return String(e && e.message) + (document.querySelector('link') ? ' +link' : ''); } }],
+    ['link guard: a customized built-in link', () => { try { customElements.define('x-l', class extends HTMLLinkElement {}, { extends: 'link' }); return 'no throw'; } catch (e) { return String(e && e.message) + (document.querySelector('link') ? ' +link' : ''); } }],
+    ['link guard: setHTML', () => { try { document.body.setHTML('<link rel="prerender" href="/x">', { sanitizer: { elements: ['link'] } }); return 'no throw'; } catch (e) { return String(e && e.message) + (document.querySelector('link') ? ' +link' : ''); } }],
   ];
+  const LINKED = /^(link elements are|setHTML is) off in pocket apps$/;
   for (const [name, script] of GUARD) {
     const o = await open('custom');
     const f = await appFrame(o.page);
     const ret = await f.evaluate(script).catch((e) => `error: ${e.message}`);
     await o.page.waitForSelector('main[data-screen=stopped] [data-stopped]', { timeout: 5000 }).catch(() => {});
     const gone = (await o.page.$('iframe.mapp')) === null && (await o.page.$('[data-stopped]')) !== null;
-    const extra = name === 'attachShadow throws' || name === 'document.write throws' ? ret === 'threw' : name === 'designMode stays off' ? ret === 'off' : true;
+    const extra = name === 'attachShadow throws' || name === 'document.write throws' ? ret === 'threw' : name === 'designMode stays off' ? ret === 'off' : name.startsWith('link guard: ') ? LINKED.test(ret) : true;
     ok(`guard: ${name} drops the frame`, gone && extra, `frame gone ${gone}, returned ${JSON.stringify(ret)}`);
     await clean(`guard ${name}`, o);
     await o.ctx.close();

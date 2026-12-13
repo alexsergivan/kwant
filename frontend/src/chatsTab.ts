@@ -2,6 +2,7 @@
 // then channels, team chats and every other bot's direct chat (spec 0.6.13 B1).
 import type { AwayItem } from './away';
 import type { InboxItem } from './api/inbox';
+import { stoppedByOutage } from './browserOutage';
 import { type H4Status, h4StuckAt, h4StuckLine, h4StartedAt } from './h4Status';
 
 /** One bot waiting on you: the newest approval or question it asked, or an open browser step. */
@@ -128,9 +129,9 @@ export interface AttentionInput<K> {
 const FAILED_WINDOW_MS = 24 * 3600_000;
 const ts = (i?: AwayItem) => (i ? Date.parse(i.timestamp) || 0 : 0);
 
-/** Rank 2's line: what broke, in the Inbox's words. */
+/** Rank 2's line: what broke, in the Inbox's words. Mira D2 (#1846): a run the browser outage stopped says Stopped (amber). */
 export const stuckLine = (i: AwayItem): string => {
-  const what = i.status === 'stuck' ? 'Stuck' : i.kind === 'routine_run' ? 'Routine failed' : i.status === 'interrupted' ? 'Interrupted' : 'Failed';
+  const what = stoppedByOutage(i) && i.status !== 'ok' ? 'Stopped' : i.status === 'stuck' ? 'Stuck' : i.kind === 'routine_run' ? 'Routine failed' : i.status === 'interrupted' ? 'Interrupted' : 'Failed';
   return i.title ? `${what}: ${i.title}` : what;
 };
 
@@ -242,6 +243,18 @@ export function attentionRows<K extends { id: string; name: string }>(input: Att
 }
 
 /** "2 need you, 1 stuck, 1 to review, 1 finished" (zeros left out). */
+/**
+ * team-needs-you-lands: the team members who need you (rank 1), oldest ask first, for the rollup's "N needs you"
+ * and the team chat's "needs you elsewhere" line. A member with no ask time (a browser step alone) goes last; ties
+ * keep the attention order.
+ */
+export function waitingMembers<K extends { id: string }>(attention: AttentionRow<K>[] | undefined, memberIds: Iterable<string>): AttentionRow<K>[] {
+  const ids = new Set(memberIds);
+  const last = Number.POSITIVE_INFINITY;
+  const time = (a: AttentionRow<K>) => a.needs?.at ?? a.at ?? last;
+  return (attention ?? []).filter((a) => a.rank === 1 && ids.has(a.kwant.id)).sort((a, b) => time(a) - time(b));
+}
+
 export function rollupLabel(counts: { needs: number; stuck: number; review?: number; finished: number; working?: number }): string {
   const parts: string[] = [];
   if (counts.needs) parts.push(`${counts.needs} ${counts.needs === 1 ? 'needs' : 'need'} you`);
@@ -251,3 +264,36 @@ export function rollupLabel(counts: { needs: number; stuck: number; review?: num
   if (!parts.length && counts.working) parts.push(`${counts.working} working`);
   return parts.join(', ');
 }
+
+/** team-needs-you-lands: one team member who needs you somewhere other than the team chat on screen. */
+export interface NeedsElsewhere<K> {
+  row: AttentionRow<K>;
+  /** "in its thread", "in its chat", "in another chat", "in the Inbox", "in the browser". */
+  where: string;
+  /** Other members waiting elsewhere too (they stay on their rows and in Needs you). */
+  more: number;
+}
+
+/**
+ * The team chat's quiet "PublishPrep needs you in its thread · Open" line: the oldest of the team's waiting members
+ * (`waitingMembers`) whose ask isn't already in this chat's strip. `stepIn` says where a bot's open browser step was
+ * asked, for a member waiting on a step alone. Null when nobody waits elsewhere, so the line goes with the ask.
+ */
+export function needsElsewhere<K extends { id: string }>(
+  waiting: AttentionRow<K>[],
+  here: ReadonlySet<string>,
+  stepIn: (kwantId: string) => 'thread' | 'chat' | 'channel' | null = () => null,
+): NeedsElsewhere<K> | null {
+  const away = waiting.filter((a) => !here.has(a.kwant.id));
+  const row = away[0];
+  if (!row) return null;
+  const item = row.needs?.item ?? row.item;
+  const place = row.review && !item ? 'inbox' : item ? (item.link.thread_id ? 'thread' : item.link.channel_id ? 'channel' : 'chat') : stepIn(row.kwant.id);
+  const where =
+    place === 'thread' ? 'in its thread' : place === 'chat' ? 'in its chat' : place === 'channel' ? 'in another chat' : place === 'inbox' ? 'in the Inbox' : 'in the browser';
+  return { row, where, more: away.length - 1 };
+}
+
+/** The line's words: "PublishPrep needs you in its thread", "…, and 1 more elsewhere". */
+export const elsewhereText = (name: string, e: Pick<NeedsElsewhere<unknown>, 'where' | 'more'>): string =>
+  `${name} needs you ${e.where}${e.more ? `, and ${e.more} more elsewhere` : ''}`;

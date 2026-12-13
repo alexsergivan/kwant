@@ -494,3 +494,112 @@ async fn the_dry_run_of_a_money_app_marks_a_line_paid_and_undoes_it() {
     let done = dry_run::run(&state, &spec).await.expect("the JPY dry run passes");
     assert!(done.iter().any(|d| d == "undo_paid"), "{done:?}");
 }
+
+// ---- money-split-add-client-id (autonomy/money-split-add-client-id/brief.md, pa12/money qa.md MN19) ----
+// `split_add` takes an optional `client_id`, as the Split kit's add_cost: the same cost sent again by
+// the same person (a phone that slept mid-send, a double tap) is a no-op, not a second cost.
+
+fn costs(state: &Value) -> &Vec<Value> {
+    state["rows"]["costs"].as_array().unwrap()
+}
+
+#[test]
+fn a_resent_split_add_with_the_same_client_id_is_not_duplicated() {
+    let (spec, mut state, ps) = made_app();
+    let body = json!({ "client_id": "c1", "amount": "10.00", "split": ids("p", &["1", "2"]) });
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", body.clone()), Ok(()), "first send");
+    let first = costs(&state)[0].clone();
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", body), Ok(()), "the resend is a no-op, not a second cost");
+    assert_eq!(costs(&state).len(), 1, "a resent client_id must not duplicate the cost");
+    assert_eq!(costs(&state)[0], first, "the resend leaves the first row as it was");
+    assert_eq!(first["client_id"], "c1", "the row keeps its client_id");
+    // Balances: Ana owes Oleks €5, once
+    let lines = made_view(&spec, &ps, &state, &Viewer::Host)["money"]["settle"].clone();
+    assert_eq!(numbered(&lines), vec![("2".to_string(), "1".to_string(), 500)]);
+
+    // A cost without a client_id stores none, and two of them are two costs, as before
+    let plain = json!({ "amount": "4", "split": ["p1"] });
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", plain.clone()), Ok(()));
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", plain), Ok(()));
+    assert_eq!(costs(&state).len(), 3);
+    assert!(costs(&state)[1].get("client_id").is_none(), "no client_id key on a row sent without one: {}", costs(&state)[1]);
+    // client_id: null is the same as leaving it out
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", json!({ "client_id": null, "amount": "4", "split": ["p1"] })), Ok(()));
+    assert_eq!(costs(&state).len(), 4);
+    assert!(costs(&state)[3].get("client_id").is_none());
+    // A new client_id from the same guest is a new cost
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", json!({ "client_id": "c2", "amount": "4", "split": ["p1"] })), Ok(()));
+    assert_eq!(costs(&state).len(), 5);
+}
+
+#[test]
+fn the_same_client_id_from_someone_else_is_their_own_cost() {
+    let (spec, mut state, ps) = made_app();
+    let body = json!({ "client_id": "c1", "amount": "10", "split": ["p1", "p2"] });
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", body.clone()), Ok(()));
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p2"), "split_add", body.clone()), Ok(()));
+    assert_eq!(made_act(&spec, &ps, &mut state, &Viewer::Host, "split_add", json!({ "client_id": "c1", "amount": "10", "paid_by": "p3", "split": ["p1", "p3"] })), Ok(()));
+    let owners: Vec<&str> = costs(&state).iter().map(|r| r["owner"].as_str().unwrap()).collect();
+    assert_eq!(owners.len(), 3, "dedup is per person, like the Split kit: {owners:?}");
+    assert_eq!(owners[..2], ["p1", "p2"]);
+    // Each one's own resend is still a no-op
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p2"), "split_add", body), Ok(()));
+    assert_eq!(made_act(&spec, &ps, &mut state, &Viewer::Host, "split_add", json!({ "client_id": "c1", "amount": "10", "paid_by": "p3", "split": ["p1", "p3"] })), Ok(()));
+    assert_eq!(costs(&state).len(), 3);
+}
+
+#[test]
+fn a_resend_is_not_refused_as_full_when_other_costs_came_in_between() {
+    use kwnt::pocket::split::MAX_COSTS;
+    let (spec, mut state, ps) = made_app();
+    let body = json!({ "client_id": "c1", "amount": "10", "split": ["p1", "p2"] });
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", body.clone()), Ok(()));
+    // Ana's other costs fill the app up to MAX_COSTS
+    let at = costs(&state)[0]["at"].clone();
+    let list = state["rows"]["costs"].as_array_mut().unwrap();
+    for i in 1..MAX_COSTS {
+        list.push(json!({ "id": format!("fill{i}"), "owner": "p2", "values": { "amount": 1, "paid_by": ["p2"], "split": ["p2"] }, "at": at.clone() }));
+    }
+    assert_eq!(costs(&state).len(), MAX_COSTS);
+    // A new cost is refused as before, but Oleks's resend is still the same cost, already there
+    let r = made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", json!({ "client_id": "c2", "amount": "10", "split": ["p1"] }));
+    assert!(matches!(r, Err(KitError::NotNow(_))), "{r:?}");
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", body), Ok(()), "a resend is never refused as full");
+    assert_eq!(costs(&state).len(), MAX_COSTS);
+}
+
+#[test]
+fn a_client_id_is_1_to_40_characters() {
+    let (spec, mut state, ps) = made_app();
+    for cid in [json!("x".repeat(41)), json!(""), json!(7), json!(true), json!(["c1"])] {
+        let r = made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", json!({ "client_id": cid.clone(), "amount": "10", "split": ["p1"] }));
+        assert_eq!(bad(r), "client_id is 1 to 40 characters.", "client_id {cid}");
+    }
+    assert!(state["rows"]["costs"].as_array().is_none_or(|l| l.is_empty()), "nothing stored for a bad client_id");
+    // 40 characters, counted as characters, not bytes
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p1"), "split_add", json!({ "client_id": "é".repeat(40), "amount": "10", "split": ["p1"] })), Ok(()));
+    assert_eq!(costs(&state).len(), 1);
+}
+
+#[test]
+fn editing_a_cost_by_id_works_as_before_with_or_without_a_client_id() {
+    let (spec, mut state, ps) = made_app();
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p2"), "split_add", json!({ "client_id": "c1", "amount": "31.80", "split": ["p2", "p3"] })), Ok(()));
+    let id = costs(&state)[0]["id"].as_str().unwrap().to_string();
+    // An edit with the same client_id is an edit, not a resend
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p2"), "split_add", json!({ "id": id, "client_id": "c1", "amount": "32", "split": ["p2", "p3"] })), Ok(()));
+    assert_eq!(costs(&state).len(), 1);
+    assert_eq!(costs(&state)[0]["values"]["amount"], 3200);
+    // Without one, too; the row keeps its client_id, so a later resend of the add is still a no-op
+    assert_eq!(made_act(&spec, &ps, &mut state, &Viewer::Host, "split_add", json!({ "id": id, "amount": 3300, "paid_by": "p2", "split": ["p2", "p3"] })), Ok(()));
+    assert_eq!(costs(&state)[0]["values"]["amount"], 3300);
+    assert_eq!(costs(&state)[0]["client_id"], "c1");
+    assert_eq!(costs(&state)[0]["owner"], "p2", "the owner stays");
+    assert_eq!(made_act(&spec, &ps, &mut state, &guest("p2"), "split_add", json!({ "client_id": "c1", "amount": "31.80", "split": ["p2", "p3"] })), Ok(()));
+    assert_eq!(costs(&state).len(), 1);
+    assert_eq!(costs(&state)[0]["values"]["amount"], 3300, "the resend doesn't undo the edit");
+    // Someone else's id is still the same answer as one that doesn't exist
+    let nosy = bad(made_act(&spec, &ps, &mut state, &guest("p3"), "split_add", json!({ "id": id, "client_id": "c1", "amount": 1, "split": ["p3"] })));
+    assert_eq!(nosy, "id: you have no cost with that id.");
+    assert_eq!(costs(&state).len(), 1);
+}

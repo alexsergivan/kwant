@@ -39,8 +39,9 @@ const minutes = (ts, n) => new Date(Date.parse(ts) + n * 60_000).toISOString();
 
 test('the real response: each finished hand-off folds into its review, the failed one stays in Needs you', () => {
   const r = a.sectionItems(REAL);
-  assert.deepEqual(r.needs.map((i) => i.id), ['d-venues']);
-  assert.deepEqual(r.done.map((i) => i.id), ['t-invite', 't-hold'], 'two rows, not four');
+  // E1: the reviews wait on you, so they sit in Needs you after the failed hand-off; nothing else finished.
+  assert.deepEqual(r.needs.map((i) => i.id), ['d-venues', 't-invite', 't-hold'], 'two review rows, not four');
+  assert.deepEqual(r.done.map((i) => i.id), []);
   assert.equal(r.handoffFor['t-invite'].id, 'd-invite');
   assert.equal(r.handoffFor['t-hold'].id, 'd-hold');
   assert.deepEqual(r.runFor, {}, 'no routine fold');
@@ -104,20 +105,23 @@ test('nearest first, and each hand-off folds at most once', () => {
   r.items.push(near);
   const sec = a.sectionItems(r);
   assert.equal(sec.handoffFor['t-invite'].id, 'd-near');
-  assert.deepEqual(sec.done.map((i) => i.id).sort(), ['d-invite', 't-invite'], 'the farther one keeps its row');
+  assert.deepEqual(sec.done.map((i) => i.id), ['d-invite'], 'the farther one keeps its row');
+  assert.deepEqual(sec.needs.map((i) => i.id), ['t-invite']);
   // Two reviews with the same bot and title take one hand-off each
   const two = clone(r);
   two.items.push({ ...clone(rev), id: 't-invite-2', timestamp: minutes(rev.timestamp, -9) });
   const s2 = a.sectionItems(two);
   assert.deepEqual(new Set(Object.values(s2.handoffFor).map((i) => i.id)), new Set(['d-near', 'd-invite']));
-  assert.equal(s2.done.length, 2);
+  assert.equal(s2.done.length, 0, 'both hand-offs fold');
+  assert.equal(s2.needs.length, 2);
 });
 
 test('a routine run still folds as before, and only into runFor', () => {
   const r = a.sectionItems(fx.AWAY_INBOX);
   assert.equal(r.runFor['r-prices'].id, 'run-1');
   assert.deepEqual(r.handoffFor, {});
-  assert.deepEqual(r.done.map((i) => i.id), ['r-prices', 'tj-spring']);
+  assert.deepEqual(r.done.map((i) => i.id), ['tj-spring']);
+  assert.deepEqual(r.needs.map((i) => i.id), ['ap-1', 'r-prices']);
   assert.equal(a.foldedLine(r, byId(fx.AWAY_INBOX, 'r-prices')), byId(fx.AWAY_INBOX, 'run-1').summary || null);
   // A routine's review never takes a hand-off, even one with its title
   const mixed = clone(fx.AWAY_INBOX);
@@ -128,7 +132,7 @@ test('a routine run still folds as before, and only into runFor', () => {
   assert.ok(sm.done.some((i) => i.id === 'd-x'));
 });
 
-test('the Inbox draws two Done rows with the results, and the header says 3 new', async () => {
+test('the Inbox draws two review rows (in Needs you since E1) with the results, and the header says 3 new', async () => {
   document.body.innerHTML = '';
   sessionStorage.clear();
   s.inboxStore.reset();
@@ -140,7 +144,7 @@ test('the Inbox draws two Done rows with the results, and the header says 3 new'
   const root = createRoot(el);
   root.render(h(m.InboxNew, { onOpen: () => {}, noLoad: true, wide: false, now: Date.parse(data.now) }));
   await settle();
-  const done = el.querySelector('[data-section="done"]') ?? [...el.querySelectorAll('[data-section]')].pop();
+  const done = el.querySelector('[data-section="needs"]'); // E1: reviews sit in Needs you
   const text = done.textContent;
   assert.equal((text.match(/Draft the offsite invite/g) || []).length, 1);
   assert.equal((text.match(/Hold Dec 12 at Vila Zlatica/g) || []).length, 1);
@@ -200,7 +204,7 @@ test('the Inbox row of a checked hand-off shows the checker’s sentence, not th
   const root = createRoot(el);
   root.render(h(m.InboxNew, { onOpen: () => {}, noLoad: true, wide: false, now: Date.parse(data.now) }));
   await settle();
-  const done = el.querySelector('[data-section="done"]') ?? [...el.querySelectorAll('[data-section]')].pop();
+  const done = el.querySelector('[data-section="needs"]'); // E1: reviews sit in Needs you
   const text = done.textContent;
   assert.equal((text.match(/Hold Dec 12 at Vila Zlatica/g) || []).length, 1, 'still one row');
   assert.match(text, /Checked against the ask: hold is real, deposit unpaid as asked\./);

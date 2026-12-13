@@ -9,20 +9,117 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Added
-- A project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there yet (server and API; the Map tab comes next) (#1590)
-- A project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab comes next) (#1598)
 - A move to your server can send the space's account keys and connection settings encrypted to that server's own move key, so they arrive ready to use; the archive never holds them in the clear. OAuth sign-ins and Telegram links still stay behind, and a box the server can't open lands the move and lists the keys to enter again (#1753)
 
-### Fixed
-- Linux app: dictation can use the microphone, for the kwant on this computer
-- Linux app: the AppImage plays sounds, and no longer prints GStreamer errors
-- Linux app: with an NVIDIA card on Wayland, the app no longer closes at start on a recent WebKitGTK ("Error 71")
+## [Mac 0.12.7] - 2026-12-12
+
+kwant 0.12.7: smaller changes and fixes.
+
+### Added
+- When a bot's reply says it deployed something or that it is live, but no deploy step in that reply worked, the bot gets one automatic continuation to run the deploy or correct itself; if it still has no proof, kwant adds one line under the reply saying it isn't confirmed live (#1922)
+- Linux app: the AppImage adds itself to your app menu with its icon at first start, and again when you move it; only your own entry in ~/.local/share is written (#1966)
 
 ### Changed
-- kwant.si copy cleanup: cut eyebrow labels, middle-dot strings and decorative arrows across the site (including the mobile menu and deploy page), rewrote all ten em dashes in the Home Assistant blog post, fixed the blog byline and FAQ headings, and reworded the home page's release line
+- On a Claude API account, each turn now runs at the effort kwant picks for it (low, medium or high), as it already did with a Claude sign-in; a reply cut at the output limit or declined by the model now says so, and a lead reviewing a long delegated result is told how much it sees and where the rest is (#1914)
+- A bot that plans has room to think: on an API account or your own model server it gets at least 10,000 tokens for thinking and its reply, and kwant waits longer for it, so a local model no longer runs out mid-thought and sends an empty reply. At low effort a reply is no longer cut off at 512 tokens (#1636)
+- `kwnt setup --help` says the command works on Windows too, where the Grok CLI isn't available yet (#1961)
+- `kwnt doctor` and `kwnt setup` say Docker is optional (only VM mode needs it), and when setup can't install a part it says what most likely went wrong and what to try: no connection, a name that couldn't be looked up, a missing program, npm not allowed to write its folder, or a full disk (#1964)
 
 ### Fixed
-- When the bot list can't load, the home screen no longer shows the first-run "Add your bots" card or says #general has "0 bots"; it waits for the Bots section's Retry
+- When a bot's browser stops answering, its view no longer shows a red error banner: after about 10 seconds it shows the bot's picture and one calm line saying the browser stopped answering and that kwant is starting it again by itself. Short blips don't flip it back and forth, and the phone shows the same (#1851)
+- Dev mode: when asking a bot to try again or Push anyway fails, the card shows one plain message, with the raw error only behind Show details. A failed Mark handled, Retry, Continue or Run again in Needs you says what went wrong in plain words, and the strip's own button stays the way to retry. When the Dev desk can't load, it shows one message with its own Try again; while kwant restarts it says so calmly and reloads by itself, then offers Try again if kwant doesn't come back (#1838)
+- A message that fails to send keeps your text, files and reply in the box, with one line above it saying it wasn't sent, why, and one Send again; Pip does the same. Approve all in the Inbox says once how many weren't approved, keeps them waiting and offers to try them all again, and never shows a green result when none went through. Save errors in a bot's settings and in Manage team sit right above Save, with one Save again (#1848)
+- A team's "N needs you" in the sidebar now opens the ask itself (the one waiting longest) instead of the team chat; a team chat says when a member needs you in another chat, thread or the browser, with an Open button; and the bot's browser shows Take over and Done for an open sign-in step instead of Finished (#1902)
+- Needs you is one number again: the sidebar, the phone tab, the tab title and the app badge count only what waits on you (questions, sign-ins, approvals, held pushes and failures that still matter), so they match the page's "N waiting on you" instead of saying 99+. The New tab counts unread rows only. Results to check are listed for 14 days; older ones fold into one Older results to check row that opens in place, and none is approved or deleted. A failed hand-off moves to Done as Worked later once the same bot has finished that work (#1904, #1905)
+- Turning a routine's webhook on or off now says in plain words why it failed, instead of a bare error, and a failed change keeps the old secret (#1895)
+- Signing in once in a team's bot browser now answers every bot that asked for that site there: when you press Done on one sign-in, the other open sign-in asks for the same site in the same browser close too, each says who it was signed in for, and their bots carry on. Asks an older version left open after such a sign-in close by themselves when kwant starts, so a stale "needs you" goes away (#1901)
+- Chat: after a moment offline, formulas and diagrams in replies draw again once kwant can load their code, instead of staying plain text and "Couldn't draw" until you reload (#1923)
+- Votes: a long option name now wraps onto a second line on a phone instead of being cut off (#1952)
+- Front desk: while a guest's conversation loads, the reply box waits quietly instead of flashing a "Replies open once…" note (#1953)
+- Secret Santa: a host name that looks like HTML is refused when the Santa is made, so guests never see tag text after "Hosted by" (#1956)
+- Teams: when a bot carries on after a sign-in or CAPTCHA step and hands work to a teammate, the teammate's task gets a plain title, never the bot's internal note (#1949)
+- Linux app: an AppImage that can't play sound turns sound, video and dictation off and says so in the log, instead of the window going blank at the first sound; the NVIDIA fix for Wayland is no longer set on X11 (#1967)
+- In a computer-in-a-box turn, kwnt's credential broker now waits on kwnt's own tool connection as long as an MCP server may take (up to 30 minutes, plus the wait for your approval) instead of cutting it off after 10 minutes (#1974)
+- Deploy and publish commands for more tools (flyctl, podman, gcloud, heroku, gem, poetry and others) typed into a tool's text now ask for the full approval, like docker push already did (#1975)
+- A misbehaving MCP registry no longer makes Find a tool's background sync read and store thousands of pages it then throws away; the sync stops at its 400,000-entry limit or when the registry repeats itself (#1979)
+- On a phone, a goal timeline step with an Open task link keeps its dot level with its text (#1973)
+
+## [Mac 0.12.6] - 2026-12-12
+
+kwant 0.12.6: smaller changes and fixes.
+
+### Added
+- With Dev mode on, the project map also lists what the folders you linked depend on, read from their own manifests (Cargo.toml, package.json and the like) without running anything, and a linked folder's parts get the same sign-in, payment, database and deploy marks as the repo's (server and API) (#1599)
+- Pocket apps you make: money and people fields, and a money block that shows the total, balances and who pays whom, with Mark paid and Undo on your own lines (behind Make your own) (#1603)
+- A routine can start from a webhook: a new secret URL call starts it and passes the request body to the bot as data, never as instructions (API only for now; no panel yet) (#1764)
+- Guest pages of pocket apps, such as santa.kwant.si, can open inside Telegram as a Mini App: the box names its Telegram bot in the new `pocket_telegram_bot` setting (off by default), the page takes Telegram's colours and buttons, and Send in Telegram shares the link in a chat. Nothing else may frame guest pages (#1911, #1912)
+
+### Changed
+- Needs you: the spending stop, fact and budget rows now look like every other row, with a face or tile, the name, one short status line ("Limit reached", "Fact to confirm", "Paused · monthly budget") and their buttons under the text. A review that failed its last round says the round once (#1677)
+
+### Fixed
+- Project map: kwant deletes a public repo's copy once no project links it any more, instead of keeping it on disk (#1604)
+- Project map: a repo copy that fails to refresh never damages the copy kwant already had (#1610)
+- While the bot list can't load, the New team dialog says "Couldn't load bots" with a Retry button instead of "No bots to add yet" (#1738)
+- Errors are said once, in plain words: a problem shows as one message with at most one action, raw server text becomes a short reason (kwant's database was busy, kwant is restarting, kwant needs your access token again, this one is gone, or kwant didn't answer) with the raw text kept behind Show details or in the console, and the same failure no longer stacks pop-ups: it updates the one already shown, each stack keeps at most 3, and each pop-up's icon matches what happened (#1835)
+- The bot browser now closes pages and contexts an earlier kwant process left open in a shared browser sidecar, so they don't pile up across restarts; a browser kwant can't reach tells the bot kwant is bringing its own browser back rather than asking anyone to fix Docker or the host; and pressing Restart now re-dials even when cleaning up the old session fails. The VM browser container now restarts itself when Chromium and its 9222 bridge are both still up but a fork is silently refused by the container's pids cap (the zygote unable to start a new tab's renderer), instead of staying "Up" and unreachable to new pages until someone restarts it by hand. The browser status/screenshot/restart endpoints Oleks's own screen reads now show the calm "this browser stopped answering" text when the browser is unreachable, instead of the wording meant for a bot ("retry this step... or end your turn"); on a Mac running locally, that text instead stays whatever Chrome setup actually failed with. The 60s orphan-page sweep no longer closes a sign-in popup (or a popup of a popup) opened from a page kwant is still using. A VM sidecar's Chromium restart no longer signs bots back out of sites, like RSS.com, whose sign-in lives in a session cookie (#1853)
+- Accessibility: the sidebar's Edit and Remove buttons are bigger (24 px), touch tablets get the ⋯ menu for a bot, the message box is named for screen readers, focus rings match, and with Dev mode off its Turn on button no longer looks like a second main button (#1892)
+- Stopping a turn of an API bot now also tells its tool servers which calls to cancel (#1656)
+- In Dev mode, uploading files to a server now always shows the production approval card, with the server in its Where row: lftp put and mirror -R, git ftp push, phploy, Deployer dep deploy and rollback, scp and rsync to another machine, ncftpput and curl -T to an FTP or SFTP address. Before, these could run without asking. Passwords never show on the card (#1910)
+- A new quiz's Ready card in chat no longer says it was deleted before the quiz opens (#1621)
+- A slow MCP tool that reports progress now keeps running past its "Give up after" time, up to 30 minutes in total, instead of failing while it still works (#1919)
+- A criterion that needs a check's output is no longer counted as proven by the output of a check that failed, errored or is still waiting: only a passing check backs it (#1920)
+- The New channel and edit-bots dialog keeps Tab inside it, and Escape or Cancel gives focus back to the button that opened it (#1924)
+- Money apps you make take an id with each new cost, so the same cost sent again by the same person, say from a phone that slept mid-send, is counted once (#1927)
+- Memory: a search you typed no longer comes back by itself after the note count drops to 8 and climbs back, so a new note isn't hidden (#1929)
+- Smart results: on a phone, a Pros or Cons cell that only says "—", "n/a" or "None" no longer gets a + or − in front of it (#1930)
+- Pocket: a queue whose title, line or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat (#1932)
+- Pocket: a front desk whose title, place or host name looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat (#1934)
+- Pocket: an RSVP, sign-up or vote whose title looks like HTML is now refused in words when it's made, instead of being made and then never showing its card in chat (#1938)
+- Teams: when you answer a teammate's sign-in or other browser step after the task its lead handed it had already ended, the teammate's new result now goes back to the lead, instead of the task stalling in the teammate's thread (#1940)
+- Trip split: a cost someone deleted stays deleted, even when a phone that was offline sends it again later (#1946)
+- Booking Desk: a guest's plain yes/no request, such as "can I come 10 minutes late?", now gets a one-tap Yes, as on a Guide desk; a request that names a time still offers Book a time (#1951)
+
+## [Mac 0.12.5] - 2026-12-11
+
+kwant 0.12.5: one Needs you list.
+
+### Added
+- Internal (no visible change yet): a model catalog with sources and dates for every model kwant offers (`GET /api/models/catalog`, with model speed measured on this server) and live per-turn numbers for the coming status bar (the `turn_usage` event) (#1585)
+
+### Changed
+- Inbox › New is now Needs you: one list of cards, with everything waiting on you on top (questions, approvals, failures, reviews, and the pushes, spending stop, goals, facts and budgets that used to sit above it as strips) and what finished while you were away below. Every row shows its bot, what it's doing and one plain sentence of what it needs, with its buttons kept (#1634)
+- Result cards in chat (tables, charts, comparisons, findings, numbers, steps, checks and files) sit on the same calm cards as the rest of kwant, with quiet buttons and one shared menu style. Only a fully verified result keeps its Verified stamp and only a comparison's pick keeps its Pick sticker (#1639)
+- Project map: Redraw first refreshes the public repos the map copied, with the same rules as adding them; if that runs out of time, the map says so and asks you to Redraw (#1605)
+- BMad Method pack follows v7.2.1: its steps write requirements as numbered REQ lines in BMad's EARS form, with INV invariants, story checks and the plan's traced ids, so BMad's own ticket and spec checks pass on what kwant writes (#1898)
+
+### Fixed
+- Routines: when the bot browser is down and stops a run, the run is marked as stopped by the browser the moment it ends, instead of showing for an instant as failed with no reason (#1936)
+
+### Security
+- A pocket app you make can no longer add a hidden link from its script to reach another site, so it can't send what a guest sees out of the app that way; the app stops instead (#1649)
+
+## [Mac 0.12.4] - 2026-12-10
+
+kwant 0.12.4: folders you add from the Map tab.
+
+### Added
+- Groundwork for moving a space to your own kwant server: the server takes a space in from the Mac under fresh ids, and keys stay behind, listed by name. The button comes in a later release (#1715)
+- With Dev mode on, a project map can link a local folder your project depends on, such as a library beside it. Only you can link one, and kwant refuses system, home and other spaces' folders. Bots on Claude Code and Codex can then read and search it, but can't change files there (server and API; the Map tab shows them in a later release) (#1590)
+- With Dev mode on, a project map can also add a public git repo your project depends on: kwant copies it into a folder of its own without running anything from it, and links the copy like a local folder, so bots on Claude Code and Codex can read it. Removing it deletes only kwant's copy (server and API; the Map tab shows them in a later release) (#1598)
+- With Dev mode on, add a folder your project uses from the Map tab: the team's bots on Claude Code and Codex can read it in the same turns, it shows as its own region on the map (Redraw the map fills it in), and Remove (with Undo) takes it off again without deleting anything (#1595)
+- Pocket apps you make: whoever marked a payment paid, or the host, can undo it (behind Make your own) (#1597)
+
+### Changed
+- A team's home now says why a teammate is Stuck, or what it just finished, in the same words as its row in the Sidebar. Before, its card said only "Stuck" or "Done" (#1758)
+- kwant.si reads more plainly: fewer labels, dots and arrows, no em dashes in the Home Assistant post, a fixed blog byline and FAQ headings (#1635)
+
+### Fixed
+- Linux app: dictation can use the microphone, the AppImage plays sounds without GStreamer errors, and with an NVIDIA card on Wayland the app no longer closes at start on a recent WebKitGTK ("Error 71") (#1624)
+- Pocket apps made by a bot: if an app sends its frame to another page, that page is closed before anything it sends reaches the pocket. When an app can't load, guests now see "Couldn't load the app." with a Try now button, and kwant tries again by itself, instead of a blank frame. Another guest on the same phone gets a fresh copy of the app, and screen readers say that an app imported from a file came from an app file, not from the host's bot (#1644)
+- Docker: the kwnt image no longer piles up leftover processes until the server starts answering 500 and teams vanish from the sidebar; tini now runs first in the image, and the shipped Compose, CasaOS and Coolify files turn on Docker's init too (#1733)
+- When the bot list can't load, the home screen no longer shows the first-run "Add your bots" card or says #general has "0 bots" (#1737)
+- Run details list each tool call once, inside its step: a tool step opens to its Input and Result with one status word and one time, instead of a second "Used N tools" list under the steps, and kwant's own tools no longer show "kwnt_tools" (#1863)
 
 ## [Mac 0.12.3] - 2026-12-09
 
@@ -126,9 +223,6 @@ kwant 0.12.0: smaller changes and fixes.
 ## [Mac 0.11.2] - 2026-12-06
 
 kwant 0.11.2: local Mistral and Gemma models in team chats.
-
-### Added
-- Add a folder your project uses to the project from the Map tab: the team's bots on Claude Code and Codex can read it in the same turns, it shows as its own region on the map (Redraw the map fills it in), and Remove (with Undo) takes it off again without deleting anything
 
 ### Changed
 - `kwnt --help`, `kwnt serve --help` and `kwnt agents --help` say "kwant" and "bots" instead of "Kwants" and "kwants" (#1221)

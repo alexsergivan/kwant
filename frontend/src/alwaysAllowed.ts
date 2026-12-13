@@ -1,16 +1,66 @@
 // A bot's "Always allow" answers (25e): which tool runs without a card in which conversation,
 // kept across restarts, and taking one or all of them back. Lin's person-only routes:
 // GET and DELETE /api/kwants/:id/always-allowed.
-import { toolAction } from './toolLabel';
+// Lighter approvals part 2 (juno-impl.md "## Grant API (sent to Pixel)", draft #1712): a newer server adds bot-wide
+// rows (`scope: "bot"`, no conversation, no id) keyed by what they allow (`kind` + `value`), taken back by {kind, value}.
+import { toolAction, toolLabel } from './toolLabel';
+
+/** What a bot-wide "Always allow" is keyed to (risk_key.rs): a site, a program (with its subcommand), an app's tool. */
+export type GrantKind = 'host' | 'program' | 'app_tool';
+export const GRANT_KINDS: readonly GrantKind[] = ['host', 'program', 'app_tool'];
+
+/** A grant in words, in parts so a command can be set in mono. */
+export interface GrantPart {
+  text: string;
+  mono?: boolean;
+}
+
+/** A long host or command cut in the middle: "eu-west-3.stora…rts.example.com". */
+const middle = (t: string, max: number) => {
+  if (t.length <= max) return t;
+  const keep = Math.floor((max - 1) / 2);
+  return `${t.slice(0, keep)}…${t.slice(t.length - keep)}`;
+};
+
+/**
+ * What a grant lets the bot do, in words that fit after "won’t ask again before": "going online to api.example.com",
+ * "running `docker ps`", "creating an issue on GitHub". Built from kind and value, so the server's label ("… in every
+ * chat") never doubles our "in any chat or routine"; a kind we can't name falls back to that label without its scope,
+ * its backticks as mono. Null when there is nothing to say.
+ */
+export function grantParts(kind: string | null | undefined, value: string | null | undefined, label?: string | null, max = Infinity): GrantPart[] | null {
+  const v = typeof value === 'string' ? value.trim() : '';
+  if (v) {
+    if (kind === 'host') return [{ text: 'going online to ' }, { text: middle(v, max) }];
+    if (kind === 'program') return [{ text: 'running ' }, { text: middle(v, max), mono: true }];
+    if (kind === 'app_tool') return [{ text: toolLabel(v) }];
+  }
+  const l = typeof label === 'string' ? label.trim().replace(/\s+in every chat$/, '') : '';
+  if (!l) return null;
+  return l.split('`').map((text, i) => (i % 2 ? { text, mono: true } : { text })).filter((p) => p.text);
+}
+
+/** The same words as plain text (a title, an aria-label, a toast). */
+export const grantText = (parts: GrantPart[] | null): string => (parts ?? []).map((p) => p.text).join('');
 
 export type ConversationKind = 'thread' | 'channel' | 'direct' | 'unknown';
 
+export type GrantScope = 'bot' | 'conversation';
+
 export interface AlwaysAllowed {
   tool_name: string;
-  conversation: string;
+  /** Null on a bot-wide row. */
+  conversation: string | null;
   conversation_kind: ConversationKind;
   conversation_label: string;
   created_at: string;
+  /** "bot": every chat and routine of this bot; "conversation" (also every row of an older server): that conversation only. */
+  scope: GrantScope;
+  /** Bot rows: what the grant is keyed to; Take back sends both. */
+  kind?: GrantKind;
+  value?: string;
+  /** Bot rows: the server's own words ("api.example.com in every chat"), used only when kind can't be named. */
+  label?: string | null;
 }
 
 const KINDS: ConversationKind[] = ['thread', 'channel', 'direct', 'unknown'];
@@ -22,14 +72,23 @@ export function parseAlwaysAllowed(body: unknown): AlwaysAllowed[] | null {
   for (const r of body) {
     if (!r || typeof r !== 'object') continue;
     const x = r as Record<string, unknown>;
-    if (typeof x.tool_name !== 'string' || typeof x.conversation !== 'string') continue;
+    const scope: GrantScope = x.scope === 'bot' ? 'bot' : 'conversation';
+    if (typeof x.tool_name !== 'string' || (scope === 'conversation' && typeof x.conversation !== 'string')) continue;
+    // A bot row is taken back by {kind, value}: one without them can't be, so it isn't shown.
+    const grantKind = GRANT_KINDS.includes(x.kind as GrantKind) ? (x.kind as GrantKind) : undefined;
+    // #1712 rows say `target` (contract.md item 6); `value` is the earlier name.
+    const value = typeof x.target === 'string' && x.target.trim() ? x.target.trim() : typeof x.value === 'string' ? x.value.trim() : '';
+    if (scope === 'bot' && (!grantKind || !value)) continue;
     const kind = KINDS.includes(x.conversation_kind as ConversationKind) ? (x.conversation_kind as ConversationKind) : 'unknown';
     out.push({
       tool_name: x.tool_name,
-      conversation: x.conversation,
+      conversation: typeof x.conversation === 'string' ? x.conversation : null,
       conversation_kind: kind,
       conversation_label: typeof x.conversation_label === 'string' ? x.conversation_label : '',
       created_at: typeof x.created_at === 'string' ? x.created_at : '',
+      scope,
+      ...(scope === 'bot' ? { kind: grantKind, value } : {}),
+      ...(scope === 'bot' && typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
     });
   }
   return out;
@@ -48,8 +107,19 @@ const BUILTIN: Record<string, string> = {
 /** The tool as the card names it: "Open a pull request on GitHub", "Run a command". */
 export const grantTool = (name: string): string => cap(BUILTIN[name.toLowerCase()] ?? toolAction(name));
 
-/** Where it applies: "in Weekly report", "in #general", "in your chat". */
-export function grantWhere(g: AlwaysAllowed): string {
+/** A bot row by what it allows, in parts ("going online to api.brightsky.dev"); null for a per-chat row. */
+export const grantRowParts = (g: Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'label'>): GrantPart[] | null =>
+  g.scope === 'bot' ? grantParts(g.kind, g.value, g.label) : null;
+
+/** A row by what it allows: "Going online to api.brightsky.dev"; a per-chat row by its tool, as the card names it. */
+export const grantName = (g: Pick<AlwaysAllowed, 'tool_name' | 'scope' | 'kind' | 'value' | 'label'>): string => {
+  const words = grantText(grantRowParts(g));
+  return words ? cap(words) : grantTool(g.tool_name);
+};
+
+/** Where it applies: "in every chat and routine", "in Weekly report", "in #general", "in your chat". */
+export function grantWhere(g: Pick<AlwaysAllowed, 'conversation_kind' | 'conversation_label'> & { scope?: GrantScope }): string {
+  if (g.scope === 'bot') return 'in every chat and routine';
   switch (g.conversation_kind) {
     case 'direct':
       return 'in your chat';
@@ -89,14 +159,16 @@ export const alwaysAllowedApi = {
     if (!rows) throw new Error('The server sent an answer the app can’t read. Reload and try again.');
     return rows;
   },
-  /** Takes back one grant, or all of them without one; resolves to what is left. */
-  revoke: async (kwantId: string, one?: Pick<AlwaysAllowed, 'conversation' | 'tool_name'>): Promise<AlwaysAllowed[]> => {
+  /** Takes back one grant (a bot row by {kind, value}, a per-chat one by conversation and tool), or all of them without one; resolves to what is left. */
+  revoke: async (kwantId: string, one?: Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & Partial<Pick<AlwaysAllowed, 'scope' | 'kind' | 'value'>>): Promise<AlwaysAllowed[]> => {
     let res: Response;
     try {
       res = await fetch(url(kwantId), {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(one ? { conversation: one.conversation, tool_name: one.tool_name } : {}),
+        body: JSON.stringify(
+          !one ? {} : one.scope === 'bot' && one.kind && one.value ? { kind: one.kind, value: one.value } : { conversation: one.conversation, tool_name: one.tool_name },
+        ),
       });
     } catch {
       throw new Error('Couldn’t reach the server, so nothing was taken back. Try again.');

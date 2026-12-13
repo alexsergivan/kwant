@@ -13,6 +13,7 @@ pub mod profile_routes;
 pub mod profile_turn;
 pub mod account_usage;
 pub mod engine_routes;
+pub mod model_catalog_routes;
 pub mod engine_login;
 pub mod auth;
 pub mod signin;
@@ -21,6 +22,7 @@ pub mod search_extra;
 pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
+pub mod memory_tidy;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
@@ -36,6 +38,7 @@ pub mod continue_chat;
 pub mod keep_going;
 pub mod parked;
 pub mod attachments;
+pub mod deploy_claims;
 pub mod home_claims;
 pub mod picture_claims;
 pub mod point;
@@ -64,6 +67,7 @@ pub mod page_source;
 pub mod bot_files;
 pub mod tool_failures;
 pub mod tool_notes;
+pub mod watchdog;
 pub mod openai_key;
 pub mod transcribe;
 pub mod connection_suggest;
@@ -110,12 +114,14 @@ pub mod reactions;
 pub mod work_ahead;
 pub mod idea_jar;
 pub mod missions;
+pub mod routine_hooks;
 pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
 pub mod space_docs;
 pub mod method_doc;
 pub mod stage_engine;
+pub mod plan_lock;
 pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
@@ -174,7 +180,7 @@ pub struct AppState {
     /// Routines with a run in progress; a run that would overlap is skipped.
     pub running_routines: Arc<Mutex<std::collections::HashSet<String>>>,
     /// How long a turn's tool call waits for its approval card, in ms: always
-    /// [`crate::mcp::APPROVAL_TIMEOUT_SECS`]; only tests shorten it (26b).
+    /// [`crate::mcp::APPROVAL_CARD_WAIT_SECS`]; only tests shorten it (26b).
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
@@ -266,7 +272,7 @@ impl AppState {
             self_tools: Default::default(),
             running_routines: Default::default(),
             approval_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(
-                crate::mcp::APPROVAL_TIMEOUT_SECS * 1000,
+                crate::mcp::APPROVAL_CARD_WAIT_SECS * 1000,
             )),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
@@ -353,6 +359,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/profiles/:id/login/:flow_id/code", post(profile_routes::submit_login_code))
         .route("/api/profiles/:id/logout", post(profile_routes::logout))
         .route("/api/engines", get(engine_routes::list))
+        .route("/api/models/catalog", get(model_catalog_routes::catalog))
         .route("/api/engines/recheck", post(engine_routes::recheck))
         // :engine is claude, codex or grok (anything else is a 404)
         .route("/api/engines/:engine/login", post(engine_login::start))
@@ -601,6 +608,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
         .route("/api/kwants/:id/lessons", get(missions::lessons::get_lessons))
+        .route("/api/kwants/:id/memory-tidy", get(memory_tidy::get_runs))
+        .route("/api/kwants/:id/memory-tidy/run", post(memory_tidy::run_now))
+        .route("/api/kwants/:id/memory-tidy/:run_id/undo", post(memory_tidy::undo))
         .route("/api/kwants/:id/model-usage", get(model_usage::get_usage))
         .route("/api/usage/daily", get(model_usage::get_daily))
         .route("/api/usage/today", get(spend_stop::get_today))
@@ -620,6 +630,8 @@ pub fn create_router(state: AppState) -> Router {
             get(scheduler::get).patch(scheduler::update).delete(scheduler::remove),
         )
         .route("/api/routines/:id/run", post(scheduler::run_now))
+        .route("/api/routines/:id/webhook", post(routine_hooks::set).delete(routine_hooks::remove))
+        .route("/api/hooks/routines/:id", post(routine_hooks::call))
         .route("/api/routines/:id/runs", get(scheduler::runs))
         .route("/api/turns", get(delegation::list_turns))
         .route("/api/turns/:id/quiet", post(bot_status::quiet))
@@ -743,6 +755,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/skills/:id/reject", post(skills::reject))
         .route("/api/away", get(away::get))
         .route("/api/tool-notes", get(tool_notes::list).post(tool_notes::create))
+        .route("/api/watchdog/findings", get(watchdog::list))
+        .route("/api/watchdog/findings/:id/dismiss", post(watchdog::dismiss))
+        .route("/api/watchdog/mute", post(watchdog::mute))
         .route("/api/tool-notes/:id", axum::routing::patch(tool_notes::edit).delete(tool_notes::delete))
         .route("/api/away/seen", post(away::seen))
         .route("/api/inbox", get(inbox::get))

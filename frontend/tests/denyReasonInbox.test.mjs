@@ -114,12 +114,12 @@ test('29q: Say why looks open while its field is open, and quiet again once clos
   assert.deepEqual(look(), { open: false, quiet: true, expanded: 'false' });
 });
 
-test('29q: the Inbox approval card keeps the 54 px indent from sm up only, so a phone field has room', async () => {
+test('29q: the Inbox approval card keeps the row text indent (60 px on E1 cards) from sm up only, so a phone field has room', async () => {
   const row = await mountInbox(false);
   const wrap = row.querySelector('[data-approval-actions]').closest('li > div');
   const cls = wrap.className.split(/\s+/);
-  assert.ok(cls.includes('sm:pl-[54px]'));
-  assert.equal(cls.includes('pl-[54px]'), false, 'no 54 px indent below sm');
+  assert.ok(cls.includes('sm:pl-[60px]'));
+  assert.equal(cls.includes('pl-[60px]'), false, 'no indent below sm');
 });
 
 test('29q: in the Inbox list the Say why field stacks at every width; the chat card keeps its one-line row from sm up', async () => {

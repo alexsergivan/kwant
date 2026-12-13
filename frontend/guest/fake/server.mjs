@@ -27,7 +27,10 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
   const boxes = new Map(); // code -> FakeBox (one per scenario code, like one pocket)
   const sockets = new Map(); // code -> Set<socket>
   const log = [];
+  // tg-mini-app: a real 6-character join code, for Telegram's start-param routing: the friends' Santa page.
+  const JOIN = { k7xq2m: 'santa-v2-join' };
   const box = (code) => {
+    if (JOIN[code] && !boxes.has(code)) boxes.set(code, new SantaBox(JOIN[code], { code }));
     // Codes starting with santa- are Secret Santa pockets (santa.mjs), gather- the pa10b gather kit (gather.mjs), screen- the
     // big screen (screen.mjs), remote- the host remote (remote.mjs), wall- and screen-wall- the Wall and its big screen
     // (wall.mjs), desk- the front desk (desk.mjs), split- Split costs (split.mjs), queue- and screen-queue- the Queue ticket and its big screen (queue.mjs), made-,

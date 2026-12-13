@@ -31,7 +31,10 @@ const ask = (over = {}) => ({
   kind: 'stopped', id: 'w1', kwant_id: 'quant', kwant_name: 'Quant', title: SAID, summary: SAID, status: 'open',
   timestamp: '2026-12-07T11:07:00Z', link: { thread_id: null, channel_id: null, direct_kwant_id: 'quant' }, message_id: 'm1', retry: null, ...over,
 });
-const card = (over = {}) => ({ id: CARD, kwant_id: 'quant', branch: BRANCH, status: 'blocked', updated_at: 2, ...over });
+// The fields parseCard always fills. Since #1822 (B1) a blocked card with nothing for the bot to fix is P7,
+// so the default blocked card holds one finding the bot can fix: P3, as these tests mean.
+const FINDING = { id: 'f1', source: 'semgrep', severity: 'high', title: 'A semgrep finding', file: null, line: null, detail: null, open: true };
+const card = (over = {}) => ({ id: CARD, kwant_id: 'quant', branch: BRANCH, status: 'blocked', updated_at: 2, checks: [], blockers: [FINDING], reviewer: null, review_failed: false, ...over });
 
 const strip = (asks) => {
   const html = m.renderToStaticMarkup(h(m.NeedsYouStrip, { asks, onAction: noop, onDismiss: noop, now: Date.parse('2026-12-07T11:10:00Z') }));
@@ -92,7 +95,7 @@ test('the app marks the strip’s asks from the pre-push cards and opens the car
   const thread = readFileSync(new URL('../src/components/dev/PrepushThread.tsx', import.meta.url), 'utf8');
   assert.match(thread, /tabIndex=\{-1\}/);
   assert.match(thread, /focus-visible:ring-2/);
-  assert.equal((readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8').match(/data-prepush-actions/g) ?? []).length, 4);
+  assert.equal((readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8').match(/data-prepush-actions/g) ?? []).length, 4); // errors-once IR-01: the couldn't-run block's one action is the shared Message block's own button
   assert.match(app, /stripHoldCard=\{stripHoldCard\}/);
 });
 

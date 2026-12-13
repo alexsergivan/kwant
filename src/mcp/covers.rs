@@ -19,7 +19,7 @@ const ALIASES: [(&str, &str); 2] = [("githubcopilot", "github"), ("githubusercon
 
 /// Two-part public suffixes common enough to matter (`bbc.co.uk` → `bbc`). Anything else takes the
 /// label left of the last dot.
-const TWO_PART_SUFFIXES: [&str; 12] =
+pub(crate) const TWO_PART_SUFFIXES: [&str; 12] =
     ["co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "co.nz", "com.br", "co.in", "com.mx"];
 
 fn alias(word: &str) -> &str {

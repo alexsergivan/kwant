@@ -1317,6 +1317,9 @@ const J1_WORD_TOKENS: &[&str] = &[
     "insertAdjacentHTML",
     "createContextualFragment",
     "DOMParser",
+    // made-link-guard: an element in another namespace is how a script names `link` without
+    // createElement; no kit uses it (svg in the html needs none).
+    "createElementNS",
 ];
 
 /// J1 tokens matched as plain substrings: their own punctuation already tells them apart from an
@@ -1385,6 +1388,12 @@ fn lint_js(r: &mut Report, surface: Surface, js: &str) {
         if ['\'', '"', '`'].iter().any(|q| squeezed.contains(&format!("{call_lower}({q}{attr}{q}"))) {
             r.refuse("J1", format!("Its script used {call}('{attr}'), which pocket apps can't."));
         }
+    }
+    // J1, made-link-guard (security-review.md section 6 "Prerender request"): a `<link>` made by
+    // script can prerender or preconnect to any host. Spelled plainly it's refused here; built from
+    // pieces, the prelude's link guard (versions.rs PRELUDE) throws.
+    if ['\'', '"', '`'].iter().any(|q| squeezed.contains(&format!("createelement({q}link{q}"))) {
+        r.refuse("J1", "Its script made a link element, which pocket apps can't.".to_string());
     }
     // J1: setTimeout/setInterval called with a string body, the classic eval-alike.
     for name in ["setTimeout(", "setInterval("] {

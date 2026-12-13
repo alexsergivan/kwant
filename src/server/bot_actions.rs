@@ -517,6 +517,7 @@ pub fn schedule_text(s: &Value) -> String {
             format!("monthly on the {}{day} at {} {}", and_list(&days), str_of("time"), str_of("tz"))
         }
         Some("cron") => format!("cron \"{}\" {}", str_of("expression"), str_of("tz")),
+        Some("webhook") => "only when its webhook is called".into(),
         _ => "an unknown schedule".into(),
     }
 }
@@ -653,6 +654,7 @@ impl Ctx<'_> {
                     task_class: None,
                     acceptance: None,
                     checks: None,
+                    webhook: false,
                 })
             }
             0 => Err(fail(format!("There is no routine \"{r}\" in your space; routine_list shows them."))),

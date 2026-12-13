@@ -20,8 +20,10 @@ export interface BatchRow {
   kwant_id: string;
   kwant_name: string;
   status: BatchRowStatus;
-  /** "README.md changed after its check", or the error. */
+  /** "README.md changed after its check" (came back). */
   note?: string;
+  /** IN-08: an error row's raw server text, for the summary's Show details only (the row shows a chip). */
+  raw?: string;
 }
 
 export interface BatchRun {
@@ -56,7 +58,23 @@ export interface InboxState {
   since: string | null;
   /** An item asked for (`?item=`, or Review on the Mission board) that the list may not have loaded yet. */
   pendingKey: string | null;
+  /** needs-you-one-count R3: the Older results row, expanded in place. */
+  older: OlderState;
 }
+
+/** R3: review items over 14 days old, fetched once per page load by `?older=1` when the row first opens. */
+export interface OlderState {
+  open: boolean;
+  /** null until the first fetch lands. */
+  items: InboxItem[] | null;
+  loading: boolean;
+  error: string | null;
+  /** How many rows are listed (25 at a time). */
+  shown: number;
+}
+
+export const OLDER_STEP = 25;
+const olderInitial = (): OlderState => ({ open: false, items: null, loading: false, error: null, shown: OLDER_STEP });
 
 const initial = (): InboxState => ({
   data: null,
@@ -70,6 +88,7 @@ const initial = (): InboxState => ({
   fromAway: false,
   since: null,
   pendingKey: null,
+  older: olderInitial(),
 });
 
 let state: InboxState = initial();
@@ -157,6 +176,56 @@ export async function loadInbox(): Promise<InboxResponse | null> {
   }
 }
 
+/** Refresh: closes the Older row and re-reads the list (and its count); the Older list loads again on open. */
+export function refreshInbox(): Promise<InboxResponse | null> {
+  olderSeq++;
+  set({ older: olderInitial() });
+  return loadInbox();
+}
+
+// ---- R3: Older results ----
+
+let olderSeq = 0;
+/** Overridable for screenshots and tests. */
+export const olderSource: { get: () => Promise<InboxResponse> } = { get: () => inboxApi.older() };
+
+/** Loads the Older list (newest first). Keeps the row open; an error shows Try again. */
+export async function loadOlder(): Promise<void> {
+  const seq = ++olderSeq;
+  set((s) => ({ older: { ...s.older, loading: true, error: null } }));
+  try {
+    const got = await olderSource.get();
+    if (seq !== olderSeq) return;
+    // `?older=1` lists everything plus the older reviews, each with `older: true`; without that flag, the
+    // reviews the default list doesn't already have.
+    const all = Array.isArray(got?.items) ? got.items.filter((i) => i && i.group === 'to_review') : [];
+    const flagged = all.some((i) => typeof i.older === 'boolean');
+    const listed = new Set((state.data?.items ?? []).map((i) => i.id));
+    const items = all.filter((i) => (flagged ? i.older === true : !listed.has(i.id)));
+    items.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+    set((s) => ({ older: { ...s.older, items, loading: false, error: null } }));
+  } catch (e) {
+    if (seq !== olderSeq) return;
+    set((s) => ({ older: { ...s.older, loading: false, error: e instanceof Error ? e.message : 'Something went wrong.' } }));
+  }
+}
+
+/** Opens or closes the Older row; the first open fetches the list. */
+export function toggleOlder(): void {
+  const o = state.older;
+  if (o.open) {
+    set({ older: { ...o, open: false } });
+    return;
+  }
+  set({ older: { ...o, open: true } });
+  if (o.items === null && !o.loading) void loadOlder();
+}
+
+/** Show 25 more. */
+export function showMoreOlder(): void {
+  set((s) => ({ older: { ...s.older, shown: s.older.shown + OLDER_STEP } }));
+}
+
 /**
  * Items whose approve was refused because files changed after the check, kept as the client saw them until the
  * server says more: it moved the item itself, sent a new verdict, or says it is checking again (part A).
@@ -232,7 +301,7 @@ export function setNotice(n: InboxNotice | null) {
 /** The item for `?item=`: its id, or its task id (the Mission board and Dev desk know only the task). */
 export function findItem(data: InboxResponse | null, key: string | null): InboxItem | null {
   if (!data || !key) return null;
-  const all = [...data.items, ...(data.batch_items ?? [])];
+  const all = [...data.items, ...(data.batch_items ?? []), ...(state.older.items ?? [])];
   return all.find((i) => i.id === key) ?? all.find((i) => i.task_id === key) ?? null;
 }
 
@@ -313,13 +382,31 @@ function dropItem(id: string) {
   set((s) => {
     if (!s.data) return {};
     const items = s.data.items.filter((i) => i.id !== id);
-    return { data: { ...s.data, items } };
+    // R3: an Older row approved from its list leaves it, and the row's count goes down by one.
+    const wasOlder = !!s.older.items?.some((i) => i.id === id);
+    if (!wasOlder) return { data: { ...s.data, items } };
+    const n = s.data.counts.to_review_older;
+    const counts = typeof n === 'number' ? { ...s.data.counts, to_review_older: Math.max(0, n - 1) } : s.data.counts;
+    return { data: { ...s.data, items, counts }, older: { ...s.older, items: s.older.items!.filter((i) => i.id !== id) } };
   });
 }
 
-/** The next item after `id` in queue order, to open once `id` leaves. */
+/** R3: an Older row the detail pane approved, sent back or rolled back leaves the open Older list at once, and
+ *  the Older count goes down by one. The reload that follows never re-reads that list, so nothing else would.
+ *  Other rows are left to the reload, as before. */
+export function leaveInbox(id: string): void {
+  if (state.older.items?.some((i) => i.id === id)) dropItem(id);
+}
+
+/** The next item after `id` in queue order, to open once `id` leaves. An Older row's next is the next Older row. */
 export function nextAfter(data: InboxResponse | null, id: string): string | null {
   if (!data) return null;
+  const olderRows = state.older.items ?? [];
+  if (!data.items.some((i) => i.id === id) && olderRows.some((i) => i.id === id)) {
+    const at = olderRows.findIndex((i) => i.id === id);
+    const near = olderRows[at + 1] ?? olderRows[at - 1];
+    return near ? near.id : null;
+  }
   const rows = data.items;
   const at = rows.findIndex((i) => i.id === id);
   const after = rows.slice(at + 1).find((i) => isReview(i)) ?? rows.slice(0, Math.max(0, at)).reverse().find((i) => isReview(i));
@@ -423,8 +510,9 @@ async function runBatch(items: ReviewItem[]) {
         continue;
       }
       const status = e instanceof InboxError ? e.status : 0;
-      const why = e instanceof Error ? e.message : 'Something went wrong';
-      patchRow(i, { status: 'error', note: `Couldn’t approve: ${why}. Nothing was approved.` });
+      // IN-08: the cause is said once, in the batch summary; the row only gets a "Not approved" chip.
+      const raw = e instanceof Error ? e.message : String(e ?? '');
+      patchRow(i, { status: 'error', raw: raw || (status ? `HTTP ${status}` : undefined) });
       if (status === 0 || status === 401 || status === 403) {
         // Every next call would fail the same way: stop, and leave the rest in To review.
         set((s) => ({
@@ -443,10 +531,13 @@ async function runBatch(items: ReviewItem[]) {
     const ok = done.rows.filter((r) => r.status === 'approved').length;
     const back = done.rows.filter((r) => r.status === 'came_back').length;
     const left = done.rows.filter((r) => r.status === 'stopped').length;
+    const failed = done.rows.filter((r) => r.status === 'error').length;
     const parts = [`Approved ${ok} of ${done.rows.length}`];
     if (back) parts.push(`${back} came back`);
     if (left) parts.push(`${left} left in To review`);
-    set({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice: { text: `${parts.join(' · ')}.`, tone: back || done.halted ? 'info' : 'ok' } });
+    // IN-08: a failure is said once, by the batch summary (BatchPane). No second notice, and never green for 0.
+    const notice = failed || done.halted ? null : { text: `${parts.join(' · ')}.`, tone: back || ok === 0 ? ('info' as const) : ('ok' as const) };
+    set({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice });
   }
   await loadInbox();
 }

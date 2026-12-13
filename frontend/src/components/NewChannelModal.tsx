@@ -4,6 +4,7 @@ import { ModernAvatar } from './ModernAvatar';
 import type { Channel, Kwant, Team } from './Sidebar';
 import { playSfx } from '../audio/chiptune';
 import { useFocusAfterRender } from '../focusAfterRender';
+import { useEscapeLayer } from '../escape';
 import {
   channelBotIds,
   channelNameError,
@@ -52,6 +53,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
   const [order, setOrder] = useState<string[] | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const nameId = useId();
   const hintId = useId();
@@ -75,14 +77,18 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, editing?.id]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, submitting, onClose]);
+  // qa.md:40 (#1868): a real modal layer. Tab stays inside, Escape closes only the top layer, and focus goes back to
+  // the "+" or "Add a bot" that opened it. The name (or search) field still gets first focus: focusAfterRender above
+  // runs on the next render, after this layer has focused the dialog box.
+  // New opens from the "channel" row of a "+" menu, and that row is gone by the time the dialog closes: remember the
+  // "+" (still marked open while this first render runs) and give focus back to it.
+  const plusRef = useRef<HTMLElement | null>(null);
+  if (isOpen && !dialogRef.current && typeof document !== 'undefined') {
+    plusRef.current = document.querySelector<HTMLElement>('[data-new-menu-opener][aria-expanded="true"]');
+  }
+  useEscapeLayer(dialogRef, isOpen, () => {
+    if (!submitting) onClose();
+  }, { modal: true, fallback: () => (plusRef.current?.isConnected && !plusRef.current.closest('[inert]') ? plusRef.current : null) });
 
   if (!isOpen) return null;
 
@@ -125,6 +131,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
       onMouseDown={(e) => e.target === e.currentTarget && !submitting && onClose()}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

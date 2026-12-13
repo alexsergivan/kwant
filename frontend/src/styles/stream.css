@@ -364,3 +364,20 @@
 @media (prefers-reduced-motion: reduce) {
   .kw-wa-in, .kw-live-in, .kw-wa-scene * { animation: none !important; }
 }
+
+/* new-look-composer C1: the floating frosted composer (direction.md:253, :84, :329). Glass only here: --kw-glass and
+   --kw-glass-backdrop, which [data-blur="off"] turns into the opaque overlay with no backdrop. The `pop` easing runs
+   on focus only (a 1 px lift and a deeper shadow); reduce motion makes it instant (look.css), and it never moves
+   while typing. */
+.kw-composer {
+  -webkit-backdrop-filter: var(--kw-glass-backdrop);
+  backdrop-filter: var(--kw-glass-backdrop);
+  transition: transform 220ms var(--kw-ease-pop), box-shadow 220ms var(--kw-ease-pop), border-color 150ms var(--kw-ease);
+}
+.kw-composer:focus-within { transform: translateY(-1px); }
+[data-motion="reduce"] .kw-composer, [data-motion="reduce"] .kw-composer:focus-within { transition: none; transform: none; }
+@media (prefers-reduced-motion: reduce) { .kw-composer, .kw-composer:focus-within { transition: none; transform: none; } }
+/* The fade under the card: the main surface, from clear at the top of the wrap to solid at the bottom, so the stream's
+   last lines don't read through the chips and hints. Over a full-width Panel there is no fade (the Panel shows). */
+.kw-composer-float { background: linear-gradient(to bottom, transparent, var(--kw-surface-main) 1.5rem); }
+.kw-composer-float.kw-composer-over { background: none; }

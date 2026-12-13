@@ -128,8 +128,10 @@ async fn quiet_and_retry_routes_answer_for_the_person() {
 }
 
 /// S1 (Rigel's QA of #499): six parallel sends with one `client_message_id` in one chat. One is
-/// dispatched; every duplicate answers `already_delivered` with the first message's id (§7b),
-/// `pending` while the first was still saving, and exactly one message is saved under that id.
+/// dispatched; every duplicate answers `already_delivered` with the first message's id (§7b), and
+/// exactly one message is saved under that id. Whether a duplicate lands while the first is still
+/// saving depends on the runner's speed, so `pending: true` is covered by
+/// `a_duplicate_of_a_send_still_saving_is_pending` instead (racing-dup-flake).
 #[tokio::test]
 async fn racing_duplicates_carry_the_first_messages_id() {
     let env = setup().await;
@@ -149,7 +151,6 @@ async fn racing_duplicates_carry_the_first_messages_id() {
         assert_eq!(d["deduped"], true, "{d}");
         assert!(d["pending"].is_boolean(), "{d}");
     }
-    assert!(dups.iter().any(|d| d["pending"] == true), "at least one raced the first send while it was saving: {dups:?}");
     let saved = env.state.db.get_message(&id).await.unwrap().expect("saved under the reserved id");
     assert_eq!((saved.sender_role.as_str(), saved.text.as_str()), ("user", "race REPLYTAG:r1"));
     wait_reply(&env, &env.b, "r1").await;
@@ -160,6 +161,43 @@ async fn racing_duplicates_carry_the_first_messages_id() {
     let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!((v["status"].as_str(), v["user_message_id"].as_str(), v["pending"].as_bool()), (Some("already_delivered"), Some(id.as_str()), Some(false)), "{v}");
+}
+
+/// S1 `pending: true`, without a race (racing-dup-flake): the test holds the send board's
+/// reservation for a chat + client id exactly as `send_chat_inner` takes it, so the first send is
+/// "still saving" for as long as the test says. A duplicate then answers `already_delivered`,
+/// `pending: true` with the reserved id and saves nothing; once the reservation is released the
+/// id goes as usual, and a retry after that send was saved is `pending: false`.
+#[tokio::test]
+async fn a_duplicate_of_a_send_still_saving_is_pending() {
+    let env = setup().await;
+    let key = format!("{}|cm-held.1", env.b);
+    let reserved = "00000000-0000-4000-8000-00000000a001";
+    env.state.turns.board(|b| b.reserve_send(&key, chrono::Utc::now(), reserved)).expect("a free key");
+    let body = json!({"prompt": "held REPLYTAG:p1", "sender_id": "user", "kwant_id": env.b, "client_message_id": "cm-held.1"});
+
+    let (s, v) = send(&env, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["status"].as_str(), v["deduped"].as_bool(), v["pending"].as_bool()), (Some("already_delivered"), Some(true), Some(true)), "{v}");
+    assert_eq!(v["user_message_id"].as_str(), Some(reserved), "the reserved id: {v}");
+    assert!(v["already_delivered_at"].is_string(), "{v}");
+    assert!(env.state.db.get_message(reserved).await.unwrap().is_none(), "a duplicate saves nothing");
+    assert!(!messages(&env, &env.b).await.iter().any(|m| m.text == "held REPLYTAG:p1"), "nothing sent");
+
+    // The first send failed before saving: the reservation goes and the id may be sent again
+    env.state.turns.board(|b| b.release_send(&key));
+    let (s, v) = send(&env, body.clone()).await;
+    assert_eq!((s, v["status"].as_str()), (StatusCode::OK, Some("dispatched")), "{v}");
+    let id = v["user_message_id"].as_str().expect("the send's message id").to_string();
+    assert_ne!(id, reserved, "a fresh id");
+    wait_reply(&env, &env.b, "p1").await;
+
+    // That send was saved: a retry says so, not pending, with its id
+    let (s, v) = send(&env, body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["status"].as_str(), v["user_message_id"].as_str(), v["pending"].as_bool()), (Some("already_delivered"), Some(id.as_str()), Some(false)), "{v}");
+    let mine = messages(&env, &env.b).await.into_iter().filter(|m| m.sender_role == "user" && m.text == "held REPLYTAG:p1").count();
+    assert_eq!(mine, 1, "saved once");
 }
 
 /// last-outcome-in-status: GET /api/bots/status says how the bot's last turn ended, so an app that
