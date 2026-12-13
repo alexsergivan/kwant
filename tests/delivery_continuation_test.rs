@@ -3,8 +3,10 @@
 //! and a message the person sent meanwhile is answered after it, never in between. A P7
 //! stall-retried try that then misses is still continued once at most.
 //!
-//! The bot's folder is a git repository (a `.git` folder), so "Fix ..." is a firm Change, and
-//! the fake claude's reply has no link: the check asks for exactly one continuation.
+//! The bot's folder is a git repository (a `.git` folder), so "Fix ..." is a firm Change, the
+//! fake claude edits a file ([`edits_a_file`]) and its reply has no link: the check asks for
+//! exactly one continuation. (one-ask-one-reply: a turn that edited nothing isn't continued for a
+//! link, see tests/one_ask_one_reply_test.rs.)
 //!
 //! 0.8.1 F1: the delivery (the ask and its continuation) counts an image any of its turns shared,
 //! and a new ask never inherits it.
@@ -64,6 +66,15 @@ fn delivery_meta(m: &kwnt::db::models::Message) -> serde_json::Value {
     meta["delivery"].clone()
 }
 
+/// A turn that edits one file (claude's `Edit` and its result), once per `tag`: only a turn that
+/// changed something is continued for its link.
+fn edits_a_file(tag: &str) -> String {
+    stream_lines_marker(&[
+        serde_json::json!({"type": "assistant", "message": {"id": format!("msg_{tag}"), "content": [{"type": "tool_use", "id": format!("toolu_{tag}"), "name": "Edit", "input": {"file_path": format!("src/{tag}.rs"), "old_string": "a", "new_string": "b"}}]}}),
+        serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": format!("toolu_{tag}"), "is_error": false, "content": "ok"}]}}),
+    ])
+}
+
 fn bot_idle(env: &Env, kwant: &str) -> bool {
     env.state.turns.active_turns().iter().all(|t| t.kwant_id != kwant)
 }
@@ -75,7 +86,7 @@ async fn the_continuation_runs_on_its_turns_slot_before_a_queued_message() {
     in_a_repo(&env, &a);
 
     // A firm Change with no link in the reply, slow enough for a second message to arrive
-    send_direct(&env, &a, "Fix the footer spacing. REPLYTAG:zqfirst SLEEPONCE:zqfirst:2500", serde_json::json!({})).await;
+    send_direct(&env, &a, &format!("Fix the footer spacing. {} REPLYTAG:zqfirst SLEEPONCE:zqfirst:2500", edits_a_file("zqfirst")), serde_json::json!({})).await;
     wait_for("the first turn's CLI to start", || async { !started(&runs(&env), "REPLYTAG:zqfirst").is_empty() }).await;
     // The person writes again while it runs: P6 queues it behind the running reply
     send_direct(&env, &a, "Which timezone do you use? REPLYTAG:zqsecond", serde_json::json!({})).await;
@@ -118,7 +129,7 @@ async fn a_stall_retried_try_that_misses_is_continued_once() {
     env.state.db.set_setting(routes::STALL_SETTING, "1").await.unwrap();
 
     // The first try goes silent past the 1 s limit (P7 retries it once); the retry answers with no link
-    send_direct(&env, &a, "Fix the header spacing. REPLYTAG:zqstall SLEEPONCE:zqstall:4000", serde_json::json!({})).await;
+    send_direct(&env, &a, &format!("Fix the header spacing. {} REPLYTAG:zqstall SLEEPONCE:zqstall:4000", edits_a_file("zqstall")), serde_json::json!({})).await;
     wait_for("the continuation to run", || async { !started(&runs(&env), CONTINUATION).is_empty() }).await;
     wait_for("the bot to finish", || async { bot_idle(&env, &a) }).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -160,7 +171,7 @@ async fn a_continuation_counts_the_picture_its_first_turn_shared() {
     let share = call_tool_marker("share_file", serde_json::json!({"path": "footer-after.png", "name": "footer-after.png"}));
 
     // Turn 1 shares the picture and gives no link: a firm visible Change continues for the link only
-    send_direct(&env, &a, &format!("Fix the design of the footer. {share} REPLYTAG:zqpic"), serde_json::json!({})).await;
+    send_direct(&env, &a, &format!("Fix the design of the footer. {share} {} REPLYTAG:zqpic", edits_a_file("zqpic")), serde_json::json!({})).await;
     wait_for("the continuation to run", || async { !started(&runs(&env), CONTINUATION).is_empty() }).await;
     wait_for("two replies", || async { replies_of(&env, &a).await.len() >= 2 }).await;
     wait_for("the bot to finish", || async { bot_idle(&env, &a) }).await;
@@ -182,7 +193,7 @@ async fn a_continuation_counts_the_picture_its_first_turn_shared() {
     assert!(!replies[1].text.contains(NO_PICTURE), "{}", replies[1].text);
 
     // A new ask: a new delivery, which shares nothing and is asked for the image and the link
-    send_direct(&env, &a, "Fix the design of the header. REPLYTAG:zqnext", serde_json::json!({})).await;
+    send_direct(&env, &a, &format!("Fix the design of the header. {} REPLYTAG:zqnext", edits_a_file("zqnext")), serde_json::json!({})).await;
     wait_for("four replies", || async { replies_of(&env, &a).await.len() >= 4 }).await;
     wait_for("the bot to finish", || async { bot_idle(&env, &a) }).await;
     tokio::time::sleep(Duration::from_millis(300)).await;

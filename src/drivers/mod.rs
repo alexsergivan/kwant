@@ -550,6 +550,13 @@ pub enum BrowserAccess {
     Unavailable,
 }
 
+/// How a bot says what a teammate's part runs on, read by [`crate::router::runs_on`]. Only for team
+/// chats, where a mention becomes a task of its own.
+const PART_RUNS_ON: &str = " You planned the part, so a teammate often needs less of a model than you: \
+    after the name you can say which, as (model, effort). Write (fast, high) for simple, clear work, (balanced, medium) for most, \
+    (deep, low) for hard work you have already thought through, (deep, high) when the teammate must work it out, \
+    e.g. \"@Name (fast, high): rename the button to Buy\". Without it kwant picks.";
+
 /// Where the instructions for kwnt's own tools start in `TurnInput::continuity`
 /// (see `server::continuity::prompt_block`); everything from here on assumes the tools work.
 pub const APP_TOOLS_MARKER: &str = "\n\n[Your tools for continuity]";
@@ -720,10 +727,10 @@ impl TurnInput {
     /// `team` and `tail` stay the same between turns, `date` changes every minute,
     /// `self.continuity` when the bot's notes change and `self.skills` can change every turn.
     pub fn system_prompt_parts(&self, browser: BrowserAccess) -> SystemPromptParts {
-        let mut base = format!(
-            "{}\n\nYou are {}, {}.",
-            self.kwant.persona_prompt, self.kwant.name, self.kwant.title
-        );
+        let mut base = match self.kwant.title.trim() {
+            "" => format!("{}\n\nYou are {}.", self.kwant.persona_prompt, self.kwant.name),
+            title => format!("{}\n\nYou are {}, {title}.", self.kwant.persona_prompt, self.kwant.name),
+        };
         // The browser tools come from kwnt's own tools server, so `Tools` is exactly "kwnt's tools work this turn"
         base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
         let soul = self.kwant.soul.trim();
@@ -832,9 +839,10 @@ impl TurnInput {
             let list = self
                 .teammates
                 .iter()
-                .map(|t| match crate::router::tags::mention_handle(&t.name) {
-                    h if h == t.name => format!("- @{h} ({})", t.title),
-                    h => format!("- @{h} ({}, {})", t.name, t.title),
+                .map(|t| {
+                    let h = crate::router::tags::mention_handle(&t.name);
+                    let about: Vec<&str> = [(h != t.name).then_some(t.name.as_str()), Some(t.title.trim())].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+                    if about.is_empty() { format!("- @{h}") } else { format!("- @{h} ({})", about.join(", ")) }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -847,8 +855,9 @@ impl TurnInput {
                 Never contact anyone else: no other agents, sessions, chats or people through tools, CLIs or APIs. \
                 Never claim you asked, handed off to or will relay something from a teammate unless you @mentioned them in this reply, \
                 and give a teammate you hand work to the concrete task in the same sentence. kwnt limits how often one message may hand \
-                work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.",
+                work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.{runs_on}",
                 list = list,
+                runs_on = if self.team_context.is_some() { PART_RUNS_ON } else { "" },
                 first = crate::router::tags::mention_handle(&self.teammates[0].name),
             )
         };

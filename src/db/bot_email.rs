@@ -360,6 +360,16 @@ impl Database {
             .await?)
     }
 
+    /// cb2b: every address kwant made in a space (asks, tests, sign-ups; open or not, until
+    /// pruned), lowercase. Mail to one of them is never a routine's mail.
+    pub async fn bot_email_tag_addresses(&self, space: &str) -> Result<HashSet<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT address FROM bot_email_tags WHERE space_id = ?")
+            .bind(space)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|(a,)| a.to_ascii_lowercase()).collect())
+    }
+
     pub async fn bot_email_tag_for_question(
         &self,
         question: &str,
@@ -451,6 +461,10 @@ impl Database {
     }
 
     /// Mail in one direction since `since`, from or to `counterpart` when given (the caps).
+    /// Inbound mail counts only once it was accepted: a mail refused before its sender was
+    /// believed (not on the list, failed DMARC, a robot) or for the cap itself never counts, so
+    /// forged mail with someone's From can't use up their hour (cb2b F1). An `unclear` answer
+    /// came from a believed sender and still counts.
     pub async fn bot_email_count(
         &self,
         space: &str,
@@ -458,7 +472,8 @@ impl Database {
         counterpart: Option<&str>,
         since: DateTime<Utc>,
     ) -> Result<i64, DbError> {
-        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM bot_email_log WHERE space_id = ?1 AND direction = ?2 AND (?3 IS NULL OR counterpart = ?3) AND created_at >= ?4")
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM bot_email_log WHERE space_id = ?1 AND direction = ?2 AND (?3 IS NULL OR counterpart = ?3) AND created_at >= ?4 \
+             AND NOT (direction = 'in' AND outcome = 'refused' AND COALESCE(reason, '') <> 'unclear')")
             .bind(space)
             .bind(direction)
             .bind(counterpart.map(str::to_ascii_lowercase))
@@ -661,6 +676,13 @@ mod tests {
         )
         .await
         .unwrap();
+        // F1: refused before the sender was believed (above) or for the cap never counts;
+        // an answer and an `unclear` one from the believed sender do
+        for (outcome, reason) in [("refused", Some("hourly limit")), ("answer", None), ("refused", Some("unclear"))] {
+            db.bot_email_log("s1", "in", None, None, None, Some("sam@person.test"), outcome, reason)
+                .await
+                .unwrap();
+        }
         db.bot_email_log(
             "s1",
             "in",
@@ -689,7 +711,8 @@ mod tests {
             db.bot_email_count("s1", "in", Some("SAM@person.test"), hour_ago)
                 .await
                 .unwrap(),
-            2
+            2,
+            "only the answer and the unclear one count"
         );
         assert_eq!(
             db.bot_email_count("s1", "out", None, hour_ago)

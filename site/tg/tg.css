@@ -1,0 +1,46 @@
+/* pocket-telegram: the kwant.si/tg/ launcher (Mira's design, pocket-telegram/design/design.md "Iris: item 3"). It frames
+   the pocket full-screen and shows kwant's creature until the frame loads; two calm states for a broken link or no
+   link at all, and a quiet "isn't answering" one when the pocket says nothing for 15 s. Kit tokens from frontend/src/styles/look.json, dark by default, light from Telegram's theme (data-tg)
+   or, without one, the system. */
+@font-face { font-family: "Inter"; src: url("/assets/fonts/inter-var.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("/assets/fonts/jetbrains-mono.woff2") format("woff2"); font-display: swap; }
+:root {
+  color-scheme: dark;
+  --kw-surface-main: #141029;
+  --kw-ink: #f4f2ff;
+  --kw-muted: #a7a1cd;
+  --kw-focus: #b3a5ff;
+  --kw-hairline-strong: rgba(255, 255, 255, 0.14);
+  --kw-surface-raised: #1b1636;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-tg='dark']) { color-scheme: light; --kw-surface-main: #ffffff; --kw-ink: #1c1838; --kw-muted: #5f5886; --kw-focus: #5b44d4; --kw-hairline-strong: rgba(30, 24, 64, 0.16); --kw-surface-raised: #f8f7fc; }
+}
+:root[data-tg='light'] { color-scheme: light; --kw-surface-main: #ffffff; --kw-ink: #1c1838; --kw-muted: #5f5886; --kw-focus: #5b44d4; --kw-hairline-strong: rgba(30, 24, 64, 0.16); --kw-surface-raised: #f8f7fc; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--kw-surface-main); color: var(--kw-ink); font: 16px/24px Inter, system-ui, sans-serif; }
+p, h1 { margin: 0; }
+.launch { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 32px; text-align: center; }
+.sleepy { position: relative; width: 72px; height: 90px; }
+.char { display: block; width: 72px; height: 90px; image-rendering: pixelated; }
+/* The sleeping moon (mock 23): static, muted, never red or holo; only on the not-answering screen. */
+.moon { display: none; position: absolute; width: 22px; height: 22px; top: -4px; right: -26px; color: var(--kw-muted); }
+:root[data-state='quiet'] .moon { display: block; }
+/* Try again: one quiet button (design check, fix 6). */
+.lq { min-height: 44px; min-width: 160px; padding: 0 20px; border-radius: 12px; border: 1px solid var(--kw-hairline-strong); background: var(--kw-surface-raised); color: var(--kw-ink); font: 600 16px/24px Inter, system-ui, sans-serif; cursor: pointer; }
+.lq:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
+.st { display: none; flex-direction: column; align-items: center; gap: 16px; }
+:root[data-state='opening'] .st-opening, :root[data-state='quiet'] .st-quiet, :root[data-state='broken'] .st-broken, :root[data-state='empty'] .st-empty { display: flex; }
+h1 { font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
+.st p { color: var(--kw-muted); max-width: 280px; }
+.host { font: 13px/20px "JetBrains Mono", ui-monospace, monospace; overflow-wrap: anywhere; }
+a { color: var(--kw-ink); text-underline-offset: 3px; display: inline-block; padding: 10px 4px; }
+a:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 2px; border-radius: 4px; }
+/* A fast hop shows just the creature: the words fade in only after 300 ms. */
+.st-opening { opacity: 0; animation: tg-in 160ms ease-out 300ms forwards; }
+@keyframes tg-in { to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .st-opening { opacity: 1; animation: none; } }
+.frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: var(--kw-surface-main); visibility: hidden; }
+:root[data-state='open'] .frame { visibility: visible; }
+:root[data-state='open'] .launch { display: none; }
+.ns { text-align: center; padding: 24px; }

@@ -228,7 +228,8 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
     };
     let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
     super::santa_tool::remember_join(&snap.row.code, join.clone());
-    (made_text(&snap.row.code, &snap.row.title, &snap.spec, join.as_ref()), false)
+    let telegram = super::santa_tool::telegram_for(state, &snap.row.code, join.as_ref()).await;
+    (made_text(&snap.row.code, &snap.row.title, &snap.spec, join.as_ref(), telegram.as_deref()), false)
 }
 
 /// The guest-link line every made pocket's answer carries (the Santa and desk tools' wording).
@@ -245,7 +246,7 @@ pub(crate) fn link_line(join: Option<&Value>) -> String {
 
 /// The answer to a call that made one: the head (with the code), the face, then what the bot
 /// tells the person.
-fn made_text(code: &str, title: &str, spec: &Value, join: Option<&Value>) -> String {
+fn made_text(code: &str, title: &str, spec: &Value, join: Option<&Value>, telegram: Option<&str>) -> String {
     let face = spec["face"].as_str().unwrap_or("");
     let kind = match face {
         gather::RSVP => "RSVP",
@@ -263,7 +264,7 @@ fn made_text(code: &str, title: &str, spec: &Value, join: Option<&Value>) -> Str
          {link}\n\
          Tell the person to send the link to everyone taking part; kwant never sends it. Keep your reply to two or three lines: the link, \
          when answers close (in the person's own words and time), and nothing you made up.{secret}",
-        link = link_line(join),
+        link = link_line(join) + &super::santa_tool::telegram_line(telegram),
     )
 }
 
@@ -410,12 +411,25 @@ mod tests {
     fn the_made_text_starts_with_the_head_and_code_and_carries_no_host_link() {
         let spec = json!({"face": "vote", "closes_at": "2026-12-05T18:00:00+01:00"});
         let join = json!({"mode": "anywhere", "anywhere_url": "https://box.example.com/p/AB12CD"});
-        let t = made_text("AB12CD", "Party theme", &spec, Some(&join));
+        let t = made_text("AB12CD", "Party theme", &spec, Some(&join), None);
         assert!(t.starts_with("Pocket app · Gather [AB12CD] Vote \"Party theme\" is open."), "{t}");
         assert!(t.contains("Guest link: https://box.example.com/p/AB12CD"), "{t}");
         assert!(t.contains("secret ballot"), "{t}");
         assert!(!t.contains("#remote=") && !t.contains("#screen="), "{t}");
-        let none = made_text("AB12CD", "P", &json!({"face": "rsvp"}), None);
+        let none = made_text("AB12CD", "P", &json!({"face": "rsvp"}), None, None);
         assert!(none.contains("No guest link works yet") && none.contains("don't write a link yourself"), "{none}");
+    }
+
+    /// pocket-telegram: the made answer names the Telegram link in one line when the pocket has
+    /// one, and is exactly the old answer when it has none.
+    #[test]
+    fn the_made_answer_names_the_telegram_link_only_when_there_is_one() {
+        let join = json!({"mode": "anywhere", "anywhere_url": "https://box.example.com/p/AB12CD"});
+        let tg = "https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL0FCMTJDRA";
+        let with = made_text("AB12CD", "Party", &json!({"face": "rsvp", "closes_at": "2026-12-05T18:00:00+01:00"}), Some(&join), Some(tg));
+        let without = made_text("AB12CD", "Party", &json!({"face": "rsvp", "closes_at": "2026-12-05T18:00:00+01:00"}), Some(&join), None);
+        assert!(with.contains(&format!("\nOpen in Telegram: {tg}\nName it in one short line of your reply too")), "{with}");
+        assert!(!without.contains("Telegram") && !without.contains("t.me/"), "{without}");
+        assert_eq!(with.replacen(&crate::server::santa_tool::telegram_line(Some(tg)), "", 1), without);
     }
 }

@@ -3,6 +3,7 @@ pub mod delivery;
 pub mod depends;
 pub mod fallback;
 pub mod laya;
+pub mod runs_on;
 pub mod sidecar;
 pub mod sticky;
 pub mod tags;

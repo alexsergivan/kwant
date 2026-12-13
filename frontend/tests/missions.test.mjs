@@ -414,10 +414,11 @@ test("answerChat opens the chat the card is in, not the chat the task came from"
   assert.equal(m.answerChat(task({ channel_id: null }), { kind: 'question', id: 'q2', text: '?' }), null);
 });
 
-test('insights strip: verified this week, false successes, blocked', () => {
+test('insights strip: verified this week, said done check failed, blocked', () => {
   const html = ui.insights({ insights: insightsRow });
   assert.match(html, /Verified this week/);
-  assert.match(html, /False successes/);
+  assert.match(html, /Said done, check failed/);
+  assert.doesNotMatch(html, /False successes/);
   assert.match(html, /Blocked now/, 'an older server without blocked_minutes_7d still shows the count');
   assert.match(html, /120k/);
   assert.equal(ui.insights({ insights: null }), '');

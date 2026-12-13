@@ -319,8 +319,9 @@ pub fn codex_mcp_servers(ctx: Option<&crate::mcp::McpTurnContext>, user_servers:
         let slowest = ctx.servers.iter().map(|s| s.timeout_secs.max(0) as u64).max().unwrap_or(0);
         // The gateway connects to every server on codex's first tools/list
         let startup_secs = (slowest + 15).max(30);
-        // A call may wait for the user's approval; codex must not give up first
-        let tool_secs = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30).max(slowest);
+        // A call first waits for the user's approval, then runs for up to its server's own limit;
+        // codex's deadline covers both together, so it never gives up first
+        let tool_secs = crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + slowest;
         entries.push(format!(
             "{}={{url={},bearer_token_env_var={},default_tools_approval_mode=\"approve\",startup_timeout_sec={},tool_timeout_sec={}}}",
             crate::mcp::RESERVED_SERVER_NAME,
@@ -571,13 +572,9 @@ pub fn codex_feature_args() -> Vec<String> {
 
 /// The reasoning effort for one codex turn. codex reads `model_reasoning_effort`; a bare
 /// `reasoning_effort` is ignored (codex 0.162 warns "`reasoning_effort` is ignored" and runs with
-/// no effort set). Anything but low or high runs at medium.
-pub fn codex_effort_args(effort: &str) -> [String; 2] {
-    let effort = match effort {
-        "high" => "high",
-        "low" => "low",
-        _ => "medium",
-    };
+/// no effort set).
+pub fn codex_effort_args(effort: &str, model: Option<&str>) -> [String; 2] {
+    let effort = super::engines::effort_for_model(effort, model);
     ["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]
 }
 
@@ -1891,7 +1888,7 @@ impl Driver for CliDriver {
                     .arg("--skip-git-repo-check")
                     .arg("--color")
                     .arg("never")
-                    .args(codex_effort_args(effort))
+                    .args(codex_effort_args(effort, input.model.as_deref()))
                     // Never the user's own codex servers: codex exec has no hook for kwnt's
                     // approval cards. The kwant's servers come only through kwnt's gateway.
                     .arg("-c")
@@ -1925,11 +1922,7 @@ impl Driver for CliDriver {
                 codex_out_file = Some(out_file);
             }
             "grok" => {
-                let grok_effort = match effort {
-                    "high" => "high",
-                    "low" => "low",
-                    _ => "medium",
-                };
+                let grok_effort = super::engines::effort_for_model(effort, input.model.as_deref());
                 let mut args: Vec<String> = input
                     .model
                     .iter()
@@ -2007,11 +2000,7 @@ impl Driver for CliDriver {
             }
             _ => {
                 // claude default
-                let claude_effort = match effort {
-                    "high" => "high",
-                    "low" => "low",
-                    _ => "medium",
-                };
+                let claude_effort = super::engines::effort_for_model(effort, input.model.as_deref());
                 if let Some(model) = &input.model {
                     cmd.arg("--model").arg(model);
                 }
@@ -2066,9 +2055,10 @@ impl Driver for CliDriver {
                                 crate::mcp::RESERVED_SERVER_NAME,
                                 crate::mcp::PERMISSION_TOOL
                             ));
-                            // A tool call may wait for the user's approval; claude must not give up first
+                            // A tool call first waits for the user's approval, then runs for up to its
+                            // server's own limit; claude's deadline covers both together, so it never gives up first
                             let slowest = ctx.servers.iter().map(|s| s.timeout_secs.max(0) as u64).max().unwrap_or(0);
-                            let tool_timeout_ms = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30).max(slowest) * 1000;
+                            let tool_timeout_ms = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + slowest) * 1000;
                             cmd.env("MCP_TOOL_TIMEOUT", tool_timeout_ms.to_string());
                             // claude also gives up on a tool call with no progress for 300 s, which
                             // MCP_TOOL_TIMEOUT doesn't raise: the same limit, so kwnt's own approval
@@ -2941,13 +2931,14 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
 
     #[test]
     fn codex_effort_uses_the_key_codex_reads() {
-        assert_eq!(codex_effort_args("high"), ["-c", "model_reasoning_effort=\"high\""]);
-        assert_eq!(codex_effort_args("low"), ["-c", "model_reasoning_effort=\"low\""]);
-        for other in ["medium", "", "max", "xhigh"] {
-            assert_eq!(codex_effort_args(other), ["-c", "model_reasoning_effort=\"medium\""], "{other}");
+        assert_eq!(codex_effort_args("high", None), ["-c", "model_reasoning_effort=\"high\""]);
+        assert_eq!(codex_effort_args("low", None), ["-c", "model_reasoning_effort=\"low\""]);
+        assert_eq!(codex_effort_args("xhigh", Some("gpt-6.1-sol"))[1], "model_reasoning_effort=\"xhigh\"");
+        for other in ["medium", "", "max"] {
+            assert_eq!(codex_effort_args(other, None), ["-c", "model_reasoning_effort=\"medium\""], "{other}");
         }
         // `codex -c key=value` reads the value as TOML
-        let [flag, pair] = codex_effort_args("high");
+        let [flag, pair] = codex_effort_args("high", None);
         assert_eq!(flag, "-c");
         let table: toml::Table = pair.parse().unwrap();
         assert_eq!(table.len(), 1, "{pair}");
