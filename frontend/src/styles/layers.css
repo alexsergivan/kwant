@@ -57,7 +57,8 @@
 .pnl-sheet {
   top: var(--kw-shell-gap);
   right: var(--kw-shell-gap);
-  bottom: var(--kw-shell-gap);
+  /* Ends above the status bar (--kw-tail-h, ChatView), the same rule Hide chat uses, so the whole status line shows. */
+  bottom: calc(var(--kw-tail-h, 0px) + var(--kw-shell-gap));
   width: min(360px, calc(100% - 2 * var(--kw-shell-gap)));
   background: var(--kw-glass);
   -webkit-backdrop-filter: var(--kw-glass-backdrop);
@@ -68,5 +69,5 @@
 [data-blur="off"] .pnl-sheet { background: var(--kw-panel); }
 @media (max-width: 767px) {
   /* 640 to 767 has no shell gap: keep the sheet off the edges by 8 px and round it like a sheet. */
-  .pnl-sheet { top: 8px; right: 8px; bottom: 8px; border-radius: 16px; }
+  .pnl-sheet { top: 8px; right: 8px; bottom: calc(var(--kw-tail-h, 0px) + 8px); border-radius: 16px; }
 }

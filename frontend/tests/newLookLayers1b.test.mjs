@@ -33,9 +33,15 @@ test('1b: the drawer closes on a row pick, Esc and a click outside; focus goes t
 });
 
 test('1b: drawer 248, gap inset, solid panel, float shadow, no scrim; Panel sheet glass that blur off makes solid', () => {
-  assert.match(side, /drawer \? 'drawer-float absolute z-40 w-\[248px\]'/);
+  assert.match(side, /drawer \? 'drawer-float absolute z-50 w-\[248px\]'/);
   assert.match(css, /\.drawer-float \{[^}]*top: var\(--kw-shell-gap\);[^}]*left: var\(--kw-shell-gap\);[^}]*bottom: var\(--kw-shell-gap\);[^}]*background: var\(--kw-panel\);[^}]*box-shadow: var\(--kw-sh-float\)/);
   assert.match(css, /\.pnl-sheet \{[^}]*width: min\(360px[^}]*background: var\(--kw-glass\)/);
   assert.match(css, /\[data-blur="off"\] \.pnl-sheet \{ background: var\(--kw-panel\); \}/);
   assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /#[0-9a-f]{3,6}\b/i, 'tokens only');
+});
+
+test('1b: the Panel sheet sits above the composer (z-40) and under the drawer, and ends above the status bar', () => {
+  assert.match(read('components/Panel.tsx'), /sheet \? 'pnl-sheet absolute z-\[45\] overflow-hidden'/);
+  assert.match(css, /\.pnl-sheet \{[^}]*bottom: calc\(var\(--kw-tail-h, 0px\) \+ var\(--kw-shell-gap\)\);/);
+  assert.match(css, /\.pnl-sheet \{ top: 8px; right: 8px; bottom: calc\(var\(--kw-tail-h, 0px\) \+ 8px\);/);
 });

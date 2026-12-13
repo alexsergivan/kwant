@@ -163,7 +163,7 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
       style={enlarged || sheet ? undefined : { width }}
       className={`${
         // new-look-layers 1a: Hide chat covers the main sheet but stops above its status bar (--kw-tail-h, ChatView).
-        enlarged ? 'absolute inset-0 bottom-[var(--kw-tail-h,0px)] z-30 kw-pane' : sheet ? 'pnl-sheet absolute z-30 overflow-hidden' : 'relative shrink-0 h-full kw-pane'
+        enlarged ? 'absolute inset-0 bottom-[var(--kw-tail-h,0px)] z-30 kw-pane' : sheet ? 'pnl-sheet absolute z-[45] overflow-hidden' : 'relative shrink-0 h-full kw-pane'
       } flex flex-col animate-in slide-in-from-right duration-200 transition-[transform,opacity] ease-out motion-reduce:transition-none motion-reduce:animate-none ${closing ? 'translate-x-4 opacity-0' : ''}`}
     >
       {!enlarged && !sheet && (
