@@ -238,7 +238,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const away = elsewhere ? (
     <div
       data-needs-elsewhere={elsewhere.kwantId}
-      className="max-w-4xl mx-auto mb-2 flex items-center gap-2 min-w-0 rounded-lg border border-hairline bg-surface-main px-2.5 py-1.5"
+      className="max-w-chat mx-auto mb-2 flex items-center gap-2 min-w-0 rounded-lg border border-hairline bg-surface-main px-2.5 py-1.5"
     >
       {/* The line names the bot; the face is decoration, so a screen reader reads the name once */}
       <span aria-hidden="true" className="shrink-0 inline-flex">
@@ -439,7 +439,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
         onBlur={(e) => {
           if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false;
         }}
-        className={`${leaving ? 'kw-needs-leave' : 'kw-pin-enter'} max-w-4xl mx-auto mb-2 rounded-xl border border-warn/35 bg-surface-main px-3 py-2.5 kw-focus ${
+        className={`${leaving ? 'kw-needs-leave' : 'kw-pin-enter'} max-w-chat mx-auto mb-2 rounded-xl border border-warn/35 bg-surface-main px-3 py-2.5 kw-focus ${
           phone ? 'max-h-[45vh]' : 'max-h-[240px]'
         } overflow-y-auto ${stacked ? '' : 'grid grid-cols-[1fr_auto] gap-x-4'}`}
         style={{ backgroundImage: 'linear-gradient(rgb(252 211 77 / 0.06), rgb(252 211 77 / 0.06))' }}

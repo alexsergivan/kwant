@@ -129,7 +129,9 @@ test('a table that fits has no fade, and its wrapper looks as before', async () 
     [...sc.classList].sort(),
     ['bg-zinc-900/60', 'border', 'border-zinc-700/60', 'overflow-x-auto', 'rounded-xl', 'shadow-[var(--kws-shadow)]'].sort(),
   );
-  assert.equal(sc.parentElement.className, 'relative my-3.5', 'the same 14 px gap above and below');
+  assert.equal(sc.parentElement.className, 'relative');
+  // chat-column-760: the 14 px gap moved one level out, onto the kw-wide wrapper that lets a wide table grow
+  assert.equal(sc.parentElement.parentElement.className, 'kw-wide my-3.5', 'the same 14 px gap above and below');
   assert.equal(sc.querySelector('table').className, 'w-full text-start border-collapse text-meta font-sans');
 });
 
