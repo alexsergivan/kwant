@@ -1063,6 +1063,7 @@ fn kwant_of(e: &RuntimeEvent) -> Option<String> {
             Some(kwant_id.clone())
         }
         RuntimeEvent::QuestionUpdated { question: v } | RuntimeEvent::HumanStepUpdated { step: v } => v["kwant_id"].as_str().map(str::to_string),
+        RuntimeEvent::ApprovalWaiting { kwant_id, .. } => Some(kwant_id.clone()),
         RuntimeEvent::Scoped { tag, event } => match event.as_ref() {
             RuntimeEvent::Activity { .. } | RuntimeEvent::ApprovalRequired { .. } | RuntimeEvent::ApprovalWithdrawn { .. } => Some(tag.kwant_id.clone()),
             _ => None,

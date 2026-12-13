@@ -8,6 +8,7 @@ import { DoneMarker } from './DoneMarker';
 import { ranOnWords } from '../modelUsage';
 import type { ReplyDone } from '../replyDone';
 import { detailsLabel, type ReplyOutcome } from '../replyOutcome';
+import { useMoreDetail } from '../moreDetail';
 
 export interface ReplyFacts {
   /** "Claude · Opus 5.5": the engine and model the reply ran on. */
@@ -95,7 +96,9 @@ const hasContent = (n: React.ReactNode) => React.Children.toArray(n).length > 0;
 
 /** A bot reply's header: one line, "Name · [Done] · 3:42 PM · Details", and a Details toggle holding the rest in words. */
 export const ReplyMeta: React.FC<ReplyMetaProps> = ({ name, at, avatar, ranOn, account, effort, tokens, cost, failed = false, outcome, openRequest, note, route, done, handoff, now, sentToTelegram = false, tag, children }) => {
-  const [open, setOpen] = useState(false);
+  // new-look-composer C1: Settings › Appearance › Show more detail opens Details by default; a click still wins.
+  const more = useMoreDetail();
+  const [open, setOpen] = useState(more);
   useEffect(() => {
     if (openRequest) setOpen(true);
   }, [openRequest]);

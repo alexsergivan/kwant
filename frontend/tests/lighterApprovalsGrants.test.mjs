@@ -1,0 +1,281 @@
+// Lighter approvals, parts 2 and 3 (Oleks, 2026-12-05; plan: autonomy/lighter-approvals/plan.md; API: juno-impl.md
+// "## Grant API (sent to Pixel)", draft #1712). Part 2: a card that names its risk (`details.always_allow`) offers "Always allow for <bot>", saved
+// bot-wide for that one kind of step, and the bot's settings list it by what it allows. Part 3: a card the bot carried
+// on past (`waiting` plus `expires_at`, or the live ApprovalWaiting event) becomes a compact "Waiting for your OK" row
+// with Allow / Don't. Every new path sits behind "field present": an older server keeps today's cards.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadBundled } from './bundle.mjs';
+
+globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
+
+const m = await loadBundled(`
+  import React from 'react';
+  import { renderToStaticMarkup } from 'react-dom/server.browser';
+  import { ModernApprovalCard } from './src/components/ModernApprovalCard';
+  import { AlwaysAllowedList } from './src/components/ApprovalsSetting';
+  export { grantOf, shortGrantLabel } from './src/components/ModernApprovalCard';
+  export { untilClock } from './src/clock';
+  export * from './src/alwaysAllowed';
+  export { approvalFromAway, upsertApproval, markApprovalWaiting, lateAnswerText } from './src/approvals';
+  export { affectsAway } from './src/away';
+  export const card = (approval, p = {}) => renderToStaticMarkup(React.createElement(ModernApprovalCard, { approval, onResolve: () => {}, phone: false, ...p }));
+  export const list = (rows) => renderToStaticMarkup(React.createElement(AlwaysAllowedList, { kwantId: 'k1', kwantName: 'Mia', initial: rows, now: Date.parse('2026-12-05T12:00:00Z') }));
+`);
+
+const text = (html) => html.replace(/<\/?code[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+
+// Juno's final shape (risk_key.rs): {kind, value, label}; the label already says "in every chat".
+const host = { kind: 'host', value: 'api.brightsky.dev', label: 'api.brightsky.dev in every chat' };
+const prog = { kind: 'program', value: 'docker ps', label: '`docker ps` in every chat' };
+const app = { kind: 'app_tool', value: 'mcp__github__create_issue', label: 'mcp__github__create_issue in every chat' };
+const bashCard = (extra = {}) => ({
+  id: 'ap1',
+  tool_name: 'Bash',
+  details: { source: 'claude_builtin', tool: 'Bash', kwant_name: 'Mia', input: { command: 'curl https://api.brightsky.dev/weather' }, ...extra },
+});
+
+// ---- Part 2: the card ---------------------------------------------------------------------------
+
+test('grantOf reads the card’s always_allow and ignores anything it can’t name', () => {
+  assert.deepEqual(m.grantOf(bashCard({ always_allow: host })), host);
+  for (const g of [prog, app]) assert.deepEqual(m.grantOf(bashCard({ always_allow: g })), g);
+  assert.deepEqual(m.grantOf(bashCard({ always_allow: { kind: 'host', value: 'a.dev' } })), { kind: 'host', value: 'a.dev', label: 'a.dev in every chat' }, 'no label: ours');
+  for (const bad of [null, 'x', { ...host, kind: 'tool' }, { ...host, kind: 'path' }, { ...host, value: '' }, { ...host, value: 3 }, { kind: 'host', target: '', label: 'x' }])
+    assert.equal(m.grantOf(bashCard({ always_allow: bad })), null, JSON.stringify(bad));
+  assert.equal(m.grantOf(bashCard()), null);
+});
+
+// Rigel B2: contract.md and #1712 send `details.grant {kind, target, label}` and `grant_saved {kind, target, label}`, never always_allow.
+const g1712 = { kind: 'host', target: 'api.brightsky.dev', label: 'going online to api.brightsky.dev' };
+test('the #1712 shape: details.grant {kind, target} gives the card its Always allow line and button, and grant_saved.target its toast (Rigel B2)', () => {
+  assert.deepEqual(m.grantOf(bashCard({ grant: g1712 })), { kind: 'host', value: 'api.brightsky.dev', label: 'going online to api.brightsky.dev' });
+  assert.deepEqual(m.grantOf(bashCard({ grant: { kind: 'program', target: 'docker ps', label: 'running `docker ps`' } }))?.value, 'docker ps');
+  assert.equal(m.grantOf(bashCard({ grant: { kind: 'host', value: 'a.dev' } }))?.value, 'a.dev', 'value still read as a fallback');
+  assert.equal(m.grantOf(bashCard({ grant: { kind: 'nope', target: 'a.dev' } })), null);
+  assert.equal(m.grantOf(bashCard({ grant: g1712, always_allow: prog }))?.kind, 'host', 'details.grant wins');
+  const html = m.card(bashCard({ grant: g1712 }), { botName: 'Mia' });
+  const t = text(html);
+  assert.match(t, /Always allow: Mia won’t ask again before going online to api\.brightsky\.dev\./);
+  assert.match(html, /data-approval-always-bot=""/);
+  assert.match(html, /aria-label="Always allow for Mia"/);
+  assert.doesNotMatch(t, /Always this session/);
+  const said = 'Mia won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in Mia’s settings.';
+  assert.equal(m.lateAnswerText({ ok: true, grant_saved: g1712 }, 'Mia'), said);
+  assert.equal(m.lateAnswerText({ ok: true, grant_saved: { kind: 'program', target: 'docker ps', label: 'running `docker ps`' } }, 'Mia'), 'Mia won’t ask again before running docker ps, in any chat or routine. You can take it back in Mia’s settings.');
+  assert.equal(m.lateAnswerText({ ok: true }, 'Mia', m.grantOf(bashCard({ grant: g1712 }))), said, 'no grant_saved: the card-built toast');
+  // List rows (contract item 6): {id, kind, target, label}.
+  const rows = m.parseAlwaysAllowed([{ id: 'bot:host:api.brightsky.dev', scope: 'bot', kind: 'host', target: 'api.brightsky.dev', label: 'going online to api.brightsky.dev', tool_name: 'WebFetch', conversation: null, conversation_kind: 'bot', conversation_label: 'every chat', created_at: '2026-12-05T11:00:00Z' }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].value, 'api.brightsky.dev');
+});
+
+test('the card says what a grant allows in words, never the server’s "in every chat" twice, and a command in mono', () => {
+  const t = (g) => text(m.card(bashCard({ always_allow: g })));
+  assert.match(t(prog), /Always allow: Mia won’t ask again before running docker ps\./);
+  assert.match(t(app), /Always allow: Mia won’t ask again before opening an issue on GitHub\./);
+  for (const g of [host, prog, app]) {
+    assert.doesNotMatch(t(g), /in every chat/, 'the label’s scope is ours: "in any chat or routine"');
+    assert.doesNotMatch(t(g), /`/, 'no literal backticks');
+  }
+  const html = m.card(bashCard({ always_allow: prog }));
+  assert.match(html, /<code class="[^"]*\bfont-mono\b[^"]*">docker ps<\/code>/);
+  assert.match(html, /title="Mia won’t ask again before running docker ps, in any chat or routine\."/);
+});
+
+test('the period sits right after the mono chip: no space, no text node, no right padding between (Mira, 5abed499 fix 1)', () => {
+  const line = (g) => m.card(bashCard({ always_allow: g })).match(/<p[^>]*data-approval-always-line[^>]*>([\s\S]*?)<\/p>/)[1];
+  const p = line(prog);
+  assert.match(p, /<span class="whitespace-nowrap" data-grant-end=""><code class="[^"]*">docker ps<\/code>\.<\/span>$/, 'chip and period are one unbreakable unit, period last');
+  const chip = p.match(/<code class="([^"]*)">docker ps/)[1].split(' ');
+  assert.ok(!chip.includes('px-1') && !chip.includes('pr-1'), `no full right padding before the period: ${chip}`);
+  assert.doesNotMatch(p, /<\/code>\s+\./);
+  // Words end with the period in the same text: "on GitHub." and the host.
+  assert.match(line(app), /opening an issue on GitHub\.$/);
+  assert.match(line(host), /going online to api\.brightsky\.dev\.$/);
+});
+
+test('a card with a grant offers "Always allow for <bot>" and says what it lets the bot do, in words a phone can see', () => {
+  const html = m.card(bashCard({ always_allow: host }));
+  const t = text(html);
+  assert.match(t, /Always allow for Mia/);
+  assert.doesNotMatch(t, /Always this session/);
+  assert.match(html, /data-approval-always-bot=""/);
+  assert.match(html, /title="Mia won’t ask again before going online to api\.brightsky\.dev, in any chat or routine\."/);
+  assert.match(html, /data-approval-always-line=""/);
+  assert.match(t, /Always allow: Mia won’t ask again before going online to api\.brightsky\.dev\./);
+});
+
+test('a grant brings "Always allow for <bot>" to a command on your computer too (the server saves it now)', () => {
+  const shell = { id: 'ap2', tool_name: 'execute_shell', details: { source: 'local_shell', kwant_name: 'Mia', arguments: { command: 'ffmpeg -i a.mp4 b.gif' }, always_allow: { kind: 'program', value: 'ffmpeg', label: '`ffmpeg` in every chat' } } };
+  assert.match(text(m.card(shell)), /Always allow for Mia/);
+  const old = { ...shell, details: { ...shell.details, always_allow: undefined } };
+  assert.doesNotMatch(text(m.card(old)), /Always allow/, 'no grant: never remembered, as today');
+});
+
+test('no grant keeps today’s buttons; a payment or an always-ask card never gets one', () => {
+  assert.match(text(m.card(bashCard())), /Always this session/);
+  assert.doesNotMatch(text(m.card(bashCard({ always_allow: host, payment_reason: 'pays $5 on stripe.com' }))), /Always allow/);
+  assert.doesNotMatch(text(m.card(bashCard({ always_allow: host, always_ask: true }))), /Always allow/);
+});
+
+test('a long bot name never breaks the button label, and never pushes the button past the card (Rigel B1)', () => {
+  const name = 'Low content book trending and low competetive idea finder';
+  const html = m.card(bashCard({ always_allow: host, kwant_name: name }));
+  // One line that shortens with an ellipsis; the button may be no wider than its row but keeps its label's width
+  // while that fits, so a short name still sits beside Deny and a long one drops to its own line.
+  assert.match(html, new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\bmin-w-0\\b[^"]*">Always allow for ${name}</span>`));
+  const btn = html.match(/<button[^>]*data-approval-always-bot=""[^>]*>/)?.[0] ?? '';
+  assert.match(btn, /\bmax-w-full\b/);
+  assert.doesNotMatch(btn, /\bmin-w-(0|fit)\b/, 'the automatic minimum (label width, capped at the row) keeps the wrap');
+  assert.match(btn, new RegExp(`aria-label="Always allow for ${name}"`), 'a screen reader hears the whole name');
+});
+
+test('after Always allow, the toast says what the card’s always_allow lets the bot do (the reply has no grant_saved)', () => {
+  const said = 'Mia won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in Mia’s settings.';
+  assert.equal(m.lateAnswerText({ ok: true }, 'Mia', host), said);
+  assert.equal(m.lateAnswerText({ ok: true, resumed: 'new_turn' }, 'Mia', host), 'Allowed. Mia is picking the work back up and won’t ask again before going online to api.brightsky.dev.');
+  assert.equal(m.lateAnswerText({ ok: true }, 'Mia', prog), 'Mia won’t ask again before running docker ps, in any chat or routine. You can take it back in Mia’s settings.');
+  // A server that does send grant_saved still counts, in either shape.
+  assert.equal(m.lateAnswerText({ grant_saved: host }, 'Mia'), said);
+  assert.equal(m.lateAnswerText({ grant_saved: { label: 'going online to api.brightsky.dev' } }, 'Mia'), said);
+  assert.equal(m.lateAnswerText({ ok: true }, 'Mia'), null, 'a plain answer says nothing');
+  assert.equal(m.lateAnswerText({ ok: true }, 'Mia', null), null);
+});
+
+// ---- Part 2: the settings list ------------------------------------------------------------------
+
+// GET /api/kwants/:id/always-allowed (#1712): bot rows have no id; Take back names them by {kind, value}.
+const botRow = { scope: 'bot', kind: 'host', value: 'api.brightsky.dev', label: 'api.brightsky.dev in every chat', tool_name: 'WebFetch',
+  conversation: null, conversation_kind: 'bot', conversation_label: 'every chat', created_at: '2026-12-05T11:00:00Z' };
+const progRow = { ...botRow, kind: 'program', value: 'docker ps', label: '`docker ps` in every chat', tool_name: 'Bash', created_at: '2026-12-05T10:30:00Z' };
+const convRow = { scope: 'conversation', tool_name: 'mcp__github__create_issue', conversation: 't1', conversation_kind: 'thread', conversation_label: 'Weekly report', created_at: '2026-12-05T10:00:00Z' };
+
+test('a per-chat row for an app tool reads in the card’s words, not the raw name (Mira, 5abed499 fix 3)', () => {
+  assert.equal(m.grantName({ tool_name: 'mcp__notion__create_page' }), 'Create a page on Notion');
+  assert.equal(m.grantName({ tool_name: 'mcp__github__create_issue' }), 'Open an issue on GitHub');
+});
+
+test('parseAlwaysAllowed keeps bot-wide rows (no conversation, no id) with their kind and value', () => {
+  const rows = m.parseAlwaysAllowed([botRow, progRow, convRow]);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].scope, 'bot');
+  assert.equal(rows[0].kind, 'host');
+  assert.equal(rows[0].value, 'api.brightsky.dev');
+  assert.equal(rows[1].value, 'docker ps');
+  assert.equal(rows[2].scope, 'conversation');
+  // A bot row it can't name is skipped rather than shown as a bare tool.
+  assert.equal(m.parseAlwaysAllowed([{ ...botRow, value: '' }]).length, 0);
+  // An older server's row (no scope) still reads as a per-conversation one.
+  const old = m.parseAlwaysAllowed([{ tool_name: 'Bash', conversation: 't1', conversation_kind: 'thread', conversation_label: 'X', created_at: '' }]);
+  assert.equal(old[0].scope, 'conversation');
+});
+
+test('the list names a bot-wide grant by what it allows, "in every chat and routine", never the server’s "in every chat" too', () => {
+  const html = m.list(m.parseAlwaysAllowed([botRow, progRow, convRow]));
+  const t = text(html);
+  assert.match(t, /Going online to api\.brightsky\.dev in every chat and routine/);
+  assert.match(t, /Running docker ps in every chat and routine/);
+  assert.match(html, /<code class="[^"]*\bfont-mono\b[^"]*">docker ps<\/code>/);
+  assert.doesNotMatch(t, /in every chat in every|in every chat ·|`/);
+  assert.doesNotMatch(t, /\b(Bash|WebFetch)\b/);
+  assert.match(t, /in Weekly report/, 'an old row reads as today');
+  assert.match(html, /aria-label="Take back: Going online to api\.brightsky\.dev in every chat and routine"/);
+  assert.match(html, /aria-label="Take back: Running docker ps in every chat and routine"/);
+  assert.equal((html.match(/data-always-allowed-row/g) || []).length, 3, 'two bot rows with no id are still two rows');
+});
+
+test('Take back sends {kind, value} for a bot row, the conversation and tool for a per-chat one, {} for all; uses the returned list', async () => {
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ revoked: 1, always_allowed: [convRow] }), { status: 200 }); };
+  try {
+    const left = await m.alwaysAllowedApi.revoke('k1', m.parseAlwaysAllowed([botRow])[0]);
+    assert.deepEqual(left.map((r) => r.tool_name), ['mcp__github__create_issue']);
+    await m.alwaysAllowedApi.revoke('k1', m.parseAlwaysAllowed([convRow])[0]);
+    await m.alwaysAllowedApi.revoke('k1');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(sent, [{ kind: 'host', value: 'api.brightsky.dev' }, { conversation: 't1', tool_name: 'mcp__github__create_issue' }, {}]);
+});
+
+test('a 400 from Take back is said in the server’s words', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'unknown kind' }), { status: 400 });
+  try {
+    await assert.rejects(m.alwaysAllowedApi.revoke('k1', m.parseAlwaysAllowed([botRow])[0]), { message: 'Unknown kind.' });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ---- Part 3: the waiting row --------------------------------------------------------------------
+
+const asked = '2026-12-05T11:00:00Z';
+const expires = '2026-12-06T11:00:00Z';
+
+test('an away row carries expires_at; the live ApprovalWaiting event marks a card waiting', () => {
+  const item = { kind: 'approval', id: 'ap1', kwant_id: 'k1', kwant_name: 'Mia', title: 'Use Bash', summary: '', status: 'waiting', timestamp: asked,
+    link: { thread_id: null, channel_id: null, direct_kwant_id: 'k1' }, tool_name: 'Bash', details: { source: 'claude_builtin', tool: 'Bash', input: { command: 'ls' } }, expires_at: expires };
+  const a = m.approvalFromAway(item);
+  assert.equal(a.waiting, true);
+  assert.equal(a.expires_at, expires);
+  const live = { ...bashCard(), kwant_id: 'k1', link: null };
+  const [w] = m.markApprovalWaiting([live], { id: 'ap1', kwant_id: 'k1', expires_at: expires });
+  assert.equal(w.waiting, true);
+  assert.equal(w.expires_at, expires);
+  assert.deepEqual(m.markApprovalWaiting([live], { id: 'other', expires_at: expires }), [live], 'another card: unchanged');
+  // A refresh that comes without expires_at keeps the one the event gave.
+  const [kept] = m.upsertApproval([w], { ...live, waiting: true });
+  assert.equal(kept.expires_at, expires);
+  assert.equal(m.affectsAway('ApprovalWaiting'), true);
+});
+
+test('a card the bot carried on past is a compact "Waiting for your OK" row with Allow and Skip', () => {
+  const html = m.card({ ...bashCard({ always_allow: host }), waiting: true, asked_at: asked, expires_at: expires });
+  const t = text(html);
+  assert.match(html, /data-approval-waiting-row=""/);
+  assert.match(t, /Waiting for your OK/);
+  assert.match(t, /Mia carried on without this step/);
+  assert.match(t, /Mia wants to run a command/);
+  assert.match(t, /You can answer until /);
+  assert.match(html, /data-approval-allow=""[^>]*>[^]*?Allow</);
+  assert.match(t, /Skip/);
+  assert.match(html, /aria-label="Skip this step"/);
+  assert.doesNotMatch(t, /Don’t/);
+  assert.match(html, /data-approval-waiting-command=""[^>]*>curl https:\/\/api\.brightsky\.dev\/weather</);
+  assert.doesNotMatch(t, /Always allow|Say why|Still open/, 'two answers only');
+  assert.doesNotMatch(html, /#[0-9a-f]{6}/i);
+});
+
+test('a waiting card from an older server (no expires_at) keeps today’s "Still open" card', () => {
+  const t = text(m.card({ ...bashCard(), waiting: true, asked_at: asked }));
+  assert.match(t, /Still open: you can still allow/);
+  assert.doesNotMatch(t, /Waiting for your OK/);
+});
+
+// ---- Mira's copy check (Dec 5) -------------------------------------------------------------------
+
+test('no grant, a payment or an always-ask card: no Always allow line', () => {
+  assert.doesNotMatch(m.card(bashCard()), /data-approval-always-line/);
+  assert.doesNotMatch(m.card(bashCard({ always_allow: host, payment_reason: 'pays $5 on stripe.com' })), /data-approval-always-line/);
+  assert.doesNotMatch(m.card(bashCard({ always_allow: host, always_ask: true })), /data-approval-always-line/);
+});
+
+test('a long host or command in the line is cut in the middle; the title keeps it whole', () => {
+  const long = { kind: 'host', value: 'eu-west-3.storage.weekly-weather-reports.example.com', label: 'eu-west-3.storage.weekly-weather-reports.example.com in every chat' };
+  assert.equal(m.shortGrantLabel(long), 'going online to eu-west-3.stora…rts.example.com');
+  assert.equal(m.shortGrantLabel(host), 'going online to api.brightsky.dev', 'short enough: as written');
+  const html = m.card(bashCard({ always_allow: long }));
+  assert.match(text(html), /Always allow: Mia won’t ask again before going online to eu-west-3\.stora…rts\.example\.com\./);
+  assert.match(html, /title="Mia won’t ask again before going online to eu-west-3\.storage\.weekly-weather-reports\.example\.com, in any chat or routine\."/);
+});
+
+test('the answer-until time says "tomorrow" on the next local day', () => {
+  const now = new Date(2026, 11, 5, 19, 22).getTime();
+  assert.equal(m.untilClock(new Date(2026, 11, 6, 19, 22), now, 'en-GB'), 'tomorrow, 19:22');
+  assert.equal(m.untilClock(new Date(2026, 11, 5, 21, 0), now, 'en-GB'), '21:00');
+  assert.equal(m.untilClock(new Date(2026, 11, 7, 9, 5), now, 'en-GB'), '7 Dec, 09:05');
+  assert.equal(m.untilClock(null, now), null);
+});

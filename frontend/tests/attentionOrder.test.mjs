@@ -120,7 +120,9 @@ test('desktop: many asks add no rows; calm or before the first fetch, the rows r
 test('team header rollup: a line of words under the name (new-look-monitor R2-1); the team button says the same', () => {
   const d = doc(render());
   const r = d.querySelector('[data-team-rollup="t1"]');
-  assert.equal(r.getAttribute('aria-hidden'), 'true', 'the button name carries it');
+  // team-needs-you-lands: "N need you" is its own button (opens the oldest ask); the other words are hidden, the team button names them
+  assert.equal(r.querySelector('[data-rollup-part="needs"]').tagName, 'BUTTON');
+  for (const s of r.querySelectorAll('span[data-rollup-part]')) assert.equal(s.getAttribute('aria-hidden'), 'true', 'the button name carries it');
   assert.match(r.getAttribute('title'), /^2 need you · 1 stuck · 1 finished/);
   assert.match(r.textContent, /^2 need you ·1 stuck ·1 finished/, 'each part a nowrap span ending in its own " ·" (B2b, Rigel N5)');
   assert.doesNotMatch(r.lastElementChild.textContent, /·/, 'the last part has no dot after it');
