@@ -849,8 +849,13 @@ async fn a_git_repo_link_is_copied_linked_read_only_and_removed_with_only_its_co
 
     // The team's turns get it (Claude Code's --add-dir comes from this list); a drawing reads it
     assert_eq!(w.turn_dirs().await, vec![copy.clone()]);
+    let ended = linked::refreshes_ended(space.as_str(), &w.key);
     let (status, _) = w.press().await;
     assert_eq!(status, StatusCode::ACCEPTED);
+    // A Redraw of a drawn map fetches its repo copies again in the background and swaps each in
+    // (project-map-copy-refresh): between the swap's two renames the copy isn't there, so nothing
+    // below reads it until that refresh has ended (#2036)
+    refreshed(&w, ended + 1).await;
     let thread = w.thread();
     assert_eq!(draw::peek(&thread).unwrap().linked, vec![("indicators".to_string(), copy.clone())]);
     let mut args = map_args(json!([{"from": "app", "to": "sums", "kind": "calls"}]));
