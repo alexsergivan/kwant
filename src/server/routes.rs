@@ -2537,6 +2537,26 @@ pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
 }
 
+/// df3a + #1784: a stage turn's "[Framework step]" text, and (for a turn with tools) its plan lock
+/// held under `turn_id` before the turn's permission session exists. Its own fn, called boxed, so
+/// these awaits stay out of `run_kwant_turn_inner`'s future.
+async fn stage_step_and_lock(
+    scope: &TurnScope,
+    target_kwant: &Kwant,
+    stage_message: Option<&Message>,
+    asks_change: bool,
+    with_tools: bool,
+    turn_id: &str,
+) -> String {
+    let step = super::stage_engine::before_turn(scope, target_kwant, stage_message, asks_change).await;
+    if with_tools {
+        if let Some(lock) = super::stage_engine::code_lock(scope).await {
+            super::plan_lock::hold(turn_id, lock);
+        }
+    }
+    step
+}
+
 /// df3a: whether the person's message `m` asks for a change (a fix, an addition): the turn's
 /// carried plan when it has one, else the message's own words. Not gated on a git folder, unlike
 /// the delivery plan: the stage engine only records the steps.
@@ -3577,15 +3597,12 @@ async fn run_kwant_turn_inner(
         // the person, kwant itself refuses this turn's code edits and commits (claude asks kwant
         // about each call; `finish_turn` drops the lock). #1784: both happen before the turn's
         // permission session exists, so no call is ever asked about before its lock is held
+        // Boxed, in its own fn (#2005): inline, its awaits grew this turn's future past the test
+        // thread's stack
         let stage_step = if opts.stage_turn() {
             let asks_change = stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m));
-            let step = super::stage_engine::before_turn(scope, target_kwant, stage_message.as_ref(), asks_change).await;
-            if !opts.no_tools {
-                if let Some(lock) = super::stage_engine::code_lock(scope).await {
-                    super::plan_lock::hold(&tag.turn_id, lock);
-                }
-            }
-            Some(step)
+            let with_tools = !opts.no_tools;
+            Some(Box::pin(stage_step_and_lock(scope, target_kwant, stage_message.as_ref(), asks_change, with_tools, &tag.turn_id)).await)
         } else {
             None
         };
