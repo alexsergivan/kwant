@@ -2537,26 +2537,52 @@ pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
 }
 
-/// [`stage_step_and_lock`], boxed here with a named type and never inlined (#2005): a debug build
-/// makes the future (and `Box::pin`'s by-value copy of it) in the calling fn's stack frame, so
-/// boxing it inside `run_kwant_turn_inner` still grew that frame past the test thread's stack,
-/// where a keep-going turn runs nested in another turn. Here those copies live in this short
-/// frame, gone before the future is polled, and the caller holds only the box.
+/// [`turn_start_boxed`]'s future: the stage step's text and the permission session.
+type TurnStart<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = (Option<String>, Option<(crate::mcp::McpTurnContext, String)>)> + Send + 'a>>;
+
+/// A turn's claude permission session ([`super::mcp_runtime::prepare_turn_with_opts`], none for a
+/// no-tools turn) and, first, for a stage turn (`stage`: its person's message and whether it asks
+/// for a change), its "[Framework step]" text and plan lock ([`stage_step_and_lock`]), so the lock
+/// is held before the session exists (#1784). A turn with no session drops the lock here.
+///
+/// One boxed future, built in this non-inlined fn and awaited once where `run_kwant_turn_inner`
+/// already awaited the session (#2005): a second await there kept that fn's locals alive across it
+/// (`self_scope`, `card_opts`…), which grew its future, copied at every nested turn, past the test
+/// thread's stack in keep_going_test and team_stop_test.
 #[inline(never)]
-fn stage_step_and_lock_boxed<'a>(
+#[allow(clippy::too_many_arguments)]
+fn turn_start_boxed<'a>(
     scope: &'a TurnScope,
     target_kwant: &'a Kwant,
-    stage_message: Option<&'a Message>,
-    asks_change: bool,
+    stage: Option<(Option<&'a Message>, bool)>,
     with_tools: bool,
     turn_id: &'a str,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>> {
-    Box::pin(stage_step_and_lock(scope, target_kwant, stage_message, asks_change, with_tools, turn_id))
+    cwd: Option<std::path::PathBuf>,
+    self_scope: Option<super::continuity::SelfScope>,
+    card_opts: super::mcp_runtime::TurnApprovalOpts,
+) -> TurnStart<'a> {
+    Box::pin(async move {
+        let step = match stage {
+            Some((message, asks_change)) => Some(stage_step_and_lock(scope, target_kwant, message, asks_change, with_tools, turn_id).await),
+            None => None,
+        };
+        // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): its future
+        // (now with the chat's media sink) is large
+        let mcp_turn = if with_tools {
+            Box::pin(super::mcp_runtime::prepare_turn_with_opts(&scope.state, target_kwant, Some(turn_id.to_string()), cwd, self_scope, card_opts)).await
+        } else {
+            None
+        };
+        // No permission session to end the turn and drop the lock: drop it here
+        if mcp_turn.is_none() {
+            super::plan_lock::release(turn_id);
+        }
+        (step, mcp_turn)
+    })
 }
 
 /// df3a + #1784: a stage turn's "[Framework step]" text, and (for a turn with tools) its plan lock
-/// held under `turn_id` before the turn's permission session exists. Called through
-/// [`stage_step_and_lock_boxed`], so these awaits stay out of `run_kwant_turn_inner`'s future.
+/// held under `turn_id` before the turn's permission session exists ([`turn_start_boxed`]).
 async fn stage_step_and_lock(
     scope: &TurnScope,
     target_kwant: &Kwant,
@@ -3613,35 +3639,13 @@ async fn run_kwant_turn_inner(
         // "[Framework step]" block goes after the skills, below). #1782: while the plan waits for
         // the person, kwant itself refuses this turn's code edits and commits (claude asks kwant
         // about each call; `finish_turn` drops the lock). #1784: both happen before the turn's
-        // permission session exists, so no call is ever asked about before its lock is held
-        // Boxed in its own non-inlined fn (#2005): inline, or boxed here, its future grew this
-        // turn's stack frame past the test thread's stack
-        let stage_step = if opts.stage_turn() {
-            let asks_change = stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m));
-            let with_tools = !opts.no_tools;
-            Some(stage_step_and_lock_boxed(scope, target_kwant, stage_message.as_ref(), asks_change, with_tools, &tag.turn_id).await)
-        } else {
-            None
-        };
-        // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): inline, its
-        // future (now with the chat's media sink) grew this turn's past the test thread's stack
-        let mcp_turn = if opts.no_tools {
-            None
-        } else {
-            Box::pin(super::mcp_runtime::prepare_turn_with_opts(
-                state,
-                target_kwant,
-                Some(tag.turn_id.clone()),
-                workspace_dir.clone(),
-                self_scope,
-                card_opts,
-            ))
-            .await
-        };
-        // No permission session to end the turn and drop the lock: drop it here
-        if mcp_turn.is_none() {
-            super::plan_lock::release(&tag.turn_id);
-        }
+        // permission session exists, so no call is ever asked about before its lock is held. One
+        // await with the session (#2005): see `turn_start_boxed`
+        let stage = opts
+            .stage_turn()
+            .then(|| (stage_message.as_ref(), stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m))));
+        let (stage_step, mcp_turn) =
+            turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
             if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
                 session.linked = linked_dirs.clone();
