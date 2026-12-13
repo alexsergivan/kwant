@@ -19,10 +19,10 @@
 //!   only a space a move import made and only while nothing has happened in it since.
 #![allow(clippy::result_large_err)]
 
-use super::AppState;
+use super::{move_seal, AppState};
 use crate::db::space_move::{
-    plan_ids, Counts, FolderLeft, IdPlan, LeftBehind, MoveInError, MovedTo, NewMovedSpace, RowMap, MOVED_TABLES, MOVE_FORMAT,
-    MOVE_FORMAT_PREFIX, MOVE_FORMAT_VERSION,
+    plan_ids, Counts, FolderLeft, IdPlan, KeyName, LeftBehind, MoveInError, MovedTo, NewMovedSpace, RowMap, SealedKeys, MOVED_TABLES,
+    MOVE_FORMAT, MOVE_FORMAT_PREFIX, MOVE_FORMAT_VERSION,
 };
 use crate::db::spaces::{space_data_dir, SpaceId};
 use crate::db::DbError;
@@ -98,8 +98,21 @@ fn is_local(headers: &HeaderMap, peer: &Option<ConnectInfo<SocketAddr>>) -> bool
     super::auth::is_local(headers, peer.as_ref().map(|c| c.0.ip()))
 }
 
-/// The refusal anything new in a moved space gets: it runs on `to` now.
+/// The refusal anything new in a moved space gets: it runs on `to` now. While a move job holds
+/// the space (away P1b) it is `space_moving` instead: it takes messages again when the job ends.
 pub fn moved_refusal(to: &MovedTo) -> Response {
+    if to.is_moving() {
+        let server = super::space_move_relay::server_name(&to.server_url);
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!("This space is moving to {server}. It can take messages again when the move is done, or here if it stops."),
+                "code": "space_moving",
+                "moving_to": to.server_url,
+            })),
+        )
+            .into_response();
+    }
     (
         StatusCode::CONFLICT,
         Json(json!({
@@ -301,8 +314,8 @@ fn rows_jsonl(rows: &BTreeMap<String, Vec<RowMap>>) -> Result<Vec<(String, Vec<u
     Ok(out)
 }
 
-/// Sends what a zip writer writes to the response in 64 KB chunks.
-struct ChanWriter {
+/// Sends what a zip writer writes to the response (or a request body) in 64 KB chunks.
+pub(super) struct ChanWriter {
     tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
     buf: Vec<u8>,
 }
@@ -310,6 +323,10 @@ struct ChanWriter {
 const CHUNK: usize = 64 * 1024;
 
 impl ChanWriter {
+    pub(super) fn new(tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>) -> Self {
+        Self { tx, buf: Vec::with_capacity(CHUNK) }
+    }
+
     fn send(&mut self) -> std::io::Result<()> {
         if self.buf.is_empty() {
             return Ok(());
@@ -333,8 +350,44 @@ impl Write for ChanWriter {
     }
 }
 
-/// Writes the archive: `move.json`, the rows, then the files.
-fn write_archive<W: Write>(w: W, header: &[u8], rows: Vec<(String, Vec<u8>)>, files: Vec<FileEntry>) -> zip::result::ZipResult<W> {
+/// How far an archive being written got (away P1b's move job shows it): the rows are handed to
+/// the zip writer, and how many uncompressed file bytes followed.
+#[derive(Debug, Default)]
+pub struct Progress {
+    pub rows_sent: std::sync::atomic::AtomicBool,
+    pub files_done_bytes: std::sync::atomic::AtomicU64,
+}
+
+/// Counts what passes through into [`Progress::files_done_bytes`].
+struct Counted<'a, W: Write> {
+    inner: &'a mut W,
+    progress: Option<&'a Progress>,
+}
+
+impl<W: Write> Write for Counted<'_, W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(b)?;
+        if let Some(p) = self.progress {
+            p.files_done_bytes.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Writes the archive: `move.json`, the rows, the sealed keys when the move carries them
+/// (away P1c), then the files. Without `sealed` it is byte for byte the plain move's.
+pub(super) fn write_archive<W: Write>(
+    w: W,
+    header: &[u8],
+    rows: Vec<(String, Vec<u8>)>,
+    sealed: Option<&[u8]>,
+    files: Vec<FileEntry>,
+    progress: Option<&Progress>,
+) -> zip::result::ZipResult<W> {
     let mut z = zip::ZipWriter::new_stream(w);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     z.start_file("move.json", opts)?;
@@ -343,15 +396,23 @@ fn write_archive<W: Write>(w: W, header: &[u8], rows: Vec<(String, Vec<u8>)>, fi
         z.start_file(name, opts)?;
         z.write_all(&bytes)?;
     }
+    if let Some(sealed) = sealed {
+        z.start_file(move_seal::SEALED_ENTRY, opts)?;
+        z.write_all(sealed)?;
+    }
+    if let Some(p) = progress {
+        p.rows_sent.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     for f in files {
         z.start_file(f.name, opts)?;
+        let mut out = Counted { inner: &mut z, progress };
         match f.replacement {
-            Some(b) => z.write_all(&b)?,
+            Some(b) => out.write_all(&b)?,
             None => {
                 // Exactly the size counted: a file that grew since is cut there, one that shrank
                 // counts short on the other end, and the move stops at finish
                 let file = std::fs::File::open(&f.path)?;
-                std::io::copy(&mut file.take(f.size), &mut z)?;
+                std::io::copy(&mut file.take(f.size), &mut out)?;
             }
         }
     }
@@ -395,7 +456,7 @@ pub async fn archive(
     let (rows, files) = (built.rows, built.files);
     tokio::task::spawn_blocking(move || {
         let err_tx = tx.clone();
-        let res = write_archive(ChanWriter { tx, buf: Vec::with_capacity(CHUNK) }, &header, rows, files).and_then(|mut w| Ok(w.flush()?));
+        let res = write_archive(ChanWriter::new(tx), &header, rows, None, files, None).and_then(|mut w| Ok(w.flush()?));
         if let Err(e) = res {
             let _ = err_tx.blocking_send(Err(std::io::Error::other(e.to_string())));
         }
@@ -412,18 +473,43 @@ pub async fn archive(
     resp
 }
 
-struct Built {
-    header: Header,
-    rows: Vec<(String, Vec<u8>)>,
-    files: Vec<FileEntry>,
+pub(super) struct Built {
+    pub header: Header,
+    pub rows: Vec<(String, Vec<u8>)>,
+    pub files: Vec<FileEntry>,
 }
 
-async fn build(state: &AppState, space: &SpaceId, name: String, icon: String, color: Option<String>) -> Result<Built, Response> {
+/// The archive's header, rows and files, ready to write. Writes nothing itself.
+pub(super) async fn build(state: &AppState, space: &SpaceId, name: String, icon: String, color: Option<String>) -> Result<Built, Response> {
+    let (header, rows, walk) = gather(state, space, name, icon, color, true).await?;
+    let jsonl = match tokio::task::spawn_blocking(move || rows_jsonl(&rows)).await {
+        Ok(Ok(j)) => j,
+        Ok(Err(limit)) => return Err(too_big(limit, "A space's chats and settings")),
+        Err(e) => return Err(internal(e)),
+    };
+    Ok(Built { header, rows: jsonl, files: walk.entries })
+}
+
+/// `move.json` as an archive made now would carry it, for the move preview (away P1b). Files are
+/// walked without the scrub, so `file_bytes` can be a little over the real archive's.
+pub(super) async fn preview_header(state: &AppState, space: &SpaceId, name: String, icon: String, color: Option<String>) -> Result<Header, Response> {
+    Ok(gather(state, space, name, icon, color, false).await?.0)
+}
+
+/// The header, the rows and the file walk of the space; `scrub` as in [`walk_files`].
+async fn gather(
+    state: &AppState,
+    space: &SpaceId,
+    name: String,
+    icon: String,
+    color: Option<String>,
+    scrub: bool,
+) -> Result<(Header, BTreeMap<String, Vec<RowMap>>, FileWalk), Response> {
     let (rows, _removed) = state.db.move_rows(space).await.map_err(internal)?;
     let bots: Vec<String> =
         rows.get("kwants").map(Vec::as_slice).unwrap_or_default().iter().filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string)).collect();
     let roots = file_roots(&state.config.data_dir, space, &bots);
-    let walk = match tokio::task::spawn_blocking(move || walk_files(&roots, true)).await {
+    let walk = match tokio::task::spawn_blocking(move || walk_files(&roots, scrub)).await {
         Ok(Ok(w)) => w,
         Ok(Err((limit, "files"))) => {
             return Err((
@@ -446,12 +532,7 @@ async fn build(state: &AppState, space: &SpaceId, name: String, icon: String, co
         counts: counts_of(&rows, &walk),
         left_behind: left,
     };
-    let jsonl = match tokio::task::spawn_blocking(move || rows_jsonl(&rows)).await {
-        Ok(Ok(j)) => j,
-        Ok(Err(limit)) => return Err(too_big(limit, "A space's chats and settings")),
-        Err(e) => return Err(internal(e)),
-    };
-    Ok(Built { header, rows: jsonl, files: walk.entries })
+    Ok((header, rows, walk))
 }
 
 // --- Bringing a space in --------------------------------------------------------------------
@@ -484,7 +565,7 @@ async fn save_upload(headers: &HeaderMap, body: Body, path: &FsPath, limit: u64)
 }
 
 /// Numeric `major.minor.patch`, anything after a `-` or `+` ignored.
-fn version_tuple(v: &str) -> Option<(u64, u64, u64)> {
+pub(super) fn version_tuple(v: &str) -> Option<(u64, u64, u64)> {
     let core = v.trim().trim_start_matches('v').split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     Some((parts.next()??, parts.next().flatten().unwrap_or(0), parts.next().flatten().unwrap_or(0)))
@@ -496,13 +577,19 @@ enum ReadError {
     TooBig(u64, &'static str),
 }
 
-/// What an archive holds, read from the saved upload: its header and rows. Files come later,
-/// once the new ids are known.
-fn read_archive(path: &FsPath) -> Result<(Header, BTreeMap<String, Vec<RowMap>>), ReadError> {
+/// The sealed keys part of an archive (away P1c): absent, a box, or something that isn't one.
+type SealedPart = Option<Result<move_seal::Envelope, ()>>;
+
+/// An archive as read: header, rows by table, sealed keys part.
+type ReadArchive = (Header, BTreeMap<String, Vec<RowMap>>, SealedPart);
+
+/// What an archive holds, read from the saved upload: its header, rows and sealed keys part.
+/// Files come later, once the new ids are known.
+fn read_archive(path: &FsPath) -> Result<ReadArchive, ReadError> {
     let bad = |m: &str| ReadError::Bad(m.to_string());
     let file = std::fs::File::open(path).map_err(|_| bad("the upload couldn't be read back"))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|_| bad("it isn't a zip"))?;
-    if zip.len() > MAX_FILES + MOVED_TABLES.len() + 1 {
+    if zip.len() > MAX_FILES + MOVED_TABLES.len() + 2 {
         return Err(ReadError::TooBig(MAX_FILES as u64, "files"));
     }
     let raw = {
@@ -549,7 +636,16 @@ fn read_archive(path: &FsPath) -> Result<(Header, BTreeMap<String, Vec<RowMap>>)
         }
         rows.insert(table.to_string(), list);
     }
-    Ok((header, rows))
+    // A part that can't be read refuses the keys only, never the move
+    let sealed = zip.by_name(move_seal::SEALED_ENTRY).ok().map(|entry| {
+        let mut buf = Vec::new();
+        entry.take(move_seal::MAX_SEALED_BYTES + 1).read_to_end(&mut buf).map_err(|_| ())?;
+        if buf.len() as u64 > move_seal::MAX_SEALED_BYTES {
+            return Err(());
+        }
+        serde_json::from_slice::<move_seal::Envelope>(&buf).map_err(|_| ())
+    });
+    Ok((header, rows, sealed))
 }
 
 /// Where a zip's `files/…` entry goes in the new space's folder, under the new bot ids.
@@ -659,6 +755,30 @@ impl Drop for Cleanup {
     }
 }
 
+/// A `move-in-*.zip` upload older than this in `<data_dir>/tmp` belongs to an import that was cut off
+/// (`kill -9`, an OOM kill, a power cut) before its [`Cleanup`] ran. A running upload is never this old:
+/// its file's mtime moves with every chunk written.
+const MOVE_IN_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes the `move-in-*.zip` files in `tmp_dir` older than [`MOVE_IN_ORPHAN_AGE`], so a move cut off
+/// mid-upload doesn't leave up to [`MAX_ARCHIVE_BYTES`] behind for good. Every error is ignored and
+/// nothing else in the folder is touched.
+async fn sweep_move_in_tmp(tmp_dir: &FsPath) {
+    let Ok(mut entries) = tokio::fs::read_dir(tmp_dir).await else { return };
+    let cutoff = std::time::SystemTime::now() - MOVE_IN_ORPHAN_AGE;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !(name.starts_with("move-in-") && name.ends_with(".zip")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata().await else { continue };
+        if meta.is_file() && meta.modified().is_ok_and(|m| m < cutoff) {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
 /// The counts of a space as this kwant holds it: rows from its database, files from its disk.
 pub async fn local_counts(state: &AppState, space: &SpaceId) -> Result<Counts, DbError> {
     let mut c = state.db.move_counts(space).await?;
@@ -676,13 +796,14 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
     if let Err(e) = tokio::fs::create_dir_all(&tmp_dir).await {
         return internal(e);
     }
+    sweep_move_in_tmp(&tmp_dir).await;
     let upload = tmp_dir.join(format!("move-in-{}.zip", uuid::Uuid::new_v4().simple()));
     let _upload_cleanup = Cleanup(Some(upload.clone()));
     if let Err(r) = save_upload(&headers, body, &upload, MAX_ARCHIVE_BYTES).await {
         return r;
     }
     let read_path = upload.clone();
-    let (header, rows) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
+    let (header, rows, sealed) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return read_error(e),
         Err(e) => return internal(e),
@@ -733,11 +854,16 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         exported_at: header.exported_at.clone(),
         counts: header.counts,
     };
-    match state.db.import_moved_space(&new, &rows, &plan).await {
-        Ok(()) => {}
+    let mut keys = open_sealed(&state, sealed, &header);
+    let not_written = match state.db.import_moved_space_with_keys(&new, &rows, &plan, keys.opened.as_ref()).await {
+        Ok(why) => why,
         Err(MoveInError::NameClash) => return name_clash(&name),
         Err(MoveInError::BadArchive(m)) => return bad_archive(m),
         Err(MoveInError::Db(e)) => return internal(e),
+    };
+    if let Some(why) = not_written {
+        tracing::warn!(space = %plan.space.as_str(), why, "the sealed keys weren't written");
+        keys.refuse("keys_not_written", "they couldn't be saved here, so none of them was");
     }
     if staging.exists() {
         if let Err(e) = std::fs::create_dir_all(final_dir.parent().unwrap_or(&state.config.data_dir)).and_then(|_| std::fs::rename(&staging, &final_dir)) {
@@ -751,8 +877,90 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         Ok(c) => c,
         Err(e) => return internal(e),
     };
-    tracing::info!(space = %plan.space.as_str(), from = %header.source.space_id, "space moved in");
-    (StatusCode::CREATED, Json(json!({ "space_id": plan.space.as_str(), "name": name, "counts": counts }))).into_response()
+    tracing::info!(space = %plan.space.as_str(), from = %header.source.space_id, keys = keys.opened_count(), "space moved in");
+    let keys = keys.answer(&header.left_behind.keys);
+    (StatusCode::CREATED, Json(json!({ "space_id": plan.space.as_str(), "name": name, "counts": counts, "keys": keys }))).into_response()
+}
+
+/// The keys part of a move as the import found it (away P1c).
+struct KeysIn {
+    /// How many keys the box says it holds (0 without one, or when it can't be read).
+    sent: usize,
+    opened: Option<SealedKeys>,
+    refused: Option<(&'static str, String)>,
+}
+
+impl KeysIn {
+    fn refuse(&mut self, code: &'static str, why: &str) {
+        self.opened = None;
+        self.refused = Some((code, format!("The keys sent encrypted weren't opened: {why}. Enter them again on this kwant.")));
+    }
+
+    fn opened_count(&self) -> usize {
+        self.opened.as_ref().map_or(0, |k| k.covers.len())
+    }
+
+    /// `keys: {sent, opened, left, refused?}`: names and counts only, never a value.
+    fn answer(&self, named: &[KeyName]) -> Value {
+        let covers: &[KeyName] = self.opened.as_ref().map_or(&[], |k| &k.covers);
+        let left: Vec<&KeyName> = named.iter().filter(|k| !covers.contains(k)).collect();
+        let mut v = json!({ "sent": self.sent, "opened": covers.len(), "left": left });
+        if let Some((code, error)) = &self.refused {
+            v["refused"] = json!({ "code": code, "error": error });
+        }
+        v
+    }
+}
+
+/// Opens the sealed keys part with this server's move key. Any failure refuses the keys only.
+/// The import never makes a key: a box sealed to one that's gone can't open with a new one.
+fn open_sealed(state: &AppState, sealed: SealedPart, header: &Header) -> KeysIn {
+    let mut keys = KeysIn { sent: 0, opened: None, refused: None };
+    let env = match sealed {
+        None => return keys,
+        Some(Err(())) => {
+            keys.refuse("keys_unreadable", "the locked part can't be read");
+            return keys;
+        }
+        Some(Ok(env)) => env,
+    };
+    keys.sent = env.count;
+    let key = move_seal::load(&state.config.data_dir).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the move key can't be read");
+        None
+    });
+    let context = move_seal::archive_context(&header.source.space_id, &header.exported_at);
+    match move_seal::open(key.as_ref(), &env, &context) {
+        Ok(plain) => match serde_json::from_slice::<SealedKeys>(&plain) {
+            Ok(k) => keys.opened = Some(k),
+            Err(_) => keys.refuse("keys_unreadable", "what's inside the locked part isn't a list of keys"),
+        },
+        Err(e) => {
+            let code = match e {
+                move_seal::OpenError::NoKey => "keys_no_key",
+                move_seal::OpenError::OtherKey => "keys_other_key",
+                move_seal::OpenError::Unknown => "keys_unreadable",
+                move_seal::OpenError::Tampered => "keys_tampered",
+            };
+            keys.refuse(code, &e.to_string());
+        }
+    }
+    keys
+}
+
+/// `GET /api/spaces/move/key`: this server's public move key, made on first use (the signed-in
+/// person). A Mac seals keys to it for a move (away P1c). The private half never leaves the
+/// data folder.
+pub async fn move_key(State(state): State<AppState>) -> Response {
+    let dir = state.config.data_dir.clone();
+    match tokio::task::spawn_blocking(move || move_seal::load_or_create(&dir)).await {
+        Ok(Ok(k)) => Json(k.public()).into_response(),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "the move key can't be read or made");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "no_move_key", "This kwant's move key can't be read. Its file is in the data folder (move-key.json).")
+        }
+        Err(e) => internal(e),
+    }
 }
 
 fn name_clash(name: &str) -> Response {
@@ -803,56 +1011,100 @@ pub async fn finish(
         return error(StatusCode::BAD_REQUEST, "bad_request", "server_url is the server's http(s) address and server_space_id the id its import answered.");
     }
     let space = SpaceId::new(id.trim());
-    match state.db.get_space(&space).await {
+    match finish_move(&state, &space, url, body.server_space_id.trim(), &body.counts, false).await {
+        Ok(()) => space_view(&state, &space).await,
+        Err(r) => r.into_response(),
+    }
+}
+
+/// A refusal as status and body, so the move job (away P1b) can read its code and fields.
+#[derive(Debug)]
+pub struct Refusal {
+    pub status: StatusCode,
+    pub body: Value,
+}
+
+impl Refusal {
+    fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
+        Self { status, body: json!({ "error": message.into(), "code": code }) }
+    }
+
+    fn internal(e: impl std::fmt::Display) -> Self {
+        tracing::warn!(error = %e, "space move failed");
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Something went wrong on this computer; nothing was changed.")
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        (self.status, Json(self.body)).into_response()
+    }
+}
+
+/// `finish` as a function: with the server's counts equal to the latest archive's, and the
+/// space's rows unchanged since, pauses the space here (it runs on `url` now). `held`: the move
+/// job holds the space for `url` (away P1b), which only this call may turn into a finished move;
+/// without it a held space is refused like a moved one.
+pub(super) async fn finish_move(
+    state: &AppState,
+    space: &SpaceId,
+    url: &str,
+    server_space_id: &str,
+    counts: &Counts,
+    held: bool,
+) -> Result<(), Refusal> {
+    match state.db.get_space(space).await {
         Ok(Some(_)) => {}
-        Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such space"),
-        Err(e) => return internal(e),
+        Ok(None) => return Err(Refusal::new(StatusCode::NOT_FOUND, "not_found", "no such space")),
+        Err(e) => return Err(Refusal::internal(e)),
     }
-    if let Some(r) = refuse_if_moved(&state, &space).await {
-        return r;
+    let to = state.db.space_moved_to(space).await.map_err(Refusal::internal)?;
+    match (&to, held) {
+        (None, false) => {}
+        (Some(m), true) if m.is_moving() && m.server_url == url => {}
+        (Some(m), _) => {
+            let r = moved_refusal(m);
+            let status = r.status();
+            let body = axum::body::to_bytes(r.into_body(), 64 * 1024).await.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+            return Err(Refusal { status, body });
+        }
+        (None, true) => return Err(Refusal::new(StatusCode::CONFLICT, "not_held", "The move's hold on this space was lifted, so nothing was paused here.")),
     }
-    let archived = match state.db.last_move_out(&space).await {
+    let archived = match state.db.last_move_out(space).await {
         Ok(Some(c)) => c,
-        Ok(None) => return error(StatusCode::CONFLICT, "no_archive", "This space hasn't been archived for a move yet."),
-        Err(e) => return internal(e),
+        Ok(None) => return Err(Refusal::new(StatusCode::CONFLICT, "no_archive", "This space hasn't been archived for a move yet.")),
+        Err(e) => return Err(Refusal::internal(e)),
     };
-    if body.counts != archived {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
+    if *counts != archived {
+        return Err(Refusal {
+            status: StatusCode::CONFLICT,
+            body: json!({
                 "error": "The server holds a different amount than the archive carried, so nothing was paused here. Delete the copy on the server and try again.",
                 "code": "count_mismatch",
                 "archive": archived,
-                "server": body.counts,
-            })),
-        )
-            .into_response();
+                "server": counts,
+            }),
+        });
     }
-    let now = match state.db.move_counts(&space).await {
-        Ok(c) => c,
-        Err(e) => return internal(e),
-    };
+    let now = state.db.move_counts(space).await.map_err(Refusal::internal)?;
     if !now.same_rows(&archived) {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({
+        return Err(Refusal {
+            status: StatusCode::CONFLICT,
+            body: json!({
                 "error": "Something changed in this space since the archive was made, so nothing was paused here. Delete the copy on the server and move it again.",
                 "code": "changed_since_archive",
                 "archive": archived,
                 "now": Counts { files: archived.files, file_bytes: archived.file_bytes, ..now },
-            })),
-        )
-            .into_response();
+            }),
+        });
     }
-    if let Err(e) = state.db.set_space_moved(&space, url, body.server_space_id.trim()).await {
-        return internal(e);
-    }
-    let stopped = super::spaces::stop_turns(&state, &space).await;
-    super::telegram::stop(&state, space.as_str());
-    super::telegram::customers::stop(&state, space.as_str());
+    state.db.set_space_moved(space, url, server_space_id).await.map_err(Refusal::internal)?;
+    let stopped = super::spaces::stop_turns(state, space).await;
+    super::telegram::stop(state, space.as_str());
+    super::telegram::customers::stop(state, space.as_str());
     state.scheduler_wake.notify_one();
     tracing::info!(space = %space.as_str(), to = %url, stopped, "space moved away; paused here");
-    space_view(&state, &space).await
+    Ok(())
 }
 
 /// `POST /api/spaces/:id/move/back`: the space runs here again.
@@ -861,19 +1113,36 @@ pub async fn back(State(state): State<AppState>, Path(id): Path<String>, peer: O
         return error(StatusCode::FORBIDDEN, "local_only", NOT_LOCAL);
     }
     let space = SpaceId::new(id.trim());
+    // A move job's hold ends with the job (move/stop), never here
+    if let Ok(Some(to)) = state.db.space_moved_to(&space).await {
+        if to.is_moving() {
+            return moved_refusal(&to);
+        }
+    }
     match state.db.clear_space_moved(&space).await {
         Ok(true) => {}
         Ok(false) => return error(StatusCode::CONFLICT, "not_moved", "This space runs here already."),
         Err(e) => return internal(e),
     }
-    super::scheduler::reschedule_all(&state, chrono::Utc::now()).await;
-    state.scheduler_wake.notify_one();
-    if state.db.telegram_link(space.as_str()).await.ok().flatten().is_some() {
-        super::telegram::ensure_running(&state).await;
-    }
-    super::telegram::customers::ensure_running(&state).await;
+    runs_here_again(&state, &space).await;
     tracing::info!(space = %space.as_str(), "space moved back; runs here again");
     space_view(&state, &space).await
+}
+
+/// After the pause is lifted (`back`, or a move job that ended without moving): next runs that
+/// passed meanwhile move to their next slot, the scheduler wakes and Telegram listens again.
+pub(super) async fn runs_here_again(state: &AppState, space: &SpaceId) {
+    let now = chrono::Utc::now();
+    // Slots that passed while it ran elsewhere (or was held) aren't missed here: no late run
+    if let Err(e) = state.db.drop_missed_slots(space, now).await {
+        tracing::warn!(error = %e, space = %space.as_str(), "could not clear the slots that passed while the space was away");
+    }
+    super::scheduler::reschedule_all(state, now).await;
+    state.scheduler_wake.notify_one();
+    if state.db.telegram_link(space.as_str()).await.ok().flatten().is_some() {
+        super::telegram::ensure_running(state).await;
+    }
+    super::telegram::customers::ensure_running(state).await;
 }
 
 /// `DELETE /api/spaces/:id/move`: deletes a half copy a move import made.
@@ -913,6 +1182,32 @@ mod tests {
         assert!(version_tuple("0.12.1").unwrap() > version_tuple("0.12.0").unwrap());
         assert_eq!(version_tuple("0.12.0-beta.1"), Some((0, 12, 0)));
         assert_eq!(version_tuple("nope"), None);
+    }
+
+    #[tokio::test]
+    async fn move_in_sweep_removes_only_old_move_in_zips() {
+        let dir = tempfile::tempdir().unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        let make = |name: &str, old: bool| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"zip").unwrap();
+            if old {
+                std::fs::File::options().write(true).open(&p).unwrap().set_modified(two_hours_ago).unwrap();
+            }
+            p
+        };
+        let old_zip = make("move-in-0123abcd.zip", true);
+        let fresh_zip = make("move-in-4567ef01.zip", false);
+        let old_other = make("usage-check.json", true);
+        let old_other_zip = make("backup.zip", true);
+
+        sweep_move_in_tmp(dir.path()).await;
+
+        assert!(!old_zip.exists(), "an upload cut off 2 h ago is removed");
+        assert!(fresh_zip.exists(), "a running upload stays");
+        assert!(old_other.exists(), "other files in tmp stay");
+        assert!(old_other_zip.exists(), "only move-in zips are swept");
+        sweep_move_in_tmp(&dir.path().join("missing")).await;
     }
 
     #[test]

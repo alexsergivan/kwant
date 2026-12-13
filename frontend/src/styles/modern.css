@@ -1382,3 +1382,44 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 [data-escape-focus]:focus {
   outline: none;
 }
+
+/* chat-column-760 (#1816): the stream and the floating composer are one centred column. From sm up the log's side
+   padding is whatever is left around --kw-size-chat-max (at least 24 px), so every row, card and line in it starts and
+   ends where the composer (max-w-chat mx-auto) does. The right side gives back the 6 px scrollbar the gutter keeps. */
+@media (min-width: 640px) {
+  .kw-chat-log {
+    scrollbar-gutter: stable;
+    padding-left: max(1.5rem, (100% - var(--kw-size-chat-max)) / 2);
+    padding-right: max(1.5rem, (100% - var(--kw-size-chat-max)) / 2 - 6px);
+  }
+}
+/* A bot reply's table or code block may grow past the column, up to --kw-size-chat-wide, centred on the reply, once the
+   log is wide enough (data-chat-wide and --kw-chat-room are set from the log's measured width in ChatView). Narrow
+   content keeps the reply's width; nothing changes on a phone or a narrow window. The spill always fits in the log's
+   side padding: (room - 100 - 846) / 2 is less than (room - 896) / 2. */
+.kw-chat-log[data-chat-wide] {
+  --kw-wide-spill: max(0px, (min(var(--kw-size-chat-wide), var(--kw-chat-room) - 100px) - var(--kw-size-chat-max) + 50px) / 2);
+}
+.kw-chat-log[data-chat-wide] [data-chat-reply] .kw-wide {
+  display: flex;
+  justify-content: center;
+  margin-inline: calc(-1 * var(--kw-wide-spill));
+}
+.kw-chat-log[data-chat-wide] [data-chat-reply] .kw-wide > * {
+  width: max-content;
+  min-width: calc(100% - 2 * var(--kw-wide-spill));
+  max-width: min(100%, var(--kw-size-chat-wide));
+  /* over the reply's creature thread (.kw-reply-plain::before), which would otherwise run through the block */
+  position: relative;
+  z-index: 1;
+  border-radius: 0.75rem;
+  background-color: var(--kw-surface-main);
+}
+/* A lazy row (content-visibility) clips its paint at its own box, so a row holding a wide table or code bleeds out by
+   the same spill: its edges move out, its content stays where it was. */
+.kw-chat-log[data-chat-wide] > .kw-row-lazy:has([data-chat-reply] .kw-wide) {
+  width: calc(100% + 2 * var(--kw-wide-spill));
+  max-width: none;
+  margin-inline: calc(-1 * var(--kw-wide-spill));
+  padding-inline: var(--kw-wide-spill);
+}

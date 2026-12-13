@@ -1,4 +1,4 @@
-import React, { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
+import React, { Fragment, Suspense, lazy, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
 import { Message } from './Message';
 import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
@@ -157,11 +157,20 @@ import { replyRateable } from '../replyActions';
 import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, useDictation } from './DictationMic';
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
-import { useAfterRender } from '../focusAfterRender';
+import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
+import { customModels, rowFor, rowsFromEngines, type PickerRow } from '../modelPick';
+import { familyLabel, type EngineInfo } from '../engines';
+import { readyCustomAccounts, type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
+
+// new-look-pickers (F, ui-perf budget): the big model picker (with the catalog) and the Skills sheet load on first
+// open, in one chunk, which starts loading when the pointer or focus reaches a chip; the chips stay in the first load.
+const loadPickers = () => import('./composerPickers');
+const ModelPickerPanel = lazy(() => loadPickers().then((m) => ({ default: m.ModelPickerPanel })));
+const SkillsSheet = lazy(() => loadPickers().then((m) => ({ default: m.SkillsSheet })));
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -269,6 +278,9 @@ export interface RoutingState {
 // One reply row geometry, shared by the live row and the finished one (16a), so a reply lands without a shift:
 // a 36 px avatar column from sm up, a 20 px avatar in the name line on phones, and the same bubble padding.
 const REPLY_AVATAR = 36;
+// chat-column-760: a log this wide has room for a reply's table or code to grow past the 896 px column
+export const CHAT_WIDE_MIN = 1000;
+export const chatWide = (logWidth: number) => logWidth >= CHAT_WIDE_MIN;
 
 /** 23c: someone else's "user" message (a customer, a bot's chat-API post) gets their letter, never the person's avatar. */
 function SenderLetter({ name }: { name: string }) {
@@ -347,7 +359,12 @@ export interface ChatViewProps {
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
   /** Lighter approvals part 4: the one-time "Ask only when risky" offer, under the approval cards. */
   approvalsTip?: React.ReactNode;
-  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>;
+  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>;
+  /** new-look-pickers (F): what can run, for the Model chip and the big model picker. Absent hides the Model chip. */
+  engines?: EngineInfo[] | null;
+  profiles?: Profile[];
+  /** Saves a bot's model the way Edit bot does (preferred_model, and the account for a Custom API pick). */
+  onSetBotModel?: (kwantId: string, value: string, accountId?: string) => void;
   teams?: Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>;
   /** Prompts offered above an empty chat, made from who is in it; none hides the bar. */
   suggestions?: string[];
@@ -615,7 +632,7 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
     'inline-flex items-center min-h-[44px] -my-3 px-1.5 rounded-md text-sky-300 font-medium hover:text-sky-200 md:min-h-0 md:my-0 md:py-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2';
 
   return (
-    <div className="flex flex-col items-start w-full max-w-5xl pl-1 text-ui leading-5 text-zinc-400" data-route-line>
+    <div className="flex flex-col items-start w-full pl-1 text-ui leading-5 text-zinc-400" data-route-line>
       <div className="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0" aria-live="polite">
         <Sparkles size={14} aria-hidden="true" className={`text-sky-300 flex-shrink-0 ${deciding ? 'motion-safe:animate-pulse' : ''}`} />
         {deciding ? (
@@ -770,6 +787,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onManageTeam,
   onEditKwant,
   onOpenSkills,
+  engines: enginesProp,
+  profiles: profilesProp,
+  onSetBotModel,
   isVmPaneOpen,
   onToggleVmPane,
   activeUrl,
@@ -937,6 +957,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [vmPagePick, showBrowser]);
 
   const [inputVal, setInputVal] = useState('');
+  const [modelOpen, setModelOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  // Once opened, each stays mounted (closed), so it keeps its state and the catalog is read once.
+  const [modelSeen, setModelSeen] = useState(false);
+  const [skillsSeen, setSkillsSeen] = useState(false);
+  const [catalogRows, setCatalogRows] = useState<PickerRow[] | null>(null);
+  const focusAfterRender = useFocusAfterRender();
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
@@ -1101,6 +1128,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [openThoughts, setOpenThoughts] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<{ id: string; ok: boolean } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // chat-column-760 (#1816): the log's width, so a bot reply's wide table or code may grow past the chat column
+  // (modern.css .kw-wide). Set on the element directly: no re-render on every resize.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const w = el.clientWidth;
+      el.style.setProperty('--kw-chat-room', `${w}px`);
+      el.toggleAttribute('data-chat-wide', chatWide(w));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    // border box, not content box: above ~944 px the content box is always the column (the padding takes the rest),
+    // so opening the Panel or resizing between two wide windows would never fire (QA D1).
+    ro.observe(el, { box: 'border-box' });
+    return () => ro.disconnect();
+  }, []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Dictation (design.md): the mic between @ and Send; one line at the top of the box says what's happening.
   const reducedMotion = useMedia('(prefers-reduced-motion: reduce)');
@@ -1116,7 +1160,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
 
   // Fallback to fetch kwants and teams if not provided as props
-  const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>>([]);
+  const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>>([]);
   const [internalTeams, setInternalTeams] = useState<Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>>([]);
 
   useEffect(() => {
@@ -2630,7 +2674,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (setup && onOpenAccounts && msg.id !== newestSetup) return null;
     if (setup && onOpenAccounts)
       return (
-        <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full max-w-5xl">
+        <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full">
           <SetupNeededCard
             meta={setup}
             botName={botDisplayName(msg.sender_id, knownBots)}
@@ -2714,7 +2758,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const closedText = closedNote ? closedReasonLine(closedNote.closed_reason, closedNote.closed_at ?? msg.created_at) : null;
     if (closedText)
       return (
-        <div key={msg.id} data-message-id={msg.id} data-hs-closed-note="" role="note" className={`w-full max-w-5xl flex justify-center ${flashId === msg.id ? 'kw-flash rounded-xl' : ''}`}>
+        <div key={msg.id} data-message-id={msg.id} data-hs-closed-note="" role="note" className={`w-full flex justify-center ${flashId === msg.id ? 'kw-flash rounded-xl' : ''}`}>
           <p className="max-w-full px-3 py-1.5 rounded-full text-meta bg-zinc-900/60 border border-zinc-800">
             <HumanStepClosedLine text={closedText} />
           </p>
@@ -2813,7 +2857,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         data-shared-under={underReply ? '' : undefined}
         // The log's space-y gap would win over a margin class; inline style pulls the tiles up to the reply's actions
         style={underReply ? { marginTop: '0.5rem' } : undefined}
-        className={`kw-row-lazy group/msg flex items-start gap-3.5 w-full max-w-5xl rounded-xl focus:outline-none ${onYourSide ? 'ml-auto flex-row-reverse justify-start' : ''} ${
+        className={`kw-row-lazy group/msg flex items-start gap-3.5 w-full rounded-xl focus:outline-none ${onYourSide ? 'ml-auto flex-row-reverse justify-start' : ''} ${
           flashId === msg.id ? (flashKind === 'quote' ? 'kw-flash-quote' : 'kw-flash') : ''
         } ${freshTrack.current.fresh.has(msg.id) ? 'kws-in' : ''}`}
       >
@@ -2842,7 +2886,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </span>
         )}
 
-        <div className={`flex flex-col min-w-0 ${onYourSide ? 'max-w-[85%] sm:max-w-2xl items-end' : isUser ? 'max-w-[85%] sm:max-w-2xl items-start' : 'flex-1 max-w-4xl items-start'}`}>
+        <div className={`flex flex-col min-w-0 ${onYourSide ? 'max-w-[85%] sm:max-w-2xl items-end' : isUser ? 'max-w-[85%] sm:max-w-2xl items-start' : 'flex-1 max-w-4xl items-start'}`} data-chat-reply={onYourSide || isUser ? undefined : ''}>
           {underReply ? (
             <span className="sr-only">Shared by {displayName}</span>
           ) : isUser ? (
@@ -3143,7 +3187,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const threadKey = `thread:${item.id}`;
       const isThreadOpen = !!openThoughts[threadKey];
       return (
-        <div key={threadKey} className="w-full max-w-5xl">
+        <div key={threadKey} className="w-full">
           <button
             type="button"
             onClick={() => toggleThought(threadKey)}
@@ -3214,10 +3258,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // The empty chat shows a home (a bot's own chat, #general, or a team's chat) instead of a bare pane and a row of chips
   // Nothing in the chat yet and nothing on its way: no message, reply, queued turn, routing or waiting card.
   const chatIsEmpty = messages.length === 0 && !isStreaming && !queued && !deciding && pendingApprovals.length === 0;
+  // desk-guest-home-and-landed-empty: never in a front desk guest's thread, even while its messages load: the host
+  // replies to the guest there ("Reply to Tom") and can't start a bot turn, so neither the home nor Suggested shows.
   const showHome =
     !!home &&
     (home.kind === 'bot' || home.kind === 'general' || (home.kind === 'team' && !!home.team) || (home.kind === 'channel' && !!home.channel)) &&
-    !welcome && chatIsEmpty;
+    !welcome && !deskGuest && chatIsEmpty;
   // The home and Get started (the welcome) both open at their top (13d, 29u); once anything is in, the chat pins to the bottom.
   homeShowingRef.current = showHome || (!!welcome && chatIsEmpty);
   // first-screen E: nothing can run and Get started (the welcome) isn't on screen. The home shows it in place of its asks.
@@ -3386,6 +3432,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // composer-diet a: the lead's face and name ride in the Answers chip while the team answers (not after an @mention).
   const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
+  // new-look-pickers (F): the Model and Skills chips, when one bot is who answers (its own chat, or an @mention).
+  const chipBot = mentionedBot ?? (home?.kind === 'bot' && home.bot ? activeKwants.find((k) => k.id === home.bot?.id) : undefined);
+  const customAccounts = readyCustomAccounts(profilesProp);
+  const fallbackRows = enginesProp ? rowsFromEngines(enginesProp, customAccounts.map((p) => ({ id: p.id, name: p.name, models: customModels(p) }))) : null;
+  const botModel = chipBot?.preferred_model || 'auto';
+  const botModelPick = parsePick(botModel);
+  const modelChipLabel =
+    botModel === 'auto'
+      ? 'Auto'
+      : rowFor(catalogRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
+  const showModelChip = !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
+  const showSkillsChip = !!chipBot && !ideaMode;
+  const openModelPicker = () => {
+    setModelOpen(true);
+    setModelSeen(true);
+  };
+  const toggleSkills = () => {
+    setSkillsOpen((o) => !o);
+    setSkillsSeen(true);
+  };
+  const insertSkill = (text: string) => {
+    setInputVal((v) => (v.trim() ? `${v.replace(/\s*$/, ' ')}${text}` : text));
+    focusAfterRender(() => {
+      const ta = textareaRef.current;
+      ta?.setSelectionRange(ta.value.length, ta.value.length);
+      return ta;
+    });
+  };
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
   // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
   const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
@@ -3730,7 +3804,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div
             ref={scrollRef}
             onScroll={onScroll}
-            className={`relative flex-1 overflow-y-auto px-3 py-4 sm:p-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
+            className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
             style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
             data-composer-room={composerRoom}
             {...(chatHidden ? { inert: '', 'aria-hidden': true } : {})}
@@ -3780,7 +3854,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* P6: turns waiting behind the held reply stay visible while the team decides (under the line, aligned with its card).
             !mt-2 beats the list's space-y-5/6, so the line sits 8 px under the card as it does under a reply (#476 L7). */}
         {(deciding || (isStreaming && routingState?.phase === 'deciding')) && !queued && (queuedBeside?.length ?? 0) > 0 && (
-          <div className="w-full max-w-5xl pl-12 !mt-2" data-queued-beside-deciding="">
+          <div className="w-full pl-12 !mt-2" data-queued-beside-deciding="">
             <div className="max-w-4xl">
               <QueuedBeside items={queuedBeside} />
             </div>
@@ -3797,7 +3871,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {/* Live Streaming Assistant Message (or its place in the queue, in the same frame) */}
         {isStreaming && !deciding && routingState?.phase !== 'deciding' && !grouped && !askOnly && (
-          <div className="flex items-start gap-3.5 w-full max-w-5xl" data-live-row="">
+          <div className="flex items-start gap-3.5 w-full" data-live-row="">
             {/* The finished reply's geometry (16a): avatar column from sm up, in the name line on phones. While the scene
                 shows, its bot at the laptop is the row's only bot: an empty slot of the avatar's size holds the place, so
                 the name line and bubble don't move when the reply lands (Ada, Nov 26: "one bot on screen while it works"). */}
@@ -3808,7 +3882,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <ModernAvatar role={liveName} name={liveName} size={REPLY_AVATAR} />
               </span>
             )}
-            <div className="flex flex-col items-start min-w-0 flex-1 max-w-4xl">
+            <div className="flex flex-col items-start min-w-0 flex-1 max-w-4xl" data-chat-reply="">
               {/* The finished name line's type and height (17c), so it doesn't grow when the reply lands */}
               <div className={replyNameLine(REPLY_NAME_LINE_LIVE_HEIGHT)} data-live-name-line="">
                 {sceneShown ? (
@@ -3957,9 +4031,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       >
         {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
         {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
-        {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
+        {!deskGuest && suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
           <ScrollRow
-            className="kw-scroll-row max-w-4xl mx-auto pb-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
+            className="kw-scroll-row max-w-chat mx-auto pb-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
             role="group"
             aria-label="Suggested prompts"
           >
@@ -3981,7 +4055,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* On a phone the strip's "Answer ↑" stands in for this pill while the bot waits on the card. */}
         {/* 30a: one pointer per card: it also steps aside while the Needs-you strip offers "Go to the approval". */}
         {approvalPillShows({ offscreen: approvalOffscreen, waiting: pendingApprovals.length, phoneAnswerUp: phone && stripWaitsOn === 'approval', stripHasApproval }) && (
-          <div role="status" className="max-w-4xl mx-auto mb-2 flex justify-center">
+          <div role="status" className="max-w-chat mx-auto mb-2 flex justify-center">
             <button
               type="button"
               onClick={() => {
@@ -3997,7 +4071,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {viewingHistory && (
-          <div role="status" className="max-w-4xl mx-auto mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-sky-800/50 bg-sky-950/40 text-meta text-sky-200">
+          <div role="status" className="max-w-chat mx-auto mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-sky-800/50 bg-sky-950/40 text-meta text-sky-200">
             <span className="min-w-0">Showing older messages around the search result.</span>
             <button
               type="button"
@@ -4036,6 +4110,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </span>
           </button>
         )}
+        {/* new-look-pickers (F): the Skills sheet and the big model picker open above the box. */}
+        <Suspense fallback={null}>
+        {chipBot && (skillsOpen || skillsSeen) && (
+          <SkillsSheet
+            open={skillsOpen}
+            kwantId={chipBot.id}
+            botName={chipBot.name}
+            busy={isStreaming}
+            phone={phone}
+            onUse={insertSkill}
+            onManage={onOpenSkills ? () => onOpenSkills(chipBot.id) : undefined}
+            onClose={() => setSkillsOpen(false)}
+          />
+        )}
+        {chipBot && onSetBotModel && (modelOpen || modelSeen) && (
+          <ModelPickerPanel
+            open={modelOpen}
+            botName={chipBot.name}
+            value={botModel}
+            profileId={chipBot.profile_id}
+            fallbackRows={fallbackRows}
+            onCatalogRows={setCatalogRows}
+            phone={phone}
+            onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
+            onClose={() => setModelOpen(false)}
+          />
+        )}
+        </Suspense>
         {/* Phone and desktop (0.8.1 F4): the quiet line sits inside the composer section, right above the box. */}
         {budgetBanner}
         {workingStrip}
@@ -4066,7 +4168,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             problem="bot-removed"
             head={removedLine!.head}
             why={removedLine!.why}
-            className="max-w-4xl mx-auto mb-2"
+            className="max-w-chat mx-auto mb-2"
           />
         ) : sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
           <Message
@@ -4075,7 +4177,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             head={sendFail.head}
             why={sendFail.why}
             details={sendFail.raw}
-            className="max-w-4xl mx-auto mb-2"
+            className="max-w-chat mx-auto mb-2"
             action={
               sendFail.retry
                 ? {
@@ -4097,7 +4199,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           data-stacked={phone ? String(stacked) : undefined}
           // new-look-composer C1: one floating frosted card (bg-glass + the glass backdrop; with blur off it is the
           // opaque overlay surface). kw-composer: the pop easing on focus only, none with reduce motion.
-          className={`kw-composer relative ${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 bg-glass shadow-float ${
+          className={`kw-composer relative ${chatHidden ? 'max-w-3xl' : 'max-w-chat'} mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 bg-glass shadow-float ${
             phone ? 'border-ink/10 focus-within:border-accent/70' : 'border-hairline-strong focus-within:border-sky-400/50'
           }${
             layerPhase ? ' kw-dd-raised' : ''
@@ -4386,13 +4488,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </form>
         {ideaLine && (
-          <p id="kw-idea-line" role="alert" data-idea-line className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 text-meta text-bad`}>
+          <p id="kw-idea-line" role="alert" data-idea-line className={`${chatHidden ? 'max-w-3xl' : 'max-w-chat'} mx-auto mt-1.5 px-1 text-meta text-bad`}>
             {ideaLine}
           </p>
         )}
-        {/* Under the field: who will answer, and what the field understands */}
+        {/* Under the field: who will answer, and what the field understands. Phone (Mira 10): up to four chips
+            (Answers, Skills, Model, Steps) wrap, and gap-y-4 keeps their 44 px hit areas apart. */}
         <div
-          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3 text-meta text-zinc-400${kbd || (!showAnswers && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
+          className={`${chatHidden ? 'max-w-3xl' : 'max-w-chat'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3${phone ? ' flex-wrap gap-y-4' : ''} text-meta text-zinc-400${kbd || (!showAnswers && !showModelChip && !showSkillsChip && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
@@ -4427,6 +4530,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 aria-hidden="true"
               />
             </button>
+          )}
+          {(showModelChip || showSkillsChip) && chipBot && (
+            <span className="flex items-center gap-1.5 shrink-0" data-picker-chips="">
+              {showSkillsChip && (
+                <button
+                  type="button"
+                  onClick={toggleSkills}
+                  onPointerEnter={loadPickers}
+                  onFocus={loadPickers}
+                  aria-haspopup="dialog"
+                  aria-expanded={skillsOpen}
+                  title={`${chipBot.name}’s skills`}
+                  className={`kw-chip ${skillsOpen ? 'kw-chip-accent' : ''} ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+                  data-skills-chip=""
+                >
+                  <Sparkles size={12} className="shrink-0" aria-hidden="true" />
+                  Skills
+                </button>
+              )}
+              {showModelChip && (
+                <button
+                  type="button"
+                  onClick={openModelPicker}
+                  onPointerEnter={loadPickers}
+                  onFocus={loadPickers}
+                  aria-haspopup="dialog"
+                  aria-expanded={modelOpen}
+                  aria-label={`Model: ${modelChipLabel}. Change ${chipBot.name}’s model`}
+                  className={`kw-chip min-w-0 max-w-[12rem] ${modelOpen ? 'kw-chip-accent' : ''} ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+                  data-model-chip=""
+                >
+                  <span className="truncate">{modelChipLabel}</span>
+                  <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+                </button>
+              )}
+            </span>
           )}
           {frameworkTeam && !ideaMode && (
             // steps-path-chip (design.md §6): "{Framework} · Lead picks ▾", only for a Framework with two paths.

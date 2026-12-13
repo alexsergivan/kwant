@@ -7,7 +7,7 @@
 
 use super::spaces::Scope;
 use super::AppState;
-use crate::db::away::{AwayRow, LAST_SEEN_KEY};
+use crate::db::away::{AwayRow, LaterFinish, LAST_SEEN_KEY};
 use crate::db::spaces::SpaceId;
 use crate::profiles::classify::{mask_credentials, redact_detail};
 use axum::{
@@ -601,6 +601,8 @@ pub struct AwayQuery {
 
 /// `GET /api/away?since=<RFC 3339>`: `since` defaults to the last-seen marker, else 7 days ago.
 /// Waiting items and stuck delegations are listed whatever `since` is: they still need you.
+/// A failed hand-off dealt with later (the Inbox's "worked later" rule) is listed under
+/// `finished` with `worked_later`, never under `failed`.
 pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Query<AwayQuery>) -> Response {
     let now = Utc::now();
     let Ok(seen) = last_seen(&state, &space).await else {
@@ -620,19 +622,43 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let (waiting, waiting_count) = waiting(&state, &space).await?;
         let finished = state.db.away_finished(&space, since, MAX_ITEMS).await?;
         let failed = state.db.away_failed(&space, since, stuck_before, MAX_ITEMS).await?;
+        let (failed, worked) = split_worked_later(&state, failed).await?;
         // The badge counts from the marker, whatever this page asked for
         let (unseen_finished, unseen_failed) = state.db.away_counts(&space, default_since, stuck_before).await?;
+        // needs-you-followups: a failure worked later counts as finished there too (among the
+        // listed ones, at most MAX_ITEMS); the total doesn't change
+        let moved = match since == default_since {
+            true => worked.len(),
+            false => split_worked_later(&state, state.db.away_failed(&space, default_since, stuck_before, MAX_ITEMS).await?).await?.1.len(),
+        } as i64;
+        let moved = moved.min(unseen_failed);
         let unseen_pockets = super::inbox_pockets::unread(&state, &space, default_since).await?;
-        Ok::<_, crate::db::DbError>((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed, unseen_pockets))
+        Ok::<_, crate::db::DbError>((waiting, finished, failed, worked, waiting_count, unseen_finished + moved, unseen_failed - moved, unseen_pockets))
     }
     .await;
-    let Ok((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed, unseen_pockets)) = result else {
+    let Ok((waiting, finished, failed, worked, waiting_count, unseen_finished, unseen_failed, unseen_pockets)) = result else {
         return internal();
     };
-    let mut finished: Vec<Value> = finished.into_iter().map(item).collect();
+    let mut finished: Vec<(AwayRow, Option<LaterFinish>)> = finished.into_iter().map(|r| (r, None)).chain(worked.into_iter().map(|(r, w)| (r, Some(w)))).collect();
+    finished.sort_by(|a, b| b.0.at.cmp(&a.0.at).then_with(|| b.0.id.cmp(&a.0.id)));
+    finished.truncate(MAX_ITEMS as usize);
+    let mut finished: Vec<Value> = finished
+        .into_iter()
+        .map(|(row, w)| {
+            let mut v = item(row);
+            if let Some(w) = &w {
+                v["worked_later"] = super::inbox::worked_later_json(w);
+            }
+            v
+        })
+        .collect();
     let mut failed: Vec<Value> = failed.into_iter().map(item).collect();
     annotate(&state, &mut finished).await;
     annotate(&state, &mut failed).await;
+    for v in finished.iter_mut().filter(|v| v.get("worked_later").is_some()) {
+        // Done, so no Retry, as in the Inbox's Finished; Dismiss stays
+        v["action"] = Value::Null;
+    }
     Json(json!({
         "since": rfc3339(since),
         "last_seen": seen.map(rfc3339),
@@ -651,6 +677,19 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         },
     }))
     .into_response()
+}
+
+/// needs-you-followups: `failed` without the failed hand-offs that were worked later
+/// ([`super::inbox::worked_later`], the Inbox's R4 rule), and those apart with their later finish.
+async fn split_worked_later(state: &AppState, failed: Vec<AwayRow>) -> Result<(Vec<AwayRow>, Vec<(AwayRow, LaterFinish)>), crate::db::DbError> {
+    let (mut still, mut worked) = (Vec::with_capacity(failed.len()), Vec::new());
+    for row in failed {
+        match super::inbox::worked_later(&state.db, &row).await? {
+            Some(w) => worked.push((row, w)),
+            None => still.push(row),
+        }
+    }
+    Ok((still, worked))
 }
 
 /// `POST /api/away/seen?space=`: the user has looked at that space; returns the stored marker.

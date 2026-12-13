@@ -36,8 +36,10 @@ import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
 import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
-import { liveNamingOrder, namesToFill } from './workingStrip';
+import { liveNamingOrder, namesToFill, workingLabel } from './workingStrip';
 import { WorkingRow, workingRows, cancelTurn, stopAllTargets } from './workingGroup';
+import { StatusBar } from './components/StatusBar';
+import { noteRunsOnUsage, noteTurnStartedUsage, noteTurnUsage, seedTurnUsage } from './statusBar';
 import { doneLines, stepWaitFlags } from './waitingState';
 import { botOf } from './sharedFiles';
 import {
@@ -189,6 +191,7 @@ import {
   turnsAwaitingAnswer,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
+import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
@@ -198,6 +201,7 @@ import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
 import { canRunNow, isUsable } from './engines';
+import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
@@ -1341,6 +1345,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     const { turns: list } = await threadsApi.turns();
     if (fresh && turnEventsRef.current !== seen) return;
     const map = hydrateTurns(list);
+    seedTurnUsage(list);
     setDeciding(hydrateDeciding(list));
     for (const t of Object.values(map)) if (t.thread_id) knownThreadsRef.current.add(t.thread_id);
     turnsRef.current = map;
@@ -1756,6 +1761,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               else settle(ctx);
             } else {
               if (event.type === 'turn_started' || event.type === 'TurnStarted') {
+                noteTurnStartedUsage(d);
                 turnStarted(d.kwant_id, key);
                 moodTurnStarted(d.kwant_id);
               }
@@ -1763,9 +1769,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             }
             break;
           }
+          case 'turn_usage':
+            // new-look-statusbar: the running turn's tokens, cost and speed (per attempt; restarts on failover).
+            noteTurnUsage(event.data);
+            break;
           case 'turn_runs_on':
             // The engine and model a turn runs on: at its start, and again when it fails over (model badge).
             if (event.data?.kwant_id) turnRunsOn(event.data.kwant_id, event.data);
+            noteRunsOnUsage(event.data);
             break;
           case 'thread_updated':
           case 'ThreadUpdated': {
@@ -3702,6 +3713,41 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  // new-look-pickers (F): the big model picker saves what Edit bot's Model field saves, through the same route.
+  // new-look-pickers (F): the big model picker saves the bot's model the way Edit bot does. PUT /api/kwants/:id needs
+  // the editable fields (a missing soul would clear it), so they go back as they are, with the new preferred_model.
+  // A Custom API pick pins its account; a pick in another family drops an account that belongs to the old one.
+  const setBotModel = async (kwantId: string, value: string, accountId?: string) => {
+    const k = kwants.find((x) => x.id === kwantId);
+    if (!k) return;
+    const pinned = k.profile_id ? profiles.find((p) => p.id === k.profile_id) : undefined;
+    const profile_id = pinAfterPick(pinned?.engine, value, accountId);
+    try {
+      const res = await fetch(`/api/kwants/${kwantId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: k.name,
+          title: k.title ?? '',
+          persona_prompt: k.persona_prompt ?? '',
+          soul: k.soul ?? '',
+          avatar_sprite: k.avatar_sprite,
+          preferred_model: value,
+          ...(profile_id !== undefined ? { profile_id } : {}),
+        }),
+      });
+      if (!res.ok) {
+        pushToast("Couldn't change the model", (await serverError(res)) ?? `HTTP ${res.status}`);
+        return;
+      }
+      const updated: Kwant = await res.json();
+      setKwants((prev) => prev.map((k) => (k.id === updated.id ? updated : k)));
+      playSfx('click');
+    } catch {
+      pushToast("Couldn't change the model", 'Could not reach the server.');
+    }
+  };
+
   const handleCreateAgent = async (agentData: AgentFormData): Promise<string | void> => {
     try {
       const res = await fetch('/api/kwants', {
@@ -4403,6 +4449,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     turnId: t.turn_id,
   });
   const queuedHere: QueuedState | null = chatQueue.alone ? asQueued(chatQueue.alone) : null;
+  // new-look-statusbar: the bottom bar follows the open chat's running turn, else the chat's own bot.
+  const barTurn = openTurns.find((t) => t.state === 'running') ?? null;
+  const barBot = (barTurn ? kwants.find((k) => k.id === barTurn.kwant_id) : null) ?? currentKwant ?? null;
+  const barAction = barTurn
+    ? workingLabel({ live: activityHere, queued: !!queuedHere, awaitingAnswer: awaitingHere, awaitingBrowser: awaitingBrowserHere, awaitingTools: awaitingToolsHere })
+    : null;
   // P6: a turn waiting behind the reply that runs here shows under it, not hidden until it starts.
   const queuedBeside: QueuedState[] = chatQueue.beside.map((t) => ({ ...asQueued(t), named: waitsForOtherBot(turns, openCtx, t) }));
 
@@ -5563,6 +5615,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               : undefined
           }
           onOpenSkills={(kwantId) => openSkillsRef.current(kwantId)}
+          engines={engines.engines}
+          profiles={profiles}
+          onSetBotModel={setBotModel}
           isVmPaneOpen={isVmPaneOpen}
           onToggleVmPane={() => setIsVmPaneOpen((prev) => !prev)}
           activeUrl={activeUrl}
@@ -5944,6 +5999,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           </>
         )}
       </div>
+      {!isPhone && <StatusBar bot={barBot} contextId={openCtx || null} turn={barTurn} action={barAction} steps={barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}
 
       {/* New bot */}
       <Suspense fallback={null}>
@@ -5998,6 +6054,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 }
               : undefined
           }
+          onOpenDispute={
+            missionBoard
+              ? (id) => {
+                  setEditingKwant(null);
+                  setFocusNoteId(null);
+                  showPage('board');
+                  scrollToDispute(id);
+                }
+              : undefined
+          }
+          onOpenTidySetting={() => {
+            setEditingKwant(null);
+            setFocusNoteId(null);
+            setSettingsFocusRow('memory-tidy');
+            openAppSettings(appSettingsPageForRow('memory-tidy'));
+          }}
           onShowOnce={
             editingKwant
               ? () => {

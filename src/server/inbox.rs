@@ -287,6 +287,17 @@ pub fn worked_later_any_run(status: &str, text: &str) -> bool {
         && super::busy_retry::gave_up(text) != Some(super::busy_retry::Exit::Outward)
 }
 
+/// needs-you-one-count R4: the later finish that answers failed or stuck row `row`, if any. Only a
+/// failed or interrupted hand-off can be worked later; anything else is `None` without a lookup.
+/// `GET /api/inbox` and `GET /api/away` share it, so both move the same failures.
+pub(super) async fn worked_later(db: &crate::db::Database, row: &crate::db::away::AwayRow) -> Result<Option<crate::db::away::LaterFinish>, DbError> {
+    if row.kind != "delegation" || !matches!(row.status.as_str(), "failed" | "interrupted") {
+        return Ok(None);
+    }
+    let any_run = worked_later_any_run(&row.status, row.body.as_deref().unwrap_or(""));
+    db.later_finish(&row.id, &row.kwant_id, row.thread_id.as_deref(), row.at, any_run).await
+}
+
 /// The `worked_later` field of a failed hand-off moved to Finished: when and where it was done.
 pub fn worked_later_json(f: &crate::db::away::LaterFinish) -> Value {
     json!({
@@ -1155,11 +1166,8 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let mut done = Vec::with_capacity(finished.len() + failed.len());
         for (row, group) in failed.into_iter().map(|r| (r, Group::FailedOrStuck)).chain(finished.into_iter().map(|r| (r, Group::Finished))) {
             let facts = inbox_done::away_facts(&state, &row.kind, &row.id).await?;
-            let worked = match group == Group::FailedOrStuck && row.kind == "delegation" && matches!(row.status.as_str(), "failed" | "interrupted") {
-                true => {
-                    let any_run = worked_later_any_run(&row.status, row.body.as_deref().unwrap_or(""));
-                    state.db.later_finish(&row.id, &row.kwant_id, row.thread_id.as_deref(), row.at, any_run).await?
-                }
+            let worked = match group == Group::FailedOrStuck {
+                true => worked_later(&state.db, &row).await?,
                 false => None,
             };
             let group = if worked.is_some() { Group::Finished } else { group };

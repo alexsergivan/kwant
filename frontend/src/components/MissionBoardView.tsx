@@ -427,7 +427,7 @@ export const InsightsStrip: React.FC<{
   const items: Array<{ label: string; value: string; hint: string; tone?: Tone; sub?: string }> = [
     { label: 'Verified this week', value: String(insights.verified_7d), hint: 'Tasks a check confirmed in the last 7 days', tone: 'emerald' },
     {
-      label: 'False successes',
+      label: 'Said done, check failed',
       value: String(insights.false_success_7d),
       hint: 'A bot said done, then the check failed (last 7 days)',
       tone: insights.false_success_7d > 0 ? 'rose' : undefined,
@@ -468,7 +468,7 @@ export const InsightsStrip: React.FC<{
       <dl className={`grid grid-cols-2 sm:grid-cols-3 ${items.length > 5 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2`}>
         {items.map((it, i) => (
           <div key={it.label} title={it.hint} className={`${card} px-3 py-2 ${i === items.length - 1 && items.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''}`}>
-            <dt className="text-meta text-zinc-400 truncate">{it.label}</dt>
+            <dt className="text-meta text-zinc-400 break-words line-clamp-2">{it.label}</dt>
             <dd className={`text-title font-semibold tabular-nums ${it.tone ? valueTone[it.tone] ?? 'text-zinc-100' : 'text-zinc-100'}`}>{it.value}</dd>
             {it.sub && <dd className="text-meta text-zinc-400 truncate">{it.sub}</dd>}
           </div>

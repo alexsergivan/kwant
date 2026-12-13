@@ -686,7 +686,8 @@ impl Database {
     /// needs-you-one-count R4: the first finish after `after` that answers failed hand-off
     /// `delegation_id` of bot `kwant_id`, if any:
     /// - its own board task (`source_kind = 'delegation'`) was retried and is now in review or
-    ///   verified;
+    ///   verified, having got there after `after` (its newest move into that state, else its last
+    ///   update): a task already in review before the failure answers nothing;
     /// - the same bot finished a later hand-off in the same thread (`thread_id`);
     /// - only when `any_run`: the same bot finished any later hand-off, or a routine run of its
     ///   ended ok.
@@ -704,9 +705,13 @@ impl Database {
             "SELECT 'task' AS kind, t.id, t.title, COALESCE(t.finished_at, t.updated_at) AS at, t.thread_id, t.channel_id,
                     t.direct_kwant_id
              FROM tasks t WHERE t.source_kind = 'delegation' AND t.source_id = ?1 AND t.state IN ('review', 'verified')
+               AND COALESCE((SELECT julianday(e.created_at) FROM task_events e
+                             WHERE e.task_id = t.id AND e.to_state = t.state ORDER BY e.id DESC LIMIT 1),
+                            julianday(t.updated_at)) > julianday(?2)
              ORDER BY t.updated_at DESC LIMIT 1",
         )
         .bind(delegation_id)
+        .bind(after)
         .fetch_optional(&self.pool)
         .await?;
         if task.is_some() {

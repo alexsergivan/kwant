@@ -365,7 +365,7 @@ const STOPPED_BY_USER: &str = "stopped by the user";
 pub const WRITE_TIMED_OUT: &str = "Writing took longer than 10 minutes, so kwant stopped it.";
 pub const WRITE_STOPPED: &str = "You stopped it before the draft was done.";
 pub const WRITE_SPEND_STOP: &str = "Today's spending stop was on, so it didn't start. Press Continue today in Needs you first.";
-const CHECK_SIGN_IN: &str = "Check that it's signed in under Settings › This space › Accounts.";
+const CHECK_SIGN_IN: &str = "Check that it's signed in under Settings › This space › Apps & accounts.";
 
 /// The engine as the review's lock note names it, when Write goes to exactly one engine
 /// ([`super::engine_for`] gives one id, or several joined by " or ").
@@ -624,7 +624,7 @@ mod tests {
         // 4 · anything else: the engine's name, never its words
         let raw = "Error: 401 Unauthorized: OAuth token has expired at /home/someone/.claude";
         let s = failed_turn_reason(raw, "Rook", Some("claude"));
-        assert_eq!(s, "Claude stopped with an error before the draft was done. Check that it's signed in under Settings › This space › Accounts.");
+        assert_eq!(s, "Claude stopped with an error before the draft was done. Check that it's signed in under Settings › This space › Apps & accounts.");
         assert!(!s.contains("401") && !s.contains("OAuth") && !s.contains("/home"), "{s}");
         no_lead(&s);
         assert!(failed_turn_reason(raw, "Rook", Some("grok")).starts_with("Grok stopped with an error"));
@@ -634,7 +634,7 @@ mod tests {
     /// S-F9 case 4's fallback: no single engine (several, none, or an unknown id) says "Its engine".
     #[test]
     fn a_failed_turn_without_one_engine_says_its_engine() {
-        let want = "Its engine stopped with an error before the draft was done. Check that it's signed in under Settings › This space › Accounts.";
+        let want = "Its engine stopped with an error before the draft was done. Check that it's signed in under Settings › This space › Apps & accounts.";
         for engine in [None, Some("claude or codex"), Some("something-new")] {
             assert_eq!(failed_turn_reason("boom", "Rook", engine), want, "{engine:?}");
         }

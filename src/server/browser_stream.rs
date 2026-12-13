@@ -1379,6 +1379,9 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String, bots_page: bo
     // talks to it on a connection of its own
     let _watching = ctrl.watch();
     let _woken = ctrl.wake().await;
+    // signin-page-gone-closes-ask: the panel opens this page; a sign-in asked for on this browser
+    // whose page now shows no sign-in closes by itself
+    super::human_steps::spawn_close_gone_sign_ins(state.clone(), id.clone());
     // subscribed first, so a popup opening while this connects is still followed
     let changes = ctrl.page_changes();
     let ws_url = ctrl.get_ws_url().await?;
@@ -1412,7 +1415,7 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String, bots_page: bo
     let local = service.mode() == crate::sandbox::computer::ComputerMode::Local;
     let window = if local && service.local_window() { None } else { Some(local && crate::sandbox::computer::window_reason().is_none()) };
     let mut signin = crate::sandbox::signin_gate::LiveNotice::new(window);
-    let result = stream(&mut socket, &ctrl, &cdp, &mut events, &mut page, &shared, &client_tx, &mut client_rx, &jobs, &mut rec, &pointer, &mut signin, &state, local).await;
+    let result = stream(&mut socket, &ctrl, &cdp, &mut events, &mut page, &shared, &client_tx, &mut client_rx, &jobs, &mut rec, &pointer, &mut signin, &state, local, &id).await;
     // a recording live on this socket stops here (Show it once: `closed`), its steps kept, after
     // the edit still pending in the page, if the page can still be reached
     if rec.is_live() {
@@ -1447,6 +1450,7 @@ async fn stream(
     signin: &mut crate::sandbox::signin_gate::LiveNotice,
     state: &AppState,
     local: bool,
+    shown: &str,
 ) -> (Result<(), BrowserError>, Option<PersonLease>) {
     let mut lease: Option<PersonLease> = None;
     // the Show it once recorder's script on new documents, while a recording is live
@@ -1689,6 +1693,9 @@ async fn stream(
                             recorder_acts(socket, ctrl, cdp, shared, rec, acts, &mut recorder_script).await?;
                             let (vw, vh) = shared.view();
                             send(socket, json!({"type":"control","active":false,"viewport":{"width":vw,"height":vh}})).await?;
+                            // signin-page-gone-closes-ask: the person may have signed in and
+                            // handed back without pressing Done
+                            super::human_steps::spawn_close_gone_sign_ins(state.clone(), shown.to_string());
                         }
                         // the view closes or goes to the background: only this view's own size
                         // goes, so it needs no control (a human step's view holds none)

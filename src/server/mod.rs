@@ -54,6 +54,8 @@ pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
 pub mod space_move;
+pub mod space_move_relay;
+pub mod move_seal;
 pub mod asks;
 pub mod away;
 pub mod glance;
@@ -226,6 +228,8 @@ pub struct AppState {
     pub dictation: Arc<transcribe::Slots>,
     /// Pocket apps (pa1): per-pocket locks, viewers, snapshots, guest limits and the guest listener.
     pub pocket: Arc<crate::pocket::Hub>,
+    /// Away P1b: move jobs, and the servers this Mac signed in to
+    pub moves: Arc<space_move_relay::Moves>,
 }
 
 impl AppState {
@@ -294,6 +298,7 @@ impl AppState {
             agent_vm,
             dictation: Arc::default(),
             pocket,
+            moves: Arc::default(),
         }
     }
 
@@ -313,10 +318,19 @@ pub fn create_router(state: AppState) -> Router {
         // Away P1a: move a space to your own kwant server (archive on the Mac, import on the
         // server, then finish or back on the Mac; a half copy is deleted with DELETE move)
         .route("/api/spaces/move/import", post(space_move::import))
+        .route("/api/spaces/move/key", get(space_move::move_key))
         .route("/api/spaces/:id/move", delete(space_move::delete_moved_in))
         .route("/api/spaces/:id/move/archive", get(space_move::archive))
         .route("/api/spaces/:id/move/finish", post(space_move::finish))
         .route("/api/spaces/:id/move/back", post(space_move::back))
+        // Away P1b: the Mac signs in to your server and carries the move as a job
+        .route("/api/move/servers", get(space_move_relay::list_servers).post(space_move_relay::add_server))
+        .route("/api/move/servers/:id", delete(space_move_relay::delete_server))
+        .route("/api/spaces/:id/move/preview", get(space_move_relay::preview))
+        .route("/api/spaces/:id/move/start", post(space_move_relay::start))
+        .route("/api/spaces/:id/move/now", post(space_move_relay::now))
+        .route("/api/spaces/:id/move/stop", post(space_move_relay::stop))
+        .route("/api/spaces/:id/move/status", get(space_move_relay::status))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
         .route("/api/auth/device", post(auth::device_start))

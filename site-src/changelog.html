@@ -27,6 +27,32 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-0129" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.9</p>
+      <h2>A status bar, and a model picker in the chat</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="status-bar">A status bar on the desktop</h3>
+        <p>Along the bottom of the window: the bot, its model and what it's doing, and while it replies its tools, speed, tokens, context, cost and time. Click it for the details.</p>
+      </div>
+      <div class="frame">{{shot:v0129-statusbar|A kwant chat with TechLead in the dark theme. You asked "Please run the checkout tests and check the coupon change." and TechLead is working on it (Steps 6, 0:19). The status bar along the bottom reads TechLead · Claude Opus 5.5 · Working on it · 6 calls · 145 tok/s · in 394k · out 1.6k · context 9% · ≈ $0.136 · 0:19, and its details drawer is open above it: This reply (145 tok/s, 394k tokens in, 1.6k out, 6 model calls), Tools (Read 2, Grep 2, Bash 2), Context 9% of 1M, and Cost ≈ $0.136 at API prices.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="model-picker">Pick a model or a skill from the chat</h3>
+        <p>Skills and Model chips sit under the message box. The model picker searches every model with its price, context and speed; the Skills sheet keeps your favourites.</p>
+      </div>
+      <div class="frame">{{shot:v0129-model-picker|The "Choose a model" window for TechLead, opened from the model chip under the message box. A search field sits next to All / Cloud / Local and the Sees images, Uses tools and Thinks step by step filters. Auto ("kwant picks per task") is selected at the top, then Anthropic (Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2) and OpenAI (GPT-5.5), with columns for price in / out per 1M tokens, context, speed and where each runs. A note explains blank cells, and Cancel / Use Auto sit at the bottom.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-0129" class="span3"><h3>Smaller changes in 0.12.9</h3><p>The first screen says things once: an account kwant finds already signed in reads Ready, the setup banner stays hidden while Get started is on screen, the message box and status line say a reply needs an account until one works, and What's new shows only after a real update. AI accounts tell the truth: an API key on this computer shows Ready even without the app installed, a new key is checked with its provider before it's saved, AIs that aren't installed fold under Not set up, and when every account gives up the notice names the AI and offers Update key or Sign in again. A question, or a turn that changed no files, no longer gets a second reply asking for a pull request or branch link. A team's lead plans on the largest model and teammates do the planned parts on smaller ones, with the effort the lead names. A model you pinned on a bot still wins. Italian and German requests get the right effort, and a short paragraph no longer counts as hard work for its length alone. On an API account or your own model server, a bot going round in circles is told to try another way, then stopped with a reply that says what is missing. Results with nothing to decide, like Worked ahead notes, say when they move to Done and leave Needs you 24 hours after they finish. The Dev desk keeps its Refresh button when what it was loading is gone, so the page is never a dead end. A pre-push card whose review couldn't run shows a failed retry inside its one red block, instead of adding a second red block. Sharing a ready quiz before it's opened explains that the link is made once you open it, instead of saying it couldn't read the link. When kwant starts, it removes the tool search files a killed or crashed kwant left behind, so they no longer pile up on disk. Sites on shared hosts (github.io, vercel.app, pages.dev and others) now count as separate sites for sign-ins; the While you were away list moves a failed hand-off you dealt with later to Finished, as the Inbox does; and a retried board task counts as dealing with a failure only once it reaches review. Facts waiting in Needs you say whether they're for your team or for everyone, and the Mission Board's False successes tile is now labelled Said done, check failed. A code edit made at the very start of a turn now waits for your plan approval like any other edit. Sign-in asks close on their own once the sign-in page is gone from the bot's browser, and the bot carries on. Front desk guest threads no longer flash the bot's suggestions while loading, and a failed load on the Dev desk's What landed tab shows just the error.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-0128" class="fgroup">
   <div class="wrap">
     <div class="section-head">
