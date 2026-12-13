@@ -358,7 +358,7 @@ async fn a_failed_drafting_turn_shows_a_sentence_never_the_engines_error() {
     let env = env().await;
     let engine = kwnt::server::show_once::engine_for(&env.state, &env.a).await;
     let other = kwnt::server::show_once::draft::failed_turn_reason("x", "Rook", engine.as_deref());
-    assert!(other.ends_with(" stopped with an error before the draft was done. Check that it's signed in under Settings › This space › Accounts."), "{other}");
+    assert!(other.ends_with(" stopped with an error before the draft was done. Check that it's signed in under Settings › This space › Apps & accounts."), "{other}");
     let raw = "Error: 401 Unauthorized: OAuth token sk-ant-xyz has expired";
     for (err, shown) in [
         (TIMED_OUT.to_string(), WRITE_TIMED_OUT.to_string()),

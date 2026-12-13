@@ -799,7 +799,7 @@ fn read_oauth(path: &Path) -> Result<OAuthToken, Deny> {
 }
 
 fn signin_expired() -> Deny {
-    Deny::new(StatusCode::SERVICE_UNAVAILABLE, codes::SIGN_IN_EXPIRED, "The Claude sign-in has expired. Sign in to Claude again in Settings › Accounts.")
+    Deny::new(StatusCode::SERVICE_UNAVAILABLE, codes::SIGN_IN_EXPIRED, "The Claude sign-in has expired. Sign in to Claude again in Settings › This space › Apps & accounts.")
 }
 
 /// Writes `bytes` to `path` through a 0600 temp file in the same folder and a rename.

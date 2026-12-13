@@ -16,11 +16,11 @@ use std::time::Duration;
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a turn gets when no engine at all can run.
-pub const NO_ENGINE_MESSAGE: &str = "No account can run bots here yet. Add one in Settings › This space › Accounts.";
+pub const NO_ENGINE_MESSAGE: &str = "No account can run bots here yet. Add one in Settings › This space › Apps & accounts.";
 
 /// What a turn gets when This machine is off in the space and no other account is on.
 pub const HOST_OFF_MESSAGE: &str =
-    "This machine is off in this space and no other account is on. Turn one on in Settings › This space › Accounts.";
+    "This machine is off in this space and no other account is on. Turn one on in Settings › This space › Apps & accounts.";
 
 /// What a turn pinned to Ollama gets when Ollama still isn't answering after a second look.
 pub fn ollama_down_message(root: &str) -> String {
@@ -1172,11 +1172,11 @@ impl EngineRegistry {
 }
 
 /// What Engines says about Custom API, which has nothing on the host to check.
-pub const CUSTOM_API_DETAIL: &str = "Runs on this space's Custom API accounts: add one under Settings › This space › Accounts";
+pub const CUSTOM_API_DETAIL: &str = "Runs on this space's Custom API accounts: add one under Settings › This space › Apps & accounts";
 
 /// A turn on Custom API with no account of the space that can take it.
 pub const NO_CUSTOM_ACCOUNT: &str =
-    "No Custom API account is on in this space. Add one under Settings › This space › Accounts.";
+    "No Custom API account is on in this space. Add one under Settings › This space › Apps & accounts.";
 
 /// The model a turn runs on one engine.
 #[derive(Debug, Clone, PartialEq)]
@@ -1327,8 +1327,9 @@ fn unavailable(target_model: &str, reports: &[EngineReport]) -> String {
         })
         .collect();
     format!(
-        "'{target_model}' can't run right now ({}). Fix it in Settings › This space › Accounts, or pick another engine for this bot.",
-        why.join("; ")
+        "'{target_model}' can't run right now ({}). Fix it in {}, or pick another engine for this bot.",
+        why.join("; "),
+        crate::server::profile_turn::ACCOUNTS_PAGE
     )
 }
 
@@ -1340,13 +1341,13 @@ mod tests {
     fn no_engine_notice_flags_the_setup_card() {
         let (text, meta) = no_engine_notice("Architect", false);
         assert_eq!(text, format!("⚠️ [Architect] {NO_ENGINE_MESSAGE}"));
-        assert!(text.contains("Settings › This space › Accounts"));
+        assert!(text.contains("Settings › This space › Apps & accounts"));
         assert!(!text.contains("Settings → Engines"));
         assert_eq!(meta, serde_json::json!({ "kind": "setup_needed", "reason": "no_account" }));
 
         let (text, meta) = no_engine_notice("DevOps", true);
         assert!(text.starts_with("⚠️ [DevOps] This machine is off"));
-        assert!(text.contains("Settings › This space › Accounts"));
+        assert!(text.contains("Settings › This space › Apps & accounts"));
         assert_eq!(meta["kind"], "setup_needed");
         assert_eq!(meta["reason"], "host_off");
     }
