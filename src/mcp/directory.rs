@@ -1681,8 +1681,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let left = ["mcp-directory-0.rows", "mcp-directory-3.rows"];
-        let kept = ["other.txt", "mcp-directory-x.rows", "mcp-directory-.rows", "mcp-directory-1.rows.bak", "kwnt-mcp-directory-0.rows"];
+        let left = ["mcp-directory-0.rows", "mcp-directory-3.rows", "mcp-directory-4242-1.rows"];
+        let kept = [
+            "other.txt",
+            "mcp-directory-x.rows",
+            "mcp-directory-.rows",
+            "mcp-directory-1.rows.bak",
+            "kwnt-mcp-directory-0.rows",
+            "mcp-directory-1-.rows",
+            "mcp-directory--1.rows",
+            "mcp-directory-1-2-3.rows",
+        ];
         for name in left.iter().chain(&kept) {
             std::fs::write(dir.join(name), b"left behind").unwrap();
         }
@@ -1695,6 +1704,21 @@ mod tests {
             assert!(dir.join(name).exists(), "{name} isn't a row file and stays");
         }
         assert!(d.armed.lock().unwrap().is_some(), "arming still arms the sync");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two kwnts on one data folder (there is no data-folder lock) both count row files from 0:
+    /// the pid in the name keeps the second one's first sync from truncating the first one's live
+    /// row file. The sweep still knows the name.
+    #[test]
+    fn a_row_file_in_the_data_folder_carries_the_pid() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-pid-test-{}", std::process::id()));
+        let d = Directory::new(dir.clone());
+        let rows = d.new_row_file().unwrap();
+        let name = rows.path.file_name().and_then(|n| n.to_str()).unwrap().to_string();
+        assert!(name.starts_with(&format!("mcp-directory-{}-", std::process::id())), "{name} carries the pid");
+        assert!(is_row_file_name(&name), "{name} is a row file the sweep knows");
+        drop(rows);
         let _ = std::fs::remove_dir_all(dir);
     }
 
