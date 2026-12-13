@@ -3532,6 +3532,23 @@ async fn run_kwant_turn_inner(
             (Some((team_id, _)), Some(_)) => super::dev::map::linked::turn_dirs(state, &SpaceId::new(&target_kwant.space_id), team_id).await,
             _ => Vec::new(),
         };
+        // df3a: the bot doing its team's current Framework step gets that step's text (its
+        // "[Framework step]" block goes after the skills, below). #1782: while the plan waits for
+        // the person, kwant itself refuses this turn's code edits and commits (claude asks kwant
+        // about each call; `finish_turn` drops the lock). #1784: both happen before the turn's
+        // permission session exists, so no call is ever asked about before its lock is held
+        let stage_step = if opts.stage_turn() {
+            let asks_change = stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m));
+            let step = super::stage_engine::before_turn(scope, target_kwant, stage_message.as_ref(), asks_change).await;
+            if !opts.no_tools {
+                if let Some(lock) = super::stage_engine::code_lock(scope).await {
+                    super::plan_lock::hold(&tag.turn_id, lock);
+                }
+            }
+            Some(step)
+        } else {
+            None
+        };
         // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): inline, its
         // future (now with the chat's media sink) grew this turn's past the test thread's stack
         let mcp_turn = if opts.no_tools {
@@ -3547,6 +3564,10 @@ async fn run_kwant_turn_inner(
             ))
             .await
         };
+        // No permission session to end the turn and drop the lock: drop it here
+        if mcp_turn.is_none() {
+            super::plan_lock::release(&tag.turn_id);
+        }
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
             if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
                 session.linked = linked_dirs.clone();
@@ -3621,21 +3642,9 @@ async fn run_kwant_turn_inner(
         let skills = super::skills::prompt_block(state, &target_kwant.id, &prompt, with_tools).await;
         // df3a: the bot doing its team's current Framework step gets that step's text, as its own
         // "[Framework step]" block after the skills (so the skills limits are untouched)
-        let skills = if opts.stage_turn() {
-            let asks_change = stage_message.as_ref().is_some_and(|m| {
-                delivery_kind_is_change(&opts, m)
-            });
-            let step = super::stage_engine::before_turn(scope, target_kwant, stage_message.as_ref(), asks_change).await;
-            // #1782: while the plan waits for the person, kwant itself refuses this turn's code
-            // edits and commits (claude asks kwant about each call; `finish_turn` drops the lock)
-            if mcp_turn.is_some() {
-                if let Some(lock) = super::stage_engine::code_lock(scope).await {
-                    super::plan_lock::hold(&tag.turn_id, lock);
-                }
-            }
-            format!("{skills}{step}")
-        } else {
-            skills
+        let skills = match stage_step {
+            Some(step) => format!("{skills}{step}"),
+            None => skills,
         };
         // P9/P10: how the result should reach the person, for the prompt's "[What to deliver]" hint
         // and the delivery check after the turn: one plan per turn ([`turn_plan`]). The carried
