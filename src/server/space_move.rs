@@ -742,7 +742,21 @@ const MOVE_IN_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(3
 /// Removes the `move-in-*.zip` files in `tmp_dir` older than [`MOVE_IN_ORPHAN_AGE`], so a move cut off
 /// mid-upload doesn't leave up to [`MAX_ARCHIVE_BYTES`] behind for good. Every error is ignored and
 /// nothing else in the folder is touched.
-async fn sweep_move_in_tmp(_tmp_dir: &FsPath) {}
+async fn sweep_move_in_tmp(tmp_dir: &FsPath) {
+    let Ok(mut entries) = tokio::fs::read_dir(tmp_dir).await else { return };
+    let cutoff = std::time::SystemTime::now() - MOVE_IN_ORPHAN_AGE;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !(name.starts_with("move-in-") && name.ends_with(".zip")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata().await else { continue };
+        if meta.is_file() && meta.modified().is_ok_and(|m| m < cutoff) {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
 
 /// The counts of a space as this kwant holds it: rows from its database, files from its disk.
 pub async fn local_counts(state: &AppState, space: &SpaceId) -> Result<Counts, DbError> {
