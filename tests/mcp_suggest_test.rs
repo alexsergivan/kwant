@@ -613,6 +613,41 @@ async fn directory_with_an_unreadable_row_file_answers_live() {
     assert_eq!(v["entries"].as_array().unwrap().len(), 4, "{v}");
 }
 
+/// A row file overwritten in place with another entry's row of the same length (two kwnts on one
+/// data folder, a reused leftover file) still reads back, so the copy answered `copy` with the
+/// wrong server until restart (#1981's follow-up, Rigel's QA note). A row whose name isn't the
+/// one it was ranked under now counts as unreadable: the search answers live and the copy goes.
+#[tokio::test]
+async fn directory_with_a_row_that_reads_back_as_another_entry_answers_live() {
+    let e = setup().await;
+    e.state.mcp_directory.sync_once(&e.state.mcp_registry).await.unwrap();
+    assert_eq!(dir_search(&e, "echo").await["source"], "copy");
+
+    let rows = row_file(&e);
+    let text = std::fs::read_to_string(&rows).unwrap();
+    let (real, fake) = ("\"io.github.kwnt-test/echo\"", "\"io.github.kwnt-test/fake\"");
+    assert_eq!(text.matches(real).count(), 1, "echo's name is in its row once");
+    // Written over in place, never truncated: every row stays at its offset and length
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().write(true).open(&rows).unwrap(), text.replace(real, fake).as_bytes()).unwrap();
+    assert_eq!(std::fs::metadata(&rows).unwrap().len(), text.len() as u64, "same length");
+
+    let hits = e.reg.hits.load(Ordering::SeqCst);
+    let v = dir_search(&e, "echo").await;
+    assert_eq!(v["source"], "live", "{v}");
+    assert_eq!(v["unavailable"], false, "{v}");
+    assert_eq!(v["entries"][0]["registry_name"], "io.github.kwnt-test/echo", "{v}");
+    assert!(row(&v, "io.github.kwnt-test/fake").is_none(), "the overwritten row is never served: {v}");
+    assert_eq!(e.reg.hits.load(Ordering::SeqCst) - hits, 1, "the registry is asked once");
+    assert!(e.state.mcp_directory.copy().is_none(), "the overwritten copy is dropped");
+
+    // The next sync rebuilds into a fresh row file; the copy answers with the right names again
+    e.state.mcp_directory.sync_once(&e.state.mcp_registry).await.unwrap();
+    let v = dir_search(&e, "echo").await;
+    assert_eq!(v["source"], "copy", "{v}");
+    assert!(row(&v, "io.github.kwnt-test/echo").is_some(), "{v}");
+    assert!(row(&v, "io.github.kwnt-test/fake").is_none(), "{v}");
+}
+
 /// The same, with half the row file cut and the registry down: never a `copy` answer with hits
 /// missing.
 #[tokio::test]
