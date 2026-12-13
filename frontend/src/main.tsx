@@ -10,6 +10,7 @@ import { watchAppearance } from './appearance';
 import './styles/fonts.css';
 import './styles/generated/look.css';
 import './styles/modern.css';
+import './styles/layers.css';
 import './styles/stream.css';
 import './styles/needsYou.css';
 import './styles/ideas.css';

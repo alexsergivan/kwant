@@ -1,0 +1,41 @@
+/* new-look-layers 1a (Lumi's direction.md rules 1 to 4, build-list.md PR 1a): kwant is a few calm sheets floating on a
+   canvas. The rail, the sidebar, the main sheet and the Panel sit on --kw-shell-canvas with an even --kw-shell-gap
+   between them and around the edge, and no hairlines between panes: the gap does that job. 768 to 1279 floats tighter
+   (6 / 16); under 768 the gap and radius are 0, so the phone's sheet stays full bleed (look.json > shell). */
+
+.kw-canvas { background: var(--kw-shell-canvas); }
+.kw-space-row,
+.kw-desk-row,
+.kw-chat-panes { gap: var(--kw-shell-gap); }
+
+/* The main sheet (a chat's column, or a page) and the Panel: solid panels, never glass (rule 14). */
+.kw-main-sheet,
+.kw-pane {
+  background: var(--kw-panel);
+  border-radius: var(--kw-shell-radius);
+}
+/* The sidebar: its own fill (light #f8f7fc; dark = panel), the gap separates it from main. */
+.kw-pane-side {
+  background: var(--kw-shell-side);
+  border-radius: var(--kw-shell-radius);
+}
+
+@media (min-width: 768px) {
+  /* The canvas padding is the gap; the safe area still wins where it is larger (iPad in a split view). */
+  .kw-canvas {
+    padding: max(var(--kw-shell-gap), env(safe-area-inset-top)) max(var(--kw-shell-gap), env(safe-area-inset-right))
+      var(--kw-shell-gap) max(var(--kw-shell-gap), env(safe-area-inset-left));
+  }
+  .kw-main-sheet,
+  .kw-pane,
+  .kw-pane-side { box-shadow: var(--kw-sh-shell); }
+}
+
+/* Resize handles sit centred in the gap: a 12 px hit area, a 4 x 32 grip (Panel on its left edge, sidebar on its
+   right). Arrow keys, Home and End work as before. */
+.kw-gap-handle { left: calc(var(--kw-shell-gap) / -2 - 6px); }
+.kw-gap-handle-end { right: calc(var(--kw-shell-gap) / -2 - 6px); }
+.kw-gap-grip { background: var(--kw-hairline-strong); }
+.group:hover .kw-gap-grip { background: var(--kw-muted); }
+.group:focus-visible .kw-gap-grip,
+.kw-gap-grip[data-drag] { background: var(--kw-accent); }

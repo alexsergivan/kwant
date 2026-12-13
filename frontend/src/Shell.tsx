@@ -294,7 +294,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden font-sans pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+    <div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <a
         href="#main-pane"
         data-skip-link
@@ -312,7 +312,8 @@ export const App: React.FC = () => {
       >
         Skip to conversation
       </a>
-      <div className="flex-1 min-h-0 flex">
+      {/* new-look-layers 1a: the rail and the space's panes float on the canvas, the shell gap between them */}
+      <div className="kw-desk-row flex-1 min-h-0 flex">
         <SpaceRail spaces={spaces} currentId={current.id} onSwitch={switchTo} onCreate={openCreate} onOpenAppSettings={() => requestView({ kind: 'settings', scope: 'app' })} />
         {/* #1301: a crash inside the space shows a line and Reload here; the rail still switches spaces. */}
         <AppErrorBoundary resetKey={current.id}>

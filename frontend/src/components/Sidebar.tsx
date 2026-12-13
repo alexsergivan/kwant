@@ -1167,7 +1167,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       aria-label={`${space.name} chats and bots`}
       data-kw-sidebar
       style={phone ? undefined : { width }}
-      className={`${phone ? 'w-full flex-1 min-h-0' : 'relative h-full border-r border-hairline'} bg-surface-side flex flex-col select-none flex-shrink-0`}
+      className={`${phone ? 'w-full flex-1 min-h-0 bg-surface-side' : 'kw-pane-side relative h-full'} flex flex-col select-none flex-shrink-0`}
     >
       {!phone && (
         <div
@@ -1187,8 +1187,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onPointerCancel={onResizeUp}
           onDoubleClick={() => setAndSave(SIDEBAR_DEFAULT)}
           onKeyDown={onResizeKey}
-          className="absolute -right-1 top-0 bottom-0 z-20 w-2 cursor-col-resize touch-none after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:rounded-full after:bg-transparent hover:after:bg-sky-400/50 focus-visible:outline-none focus-visible:after:bg-sky-400 after:transition-colors motion-reduce:after:transition-none"
-        />
+          // new-look-layers 1a: the handle lives in the gap between the panes, a 4 x 32 grip (direction.md rule 6)
+          className="kw-gap-handle-end group absolute top-0 bottom-0 z-20 w-3 cursor-col-resize touch-none focus-visible:outline-none"
+        >
+          <span aria-hidden className="kw-gap-grip absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-8 w-1 rounded-full" />
+        </div>
       )}
       {/* Which place this window is (This Mac or a server) and the way to the place picker; desktop app only. */}
       <PlaceChipRow phone={phone} />

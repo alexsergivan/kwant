@@ -5513,10 +5513,20 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const inbox = <InboxPage tab={inboxTab} onTab={setInboxTab} count={inboxUnread} onBack={backToList} newPage={away} loosePage={loose} />;
+  // new-look-layers 1a: the desktop status bar sits at the bottom of the main sheet: a chat's own line (ChatView draws it
+  // under the chat column), or only the update chip on a page view (plan.md L4). The phone has none (0.12.9).
+  // new-look-layers 1a: one status bar, at the bottom of the main sheet. In a chat it is the bot's line; on a page view it
+  // holds only the update chip (plan.md L4). The phone has none.
+  const sheetStatusBar = (inChat: boolean) => (
+    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}</>
+  );
+  const chatStatusBar = isPhone ? null : sheetStatusBar(true);
+  const pageStatusBar = isPhone ? null : sheetStatusBar(false);
   const chat = (
         <ChatView
           spaceId={space.id}
           cardLines={teamCardLines}
+          sheetTail={chatStatusBar}
           sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
           onDismissSendFail={() => setSendFail(null)}
           removed={removedHere}
@@ -5845,6 +5855,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     </main>
   ) : chat;
 
+  // new-look-layers 1a: a chat brings its own sheet (ChatView); any other view gets the page sheet below.
+  const chatShown = mainPane === chat;
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
     { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
@@ -5935,8 +5947,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     >
     {/* overflow: clip, not just hidden: a hidden box can still be scrolled from script (scrollIntoView), which
         once slid the whole chat under its header (P1-7). Browsers without clip keep hidden. */}
-    <div className="relative flex-1 min-w-0 h-full flex flex-col bg-surface-main text-zinc-100 overflow-hidden [overflow:clip]" data-space={space.id}>
-      <div ref={contentRef} className={`flex-1 min-h-0 flex ${isPhone ? 'flex-col' : 'overflow-hidden'}`}>
+    <div className="relative flex-1 min-w-0 h-full flex flex-col max-md:bg-surface-main text-zinc-100 overflow-hidden [overflow:clip]" data-space={space.id}>
+      {/* new-look-layers 1a: on desktop the sidebar and the main sheet float on the canvas, the shell gap between them.
+          overflow stays visible on desktop so the panes' shadows aren't cut at the gap. */}
+      <div ref={contentRef} className={`flex-1 min-h-0 flex ${isPhone ? 'flex-col' : 'kw-space-row'}`}>
         {isPhone ? (
           <>
             {showPhoneList || needsSetup ? (
@@ -5992,14 +6006,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         ) : (
           <>
             {sidebar('all')}
-            <main id="main-pane" tabIndex={-1} className={`relative flex-1 min-w-0 min-h-0 flex focus:outline-none ${devOn ? 'kw-blueprint' : ''}`} data-main-pane>
-              {mainPane}
+            {/* new-look-layers 1a: a chat draws its own main sheet and Panel (ChatView, the status bar at the sheet's
+                bottom); any other view is one sheet here, with the collapsed status line (update chip) at its bottom. */}
+            <main id="main-pane" tabIndex={-1} className={`relative flex-1 min-w-0 min-h-0 flex focus:outline-none ${chatShown ? '' : 'kw-main-sheet flex-col overflow-hidden'} ${devOn ? 'kw-blueprint' : ''}`} data-main-pane>
+              {chatShown ? (
+                mainPane
+              ) : (
+                <>
+                  <div className="relative flex-1 min-h-0 flex">{mainPane}</div>
+                  {pageStatusBar}
+                </>
+              )}
               <DropPillHost />
             </main>
           </>
         )}
       </div>
-      {!isPhone && <StatusBar bot={barBot} contextId={openCtx || null} turn={barTurn} action={barAction} steps={barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}
 
       {/* New bot */}
       <Suspense fallback={null}>

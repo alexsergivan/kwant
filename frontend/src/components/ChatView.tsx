@@ -303,6 +303,8 @@ const REPLY_PLAIN = 'kw-reply-plain text-ui leading-relaxed text-zinc-200 w-full
 const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-zinc-700';
 
 export interface ChatViewProps {
+  /** new-look-layers 1a: the desktop status bar, drawn at the bottom of the main sheet under the chat column. */
+  sheetTail?: React.ReactNode;
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
   helpButton?: React.ReactNode;
   /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
@@ -742,6 +744,7 @@ let panelHandledSolve = 0;
 let panelHandledPagePick = 0;
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  sheetTail,
   helpButton,
   monitor,
   guideLiveLine,
@@ -1115,6 +1118,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => ro.disconnect();
   }, []);
   const rootRef = useRef<HTMLDivElement>(null);
+  // new-look-layers 1a: the status bar's height, so Hide chat's full-width Panel stops above it (--kw-tail-h).
+  const tailRef = useRef<HTMLDivElement>(null);
+  const [tailH, setTailH] = useState(0);
+  useLayoutEffect(() => {
+    const el = tailRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return setTailH(0);
+    const ro = new ResizeObserver(() => setTailH(Math.round(el.getBoundingClientRect().height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [!!sheetTail]);
   // Chips that came with the drop that just landed, by key, with their place in it (for the stagger).
   const [freshChips, setFreshChips] = useState<Record<string, number>>({});
   // The drop card's words for screen readers, and "3 files added for Frontend. Uploading." after a drop;
@@ -3578,13 +3591,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   return (
     <div
       ref={rootRef}
-      className="relative flex-1 flex flex-col h-full bg-surface-main overflow-hidden"
+      className="kw-chat-panes relative flex-1 min-w-0 flex h-full overflow-hidden"
+      style={tailH ? ({ '--kw-tail-h': `${tailH}px` } as React.CSSProperties) : undefined}
       data-keyboard-mode={kbd ? 'on' : undefined}
       data-drop-target="chat"
       data-drop-active={livePhase && livePhase !== 'armed' ? 'true' : undefined}
       data-drop-phase={layerPhase ?? undefined}
       {...dropHandlers}
     >
+      {/* new-look-layers 1a: the main sheet (header, stream, composer, status bar) floats on the canvas; the Panel is its
+          own pane beside it, the shell gap between them (kw-chat-panes in layers.css). */}
+      <div data-main-sheet="" className="kw-main-sheet relative flex-1 min-w-0 flex flex-col h-full overflow-hidden">
       {/* Channel / bot header: 56 px on a phone, 48 px in keyboard mode (instant, no animation). relative z-20: its
           backdrop-blur makes it a stacking context, and without a z-index the message list (relative, later in the
           DOM) sat above the Running now popover and took its clicks. */}
@@ -4592,6 +4609,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
       </div>
     </div>
+      </div>
+      {/* new-look-layers 1a: the status bar sits at the bottom of the main sheet, under the chat column only. */}
+      {sheetTail && (
+        <div ref={tailRef} data-sheet-tail="" className="shrink-0">
+          {sheetTail}
+        </div>
+      )}
+    </div>
 
     {/* The bot computer: the right Panel on desktop (B2b), the bottom sheet on a phone */}
     {paneNarrow ? (
@@ -4708,7 +4733,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
       </Panel>
     ) : null}
-  </div>
       {layerPhase && (
         <DropLayer
           phase={layerPhase}

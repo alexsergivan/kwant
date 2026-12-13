@@ -22,3 +22,17 @@
 [data-motion="reduce"] .kw-sb-drawer,
 [data-motion="reduce"] .kw-sb-spin { animation: none; }
 [data-motion="reduce"] .kw-sb-fill { transition: none; }
+
+/* new-look-layers 1a: the bar sits at the bottom of the main sheet (no fill of its own), so its drawer follows the
+   sheet's width, not the window's: 4 cells from 760 px, 2 x 2 under it (direction.md rule 15). Hairlines between the
+   cells stay inside the pane. */
+.kw-sb { container-type: inline-size; }
+.kw-sb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.kw-sb-grid > * { padding: 12px 16px; }
+.kw-sb-grid > :nth-child(odd) { border-right: 1px solid var(--kw-hairline); }
+.kw-sb-grid > :nth-child(n + 3) { border-top: 1px solid var(--kw-hairline); }
+@container (min-width: 760px) {
+  .kw-sb-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kw-sb-grid > :nth-child(n) { border-top: 0; border-right: 1px solid var(--kw-hairline); }
+  .kw-sb-grid > :last-child { border-right: 0; }
+}

@@ -139,7 +139,7 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
 
   return (
     <div
-      className="kw-sb shrink-0 border-t border-hairline bg-surface-side text-meta"
+      className="kw-sb shrink-0 border-t border-hairline text-meta"
       data-statusbar={open ? 'open' : 'closed'}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && open) {
@@ -150,8 +150,12 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
       }}
     >
       {open && (
-        <div id={drawerId} role="region" aria-label="Status details" className="kw-sb-drawer border-b border-hairline px-4 py-4">
-          {update && <UpdateRow {...update} />}
+        <div id={drawerId} role="region" aria-label="Status details" className="kw-sb-drawer border-b border-hairline">
+          {update && (
+            <div className={bot ? 'px-4 pt-4' : 'p-4'}>
+              <UpdateRow {...update} />
+            </div>
+          )}
           {bot && (
             <Drawer
               bot={bot}
@@ -368,7 +372,8 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
   const silent = !usage && engine ? (NO_USAGE_ENGINES[engine] ?? null) : null;
 
   return (
-    <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
+    // new-look-layers 1a: four cells in a row, or 2 x 2 when the main sheet is under 760 px (a container query on .kw-sb)
+    <div className="kw-sb-grid">
       <Section title={running ? 'This reply' : 'Last reply'}>
         {usage ? (
           <>
