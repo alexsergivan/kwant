@@ -348,7 +348,17 @@ pub async fn insights(State(state): State<AppState>, Scope(space): Scope) -> Res
         Err(e) => return internal(e),
     };
     let cost = outcome_cost(&observed);
+    // new-look-layers-counts: the sidebar's Mission board count, only while the board is on
+    let open_missions = if super::enabled(&state).await {
+        match (state.db.open_mission_ids(&space).await, state.db.archived_mission_ids().await) {
+            (Ok(open), Ok(archived)) => json!(open.iter().filter(|id| !archived.contains(id)).count()),
+            (Err(e), _) | (_, Err(e)) => return internal(e),
+        }
+    } else {
+        Value::Null
+    };
     Json(json!({
+        "open_missions_now": open_missions,
         "verified_7d": verified.len(),
         "false_success_7d": false_success,
         "needs_you_now": needs_you,

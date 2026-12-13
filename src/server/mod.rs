@@ -389,6 +389,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/imports/:id/undo", post(import_routes::undo))
         .route("/api/channels", get(routes::list_channels).post(routes::create_channel))
         .route("/api/channels/:id/messages", get(routes::list_messages))
+        .route("/api/channels/:id/read", post(routes::read_channel))
         .route("/api/teams", get(routes::list_teams).post(routes::create_team))
         .route("/api/team-templates", get(teams::catalogue))
         .route("/api/team-templates/:id/preview", get(teams::preview))

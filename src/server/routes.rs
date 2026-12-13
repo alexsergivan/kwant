@@ -515,13 +515,68 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     .into_response()
 }
 
-pub async fn list_channels(State(state): State<AppState>, Scope(space): Scope) -> Result<Json<Vec<Channel>>, StatusCode> {
-    state
-        .db
-        .list_channels(&space)
-        .await
-        .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+/// A channel in `GET /api/channels`: every [`Channel`] field, plus `unread` (new-look-layers-counts).
+#[derive(Debug, Serialize)]
+pub struct ChannelListItem {
+    #[serde(flatten)]
+    pub channel: Channel,
+    /// Bot messages after the person's read marker (`POST /api/channels/:id/read`); 0 for a
+    /// channel the person has read. `null` only when the count could not be read: show no count.
+    pub unread: Option<i64>,
+}
+
+pub async fn list_channels(State(state): State<AppState>, Scope(space): Scope) -> Result<Json<Vec<ChannelListItem>>, StatusCode> {
+    let channels = state.db.list_channels(&space).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // The counts never cost the list: if they can't be read, `unread` is null, never a guess
+    let unread = match state.db.channel_unread_counts(&space).await {
+        Ok(map) => Some(map),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not count unread channel messages");
+            None
+        }
+    };
+    Ok(Json(
+        channels
+            .into_iter()
+            .map(|channel| {
+                let unread = unread.as_ref().map(|m| m.get(&channel.id).copied().unwrap_or(0));
+                ChannelListItem { channel, unread }
+            })
+            .collect(),
+    ))
+}
+
+/// `POST /api/channels/:id/read {message_id?}` (person only): the person has read this channel up
+/// to `message_id`, or up to its latest message without one. The marker never moves back. Answers
+/// `{channel_id, unread}`; 404 for an unknown channel or a message that isn't in it.
+pub async fn read_channel(State(state): State<AppState>, Path(id): Path<String>, body: axum::body::Bytes) -> Response {
+    #[derive(Deserialize, Default)]
+    struct ReadBody {
+        message_id: Option<String>,
+    }
+    let body: ReadBody = if body.iter().all(u8::is_ascii_whitespace) {
+        ReadBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(b) => b,
+            Err(_) => return api_error(StatusCode::BAD_REQUEST, "send {} or {\"message_id\": \"…\"}"),
+        }
+    };
+    match state.db.get_channel(&id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "no such channel"),
+        Err(e) => return db_error(&e, ""),
+    }
+    let upto = body.message_id.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    match state.db.mark_channel_read(&id, upto).await {
+        Ok(true) => {}
+        Ok(false) => return api_error(StatusCode::NOT_FOUND, "That message isn't in this chat."),
+        Err(e) => return db_error(&e, ""),
+    }
+    match state.db.channel_unread(&id).await {
+        Ok(n) => Json(json!({ "channel_id": id, "unread": n })).into_response(),
+        Err(e) => db_error(&e, ""),
+    }
 }
 
 #[allow(clippy::result_large_err)]

@@ -508,6 +508,8 @@ impl Database {
             if MOVED_TABLES.contains(&table.as_str())
                 || table == "spaces"
                 || table == "space_moves"
+                // new-look-layers-counts: read markers aren't data; every channel arrives read
+                || table == "channel_reads"
                 || virtual_tables.iter().any(|v| table == v || table.starts_with(&format!("{v}_")))
             {
                 continue;

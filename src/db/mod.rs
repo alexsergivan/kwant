@@ -79,6 +79,7 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod memory_tidy;
+pub mod channel_reads;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -385,6 +386,9 @@ impl Database {
         // `memory_tidy::MEMORY_TIDY_DOWN`). After every step that can rebuild `kwants`, which
         // would drop its bot-gone trigger
         db.migrate_memory_tidy().await?;
+        // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
+        // After every step that can rebuild `channels`, which would drop its triggers
+        db.migrate_channel_reads().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
