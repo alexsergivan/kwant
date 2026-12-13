@@ -69,6 +69,12 @@ const LOGIN_PAGE: &str = r#"<!doctype html><html><head><title>Log in</title></he
 const DASHBOARD: &str = r#"<!doctype html><html><head><title>Your podcasts</title></head><body>
 <h1>Your podcasts</h1><p>Episode 9 is ready to publish.</p></body></html>"#;
 
+/// An email-first sign-in (Amazon's, say): an email field and Continue, no password field yet.
+const EMAIL_PAGE: &str = r#"<!doctype html><html><head><title>Sign in</title></head><body>
+<form><label>Email <input type="email" name="email"></label><button>Continue</button></form>
+<p><a href="/account">Log in</a></p><button type="button">Continue with Google</button>
+</body></html>"#;
+
 const PLAIN_PAGE: &str = r#"<!doctype html><html><head><title>Prices</title></head><body><h1>Prices</h1></body></html>"#;
 
 fn behave_dir() -> &'static PathBuf {
@@ -92,7 +98,7 @@ fn read(bot: &str, what: &str) -> String {
 
 /// A site with a sign-in: `/account` shows the sign-in form until the `signed=1` cookie is set,
 /// then the dashboard; `/signin` sets the cookie and goes back to `/account`, as a real sign-in
-/// does. `/plain` has no form.
+/// does. `/plain` has no form; `/email` is an email-first sign-in with no password field.
 async fn serve_pages() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -106,9 +112,10 @@ async fn serve_pages() -> String {
                 let signed_in = request.lines().any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("signed=1"));
                 let reply = match path.as_str() {
                     "/signin" => "HTTP/1.1 302 Found\r\nset-cookie: signed=1; Path=/\r\nlocation: /account\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
-                    "/account" | "/plain" => {
+                    "/account" | "/plain" | "/email" => {
                         let body = match path.as_str() {
                             "/plain" => PLAIN_PAGE,
+                            "/email" => EMAIL_PAGE,
                             _ if signed_in => DASHBOARD,
                             _ => LOGIN_PAGE,
                         };
@@ -392,6 +399,67 @@ async fn opening_the_panel_on_a_signed_in_page_closes_its_ask() {
     assert_eq!(s.closed_reason.as_deref(), Some("The sign-in page is gone in Eve's browser"));
     let prompt = waits_for_prompt("Eve", "[The sign-in page is gone from your browser").await;
     assert!(prompt.contains("Why: The sign-in page is gone in Eve's browser"), "{prompt}");
+    ws.close(None).await.unwrap();
+    settle(&env).await;
+}
+
+/// Rigel's QA of #2007: a bot asked the person to sign in on an email-first page, which shows no
+/// password field. Opening the panel and handing back there must not close the ask before the
+/// person signs in. Once kwnt has seen the sign-in form on its page, signing in and handing back
+/// closes it as for kwnt's own asks.
+#[tokio::test]
+async fn a_bots_ask_on_a_page_with_no_password_field_waits_until_its_form_was_seen() {
+    let Some(env) = setup().await else { return };
+    let bot = add_bot(&env, "Finn").await;
+    let email = format!("{}/email", env.site);
+    std::fs::write(behave_dir().join("Finn.curl"), &email).unwrap();
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"kwant_id": bot, "prompt": "upload the book", "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    settle(&env).await;
+    assert_eq!(read("Finn", "status"), "200", "the bot opened the page");
+    let page = kwnt::server::browser_pages::job_page_key(&bot, &bot, &bot).unwrap();
+    assert!(env.state.db.list_human_steps(Some("open"), None, None).await.unwrap().is_empty(), "no password field: kwnt asked nothing");
+    std::fs::remove_file(behave_dir().join("Finn.prompt")).unwrap();
+    // the bot's own ask (request_human_step), on its job page
+    let place = HumanStepPlace {
+        kwant_id: bot.clone(),
+        direct_kwant_id: Some(bot.clone()),
+        turn_id: Some("finn-ended-turn".into()),
+        sandbox_target: Some(bot.clone()),
+        page_key: Some(page.clone()),
+        ..Default::default()
+    };
+    let (step, created, _) = env.state.db.create_human_step_with_card(&place, "sign_in", "Finn needs you to sign in", Some(&email), None, "bot", |_| None).await.unwrap();
+    assert!(created);
+    assert_eq!(step.source, "bot");
+
+    // the panel opens on the email page, the person takes the browser and hands it back there
+    let mut ws = open_view(&env, &bot, &page).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(get_step(&env, &step.id).await.status, "open", "opening the panel on an email-first page closes nothing");
+    act(&mut ws, json!({"action": "take_control"})).await;
+    assert!(next_message(&mut ws, "control", |c| c["active"] == true).await.is_some());
+    hand_back(&mut ws).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let s = get_step(&env, &step.id).await;
+    assert_eq!((s.status.as_str(), s.closed_reason.as_deref()), ("open", None), "handing back on it closes nothing");
+    assert!(closed_line(&env, &bot, &step.id).await.is_none());
+    assert!(read("Finn", "prompt").is_empty(), "no turn started: {}", read("Finn", "prompt"));
+
+    // the password form comes up and the person hands back on it: still open, the form was seen
+    person_goes_to(&mut ws, &format!("{}/account", env.site), &format!("{}/account", env.site)).await;
+    hand_back(&mut ws).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(get_step(&env, &step.id).await.status, "open", "the form is there");
+
+    // the person signs in and hands back: the ask closes by itself and Finn carries on
+    person_goes_to(&mut ws, &format!("{}/signin", env.site), &format!("{}/account", env.site)).await;
+    hand_back(&mut ws).await;
+    let s = closed(&env, &step.id).await;
+    assert_eq!(s.status, "resolved_auto", "{s:?}");
+    assert_eq!(s.closed_reason.as_deref(), Some("The sign-in page is gone in Finn's browser"));
+    let prompt = waits_for_prompt("Finn", "[The sign-in page is gone from your browser").await;
+    assert!(prompt.contains("Why: The sign-in page is gone in Finn's browser"), "{prompt}");
     ws.close(None).await.unwrap();
     settle(&env).await;
 }
