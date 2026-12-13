@@ -134,7 +134,7 @@ const PlaceDetails: React.FC<{ space: Space; name: string; server: MoveServer | 
       role="dialog"
       aria-label={`Where ${space.name} runs`}
       data-place-details
-      className="kw-move-in absolute bottom-full left-0 z-40 mb-2 flex w-[320px] max-w-[calc(100vw-24px)] flex-col gap-2.5 rounded-[14px] bg-surface-overlay px-4 py-3.5 shadow-float ring-1 ring-inset ring-hairline"
+      className="kw-move-in absolute bottom-full left-0 z-50 mb-2 flex w-[320px] max-w-[calc(100vw-24px)] flex-col gap-2.5 rounded-[14px] bg-surface-overlay px-4 py-3.5 shadow-float ring-1 ring-inset ring-hairline"
     >
       <div className="flex items-center gap-2.5">
         <Server size={18} aria-hidden="true" className="shrink-0 text-accent-ink" />
