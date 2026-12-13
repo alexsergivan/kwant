@@ -941,11 +941,14 @@ async fn publish(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResul
     };
     let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
     super::santa_tool::remember_join(&code, join.clone());
-    (published_text(&code, &snap.row.title, version, join.as_ref()), false)
+    // pocket-telegram: built from the link the reply gives (never a quick tunnel's), so the two agree
+    let telegram = crate::pocket::address::telegram_url_now(&state.db, &code, join.as_ref().and_then(|j| j["anywhere_url"].as_str())).await;
+    (published_text(&code, &snap.row.title, version, join.as_ref(), telegram.as_deref()), false)
 }
 
-/// The answer to a publish: the link the way the kit tools give it (desk_tool's `made_text`).
-fn published_text(code: &str, title: &str, version: i64, join: Option<&Value>) -> String {
+/// The answer to a publish: the link the way the kit tools give it (desk_tool's `made_text`), and
+/// (pocket-telegram) the link that opens the app in Telegram when there is one.
+fn published_text(code: &str, title: &str, version: i64, join: Option<&Value>, telegram: Option<&str>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
     const TELL: &str = "Tell the person in two or three lines what guests can do in it, in their words, and give them the link.";
     let link_lines = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
@@ -953,7 +956,13 @@ fn published_text(code: &str, title: &str, version: i64, join: Option<&Value>) -
             "Guest link: {u}\nIt works only for phones on the same Wi-Fi as this computer. For guests elsewhere, kwant needs an address \
              that stays the same: the person's own https address or Tailscale Funnel.\n{TELL}"
         ),
-        (Some(u), _) => format!("Guest link: {u}\n{TELL}"),
+        (Some(u), _) => match telegram {
+            Some(t) => format!(
+                "Guest link: {u}\nOpen in Telegram: {t}\nTell the person in two or three lines what guests can do in it, in their words, and give them \
+                 both links: the Telegram one opens the app inside Telegram, ready to send to a chat."
+            ),
+            None => format!("Guest link: {u}\n{TELL}"),
+        },
         (None, _) => "No guest link works on this kwant yet, so guests can't open the app. Tell the person in one line that it's made but \
                       can't be shared until kwant can be reached on the same Wi-Fi or has an address that stays the same (their own https \
                       address or Tailscale Funnel). Don't write a link yourself, and don't call it ready."
@@ -1171,14 +1180,28 @@ mod tests {
     #[test]
     fn the_published_answer_gives_the_link_like_the_kit_tools() {
         let any = json!({"mode": "anywhere", "anywhere_url": "https://a.example/p/ABC"});
-        let t = published_text("ABC", "Shelf", 1, Some(&any));
+        let t = published_text("ABC", "Shelf", 1, Some(&any), None);
         assert!(t.ends_with("Guest link: https://a.example/p/ABC\nTell the person in two or three lines what guests can do in it, in their words, and give them the link."), "{t}");
         let wifi = json!({"mode": "wifi", "wifi_url": "http://192.168.1.2:8790/p/ABC"});
-        let t = published_text("ABC", "Shelf", 2, Some(&wifi));
+        let t = published_text("ABC", "Shelf", 2, Some(&wifi), None);
         assert!(t.contains("Guest link: http://192.168.1.2:8790/p/ABC\nIt works only for phones on the same Wi-Fi") && t.contains("Tailscale Funnel"), "{t}");
-        let t = published_text("ABC", "Shelf", 1, None);
+        let t = published_text("ABC", "Shelf", 1, None, None);
         assert!(t.contains("No guest link works on this kwant yet") && t.ends_with("Don't write a link yourself, and don't call it ready."), "{t}");
         assert!(!t.contains("give them the link"), "no link to give (Mira F3): {t}");
         assert!(t.starts_with("Published: \"Shelf\" (custom app ABC, version 1) is live."), "{t}");
+    }
+
+    /// pocket-telegram: with a Telegram link the reply names it on its own line after the guest
+    /// link and asks for both; without one (Wi-Fi, no link, setting off) nothing about Telegram.
+    #[test]
+    fn the_published_answer_names_the_telegram_link_when_there_is_one() {
+        let tg = "https://t.me/kwantAppsBot?startapp=k1YS5leGFtcGxlL2FiY2RlZg";
+        let any = json!({"mode": "anywhere", "anywhere_url": "https://a.example/p/abcdef"});
+        let t = published_text("abcdef", "Shelf", 1, Some(&any), Some(tg));
+        assert!(t.contains(&format!("Guest link: https://a.example/p/abcdef\nOpen in Telegram: {tg}\n")), "{t}");
+        assert!(t.ends_with("give them both links: the Telegram one opens the app inside Telegram, ready to send to a chat."), "{t}");
+        for t in [published_text("abcdef", "Shelf", 1, Some(&any), None), published_text("abcdef", "Shelf", 1, None, None)] {
+            assert!(!t.contains("Telegram"), "{t}");
+        }
     }
 }

@@ -470,6 +470,16 @@ async fn a_team_is_one_proposal_on_one_card() {
     let mut big = team_of_three("trading");
     big["members"] = json!((0..6).map(|i| json!({"name": format!("B{i}"), "role": format!("Role{i} x{i}"), "instructions": "x"})).collect::<Vec<_>>());
     assert!(refused(&e, &token, big).await.contains("at most 6"));
+    // Names over 40 characters are refused before the card, like on bot and team create (#1806)
+    let long_team = team_of_three(&"t".repeat(41));
+    assert!(refused(&e, &token, long_team).await.contains("a team name is at most 40 characters"));
+    let mut long_member = team_of_three("trading");
+    long_member["members"][0]["name"] = json!("G".repeat(41));
+    assert!(refused(&e, &token, long_member).await.contains("a bot name is at most 40 characters"));
+    let mut long_lead = team_of_three("trading");
+    long_lead["name"] = json!("Q".repeat(41));
+    long_lead["new_team"]["lead"] = json!("Q".repeat(41));
+    assert!(refused(&e, &token, long_lead).await.contains("a bot name is at most 40 characters"));
     assert_eq!(e.state.db.list_kwants(&space).await.unwrap().len(), before, "nothing created");
 
     // One proposal holds the whole team; nothing exists until the person approves
