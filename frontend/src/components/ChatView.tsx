@@ -61,7 +61,8 @@ import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } fro
 import { fromTelegram, sentToTelegram } from '../telegram';
 import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
-import { HumanStep, HumanStepMeta, parseHumanStepMeta } from '../humanSteps';
+import { HumanStep, HumanStepClosedNote, HumanStepMeta, closedReasonLine, parseHumanStepClosedNote, parseHumanStepMeta, withClosedNote } from '../humanSteps';
+import { HumanStepClosedLine } from './HumanStepCard';
 import { LiveActivity, foldLiveSteps, hasThinkingText, parseActivityMeta } from '../activity';
 import { LiveActivityList, SavedActivityList } from './ActivityList';
 import { BrowsedChip } from './BrowsedChip';
@@ -152,6 +153,7 @@ import { ContinuedHead, ContinuedPart } from './ContinuedPart';
 import { COMPOSE_PREFILL_EVENT, withPrefill } from './results/SmartResult';
 import { FilesPreviewOnly } from './results/Files';
 import { ReactionButtons, ReplyButton, ReplyChip, ReplyQuote } from './MessageReactions';
+import { replyRateable } from '../replyActions';
 import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, useDictation } from './DictationMic';
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
@@ -2505,6 +2507,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const trialCards = useMemo(() => trialCardsAfter(messages, endedTrials), [messages, endedTrials]);
   // Living avatars: only each bot's newest reply row shows its mood face; older rows keep the plain face (reading stays calm).
   const newestReplies = useMemo(() => newestReplyIds(messages), [messages]);
+  // team-needs-you-closed-chip: kwnt's line for each step it closed for the person, so the step's card reads the reason too
+  const closedNotes = useMemo(() => {
+    const out: Record<string, HumanStepClosedNote> = {};
+    for (const m of messages) {
+      const note = m.sender_role === 'system' && m.meta ? parseHumanStepClosedNote(m.meta) : null;
+      if (note) out[note.human_step_id] = note;
+    }
+    return out;
+  }, [messages]);
   // Each failed turn adds a setup card; only the newest shows, older ones don't render.
   const newestSetup = useMemo(() => newestSetupId(messages), [messages]);
 
@@ -2567,7 +2578,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const question = msg.meta && renderQuestion ? parseQuestionMeta(msg.meta) : null;
     if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, question, flashId === msg.id)}</React.Fragment>;
     const humanStep = msg.meta && renderHumanStep ? parseHumanStepMeta(msg.meta) : null;
-    if (humanStep && renderHumanStep) return <React.Fragment key={msg.id}>{renderHumanStep(msg, humanStep, flashId === msg.id)}</React.Fragment>;
+    if (humanStep && renderHumanStep)
+      return <React.Fragment key={msg.id}>{renderHumanStep(msg, withClosedNote(humanStep, closedNotes[humanStep.human_step_id]), flashId === msg.id)}</React.Fragment>;
     const suggestion = msg.meta && renderMcpSuggestion ? parseSuggestionMeta(msg.meta) : null;
     if (suggestion && renderMcpSuggestion) return <React.Fragment key={msg.id}>{renderMcpSuggestion(msg, suggestion, flashId === msg.id)}</React.Fragment>;
     const connection = msg.meta && renderConnectionSuggestion ? parseConnectionMeta(msg.meta) : null;
@@ -2688,6 +2700,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
           flash={flashId === msg.id}
         />
       );
+    // team-needs-you-closed-chip: kwnt closed a step for the person. The same quiet past-tense line as its card, once,
+    // never a card or a new ask. Right under that step's own card the card already says it (Mira fix 1), so nothing;
+    // further down the chat it stays, so the end of the chat still says the step closed.
+    const closedNote = msg.sender_role === 'system' && msg.meta ? parseHumanStepClosedNote(msg.meta) : null;
+    if (closedNote && prev?.meta && parseHumanStepMeta(prev.meta)?.human_step_id === closedNote.human_step_id) return null;
+    const closedText = closedNote ? closedReasonLine(closedNote.closed_reason, closedNote.closed_at ?? msg.created_at) : null;
+    if (closedText)
+      return (
+        <div key={msg.id} data-message-id={msg.id} data-hs-closed-note="" role="note" className={`w-full max-w-5xl flex justify-center ${flashId === msg.id ? 'kw-flash rounded-xl' : ''}`}>
+          <p className="max-w-full px-3 py-1.5 rounded-full text-meta bg-zinc-900/60 border border-zinc-800">
+            <HumanStepClosedLine text={closedText} />
+          </p>
+        </div>
+      );
     if (isSystemNotice(msg) && !parseAttachments(msg.meta).length)
       return <SystemNotice key={msg.id} messageId={msg.id} text={msg.text} flash={flashId === msg.id} />;
     // UX audit #5: a routine's run is not the person speaking; it gets its own row, not a "You" bubble
@@ -2742,6 +2768,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       !isUser && msg.sender_role === 'kwant' && !(text ?? '').trim() && !files.length && msg.results == null && trialOf(msg)
         ? emptyTrialReplyLine(parsePick(activeKwants.find((k) => k.id === msg.sender_id || k.name === msg.sender_id)?.preferred_model).family)
         : null;
+    // #1807: the Stopped line and a reply with no words get no thumbs and no Copy
+    const rateable = replyRateable(text, msg.meta);
     const workAhead = isUser ? null : parseWorkAhead(msg.meta);
     // 23c: a customer's or a bot's "user" message says who wrote it; the person (Telegram too) and a coding agent as before
     const otherSender = isUser ? otherSenderLabel(msg.meta, knownBots, msg.sender_id) : null;
@@ -3048,7 +3076,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <>
                   {/* desk-host-reply-composer F1: a guest thread has no bot composer, so Reply would be a dead control */}
                   {!deskGuest && <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />}
-                  {onReact && (
+                  {onReact && rateable && (
                     <ReactionButtons
                       messageId={msg.id}
                       reaction={reactionOf(msg.reaction)}
@@ -3058,7 +3086,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   )}
                 </>
               )}
-              <CopyGhost copied={copiedId?.id === msg.id ? (copiedId.ok ? 'ok' : 'failed') : null} tipId={`copy-tip-${msg.id}`} onCopy={() => handleCopy(text, msg.id)} />
+              {rateable && <CopyGhost copied={copiedId?.id === msg.id ? (copiedId.ok ? 'ok' : 'failed') : null} tipId={`copy-tip-${msg.id}`} onCopy={() => handleCopy(text, msg.id)} />}
               {continueMenu(msg, `${displayName}'s reply`, 'start')}
               {!phone && msg.results != null && <SmartActionsSlot messageId={msg.id} />}
             </div>

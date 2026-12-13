@@ -25,6 +25,17 @@ pub struct Kwant {
     pub space_id: String,
 }
 
+impl Kwant {
+    /// "Remy (Support lead)", or just "Remy" for a bot without a title: a new bot's title comes
+    /// from its job's first line, so a bot made without a job has none (names-and-handles, #1806).
+    pub fn name_and_title(&self) -> String {
+        match self.title.trim() {
+            "" => self.name.clone(),
+            title => format!("{} ({title})", self.name),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewKwant {
     pub name: String,
@@ -81,6 +92,11 @@ pub struct NewChannel {
     #[serde(default = "default_routing_mode")]
     pub routing_mode: String,
 }
+
+/// The longest name a bot, a team or a channel may have, in characters (names-and-handles, #1806).
+/// Checked on create, and on rename only when the name changes, so a longer name saved before
+/// keeps working. The frontend's `MAX_NAME_CHARS` (frontend/src/names.ts) is the same number.
+pub const MAX_NAME_CHARS: usize = 40;
 
 /// `auto`: Laya picks who answers each message (once the channel has two or more bots).
 /// `lead`: the lead answers everything.

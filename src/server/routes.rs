@@ -7,7 +7,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::DbError;
 use crate::drivers::{find_cli_binary, RoutingCandidate, RuntimeEvent, TurnInput};
 use crate::router::{parse_mentions_with_lookup, TagMention, TeamDecision};
-use crate::router::tags::{answers_to, mention_handle};
+use crate::router::tags::{answers_to, mention_tags, shared_handle};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -106,8 +106,11 @@ pub async fn list_kwants(
 }
 
 /// Trims the name and collapses runs of whitespace inside it to one space; rejects an empty name,
-/// an `@`, and a name whose @handle ([`mention_handle`]) another kwant in the space already
+/// an `@`, and a name whose @handle ([`mention_handle`](crate::router::tags::mention_handle)) another kwant in the space already
 /// answers to ("Shop helper" next to "ShopHelper"). Other spaces may use the same name.
+/// The length and handle checks apply on create and when a rename changes the name, so a bot
+/// saved before names-and-handles with a longer name, or a handle that now matches another's,
+/// can still be edited.
 #[allow(clippy::result_large_err)]
 async fn validate_kwant_name(
     state: &AppState,
@@ -127,15 +130,30 @@ async fn validate_kwant_name(
     if others().any(|k| k.name.eq_ignore_ascii_case(name)) {
         return Err(api_error(StatusCode::CONFLICT, format!("a bot called {name} already exists in this space")));
     }
-    let handle = mention_handle(name);
-    if others().any(|k| mention_handle(&k.name).eq_ignore_ascii_case(&handle)) {
+    if own_id.is_some_and(|id| kwants.iter().any(|k| k.id == id && k.name == *name)) {
+        return Ok(());
+    }
+    name_fits("bot", name)?;
+    if let Some(handle) = others().find_map(|k| shared_handle(name, &k.name)) {
         return Err(api_error(StatusCode::CONFLICT, format!("another bot in this space already answers to @{handle}")));
     }
     Ok(())
 }
 
-/// Trims the name; 400 when it's empty and 409 when another team in the space has it, in any
-/// case (a name-derived folder would clash on a Mac). Other spaces may use the same name.
+/// 400 when `name` is over [`MAX_NAME_CHARS`](crate::db::models::MAX_NAME_CHARS): "a bot name is
+/// at most 40 characters".
+#[allow(clippy::result_large_err)]
+fn name_fits(what: &str, name: &str) -> Result<(), Response> {
+    let max = crate::db::models::MAX_NAME_CHARS;
+    if name.chars().count() > max {
+        return Err(api_error(StatusCode::BAD_REQUEST, format!("a {what} name is at most {max} characters")));
+    }
+    Ok(())
+}
+
+/// Trims the name; 400 when it's empty or, on create or a rename that changes it, over
+/// [`MAX_NAME_CHARS`](crate::db::models::MAX_NAME_CHARS), and 409 when another team in the space
+/// has it, in any case (a name-derived folder would clash on a Mac). Other spaces may use the same name.
 #[allow(clippy::result_large_err)]
 async fn check_team_name(
     state: &AppState,
@@ -150,6 +168,10 @@ async fn check_team_name(
     let teams = state.db.list_teams(space).await.map_err(|e| db_error(&e, ""))?;
     if teams.iter().any(|t| Some(t.id.as_str()) != own_id && t.name.eq_ignore_ascii_case(name)) {
         return Err(api_error(StatusCode::CONFLICT, team_clash(name)));
+    }
+    // A longer name saved before the limit keeps working until it is changed
+    if !own_id.is_some_and(|id| teams.iter().any(|t| t.id == id && t.name == *name)) {
+        name_fits("team", name)?;
     }
     Ok(())
 }
@@ -512,6 +534,7 @@ pub async fn create_channel(
     if payload.name.is_empty() {
         return Err(api_error(StatusCode::BAD_REQUEST, "a channel needs a name"));
     }
+    name_fits("channel", &payload.name)?;
     if !crate::db::models::ROUTING_MODES.contains(&payload.routing_mode.as_str()) {
         return Err(api_error(StatusCode::BAD_REQUEST, "routing_mode must be \"auto\" or \"lead\""));
     }
@@ -837,6 +860,26 @@ fn stop_asks(scope: &TurnScope, opts: &TurnOpts) -> bool {
 
 /// The line a Stop the person pressed leaves in the chat (meta kind `stopped_by_person`).
 pub const STOPPED_BY_PERSON: &str = "Stopped. You stopped this reply.";
+
+/// #1807: why a turn whose model sent back no words, and shared no file, failed. Said once, as
+/// the failed line with Retry ([`turn_failed_text`]); never saved as a blank reply.
+pub const EMPTY_REPLY_WHY: &str = "its model returned an empty reply. If it keeps happening, switch its model.";
+
+/// #1807: a finished turn that gave the person nothing: no words, and no file posted in its chat.
+pub(crate) fn reply_is_empty(text: &str, shared_a_file: bool) -> bool {
+    text.trim().is_empty() && !shared_a_file
+}
+
+/// #1807: saves an empty reply's failed line and its one Needs-you ask (Retry re-sends the
+/// message). Its own fn, boxed by [`run_kwant_turn_inner`], so that turn's future doesn't grow.
+/// `asks`: [`stop_asks`], read by the caller (a `&TurnOpts` held across an await isn't `Send`).
+async fn save_empty_reply(scope: &TurnScope, kwant_id: &str, asks: bool, msg: NewMessage, meta: Option<serde_json::Value>) {
+    let saved = scope.save(&msg, meta).await;
+    if let (Some(m), true) = (&saved, asks) {
+        let place = super::stopped::Place::of_turn(scope, kwant_id);
+        super::stopped::ask(&scope.state, &place, Some(&m.id), &super::stopped::reply_line(&m.text), super::stopped::Resume::ResendMessage).await;
+    }
+}
 
 /// A Stop the person pressed saves [`STOPPED_BY_PERSON`] only in a turn that would save a reply:
 /// not a quiet or unsaved one (kwnt's own checks, drafts, audits and decide-first views).
@@ -1977,8 +2020,10 @@ pub fn repeat_key(task: &str, name: &str) -> String {
 
 /// Whether `line` @mentions `name` (case-insensitive, whole name).
 fn mentions(line: &str, name: &str) -> bool {
-    let (line, at) = (line.to_lowercase(), format!("@{}", mention_handle(name).to_lowercase()));
-    line.match_indices(&at).any(|(i, _)| !line[i + at.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    let line = line.to_lowercase();
+    mention_tags(name)
+        .iter()
+        .any(|at| line.match_indices(at.as_str()).any(|(i, _)| !line[i + at.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')))
 }
 
 /// Whether the teammate's last [`FAILURE_STREAK_LEN`] delegations of this request (oldest first)
@@ -1993,8 +2038,8 @@ fn failure_streak<'a>(this_request: impl DoubleEndedIterator<Item = &'a crate::d
 /// the board (Oleks, 2026-10-29: four cards all named after his message). `None` when the line
 /// says nothing past the mention, or when it @mentions others too (the same words for each).
 pub fn handoff_title(text: &str, name: &str) -> Option<String> {
-    let mention = format!("@{}", mention_handle(name).to_lowercase());
-    let line = text.lines().find(|l| l.to_lowercase().contains(&mention))?;
+    let tags = mention_tags(name);
+    let (line, mention) = text.lines().find_map(|l| tags.iter().find(|t| l.to_lowercase().contains(t.as_str())).map(|t| (l, t)))?;
     if line.match_indices('@').filter(|&(i, _)| line[i + 1..].starts_with(char::is_alphanumeric)).count() > 1 {
         return None;
     }
@@ -2003,7 +2048,7 @@ pub fn handoff_title(text: &str, name: &str) -> Option<String> {
     if lower.len() != line.len() {
         return None;
     }
-    let rest = &line[lower.find(&mention)? + mention.len()..];
+    let rest = &line[lower.find(mention.as_str())? + mention.len()..];
     // A '`' right after the name closes the inline code it was mentioned in ("`@QA` please …")
     let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '–' | '—' | '*' | '_' | '.' | '`'));
     let end = rest
@@ -2028,7 +2073,7 @@ pub fn handoff_title(text: &str, name: &str) -> Option<String> {
 /// (and a board card) each, so every piece is reviewed and verified on its own; one line, or a
 /// line naming several teammates, leaves the whole message as one task, as before.
 pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
-    let tag = format!("@{}", mention_handle(name).to_lowercase());
+    let tags = mention_tags(name);
     let mut fenced = false;
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
@@ -2038,7 +2083,9 @@ pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
             continue;
         }
         let lower = trimmed.to_lowercase();
-        let names_it = lower.match_indices(&tag).any(|(i, _)| !lower[i + tag.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        let names_it = tags
+            .iter()
+            .any(|tag| lower.match_indices(tag.as_str()).any(|(i, _)| !lower[i + tag.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')));
         let mentions = trimmed.match_indices('@').filter(|&(i, _)| trimmed[i + 1..].starts_with(char::is_alphanumeric)).count();
         if !fenced && names_it && mentions == 1 && !out.iter().any(|l| l == trimmed) {
             out.push(trimmed.to_string());
@@ -2049,8 +2096,8 @@ pub fn handoff_lines(text: &str, name: &str) -> Vec<String> {
 
 /// The first line of `text` that @mentions `name`, without its list marker, for a relayed task's title.
 fn mention_line(text: &str, name: &str) -> Option<String> {
-    let tag = format!("@{}", mention_handle(name).to_lowercase());
-    text.lines().find(|l| l.to_lowercase().contains(&tag)).map(|l| {
+    let tags = mention_tags(name);
+    text.lines().find(|l| tags.iter().any(|t| l.to_lowercase().contains(t.as_str()))).map(|l| {
         l.trim().trim_start_matches(['-', '*', '•', '>', ' ']).replace(['*', '`'], "").trim().to_string()
     })
 }
@@ -4363,6 +4410,32 @@ async fn run_kwant_turn_inner(
             // (less what a task the bot handed in mid-turn already paid for)
             let booked = state.turns.take_booked(&tag.turn_id);
             super::missions::spend(state, &target_kwant.id, &scope.context_id(target_kwant), Some(&tag.turn_id), turn_started_ms, fresh, booked).await;
+            // #1807: no words and no file is not a reply. Every engine ends here, so a blank
+            // bubble with 👍/👎 and Copy can't be saved: the turn failed, said once with Retry, like
+            // a driver error. Not a discussion round (its [PASS] is a choice) nor an unsaved turn
+            // (its caller reads the text). Its spend is booked above. An error result is said as
+            // its error below, not as an empty reply.
+            if opts.discussion.is_none() && !opts.unsaved && !(opts.error_result_fails && output.is_error) && reply_is_empty(&output.text, state.turns.shared_a_file(&tag.turn_id)) {
+                tracing::warn!(kwant = %target_kwant.id, model = %target_model, tokens = output.tokens_used, "the model returned an empty reply");
+                let why = EMPTY_REPLY_WHY.to_string();
+                if !opts.quiet_failure {
+                    let msg = NewMessage {
+                        reasoning_content: with_notices(opts.label.clone().or(output.reasoning)),
+                        tokens_used: output.tokens_used as i64,
+                        ..scope.message("kwant", &target_kwant.name, turn_failed_text(&target_kwant.name, &why, &event_broadcast.activity))
+                    };
+                    let meta = with_failure_meta(Some(json!({"kind": "turn_failed", "reason": "empty_reply"})), &opts.failure_meta);
+                    // Boxed: inline, its awaits grew this turn's future past a test thread's stack
+                    Box::pin(save_empty_reply(scope, &target_kwant.id, stop_asks(scope, &opts), msg, super::activity::with_activity(meta, activity))).await;
+                }
+                // Refreshes the chat, which then shows the saved line (no toast: said once)
+                event_broadcast.send(RuntimeEvent::Error {
+                    code: "empty_reply".into(),
+                    message: why.clone(),
+                    kwant_id: Some(target_kwant.id.clone()),
+                });
+                return Err(why);
+            }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
                 let first = output.text.lines().map(str::trim).find(|l| !l.is_empty());
@@ -6040,6 +6113,9 @@ pub struct SettingsResponse {
     pub pocket_made_with: String,
     /// tg-mini-app: the Telegram bot whose Mini App opens guest pages, or `off` (the default).
     pub pocket_telegram_bot: String,
+    /// pocket-telegram: every pocket app opens in Telegram through kwant's shared bot, `on` (the
+    /// default) or `off`.
+    pub pocket_telegram: String,
     /// santa-public: the box's own https address for guest pages (`pocket_public_url`), "" when none.
     pub pocket_public_url: String,
     /// Every kit this build has, for the Settings control.
@@ -6118,6 +6194,8 @@ pub struct SaveSettingsPayload {
     /// tg-mini-app: `off` or a Telegram bot username (`crate::pocket::telegram_bot_setting_value`);
     /// anything else is refused.
     pub pocket_telegram_bot: Option<String>,
+    /// pocket-telegram: `on` or `off` (`crate::pocket::telegram_setting_value`); anything else is refused.
+    pub pocket_telegram: Option<String>,
     /// santa-public: the box's own `https://host[:port]` for guest pages (join and organizer
     /// links); "" removes it. Anything else (http, a path, user info) is refused.
     pub pocket_public_url: Option<String>,
@@ -6199,6 +6277,7 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         pocket_make: if crate::pocket::make_on(&state.db).await { "on" } else { "off" }.into(),
         pocket_made_with: if crate::pocket::made_with_on(&state.db).await { "on" } else { "off" }.into(),
         pocket_telegram_bot: crate::pocket::telegram_bot(&state.db).await.unwrap_or_else(|| "off".into()),
+        pocket_telegram: if crate::pocket::telegram_on(&state.db).await { "on" } else { "off" }.into(),
         pocket_public_url: state
             .db
             .get_setting(crate::pocket::address::PUBLIC_URL_SETTING)
@@ -6313,6 +6392,11 @@ pub async fn save_settings(
         None => None,
     };
     let pocket_telegram_bot = match payload.pocket_telegram_bot.as_deref().map(crate::pocket::telegram_bot_setting_value) {
+        Some(Err(e)) => return bad(e),
+        Some(Ok(v)) => Some(v),
+        None => None,
+    };
+    let pocket_telegram = match payload.pocket_telegram.as_deref().map(crate::pocket::telegram_setting_value) {
         Some(Err(e)) => return bad(e),
         Some(Ok(v)) => Some(v),
         None => None,
@@ -6559,6 +6643,12 @@ pub async fn save_settings(
         if let Err(e) = state.db.set_setting(crate::pocket::TELEGRAM_BOT_SETTING, &v).await {
             tracing::warn!("pocket apps: saving pocket_telegram_bot failed: {e}");
             return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_telegram_bot" }))));
+        }
+    }
+    if let Some(v) = pocket_telegram {
+        if let Err(e) = state.db.set_setting(crate::pocket::TELEGRAM_SETTING, v).await {
+            tracing::warn!("pocket apps: saving pocket_telegram failed: {e}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not save pocket_telegram" }))));
         }
     }
     if let Some(v) = pocket_make {
