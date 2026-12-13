@@ -274,6 +274,10 @@ pub(super) fn item(row: AwayRow) -> Value {
         v["tool_name"] = json!(row.title);
         let details: Value = row.body.as_deref().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
         v["details"] = masked_details(details);
+        // lighter-approvals: a card the bot stopped waiting for stays answerable until then
+        if row.status == "waiting" {
+            v["expires_at"] = json!(crate::db::approval_modes::waiting_expires_at(row.at));
+        }
     }
     if row.kind == "question" {
         // inbox-question-job-and-time (m8): the hand-off it was asked in and its lead, null for a

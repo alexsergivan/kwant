@@ -254,7 +254,7 @@ jobs:
     if: needs.version.outputs.upload == 'true'
     runs-on: ubuntu-latest
     # the wait below plus the upload (keep it >= WAIT_MINUTES + 20)
-    timeout-minutes: 180
+    timeout-minutes: 220
     permissions:
       contents: write
     env:
@@ -263,9 +263,10 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       NAME: ${{ needs.installer.outputs.name }}
       SHA256: ${{ needs.installer.outputs.sha256 }}
-      # mac.yml publishes ~85-110 min after the tag (the .dmg build alone is 54-64 min); 0.9.53's
-      # publish job ran out of its old 120-min wait
-      WAIT_MINUTES: 160
+      # mac.yml publishes after its dmg job, which may now take up to 175 min (the .dmg build alone is
+      # 71-89 min, capped at 120); 0.9.53's publish job ran out of its old 120-min wait, and 0.12.2's
+      # and 0.12.4's ran out of 160
+      WAIT_MINUTES: 200
     steps:
       - uses: actions/download-artifact@v8
         with:
