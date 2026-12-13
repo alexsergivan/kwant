@@ -9,6 +9,16 @@ export const FOLD_SLACK = 80;
 /** True when content this tall folds. */
 export const bubbleFolds = (height: number) => height > FOLD_PX + FOLD_SLACK;
 
+/** True when `el` sits wholly inside the folded box's clear part: above the 3rem fade at its bottom, and the box not
+ *  scrolled (a browser can scroll an overflow-hidden box to reach focus, which would hide the top instead). */
+function inView(el: Element, box: HTMLElement) {
+  if (box.scrollTop > 0) return false;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  const b = box.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  return r.top >= b.top && r.bottom <= b.bottom - 3 * rem;
+}
+
 export function BubbleFold({ children }: { children: React.ReactNode }) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
@@ -44,8 +54,9 @@ export function BubbleFold({ children }: { children: React.ReactNode }) {
         id={id}
         data-bubble-fold={tall ? (open ? 'open' : 'folded') : undefined}
         // A link or Copy past the fold is still a tab stop: reaching it opens the bubble, so focus is never hidden (WCAG 2.4.11).
-        onFocus={() => {
-          if (folded) setOpen(true);
+        // One already in view (a Copy you click in the first 400 px) leaves it folded (bubble-fold-copy-stays-folded).
+        onFocus={(e) => {
+          if (folded && !inView(e.target, e.currentTarget)) setOpen(true);
         }}
         className={folded ? 'max-h-[25rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_calc(100%_-_3rem),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%_-_3rem),transparent)]' : undefined}
       >
