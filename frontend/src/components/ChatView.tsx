@@ -3591,7 +3591,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   return (
     <div
       ref={rootRef}
-      className="kw-chat-panes relative flex-1 min-w-0 flex h-full overflow-hidden"
+      className="kw-chat-panes relative flex-1 min-w-0 flex h-full [overflow:clip] [overflow-clip-margin:24px]"
       style={tailH ? ({ '--kw-tail-h': `${tailH}px` } as React.CSSProperties) : undefined}
       data-keyboard-mode={kbd ? 'on' : undefined}
       data-drop-target="chat"
