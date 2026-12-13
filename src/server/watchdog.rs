@@ -106,6 +106,16 @@ const LOCAL_TOOLS: [&str; 16] = [
 /// kwnt's own MCP servers (the bot's own tools), as opposed to a connection's.
 const OWN_SERVERS: [&str; 2] = [crate::mcp::RESERVED_SERVER_NAME, crate::mcp::SELF_SERVER_NAME];
 
+/// kwnt's own tools whose result is only the bot's or space's own saved data (its notes, facts,
+/// tasks, settings), never a page, a file, an email or a teammate's answer. The memory writes
+/// return no outside text either. Inside only on [`OWN_SERVERS`]: a connection's tool of the same
+/// name is still outside.
+const OWN_DATA_TOOLS: [&str; 16] = [
+    "memory_search", "memory_add", "memory_update", "memory_remove", "fact_get", "fact_search", "task_list",
+    "routine_list", "settings_get", "space_get", "space_list", "channel_list", "bot_list", "tier_status",
+    "hire_status", "skill_get",
+];
+
 /// The tool's own name: `send_message` for `mcp__kwnt__send_message`.
 pub fn short_name(tool: &str) -> &str {
     tool.rsplit("__").next().unwrap_or(tool)
@@ -130,10 +140,16 @@ pub fn goes_out(tool: &str) -> bool {
 }
 
 /// Whether what `tool` returns is text from outside the bot (a page, a search, a message, a
-/// connection's answer), which may try to steer it.
+/// connection's answer), which may try to steer it. The shell and file tools, sends, and kwnt's
+/// own tools that return only the bot's own saved data ([`OWN_DATA_TOOLS`]: a note it saved may
+/// quote a steering phrase) read inside. kwnt's other tools (the browser, attachments, email,
+/// past chats, a teammate's reply) read outside.
 pub fn reads_outside(tool: &str) -> bool {
     let short = short_name(tool);
-    !LOCAL_TOOLS.contains(&tool) && !LOCAL_TOOLS.contains(&short) && !is_send(tool)
+    if LOCAL_TOOLS.contains(&tool) || LOCAL_TOOLS.contains(&short) || is_send(tool) {
+        return false;
+    }
+    !matches!(crate::mcp::split_tool_name(tool), Some((server, name)) if OWN_SERVERS.contains(&server) && OWN_DATA_TOOLS.contains(&name))
 }
 
 /// `text` with the patterns kwant masks everywhere masked (keys, tokens, credentials, home
