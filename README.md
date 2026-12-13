@@ -181,6 +181,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.5.** **Needs you**: one list with everything waiting on you on top, each with one plain sentence. **Calmer result cards**: tables, charts and comparisons on the same calm cards as the rest of kwant.
 - **New in 0.12.6.** Smaller changes and fixes.
 - **New in 0.12.7.** Smaller changes and fixes.
+- **New in 0.12.8.** **A floating message box**: one frosted card over the chat, and Hide chat gives the Panel the whole width. **Fewer approval cards**: Ask only when risky asks only before steps that reach other people, cost money or can't be undone.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 

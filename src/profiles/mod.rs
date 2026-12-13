@@ -2,6 +2,7 @@
 //! launches with one, and which one a turn moves to when an account runs out of quota.
 
 pub mod classify;
+pub mod key_check;
 pub mod login;
 pub mod status;
 pub mod usage;

@@ -265,6 +265,39 @@ test('M1: while the Dev desk can’t load, the header has no Refresh: the block�
   assert.equal(host.querySelectorAll('[data-dev-refresh]').length, 1, 'Refresh is back once the desk loads');
 });
 
+// devdesk-gone-keeps-refresh (Rigel qa-pr2 F2): "This one is gone." has no Try again (retry false), so M1 must not hide
+// the header Refresh then, or Reviews/Landed have nothing to click. A restart stays buttonless: it retries by itself.
+test('M1 gone: a Dev desk load that 404s keeps the header Refresh, the one way forward', async () => {
+  localStorage.setItem('kwnt.dev.intro.spc_demo', '1');
+  route = fails(404, 'Not found.');
+  const host = await mount(desk());
+  const blocks = host.querySelectorAll('[data-problem="devdesk-load"]');
+  assert.equal(blocks.length, 1, 'one place on the page');
+  assert.equal(text(blocks[0].querySelector('.kw-msg-head')), 'This one is gone.');
+  assert.equal(blocks[0].querySelectorAll('button').length, 0, 'the block has no retry of its own');
+  const refresh = host.querySelectorAll('[data-dev-refresh]');
+  assert.equal(refresh.length, 1, 'the header keeps Refresh: never a dead end');
+  const before = landedCalls();
+  route = () => null;
+  await click(refresh[0]);
+  await settle();
+  assert.equal(landedCalls(), before + 1, 'Refresh loads the desk');
+  assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 0, 'loaded: the block goes');
+});
+
+test('M1 restarting: while "kwant is restarting" shows, the header has no Refresh (it comes back by itself)', async () => {
+  localStorage.setItem('kwnt.dev.intro.spc_demo', '1');
+  route = fails(503, 'kwant is restarting');
+  const host = await mount(desk());
+  assert.equal(text(host.querySelector('[data-problem="devdesk-load"] .kw-msg-head')), 'kwant is restarting.');
+  assert.equal(host.querySelectorAll('[data-dev-refresh]').length, 0, 'no Refresh during a restart');
+  // A retry in flight keeps the restart words up, so Refresh must not flash back while it loads.
+  m.deskStore.load('spc_demo', null);
+  assert.equal(host.querySelectorAll('[data-dev-refresh]').length, 0, 'still none while a try is loading');
+  await settle();
+  assert.equal(host.querySelectorAll('[data-dev-refresh]').length, 0);
+});
+
 test('S1: a restart retries every 5 s for at most 12 tries, then says plainly it hasn’t come back, with one Try again', () => {
   assert.equal(m.RESTART_TRY_MS, 5000);
   assert.equal(m.RESTART_TRIES, 12);

@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Gauge, Info, Loader2, PauseCircle, Play, RotateCcw } from 'lucide-react';
+import { AlertTriangle, Check, Gauge, Info, KeyRound, Loader2, PauseCircle, Play, RotateCcw } from 'lucide-react';
 import { BudgetPausedMeta, HandoffCappedMeta, handoffCappedText, isAlreadyContinued, isChainGone } from '../chainBudget';
 import { compactTokens } from '../modelUsage';
-import { ExpiredApproval, Interruption, RetryState, RetryTarget, interruptionText, runRetryOnce } from '../interruptions';
+import { ExpiredApproval, Interruption, RetryState, RetryTarget, fixAccountLabel, interruptionText, runRetryOnce } from '../interruptions';
 import { HAND_OFF_RETRY_HINT } from '../away';
 
 /** A note kwnt itself wrote (e.g. "Growth wasn't asked: …"): a quiet line, not a bot's reply. */
@@ -32,16 +32,25 @@ export interface InterruptedNoticeProps {
   /** failed-handoff-retry: the notice is in a hand-off's thread and Retry reruns the hand-off, so the result
    * goes back to the chat that asked instead of the person's message being sent again here. */
   handOff?: boolean;
+  /** #1798: opens Apps & accounts at the account that gave up. With it, the notice's main action is
+   * Update key (or Sign in again) and Retry comes second. */
+  onFixAccount?: (profileId: string) => void;
   flash?: boolean;
 }
 
+const warnBtn =
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
+const quietWarnBtn =
+  'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-zinc-200 bg-transparent border-zinc-700 hover:bg-zinc-800 disabled:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn';
+
 /** A reply that ended without an answer (restart or stall), with Retry for the person's message. */
-export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId, interruption, retry, onRetry, handOff = false, flash }) => {
+export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId, interruption, retry, onRetry, handOff = false, onFixAccount, flash }) => {
   const [state, setState] = useState<RetryState>('idle');
   // Set synchronously, so a second click before the re-render can't send twice.
   const lock = useRef<RetryState>('idle');
   const headingId = `intr-${messageId}`;
   const canRetry = !!retry && !!onRetry;
+  const account = onFixAccount ? interruption.account : undefined;
 
   const run = () => {
     if (retry && onRetry) void runRetryOnce(lock, retry, onRetry, setState);
@@ -59,16 +68,23 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
           <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
           <span className="min-w-0 whitespace-pre-line">
             {interruptionText(interruption)}
-            {canRetry && state !== 'sent' && <span className="text-warn/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
+            {canRetry && !account && state !== 'sent' && <span className="text-warn/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
           </span>
         </p>
+        {account && (
+          <button type="button" onClick={() => onFixAccount?.(account.profileId)} aria-describedby={headingId} className={warnBtn} data-fix-account={account.fix}>
+            <KeyRound size={13} aria-hidden="true" />
+            <span>{fixAccountLabel(account)}</span>
+          </button>
+        )}
         {canRetry && (
           <button
             type="button"
             onClick={run}
             disabled={state !== 'idle'}
             aria-describedby={headingId}
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg text-meta font-medium border transition-colors cursor-pointer disabled:cursor-default text-warn bg-warn/15 border-warn/40 hover:bg-warn/25 disabled:opacity-70 disabled:hover:bg-warn/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
+            className={account ? quietWarnBtn : warnBtn}
+            data-retry
           >
             {state === 'sending' ? (
               <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />

@@ -640,7 +640,7 @@ const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m:
         )}
         {/* kg1b: the Share sheet and the guest preview; only these two buttons are added here (Iris owns the card's look). */}
         <div className="flex flex-wrap gap-2" data-share-entry>
-          <ShareButtons pocket={{ code: block.code, title: block.name, kit: block.kit, when: cardWhen(block.when), join: join ?? undefined }} className={`${GHOST} min-w-0`} />
+          <ShareButtons pocket={{ code: block.code, title: block.name, kit: block.kit, when: cardWhen(block.when), join: join ?? undefined, box: hasBox(block) }} className={`${GHOST} min-w-0`} />
         </div>
       </div>
     </div>

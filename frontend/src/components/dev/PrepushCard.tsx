@@ -8,7 +8,7 @@ import { ArrowDown, ArrowUp, ArrowUpFromLine, ChevronDown, ChevronRight, GitBran
 import { DiffStat, Led } from './parts';
 import { DevModeError } from '../../devMode';
 import { Message, PlainMessage } from '../Message';
-import { plainError, type PlainError } from '../../plainWords';
+import { plainError, plainLine, type PlainError } from '../../plainWords';
 import {
   CHECK_NAME,
   COULDNT_RUN_HEAD,
@@ -312,8 +312,11 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   // errors-once IR-03: `resend`, the chat message that didn't go. That error stays through every status change until
   // Send again gets it out: the card moved on, but the bot still hasn't heard.
   // errors-once IR-02: `plain` is the failure in plain words (plainWords.ts); raw server text sits behind Show details.
-  const [error, setErrorState] = useState<{ plain: PlainError; keep: number; resend: string | null } | null>(null);
-  const setError = (plain: PlainError | null, keep = 0, resend: string | null = null) => setErrorState(plain ? { plain, keep, resend } : null);
+  // prepush-couldnt-said-once: `retry`, a plain red failure of the card's own retry press (not a 409, not the server's
+  // own sentence). While the review-couldn't-run block shows, that block says it, so the card has one red block.
+  const [error, setErrorState] = useState<{ plain: PlainError; keep: number; resend: string | null; retry?: boolean } | null>(null);
+  const setError = (plain: PlainError | null, keep = 0, resend: string | null = null, retry = false) =>
+    setErrorState(plain ? { plain, keep, resend, retry } : null);
   const [resending, setResending] = useState(false);
   const notSentRef = useRef<HTMLDivElement>(null);
   const statusNow = useRef(card.status);
@@ -519,7 +522,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       const plain: PlainError = own
         ? { kind: own.status === 409 ? 'already-answered' : 'other', tone: own.status === 409 ? 'info' : 'bad', head: own.message.trim(), retry: false }
         : plainError(e, { what, check: 'fresh-eyes review' });
-      setError(plain, keep, resend);
+      setError(plain, keep, resend, kind === 'retry' && !own && !resend && plain.tone === 'bad');
     } finally {
       setBusy(null);
     }
@@ -528,6 +531,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   // errors-once IR-01: mockup 01 (the review couldn't run: one red block, its one retry) and mockup 02 (kwant moved the
   // review: calm, no button). Each says the review's problem once; the row and the chip stay quiet about it.
   const couldnt = !form && showsCouldntRun(card);
+  // prepush-couldnt-said-once: the failed "Run the checks again" press, said inside the couldn't-run block.
+  const retryFailed = couldnt && error?.retry ? error.plain : null;
   const moved = !form && phase === 'P1' ? elsewhereWhy(card) : null;
   const anyway = (cls: string) =>
     onOverride && (
@@ -618,8 +623,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             problem="prepush-review-couldnt-run"
             tone="bad"
             head={COULDNT_RUN_HEAD}
-            why={couldntRunWhy(card, bot)}
-            details={reviewDetails(card)}
+            why={retryFailed ? `${couldntRunWhy(card, bot)} ${plainLine(retryFailed)}` : couldntRunWhy(card, bot)}
+            details={retryFailed?.raw ? [...reviewDetails(card), retryFailed.raw] : reviewDetails(card)}
             action={
               onRetry
                 ? { label: 'Run the checks again', busy: busy !== null, busyLabel: busy === 'retry' ? 'Starting…' : 'Run the checks again', onClick: () => void run('retry') }
@@ -745,7 +750,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
         </div>
       )}
 
-      {errorLine('mt-2')}
+      {!retryFailed && errorLine('mt-2')}
     </article>
   );
 };

@@ -52,6 +52,11 @@ export interface SharePocket {
   /** The card's own "Fri 7:30 PM", when it has one; else it's worked out from `opens_at`. */
   when?: string | null;
   join?: ShareJoin | null;
+  /**
+   * false when the caller knows there's no box yet (quiz-share-reads-draft: a Ready quiz before pocket_open, whose
+   * code is the draft's own `qd_…` id, see the card's hasBox): nothing is read and the sheet says when the link comes.
+   */
+  box?: boolean;
 }
 
 const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -70,16 +75,22 @@ const KitFace: React.FC<{ kit: string; size: number }> = ({ kit, size }) => {
   );
 };
 
+/** quiz-share-reads-draft: the sheet's words when there's no box yet. */
+export const NO_BOX_LINE = (kit: string): string => `The link is made when you open ${kit === 'quiz' ? 'the quiz' : 'it'}.`;
+export const NO_BOX_HINT = 'Ask in your chat when you want guests to join. The QR code and link show here then.';
+
 /** How often the sheet re-reads the pocket while its quick tunnel starts (the card's TUNNEL_POLL_MS). */
 const TUNNEL_POLL_MS = 1500;
 
 /** The join as the box says it now: the caller's when given, else one read of the pocket. */
 function useJoin(p: SharePocket) {
   const given = p.join !== undefined;
-  const [read, setRead] = useState<{ join: SharePocket['join']; failed: boolean; loading: boolean }>(() => ({ join: p.join ?? null, failed: false, loading: !given }));
+  // No box: no read (it would 404 and say "Couldn't read the link"), the same as the card's own reads.
+  const noBox = p.box === false;
+  const [read, setRead] = useState<{ join: SharePocket['join']; failed: boolean; loading: boolean }>(() => ({ join: p.join ?? null, failed: false, loading: !given && !noBox }));
   const [again, setAgain] = useState(0);
   useEffect(() => {
-    if (given) {
+    if (given || noBox) {
       setRead({ join: p.join ?? null, failed: false, loading: false });
       return;
     }
@@ -92,7 +103,7 @@ function useJoin(p: SharePocket) {
     return () => {
       on = false;
     };
-  }, [p.code, given, p.join?.anywhere_url, p.join?.wifi_url, again]);
+  }, [p.code, given, noBox, p.join?.anywhere_url, p.join?.wifi_url, again]);
 
   // pocket-telegram: "Turn on join from anywhere" in the sheet. The tunnel's own answer (and the re-reads while it
   // starts) win over the caller's join until the sheet closes, so the QR, link and row switch at once.
@@ -124,7 +135,7 @@ function useJoin(p: SharePocket) {
       setTunnelError(e instanceof PocketApiError ? e.message : null);
     }
   };
-  return { ...read, join: live ?? read.join, retry: () => setAgain((n) => n + 1), turnOn, tunnelError };
+  return { ...read, noBox, join: live ?? read.join, retry: () => setAgain((n) => n + 1), turnOn, tunnelError };
 }
 
 /** `pocket_telegram` from /api/settings, read once per page: true (on, the default), false (off), null (not known yet). */
@@ -312,7 +323,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
   const phoneMq = usePhoneLayout();
   const phone = phoneProp ?? phoneMq;
   const titleId = useId();
-  const { join, loading, failed, retry, turnOn, tunnelError } = useJoin(pocket);
+  const { join, loading, failed, noBox, retry, turnOn, tunnelError } = useJoin(pocket);
   const url = shareUrl(join);
   // pocket-telegram: the row, the Wi-Fi box or nothing. The setting is read only when the box could show (no link yet).
   const tgLink = telegramLink(join);
@@ -358,7 +369,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
   };
 
   return (
-    <Frame phone={phone} titleId={titleId} onClose={onClose} data={{ 'data-share-sheet': url ? 'link' : loading ? 'loading' : failed ? 'failed' : 'no-link' }}>
+    <Frame phone={phone} titleId={titleId} onClose={onClose} data={{ 'data-share-sheet': url ? 'link' : loading ? 'loading' : noBox ? 'no-box' : failed ? 'failed' : 'no-link' }}>
       <div className="flex shrink-0 items-start gap-3 border-b border-hairline px-4 pb-3 pt-3 sm:px-5 sm:pt-4">
         <KitFace kit={pocket.kit} size={phone ? 40 : 32} />
         <div className="min-w-0 flex-1">
@@ -417,6 +428,15 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
             <p role="status" className="text-ui text-zinc-400 sm:text-meta">
               Getting the link…
             </p>
+          </div>
+        ) : noBox ? (
+          // quiz-share-reads-draft: nothing is wrong, the quiz just hasn't opened, so a plain line and no alert.
+          <div className="flex items-start gap-3 rounded-2xl border border-dashed border-hairline-strong px-4 py-4" data-share-no-box>
+            <ModernAvatar role={galleryKit(pocket.kit).creature} name={pocket.kit} size={28} modelBadge={false} face="plain" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="text-body leading-[22px] text-zinc-100 sm:text-ui sm:leading-5">{NO_BOX_LINE(pocket.kit)}</p>
+              <p className="text-ui leading-5 text-zinc-400 sm:text-meta">{NO_BOX_HINT}</p>
+            </div>
           </div>
         ) : failed ? (
           <div role="alert" className="flex flex-col items-start gap-2.5" data-share-failed>

@@ -339,7 +339,7 @@ pub fn parse_plan(answer: &str, input: &Input) -> Result<DeliveryPlan, Refused> 
     }
     // `firm` is a placeholder: [`plan`] overrides it, because the person's words decide whether a
     // miss continues (the keyword plan's firmness), not the model
-    Ok(DeliveryPlan { kind: raw.kind, show, who, done_when, source: PlanSource::Analyzer, firm: true })
+    Ok(DeliveryPlan { kind: raw.kind, show, who, done_when, source: PlanSource::Analyzer, firm: true, question: false })
 }
 
 /// The person's notes applied to `plan`: when the newest note about this kind of result is a miss

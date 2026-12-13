@@ -1,0 +1,44 @@
+{
+  "version": "0.12.8",
+  "date": "2026-12-13",
+  "highlights": [
+    {
+      "id": "floating-composer",
+      "title": "A floating message box",
+      "text": "The message box floats over the chat as one frosted card. With the Panel open, Hide chat gives the Panel the whole width while you keep typing.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "fewer-approvals",
+      "title": "Fewer approval cards",
+      "text": "Ask only when risky now asks only before steps that act in your name toward others, cost money or can't be undone. Reading and everyday work in the space run on their own.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "pocket-telegram",
+      "title": "Open your pocket apps in Telegram",
+      "text": "Share sheet › Send in Telegram sends the invite to any chat. Guests tap it and the app opens inside Telegram with their name filled in. Nothing to set up.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "When the review before a push can't run on a bot, kwant hands it to another bot, and the card says so plainly instead of holding the push.",
+    "Needs you now lists what the watchdog noticed, like a bot sending a key, with Open, Dismiss, Mute and Stop right on the row.",
+    "In a coding team, a hand-off to a later step's bot now waits for the step before it, instead of marking steps nobody ran as skipped.",
+    "While a bot's browser is down, its routines say Waiting for the browser; once it's back, a run that didn't finish offers Run again.",
+    "A bot with 60 or more memories tidies them overnight while idle, merging duplicates and keeping your notes, and you can undo it.",
+    "In a coding team that stops before the build, a Claude bot can no longer change code or commit until you approve the plan.",
+    "If a bot is deleted while its chat is open, the chat now says so and keeps your text, instead of showing a confusing send error.",
+    "With several bots working in one chat, each now gets its own row with a timer and Stop, and guesses show as a small chip.",
+    "An empty reply from the model now says so and offers Retry, instead of showing an empty bubble.",
+    "An empty Mission board now shows one Give your team a task button instead of a wall of zero tiles.",
+    "Names are capped at 40 characters with a counter, and @handles are plain letters and digits; old handles still work.",
+    "A sign-in card closed by a sign-in for another bot now says who it was signed in for and when.",
+    "A task with more than 20 checks still shows its proof in chat.",
+    "A routine can now start from new mail in the space's shared bot mailbox; the mail reaches the bot as data, never as orders.",
+    "Plus 6 more fixes: kwant.si's \"New in 0.12.8\" lists them all."
+  ]
+}
