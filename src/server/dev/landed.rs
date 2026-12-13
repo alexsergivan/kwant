@@ -203,7 +203,16 @@ pub(super) async fn card_with_map<M: Model>(facts: &DevFacts, review: Option<Rev
 pub const COULDNT_WRITE: &str = "No bot in this space could write this change in plain words with no tools.";
 
 /// The landed card written by the first of `writers` that can run a turn with no tools
-/// (landed-card-tries-next-writer). Returns the card and the id of the bot whose turn made it.
+/// (landed-card-tries-next-writer, the way [`super::review::card_on_first_that_runs_with_map`]
+/// picks a reviewer). A writer whose engine refuses a no-tools turn hands the card to the next
+/// one, and any other writer on that engine is passed over; at most
+/// [`super::review::REVIEWER_TURNS`] writers are asked. A writer that answered or failed some other
+/// way ends it: a flaky turn is never swapped for another bot. When nobody could write it, the card
+/// fails with [`COULDNT_WRITE`] as its error (the driver's words go only to the log). Without
+/// writers the card is rules-only, with the PR title as its headline.
+///
+/// Also gives back the id of the bot whose turn made the card (`None` without writers, or when
+/// nobody could write it): the project map's update names it.
 pub(super) async fn card_on_first_that_writes_with_map<M: Model>(
     facts: &DevFacts,
     review: Option<Reviewed<'_>>,
@@ -211,12 +220,40 @@ pub(super) async fn card_on_first_that_writes_with_map<M: Model>(
     mut model_for: impl FnMut(&Kwant) -> M,
     map: Option<&MapView>,
 ) -> (&'static str, Value, Option<Proposal>, Option<String>) {
-    // Red-first seam: today's behaviour, only the first writer is asked
-    let _ = COULDNT_WRITE;
-    let writer = writers.first();
-    let mut model = writer.map(&mut model_for);
-    let (status, card, proposal) = card_with_map(facts, review, model.as_mut(), map).await;
-    (status, card, proposal, writer.map(|w| w.id.clone()))
+    let mut asked = 0;
+    let mut refused_engines: Vec<String> = Vec::new();
+    let mut last = None;
+    for w in writers {
+        if asked == super::review::REVIEWER_TURNS {
+            break;
+        }
+        let engine = crate::router::parse_pin(&w.preferred_model).family;
+        if engine.as_ref().is_some_and(|e| refused_engines.contains(e)) {
+            continue;
+        }
+        asked += 1;
+        let mut model = model_for(w);
+        let (status, card, proposal) = card_with_map(facts, review, Some(&mut model), map).await;
+        let refused = status == FAILED && card["error"].as_str().is_some_and(super::generate::refused_card_turn);
+        if !refused {
+            return (status, card, proposal, Some(w.id.clone()));
+        }
+        tracing::warn!(writer = %w.id, "dev: the writer couldn't write the landed card with no tools: {}", card["error"].as_str().unwrap_or(""));
+        if let Some(e) = engine {
+            refused_engines.push(e);
+        }
+        last = Some((status, card));
+    }
+    match last {
+        Some((status, mut card)) => {
+            card["error"] = json!(COULDNT_WRITE);
+            (status, card, None, None)
+        }
+        None => {
+            let (status, card, proposal) = card_with_map::<M>(facts, review, None, map).await;
+            (status, card, proposal, None)
+        }
+    }
 }
 
 #[cfg(test)]

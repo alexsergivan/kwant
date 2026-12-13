@@ -91,7 +91,8 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                     (status, card)
                 }
                 Kind::Landed => {
-                    // The text is written by the reviewer picks, else by the author's own bot
+                    // The text is written by the reviewer picks in order (one whose engine refuses a turn with
+                    // no tools hands it on), else by the author's own bot
                     let writers: Vec<Kwant> = if cands.is_empty() {
                         author_bot(state, &row.space_id, &facts).await.into_iter().collect()
                     } else {
