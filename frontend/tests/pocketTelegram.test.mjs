@@ -373,17 +373,21 @@ test('whatsappHref: wa.me/?text= with the whole invite encoded (spaces, new line
 });
 
 test('whatsappText: at most 300 characters, the link is never cut', () => {
-  assert.equal(m.whatsappText(m.inviteMessage('Lisbon trip', ANY), ANY, 'Lisbon trip'), m.inviteMessage('Lisbon trip', ANY));
+  const noQr = (t) => t.replace('\nScan the QR or open:\n', '\n');
+  assert.equal(m.whatsappText(m.inviteMessage('Lisbon trip', ANY), ANY, 'Lisbon trip'), `Join Lisbon trip!\n${ANY}`, 'no QR line in a chat');
+  // The person's own edited text goes as it is.
+  assert.equal(m.whatsappText(`Come split the Lisbon costs: ${ANY}`, ANY, 'Lisbon trip'), `Come split the Lisbon costs: ${ANY}`);
   const long = 'A very long trip name '.repeat(30);
   const t = m.whatsappText('', ANY, long, 'Fri 8 PM');
   assert.ok(t.length <= m.INVITE_MAX, `${t.length} <= 300`);
   assert.ok(t.endsWith(ANY), 'the link is whole, at the end');
   assert.match(t, /…, Fri 8 PM!/, 'the name is shortened instead');
+  assert.doesNotMatch(t, /Scan the QR/);
   // A card text without the link (Gather's) gets the default invite with it.
-  assert.equal(m.whatsappText('Games night: open it on your phone and answer.', ANY, 'Games night'), m.inviteMessage('Games night', ANY));
+  assert.equal(m.whatsappText('Games night: open it on your phone and answer.', ANY, 'Games night'), noQr(m.inviteMessage('Games night', ANY)));
   // Over the cap: the default invite, not a cut message.
   const over = `${'x'.repeat(290)} ${ANY}`;
-  assert.equal(m.whatsappText(over, ANY, 'Lisbon trip'), m.inviteMessage('Lisbon trip', ANY));
+  assert.equal(m.whatsappText(over, ANY, 'Lisbon trip'), noQr(m.inviteMessage('Lisbon trip', ANY)));
   // A link so long even "Join!" won't fit beside it: the link alone, whole.
   const huge = `https://p.kwant.jumpin.games/p/${'a'.repeat(290)}`;
   assert.equal(m.whatsappText('', huge, 'Lisbon trip'), huge);
@@ -405,7 +409,9 @@ test('the sheet: Send in WhatsApp sits under Send in Telegram, quiet tone, a new
   assert.equal(wa.tagName, 'A');
   assert.equal(wa.getAttribute('target'), '_blank');
   assert.match(wa.getAttribute('rel'), /noopener/);
-  assert.equal(wa.getAttribute('href'), m.whatsappHref(m.inviteMessage('Lisbon trip', ANY)));
+  assert.equal(wa.getAttribute('href'), m.whatsappHref(`Join Lisbon trip!\n${ANY}`), 'the invite without the QR line');
+  assert.match($('textarea[data-invite]').value, /Scan the QR or open:/, 'the sheet keeps it: its QR is on screen');
+  assert.doesNotMatch(wa.className, /bg-surface-rail/, 'a button, not an input');
   assert.match(wa.textContent, /Send in WhatsApp/);
   assert.match(wa.textContent, /Pick a chat\. Friends open it in their phone’s browser\./);
   const order = [...$('[data-share-sheet]').querySelectorAll('[data-telegram-row], [data-whatsapp-row], textarea[data-invite]')].map((e) => e.dataset.telegramRow ? 'tg' : e.hasAttribute('data-whatsapp-row') ? 'wa' : 'invite');

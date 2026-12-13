@@ -221,16 +221,19 @@ export function whatsappUrl(join: ShareJoin | null | undefined): string | null {
 }
 
 /**
- * The WhatsApp invite: the sheet's or card's own message when it already carries the whole link within 300
- * characters, else the default invite (a long name is shortened, never the link). The link is never cut: if even
+ * The WhatsApp invite: the sheet's or card's own message (minus the default "Scan the QR or open:" line) when it
+ * already carries the whole link within 300 characters, else the default invite (a long name is shortened, never the link). The link is never cut: if even
  * "Join!" plus the link won't fit, the message is the link alone.
  */
 export function whatsappText(message: string, url: string, title: string, when?: string | null): string {
-  const m = message.trim();
+  const m = dropQrLine(message.trim());
   if (m.includes(url) && m.length <= INVITE_MAX) return m;
-  const t = inviteMessage(title, url, when);
+  const t = dropQrLine(inviteMessage(title, url, when));
   return t.includes(url) ? t : url;
 }
+
+/** A chat has no QR to scan: the default "Scan the QR or open:" line goes, the link stays on its own line (Mira). */
+const dropQrLine = (text: string): string => text.replace(/\n*[ \t]*Scan the QR or open:[ \t]*\n/, '\n');
 
 /** https://wa.me/?text=<invite>: WhatsApp's own share link (phone, WhatsApp Web and Desktop); the person picks the chat. */
 export const whatsappHref = (text: string): string => `https://wa.me/?text=${encodeURIComponent(text)}`;

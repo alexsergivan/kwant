@@ -258,7 +258,7 @@ export const WhatsAppRow: React.FC<{ href: string; phone: boolean }> = ({ href, 
     target="_blank"
     rel="noopener noreferrer"
     data-whatsapp-row
-    className={`group flex w-full items-center gap-3 rounded-[14px] border border-hairline-strong bg-surface-rail py-2 pl-2 pr-3 text-ink no-underline transition-colors duration-[120ms] hover:border-sky-700 hover:bg-surface-overlay active:translate-y-px motion-reduce:transition-none motion-reduce:active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
+    className={`group flex w-full items-center gap-3 rounded-[14px] border border-hairline-strong bg-transparent py-2 pl-2 pr-3 text-ink no-underline transition-colors duration-[120ms] hover:border-sky-700 hover:bg-surface-overlay active:translate-y-px motion-reduce:transition-none motion-reduce:active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
       phone ? 'min-h-[60px]' : 'min-h-[52px]'
     }`}
   >
@@ -285,7 +285,7 @@ const TelegramBox: React.FC<{ stays: boolean; join: ShareJoin | null; error: str
   }, [failed]);
   return (
     <div className="flex items-start gap-3 rounded-[14px] border border-dashed border-hairline-strong p-3" data-telegram-box={stays ? 'stays' : failed ? 'failed' : starting ? 'starting' : 'wifi'}>
-      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-surface-raised" aria-hidden="true">
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] border border-hairline-strong bg-surface-raised" aria-hidden="true">
         <Send size={20} className="text-zinc-400" />
       </span>
       <div className="min-w-0 flex-1 space-y-2">
