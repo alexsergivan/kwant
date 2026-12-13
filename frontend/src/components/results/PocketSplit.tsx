@@ -39,7 +39,7 @@ import { useFocusAfterRender } from '../../focusAfterRender';
 import { BTN, Bar, GHOST, HALF, ICON, LATER_CLS, LinkField, PRIMARY, Qr, Row, STOP, THIS_COMPUTER_ONLY, THIS_COMPUTER_WIFI_LINE } from './pocketParts';
 import { creatureFor, renderCreature } from '../ModernAvatar';
 import { GuestCreature, HowTo, NoQuickLink, useGuestPort, validSantaJoin } from './PocketSanta';
-import { KitTelegram } from '../PocketShareSheet';
+import { KitSend } from '../PocketShareSheet';
 
 // ---------------------------------------------------------------------------------------------------
 // The block (validate.rs check_split, split.rs view and host_summary)
@@ -559,7 +559,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
             {url && <LinkField url={url} />}
           </>
         )}
-        <KitTelegram join={join} invite={(u) => inviteText(block.name, u)} />
+        <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} />
       </div>
     </div>
   );
@@ -581,7 +581,7 @@ const SplitCompactJoin: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }
           <LinkField url={url} />
         </div>
       </div>
-      <KitTelegram join={join} invite={(u) => inviteText(block.name, u)} />
+      <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} />
     </div>
   );
 };

@@ -7,7 +7,7 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, AlertTriangle, Check, Copy, ExternalLink, Eye, Globe, Loader2, LoaderCircle, Send, Share2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Check, Copy, ExternalLink, Eye, Globe, Loader2, LoaderCircle, MessageCircle, Send, Share2, X } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
 import { usePhoneLayout } from '../usePhoneLayout';
@@ -42,6 +42,10 @@ import {
   telegramSettingOn,
   telegramShareHref,
   timerShown,
+  WHATSAPP_ROW_LINE,
+  whatsappHref,
+  whatsappText,
+  whatsappUrl,
 } from '../pocketShare';
 
 /** What both layers need to know about a pocket. `join` when the caller has it (the chat card's live read). */
@@ -242,6 +246,34 @@ export const TelegramRow: React.FC<{ href: string; ownBot: string | null; phone:
   );
 };
 
+/**
+ * pocket-whatsapp: Send in WhatsApp, the Telegram row's pattern in the quiet tone (hairline border, no accent), so
+ * Copy invite stays the one primary and two rows never read as two big buttons. Only with a from-anywhere https link.
+ * A plain https target=_blank link: browsers and phones hand wa.me to WhatsApp, and the Mac app sends it to the
+ * default browser (apps/mac/src/links.rs new_window), never into the kwant window.
+ */
+export const WhatsAppRow: React.FC<{ href: string; phone: boolean }> = ({ href, phone }) => (
+  <a
+    href={href}
+    target="_blank"
+    rel="noopener noreferrer"
+    data-whatsapp-row
+    className={`group flex w-full items-center gap-3 rounded-[14px] border border-hairline-strong bg-surface-rail py-2 pl-2 pr-3 text-ink no-underline transition-colors duration-[120ms] hover:border-sky-700 hover:bg-surface-overlay active:translate-y-px motion-reduce:transition-none motion-reduce:active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
+      phone ? 'min-h-[60px]' : 'min-h-[52px]'
+    }`}
+  >
+    <span className={`grid shrink-0 place-items-center rounded-[10px] bg-surface-overlay ${phone ? 'h-10 w-10' : 'h-9 w-9'}`} aria-hidden="true">
+      <MessageCircle size={20} className="text-sky-200" />
+    </span>
+    <span className="min-w-0 flex-1">
+      <span className={`block font-semibold ${phone ? 'text-body leading-[22px]' : 'text-ui leading-5'}`}>Send in WhatsApp</span>
+      <span className={`block text-zinc-300 ${phone ? 'text-ui leading-[18px]' : 'text-meta leading-4'}`}>{WHATSAPP_ROW_LINE}</span>
+    </span>
+    <ExternalLink size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
+    <span className="sr-only">(opens WhatsApp)</span>
+  </a>
+);
+
 /** Wi-Fi only: the one fix in place (Turn on join from anywhere), or for kits that need an address that stays, the sentence alone. */
 const TelegramBox: React.FC<{ stays: boolean; join: ShareJoin | null; error: string | null; onTurnOn: () => void; phone: boolean; why?: string }> = ({ stays, join, error, onTurnOn, phone, why }) => {
   const state = join?.tunnel?.state;
@@ -325,18 +357,30 @@ export interface PocketShareSheetProps {
  * the same row as the Share sheet when the box sends a Telegram link, the stays sentence when the pocket is Wi-Fi
  * only (these kits never take a quick tunnel, so there is no button), and nothing when Open in Telegram is off or
  * the box is older than 0.12.5 (no `telegram_url` field). `invite` is the card's own invite text for a link.
+ * pocket-whatsapp: Send in WhatsApp sits under it whenever there is a from-anywhere https link (`title` and `when`
+ * make the default invite when the card's own text doesn't carry the link, as Gather's doesn't).
  */
-export const KitTelegram: React.FC<{ join: ShareJoin | null | undefined; invite: (url: string) => string }> = ({ join, invite }) => {
+export const KitSend: React.FC<{ join: ShareJoin | null | undefined; title: string; when?: string | null; invite: (url: string) => string }> = ({ join, title, when, invite }) => {
   const phone = usePhoneLayout();
   const link = telegramLink(join);
   const on = useTelegramOn(!link && !!join && 'telegram_url' in join);
   const place = telegramPlace(join, on === true);
-  if (place === 'row' && link) {
-    const url = shareUrl(join);
-    return <TelegramRow href={telegramShareHref(link, url ? invite(url) : '', url)} ownBot={telegramOwnBot(link)} phone={phone} />;
-  }
-  if (place === 'stays') return <TelegramBox stays join={join ?? null} error={null} onTurnOn={() => undefined} phone={phone} why={TELEGRAM_STAYS_WHY_CARD} />;
-  return null;
+  const url = shareUrl(join);
+  const wa = whatsappUrl(join);
+  const tg =
+    place === 'row' && link ? (
+      <TelegramRow href={telegramShareHref(link, url ? invite(url) : '', url)} ownBot={telegramOwnBot(link)} phone={phone} />
+    ) : place === 'stays' ? (
+      <TelegramBox stays join={join ?? null} error={null} onTurnOn={() => undefined} phone={phone} why={TELEGRAM_STAYS_WHY_CARD} />
+    ) : null;
+  const whatsapp = wa ? <WhatsAppRow href={whatsappHref(whatsappText(invite(wa), wa, title, when))} phone={phone} /> : null;
+  if (!tg && !whatsapp) return null;
+  return (
+    <div className="flex flex-col gap-2" data-kit-send>
+      {tg}
+      {whatsapp}
+    </div>
+  );
 };
 
 export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onClose, startedAt, phone: phoneProp, now = Date.now }) => {
@@ -349,6 +393,8 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
   const tgLink = telegramLink(join);
   const tgOn = useTelegramOn(!tgLink && !!join && 'telegram_url' in join);
   const tgPlace = telegramPlace(join, tgOn === true);
+  // pocket-whatsapp: the row only with a from-anywhere https link (a Wi-Fi link won't open for friends away).
+  const waUrl = whatsappUrl(join);
   // The timer line: worked out once when the sheet opens, and only on the first run.
   const [step] = useState(() => (startedAt != null && !timerShown() ? stepLine(startedAt, now()) : null));
   useEffect(() => {
@@ -418,6 +464,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
             ) : tgPlace === 'wifi' || tgPlace === 'stays' ? (
               <TelegramBox stays={tgPlace === 'stays'} join={join ?? null} error={tunnelError} onTurnOn={() => void turnOn()} phone={phone} />
             ) : null}
+            {waUrl && <WhatsAppRow href={whatsappHref(whatsappText(message, waUrl, pocket.title, pocket.when ?? inviteWhen(pocket.opens_at)))} phone={phone} />}
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between gap-3">
                 <label htmlFor={`${titleId}-msg`} className="text-ui font-semibold text-zinc-100 sm:text-ui">

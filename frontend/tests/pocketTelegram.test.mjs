@@ -359,3 +359,78 @@ test('the Main Mini App address with Copy, or the needs-an-address line', async 
   await mount(h(m.TelegramSetting, TG_SET));
   assert.equal($('[data-mini-app-none]').textContent, m.OWN_BOT_NO_ADDRESS);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// pocket-whatsapp (pocket-whatsapp/research.md option A): Send in WhatsApp beside Send in Telegram
+
+test('whatsappHref: wa.me/?text= with the whole invite encoded (spaces, new lines, &, ?, #, emoji)', () => {
+  const text = `Join Tapas & wine #2?, Fri 8 PM! 🍷\nScan the QR or open:\n${ANY}`;
+  const href = m.whatsappHref(text);
+  assert.ok(href.startsWith('https://wa.me/?text='));
+  assert.equal(href, `https://wa.me/?text=${encodeURIComponent(text)}`);
+  assert.doesNotMatch(href.slice('https://wa.me/?text='.length), /[ \n&?#]/, 'nothing left that splits the query');
+  assert.equal(new URL(href).searchParams.get('text'), text, 'WhatsApp reads back exactly the invite');
+});
+
+test('whatsappText: at most 300 characters, the link is never cut', () => {
+  assert.equal(m.whatsappText(m.inviteMessage('Lisbon trip', ANY), ANY, 'Lisbon trip'), m.inviteMessage('Lisbon trip', ANY));
+  const long = 'A very long trip name '.repeat(30);
+  const t = m.whatsappText('', ANY, long, 'Fri 8 PM');
+  assert.ok(t.length <= m.INVITE_MAX, `${t.length} <= 300`);
+  assert.ok(t.endsWith(ANY), 'the link is whole, at the end');
+  assert.match(t, /…, Fri 8 PM!/, 'the name is shortened instead');
+  // A card text without the link (Gather's) gets the default invite with it.
+  assert.equal(m.whatsappText('Games night: open it on your phone and answer.', ANY, 'Games night'), m.inviteMessage('Games night', ANY));
+  // Over the cap: the default invite, not a cut message.
+  const over = `${'x'.repeat(290)} ${ANY}`;
+  assert.equal(m.whatsappText(over, ANY, 'Lisbon trip'), m.inviteMessage('Lisbon trip', ANY));
+  // A link so long even "Join!" won't fit beside it: the link alone, whole.
+  const huge = `https://p.kwant.jumpin.games/p/${'a'.repeat(290)}`;
+  assert.equal(m.whatsappText('', huge, 'Lisbon trip'), huge);
+});
+
+test('whatsappUrl: only a from-anywhere https link; Wi-Fi only, http or nothing gives null', () => {
+  assert.equal(m.whatsappUrl(J_ANY), ANY);
+  assert.equal(m.whatsappUrl(J_WIFI), null);
+  assert.equal(m.whatsappUrl({ anywhere_url: 'http://box.example/p/x', wifi_url: WIFI }), null);
+  assert.equal(m.whatsappUrl({ anywhere_url: 'javascript:alert(1)', wifi_url: null }), null);
+  assert.equal(m.whatsappUrl(null), null);
+});
+
+test('the sheet: Send in WhatsApp sits under Send in Telegram, quiet tone, a new tab, with the edited invite', async () => {
+  server();
+  await mount(sheet(J_ANY));
+  const wa = $('[data-whatsapp-row]');
+  assert.ok(wa, 'the row');
+  assert.equal(wa.tagName, 'A');
+  assert.equal(wa.getAttribute('target'), '_blank');
+  assert.match(wa.getAttribute('rel'), /noopener/);
+  assert.equal(wa.getAttribute('href'), m.whatsappHref(m.inviteMessage('Lisbon trip', ANY)));
+  assert.match(wa.textContent, /Send in WhatsApp/);
+  assert.match(wa.textContent, /Pick a chat\. Friends open it in their phone’s browser\./);
+  const order = [...$('[data-share-sheet]').querySelectorAll('[data-telegram-row], [data-whatsapp-row], textarea[data-invite]')].map((e) => e.dataset.telegramRow ? 'tg' : e.hasAttribute('data-whatsapp-row') ? 'wa' : 'invite');
+  assert.deepEqual(order, ['tg', 'wa', 'invite']);
+  assert.ok(!wa.className.includes('bg-accent-soft'), 'not a second accent row');
+  assert.deepEqual([...$('[data-share-sheet]').querySelectorAll('.bg-sky-600')].filter((e) => e.tagName === 'BUTTON').map((e) => e.dataset.action), ['copy-invite'], 'Copy invite stays the one primary');
+  const ta = $('[data-invite]');
+  Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(ta, `Pastéis on me! ${ANY}`);
+  ta.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await settle();
+  assert.equal($('[data-whatsapp-row]').getAttribute('href'), m.whatsappHref(`Pastéis on me! ${ANY}`));
+});
+
+test('the sheet: Wi-Fi only shows no WhatsApp row and no new reason line; Telegram off still shows it with a from-anywhere link', async () => {
+  server();
+  const a = await mount(sheet(J_WIFI));
+  assert.equal($('[data-whatsapp-row]'), null);
+  assert.doesNotMatch($('[data-share-sheet]').textContent, /WhatsApp/);
+  a.done();
+  mounted.delete(a);
+  m.forgetTelegramSetting();
+  server({ telegram: 'off' });
+  await mount(sheet({ ...J_ANY, telegram_url: null }, true));
+  assert.equal($('[data-telegram-row]'), null);
+  const wa = $('[data-whatsapp-row]');
+  assert.ok(wa, 'WhatsApp needs no Telegram');
+  assert.ok(wa.className.includes('min-h-[60px]'), 'phone height');
+});

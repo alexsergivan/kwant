@@ -46,7 +46,7 @@ import { guestCreature, renderCreature } from '../ModernAvatar';
 import { pocketApi, PocketApiError, type ResetCode } from '../../pocketApi';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import { telegramLink } from '../../pocketShare';
-import { KitTelegram } from '../PocketShareSheet';
+import { KitSend } from '../PocketShareSheet';
 import { BTN, Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, SANTA_STAYS_LINE, STOP, THIS_COMPUTER_ONLY, THIS_COMPUTER_WIFI_LINE } from './pocketParts';
 
 // ---------------------------------------------------------------------------------------------------
@@ -585,7 +585,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
             {url && <LinkField url={url} />}
           </>
         )}
-        <KitTelegram join={join} invite={(u) => inviteText(block.name, block.when, u)} />
+        <KitSend join={join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} />
       </div>
     </div>
   );
@@ -631,7 +631,7 @@ const SantaCompactJoin: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ bloc
           <LinkField url={url} />
         </div>
       </div>
-      <KitTelegram join={s.join} invite={(u) => inviteText(block.name, block.when, u)} />
+      <KitSend join={s.join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} />
     </div>
   );
 };

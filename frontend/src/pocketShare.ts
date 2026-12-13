@@ -211,6 +211,33 @@ export const TELEGRAM_STARTING = 'Making a link that works from anywhere. This t
 export const TELEGRAM_FAILED = 'Couldn’t turn on join from anywhere.';
 
 // ---------------------------------------------------------------------------------------------------------------
+// pocket-whatsapp (pocket-whatsapp/research.md option A): Send in WhatsApp. WhatsApp has no Mini Apps, so the row
+// opens WhatsApp's chat picker with the invite; the pocket then opens in the friend's browser.
+
+/** The link a WhatsApp invite carries: the from-anywhere https address only. Null for Wi-Fi only (friends away can't open it). */
+export function whatsappUrl(join: ShareJoin | null | undefined): string | null {
+  const u = join?.anywhere_url;
+  return typeof u === 'string' && /^https:\/\/\S+$/i.test(u) ? u : null;
+}
+
+/**
+ * The WhatsApp invite: the sheet's or card's own message when it already carries the whole link within 300
+ * characters, else the default invite (a long name is shortened, never the link). The link is never cut: if even
+ * "Join!" plus the link won't fit, the message is the link alone.
+ */
+export function whatsappText(message: string, url: string, title: string, when?: string | null): string {
+  const m = message.trim();
+  if (m.includes(url) && m.length <= INVITE_MAX) return m;
+  const t = inviteMessage(title, url, when);
+  return t.includes(url) ? t : url;
+}
+
+/** https://wa.me/?text=<invite>: WhatsApp's own share link (phone, WhatsApp Web and Desktop); the person picks the chat. */
+export const whatsappHref = (text: string): string => `https://wa.me/?text=${encodeURIComponent(text)}`;
+
+export const WHATSAPP_ROW_LINE = 'Pick a chat. Friends open it in their phone’s browser.';
+
+// ---------------------------------------------------------------------------------------------------------------
 // Settings › Pocket apps › Open in Telegram (design.md item 2).
 
 /** `pocket_telegram` as the switch shows it: anything but "off" is on (the server's default is on). */
