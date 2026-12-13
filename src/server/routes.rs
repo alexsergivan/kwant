@@ -2537,9 +2537,26 @@ pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
 }
 
+/// [`stage_step_and_lock`], boxed here with a named type and never inlined (#2005): a debug build
+/// makes the future (and `Box::pin`'s by-value copy of it) in the calling fn's stack frame, so
+/// boxing it inside `run_kwant_turn_inner` still grew that frame past the test thread's stack,
+/// where a keep-going turn runs nested in another turn. Here those copies live in this short
+/// frame, gone before the future is polled, and the caller holds only the box.
+#[inline(never)]
+fn stage_step_and_lock_boxed<'a>(
+    scope: &'a TurnScope,
+    target_kwant: &'a Kwant,
+    stage_message: Option<&'a Message>,
+    asks_change: bool,
+    with_tools: bool,
+    turn_id: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 'a>> {
+    Box::pin(stage_step_and_lock(scope, target_kwant, stage_message, asks_change, with_tools, turn_id))
+}
+
 /// df3a + #1784: a stage turn's "[Framework step]" text, and (for a turn with tools) its plan lock
-/// held under `turn_id` before the turn's permission session exists. Its own fn, called boxed, so
-/// these awaits stay out of `run_kwant_turn_inner`'s future.
+/// held under `turn_id` before the turn's permission session exists. Called through
+/// [`stage_step_and_lock_boxed`], so these awaits stay out of `run_kwant_turn_inner`'s future.
 async fn stage_step_and_lock(
     scope: &TurnScope,
     target_kwant: &Kwant,
@@ -3597,12 +3614,12 @@ async fn run_kwant_turn_inner(
         // the person, kwant itself refuses this turn's code edits and commits (claude asks kwant
         // about each call; `finish_turn` drops the lock). #1784: both happen before the turn's
         // permission session exists, so no call is ever asked about before its lock is held
-        // Boxed, in its own fn (#2005): inline, its awaits grew this turn's future past the test
-        // thread's stack
+        // Boxed in its own non-inlined fn (#2005): inline, or boxed here, its future grew this
+        // turn's stack frame past the test thread's stack
         let stage_step = if opts.stage_turn() {
             let asks_change = stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m));
             let with_tools = !opts.no_tools;
-            Some(Box::pin(stage_step_and_lock(scope, target_kwant, stage_message.as_ref(), asks_change, with_tools, &tag.turn_id)).await)
+            Some(stage_step_and_lock_boxed(scope, target_kwant, stage_message.as_ref(), asks_change, with_tools, &tag.turn_id).await)
         } else {
             None
         };
