@@ -317,7 +317,9 @@ pub fn maker_spec(spec: Value, organizer: &str, now: DateTime<Utc>) -> Result<Va
     m.insert("max_people".into(), json!(MAX_PEOPLE));
     m.insert("keep_until".into(), json!(keep.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
     let host: String = organizer.trim().chars().take(40).collect();
-    if !host.is_empty() && m.get("host_name").and_then(Value::as_str).is_none_or(|h| h.trim().is_empty()) {
+    // A display name that looks like HTML would get the whole Santa refused for a name the guest
+    // never typed: leave it out, and the Santa shows no host name
+    if !host.is_empty() && !santa::looks_like_html(&host) && m.get("host_name").and_then(Value::as_str).is_none_or(|h| h.trim().is_empty()) {
         m.insert("host_name".into(), json!(host));
     }
     Ok(Value::Object(m))

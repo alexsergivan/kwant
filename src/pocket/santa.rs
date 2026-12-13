@@ -263,7 +263,7 @@ impl St {
 
 /// Anything that could open an HTML tag, comment or declaration (`<b`, `</`, `<!`, `<?`).
 /// Mirrors `smart_results::validate::has_html`, which isn't reachable from here on main.
-fn looks_like_html(s: &str) -> bool {
+pub(crate) fn looks_like_html(s: &str) -> bool {
     s.char_indices().any(|(i, c)| {
         c == '<' && s[i + 1..].chars().next().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
     })
