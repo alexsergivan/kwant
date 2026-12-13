@@ -314,14 +314,14 @@ async fn a_late_answer_in_a_delegation_reaches_the_lead() {
     assert_eq!(v["resumed"], "new_turn");
 
     // The specialist continues in the thread, the result comes back, and the lead gets it
-    wait_for("the lead's turn with the late result", || async { !invocations_with("got the person's answer").is_empty() }).await;
-    let lead = invocations_with("got the person's answer").pop().unwrap();
+    wait_for("the lead's turn with the late result", || async { !invocations_with("got the person's reply").is_empty() }).await;
+    let lead = invocations_with("got the person's reply").pop().unwrap();
     assert!(lead.contains("“Region pick”") && lead.contains("answer afteranswer"), "{lead}");
     let origin = messages(&env, &env.a).await;
     let late = origin.iter().find(|m| m.text == "answer afteranswer").expect("the late result in the origin chat");
     let meta: Value = serde_json::from_str(late.meta.as_deref().unwrap()).unwrap();
     assert_eq!((meta["kind"].as_str(), meta["late"].as_bool()), (Some("delegation_result"), Some(true)));
-    assert_eq!(invocations_with("got the person's answer").len(), 1, "the lead is resumed once");
+    assert_eq!(invocations_with("got the person's reply").len(), 1, "the lead is resumed once");
 }
 
 /// Typed instead of tapped (#567): in a direct chat, a message sent while the bot's question card

@@ -1277,7 +1277,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Ok(reply) => reply,
             // A failed turn already said why in the thread; a stopped one was the person's choice
             Err(e) if stopped => return tracing::info!(delegation = %d.id, error = %e, "late answer's turn stopped"),
-            Err(e) => format!("Couldn't finish “{}” after your answer: {}", d.title, clip(&e, 500)),
+            Err(e) => format!("Couldn't finish “{}” after your reply: {}", d.title, clip(&e, 500)),
         };
         let text = result_text(&reply);
         let mut m = meta("delegation_result", &d, &specialist.name);
@@ -1295,7 +1295,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         }
         if d.continue_lead {
             let opening = format!(
-                "{} got the person's answer to its question and continued the task you delegated (“{}”).",
+                "{} got the person's reply and continued the task you delegated (“{}”).",
                 specialist.name, d.title
             );
             continue_lead(&state, &d, std::slice::from_ref(&d), Some(opening), Some(&reporting.token)).await;

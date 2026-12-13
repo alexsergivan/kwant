@@ -1,5 +1,6 @@
 //! A new API key is tried once against its provider's free model list before it is saved
-//! (accounts-tell-the-truth, #1798). A key the provider refuses (401) is never saved; a key the
+//! (accounts-tell-the-truth, #1798). A key the provider refuses (401, or 400 from xAI, which
+//! answers a wrong key with 400 "Incorrect API key provided") is never saved; a key the
 //! check couldn't settle (403, network error, timeout, a 5xx) is saved without counting as
 //! checked, and kwant checks it again by itself, at most once a minute, when the accounts are
 //! listed. A 403 doesn't refuse: an OpenAI restricted key without the model-list permission
@@ -28,7 +29,7 @@ pub const UNCHECKED_DETAIL: &str = "Saved; the key couldn't be checked yet";
 pub enum KeyCheck {
     /// The provider listed its models with this key.
     Accepted,
-    /// 401: the provider refused the key.
+    /// 401 (or xAI's 400): the provider refused the key.
     Refused,
     /// No answer that says either way (403, network error, timeout, 5xx, 429).
     Unchecked,
@@ -91,17 +92,20 @@ pub async fn check_at(engine: Engine, key: &str, base: &str, limit: Duration) ->
         req.bearer_auth(key)
     };
     match req.send().await {
-        Ok(resp) => verdict(resp.status().as_u16()),
+        Ok(resp) => verdict(engine, resp.status().as_u16()),
         Err(_) => KeyCheck::Unchecked,
     }
 }
 
-/// What an HTTP status says about the key, the same for every provider. Only 401 refuses: a 403
-/// can mean a valid key that may not list models (OpenAI restricted keys), so it's unchecked.
-pub fn verdict(status: u16) -> KeyCheck {
+/// What an HTTP status from `engine`'s provider says about the key. 401 refuses, and so does a 400
+/// from xAI, which answers a wrong key with 400 "Incorrect API key provided"; a 400 from anyone
+/// else says nothing about the key. A 403 can mean a valid key that may not list models (OpenAI
+/// restricted keys), so it's unchecked for every provider.
+pub fn verdict(engine: Engine, status: u16) -> KeyCheck {
     match status {
         200..=299 => KeyCheck::Accepted,
         401 => KeyCheck::Refused,
+        400 if engine == Engine::Grok => KeyCheck::Refused,
         _ => KeyCheck::Unchecked,
     }
 }
@@ -134,15 +138,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_401_refuses_a_key() {
-        assert_eq!(verdict(200), KeyCheck::Accepted);
-        assert_eq!(verdict(401), KeyCheck::Refused);
-        // A key that may not list models (OpenAI restricted keys answer 403) can still work
-        assert_eq!(verdict(403), KeyCheck::Unchecked);
-        // A busy or broken provider says nothing about the key
-        for s in [403, 404, 429, 500, 502, 503, 529] {
-            assert_eq!(verdict(s), KeyCheck::Unchecked, "{s}");
+    fn only_a_refusal_refuses_a_key() {
+        for e in [Engine::Claude, Engine::Codex, Engine::Grok, Engine::Mistral] {
+            assert_eq!(verdict(e, 200), KeyCheck::Accepted, "{e:?}");
+            assert_eq!(verdict(e, 401), KeyCheck::Refused, "{e:?}");
+            // A key that may not list models (OpenAI restricted keys answer 403) can still work
+            assert_eq!(verdict(e, 403), KeyCheck::Unchecked, "{e:?}");
+            // A busy or broken provider says nothing about the key
+            for s in [403, 404, 429, 500, 502, 503, 529] {
+                assert_eq!(verdict(e, s), KeyCheck::Unchecked, "{e:?} {s}");
+            }
         }
+    }
+
+    #[test]
+    fn xai_refuses_a_made_up_key_with_400() {
+        // xAI answers a wrong key with 400 "Incorrect API key provided"
+        assert_eq!(verdict(Engine::Grok, 400), KeyCheck::Refused);
+        // Only xAI: a 400 from anyone else, or a 403 from xAI, says nothing about the key
+        for e in [Engine::Claude, Engine::Codex, Engine::Mistral] {
+            assert_eq!(verdict(e, 400), KeyCheck::Unchecked, "{e:?}");
+        }
+        assert_eq!(verdict(Engine::Grok, 403), KeyCheck::Unchecked);
     }
 
     #[test]

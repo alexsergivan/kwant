@@ -465,3 +465,31 @@ test('quiz-share-reads-draft: a real box whose read fails still shows the alert 
   assert.ok([...$('[data-share-failed]').querySelectorAll('button')].find((b) => b.textContent === 'Try again'));
   assert.ok(!$('[data-share-no-box]'), 'no no-box line on a real box');
 });
+
+// no-link-yet-says-when (#2011's design check): before pocket_open the quiz card's join box says *when* the Wi-Fi
+// address comes. Opening makes the box, the card's code turns into the box's own and its first read carries
+// wifi_url (src/pocket/address.rs join). Once there is a box, "when you open the quiz" would be wrong, so a real box
+// with no address yet, the Share sheet (it only shows NoLinkYet when there is a box) and other kits keep the old line.
+const WAIT_LINE = "Your box hasn't said its Wi-Fi address yet. It shows here as soon as it does.";
+const QUIZ_WHEN_LINE = "Your box hasn't said its Wi-Fi address yet. It shows here when you open the quiz.";
+
+test('no-link-yet-says-when: a Ready quiz with no box yet says the address shows when you open the quiz', async () => {
+  g.fetch = async () => ({ ok: false, status: 404, json: async () => ({ error: 'not_found' }) });
+  const v = await readyCard({ code: 'qd_fq7k2m', draft: 'qd_fq7k2m', join: null });
+  const line = v.host.querySelector('[data-join="full"] [data-no-link]');
+  assert.ok(line, 'the join box has a no-link line');
+  assert.equal(line.textContent, QUIZ_WHEN_LINE);
+});
+
+test('no-link-yet-says-when: a quiz that already has a box keeps "as soon as it does"', async () => {
+  g.fetch = async () => {
+    throw new Error('offline');
+  };
+  const v = await readyCard({ code: 'fq7k2m', draft: 'qd_fq7k2m', join: null });
+  assert.equal(v.host.querySelector('[data-join="full"] [data-no-link]').textContent, WAIT_LINE);
+});
+
+test('no-link-yet-says-when: the Share sheet with a box and no address keeps "as soon as it does"', async () => {
+  await mount(sheet({ join: { mode: 'none', anywhere_url: null, wifi_url: null } }));
+  assert.equal($('[data-share-no-link] [data-no-link]').textContent, WAIT_LINE);
+});
