@@ -393,6 +393,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // cb2a: a routine's webhook secret starts it from outside; only the person turns it on,
         // rotates it (the one time it is shown) or turns it off
         ["", "api", "routines", _, "webhook"] => true,
+        // routine-draft-from-sentence: a draft spends a bot's engine on the person's sentence; only the
+        // person asks for one (a bot makes its own routines with its routine tools)
+        ["", "api", "routines", "draft"] => true,
         // pa12 L8: saved kits and kit files are the person's own; a bot never saves, imports,
         // exports or deletes one, nor makes a pocket from one
         ["", "api", "pocket-kits", ..] => true,
@@ -1099,6 +1102,8 @@ mod tests {
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
         assert!(!person_only(&post, "/api/routines/r1/run"));
+        assert!(person_only(&post, "/api/routines/draft"));
+        assert!(!person_only(&post, "/api/routines"));
         assert!(!person_only(&post, "/api/hooks/routines/r1"));
         assert!(person_only(&get, "/api/watchdog/findings"));
         assert!(person_only(&post, "/api/watchdog/findings/1/dismiss"));
