@@ -38,6 +38,7 @@ import {
 import type { DeskFrom, DeskGuest, DeskInfo, DeskMessage, DeskSlot, PocketBlock } from '../../smartResults';
 import { isIndex, isObj, isText, optText } from '../../smartResults';
 import { ModernAvatar } from '../ModernAvatar';
+import { thisComputer } from '../../placeChip';
 import type { Mood } from '../../kwantMood';
 import { pocketApi, PocketApiError, type PocketRead } from '../../pocketApi';
 import { Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, STOP } from './pocketParts';
@@ -693,7 +694,7 @@ export const deskCostLine = (d: DeskInfo, cap = d.counts.daily_cap) =>
     : `${d.bot.name} writes at most ${num(cap)} replies a day.`;
 export const deskFootLine = (d: DeskInfo) =>
   `${d.bot.name} writes one reply per guest message (a model call), up to ${num(d.counts.daily_cap)} a day. Your answers and the guest page use none.`;
-export const DESK_KEEP = 'Guest chats stay on this Mac. Each guest’s messages are deleted 7 days after their last one.';
+export const deskKeep = (): string => `Guest chats stay on ${thisComputer()}. Each guest’s messages are deleted 7 days after their last one.`;
 export const deskNeverLine = (d: DeskInfo) => `${d.bot.name} never says yes to a late check-out, a refund or an extra night: those come to you.`;
 
 /** The Done row and stopped totals: "6 guests, Bell answered 41, you answered 3". */
@@ -868,7 +869,7 @@ const AddressRow: React.FC<{ d: DeskInfo; future?: boolean }> = ({ d, future }) 
 
 const KeepRows: React.FC<{ d: DeskInfo }> = ({ d }) => (
   <>
-    <Row icon={<Lock size={15} aria-hidden="true" />}>{d.mode === 'booking' ? bookingKeepLine : DESK_KEEP}</Row>
+    <Row icon={<Lock size={15} aria-hidden="true" />}>{d.mode === 'booking' ? bookingKeepLine() : deskKeep()}</Row>
     <Row icon={<ShieldCheck size={15} aria-hidden="true" />}>{d.mode === 'booking' ? bookingNeverLine(d.bot.name) : deskNeverLine(d)}</Row>
   </>
 );
@@ -1490,7 +1491,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
         const i = typeof e.data?.index === 'number' ? e.data.index : null;
         const s = i !== null ? slotsWire(draft)[i] : null;
         const why = typeof e.data?.why === 'string' ? e.data.why : '';
-        const what = why === 'overlap' ? 'overlaps the time before it' : why === 'start' ? 'isn’t a time the Mac can use' : why === 'too_many' ? 'is past 200 times, the most for one desk' : 'can’t be saved';
+        const what = why === 'overlap' ? 'overlaps the time before it' : why === 'start' ? `isn’t a time ${thisComputer()} can use` : why === 'too_many' ? 'is past 200 times, the most for one desk' : 'can’t be saved';
         setDone({ kind: 'error', text: `Couldn't save the times: ${s ? slotWhen(s.start) : 'a time'} ${what}. Change it and save again.` });
       } else setDone({ kind: 'error', text: `Couldn't save the times: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
       return false;
@@ -1580,7 +1581,7 @@ export const DeskCard: React.FC<{ block: PocketBlock; ask: (t: string) => void; 
             <p className={`flex items-start gap-2 ${P}`}>
               <AlertTriangle size={15} className={`${ICON} text-warn`} aria-hidden="true" />
               <span>
-                <strong className="font-semibold text-zinc-50">Guests come back over days, so the link must never change.</strong> This Mac has no address that stays the same yet, and a quick tunnel gets a new one each restart.
+                <strong className="font-semibold text-zinc-50">Guests come back over days, so the link must never change.</strong> {thisComputer() === 'this Mac' ? 'This Mac' : 'This computer'} has no address that stays the same yet, and a quick tunnel gets a new one each restart.
               </span>
             </p>
             <div className="flex flex-wrap items-start gap-2">
