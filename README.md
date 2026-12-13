@@ -8,6 +8,10 @@
 
 <p align="center"><b>One ~40 MB download</b> for a server: a single Rust binary with the web app inside.<br><b>No telemetry · no sign-up · open source (AGPL-3.0)</b></p>
 
+<p align="center">
+  <a href="https://github.com/NipunaRanasinghe/awesome-ai-agents"><img src="https://img.shields.io/badge/Featured_in-Awesome_AI_Agents-2ea44f" alt="Featured in Awesome AI Agents" /></a>
+</p>
+
 ```sh
 curl -fsSL https://kwant.si/install.sh | sh
 ```
