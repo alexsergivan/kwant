@@ -58,6 +58,16 @@ export function placeOf(w: unknown = win()): { kind: PlaceKind; name: string; fu
   return { kind: 'server', name: middleCut(full), full };
 }
 
+/**
+ * "this Mac" when kwant runs on a Mac (the Mac app's own window), "this computer" everywhere else: the Linux app,
+ * a Docker or Windows box, or any server opened in a browser. Cards that say where data lives use it, so they agree
+ * with the chip's "This Mac" / "This computer".
+ */
+export function thisComputer(w: unknown = win()): 'this Mac' | 'this computer' {
+  const p = placeOf(w);
+  return p.kind === 'local' && p.name === 'This Mac' ? 'this Mac' : 'this computer';
+}
+
 /** Whether to show the chip: in the desktop app always, even with one place; never in the web build. */
 export const showPlaceChip = (w: unknown = win()): boolean => inDesktopApp(w);
 
