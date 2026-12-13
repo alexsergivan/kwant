@@ -230,6 +230,7 @@ async fn a_late_done_in_an_ended_delegation_reaches_the_lead() {
 
     wait_for("the lead's turn with the late result", || async { !invocations_with("continued the task you delegated (“Publish pick”)").is_empty() }).await;
     let lead = invocations_with("continued the task you delegated (“Publish pick”)").pop().unwrap();
+    assert!(!lead.contains("answer to its question"), "a Done/Decline isn't an answer to a question: {lead}");
     assert!(lead.contains("answer afterdone"), "{lead}");
     let origin = messages(&env, &env.a).await;
     let late = origin.iter().find(|m| m.text == "answer afterdone").expect("the late result in the origin chat");
