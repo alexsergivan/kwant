@@ -1,0 +1,59 @@
+# REPRO ONLY, never merged: sign_in_page_gone_test :332 flake (chat line read before it is written).
+name: repro-signin-gone-line
+on:
+  push:
+    branches: [vega-signin-gone-line-repro]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  KWNT_TEST_REQUIRE: "1"
+jobs:
+  loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test-deps-o1
+      - name: Stub frontend dist (the tests don't load the UI)
+        run: mkdir -p frontend/dist && echo '<!doctype html><title>kwant</title>' > frontend/dist/index.html
+      - name: Build both test binaries
+        run: |
+          cfg=(--config 'profile.test.package."*".opt-level=1')
+          cargo test --locked "${cfg[@]}" --no-run --message-format=json \
+            --test sign_in_page_gone_before_test --test sign_in_page_gone_test > "$RUNNER_TEMP/build.json"
+          python3 - "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/bins" <<'PY'
+          import json, sys
+          for line in open(sys.argv[1]):
+              try: m = json.loads(line)
+              except ValueError: continue
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and "test" in m["target"]["kind"]:
+                  print(m["target"]["name"], m["executable"])
+          PY
+          cat "$RUNNER_TEMP/bins"
+      - name: Loop under CPU load
+        run: |
+          before=$(awk '$1=="sign_in_page_gone_before_test"{print $2}' "$RUNNER_TEMP/bins")
+          after=$(awk '$1=="sign_in_page_gone_test"{print $2}' "$RUNNER_TEMP/bins")
+          name=signing_in_and_handing_back_closes_the_ask_and_its_same_site_siblings
+          for i in 1 2; do (while :; do :; done) & done
+          loop() { # label gap_ms bin runs
+            local failed=0 at332=0
+            for n in $(seq "$4"); do
+              if ! KWNT_REPRO_LINE_GAP_MS="$2" "$3" --exact "$name" --test-threads=1 > "$RUNNER_TEMP/out.txt" 2>&1; then
+                failed=$((failed+1))
+                grep -q "sign_in_page_gone_.*test.rs:3[0-9][0-9]:64" "$RUNNER_TEMP/out.txt" && at332=$((at332+1))
+                grep -m3 "panicked" "$RUNNER_TEMP/out.txt" || tail -5 "$RUNNER_TEMP/out.txt"
+              fi
+            done
+            echo "RESULT $1 runs=$4 failed=$failed at_line_read=$at332"
+          }
+          loop "wide-gap before" 3000 "$before" 10
+          loop "wide-gap after" 3000 "$after" 10
+          loop "as-is before" 0 "$before" 60
+          loop "as-is after" 0 "$after" 60

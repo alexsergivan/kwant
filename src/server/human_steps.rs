@@ -1205,6 +1205,10 @@ pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
         let reason = page_gone_reason(&bot_name(state, &step.kwant_id).await);
         let Some(s) = close_with(state, &step.id, Outcome::ResolvedAuto.status(), Some(&reason)).await else { continue };
         tracing::info!(human_step_id = %s.id, sandbox_target = %target, "the sign-in page is gone from the step's page: closed it");
+        // REPRO ONLY (never merged): widen the gap between the status and the chat line
+        if let Some(ms) = std::env::var("KWNT_REPRO_LINE_GAP_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         say_closed(state, &s, &reason, None).await;
         if !state.human_steps.wake(&s.id, Outcome::ResolvedAuto) {
             resume(state, &s, Outcome::ResolvedAuto).await;
