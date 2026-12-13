@@ -12,16 +12,46 @@ import { CodeBlock } from './CodeBlock';
 import { DiagramBlock } from './DiagramBlock';
 import { useMath } from '../richReply';
 import { ScrollTable } from './ScrollTable';
+import { GuessChip } from './ContinuedPart';
+import { splitGuess } from '../workingGroup';
 import { PlainText } from './PlainText';
 
 /** react-markdown drops unknown schemes; a space document's address is kept for its quote chip. */
 const urlTransform = (url: string) => (url.startsWith(DOC_SCHEME) ? url : defaultUrlTransform(url));
 
-// Formats mentions inside string text nodes
+// one-ask-one-reply F3 (#1809): a "[check]" mark becomes a "Guess · check this" chip; the words it marks (since the
+// last stop or comma) are wrapped so the chip can select them. Mentions are formatted inside each piece as before.
 const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
-  if (typeof content !== 'string') {
-    return content;
-  }
+  if (typeof content !== 'string') return content;
+  const parts = splitGuess(content);
+  if (parts.length === 1) return formatMentions(content);
+  return parts.map((part, i) => {
+    if (part === null) {
+      // The stop or comma right after the chip stays on its line ("check this," never wraps to ", and").
+      const next = parts[i + 1];
+      const glue = typeof next === 'string' ? (next.match(/^[.,;:!?)\]”’"']+/)?.[0] ?? '') : '';
+      if (!glue) return <GuessChip key={i} />;
+      parts[i + 1] = (next as string).slice(glue.length);
+      return (
+        <span key={i} className="whitespace-nowrap">
+          <GuessChip />
+          {glue}
+        </span>
+      );
+    }
+    if (parts[i + 1] !== null) return <React.Fragment key={i}>{formatMentions(part)}</React.Fragment>;
+    const cut = Math.max(0, ...[...part.matchAll(/[.!?;:,]\s+/g)].map((m) => (m.index ?? 0) + m[0].length));
+    return (
+      <React.Fragment key={i}>
+        {cut > 0 && formatMentions(part.slice(0, cut))}
+        <span data-guess="">{formatMentions(part.slice(cut))}</span>
+      </React.Fragment>
+    );
+  });
+};
+
+// Formats mentions inside string text nodes
+const formatMentions = (content: string): React.ReactNode => {
   const parts = content.split(/(@[a-zA-Z0-9_-]+)/g);
   if (parts.length === 1) {
     return content;

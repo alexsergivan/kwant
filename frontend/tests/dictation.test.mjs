@@ -210,10 +210,12 @@ test('micVisible: ready, muted, hidden for every row of the availability table',
   assert.equal(ui.browserSupports({ isSecureContext: true, navigator: gum }), false);
   assert.equal(ui.browserSupports({ MediaRecorder: FakeRecorder, isSecureContext: true, navigator: {} }), false);
   assert.equal(ui.browserSupports({ MediaRecorder: FakeRecorder, isSecureContext: false, navigator: {} }), true, 'http hides getUserMedia; the mic shows muted');
-  assert.equal(ui.langHint('en-GB'), 'en');
-  assert.equal(ui.langHint('PT'), 'pt');
-  assert.equal(ui.langHint('x'), null);
-  assert.equal(ui.langHint(''), null);
+  assert.deepEqual(ui.DICTATION_LANGS.map(([c]) => c).filter((c) => ['en', 'de', 'fr', 'es', 'it', 'zh', 'ja'].includes(c)).length, 7, 'the five most spoken in Europe, Chinese and Japanese');
+  // The browser's language: only for a short recording with none chosen or heard (see SHORT_SECONDS)
+  assert.equal(ui.browserLang(['de-AT', 'en']), 'de');
+  assert.equal(ui.browserLang(['it']), 'it');
+  assert.equal(ui.browserLang(['ko-KR']), null, 'not one dictation offers');
+  assert.equal(ui.browserLang([]), null);
   assert.equal(ui.wordCount('  one  two\nthree '), 3);
   assert.equal(ui.wordsLabel(1), '1 word');
   assert.equal(ui.wordsLabel(23), '23 words');
@@ -256,7 +258,7 @@ test('transcribe: the raw recording as the body with its type, lang only when gi
   reset();
   const blob = new Blob(['x'], { type: 'audio/webm;codecs=opus' });
   server.answers.push([200, { text: 'Book a table for four on Friday at seven.', source: 'openai' }]);
-  assert.deepEqual(await ui.transcribe('spc_t', blob, 'en'), { ok: true, text: 'Book a table for four on Friday at seven.' });
+  assert.deepEqual(await ui.transcribe('spc_t', blob, 'en'), { ok: true, text: 'Book a table for four on Friday at seven.', lang: null });
   assert.equal(server.posts[0].url, '/api/spaces/spc_t/transcribe?lang=en');
   assert.equal(server.posts[0].type, 'audio/webm;codecs=opus');
   assert.equal(server.posts[0].body, blob);
@@ -680,6 +682,7 @@ test('A recorder that supports no format (the Linux app): OpenAI gets the plain 
     click(micBtn(v.host));
     await settle();
     assert.deepEqual(server.posts.map((p) => [p.type, p.body.size]), [['audio/wav', 44 + 20 * 3200]]);
+    assert.equal(server.posts[0].url, '/api/spaces/spc_norec2/transcribe?lang=en', 'under 4 s with no language chosen: the browser’s, as Whisper guesses short ones wrong');
     assert.equal($(v.host, 'textarea[data-composer]').value, 'Book a table.');
 
     // Cancel on this path: nothing is sent and the microphone is let go
@@ -710,18 +713,20 @@ test('Whisper on kwant’s computer: the words show while speaking, and the whol
   await settle();
   click(micBtn(v.host));
   await settle();
-  server.answers.push([200, { text: 'prenota un', source: 'local' }]);
+  server.answers.push([200, { text: 'prenota un', lang: 'it', source: 'local' }]);
   for (let i = 0; i < 200; i++) tap.port.onmessage({ data: new Int16Array(1600) });
   for (const until = Date.now() + 5000; !$(v.host, '[data-dictation-heard]') && Date.now() < until; ) await settle(1);
   assert.equal($(v.host, '[data-dictation-heard]')?.textContent, '… prenota un');
   assert.equal($(v.host, 'textarea[data-composer]').value, '', 'nothing lands in the box yet');
   assert.equal(server.posts[0].type, 'audio/wav');
   assert.equal(server.posts[0].body.size, 44 + ui.LIVE_PIECES * 3200, 'only the last 15 s');
+  assert.equal(server.posts[0].url, '/api/spaces/spc_w/transcribe', 'never the browser’s language: Whisper told another one translates');
 
   server.answers = [[200, { text: 'Prenota un tavolo.', source: 'local' }]];
   click(micBtn(v.host));
   await settle();
   assert.equal(server.posts.at(-1).body.size, 44 + 200 * 3200, 'the whole recording');
+  assert.equal(server.posts.at(-1).url, '/api/spaces/spc_w/transcribe?lang=it', 'the language heard holds for the rest');
   assert.equal($(v.host, 'textarea[data-composer]').value, 'Prenota un tavolo.');
   assert.equal($(v.host, '[data-dictation-heard]'), null);
   v.unmount();

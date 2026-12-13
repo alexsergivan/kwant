@@ -15,13 +15,25 @@ OpenAI key, and a recording goes nowhere else. A phone uses it too: it sends the
 - It is [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli` and the multilingual
   Whisper base model (57 MB), both pinned and checked by SHA-256, in `<data>/dictation`. Before the mic
   uses them kwant tries them on a second of silence (`src/whisper.rs`).
+- Whisper makes up words for silence and noise ("you", "Thank you."), so whisper.cpp's voice detection
+  (Silero VAD, 885 KB, pinned too) first leaves out what has no voice, keeping a second on each side of
+  one. With no voice at all the text is empty.
 - Linux (x64, arm64) and Windows (x64) get whisper.cpp's own build. whisper.cpp publishes none for a
   Mac, so there kwant installs `whisper-cpp` with Homebrew; without Homebrew, install that first. Any
   `whisper-cli` already on the PATH is used as is. It isn't in the Docker image yet.
 - The page sends 16 kHz mono WAV (`audio/wav`; anything else gets 415 `bad_audio_type`). While the
   person speaks it also sends the last 15 seconds again and again and shows the words above the box.
   The text that lands in the box is the whole recording's, made once they stop.
-- `lang` is the browser's language. A code Whisper doesn't know is left to its own detection.
+- The words are written in the language spoken, never translated. Told another language, Whisper
+  translates into it, so the mic sends `lang` only when the person chose one (Settings › This space ›
+  Apps & accounts › Dictation: English, Deutsch, Français, Español, Italiano, Русский, Polski, Português,
+  Nederlands, 简体中文, 日本語), or once Whisper was sure (p 0.9 or more) of the language it heard in 3
+  seconds or more of the same recording; that one then holds for the rest. On a few seconds Whisper
+  often guesses wrong (German heard as Danish or Turkish), so a recording under 4 seconds with no
+  language chosen or heard goes with the browser's language; longer ones are left to Whisper. A code
+  Whisper doesn't know is left to its own detection.
+- Chinese is written in simplified characters: heard as Chinese, the recording is turned into text again
+  with a prompt in simplified Chinese (also sent to OpenAI as `prompt` when `lang` is `zh`).
 - Each recording runs one process, stopped after 5 minutes; nothing stays in memory in between.
 
 ## With an OpenAI key
@@ -64,7 +76,7 @@ no network call. `source` is `local` (Whisper on this computer) or `openai`.
 The recording is the raw body. `Content-Type` is `audio/webm`, `audio/mp4`, `audio/mpeg`,
 `audio/wav` or `audio/ogg` (also `audio/x-m4a`, `audio/m4a`, `audio/mp3`, `audio/x-wav`,
 `audio/wave`); parameters such as `;codecs=opus` are fine. `lang` is an optional two-letter
-ISO-639-1 hint (`en`, `de`). At most 25 MB.
+ISO-639-1 code (`en`, `de`) of the language spoken; leave it out unless you know it. At most 25 MB.
 
 ```
 POST /api/spaces/spc_default/transcribe?lang=en
@@ -76,8 +88,11 @@ Content-Type: audio/webm;codecs=opus
 200:
 
 ```json
-{"text": "Book a table for four on Friday at seven.", "source": "openai"}
+{"text": "Book a table for four on Friday at seven.", "lang": "en", "source": "openai"}
 ```
+
+`lang` is the language the text is in: the one sent, or the one Whisper on kwant's computer heard;
+`null` when neither is known.
 
 Only the person can dictate: a bot's turn token (its own tools or an MCP session) gets 403.
 

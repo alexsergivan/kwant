@@ -130,7 +130,8 @@ test('tabs: Needs you and Loose ends as a segmented control', () => {
 test('the Needs you count adds the strips: a fact, a spending stop and one waiting item make 3', async () => {
   const base = clone(m.INBOX_FIXTURE);
   const one = base.items.find((i) => i.group === 'waiting_on_you');
-  const data = seed({ ...base, items: [{ ...one, unread: false }] });
+  // No batch card: since decision A (0.12.6) it is a row of the count too, and this test is about the strips.
+  const data = seed({ ...base, batch: null, batch_items: [], items: [{ ...one, unread: false }] });
   m.forgetToday();
   const send = async (url) =>
     String(url).includes('/api/waiting')
@@ -170,7 +171,9 @@ test('the tab pill (new items) shows only while Loose ends is open', () => {
   assert.ok(!/\b4\b/.test(on.querySelector('[data-inbox-tab="new"]').textContent), 'no pill on the Needs you tab itself');
   const off = doc(h(m.InboxPage, { tab: 'loose', count: 4, onTab() {}, newPage: null, loosePage: null }));
   const pill = off.querySelector('[data-inbox-tab="new"]');
-  assert.match(pill.textContent, /4\s*new/);
+  // needs-you-one-count R2: the count is unread rows, said once in the tab's label (the pill itself is aria-hidden).
+  assert.match(pill.textContent, /Needs you\s*4/);
+  assert.equal(pill.getAttribute('aria-label'), 'Needs you, 4 unread');
 });
 
 // ---------------------------------------------------------------- new-look-needs-you-2 (E2)

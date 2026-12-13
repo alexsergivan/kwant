@@ -26,6 +26,9 @@ pub struct PermissionBroker {
     /// that tool again in that one conversation. The fast path: each one is also written to the
     /// `always_allowed` table once a database is attached, and loaded from it after a restart.
     always_allowed: Arc<Mutex<HashSet<(String, String, String)>>>,
+    /// lighter-approvals: (kwant_id, kind, value) the person chose a bot-wide "Always allow" for
+    /// (see `mcp::risk_key`), written through to `always_allowed_risks`.
+    bot_wide: Arc<Mutex<HashSet<(String, String, String)>>>,
     /// Where "always allow" answers are kept across restarts (see [`attach_store`](Self::attach_store)).
     /// None: they last until kwnt restarts (a broker made on its own, in tests).
     store: Arc<std::sync::OnceLock<crate::db::Database>>,
@@ -75,6 +78,7 @@ impl PermissionBroker {
         Self {
             pending: Arc::new(Mutex::new(HashMap::new())),
             always_allowed: Arc::new(Mutex::new(HashSet::new())),
+            bot_wide: Default::default(),
             grants: Default::default(),
             declined: Default::default(),
             deny_reasons: Default::default(),
@@ -104,6 +108,13 @@ impl PermissionBroker {
                     }
                     // The answers in memory still hold for this run; a later start tries again
                     Err(e) => tracing::warn!(error = %e, "could not read the stored \"always allow\" answers"),
+                }
+                match db.all_bot_wide_allowed().await {
+                    Ok(rows) => {
+                        read += rows.len();
+                        self.bot_wide.lock().await.extend(rows);
+                    }
+                    Err(e) => tracing::warn!(error = %e, "could not read the stored bot-wide \"always allow\" answers"),
                 }
             })
             .await;
@@ -264,6 +275,34 @@ impl PermissionBroker {
         Ok(in_memory || stored)
     }
 
+    /// lighter-approvals: remembers a bot-wide "Always allow" for what a card said was risky:
+    /// every chat of this bot, also after kwnt restarts.
+    pub async fn allow_bot_wide(&self, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str) {
+        self.load_saved().await;
+        if let Some(db) = self.store.get() {
+            if let Err(e) = db.save_bot_wide_allowed(kwant_id, key.kind, &key.target, tool_name).await {
+                tracing::warn!(kwant = %kwant_id, kind = key.kind, error = %e, "could not store a bot-wide \"always allow\": it lasts until kwnt restarts");
+            }
+        }
+        self.bot_wide.lock().await.insert((kwant_id.to_string(), key.kind.to_string(), key.target.clone()));
+    }
+
+    pub async fn is_allowed_bot_wide(&self, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey) -> bool {
+        self.load_saved().await;
+        self.bot_wide.lock().await.contains(&(kwant_id.to_string(), key.kind.to_string(), key.target.clone()))
+    }
+
+    /// The person takes back one bot-wide "Always allow"; true when it was there.
+    pub async fn revoke_bot_wide(&self, kwant_id: &str, kind: &str, value: &str) -> Result<bool, crate::db::DbError> {
+        self.load_saved().await;
+        let in_memory = self.bot_wide.lock().await.remove(&(kwant_id.to_string(), kind.to_string(), value.to_string()));
+        let stored = match self.store.get() {
+            Some(db) => db.delete_bot_wide_allowed(kwant_id, kind, value).await?,
+            None => false,
+        };
+        Ok(in_memory || stored)
+    }
+
     /// The person takes back all of a bot's "always allow" answers; how many there were.
     pub async fn revoke_all(&self, kwant_id: &str) -> Result<u64, crate::db::DbError> {
         self.load_saved().await;
@@ -271,7 +310,10 @@ impl PermissionBroker {
             let mut set = self.always_allowed.lock().await;
             let before = set.len();
             set.retain(|(k, _, _)| k != kwant_id);
-            (before - set.len()) as u64
+            let mut wide = self.bot_wide.lock().await;
+            let before_wide = wide.len();
+            wide.retain(|(k, _, _)| k != kwant_id);
+            (before - set.len() + before_wide - wide.len()) as u64
         };
         let stored = match self.store.get() {
             Some(db) => db.delete_all_always_allowed(kwant_id).await?,
@@ -284,6 +326,7 @@ impl PermissionBroker {
     pub async fn forget_kwant(&self, kwant_id: &str) {
         self.load_saved().await;
         self.always_allowed.lock().await.retain(|(k, _, _)| k != kwant_id);
+        self.bot_wide.lock().await.retain(|(k, _, _)| k != kwant_id);
         self.grants.lock().await.retain(|g| g.kwant_id != kwant_id);
         self.declined.forget_kwant(kwant_id);
         if let Some(db) = self.store.get() {

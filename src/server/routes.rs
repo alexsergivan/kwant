@@ -399,6 +399,12 @@ pub async fn update_kwant(
     if covers.is_some() || avoids.is_some() {
         state.db.set_scope(&id, covers.as_deref(), avoids.as_deref()).await.map_err(|e| db_error(&e, ""))?;
     }
+    // #1814: other open tabs of the space show the new name without a reload
+    let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
+        space_id: space.as_str().to_string(),
+        kwant_id: id.clone(),
+        name: payload.base.name.clone(),
+    });
     kwant_view_json(&state, &id).await.map_err(IntoResponse::into_response)
 }
 
@@ -472,6 +478,9 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     state.broker.forget_kwant(&id).await;
     super::passwords::forget_deleted_owners(&state, &[&id]).await;
     state.scheduler_wake.notify_one();
+    // #1814: every open tab of the space drops it, and one with its chat open says it was deleted.
+    // The space rides on the event: the bot can no longer be looked up to place it.
+    let _ = state.event_sender.send(RuntimeEvent::BotRemoved { space_id: space.as_str().to_string(), kwant_id: id.clone(), name: bot.name.clone() });
     tracing::info!(kwant_id = %id, name = %bot.name, "the person deleted a bot");
     let folder = crate::db::spaces::space_data_dir(&state.config.data_dir, &space).join("bot-workspaces").join(&id);
     Json(json!({
@@ -2299,6 +2308,11 @@ pub(super) struct TurnOpts {
     /// that handed them out still runs past the hold limit (see `delegation::continue_lead`):
     /// waiting for that turn would hold the results until it ends, which the limit is there to stop.
     pub(super) beside_running: bool,
+    /// F1 (fw-steps-stay-in-order): the lead hearing its hand-offs' results (see
+    /// `delegation::continue_lead`). Before the build its `Done:` recaps the teammates' work, so
+    /// it finishes no Framework step and doesn't end the change (see [`super::stage_engine::after_turn`]).
+    /// Default false.
+    pub(super) lead_resume: bool,
     /// B1, a reviewer's fresh eyes: the turn sees only its prompt (the brief or spec and the
     /// result). No chat history, nothing read back from the conversation by the driver, none of
     /// the bot's own notes or lessons, and kwant's tools that read chats, notes, tasks or
@@ -2541,6 +2555,8 @@ struct Carried {
     /// A turn that ran beside its bot's running turn in the chat (a lead hearing its hand-offs)
     /// is continued beside it too: it never waits for that turn.
     beside_running: bool,
+    /// The lead's resume is continued as a resume: its `Done:` still finishes no step before the build.
+    lead_resume: bool,
     /// The delivery it belongs to: the continuation counts what the first turn already did.
     delivery_seen: Option<DeliverySeen>,
     /// Who started the turn: the delivery check's continuation answers the same message.
@@ -2565,6 +2581,7 @@ impl Carried {
             purpose: o.purpose.clone(),
             task: o.task.clone(),
             beside_running: o.beside_running,
+            lead_resume: o.lead_resume,
             delivery_seen: o.delivery_seen.clone(),
             source: o.source.clone(),
             mention_push: o.mention_push.clone(),
@@ -2573,8 +2590,8 @@ impl Carried {
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, delivery_seen: _, source, mention_push, error_result_fails } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, source, mention_push, error_result_fails, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -2749,11 +2766,11 @@ pub(super) async fn turn_once(
     let hook = opts.hook.clone();
     let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
     let mention_push = opts.mention_push.clone();
-    let stage_turn = opts.stage_turn();
+    let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
     let reply = run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
-        super::stage_engine::after_turn(scope, target_kwant, text).await;
+        super::stage_engine::after_turn(scope, target_kwant, text, lead_resume).await;
     }
     let follow_up = follow_up && !hook.is_some_and(|h| h.lock().is_ok_and(|h| h.held.is_some()));
     if scope.cancel_token.is_cancelled() {
@@ -3609,6 +3626,13 @@ async fn run_kwant_turn_inner(
                 delivery_kind_is_change(&opts, m)
             });
             let step = super::stage_engine::before_turn(scope, target_kwant, stage_message.as_ref(), asks_change).await;
+            // #1782: while the plan waits for the person, kwant itself refuses this turn's code
+            // edits and commits (claude asks kwant about each call; `finish_turn` drops the lock)
+            if mcp_turn.is_some() {
+                if let Some(lock) = super::stage_engine::code_lock(scope).await {
+                    super::plan_lock::hold(&tag.turn_id, lock);
+                }
+            }
             format!("{skills}{step}")
         } else {
             skills
@@ -4261,6 +4285,20 @@ async fn run_kwant_turn_inner(
         let mcp_records = mcp_ctx.map(|c| c.take_records()).filter(|r| !r.is_empty());
         // Ends what still runs; kept on the reply so the steps show after a reload
         let activity = event_broadcast.activity.finish();
+        // cb5a: the watchdog's rules look at what the turn did, after it, in the background
+        let watch_place = super::watchdog::Place {
+            channel_id: scope.channel_id.clone(),
+            direct_kwant_id: scope.kwant_id.clone(),
+            thread_id: scope.thread_id.clone(),
+        };
+        super::watchdog::turn_ended(
+            state,
+            &event_broadcast.activity,
+            &target_kwant.id,
+            &tag.turn_id,
+            watch_place.clone(),
+            chrono::Utc::now().timestamp_millis() - turn_start.elapsed().as_millis() as i64,
+        );
 
         let with_notices = |reasoning: Option<String>| -> Option<String> {
             if notices.is_empty() {
@@ -4322,6 +4360,8 @@ async fn run_kwant_turn_inner(
             // and the bot's monthly budget (G2; one booking, the same numbers). An engine without
             // usage (Codex) books its estimate, as an unreported turn
             super::spend_stop::book_turn(state, &target_kwant.id, fresh, output.usage.and_then(|u| u.cost_usd), output.usage.is_some()).await;
+            // cb5a: …and toward the watchdog's spend-spike rule (its own ledger; never a stop)
+            super::watchdog::turn_spent(state, &target_kwant.id, &tag.turn_id, watch_place, output.usage.and_then(|u| u.cost_usd));
             // …and toward the task the bot holds, if any (see `super::missions`)
             let turn_started_ms = chrono::Utc::now().timestamp_millis() - turn_start.elapsed().as_millis() as i64;
             // (less what a task the bot handed in mid-turn already paid for)
@@ -4676,6 +4716,12 @@ pub async fn send_chat(
     if let Err((status, msg)) = super::reactions::check_reply_target(&state, &payload).await {
         return super::reactions::error(status, msg);
     }
+    // #1814: a bot deleted in another tab. Said in plain words, before anything is saved
+    match direct_bot_gone(&state, &payload).await {
+        Ok(false) => {}
+        Ok(true) => return bot_gone_response(),
+        Err(e) => return db_error(&e, ""),
+    }
     let from_person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
     // 22q: a bot's message is saved with the name and id of the bot whose turn token sent it, so
     // its frame names that bot, not the `sender_id` it passed (often "user"). Both save paths
@@ -4697,9 +4743,30 @@ pub async fn send_chat(
     if let Some(r) = super::attachments::too_many_points(&state, &payload.attachment_ids).await {
         return r;
     }
+    let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     match send_chat_inner(state, payload, from_person).await {
         Ok(json) => json.into_response(),
+        // Deleted while this send was on its way (the check above passed)
+        Err(StatusCode::NOT_FOUND) if direct => bot_gone_response(),
         Err(status) => status.into_response(),
+    }
+}
+
+/// What a send to a deleted bot's chat answers (#1814): 404 `bot_removed`, so the app can show
+/// that chat as removed instead of a generic failure.
+pub(crate) const BOT_GONE: &str = "That bot no longer exists in this space.";
+
+fn bot_gone_response() -> axum::response::Response {
+    (StatusCode::NOT_FOUND, Json(json!({"error": BOT_GONE, "code": "bot_removed"}))).into_response()
+}
+
+/// A message for a bot's direct chat (`kwant_id`, no thread) whose bot no longer exists. Without
+/// this, [`chat_space`] fell back to the default space and the person's message was saved with a
+/// dead `direct_kwant_id` before the send failed (#1814).
+async fn direct_bot_gone(state: &AppState, payload: &SendChatPayload) -> Result<bool, DbError> {
+    match (payload.thread_id.as_deref(), payload.kwant_id.as_deref()) {
+        (None, Some(id)) => Ok(state.db.get_kwant(id).await?.is_none()),
+        _ => Ok(false),
     }
 }
 
@@ -4811,6 +4878,10 @@ async fn send_chat_routed(
     let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids).await?;
     if let Some(thread_id) = payload.thread_id.clone() {
         return send_to_thread(state, thread_id, payload, uploads, from_person).await;
+    }
+    // #1814: nothing is saved for a bot that no longer exists
+    if direct_bot_gone(&state, &payload).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
+        return Err(StatusCode::NOT_FOUND);
     }
     // Everything this message can reach (mentions, teams, Laya's candidates) is in its space
     let space = chat_space(&state, &payload).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -5818,6 +5889,18 @@ pub(crate) async fn resolve_approval_inner(
     if let Some(via) = via {
         let _ = state.db.set_answered_via("approvals", ticket_id, via).await;
     }
+    // lighter-approvals: an "Always allow" on a card that offered a bot-wide grant saves it now
+    // (the waiting call saves it too; both are idempotent), and the reply says what was saved
+    let mut grant_saved: Option<serde_json::Value> = None;
+    if decision == ApprovalDecision::AlwaysAllowSession {
+        if let Ok(Some(approval)) = state.db.get_approval(ticket_id).await {
+            let details = serde_json::from_str::<serde_json::Value>(&approval.parameters).unwrap_or_default();
+            if let Some(key) = super::mcp_runtime::card_grant(&details) {
+                state.broker.allow_bot_wide(&approval.kwant_id, &key, &approval.tool_name).await;
+                grant_saved = Some(key.details());
+            }
+        }
+    }
     if let Some(details) = &skipped_backup {
         super::dev::floor::record_without_backup(&state.db, ticket_id, details, via).await;
     }
@@ -5839,6 +5922,9 @@ pub(crate) async fn resolve_approval_inner(
             });
             if skipped_backup.is_some() {
                 body["without_backup"] = json!(true);
+            }
+            if let Some(saved) = grant_saved {
+                body["grant_saved"] = saved;
             }
             body
         },
@@ -5903,6 +5989,8 @@ pub struct SettingsResponse {
     pub mission_default_task_budget_tokens: i64,
     /// Time Machine: checkpoints before and after each task run (see `super::missions::checkpoints`).
     pub checkpoints: bool,
+    /// cb5a: the watchdog's rule-based findings (see `super::watchdog`); on by default.
+    pub watchdog: bool,
     /// Largest checkpoint, in MB (10–2000).
     pub checkpoint_max_mb: i64,
     /// Checkpoints kept per task (1–20), plus its first `before_run`.
@@ -5911,6 +5999,8 @@ pub struct SettingsResponse {
     pub autofix: String,
     /// Lessons from a bot's earlier tasks in its brief and turns: `on` (the default) or `off`.
     pub lessons: String,
+    /// cb1: an idle bot with many notes tidies them once a night: `on` (the default) or `off`.
+    pub memory_tidy: String,
     /// Share of a task's budget its AutoFix retries may spend (0–100).
     pub recovery_budget_pct: i64,
     /// Flight School: on by default; tiers are enforced for task turns (see `super::missions::flight_school`).
@@ -5999,10 +6089,12 @@ pub struct SaveSettingsPayload {
     pub mission_default_budget_tokens: Option<i64>,
     pub mission_default_task_budget_tokens: Option<i64>,
     pub checkpoints: Option<bool>,
+    pub watchdog: Option<bool>,
     pub checkpoint_max_mb: Option<i64>,
     pub checkpoint_keep: Option<i64>,
     pub autofix: Option<String>,
     pub lessons: Option<String>,
+    pub memory_tidy: Option<String>,
     pub recovery_budget_pct: Option<i64>,
     pub flight_school: Option<bool>,
     pub flight_school_new_bot_tier: Option<String>,
@@ -6084,10 +6176,12 @@ pub async fn get_settings(State(state): State<AppState>) -> Result<Json<Settings
         mission_default_budget_tokens: super::missions::default_budget(&state).await,
         mission_default_task_budget_tokens: super::missions::default_task_budget(&state).await,
         checkpoints: super::missions::checkpoints::enabled(&state).await,
+        watchdog: super::watchdog::enabled(&state).await,
         checkpoint_max_mb: super::missions::checkpoints::max_mb(&state).await,
         checkpoint_keep: super::missions::checkpoints::keep(&state).await,
         autofix: super::missions::autofix::mode(&state).await.into(),
         lessons: super::missions::lessons::mode(&state).await.into(),
+        memory_tidy: super::memory_tidy::mode(&state).await.into(),
         recovery_budget_pct: super::missions::autofix::recovery_pct(&state).await,
         flight_school: super::missions::flight_school::enabled(&state.db).await,
         flight_school_new_bot_tier: super::missions::flight_school::new_bot_tier(&state.db).await.into(),
@@ -6178,6 +6272,9 @@ pub async fn save_settings(
         return bad(e);
     }
     if let Some(e) = super::missions::lessons::settings_error(payload.lessons.as_deref()) {
+        return bad(e);
+    }
+    if let Some(e) = super::memory_tidy::settings_error(payload.memory_tidy.as_deref()) {
         return bad(e);
     }
     if let Some(e) = super::missions::flight_school::settings_error(payload.flight_school_new_bot_tier.as_deref()) {
@@ -6366,6 +6463,9 @@ pub async fn save_settings(
     if let Some(n) = payload.mission_default_task_budget_tokens {
         let _ = state.db.set_setting(super::missions::TASK_BUDGET_SETTING, &n.to_string()).await;
     }
+    if let Some(on) = payload.watchdog {
+        let _ = state.db.set_setting(super::watchdog::SETTING, if on { "true" } else { "false" }).await;
+    }
     if let Some(on) = payload.checkpoints {
         let _ = state.db.set_setting(super::missions::checkpoints::SETTING, if on { "true" } else { "false" }).await;
     }
@@ -6377,6 +6477,9 @@ pub async fn save_settings(
     }
     if let Some(m) = &payload.lessons {
         let _ = state.db.set_setting(super::missions::lessons::SETTING, m).await;
+    }
+    if let Some(m) = &payload.memory_tidy {
+        let _ = state.db.set_setting(super::memory_tidy::SETTING, m).await;
     }
     if let Some(m) = &payload.autofix {
         let _ = state.db.set_setting(super::missions::autofix::SETTING, m).await;

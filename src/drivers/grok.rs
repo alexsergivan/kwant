@@ -8,15 +8,44 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Env switches that stop grok importing Claude/Cursor servers and hooks, and managed servers.
-pub const ISOLATION_ENV: [(&str, &str); 6] = [
+/// Env switches that stop grok importing Claude/Cursor servers and hooks, managed servers and
+/// grok.com's managed connectors.
+pub const ISOLATION_ENV: [(&str, &str); 7] = [
     ("GROK_CLAUDE_MCPS_ENABLED", "0"),
     ("GROK_CLAUDE_HOOKS_ENABLED", "0"),
     ("GROK_CURSOR_MCPS_ENABLED", "0"),
     ("GROK_CURSOR_HOOKS_ENABLED", "0"),
     ("GROK_MANAGED_MCPS_ENABLED", "0"),
+    ("GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED", "0"),
     ("GROK_DISABLE_AUTOUPDATER", "1"),
 ];
+
+/// The temp home's config key listing MCP servers grok must not start (grok 1.0.62).
+pub const DISABLED_MCP_SERVERS: &str = "disabled_mcp_servers";
+
+/// `config` with the MCP servers `names` switched off, on top of any it switches off already.
+pub fn disable_mcp_servers(config: &mut toml::Table, names: &[String]) {
+    let list = config.entry(DISABLED_MCP_SERVERS).or_insert_with(|| toml::Value::Array(Vec::new()));
+    if !list.is_array() {
+        *list = toml::Value::Array(Vec::new());
+    }
+    if let toml::Value::Array(list) = list {
+        for name in names {
+            if !list.iter().any(|v| v.as_str() == Some(name)) {
+                list.push(toml::Value::String(name.clone()));
+            }
+        }
+    }
+}
+
+/// The server names in `grok mcp list --json` output (an array of `{name, scope, …}`).
+pub fn listed_mcp_servers(stdout: &[u8]) -> Result<Vec<String>, String> {
+    let listed: Vec<serde_json::Value> = serde_json::from_slice(stdout).map_err(|_| "`grok mcp list --json` returned unexpected output".to_string())?;
+    listed
+        .iter()
+        .map(|s| s["name"].as_str().map(str::to_string).ok_or_else(|| "`grok mcp list --json` entry has no name".to_string()))
+        .collect()
+}
 
 /// Inherited env grok would read config from instead of the temp home.
 pub const REMOVED_ENV: [&str; 1] = ["GROK_CONFIG"];
