@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useFocusAfterRender } from './focusAfterRender';
 import { flushSync } from 'react-dom';
 import { recordRunWait } from './routineRow';
 import { askOrder } from './askOrder';
@@ -1455,9 +1456,29 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // over it. While folded, Show sidebar (the header's first button) opens it as a drawer over main. Picking a row, Esc
   // or a click outside closes the drawer; unfolding (closing the Panel) closes it and the sidebar docks again.
   const shellBand = useShellBand();
-  const sideFolded = !isPhone && (shellBand === 'narrow' || (shellBand === 'mid' && isVmPaneOpen && page === 'chat'));
+  const bandFolded = shellBand === 'narrow' || (shellBand === 'mid' && isVmPaneOpen && page === 'chat');
+  // new-look-layers 3: the sidebar header's Hide sidebar folds it at any width too, remembered on this device.
+  // Show sidebar then docks it again where the width allows it, and opens the drawer where it doesn't.
+  const [sideHidden, setSideHidden] = useState(() => {
+    try {
+      return localStorage.getItem('kwant:sidebar-hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const saveSideHidden = (v: boolean) => {
+    setSideHidden(v);
+    try {
+      if (v) localStorage.setItem('kwant:sidebar-hidden', '1');
+      else localStorage.removeItem('kwant:sidebar-hidden');
+    } catch {
+      /* private mode: this session only */
+    }
+  };
+  const sideFolded = !isPhone && (bandFolded || sideHidden);
   const [sideDrawer, setSideDrawer] = useState(false);
   const sideToggleRef = useRef<HTMLButtonElement>(null);
+  const focusSideToggle = useFocusAfterRender();
   const sideDrawerId = 'kw-side-drawer';
   useEffect(() => {
     if (!sideFolded) setSideDrawer(false);
@@ -1504,12 +1525,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       title="Show sidebar"
       aria-expanded={sideDrawer}
       aria-controls={sideDrawer ? sideDrawerId : undefined}
-      onClick={() => setSideDrawer((v) => !v)}
+      onClick={() => (sideHidden && !bandFolded ? saveSideHidden(false) : setSideDrawer((v) => !v))}
       className="shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] aria-expanded:text-zinc-100 aria-expanded:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
     >
       <PanelLeft size={16} aria-hidden="true" />
     </button>
   ) : null;
+  /** new-look-layers 3: Hide sidebar. The drawer closes and focus goes back to Show sidebar; docked, it folds. */
+  const hideSidebar = () => {
+    if (sideDrawer) {
+      setSideDrawer(false);
+      sideToggleRef.current?.focus();
+      return;
+    }
+    saveSideHidden(true);
+    // Show sidebar appears in the header once the fold renders; focus follows so the keyboard isn't left on <body>.
+    focusSideToggle(() => sideToggleRef.current);
+  };
   const [paneClosing, setPaneClosing] = useState(false);
   const markPaneTouched = useCallback(() => setPaneTouched(true), []);
   // Set by autoOpenPane just before it opens the panel; the open effect below reads it to mark `bot`
@@ -4196,6 +4228,32 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const currentChannel = isChannel ? channels.find((c) => c.id === selectedId) : null;
   const currentKwant = !isChannel ? kwants.find((k) => k.id === selectedId) : null;
+  // new-look-layers 3 (#2064): an open channel is read. POST /api/channels/:id/read up to the newest message on screen
+  // (so a reply landing meanwhile stays unread), again as messages arrive; the sidebar count takes the answer's `unread`.
+  // Only on a server that sends `unread` (older ones have no route), and never on a phone's list view.
+  const readChannelId = page === 'chat' && currentChannel && currentChannel.unread !== undefined ? currentChannel.id : null;
+  const newestMessageId = messages.length ? messages[messages.length - 1]?.id ?? null : null;
+  useEffect(() => {
+    if (!readChannelId) return;
+    let live = true;
+    const post = (body: object) =>
+      fetch(`/api/channels/${encodeURIComponent(readChannelId)}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    void (async () => {
+      try {
+        let res = await post(newestMessageId ? { message_id: newestMessageId } : {});
+        // The list on screen is still the last chat's, or the newest is a reply not saved yet: read up to the latest.
+        if (res.status === 404 && newestMessageId) res = await post({});
+        if (!res.ok || !live) return;
+        const d = (await res.json()) as { unread?: unknown };
+        if (typeof d.unread === 'number') setChannels((prev) => prev.map((c) => (c.id === readChannelId ? { ...c, unread: d.unread as number } : c)));
+      } catch {
+        /* offline: the next open tries again */
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [readChannelId, newestMessageId]);
   // Approvals belong in the asking bot's chat, or a channel it's in.
   const openChat: OpenChat | null = isChannel
     ? currentChannel
@@ -5210,6 +5268,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const sidebar = (section: 'all' | 'chats' | 'bots', tab?: { top?: React.ReactNode; body?: React.ReactNode }, drawer = false) => (
     <Sidebar
       drawer={drawer}
+      onHideSidebar={isPhone ? undefined : hideSidebar}
       drawerId={drawer ? sideDrawerId : undefined}
       phoneTop={isPhone ? tab?.top : undefined}
       phoneBody={isPhone ? tab?.body : undefined}

@@ -110,3 +110,10 @@
 .kw-rail-rule { width: 24px; height: 1px; border: 0; margin: 0; flex: none; background: rgb(var(--kw-rail-icon-rgb) / 0.22); }
 .kw-rail .kw-dev-badge { right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px rgb(var(--kw-accent-ink-rgb) / 0.6); }
 @media (prefers-reduced-motion: reduce) { .kw-rail-tile { transition: none; } }
+
+/* new-look-layers 3: the rule between the sidebar's groups (Pinned / Channels / Bots), home-1440 `.ghr`. */
+.kw-ghr {
+  height: 1px;
+  margin: 0 10px;
+  background: var(--kw-hairline);
+}
