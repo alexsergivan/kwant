@@ -1862,7 +1862,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_quiz_a_gone_page_and_a_build_without_the_manifest_are_unchanged() {
+    async fn a_quiz_and_a_build_without_the_manifest_are_unchanged_and_a_gone_page_only_gains_the_generic_preview() {
         let links = kit_preloads_from(Some(MANIFEST.as_bytes()), INDEX);
         let quiz = json!({ "api": 1, "pocket": { "code": "k7m2q9", "kit": "quiz", "title": "Pub quiz" }, "view": null });
         let quiz_links = links.get("quiz").map_or("", String::as_str);
@@ -1874,11 +1874,13 @@ mod tests {
         assert_eq!(live_page(INDEX, "", &santa_boot("Office Santa")), fill_boot(INDEX, &santa_boot("Office Santa")));
         // A page without a </head> goes out as fill_boot makes it
         assert_eq!(live_page("<body></body>", SANTA_LINKS, &santa_boot("x")), fill_boot("<body></body>", &santa_boot("x")));
-        // The gone page is the bundle with the gone boot and nothing else
+        // The gone page is the bundle with the gone boot and nothing else but the generic link
+        // preview (pocket-whatsapp): no kit preloads, no image, nothing about the code
         let gone = gone_response(Some(Cow::Borrowed(INDEX.as_bytes())));
         assert_eq!(gone.status(), StatusCode::NOT_FOUND);
-        let body = to_bytes(gone.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(String::from_utf8(body.to_vec()).unwrap(), fill_boot(INDEX, &gone_boot()));
+        let body = String::from_utf8(to_bytes(gone.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert_eq!(body, fill_boot(&preview_head(INDEX, PREVIEW_TITLE, PREVIEW_LINE, None), &gone_boot()));
+        assert!(!body.contains("modulepreload") && !body.contains("og:image"), "{body}");
     }
 
     #[test]
