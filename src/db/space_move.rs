@@ -162,6 +162,8 @@ pub struct NewMovedSpace {
     pub icon: String,
     pub color: Option<String>,
     pub approvals: String,
+    /// The person chose `approvals` on the kwant it came from (written as `approval_modes.chosen`).
+    pub approvals_chosen: bool,
     pub source_space_id: String,
     pub source_version: String,
     pub exported_at: String,
@@ -627,6 +629,12 @@ impl Database {
             return Err(MoveInError::NameClash);
         }
         super::spaces::insert_space_rows(&mut tx, &plan.space, space.name.trim(), &space.icon, &space.color, true, &space.approvals).await?;
+        if space.approvals_chosen {
+            sqlx::query("UPDATE approval_modes SET chosen = 1 WHERE scope = 'space' AND id = ?")
+                .bind(plan.space.as_str())
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query(
             "INSERT INTO space_moves (id, space_id, direction, counts, source_space_id, source_version, exported_at, created_at)
              VALUES (?, ?, 'in', ?, ?, ?, ?, ?)",
