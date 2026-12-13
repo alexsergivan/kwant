@@ -192,7 +192,7 @@ async fn inbox_joins_away_and_review_tasks_with_fallbacks() {
     let v = get(&app, "/api/inbox").await;
     assert_eq!(v["items"], json!([]));
     assert_eq!(v["batch"], Value::Null);
-    assert_eq!(v["counts"], json!({"waiting_on_you": 0, "failed_or_stuck": 0, "to_review": 0, "finished": 0, "badge": 0}));
+    assert_eq!(v["counts"], json!({"waiting_on_you": 0, "failed_or_stuck": 0, "to_review": 0, "to_review_older": 0, "finished": 0, "needs_you": 0, "badge": 0}));
     assert_eq!(v["last_seen"], Value::Null);
 
     // Today's away items: a question, a finished and a failed delegation
@@ -319,16 +319,18 @@ async fn inbox_joins_away_and_review_tasks_with_fallbacks() {
             assert_eq!(&i, a);
         }
     }
-    // Badge: today's unseen.total plus the three open review items
+    // needs-you-one-count decision A (0.12.6), changed on purpose (badge was 6: today's
+    // unseen.total 3 plus the three open review items). Needs you, and the badge, is the rows
+    // the Needs you list shows: the 2 Waiting on you rows (the question, the 3rd send-back), the
+    // failed hand-off (401: R4 doesn't clear it) and the 2 review rows listed
     assert_eq!(away["unseen"]["total"], 3);
-    assert_eq!(v["counts"], json!({"waiting_on_you": 2, "failed_or_stuck": 1, "to_review": 2, "finished": 1, "badge": 6}));
+    assert_eq!(v["counts"], json!({"waiting_on_you": 2, "failed_or_stuck": 1, "to_review": 2, "to_review_older": 0, "finished": 1, "needs_you": 5, "badge": 5}));
     assert_eq!(v["batch"], Value::Null);
 
     // GET /api/away is byte for byte what it was before review tasks and the inbox existed
     assert_eq!(away_bytes(&app).await, away_before);
 
-    // Marking seen only clears unread (0.9.5 B): finished and failed stay for 7 days, and the
-    // badge counts unread ones
+    // Marking seen only clears unread (0.9.5 B): finished and failed stay for 7 days
     let (s, _) = raw(&app, "POST", "/api/away/seen").await;
     assert_eq!(s, StatusCode::OK);
     let v = get(&app, "/api/inbox").await;
@@ -338,7 +340,8 @@ async fn inbox_joins_away_and_review_tasks_with_fallbacks() {
     }
     assert_eq!(find(&v, &done)["unread"], false, "{v}");
     assert_eq!(find(&v, &failed)["unread"], false, "{v}");
-    assert_eq!(v["counts"]["badge"], 4, "1 question + 3 review items: {v}");
+    // Changed on purpose (was 4: 1 question + 3 review items): seen doesn't change Needs you
+    assert_eq!((v["counts"]["needs_you"].clone(), v["counts"]["badge"].clone()), (json!(5), json!(5)), "{v}");
 
     // since must parse
     let (s, body) = raw(&app, "GET", "/api/inbox?since=yesterday").await;

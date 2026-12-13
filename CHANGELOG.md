@@ -8,8 +8,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.7] - 2026-12-12
+
+kwant 0.12.7: smaller changes and fixes.
+
+### Added
+- When a bot's reply says it deployed something or that it is live, but no deploy step in that reply worked, the bot gets one automatic continuation to run the deploy or correct itself; if it still has no proof, kwant adds one line under the reply saying it isn't confirmed live (#1922)
+- Linux app: the AppImage adds itself to your app menu with its icon at first start, and again when you move it; only your own entry in ~/.local/share is written (#1966)
+
+### Changed
+- On a Claude API account, each turn now runs at the effort kwant picks for it (low, medium or high), as it already did with a Claude sign-in; a reply cut at the output limit or declined by the model now says so, and a lead reviewing a long delegated result is told how much it sees and where the rest is (#1914)
+- A bot that plans has room to think: on an API account or your own model server it gets at least 10,000 tokens for thinking and its reply, and kwant waits longer for it, so a local model no longer runs out mid-thought and sends an empty reply. At low effort a reply is no longer cut off at 512 tokens (#1636)
+- `kwnt setup --help` says the command works on Windows too, where the Grok CLI isn't available yet (#1961)
+- `kwnt doctor` and `kwnt setup` say Docker is optional (only VM mode needs it), and when setup can't install a part it says what most likely went wrong and what to try: no connection, a name that couldn't be looked up, a missing program, npm not allowed to write its folder, or a full disk (#1964)
+
 ### Fixed
-- Dev mode: when the fresh-eyes review couldn't run before a push, the pre-push card no longer says the bot "is fixing them" with nothing to fix. It says the check couldn't run, names the reviewers kwant tried, keeps their reasons behind Show, and offers Run the checks again; a review that ran on another bot says so quietly. No card ids or raw engine errors on screen
+- When a bot's browser stops answering, its view no longer shows a red error banner: after about 10 seconds it shows the bot's picture and one calm line saying the browser stopped answering and that kwant is starting it again by itself. Short blips don't flip it back and forth, and the phone shows the same (#1851)
+- Dev mode: when asking a bot to try again or Push anyway fails, the card shows one plain message, with the raw error only behind Show details. A failed Mark handled, Retry, Continue or Run again in Needs you says what went wrong in plain words, and the strip's own button stays the way to retry. When the Dev desk can't load, it shows one message with its own Try again; while kwant restarts it says so calmly and reloads by itself, then offers Try again if kwant doesn't come back (#1838)
+- A message that fails to send keeps your text, files and reply in the box, with one line above it saying it wasn't sent, why, and one Send again; Pip does the same. Approve all in the Inbox says once how many weren't approved, keeps them waiting and offers to try them all again, and never shows a green result when none went through. Save errors in a bot's settings and in Manage team sit right above Save, with one Save again (#1848)
+- A team's "N needs you" in the sidebar now opens the ask itself (the one waiting longest) instead of the team chat; a team chat says when a member needs you in another chat, thread or the browser, with an Open button; and the bot's browser shows Take over and Done for an open sign-in step instead of Finished (#1902)
+- Needs you is one number again: the sidebar, the phone tab, the tab title and the app badge count only what waits on you (questions, sign-ins, approvals, held pushes and failures that still matter), so they match the page's "N waiting on you" instead of saying 99+. The New tab counts unread rows only. Results to check are listed for 14 days; older ones fold into one Older results to check row that opens in place, and none is approved or deleted. A failed hand-off moves to Done as Worked later once the same bot has finished that work (#1904, #1905)
+- Turning a routine's webhook on or off now says in plain words why it failed, instead of a bare error, and a failed change keeps the old secret (#1895)
+- Signing in once in a team's bot browser now answers every bot that asked for that site there: when you press Done on one sign-in, the other open sign-in asks for the same site in the same browser close too, each says who it was signed in for, and their bots carry on. Asks an older version left open after such a sign-in close by themselves when kwant starts, so a stale "needs you" goes away (#1901)
+- Chat: after a moment offline, formulas and diagrams in replies draw again once kwant can load their code, instead of staying plain text and "Couldn't draw" until you reload (#1923)
+- Votes: a long option name now wraps onto a second line on a phone instead of being cut off (#1952)
+- Front desk: while a guest's conversation loads, the reply box waits quietly instead of flashing a "Replies open once…" note (#1953)
+- Secret Santa: a host name that looks like HTML is refused when the Santa is made, so guests never see tag text after "Hosted by" (#1956)
+- Teams: when a bot carries on after a sign-in or CAPTCHA step and hands work to a teammate, the teammate's task gets a plain title, never the bot's internal note (#1949)
+- Linux app: an AppImage that can't play sound turns sound, video and dictation off and says so in the log, instead of the window going blank at the first sound; the NVIDIA fix for Wayland is no longer set on X11 (#1967)
+- In a computer-in-a-box turn, kwnt's credential broker now waits on kwnt's own tool connection as long as an MCP server may take (up to 30 minutes, plus the wait for your approval) instead of cutting it off after 10 minutes (#1974)
+- Deploy and publish commands for more tools (flyctl, podman, gcloud, heroku, gem, poetry and others) typed into a tool's text now ask for the full approval, like docker push already did (#1975)
+- A misbehaving MCP registry no longer makes Find a tool's background sync read and store thousands of pages it then throws away; the sync stops at its 400,000-entry limit or when the registry repeats itself (#1979)
+- On a phone, a goal timeline step with an Open task link keeps its dot level with its text (#1973)
 
 ## [Mac 0.12.6] - 2026-12-12
 

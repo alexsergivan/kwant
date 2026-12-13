@@ -53,6 +53,8 @@ export interface TrendDay {
   /** Cost or fresh tokens, by the window's metric; 0 on a day without use. */
   value: number;
   used: boolean;
+  /** False only when the metric is cost, the day had use and no call that day reported a cost. */
+  costReported: boolean;
 }
 
 const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
@@ -65,7 +67,12 @@ export function trendDays(rows: DailyUsage[], days: number, now = new Date()): {
   for (let i = days - 1; i >= 0; i--) {
     const day = utcDay(now.getTime() - i * 86_400_000);
     const d = by.get(day);
-    out.push({ day, value: d ? (metric === 'cost' ? d.cost ?? 0 : d.fresh) : 0, used: !!d });
+    out.push({
+      day,
+      value: d ? (metric === 'cost' ? d.cost ?? 0 : d.fresh) : 0,
+      used: !!d,
+      costReported: metric !== 'cost' || !d || d.cost != null,
+    });
   }
   return { metric, days: out, total: out.reduce((n, d) => n + d.value, 0) };
 }
@@ -112,7 +119,8 @@ const Trend: React.FC<{ days: TrendDay[]; metric: Metric; now?: Date }> = ({ day
   const [shown, setShown] = useState<number | null>(null);
   const bars = useRef<Array<HTMLLIElement | null>>([]);
   const max = Math.max(...days.map((d) => d.value), 0);
-  const label = (d: TrendDay) => `${dayLabel(d.day, now)}: ${d.used ? metricText(metric, d.value) : 'no AI use'}`;
+  const label = (d: TrendDay) =>
+    `${dayLabel(d.day, now)}: ${!d.used ? 'no AI use' : d.costReported ? metricText(metric, d.value) : 'no cost reported'}`;
   const move = (i: number) => {
     const j = Math.max(0, Math.min(days.length - 1, i));
     setActive(j);
