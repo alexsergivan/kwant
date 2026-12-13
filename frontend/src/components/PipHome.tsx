@@ -9,6 +9,7 @@ import { useKwantMood } from './AvatarMood';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import type { ChatMessage } from './ChatView';
 import { useEscapeLayer } from '../escape';
+import { useShellBand } from '../shellBand';
 import { Message } from './Message';
 import { notSentTo, type PlainError } from '../plainWords';
 import {
@@ -403,7 +404,9 @@ const subscribeRailGuide = (l: () => void) => {
 export function RailGuideHelp() {
   const id = useSyncExternalStore(subscribeRailGuide, () => railGuide, () => null);
   const { panel } = useGuideUi();
-  if (!id) return null;
+  const phone = useShellBand() === 'phone';
+  // No rail on the phone: render nothing there, so the header "?" stays the only [data-guide-help] (Rigel F1).
+  if (!id || phone) return null;
   const lit = panel === 'help';
   return (
     <button
@@ -414,7 +417,7 @@ export function RailGuideHelp() {
       data-guide-help
       data-rail-help
       onClick={() => (lit ? closeGuidePanel() : openGuidePanel('help'))}
-      className={`kw-rail-tile kw-rail-btn${lit ? ' kw-rail-cur' : ''}`}
+      className={`kw-rail-tile kw-rail-btn${lit ? ' kw-rail-on' : ''}`}
     >
       <CircleHelp size={20} aria-hidden="true" />
     </button>

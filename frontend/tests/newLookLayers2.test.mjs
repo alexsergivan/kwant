@@ -27,3 +27,14 @@ test('2: Help sits in the rail for the current view; the desktop chat header no 
   assert.match(read('components/PipHome.tsx'), /setRailGuide\(props\.guide\.id \?\? null\)/);
   assert.match(read('App.tsx'), /helpButton=\{isPhone \? <GuideHelpButton guide=\{guide\} phone \/> : undefined\}/);
 });
+
+test('PR 2 rework: lit Help has no ring, Dev badge stays inside the list, phone renders no rail Help, space tiles answer hover', () => {
+  const css = read('styles/layers.css');
+  const pip = read('components/PipHome.tsx');
+  assert.match(pip, /kw-rail-btn\$\{lit \? ' kw-rail-on' : ''\}/);
+  assert.doesNotMatch(pip, /lit \? ' kw-rail-cur'/);
+  assert.match(css, /\.kw-rail-on, \.kw-rail-on:hover \{ background: var\(--kw-rail-tile\); color: var\(--kw-rail-focus\); \}/);
+  assert.match(css, /\.kw-rail \.kw-dev-badge \{ right: -3px; bottom: -3px;/);
+  assert.match(css, /\.kw-rail-tile\[data-rail-space\]:not\(\.kw-rail-cur\):hover \{[^}]*var\(--kw-rail-icon-rgb\) \/ 0\.28/);
+  assert.match(pip, /useShellBand\(\) === 'phone'[\s\S]{0,200}if \(!id \|\| phone\) return null/);
+});

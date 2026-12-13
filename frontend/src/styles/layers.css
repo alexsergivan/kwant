@@ -92,6 +92,10 @@
   background: var(--kw-rail-tile);
   box-shadow: 0 0 0 2px var(--kw-rail-capsule), 0 0 0 4px var(--kw-rail-ring);
 }
+.kw-rail-on, .kw-rail-on:hover { background: var(--kw-rail-tile); color: var(--kw-rail-focus); }
+.kw-rail-tile[data-rail-space]:not(.kw-rail-cur):hover {
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule), 0 0 0 4px rgb(var(--kw-rail-icon-rgb) / 0.28);
+}
 .kw-rail-tile:focus-visible { outline: 2px solid var(--kw-rail-focus); outline-offset: 2px; }
 .kw-rail-dot {
   position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
@@ -104,5 +108,5 @@
   background: var(--kw-rail-icon); box-shadow: 0 0 0 2px var(--kw-rail-capsule);
 }
 .kw-rail-rule { width: 24px; height: 1px; border: 0; margin: 0; flex: none; background: rgb(var(--kw-rail-icon-rgb) / 0.22); }
-.kw-rail .kw-dev-badge { box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px rgb(var(--kw-accent-ink-rgb) / 0.6); }
+.kw-rail .kw-dev-badge { right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px rgb(var(--kw-accent-ink-rgb) / 0.6); }
 @media (prefers-reduced-motion: reduce) { .kw-rail-tile { transition: none; } }
