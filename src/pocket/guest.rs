@@ -707,14 +707,15 @@ pub fn gone_boot() -> Value {
 /// bare placeholder. `index` is the bundle's page (tests pass their own).
 pub fn gone_response(index: Option<Cow<'static, [u8]>>) -> Response {
     match index {
-        Some(index) => html_response(StatusCode::NOT_FOUND, fill_boot(&String::from_utf8_lossy(&index), &gone_boot())),
+        // pocket-whatsapp: a gone code's preview names nothing about it, not even that it was one
+        Some(index) => html_response(StatusCode::NOT_FOUND, fill_boot(&preview_head(&String::from_utf8_lossy(&index), PREVIEW_TITLE, PREVIEW_LINE, None), &gone_boot())),
         None => html_response(StatusCode::NOT_FOUND, placeholder("Not found", "There's no pocket app here.")),
     }
 }
 
 /// `GET /p/<code>`: pa5's page with the boot filled in, or a placeholder when this build has no
 /// page. 404 for a malformed or unknown code, with the page's gone screen.
-async fn page(State(state): State<AppState>, Path(code): Path<String>, headers: HeaderMap) -> Response {
+async fn page(State(state): State<AppState>, ci: Option<ConnectInfo<SocketAddr>>, Path(code): Path<String>, headers: HeaderMap) -> Response {
     let s = match pocket(&state, &code).await {
         Ok(s) => s,
         Err(e) if e.status == StatusCode::NOT_FOUND => return gone_response(page_asset(PAGE_INDEX)),
@@ -725,10 +726,20 @@ async fn page(State(state): State<AppState>, Path(code): Path<String>, headers: 
         let boot = boot_state(&state, &s, &code, &headers).await;
         // santa-first-screen-preload: the kit's chunk starts with the entry, not one hop after it
         let links = kit_preloads().get(s.row.kit.as_str()).map_or("", String::as_str);
-        return html_response(StatusCode::OK, live_page(&String::from_utf8_lossy(&index), links, &boot));
+        let index = with_preview(&state, &s, ci, &headers, &String::from_utf8_lossy(&index)).await;
+        return html_response(StatusCode::OK, live_page(&index, links, &boot));
     }
     let line = if s.row.state == crate::db::pocket::ENDED { "This pocket app has ended." } else { "This pocket app's page is on its way." };
-    html_response(StatusCode::OK, placeholder(&s.row.title, line))
+    html_response(StatusCode::OK, with_preview(&state, &s, ci, &headers, &placeholder(&s.row.title, line)).await)
+}
+
+/// pocket-whatsapp: a live pocket's page with its link preview (WhatsApp, Telegram and iMessage
+/// read only the head): its title, its kit's line and the preview image on the host the visitor used.
+async fn with_preview(state: &AppState, s: &Snapshot, ci: Option<ConnectInfo<SocketAddr>>, headers: &HeaderMap, page: &str) -> String {
+    let public_url = state.db.get_setting(super::address::PUBLIC_URL_SETTING).await.ok().flatten();
+    let image = preview_origin(peer(ci), headers, trusted_proxies(), public_url.as_deref()).map(|o| format!("{o}{PAGE_FILES}{PREVIEW_IMAGE}"));
+    let ended = s.row.state == crate::db::pocket::ENDED;
+    preview_head(page, &preview_title(&s.row.title), preview_line(&s.row.kit, &s.spec, ended), image.as_deref())
 }
 
 /// The page before pa5 is in the build. No inline script or style, as the CSP needs.
@@ -738,6 +749,129 @@ fn placeholder(title: &str, line: &str) -> String {
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <meta name=\"referrer\" content=\"no-referrer\"><title>{title}</title></head><body><main><h1>{title}</h1><p>{line}</p></main></body></html>"
     )
+}
+
+/// pocket-whatsapp: the link preview's picture, served as one of the page's files. The name carries
+/// a version, as the build's hashed names do, since the file is cached for a year: new art gets `-2`.
+pub const PREVIEW_IMAGE: &str = "og-pocket-1.png";
+/// 1200x630 PNG (WhatsApp shows a large card from 300 px wide and takes images under 300 KB).
+pub const PREVIEW_PNG: &[u8] = include_bytes!("og-pocket.png");
+const PREVIEW_IMAGE_SIZE: (u32, u32) = (1200, 630);
+/// The preview of a page that names no pocket (a gone or unknown code, or one with no title).
+const PREVIEW_TITLE: &str = "A kwant pocket app";
+const PREVIEW_LINE: &str = "Open it on your phone. No account needed.";
+/// Longest preview title, in characters: WhatsApp shows about two lines.
+const PREVIEW_TITLE_MAX: usize = 80;
+
+/// The pocket's title for its preview: one line, at most [`PREVIEW_TITLE_MAX`] characters, never
+/// empty. The title is the one the host gave, which every guest page shows already; escaping is
+/// [`preview_head`]'s.
+pub fn preview_title(title: &str) -> String {
+    let line = title.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return PREVIEW_TITLE.to_string();
+    }
+    match line.char_indices().nth(PREVIEW_TITLE_MAX) {
+        Some((at, _)) => format!("{}…", line[..at].trim_end()),
+        None => line,
+    }
+}
+
+/// The preview's line for a kit: fixed text only, so no guest's name or amount can reach it.
+pub fn preview_line(kit: &str, spec: &Value, ended: bool) -> &'static str {
+    if ended {
+        return "This pocket app has ended.";
+    }
+    match kit {
+        crate::kits::quiz::KIT_ID => "Play the quiz on your phone. No account needed.",
+        super::santa::ID => "Join the Secret Santa draw. No account needed.",
+        super::gather::ID => match spec.get("face").and_then(Value::as_str).map(str::trim) {
+            Some(super::gather::RSVP) => "Say if you're coming. No account needed.",
+            Some(super::gather::SIGNUP) => "Sign up from your phone. No account needed.",
+            Some(super::gather::VOTE) => "Cast your vote. No account needed.",
+            _ => "Answer from your phone. No account needed.",
+        },
+        super::wall::ID => "Add your photos to the wall. No account needed.",
+        super::desk::ID if super::desk::is_booking(spec) => "Book a time. No account needed.",
+        super::desk::ID => "Open the front desk on your phone. No account needed.",
+        super::queue::ID => "Take a number and wait anywhere. No account needed.",
+        super::split::ID => "Split the trip costs. No account needed.",
+        super::kits::MADE_ID => "Open the app on your phone. No account needed.",
+        _ => PREVIEW_LINE,
+    }
+}
+
+/// A host name as a request named it, if it is one: letters, digits, dots, dashes, an IPv6
+/// literal's brackets and colons and a port. Lowercased. Anything else (spaces, quotes, `/`, `@`): none.
+fn preview_host(raw: &str) -> Option<String> {
+    let h = raw.trim();
+    let ok = !h.is_empty()
+        && h.len() <= 260
+        && !h.starts_with(['.', '-', ':'])
+        && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    ok.then(|| h.to_ascii_lowercase())
+}
+
+/// The first value of a header that may list several (a proxy chain), trimmed.
+fn first_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()?.split(',').next().map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// pocket-whatsapp: `scheme://host` the visitor used, for the preview image's absolute URL (link
+/// previews need one). The host is `X-Forwarded-Host` only from a trusted proxy (loopback or
+/// [`TRUSTED_PROXIES_ENV`]), else `Host`; the scheme is a trusted proxy's `X-Forwarded-Proto`, else
+/// https for the box's `pocket_public_url` host and for Tailscale and Cloudflare tunnel names, else
+/// http. No usable host: none, and the page goes out without an image.
+pub fn preview_origin(peer: Option<SocketAddr>, headers: &HeaderMap, proxies: &TrustedProxies, public_url: Option<&str>) -> Option<String> {
+    let trusted = peer.is_some_and(|p| proxies.trusts(p.ip()));
+    let forwarded = |name: &str| if trusted { first_header(headers, name) } else { None };
+    let host = preview_host(forwarded("x-forwarded-host").or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()))?)?;
+    let proto = forwarded("x-forwarded-proto").map(str::to_ascii_lowercase);
+    let scheme = match proto.as_deref() {
+        Some(p @ ("https" | "http")) => p,
+        _ => {
+            let own = public_url.and_then(super::address::clean_public_url).is_some_and(|u| u.strip_prefix("https://") == Some(host.as_str()));
+            let name = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host.as_str(), |(n, _)| n);
+            if own || name.ends_with(".ts.net") || name.ends_with(".trycloudflare.com") {
+                "https"
+            } else {
+                "http"
+            }
+        }
+    };
+    Some(format!("{scheme}://{host}"))
+}
+
+/// The page with its link preview: the build's `<title>` swapped for `title`, and the Open Graph
+/// tags just before the build's `</head>`. Every value is escaped. A page without a `</head>` is
+/// served as built.
+pub fn preview_head(index: &str, title: &str, line: &str, image: Option<&str>) -> String {
+    let Some(head_end) = index.find("</head>") else { return index.to_string() };
+    let (t, d) = (html_escape(title), html_escape(line));
+    let mut tags = format!(
+        r#"<meta name="description" content="{d}"><meta property="og:type" content="website"><meta property="og:site_name" content="kwant"><meta property="og:title" content="{t}"><meta property="og:description" content="{d}">"#
+    );
+    if let Some(image) = image {
+        let (w, h) = PREVIEW_IMAGE_SIZE;
+        tags.push_str(&format!(
+            r#"<meta property="og:image" content="{}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="{w}"><meta property="og:image:height" content="{h}"><meta property="og:image:alt" content="kwant pocket app">"#,
+            html_escape(image)
+        ));
+    }
+    let head = &index[..head_end];
+    let head = match (head.find("<title>"), head.find("</title>")) {
+        (Some(open), Some(close)) if open < close => format!("{}<title>{t}</title>{}", &head[..open], &head[close + "</title>".len()..]),
+        _ => format!("{head}<title>{t}</title>"),
+    };
+    format!("{head}{tags}{}", &index[head_end..])
+}
+
+/// The page's files, with the preview image beside the build's.
+fn page_or_preview_asset(name: &str) -> Option<Cow<'static, [u8]>> {
+    if name == PREVIEW_IMAGE {
+        return Some(Cow::Borrowed(PREVIEW_PNG));
+    }
+    page_asset(name)
 }
 
 /// The content type for one of the page's files, by extension. Anything else isn't served.
@@ -845,7 +979,7 @@ fn gzip(data: &[u8]) -> Option<Vec<u8>> {
 /// `GET /p/_a/<file>`: the page's hashed scripts, styles and fonts. Can't meet a pocket code:
 /// codes never contain `_`.
 async fn page_file(headers: HeaderMap, Path(file): Path<String>) -> Response {
-    page_file_response_for(&file, page_asset, accepts_gzip(&headers))
+    page_file_response_for(&file, page_or_preview_asset, accepts_gzip(&headers))
 }
 
 /// The public facts anyone with the link sees before joining (`info`, and the page's boot
@@ -1818,5 +1952,136 @@ mod tests {
         assert!(send_within(&mut sent, Message::Ping(Vec::new()), Duration::from_millis(50)).await);
         assert_eq!(sent.len(), 1);
         assert_eq!(WS_SEND_TIMEOUT, Duration::from_secs(10));
+    }
+
+    // ---- pocket-whatsapp: the link preview ----
+
+    const PREVIEW_INDEX: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Join the quiz</title><script type="module" src="/p/_a/g-1.js"></script></head><body><div id="app"></div><script type="application/json" id="pocket-boot">null</script></body></html>"#;
+
+    fn meta(html: &str, prop: &str) -> Option<String> {
+        let key = format!(r#"property="{prop}" content=""#);
+        let at = html.find(&key)? + key.len();
+        Some(html[at..at + html[at..].find('"')?].to_string())
+    }
+
+    #[test]
+    fn a_live_page_names_its_pocket_in_the_preview() {
+        let img = "https://box.example.ts.net/p/_a/og-pocket-1.png";
+        let page = preview_head(PREVIEW_INDEX, &preview_title("Lisbon trip"), preview_line("split", &json!({}), false), Some(img));
+        assert!(page.contains("<title>Lisbon trip</title>") && !page.contains("Join the quiz"), "{page}");
+        assert_eq!(page.matches("<title>").count(), 1);
+        assert_eq!(meta(&page, "og:title").as_deref(), Some("Lisbon trip"));
+        assert_eq!(meta(&page, "og:description").as_deref(), Some("Split the trip costs. No account needed."));
+        assert_eq!(meta(&page, "og:type").as_deref(), Some("website"));
+        assert_eq!(meta(&page, "og:image").as_deref(), Some(img));
+        assert_eq!(meta(&page, "og:image:width").as_deref(), Some("1200"));
+        assert_eq!(meta(&page, "og:image:height").as_deref(), Some("630"));
+        // All in the head, before the build's own `</head>`; the boot slot and body are untouched
+        assert!(page.find("og:image").unwrap() < page.find("</head>").unwrap());
+        assert!(page.ends_with(r#"</head><body><div id="app"></div><script type="application/json" id="pocket-boot">null</script></body></html>"#));
+        // Then the boot fills as before
+        let filled = live_page(&page, "", &json!({ "pocket": { "title": "Lisbon trip" } }));
+        assert!(filled.contains(r#"id="pocket-boot">{"pocket":{"title":"Lisbon trip"}}</script>"#), "{filled}");
+        // No `</head>`: as built
+        assert_eq!(preview_head("<body></body>", "x", "y", Some(img)), "<body></body>");
+    }
+
+    #[test]
+    fn a_preview_title_cannot_break_out_of_the_head() {
+        let evil = "\"><script>alert(1)</script><title>x</title>' & </head>";
+        let page = preview_head(PREVIEW_INDEX, &preview_title(evil), PREVIEW_LINE, Some("https://h/\"><script>"));
+        let head = &page[..page.find("</head>").unwrap()];
+        assert!(!head.contains("<script>alert") && !head.contains("<title>x"), "{head}");
+        assert_eq!(page.matches("</head>").count(), 1);
+        assert_eq!(page.matches("<title>").count(), 1);
+        assert!(head.contains("<title>&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;title&gt;x&lt;/title&gt;&#39; &amp; &lt;/head&gt;</title>"), "{head}");
+        assert!(meta(&page, "og:image").unwrap().contains("&quot;&gt;&lt;script&gt;"));
+        // One line, at most 80 characters, never empty
+        assert_eq!(preview_title("  Office\n\tSanta\u{0}2026  "), "Office Santa 2026");
+        assert_eq!(preview_title(" \n "), PREVIEW_TITLE);
+        let long = preview_title(&"é".repeat(200));
+        assert_eq!(long.chars().count(), PREVIEW_TITLE_MAX + 1);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn every_kit_has_a_fixed_preview_line() {
+        let none = json!({});
+        assert_eq!(preview_line("split", &none, false), "Split the trip costs. No account needed.");
+        assert_eq!(preview_line("santa", &none, false), "Join the Secret Santa draw. No account needed.");
+        assert_eq!(preview_line("gather", &json!({ "face": "rsvp" }), false), "Say if you're coming. No account needed.");
+        assert_eq!(preview_line("gather", &json!({ "face": "vote" }), false), "Cast your vote. No account needed.");
+        assert_eq!(preview_line("desk", &json!({ "mode": "booking" }), false), "Book a time. No account needed.");
+        assert_eq!(preview_line("nope", &none, false), PREVIEW_LINE);
+        assert_eq!(preview_line("split", &none, true), "This pocket app has ended.");
+        for kit in super::super::kits::kit_ids() {
+            let line = preview_line(kit, &none, false);
+            assert!(line.ends_with("No account needed."), "{kit}: {line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gone_page_has_a_preview_that_names_nothing() {
+        let res = gone_response(Some(Cow::Borrowed(PREVIEW_INDEX.as_bytes())));
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let html = String::from_utf8(to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(html.contains("<title>A kwant pocket app</title>") && !html.contains("Join the quiz"), "{html}");
+        assert_eq!(meta(&html, "og:title").as_deref(), Some(PREVIEW_TITLE));
+        assert_eq!(meta(&html, "og:description").as_deref(), Some(PREVIEW_LINE));
+        assert_eq!(meta(&html, "og:image"), None);
+        assert!(html.contains(r#"id="pocket-boot">{"gone":true}</script>"#));
+    }
+
+    #[test]
+    fn the_preview_image_url_uses_the_host_the_visitor_used() {
+        let none = TrustedProxies::default();
+        let (docker, _) = TrustedProxies::parse("172.17.0.1");
+        let wifi = fwd(&[("host", "192.168.1.20:8787")]);
+        assert_eq!(preview_origin(at("192.168.1.30"), &wifi, &none, None).as_deref(), Some("http://192.168.1.20:8787"));
+        // A stranger's forwarded headers don't count; Host does
+        let spoof = fwd(&[("host", "192.168.1.20:8787"), ("x-forwarded-host", "evil.example"), ("x-forwarded-proto", "https")]);
+        assert_eq!(preview_origin(at("203.0.113.5"), &spoof, &none, None).as_deref(), Some("http://192.168.1.20:8787"));
+        assert_eq!(preview_origin(None, &spoof, &none, None).as_deref(), Some("http://192.168.1.20:8787"));
+        // Loopback (a local tunnel) and a listed proxy do; the first of a chain
+        let proxied = fwd(&[("host", "127.0.0.1:8787"), ("x-forwarded-host", "Kwant.JumpIn.Games, inner"), ("x-forwarded-proto", "https")]);
+        assert_eq!(preview_origin(at("127.0.0.1"), &proxied, &none, None).as_deref(), Some("https://kwant.jumpin.games"));
+        assert_eq!(preview_origin(at("172.17.0.1"), &proxied, &docker, None).as_deref(), Some("https://kwant.jumpin.games"));
+        assert_eq!(preview_origin(at("172.17.0.1"), &proxied, &none, None).as_deref(), Some("http://127.0.0.1:8787"));
+        // No forwarded scheme: https for the box's own address and tunnel names
+        let own = fwd(&[("host", "pockets.example.com")]);
+        assert_eq!(preview_origin(at("127.0.0.1"), &own, &none, Some("https://Pockets.example.com/")).as_deref(), Some("https://pockets.example.com"));
+        assert_eq!(preview_origin(at("127.0.0.1"), &own, &none, Some("https://other.example.com")).as_deref(), Some("http://pockets.example.com"));
+        let funnel = fwd(&[("host", "box.tail1234.ts.net")]);
+        assert_eq!(preview_origin(at("127.0.0.1"), &funnel, &none, None).as_deref(), Some("https://box.tail1234.ts.net"));
+        let quick = fwd(&[("host", "a-b-c.trycloudflare.com:443")]);
+        assert_eq!(preview_origin(at("127.0.0.1"), &quick, &none, None).as_deref(), Some("https://a-b-c.trycloudflare.com:443"));
+        // A host that isn't one: no image at all
+        for bad in ["evil.example/x", "a b", "\"x", "user@host", ".dot", ""] {
+            let h = fwd(&[("host", bad)]);
+            assert_eq!(preview_origin(at("192.168.1.30"), &h, &none, None), None, "{bad:?}");
+        }
+        assert_eq!(preview_origin(at("192.168.1.30"), &HeaderMap::new(), &none, None), None);
+        // A trusted proxy's odd scheme is ignored
+        let odd = fwd(&[("host", "box.lan"), ("x-forwarded-proto", "javascript")]);
+        assert_eq!(preview_origin(at("127.0.0.1"), &odd, &none, None).as_deref(), Some("http://box.lan"));
+    }
+
+    #[tokio::test]
+    async fn the_preview_image_is_a_small_wide_png_anyone_can_fetch() {
+        // PNG signature, then IHDR's width and height
+        assert_eq!(&PREVIEW_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&PREVIEW_PNG[12..16], b"IHDR");
+        let w = u32::from_be_bytes(PREVIEW_PNG[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(PREVIEW_PNG[20..24].try_into().unwrap());
+        assert_eq!((w, h), PREVIEW_IMAGE_SIZE);
+        assert!(w >= 300, "WhatsApp shows a large card from 300 px wide");
+        assert!(PREVIEW_PNG.len() < 300 * 1024, "WhatsApp drops images over 300 KB: {}", PREVIEW_PNG.len());
+        // Served as one of the page's files, with no cookie or header needed
+        let res = page_file_response_for(PREVIEW_IMAGE, page_or_preview_asset, true);
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/png");
+        assert!(res.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(to_bytes(res.into_body(), usize::MAX).await.unwrap().as_ref(), PREVIEW_PNG);
+        assert_eq!(page_file_response_for("og-pocket-0.png", |_| None, true).status(), StatusCode::NOT_FOUND);
     }
 }
