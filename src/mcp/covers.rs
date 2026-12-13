@@ -171,6 +171,10 @@ mod tests {
         assert_eq!(site_label("API.GitHub.com.").as_deref(), Some("github"));
         assert_eq!(site_label("api.githubcopilot.com").as_deref(), Some("github"));
         assert_eq!(site_label("www.bbc.co.uk").as_deref(), Some("bbc"));
+        // needs-you-followups: a customer's name on a shared host is its own site
+        assert_eq!(site_label("ann.github.io").as_deref(), Some("ann"));
+        assert_eq!(site_label("shop.vercel.app").as_deref(), Some("shop"));
+        assert_eq!(site_label("github.io").as_deref(), Some("github"), "the bare host is still itself");
         assert_eq!(site_label("localhost"), None);
         assert_eq!(site_label("127.0.0.1"), None);
         assert_eq!(site_label("x.com"), None, "a one-letter label would match too much");

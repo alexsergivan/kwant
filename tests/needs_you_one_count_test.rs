@@ -372,3 +372,74 @@ async fn worked_later_needs_the_same_work_unless_the_failure_was_temporary() {
     assert_eq!((v["counts"]["failed_or_stuck"].as_i64(), v["counts"]["to_review"].as_i64()), (Some(1), Some(1)), "{}", v["counts"]);
     assert_eq!(v["counts"]["needs_you"], 2, "the outward failure and the retried task's review: {}", v["counts"]);
 }
+
+/// needs-you-followups 3 (#1904's gap): the failure's own board task answers it only when it got
+/// to review after the failure. A task already in review before the hand-off failed answers
+/// nothing; sent back and handed in again later, it does.
+#[tokio::test]
+async fn a_board_task_in_review_before_the_failure_does_not_answer_it() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
+    let (lead, spec) = (kwants[0].clone(), kwants[1].clone());
+    let (login, _) = hand_off(&state, &lead, &spec, "Post the episode", "failed", Some("401 from the host"), Duration::hours(3)).await;
+    let task = review_task(&state, &spec.id, "Post the episode", 0, ("delegation", Some(&login))).await;
+    age_review(&state, &task, Utc::now() - Duration::hours(5)).await;
+
+    let v = inbox(&app, "/api/inbox").await;
+    let row = find(&v, &login).unwrap();
+    assert_eq!(row["group"], "failed_or_stuck", "in review since before the failure: {row}");
+    assert!(row.get("worked_later").is_none(), "{row}");
+    assert_eq!(v["counts"]["failed_or_stuck"], 1, "{}", v["counts"]);
+
+    // Sent back, worked again and handed in after the failure: now it answers it
+    assert!(state.db.move_task(&task, "review", "ready", "person", &change("Try the upload again")).await.unwrap());
+    state.db.claim_task(&task, &spec.id, None, None, 600_000, false, &spec.id).await.unwrap().unwrap();
+    assert!(state.db.move_task(&task, "working", "review", &spec.id, &change("done")).await.unwrap());
+    let v = inbox(&app, "/api/inbox").await;
+    let row = find(&v, &login).unwrap();
+    assert_eq!((row["group"].as_str(), row["worked_later"]["kind"].as_str(), row["worked_later"]["id"].as_str()), (Some("finished"), Some("task"), Some(task.as_str())), "{row}");
+    assert_eq!(v["counts"]["failed_or_stuck"], 0, "{}", v["counts"]);
+}
+
+fn ids(list: &Value) -> Vec<&str> {
+    list.as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect()
+}
+
+/// needs-you-followups 4: `GET /api/away` follows the Inbox's worked-later rule, so the sidebar
+/// doesn't list a failure dealt with later either. It moves to `finished` with `worked_later` and
+/// no Retry, the unseen split moves with it and the total stays; a login failure stays.
+#[tokio::test]
+async fn api_away_lists_a_failure_worked_later_as_finished() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
+    let (lead, spec, other) = (kwants[0].clone(), kwants[1].clone(), kwants[2].clone());
+    let (busy, _) = hand_off(&state, &lead, &spec, "Upload episode 3", "failed", Some(BUSY), Duration::hours(1)).await;
+    let (login, _) = hand_off(&state, &lead, &other, "Post the episode", "failed", Some("401 from the host"), Duration::hours(1)).await;
+
+    let before = inbox(&app, "/api/away").await;
+    let mut failed = ids(&before["failed"]);
+    failed.sort();
+    let mut both = vec![busy.as_str(), login.as_str()];
+    both.sort();
+    assert_eq!(failed, both, "{before}");
+    assert_eq!(before["unseen"]["failed"], 2, "{}", before["unseen"]);
+
+    let run = routine_ok(&state, &spec, "Episode 3 upload, second retry").await;
+    routine_ok(&state, &other, "Daily digest").await;
+    let since = (Utc::now() - Duration::days(2)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    for uri in ["/api/away".to_string(), format!("/api/away?since={since}")] {
+        let v = inbox(&app, &uri).await;
+        assert_eq!(ids(&v["failed"]), [login.as_str()], "{uri}: a login problem isn't fixed by another job: {v}");
+        let row = v["finished"].as_array().unwrap().iter().find(|i| i["id"] == busy).unwrap_or_else(|| panic!("{uri}: {v}"));
+        assert_eq!(row["status"], "failed", "what happened stays true");
+        assert_eq!((row["worked_later"]["kind"].as_str(), row["worked_later"]["id"].as_str()), (Some("routine_run"), Some(run.as_str())), "{row}");
+        assert_eq!(row["action"], Value::Null, "no Retry on done work: {row}");
+        assert!(v["finished"].as_array().unwrap().iter().filter(|i| i["id"] != busy).all(|i| i.get("worked_later").is_none()));
+        assert_eq!(v["unseen"]["failed"], 1, "{uri}: {}", v["unseen"]);
+        assert_eq!(v["unseen"]["total"].as_i64(), before["unseen"]["total"].as_i64().map(|t| t + 2), "{uri}: the two runs, nothing else: {}", v["unseen"]);
+    }
+    // The Inbox says the same
+    let v = inbox(&app, "/api/inbox").await;
+    assert_eq!(find(&v, &busy).unwrap()["group"], "finished");
+    assert_eq!(find(&v, &login).unwrap()["group"], "failed_or_stuck");
+}
