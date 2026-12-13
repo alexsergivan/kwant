@@ -1133,8 +1133,12 @@ pub async fn post_file(
     let context = origin.channel_id.clone().or_else(|| origin.thread_id.clone()).or_else(|| origin.direct_kwant_id.clone());
     let image = stored.mime.starts_with("image/");
     let mark = |image: bool| {
-        if let (true, Some(turn)) = (image, &scope.turn_id) {
-            state.turns.note_image_shared(turn);
+        if let Some(turn) = &scope.turn_id {
+            // #1807: any file counts as something the turn gave, so its reply may have no words
+            state.turns.note_file_shared(turn);
+            if image {
+                state.turns.note_image_shared(turn);
+            }
         }
     };
     if let Some(ctx) = &context {

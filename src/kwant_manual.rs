@@ -696,6 +696,10 @@ mod tests {
             ("Where do I set the daily spending stop?", "feature-spend-stop", &["Settings", "All spaces", "Usage"]),
             ("how do I install kwant on my iPhone", "feature-phone-install", &["Settings", "All spaces", "General", "Use kwant on your phone"]),
             ("Can kwant run a Secret Santa?", "feature-kit-santa", &[]),
+            // pocket-telegram: every kwant bot can explain it, and pairing your own Telegram stays its own entry
+            ("Can my pocket app open in Telegram?", "feature-pocket-apps-telegram", &["Settings", "All spaces", "Bots on their own", "Pocket apps"]),
+            ("send in telegram", "feature-pocket-apps-telegram", &["Settings", "All spaces", "Bots on their own", "Pocket apps"]),
+            ("turn off open in telegram", "feature-pocket-apps-telegram", &["Settings", "All spaces", "Bots on their own", "Pocket apps"]),
         ];
         for (q, id, path) in fixtures {
             let e = found(q);

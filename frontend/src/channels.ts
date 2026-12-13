@@ -16,10 +16,25 @@ export function channelSlug(typed: string): string {
     .replace(/^-|-$/g, '');
 }
 
+/** The longest channel name: MAX_NAME_CHARS in names.ts (and the server's); repeated here to keep this file import-free. */
+export const MAX_CHANNEL_NAME = 40;
+
+/**
+ * Why the saved name differs from what was typed, for "Saved as #slug (…)": symbols and emoji go, spaces become
+ * dashes, letters go lower case. Null when nothing changed.
+ */
+export function slugWhy(typed: string): string | null {
+  const t = typed.trim().replace(/^#+/, '');
+  if (!t || channelSlug(t) === t) return null;
+  if (/[^A-Za-z0-9_\s-]/.test(t)) return 'emoji and symbols are left out';
+  if (/\s/.test(t)) return 'spaces become dashes';
+  return t !== t.toLowerCase() ? 'channel names are lower case' : null;
+}
+
 /** Why `slug` can't be a new channel here, or null when it can. */
 export function channelNameError(slug: string, existing: { name: string }[]): string | null {
   if (!slug) return 'Give the channel a name.';
-  if (slug.length > 80) return 'Use 80 characters or fewer.';
+  if (slug.length > MAX_CHANNEL_NAME) return `Use ${MAX_CHANNEL_NAME} characters or fewer.`;
   if (slug.startsWith('team-')) return 'Names starting with "team-" are kept for team chats.';
   if (existing.some((c) => c.name.toLowerCase() === slug)) return `#${slug} already exists in this space.`;
   return null;
@@ -130,9 +145,9 @@ export const channelSubtitle = (bots: number) => `Channel · ${bots} ${bots === 
 
 /** The channel home's two starters, built from its members (D2). Picking one fills the composer, never sends.
  * With one bot the second one asks "you", not "each of you" (the rule suggestedPrompts.ts uses). */
-export function channelStarters(leadName?: string | null, bots = 2): string[] {
-  // The lead's @handle, as mentionHandle (mentionHandle.ts) makes it; inlined so this file keeps no imports.
-  const lead = (leadName ?? '').trim().split(/\s+/).filter(Boolean).map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1))).join('');
+export function channelStarters(leadHandle?: string | null, bots = 2): string[] {
+  // The caller passes the lead's @handle (mentionHandle), so this file keeps no imports
+  const lead = (leadHandle ?? '').trim();
   return [lead ? `@${lead} what should we tackle first?` : 'What should we tackle first?', bots > 1 ? 'What can each of you help me with?' : 'What can you help me with?'];
 }
 

@@ -18,7 +18,7 @@ import { WhatsNewHost } from './components/WhatsNewSheet';
 import { GetStarted, GetStartedBanner } from './components/GetStarted';
 import { focusPhoneApp } from './components/PhoneAppTip';
 import { focusDevSettings } from './firstScreen';
-import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, showCard as showGetStarted, wasStarted as getStartedWasStarted, whatsNewEstablished as decideWhatsNewEstablished } from './gettingStarted';
+import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, shortNameList, showCard as showGetStarted, showSetupBanner, wasStarted as getStartedWasStarted } from './gettingStarted';
 import { useStartVersion } from './gettingStartedInstall';
 import { SpaceTile } from './components/Spaces';
 import { ChatView, ChatMessage, DiscussionState, RoutingState, QueuedState, SendOptions } from './components/ChatView';
@@ -211,6 +211,7 @@ import { isNotificationOpen, placeOfNotification, showDeviceNotification } from 
 import { requestSpendStopFocus } from './spendStop';
 import { SpendStopNeedsYou } from './components/SpendStop';
 import { BudgetNeedsYou } from './components/BotBudget';
+import { WatchdogNeedsYou, type WatchdogOpenTarget } from './components/WatchdogNeedsYou';
 import { GoalsNeedYou } from './components/GoalsNeedYou';
 import { ProposedFactsNeedYou } from './components/ProposedFactsNeedYou';
 import { useProposedFacts } from './proposedFacts';
@@ -484,13 +485,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Set by a routine card's Edit or Pause, so Routines opens at that routine.
   const [routineFocus, setRoutineFocus] = useState<RoutineFocus | null>(null);
   // Apps & accounts opens at a section (AI accounts, Advanced); seq re-scrolls on a second ask.
-  const [appsSection, setAppsSection] = useState<{ section: AppsSection; seq: number } | null>(() =>
+  const [appsSection, setAppsSection] = useState<{ section: AppsSection; seq: number; account?: string } | null>(() =>
     initialView?.kind === 'settings' && initialView.scope === 'space' && initialView.section ? { section: initialView.section, seq: 1 } : null,
   );
   // A connection card's button: the Connect <App> sheet to open in Apps & accounts (cleared by any other way in).
   const [connectApp, setConnectApp] = useState<{ slug: string; name?: string; initial: { picked: string[] }; seq: number } | null>(null);
-  const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection) => {
-    setAppsSection(section ? { section, seq: Date.now() } : null);
+  const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection, account?: string) => {
+    setAppsSection(section ? { section, seq: Date.now(), ...(account ? { account } : {}) } : null);
     setConnectApp(null);
     setClaudeSignInFocus(0);
     if (tab !== 'routines') setRoutineFocus(null);
@@ -522,7 +523,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSpaceSettingsTab((t) => t ?? 'general');
     playSfx('click');
   };
-  const openSettings = () => openSpaceSettings('apps', 'accounts');
+  // At one account when given (a gave-up notice's Update key); a click handler's event is not an account.
+  const openSettings = (account?: unknown) => openSpaceSettings('apps', 'accounts', typeof account === 'string' ? account : undefined);
   // Settings › All spaces › Usage, at the daily spending stop's fields.
   const openUsageSettings = () => {
     setSettingsFocusRow('spend-stop');
@@ -840,7 +842,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [goalRows, setGoalRows] = useState(0);
   const [factRows, setFactRows] = useState(0);
   const [budgetRows, setBudgetRows] = useState(0);
-  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows;
+  const [watchdogRows, setWatchdogRows] = useState(0);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + watchdogRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   // Unseen counts from the Inbox's first load (older servers); the Needs you number no longer reads them.
@@ -3607,6 +3610,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     openPlace(n);
   };
 
+  /** cb5b: a watchdog row's Open: its chat, at its message when the bot has posted there (as a run result opens). */
+  const openWatchdogFinding = (t: WatchdogOpenTarget) => {
+    if (spaceSettingsTab) closeSpaceSettings();
+    if (t.kind === 'thread') {
+      openThread(t.bot_id, t.id);
+      return;
+    }
+    const channel_id = t.kind === 'channel' ? t.id : null;
+    const kwant_id = t.kind === 'direct' ? t.id : null;
+    setPage('chat');
+    if (t.message_id) {
+      void handleJump({ message_id: t.message_id, channel_id, channel_name: null, kwant_id, author: '', snippet: '', created_at: null });
+      return;
+    }
+    if (!openTarget({ channel_id, kwant_id })) pushToast('That chat is gone.');
+  };
+
   const openRunResult = (t: MessageTarget) => {
     if (spaceSettingsTab) closeSpaceSettings();
     if (t.thread_id) {
@@ -4123,13 +4143,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const isGeneral = isChannel && !currentTeam && currentChannel?.name === 'general';
   // Pip is the space's guide, not one of "your bots".
-  const ownBotCount = withoutGuide(kwants, guide.id).length;
+  const ownBots = withoutGuide(kwants, guide.id);
+  const ownBotCount = ownBots.length;
   const chatSubtitle = !isChannel
     ? currentKwant?.title || (removedHere ? 'Deleted' : 'Kwant bot')
     : isGeneral
       ? kwantsFailed
         ? 'The best fit of your bots answers' // the list didn't load: no false "0 bots"
-        : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
+        : canRun === false
+          ? ownBotCount
+            ? shortNameList(ownBots.map((k) => k.name))
+            : 'No bots yet'
+          : `The best fit of your ${ownBotCount} ${ownBotCount === 1 ? 'bot' : 'bots'} answers`
       : currentTeam
         ? currentTeam.description || `A team in ${space.name}`
         : // #1805 / D2: a channel is never called a team; what it's for lives in its home
@@ -4850,10 +4875,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (general) handleSelectChannel(general);
     window.setTimeout(() => document.querySelector('[data-get-started]')?.scrollIntoView({ block: 'start', behavior: 'auto' }), 60);
   };
-  const setupBanner =
-    loaded && kwants.length > 0 && canRun === false && !gsDismissed ? (
-      <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
-    ) : null;
   const getStartedEligible = showGetStarted({
     dismissed: gsDismissed,
     canRun,
@@ -4862,6 +4883,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     started: getStartedWasStarted(space.id),
     mainSpace: space.is_default,
   });
+  const setupBanner = showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+    <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
+  ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
   const reloadAfterImport = () => {
     refreshRoster();
@@ -5357,6 +5381,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           )}
           <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
           <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
+          {/* cb5b: the watchdog's open findings, after the other strips (Mira's design.md). */}
+          <WatchdogNeedsYou key={space.id} onWaiting={setWatchdogRows} onOpen={openWatchdogFinding} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} />
         </>
       }
     />
@@ -5401,6 +5427,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       names={missionNames}
       avatars={missionAvatars}
       onBack={backToList}
+      // #1813: the empty board's one action lands in the first team's chat (Home when there is no team yet)
+      onGiveTask={() => (teams[0] ? handleSelectTeam(teams[0]) : openHome())}
       onOpenChat={(t, place) => {
         const c = place ?? sourceChat(t);
         if (!c) return;
@@ -5837,17 +5865,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
-  // What's new after an update: only for someone who has used kwant (they've written here, or an account
-  // works and Get started isn't showing). A brand-new person gets Get started instead (F-1); unknown until
-  // the space and the open chat's messages have loaded.
-  const wroteHere = messages.some((m) => m.sender_role === 'user');
-  const whatsNewEstablished = decideWhatsNewEstablished({
-    loaded,
-    messagesLoaded: !openCtx || messagesLoadedFor === openCtx,
-    canRun,
-    wroteHere,
-    getStartedShowing: getStartedEligible,
-  });
   const readyBots = useMemo(() => kwants.map((k) => ({ id: k.id, name: k.name, role: k.avatar_sprite })), [kwants]);
 
   return (
@@ -6215,7 +6232,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         {jarAnnouncement}
       </p>
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
-      <WhatsNewHost established={whatsNewEstablished} onOpen={(v) => applyViewRef.current(v)} />
+      <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
       <GuideLayer guide={guide} phone={isPhone} screen={guideScreen} version={whatsNewLatest?.version ?? null} onOpenChat={openPipChat} onRemove={removePip} />
       <ShowMeLayer phone={isPhone} navigate={showMeNavigate} guideId={guide.id} guideName={guide.name} />
     </div>
