@@ -63,3 +63,10 @@ test('wide tables and code may grow to 1100 px, centred on the reply, only on a 
   assert.match(read('src/components/ScrollTable.tsx'), /<div className="kw-wide my-3\.5">\s*<div className="relative">/);
   assert.match(read('src/components/CodeBlock.tsx'), /<div className="kw-wide my-3\.5">\s*<div dir="ltr" className="rounded-xl /);
 });
+
+test('the log is measured on its border box, so a Panel or window change above the column still re-measures', async () => {
+  // QA D1 (#2043): above ~944 px the log's content box is always the chat column (the side padding takes the rest),
+  // so a content-box observer never fires when the Panel opens; the border box changes with the log itself.
+  assert.match(chat, /const w = el\.clientWidth;/);
+  assert.match(chat, /ro\.observe\(el, \{ box: 'border-box' \}\);/);
+});
