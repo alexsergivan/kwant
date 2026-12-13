@@ -140,7 +140,7 @@ import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
 import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripStepsAside } from '../askHere';
+import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -518,8 +518,8 @@ export interface ChatViewProps {
   /** Teaches routing that `question` should have gone to `kwantId` and asks that bot now.
    *  Resolves to an error message on failure. */
   onSendToOtherBot?: (question: ChatMessage, kwantId: string) => Promise<string | void>;
-  /** Opens Space settings → Accounts; turns a "nothing can run" reply into a card with a button. */
-  onOpenAccounts?: () => void;
+  /** Opens Space settings → Apps & accounts (at one account when given); turns a "nothing can run" reply into a card with a button. */
+  onOpenAccounts?: (profileId?: string) => void;
   /** team-card-says-why: each bot's rank 2 / rank 4 attention line (cardLines), for the team home's Stuck and Done cards. */
   cardLines?: Record<string, CardLine>;
   /** The space's real id (spc_…): the dictation mic asks it whether it can turn speech into text. */
@@ -1560,6 +1560,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (keyboard) card.focus({ preventScroll: true });
   };
   // 29w: the Needs-you strip steps aside while its one ask is the live approval whose buttons are on screen.
+  const stripAsks = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks ?? [] : [];
+  // #1798: the gave-up notice in the chat already carries Update key and Retry: said once, there.
+  const gaveUpInChat = !!onOpenAccounts && stripOnlyGaveUpNotice(stripAsks, messages);
   const stripAside = stripStepsAside({
     strip: !!needsYouStrip,
     onlyApproval: stripOnlyApproval,
@@ -1568,7 +1571,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onlyHold: !!stripHoldCard,
     holdInView,
     followingHold,
-  });
+  }) || gaveUpInChat;
   // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
@@ -2537,6 +2540,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           retry={retryFor(msg.id)}
           onRetry={retryHere}
           handOff={handOffThread}
+          onFixAccount={onOpenAccounts}
           flash={flashId === msg.id}
         />
       );
@@ -2636,6 +2640,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ollamaReady={ollamaReady}
             onRecheck={onRecheckEngines}
             rechecking={recheckingEngines}
+            retry={retryFor(msg.id)}
+            onSendAgain={retryHere}
             flash={flashId === msg.id}
           />
         </div>
