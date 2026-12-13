@@ -589,11 +589,16 @@ fn entry_kind(name: &str, meta: &std::fs::Metadata) -> Entry {
     if meta.is_dir() {
         return match name.strip_prefix('.') {
             None if !name.is_empty() => Entry::Copy(name.into()),
-            Some(rest) => match (rest.rsplit_once(".part-"), rest.rsplit_once(".old-")) {
-                (Some((copy, _)), _) if !copy.is_empty() && !copy.starts_with('.') => Entry::Part(copy.into()),
-                (None, Some((copy, _))) if !copy.is_empty() && !copy.starts_with('.') => Entry::Old(copy.into()),
-                _ => Entry::Other,
-            },
+            Some(rest) => {
+                // Whichever marker comes last names the entry: the id before it may hold the other one.
+                let (part, old) = (rest.rfind(".part-"), rest.rfind(".old-"));
+                match part.max(old).map(|at| &rest[..at]) {
+                    Some(copy) if !copy.is_empty() && !copy.starts_with('.') => {
+                        if old > part { Entry::Old(copy.into()) } else { Entry::Part(copy.into()) }
+                    }
+                    _ => Entry::Other,
+                }
+            }
             None => Entry::Other,
         };
     }
