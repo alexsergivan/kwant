@@ -1140,7 +1140,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     measure();
     const ro = new ResizeObserver(measure);
-    ro.observe(el);
+    // border box, not content box: above ~944 px the content box is always the column (the padding takes the rest),
+    // so opening the Panel or resizing between two wide windows would never fire (QA D1).
+    ro.observe(el, { box: 'border-box' });
     return () => ro.disconnect();
   }, []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
