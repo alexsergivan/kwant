@@ -1853,7 +1853,9 @@ impl ApiDriver {
                         Some(c) => format!("{c}\n\n{note}"),
                         None => note,
                     },
-                    None => content.unwrap_or_else(|| "No response content".into()),
+                    // No words (an Anthropic reply with no text block, #1807) stays empty: the
+                    // turn's end says it failed instead of saving a stand-in or a blank reply
+                    None => content.unwrap_or_default(),
                 };
                 return Ok((text, tokens, false));
             };
