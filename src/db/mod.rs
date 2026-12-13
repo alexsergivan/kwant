@@ -79,6 +79,7 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod memory_tidy;
+pub mod channel_reads;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
