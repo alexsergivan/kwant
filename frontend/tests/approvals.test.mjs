@@ -171,3 +171,33 @@ test('the needs-you pop-up names a Home Assistant lock ask in words, like its In
   // The app hands awayTitle to the arrivals tracker that feeds the pill
   assert.match(readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8'), /createArrivals\(awayTitle\)/);
 });
+
+// desk-guest-home-and-landed-empty: a front desk guest's thread never shows the bot's home, even while its
+// messages are still loading (messages = []). The host replies to the guest there, so the desk composer is all.
+test('a desk guest\'s thread loading shows the desk composer, not the bot\'s home above it', () => {
+  const home = {
+    kind: 'bot',
+    bot: { id: 'k-bell', name: 'Bell', title: 'Front desk', avatar_sprite: 'cat', covers: ['Check-in times', 'Wi-Fi'] },
+    recent: [{ id: 't-plan', title: 'Plan the week', updated_at: '2026-12-12T10:00:00Z' }],
+    onOpenRecent: () => {},
+  };
+  const props = (over) => ({
+    title: 'Bell', subtitle: 'Front desk', messages: [], streamingText: '', streamingThinking: '', isStreaming: false,
+    pendingApprovals: [], onSendMessage: () => {}, onResolveApproval: () => {}, kwants: [], teams: [], home,
+    suggestions: ['What time is check-in?', 'What is the Wi-Fi password?'], canRun: true, ...over,
+  });
+  // The same bot's own empty chat still has its home: the test's home is one that renders.
+  const own = ui.chat(props({ threadCreatedBy: 'user', threadTitle: 'New chat' }));
+  assert.match(own, /Try asking/);
+  assert.match(own, /Pick up where you left off/);
+  const guest = ui.chat(props({ threadCreatedBy: 'pocket-guest', threadTitle: 'Tom' }));
+  assert.match(guest, /data-desk-composer="loading"/, 'the desk composer is there, loading');
+  assert.doesNotMatch(guest, /Try asking/, 'no starter prompts above "Reply to Tom"');
+  assert.doesNotMatch(guest, /Pick up where you left off/, 'no recent work above "Reply to Tom"');
+  // Nor the composer's "Suggested:" row in the home's place: a host never starts a bot turn here.
+  assert.doesNotMatch(guest, /Suggested prompts|What time is check-in\?/, 'no suggested prompts either');
+  // Once the guest's first message is in, still no suggested prompts (messages <= 1 would show them).
+  const one = ui.chat(props({ threadCreatedBy: 'pocket-guest', threadTitle: 'Tom', messages: [{ id: 'm1', sender_role: 'user', sender_id: 'pl_tom', text: 'Hi, what time is breakfast?', created_at: '2026-12-13T06:00:00Z', tokens_used: 0, meta: JSON.stringify({ source: 'pocket-guest', from_customer: 'Tom', pocket_code: 'seaview', guest_id: 'pl_tom' }) }] }));
+  assert.match(one, /breakfast/);
+  assert.doesNotMatch(one, /Suggested prompts|What time is check-in\?/, 'no suggested prompts under a guest\'s message');
+});

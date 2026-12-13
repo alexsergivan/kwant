@@ -156,7 +156,7 @@ export const BudgetPausedBanner: React.FC<{ budget: BotBudget; onRaise?: (kwantI
     <section
       aria-labelledby={id}
       data-budget-banner
-      className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-warn/30 bg-warn-soft/30 px-3 py-2"
+      className="max-w-chat mx-auto mb-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-warn/30 bg-warn-soft/30 px-3 py-2"
     >
       <div className="min-w-0 flex-1 basis-56">
         <p id={id} className="flex items-center gap-2 text-meta font-medium text-warn">

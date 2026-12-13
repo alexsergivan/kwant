@@ -8,14 +8,25 @@ import { openWhatsNew } from '../whatsNewSheet';
 const PHONE_QUERY = '(max-width: 767px)';
 const UPDATED_NOTE_MS = 10000;
 
-/** The shared update state; starts the one poller on first use. */
+const users = new WeakMap<UpdateController, number>();
+
+/** The shared update state; starts the one poller on first use and stops it when the last user unmounts
+ * (the status bar lives in the page now, so a test or a phone that unmounts it mustn't leave a timer behind). */
 export function useAppUpdate(ctrl: UpdateController = appUpdateController()) {
   const model = useSyncExternalStore(ctrl.subscribe, ctrl.get, ctrl.get);
-  useEffect(() => ctrl.start(), [ctrl]);
+  useEffect(() => {
+    users.set(ctrl, (users.get(ctrl) ?? 0) + 1);
+    ctrl.start();
+    return () => {
+      const left = (users.get(ctrl) ?? 1) - 1;
+      users.set(ctrl, left);
+      if (left === 0) ctrl.stop();
+    };
+  }, [ctrl]);
   return { model, ctrl };
 }
 
-interface ViewProps {
+export interface ViewProps {
   view: BannerView;
   onUpdate: () => void;
   onDismiss: () => void;
@@ -144,9 +155,10 @@ export const AppUpdateBannerView: React.FC<ViewProps> = ({ view, onUpdate, onDis
   );
 };
 
-/** "kwant X.Y.Z is ready" across the top of the Mac app. Renders nothing off the Mac app and on
- * phone-sized screens (the update runs on the Mac, so a phone gets the kwant card in Settings only). */
-export const AppUpdateBanner: React.FC = () => {
+/** The update's state for the status bar's chip (new-look-statusbar C2 moved it there from a bar across the top of the
+ * Mac app). null off the Mac app and on phone-sized screens (the update runs on the Mac, so a phone gets the kwant
+ * card in Settings only). "Updated to" goes away by itself after a few seconds. */
+export function useUpdateView(): ViewProps | null {
   const { model, ctrl } = useAppUpdate();
   const [dismissed, setDismissed] = useState(dismissedVersion);
   const [phone, setPhone] = useState(() => !!window.matchMedia?.(PHONE_QUERY).matches);
@@ -167,17 +179,14 @@ export const AppUpdateBanner: React.FC = () => {
 
   const view = bannerView(model, dismissed);
   if (!view || phone) return null;
-  return (
-    <AppUpdateBannerView
-      key={`${view.kind}-${view.version}`}
-      view={view}
-      onUpdate={() => void ctrl.install()}
-      onWhatsNew={view.kind === 'updated' && hasWhatsNew(view.version) ? () => openWhatsNew(view.version) : undefined}
-      onDismiss={() => {
-        if (view.kind === 'updated') return ctrl.clearUpdated();
-        dismissVersion(view.version);
-        setDismissed(view.version);
-      }}
-    />
-  );
-};
+  return {
+    view,
+    onUpdate: () => void ctrl.install(),
+    onWhatsNew: view.kind === 'updated' && hasWhatsNew(view.version) ? () => openWhatsNew(view.version) : undefined,
+    onDismiss: () => {
+      if (view.kind === 'updated') return ctrl.clearUpdated();
+      dismissVersion(view.version);
+      setDismissed(view.version);
+    },
+  };
+}

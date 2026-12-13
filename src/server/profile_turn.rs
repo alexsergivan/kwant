@@ -1095,4 +1095,33 @@ mod tests {
         let o = report(EngineId::Ollama, true, EngineStatus::Ready);
         assert_eq!(readiness(&o, &profiles, &Availability::default(), now()), (true, None));
     }
+
+    #[test]
+    fn no_file_names_the_accounts_page_that_does_not_exist() {
+        // accounts-page-name-everywhere: the page is ACCOUNTS_PAGE. Messages, bot guides and docs
+        // that named it plain "Accounts" (under This space, or straight under Settings) sent people
+        // to a tab that isn't there. CHANGELOG.md keeps its history and frontend/ is out of scope;
+        // the needles are built so this file doesn't match itself
+        let gone = [format!("This space {} Accounts", '›'), format!("Settings {} Accounts", '›')];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs: Vec<std::path::PathBuf> = ["src", "docs", "tests"].iter().map(|d| root.join(d)).collect();
+        let mut found = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                for (n, line) in text.lines().enumerate() {
+                    if gone.iter().any(|g| line.contains(g.as_str())) {
+                        found.push(format!("{}:{}: {}", path.strip_prefix(root).unwrap_or(&path).display(), n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "say {ACCOUNTS_PAGE} instead:\n{}", found.join("\n"));
+    }
 }

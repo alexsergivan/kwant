@@ -57,6 +57,7 @@ const ROW_PAGES: Record<string, AppSettingsPage> = {
   auditor: 'bots',
   'automation-discovery': 'bots',
   'pocket-apps': 'bots',
+  'memory-tidy': 'bots',
   'spend-stop': 'usage',
   'claude-isolation': 'general',
 };

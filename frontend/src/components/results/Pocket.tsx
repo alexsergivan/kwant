@@ -568,8 +568,11 @@ const PhoneLink: React.FC<{ join: PocketJoinInfo; ctl: PhoneLinkCtl }> = ({ join
 };
 
 /** Where the link goes when there's none: the phone-link button on a 127.0.0.1 box, the box's line, or "not yet". */
-const NoUrl: React.FC<{ join: PocketBlock['join']; mode: PocketJoinMode; phoneLink?: PhoneLinkCtl }> = ({ join, mode, phoneLink }) =>
-  noQuick(join, mode) ? null : mode === 'anywhere' && phoneLink && join && needsPhoneLink(join) ? <PhoneLink join={join} ctl={phoneLink} /> : <NoLinkYet mode={mode} note={join?.wifi_note} />;
+const NoUrl: React.FC<{ join: PocketBlock['join']; mode: PocketJoinMode; phoneLink?: PhoneLinkCtl; when?: string }> = ({ join, mode, phoneLink, when }) =>
+  noQuick(join, mode) ? null : mode === 'anywhere' && phoneLink && join && needsPhoneLink(join) ? <PhoneLink join={join} ctl={phoneLink} /> : <NoLinkYet mode={mode} note={join?.wifi_note} when={when} />;
+
+/** no-link-yet-says-when: a quiz with no box yet gets its Wi-Fi address when it's opened (pocket_open makes the box). */
+const noBoxWhen = (b: PocketBlock): string | undefined => (b.kit === 'quiz' && !hasBox(b) ? 'when you open the quiz' : undefined);
 
 
 const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: PocketJoinMode) => void; phoneLink?: PhoneLinkCtl }> = ({ block, mode, setMode, phoneLink }) => {
@@ -635,7 +638,7 @@ const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m:
                 {copy.hint}
               </p>
             )}
-            {url ? <LinkField url={url} /> : <NoUrl join={join} mode={mode} phoneLink={phoneLink} />}
+            {url ? <LinkField url={url} /> : <NoUrl join={join} mode={mode} phoneLink={phoneLink} when={noBoxWhen(block)} />}
           </>
         )}
         {/* kg1b: the Share sheet and the guest preview; only these two buttons are added here (Iris owns the card's look). */}

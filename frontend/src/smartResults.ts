@@ -371,6 +371,13 @@ export interface SantaInfo {
     wifi_url: string | null;
     /** The box's Wi-Fi note: `this_computer_only` when it is bound to 127.0.0.1 (src/pocket/address.rs). */
     wifi_note?: string | null;
+    /**
+     * pocket-telegram (0.12.9): the t.me link that opens this pocket in Telegram, kept only beside an address that
+     * stays. Present (maybe null) only when the box sends the field; absent from older boxes.
+     */
+    telegram_url?: string | null;
+    /** Always false when present: these kits never take a quick tunnel. Rides along with `telegram_url`. */
+    quick_tunnel?: false;
   } | null;
 }
 

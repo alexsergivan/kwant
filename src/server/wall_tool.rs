@@ -196,9 +196,9 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
             e.message
         )),
     };
-    let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
+    let join = super::santa_tool::kit_join(state, &snap).await;
     super::santa_tool::remember_join(&snap.row.code, join.clone());
-    let telegram = super::santa_tool::telegram_for(state, &snap.row.code, join.as_ref()).await;
+    let telegram = super::santa_tool::telegram_of(join.as_ref());
     (made_text(&snap.row.code, &snap.row.title, &snap.spec, join.as_ref(), telegram.as_deref()), false)
 }
 

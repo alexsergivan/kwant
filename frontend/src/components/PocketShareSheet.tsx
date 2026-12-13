@@ -33,6 +33,7 @@ import {
   TELEGRAM_FAILED,
   TELEGRAM_STARTING,
   TELEGRAM_STAYS_WHY,
+  TELEGRAM_STAYS_WHY_CARD,
   TELEGRAM_WIFI_WHY,
   telegramLink,
   telegramOwnBot,
@@ -143,7 +144,7 @@ let telegramOnCache: Promise<boolean> | null = null;
 export const forgetTelegramSetting = (): void => {
   telegramOnCache = null;
 };
-function useTelegramOn(needed: boolean): boolean | null {
+export function useTelegramOn(needed: boolean): boolean | null {
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
     if (!needed) return;
@@ -209,7 +210,7 @@ const CloseX: React.FC<{ onClose: () => void; label?: string }> = ({ onClose, la
 /** Set when the person turned on join from anywhere from the box, so the row that replaces it takes the focus. */
 let focusRowNext = false;
 
-const TelegramRow: React.FC<{ href: string; ownBot: string | null; phone: boolean }> = ({ href, ownBot, phone }) => {
+export const TelegramRow: React.FC<{ href: string; ownBot: string | null; phone: boolean }> = ({ href, ownBot, phone }) => {
   const ref = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     if (!focusRowNext) return;
@@ -242,7 +243,7 @@ const TelegramRow: React.FC<{ href: string; ownBot: string | null; phone: boolea
 };
 
 /** Wi-Fi only: the one fix in place (Turn on join from anywhere), or for kits that need an address that stays, the sentence alone. */
-const TelegramBox: React.FC<{ stays: boolean; join: ShareJoin | null; error: string | null; onTurnOn: () => void; phone: boolean }> = ({ stays, join, error, onTurnOn, phone }) => {
+const TelegramBox: React.FC<{ stays: boolean; join: ShareJoin | null; error: string | null; onTurnOn: () => void; phone: boolean; why?: string }> = ({ stays, join, error, onTurnOn, phone, why }) => {
   const state = join?.tunnel?.state;
   const starting = state === 'starting';
   const failed = !stays && state === 'failed';
@@ -263,7 +264,7 @@ const TelegramBox: React.FC<{ stays: boolean; join: ShareJoin | null; error: str
               {TELEGRAM_STARTING}
             </p>
           ) : (
-            <p className={`text-zinc-300 ${phone ? 'text-ui leading-5' : 'text-meta leading-4'}`}>{stays ? TELEGRAM_STAYS_WHY : TELEGRAM_WIFI_WHY}</p>
+            <p className={`text-zinc-300 ${phone ? 'text-ui leading-5' : 'text-meta leading-4'}`}>{why ?? (stays ? TELEGRAM_STAYS_WHY : TELEGRAM_WIFI_WHY)}</p>
           )}
         </div>
         {failed ? (
@@ -318,6 +319,25 @@ export interface PocketShareSheetProps {
   phone?: boolean;
   now?: () => number;
 }
+
+/**
+ * pocket-telegram on the kit cards (trip split, Santa, Gather; spec.md "Any pocket app (kits and bot-made apps)"):
+ * the same row as the Share sheet when the box sends a Telegram link, the stays sentence when the pocket is Wi-Fi
+ * only (these kits never take a quick tunnel, so there is no button), and nothing when Open in Telegram is off or
+ * the box is older than 0.12.5 (no `telegram_url` field). `invite` is the card's own invite text for a link.
+ */
+export const KitTelegram: React.FC<{ join: ShareJoin | null | undefined; invite: (url: string) => string }> = ({ join, invite }) => {
+  const phone = usePhoneLayout();
+  const link = telegramLink(join);
+  const on = useTelegramOn(!link && !!join && 'telegram_url' in join);
+  const place = telegramPlace(join, on === true);
+  if (place === 'row' && link) {
+    const url = shareUrl(join);
+    return <TelegramRow href={telegramShareHref(link, url ? invite(url) : '', url)} ownBot={telegramOwnBot(link)} phone={phone} />;
+  }
+  if (place === 'stays') return <TelegramBox stays join={join ?? null} error={null} onTurnOn={() => undefined} phone={phone} why={TELEGRAM_STAYS_WHY_CARD} />;
+  return null;
+};
 
 export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onClose, startedAt, phone: phoneProp, now = Date.now }) => {
   const phoneMq = usePhoneLayout();

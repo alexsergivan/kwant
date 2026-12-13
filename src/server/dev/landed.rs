@@ -5,6 +5,7 @@
 use super::facts::{CiState, DevFacts};
 use super::map::cards::{self as map_cards, MapView, Proposal};
 use super::generate::{ask_json, cut_of, diff_text, fence_safe, json_object, text_field, Model, DATA_RULES};
+use crate::db::models::Kwant;
 use super::review::{author_json, one_line};
 use super::risk::{self, Inputs};
 use super::tamper;
@@ -197,10 +198,68 @@ pub(super) async fn card_with_map<M: Model>(facts: &DevFacts, review: Option<Rev
     (status, Value::Object(card), proposal)
 }
 
+/// The card's `error` when no bot here could write the text: kwant's own words, never a driver's
+/// (the full text is only in the log).
+pub const COULDNT_WRITE: &str = "No bot in this space could write this change in plain words with no tools.";
+
+/// The landed card written by the first of `writers` that can run a turn with no tools
+/// (landed-card-tries-next-writer, the way [`super::review::card_on_first_that_runs_with_map`]
+/// picks a reviewer). A writer whose engine refuses a no-tools turn hands the card to the next
+/// one, and any other writer on that engine is passed over; at most
+/// [`super::review::REVIEWER_TURNS`] writers are asked. A writer that answered or failed some other
+/// way ends it: a flaky turn is never swapped for another bot. When nobody could write it, the card
+/// fails with [`COULDNT_WRITE`] as its error (the driver's words go only to the log). Without
+/// writers the card is rules-only, with the PR title as its headline.
+///
+/// Also gives back the id of the bot whose turn made the card (`None` without writers, or when
+/// nobody could write it): the project map's update names it.
+pub(super) async fn card_on_first_that_writes_with_map<M: Model>(
+    facts: &DevFacts,
+    review: Option<Reviewed<'_>>,
+    writers: &[Kwant],
+    mut model_for: impl FnMut(&Kwant) -> M,
+    map: Option<&MapView>,
+) -> (&'static str, Value, Option<Proposal>, Option<String>) {
+    let mut asked = 0;
+    let mut refused_engines: Vec<String> = Vec::new();
+    let mut last = None;
+    for w in writers {
+        if asked == super::review::REVIEWER_TURNS {
+            break;
+        }
+        let engine = crate::router::parse_pin(&w.preferred_model).family;
+        if engine.as_ref().is_some_and(|e| refused_engines.contains(e)) {
+            continue;
+        }
+        asked += 1;
+        let mut model = model_for(w);
+        let (status, card, proposal) = card_with_map(facts, review, Some(&mut model), map).await;
+        let refused = status == FAILED && card["error"].as_str().is_some_and(super::generate::refused_card_turn);
+        if !refused {
+            return (status, card, proposal, Some(w.id.clone()));
+        }
+        tracing::warn!(writer = %w.id, "dev: the writer couldn't write the landed card with no tools: {}", card["error"].as_str().unwrap_or(""));
+        if let Some(e) = engine {
+            refused_engines.push(e);
+        }
+        last = Some((status, card));
+    }
+    match last {
+        Some((status, mut card)) => {
+            card["error"] = json!(COULDNT_WRITE);
+            (status, card, None, None)
+        }
+        None => {
+            let (status, card, proposal) = card_with_map::<M>(facts, review, None, map).await;
+            (status, card, proposal, None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::facts::Check;
-    use super::super::generate::stub::Stub;
+    use super::super::generate::stub::{bot, Stub};
     use super::*;
 
     pub(crate) fn fixture(n: u32) -> DevFacts {
@@ -371,5 +430,126 @@ mod tests {
         let (status, c) = card(&f, None, Some(&mut m)).await;
         assert_eq!(status, FAILED);
         assert!(c["error"].as_str().unwrap().contains("`area` is missing"));
+    }
+
+    // landed-card-tries-next-writer: a writer whose engine can't run a turn with no tools hands the
+    // card to the next bot, like a review does (review-runs-elsewhere A2)
+
+    /// The ways a driver turns a no-tools turn down (as turn_once passes them on).
+    const GROK_STOPPED: &str = "this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply";
+    const GEMINI_REFUSED: &str = "this turn must run with no tools, and kwnt can't switch off the gemini CLI's own tools, so it didn't run it";
+    const WRITTEN: &str = r#"{"area": "Chat", "headline": "A reaction reaches the bot once", "for_you": "Your thumbs-up is heard once.", "under_hood": "A told column."}"#;
+
+    /// A stub per writer, answering from `replies` by bot id; `asked` lists who got a model.
+    fn stubs<'a>(replies: Vec<(&'static str, Vec<Result<String, String>>)>, asked: &'a std::cell::RefCell<Vec<String>>) -> impl FnMut(&Kwant) -> Stub + 'a {
+        let mut replies: std::collections::HashMap<String, Vec<Result<String, String>>> = replies.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        move |w: &Kwant| {
+            asked.borrow_mut().push(w.id.clone());
+            let mut m = Stub::new(replies.remove(&w.id).unwrap_or_default());
+            m.bot = w.clone();
+            m
+        }
+    }
+
+    fn no_driver_text(c: &Value) {
+        let text = c.to_string();
+        for raw in ["honeycomb", "kwnt stopped", "dropped its reply", "can't switch off", "grok CLI", "gemini CLI", "run with no tools,", "wasn't run"] {
+            assert!(!text.contains(raw), "no driver text ({raw}) on the card: {c}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_writer_that_cant_write_with_no_tools_hands_the_card_to_the_next_bot() {
+        let f = fixture(303);
+        let writers = [bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex")];
+        let asked = std::cell::RefCell::new(Vec::new());
+        // Iris would answer a second ask: a refusal is never asked again on the same bot
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into()), Ok(WRITTEN.into())]), ("kw_demo_rigel", vec![Ok(WRITTEN.into())])], &asked);
+        let (status, c, _, writer) = card_on_first_that_writes_with_map(&f, None, &writers, model_for, None).await;
+        assert_eq!(status, READY, "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"]);
+        assert_eq!(c["headline"], "A reaction reaches the bot once");
+        assert_eq!(c["area"], "Chat");
+        assert!(c.get("error").is_none(), "{c}");
+        // The bot whose turn wrote the card (the project map's update names it)
+        assert_eq!(writer.as_deref(), Some("kw_demo_rigel"));
+        no_driver_text(&c);
+    }
+
+    #[tokio::test]
+    async fn when_no_writer_can_write_the_card_says_so_in_kwants_words() {
+        let f = fixture(303);
+        let writers = [bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_juno", "Juno", "auto"), bot("kw_demo_lin", "Lin", "gemini")];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(
+            vec![
+                ("kw_demo_iris", vec![Err(GROK_STOPPED.into())]),
+                ("kw_demo_rigel", vec![Err(GEMINI_REFUSED.into())]),
+                ("kw_demo_juno", vec![Err(GEMINI_REFUSED.into())]),
+                ("kw_demo_lin", vec![Err(GEMINI_REFUSED.into())]),
+            ],
+            &asked,
+        );
+        let (status, c, proposal, writer) = card_on_first_that_writes_with_map(&f, None, &writers, model_for, None).await;
+        assert_eq!(status, FAILED);
+        // At most as many writers as a review tries reviewers
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel", "kw_demo_juno"]);
+        assert_eq!(super::super::review::REVIEWER_TURNS, 3);
+        assert_eq!(c["error"], COULDNT_WRITE);
+        no_driver_text(&c);
+        // The rules still ran, and the headline falls back to the PR title
+        assert_eq!(c["headline"], one_line(&f.title));
+        assert!(c["risk"]["level"].is_string(), "{c}");
+        assert_eq!((proposal, writer), (None, None));
+    }
+
+    #[tokio::test]
+    async fn another_writer_on_an_engine_that_refused_is_skipped() {
+        let f = fixture(303);
+        let writers = [bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_gem", "Gem", "grok/grok-4"), bot("kw_demo_rigel", "Rigel", "codex")];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Ok(WRITTEN.into())])], &asked);
+        let (status, c, _, writer) = card_on_first_that_writes_with_map(&f, None, &writers, model_for, None).await;
+        assert_eq!((status, writer.as_deref()), (READY, Some("kw_demo_rigel")), "{c}");
+        assert_eq!(*asked.borrow(), ["kw_demo_iris", "kw_demo_rigel"], "Gem's engine already refused");
+    }
+
+    #[tokio::test]
+    async fn a_writer_that_errored_is_not_swapped_for_another() {
+        // A flaky turn isn't a refusal: the card fails with its reason as before
+        let f = fixture(303);
+        let writers = [bot("kw_demo_rigel", "Rigel", "codex"), bot("kw_demo_iris", "Iris", "grok")];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let model_for = stubs(vec![("kw_demo_rigel", vec![Err("engine down".into()), Err("engine down".into())])], &asked);
+        let (status, c, _, writer) = card_on_first_that_writes_with_map(&f, None, &writers, model_for, None).await;
+        assert_eq!(status, FAILED);
+        assert_eq!(*asked.borrow(), ["kw_demo_rigel"]);
+        assert!(c["error"].as_str().unwrap().starts_with("Rigel couldn't write the card's text twice in a row"), "{c}");
+        assert_eq!(writer.as_deref(), Some("kw_demo_rigel"));
+    }
+
+    #[tokio::test]
+    async fn with_no_writer_the_title_stands_in_as_before() {
+        let f = fixture(301);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (status, c, proposal, writer) = card_on_first_that_writes_with_map(&f, None, &[], stubs(vec![], &asked), None).await;
+        assert_eq!(status, READY);
+        assert_eq!(c["headline"], f.title);
+        assert!(asked.borrow().is_empty());
+        assert_eq!((proposal, writer), (None, None));
+    }
+
+    #[tokio::test]
+    async fn the_map_proposal_comes_from_the_writer_that_answered() {
+        let f = fixture(290);
+        let view = crate::server::dev::map::cards::tests::view();
+        let writers = [bot("kw_demo_iris", "Iris", "grok"), bot("kw_demo_rigel", "Rigel", "codex")];
+        let asked = std::cell::RefCell::new(Vec::new());
+        let reply = r#"{"area": "Risk", "headline": "Risk caps post to GitHub", "for_you": "Nothing to do.", "under_hood": "Adds a GitHub call.",
+            "map": {"added_edges": [{"from": "risk", "to": "gh", "label": "notes", "kind": "calls"}]}}"#;
+        let model_for = stubs(vec![("kw_demo_iris", vec![Err(GROK_STOPPED.into())]), ("kw_demo_rigel", vec![Ok(reply.into())])], &asked);
+        let (status, c, proposal, writer) = card_on_first_that_writes_with_map(&f, None, &writers, model_for, Some(&view)).await;
+        assert_eq!((status, writer.as_deref()), (READY, Some("kw_demo_rigel")), "{c}");
+        assert_eq!(proposal.unwrap().added_edges[0].label.as_deref(), Some("notes"));
     }
 }

@@ -79,8 +79,8 @@ pub fn cli_install_fix(engine: Engine, p: Platform) -> &'static str {
         (Engine::Codex, Platform::Mac) => "kwnt setup --clis codex   (or: brew install --cask codex, or npm install -g @openai/codex)",
         (Engine::Codex, _) => "kwnt setup --clis codex   (or: npm install -g @openai/codex; needs Node.js 18+)",
         (Engine::Grok, _) => "kwnt setup --clis grok   (or: curl -fsSL https://x.ai/cli/install.sh | bash)",
-        (Engine::Custom, _) => "Add a Custom API account in the app: Settings › This space › Accounts",
-        (Engine::Mistral, _) => "Add a Mistral API key in the app: Settings › This space › Accounts (or set MISTRAL_API_KEY)",
+        (Engine::Custom, _) => "Add a Custom API account in the app: Settings › This space › Apps & accounts",
+        (Engine::Mistral, _) => "Add a Mistral API key in the app: Settings › This space › Apps & accounts (or set MISTRAL_API_KEY)",
     }
 }
 
@@ -96,7 +96,7 @@ pub fn cli_sign_in_fix(engine: Engine, p: Platform) -> String {
         Platform::Docker => format!("docker compose exec kwnt {cmd}"),
         _ => cmd.to_string(),
     };
-    format!("{run}   (or set {key}, or use Sign in / an API key in the app: Settings › This space › Accounts)")
+    format!("{run}   (or set {key}, or use Sign in / an API key in the app: {})", crate::server::profile_turn::ACCOUNTS_PAGE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,7 +281,7 @@ pub fn checks(f: &Facts, p: Platform) -> Vec<Check> {
             "AI account",
             Status::Warn,
             "no CLI is signed in here (API keys added in the app aren't checked by doctor)",
-            Some("Sign one CLI in (see above) or add an API key in the app: Settings › This space › Accounts".into()),
+            Some("Sign one CLI in (see above) or add an API key in the app: Settings › This space › Apps & accounts".into()),
         ));
     }
 

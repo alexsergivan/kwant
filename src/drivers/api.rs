@@ -104,8 +104,9 @@ async fn api_model_name(
         Some(m) => Ok(m.id),
         None if engine == super::engines::EngineId::AnthropicApi => Ok(DEFAULT_CLAUDE_MODEL.into()),
         None => Err(format!(
-            "Couldn't find a model to run on the {}: its model list didn't load. Check the key in Settings › This space › Accounts.",
-            engine.name()
+            "Couldn't find a model to run on the {}: its model list didn't load. Check the key in {}.",
+            engine.name(),
+            crate::server::profile_turn::ACCOUNTS_PAGE
         )),
     }
 }
@@ -2028,7 +2029,7 @@ impl Driver for ApiDriver {
             let effort = effort_owned.as_str();
             if custom && input.model.is_none() {
                 return Err(DriverError::Execution(
-                    "This Custom API account has no model to run: enter a model id for it under Settings › This space › Accounts, or pin one on the bot (\"custom:<model>\").".into(),
+                    "This Custom API account has no model to run: enter a model id for it under Settings › This space › Apps & accounts, or pin one on the bot (\"custom:<model>\").".into(),
                 ));
             }
             let model = match api_model_name(target_model, input.model.as_deref(), &url, api_key.as_deref(), effort).await {
