@@ -654,6 +654,22 @@ mod tests {
     }
 
     #[test]
+    fn own_saved_data_reads_inside() {
+        // watchdog-own-reads-inside: the bot's own notes and tasks are not outside text
+        assert!(!reads_outside("mcp__kwnt__memory_search"));
+        assert!(!reads_outside("mcp__kwnt__task_list"));
+        assert!(!reads_outside("mcp__kwnt_tools__memory_search"));
+        assert!(!reads_outside("mcp__kwnt__memory_add"));
+        // kwnt's own tools that return a page, a file or past chats stay outside
+        assert!(reads_outside("mcp__kwnt_tools__browser_read"));
+        assert!(reads_outside("mcp__kwnt__read_attachment"));
+        assert!(reads_outside("mcp__kwnt__search_history"));
+        // a connection's tool with the same name stays outside
+        assert!(reads_outside("mcp__github__memory_search"));
+        assert!(reads_outside("memory_search"));
+    }
+
+    #[test]
     fn window_marks_cuts() {
         let t = "a".repeat(50) + "X" + &"b".repeat(50);
         let w = window(&t, 50, 20);
