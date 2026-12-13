@@ -57,8 +57,10 @@ export interface PanelProps {
  */
 export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, toggleRef, focusRequest = 0, onTouch, closing = false, chatHidden, onChatHidden, bottomRoom = 0, children }) => {
   const winW = useWindowWidth();
-  const [saved, setSaved] = useState(() => savedPanelWidth(space));
-  useEffect(() => setSaved(savedPanelWidth(space)), [space]);
+  const [saved, setSaved] = useState(() => savedPanelWidth(space, typeof window !== 'undefined' ? window.innerWidth : undefined));
+  useEffect(() => setSaved(savedPanelWidth(space, window.innerWidth)), [space]);
+  // new-look-layers 1b: from 640 to 1023 the Panel is a floating sheet over main, 360 wide, with no resize handle.
+  const sheet = winW < 1024;
   const width = clampPanelWidth(saved, winW);
   const max = panelMax(winW);
   const [drag, setDrag] = useState<{ x0: number; w0: number } | null>(null);
@@ -157,13 +159,14 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
       data-pane-closing={closing || undefined}
       aria-label="Panel"
       onKeyDown={onKeyDown}
-      style={enlarged ? undefined : { width }}
+      data-panel-sheet={sheet && !enlarged ? '' : undefined}
+      style={enlarged || sheet ? undefined : { width }}
       className={`${
         // new-look-layers 1a: Hide chat covers the main sheet but stops above its status bar (--kw-tail-h, ChatView).
-        enlarged ? 'absolute inset-0 bottom-[var(--kw-tail-h,0px)] z-30' : 'relative shrink-0 h-full'
-      } kw-pane flex flex-col animate-in slide-in-from-right duration-200 transition-[transform,opacity] ease-out motion-reduce:transition-none motion-reduce:animate-none ${closing ? 'translate-x-4 opacity-0' : ''}`}
+        enlarged ? 'absolute inset-0 bottom-[var(--kw-tail-h,0px)] z-30 kw-pane' : sheet ? 'pnl-sheet absolute z-30 overflow-hidden' : 'relative shrink-0 h-full kw-pane'
+      } flex flex-col animate-in slide-in-from-right duration-200 transition-[transform,opacity] ease-out motion-reduce:transition-none motion-reduce:animate-none ${closing ? 'translate-x-4 opacity-0' : ''}`}
     >
-      {!enlarged && (
+      {!enlarged && !sheet && (
         <div
           role="separator"
           aria-orientation="vertical"

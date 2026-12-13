@@ -180,6 +180,10 @@ export interface SidebarProps {
   /** Phones show one tab at a time, full width. */
   section?: SidebarSection;
   phone?: boolean;
+  /** new-look-layers 1b: shown as the floating drawer over main (768 to 1279 with the sidebar folded): 248 wide, solid, no resize. */
+  drawer?: boolean;
+  /** The drawer's id, for Show sidebar's aria-controls. */
+  drawerId?: string;
   kwants: Kwant[];
   channels: Channel[];
   teams: Team[];
@@ -355,6 +359,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   phoneBody,
   section = 'all',
   phone = false,
+  drawer = false,
+  drawerId,
   guideId = null,
   pipPad = false,
   nook,
@@ -1166,10 +1172,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ref={asideRef}
       aria-label={`${space.name} chats and bots`}
       data-kw-sidebar
-      style={phone ? undefined : { width }}
-      className={`${phone ? 'w-full flex-1 min-h-0 bg-surface-side' : 'kw-pane-side relative h-full'} flex flex-col select-none flex-shrink-0`}
+      id={drawer ? drawerId : undefined}
+      data-sidebar-drawer={drawer ? '' : undefined}
+      style={phone || drawer ? undefined : { width }}
+      className={`${
+        phone ? 'w-full flex-1 min-h-0 bg-surface-side' : drawer ? 'drawer-float absolute z-40 w-[248px]' : 'kw-pane-side relative h-full'
+      } flex flex-col select-none flex-shrink-0`}
     >
-      {!phone && (
+      {!phone && !drawer && (
         <div
           role="separator"
           aria-orientation="vertical"

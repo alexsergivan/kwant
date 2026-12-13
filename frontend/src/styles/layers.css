@@ -39,3 +39,34 @@
 .group:hover .kw-gap-grip { background: var(--kw-muted); }
 .group:focus-visible .kw-gap-grip,
 .kw-gap-grip[data-drag] { background: var(--kw-accent); }
+
+/* new-look-layers 1b (direction.md "1024 px and 390 px behaviour", rule 14). From 768 to 1279 the sidebar can fold;
+   Show sidebar then opens it as a drawer over main: 248 wide, inset by the gap at top, left and bottom, radius 16,
+   --kw-sh-float, no scrim, and always solid --kw-panel (no blur in either blur setting). */
+.drawer-float {
+  top: var(--kw-shell-gap);
+  left: var(--kw-shell-gap);
+  bottom: var(--kw-shell-gap);
+  background: var(--kw-panel);
+  border-radius: var(--kw-shell-radius);
+  box-shadow: var(--kw-sh-float);
+  overflow: hidden;
+}
+/* 640 to 1023: the Panel is a floating sheet over main, 360 wide, inset by the gap at the right. Glass with blur on,
+   solid --kw-panel with blur off. Main keeps its full width, so the composer and status bar don't move. */
+.pnl-sheet {
+  top: var(--kw-shell-gap);
+  right: var(--kw-shell-gap);
+  bottom: var(--kw-shell-gap);
+  width: min(360px, calc(100% - 2 * var(--kw-shell-gap)));
+  background: var(--kw-glass);
+  -webkit-backdrop-filter: var(--kw-glass-backdrop);
+  backdrop-filter: var(--kw-glass-backdrop);
+  border-radius: var(--kw-shell-radius);
+  box-shadow: var(--kw-sh-float);
+}
+[data-blur="off"] .pnl-sheet { background: var(--kw-panel); }
+@media (max-width: 767px) {
+  /* 640 to 767 has no shell gap: keep the sheet off the edges by 8 px and round it like a sheet. */
+  .pnl-sheet { top: 8px; right: 8px; bottom: 8px; border-radius: 16px; }
+}

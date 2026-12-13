@@ -330,6 +330,8 @@ export interface ChatViewProps {
   spaceName?: string;
   /** Phones: back to the list. */
   onBack?: () => void;
+  /** new-look-layers 1b: Show sidebar, the header's first button while the sidebar is folded (768 to 1279). */
+  headerLead?: React.ReactNode;
   messages: ChatMessage[];
   /**
    * The open chat's streaming reply (14b): only the live reply's body subscribes to it, so a token never
@@ -757,6 +759,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   subtitle,
   spaceName,
   onBack,
+  headerLead,
   messages,
   stream: streamProp,
   streamingText: streamingTextProp = '',
@@ -3610,6 +3613,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         data-chat-header
         className={`${chatHidden ? 'hidden ' : ''}${kbd ? 'h-12' : 'h-14'} relative z-20 shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
       >
+        {!onBack && headerLead}
         {onBack && (
           <button
             type="button"
