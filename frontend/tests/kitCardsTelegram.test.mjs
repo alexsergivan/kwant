@@ -215,3 +215,47 @@ test('Gather: the row and the stays sentence, and "this computer" in the Wi-Fi l
   assert.match(v2.host.textContent, /Members on the same Wi-Fi as this computer can answer/);
   assert.doesNotMatch(v.host.textContent + v2.host.textContent, /\bMac\b/);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// pocket-whatsapp: Send in WhatsApp under Send in Telegram on the kit cards
+
+const waRow = (v) => v.host.querySelector('[data-whatsapp-row]');
+const waText = (a) => new URL(a.getAttribute('href')).searchParams.get('text');
+
+test('kit cards: Send in WhatsApp under the Telegram row with the card invite and its from-anywhere link', async () => {
+  const { results, read } = splitCard(tgJoin('lisbon'));
+  box({ read });
+  const v = await render('Your Lisbon trip is open.', results, 'm-split-wa');
+  const a = waRow(v);
+  assert.ok(a);
+  assert.ok(new URL(a.getAttribute('href')).href.startsWith('https://wa.me/?text='));
+  const t = waText(a);
+  assert.ok(t.endsWith(FUN('lisbon')), 'the from-anywhere link, whole');
+  assert.ok(!t.includes('172.18.0.3'), 'never the Wi-Fi link');
+  assert.ok(t.length <= 300);
+  assert.ok(row(v).compareDocumentPosition(a) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'under Send in Telegram');
+  assert.equal(v.host.querySelectorAll('.kw-btn-primary').length, 1, 'Copy invite stays the one primary');
+
+  box();
+  const f = santaCard(tgJoin('sn4tq9'));
+  const s = await render(f.reply, f.results, 'm-santa-wa');
+  assert.ok(waText(waRow(s)).endsWith(FUN('sn4tq9')));
+  const gf = gatherCard(tgJoin('g4th3r'));
+  const gv = await render(gf.reply, gf.results, 'm-gather-wa');
+  const gt = waText(waRow(gv));
+  assert.ok(gt.endsWith(FUN('g4th3r')), 'Gather: the default invite carries the link');
+  assert.match(gt, /^Join /);
+});
+
+test('kit cards: Wi-Fi only, Telegram off or an older box: no WhatsApp row and no WhatsApp words', async () => {
+  for (const [name, join, telegram] of [['wifi', wifiJoin('lisbon'), 'on'], ['off', wifiJoin('lisbon'), 'off'], ['older box', oldJoin('lisbon'), 'on']]) {
+    const { results, read } = splitCard(join);
+    box({ telegram, read });
+    const v = await render('Your Lisbon trip is open.', results, `m-split-wa-${name}`);
+    assert.equal(waRow(v), null, `${name}: no row`);
+    assert.doesNotMatch(v.host.textContent, /WhatsApp/, `${name}: no words`);
+    v.done();
+    mounted.delete(v);
+    m.forgetTelegramSetting();
+  }
+});
