@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Hand, RotateCcw, X } from 'lucide-react';
 import { MissionError, factsApi, newIdempotencyKey } from '../missions';
 import { factConflictText, type Fact } from '../truthLedger';
-import { FACT_OUTCOME_TEXT, FACT_STATUS, PROPOSED_FACT_SUB, factActionError, proposedFactLead, type FactOutcome } from '../proposedFacts';
+import { FACT_OUTCOME_TEXT, FACT_STATUS, factActionError, proposedFactLead, proposedFactSub, type FactOutcome } from '../proposedFacts';
 import { ModernAvatar } from './ModernAvatar';
 import { buttonClass } from './Button';
 
@@ -118,7 +118,7 @@ export const ProposedFactsNeedYou: React.FC<{
                   </p>
                   {!done && (
                     <p className="mt-0.5 text-meta text-zinc-400" data-needs-fact-sub>
-                      {PROPOSED_FACT_SUB}
+                      {proposedFactSub(f.scope)}
                     </p>
                   )}
                   {fail && !done && (

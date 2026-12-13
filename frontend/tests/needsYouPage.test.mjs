@@ -225,7 +225,7 @@ test('the facts row: author face, name line, "Fact to confirm", the fact, the su
   assert.match(line.textContent, /Shop open Tue–Sat 7:00–15:00$/);
   assert.match(line.querySelector('.sr-only').textContent, /ShopHelper wants everyone to know/, 'screen readers still hear who and for whom');
   const sub = row.querySelector('[data-needs-fact-sub]');
-  assert.equal(sub.textContent, 'Your other bots will use it after you confirm');
+  assert.equal(sub.textContent, 'For everyone · Your other bots will use it after you confirm');
   assert.doesNotMatch(sub.className, /text-warn/, 'warn once');
   const actions = row.querySelector('[data-needs-fact-actions]');
   assert.match(actions.className, /justify-start/);

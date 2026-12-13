@@ -51,7 +51,9 @@ test('the row’s words per scope, and the subline', () => {
   assert.equal(b.proposedFactLine(fact({ scope: 'team' }), names), 'ShopHelper wants your team to know: Shop open Tue–Sat 7:00–15:00');
   assert.equal(b.proposedFactLead(fact({ author_kwant_id: 'gone' }), names), 'A bot wants everyone to know');
   assert.equal(b.proposedFactLead(fact({ author_kwant_id: null }), names), 'A bot wants everyone to know');
-  assert.equal(b.PROPOSED_FACT_SUB, 'Your other bots will use it after you confirm');
+  // fact-scope-and-tile-name (Rigel S1): the visible sub line says who the fact is for
+  assert.equal(b.proposedFactSub('team'), 'For your team · Your other bots will use it after you confirm');
+  assert.equal(b.proposedFactSub('space'), 'For everyone · Your other bots will use it after you confirm');
   assert.equal(b.FACT_OUTCOME_TEXT.accepted, 'Confirmed');
   assert.equal(b.FACT_OUTCOME_TEXT.rejected, 'Marked not true');
   assert.equal(b.factActionError('accepted', 'Network down.'), 'Couldn’t confirm it: Network down.');
@@ -82,7 +84,7 @@ test('Confirm calls accept with an idempotency key, settles to “Confirmed”, 
   const row = m.host.querySelector('[data-needs-fact="f1"]');
   assert.ok(m.host.querySelector('section[data-needs-you]'), 'counts as Needs you while open');
   assert.match(row.querySelector('[data-needs-fact-line]').textContent, /^ShopHelper wants everyone to know: Shop open Tue–Sat 7:00–15:00$/);
-  assert.equal(row.querySelector('[data-needs-fact-sub]').textContent, 'Your other bots will use it after you confirm');
+  assert.equal(row.querySelector('[data-needs-fact-sub]').textContent, 'For everyone · Your other bots will use it after you confirm');
   await click(row.querySelector('[data-fact-confirm]'));
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1], 'f1');
@@ -117,6 +119,17 @@ test('while saving, the button keeps keyboard focus (aria-disabled, not disabled
   assert.deepEqual(calls, ['f1'], 'a press while saving is ignored');
   release();
   await settle();
+  m.done();
+});
+
+test('the visible sub line says who the fact is for; the sr-only lead stays', async () => {
+  const m = await mount({ facts: [fact({ id: 't1', scope: 'team' }), fact({ id: 's1', scope: 'space', created_at: '2026-11-29T11:00:00Z' })], names });
+  const team = m.host.querySelector('[data-needs-fact="t1"]');
+  const space = m.host.querySelector('[data-needs-fact="s1"]');
+  assert.match(team.querySelector('[data-needs-fact-sub]').textContent, /^For your team · /);
+  assert.match(space.querySelector('[data-needs-fact-sub]').textContent, /^For everyone · /);
+  assert.equal(team.querySelector('[data-needs-fact-line] .sr-only').textContent, 'ShopHelper wants your team to know: ');
+  assert.equal(space.querySelector('[data-needs-fact-line] .sr-only').textContent, 'ShopHelper wants everyone to know: ');
   m.done();
 });
 
