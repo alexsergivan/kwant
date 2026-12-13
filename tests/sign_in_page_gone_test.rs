@@ -289,6 +289,19 @@ async fn closed_line(env: &Env, chat: &str, step: &str) -> Option<(String, Value
     })
 }
 
+/// Waits up to 10 s for [`closed_line`]. kwnt saves the step's new status first and writes the
+/// line after it (`close_with`, then `say_closed`, off the live view's path), so a test that saw the
+/// status change can read the chat before the line is there.
+async fn waits_for_closed_line(env: &Env, chat: &str, step: &str) -> Option<(String, Value)> {
+    for _ in 0..100 {
+        if let Some(line) = closed_line(env, chat, step).await {
+            return Some(line);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    closed_line(env, chat, step).await
+}
+
 async fn waits_for_prompt(bot: &str, contains: &str) -> String {
     for _ in 0..300 {
         let prompt = read(bot, "prompt");
@@ -329,7 +342,8 @@ async fn signing_in_and_handing_back_closes_the_ask_and_its_same_site_siblings()
     let s = closed(&env, &step.id).await;
     assert_eq!(s.status, "resolved_auto", "{s:?}");
     assert_eq!(s.closed_reason.as_deref(), Some("The sign-in page is gone in Ben's browser"));
-    let (text, meta) = closed_line(&env, &bot, &step.id).await.expect("a line in Ben's chat says why");
+    // the line comes after the status, and the card is updated before the line: wait for the line
+    let (text, meta) = waits_for_closed_line(&env, &bot, &step.id).await.expect("a line in Ben's chat says why");
     assert_eq!(text, "The sign-in page is gone in Ben's browser");
     assert_eq!((meta["status"].as_str(), meta["closed_reason"].as_str()), (Some("resolved_auto"), Some(text.as_str())));
     // the card says it too
