@@ -324,6 +324,57 @@ test('money: the split_add form sends text, ids and the guest as payer; a refusa
   assert.match(under[1], /^This app counts money in EUR only/);
 });
 
+// made-money-form-client-id: one client_id per cost draft, kept across failed sends, so the box adds a resent cost once.
+test('money: a resent cost keeps its client_id; a new cost after a success gets a new one', async () => {
+  const v = viewOf('', 'money-empty');
+  const sent = [];
+  const replies = ["Couldn't reach the app. Check your connection and try again.", 'amount: write the amount like 12.50.', null, null];
+  const ui = m.newUi(() => {});
+  const c = { v, surface: 'phone', send: async (name, body) => (sent.push({ name, body }), replies.shift()), ui, now: Date.now(), skew: 0 };
+  const submit = () => {
+    const root = document.createElement('div');
+    root.append(...m.drawBlocks(c));
+    root.querySelector('form').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  };
+  ui.drafts.set('b0-amount', '12.50');
+  ui.drafts.set('b0-split', 'g1,g2');
+  submit();
+  await settle();
+  const first = sent[0].body.client_id;
+  assert.equal(typeof first, 'string', 'a split_add sends a client_id');
+  assert.ok(first.length >= 1 && first.length <= 40, 'it fits CLIENT_ID_MAX');
+  // A network error, then a refusal for a field: neither added the cost, so both resends carry the same id.
+  submit();
+  await settle();
+  assert.equal(sent[1].body.client_id, first, 'a resend after a failed send keeps the same client_id');
+  submit();
+  await settle();
+  assert.equal(sent[2].body.client_id, first, 'a resend after a field refusal keeps it too');
+  assert.equal(ui.drafts.get('b0-amount'), undefined, 'the success cleared the draft');
+  ui.drafts.set('b0-amount', '4.00');
+  ui.drafts.set('b0-split', 'g1');
+  submit();
+  await settle();
+  assert.equal(typeof sent[3].body.client_id, 'string');
+  assert.notEqual(sent[3].body.client_id, first, 'the next cost gets a new client_id');
+  assert.equal(sent[3].body.paid_by, 'g1');
+});
+
+test('money: the fake box adds a cost once per client_id and guest', () => {
+  const box = new MadeBox('made-money-empty');
+  const coll = box.spec.actions.split.collection;
+  const cost = { amount: '12.50', split: ['g1', 'g2'], paid_by: 'g1', client_id: 'c1abc' };
+  assert.equal(box.act('split_add', cost, false).status, 200);
+  const again = box.act('split_add', cost, false);
+  assert.equal(again.status, 200, 'a resend is fine');
+  assert.equal(box.rows[coll].length, 1, 'and adds nothing');
+  box.me = 'g2';
+  assert.equal(box.act('split_add', { ...cost, paid_by: 'g2' }, false).status, 200);
+  assert.equal(box.rows[coll].length, 2, "another guest's same id is their own cost");
+  assert.equal(box.act('split_add', { ...cost, client_id: undefined }, false).status, 200);
+  assert.equal(box.rows[coll].length, 3, 'no client_id is a plain add');
+});
+
 test('money: the box refuses "$5" in a EUR app with a line for the amount', () => {
   const box = new MadeBox('made-money-empty');
   const r = box.act('split_add', { amount: '$5', split: ['g1'], paid_by: 'g1' }, false);
