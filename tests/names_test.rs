@@ -69,6 +69,11 @@ async fn setup() -> (Router, tempfile::TempDir) {
     (create_router(state), tmp)
 }
 
+/// The database file itself, to plant a row saved before a rule existed.
+async fn raw_db(tmp: &tempfile::TempDir) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect(&format!("sqlite://{}", tmp.path().join("data").join("kwnt.db").display())).await.unwrap()
+}
+
 fn bot(name: &str) -> Value {
     json!({
         "name": name,
@@ -229,4 +234,76 @@ async fn a_bot_name_may_have_spaces_and_its_handle_must_be_free() {
 
     let b = new_space(app, "Side").await;
     new_bot(app, &b, "ShopHelper").await;
+}
+
+/// names-and-handles (#1806): one 40-character limit for bot, team and channel names. Over it is a
+/// 400 with a plain message on create, and on rename only when the name changes, so a longer
+/// name saved before the limit keeps working.
+#[tokio::test]
+async fn names_are_at_most_40_characters_and_old_long_names_keep_working() {
+    let (app, _tmp) = setup().await;
+    let app = &app;
+    let forty = "a".repeat(40);
+    let long = "b".repeat(41);
+    // 41 counts characters, not bytes: 40 emoji-free accented letters are fine
+    let accents = "é".repeat(40);
+
+    let (s, text) = refused(app, "POST", "/api/kwants", bot(&long)).await;
+    assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a bot name is at most 40 characters"));
+    new_bot(app, "spc_default", &forty).await;
+    new_bot(app, "spc_default", &accents).await;
+
+    let lead = new_bot(app, "spc_default", "Lead").await;
+    let (s, text) = refused(app, "POST", "/api/teams", team(&long, &lead)).await;
+    assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a team name is at most 40 characters"));
+    let t = ok(app, "POST", "/api/teams", Some(team(&forty, &lead))).await;
+    let team_id = t["id"].as_str().unwrap().to_string();
+
+    let channel = |name: &str| json!({"name": name, "lead_kwant_id": lead, "member_kwants": [lead], "routing_mode": "auto"});
+    let (s, text) = refused(app, "POST", "/api/channels", channel(&long)).await;
+    assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a channel name is at most 40 characters"));
+    ok(app, "POST", "/api/channels", Some(channel(&"c".repeat(40)))).await;
+
+    // A bot and a team saved with a longer name before the limit: an edit that keeps the name is
+    // fine, a rename to another long name is not, and a rename to a short one is
+    let db = raw_db(&_tmp).await;
+    let old_bot = new_bot(app, "spc_default", "Shorty").await;
+    sqlx::query("UPDATE kwants SET name = ? WHERE id = ?").bind(&long).bind(&old_bot).execute(&db).await.unwrap();
+    sqlx::query("UPDATE teams SET name = ? WHERE id = ?").bind(&long).bind(&team_id).execute(&db).await.unwrap();
+    let kept = ok(app, "PUT", &format!("/api/kwants/{old_bot}"), Some(bot(&long))).await;
+    assert_eq!(kept["name"], long.as_str());
+    let (s, text) = refused(app, "PUT", &format!("/api/kwants/{old_bot}"), bot(&format!("{long}x"))).await;
+    assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a bot name is at most 40 characters"));
+    ok(app, "PUT", &format!("/api/kwants/{old_bot}"), Some(bot("Shorty"))).await;
+
+    let kept = ok(app, "PUT", &format!("/api/teams/{team_id}"), Some(team(&long, &lead))).await;
+    assert_eq!(kept["name"], long.as_str());
+    let (s, text) = refused(app, "PUT", &format!("/api/teams/{team_id}"), team(&format!("{long}x"), &lead)).await;
+    assert_eq!((s, text.as_str()), (StatusCode::BAD_REQUEST, "a team name is at most 40 characters"));
+}
+
+/// names-and-handles (#1806): handles are ASCII letters and digits; a bot keeps answering to its
+/// old handle, and a new bot can take neither another's handle nor its old one.
+#[tokio::test]
+async fn an_old_handle_still_counts_for_clashes() {
+    let (app, _tmp) = setup().await;
+    let app = &app;
+    let ops = ok(app, "POST", "/api/kwants", Some(bot("Customer Success & Ops 🚀"))).await;
+    assert_eq!(kwnt::router::tags::mention_handle(ops["name"].as_str().unwrap()), "CustomerSuccessOps");
+    let (s, text) = refused(app, "POST", "/api/kwants", bot("Customer Success Ops")).await;
+    assert_eq!((s, text.as_str()), (StatusCode::CONFLICT, "another bot in this space already answers to @CustomerSuccessOps"));
+
+    new_bot(app, "spc_default", "Ann-Marie").await;
+    let (s, text) = refused(app, "POST", "/api/kwants", bot("AnnMarie")).await;
+    assert_eq!((s, text.as_str()), (StatusCode::CONFLICT, "another bot in this space already answers to @AnnMarie"));
+    let (s, text) = refused(app, "POST", "/api/kwants", bot("Ann Marie")).await;
+    assert_eq!((s, text.as_str()), (StatusCode::CONFLICT, "another bot in this space already answers to @AnnMarie"));
+
+    // Two bots saved before whose handles now meet can both still be edited under their names
+    let a = new_bot(app, "spc_default", "R2D2").await;
+    let b = new_bot(app, "spc_default", "Droid").await;
+    let db = raw_db(&_tmp).await;
+    sqlx::query("UPDATE kwants SET name = 'R2-D2' WHERE id = ?").bind(&b).execute(&db).await.unwrap();
+    ok(app, "PUT", &format!("/api/kwants/{a}"), Some(bot("R2D2"))).await;
+    ok(app, "PUT", &format!("/api/kwants/{b}"), Some(bot("R2-D2"))).await;
 }

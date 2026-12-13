@@ -316,8 +316,9 @@ pub fn hands_on(text: &str, names: &[&str]) -> bool {
     let last = text.trim_end().lines().last().unwrap_or("").to_lowercase();
     let line = last.trim_start_matches(|c: char| c.is_whitespace() || "-*•>_".contains(c));
     names.iter().any(|n| {
-        let at = format!("@{}", crate::router::tags::mention_handle(n).to_lowercase());
-        line.starts_with(&at) || [",", ":", " please", " can you", " could you"].iter().any(|t| line.contains(&format!("{at}{t}")))
+        crate::router::tags::mention_tags(n).iter().any(|at| {
+            line.starts_with(at.as_str()) || [",", ":", " please", " can you", " could you"].iter().any(|t| line.contains(&format!("{at}{t}")))
+        })
     })
 }
 

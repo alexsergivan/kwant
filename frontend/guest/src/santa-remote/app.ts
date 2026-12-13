@@ -5,6 +5,7 @@
 // ws?view=host and writes with host/action, host/remove and host/reset-pin. Names and counts only: the box never sends a
 // match or a wish list here, and every number shown is the box's. Plain DOM, text only, no inline style (pocket CSP).
 import { Api, Env, Live, backoff } from '../api';
+import type { Tg } from '../tg/launch';
 import { creature, h, Kid } from '../dom';
 import { day } from '../app';
 import { madeStrip } from '../madewith';
@@ -31,7 +32,7 @@ export class SantaHost {
   private said: HTMLElement;
   private qrD: { size: number; d: string } | null = null;
 
-  constructor(root: HTMLElement, private env: Env, readonly code: string, private key?: string, private as: 'key' | 'token' = 'key') {
+  constructor(root: HTMLElement, private env: Env & { tg?: Tg }, readonly code: string, private key?: string, private as: 'key' | 'token' = 'key') {
     this.api = new Api<SantaHostView>(env, code, santaHostFrom);
     this.api.statePath = 'host/state';
     this.api.wsPath = 'ws?view=host';
@@ -214,17 +215,20 @@ export class SantaHost {
       qr = s;
     }
     const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> };
-    const share = typeof nav.share === 'function' ? this.btn('Share invite', 'share', () => void nav.share!({ title: v.title, text: `Join "${v.title}", our Secret Santa`, url }).catch(() => undefined)) : null;
+    // pocket-telegram: inside Telegram, Send in Telegram leads (the Santa card pattern) and the system share sheet steps aside.
+    const tgSend = this.env.tg ? this.env.tg.send(`Join ${v.title || 'our Secret Santa'}!`) : null;
+    const share = !this.env.tg && typeof nav.share === 'function' ? this.btn('Share invite', 'share', () => void nav.share!({ title: v.title, text: `Join "${v.title}", our Secret Santa`, url }).catch(() => undefined)) : null;
     const copy = this.btn('Copy invite link', 'copy', () => {
       const done = () => this.say('Invite link copied.');
       if (nav.clipboard) nav.clipboard.writeText(url).then(done, () => this.say(`Copy this link: ${url}`));
       else this.say(`Copy this link: ${url}`);
-    }, share ? 'gbtn ghost' : 'gbtn');
+    }, share || tgSend ? 'gbtn ghost' : 'gbtn');
     return h(
       'section',
       { class: 'sh-card sh-invite', 'aria-labelledby': 'sh-inv' },
       h('h2', { id: 'sh-inv' }, 'Invite your friends'),
       h('div', { class: 'sh-join' }, h('div', { class: 'sh-qr', role: 'img', 'aria-label': `QR code to join ${v.title || 'the Secret Santa'}` }, qr), h('div', { class: 'sh-jt' }, h('p', null, 'They scan this or open the link, then pick a name, a creature and a PIN.'), h('a', { class: 'sh-url', href: url, target: '_blank', rel: 'noopener noreferrer' }, url.replace(/^https?:\/\//, '')))),
+      tgSend,
       h('div', { class: 'sh-row' }, share, copy),
     );
   }

@@ -290,7 +290,7 @@ test('wiring: the board shows Facts under the week strip, tasks label fact needs
   // Measures (Insights) may sit between the week strip and Facts; since 0.6.13 both fold into "This week",
   // and Facts follows it (in its own block that a phone moves under the board).
   assert.match(board, /<InsightsStrip [^>]*\/>\s*<MeasuresPanel [^>]*\/>\s*<\/div>\s*<\/div>\s*\);\s*\};/, 'the week strip and measures close "This week"');
-  assert.match(board, /<ThisWeek [^>]*\/>\s*<div className="order-1 lg:order-none space-y-4" data-board-notes>\s*<FactsLedger /);
+  assert.match(board, /\{!empty && <ThisWeek [^>]*\/>\}\s*<div className="order-1 lg:order-none space-y-4" data-board-notes>\s*<FactsLedger /);
   assert.match(board, /'A fact changed'/);
   assert.match(board, /'Rests on a disputed fact'/);
   assert.match(board, /isFactNeedsYou\(n\.kind\) \? \(\s*<FactNeedsYouAction /);

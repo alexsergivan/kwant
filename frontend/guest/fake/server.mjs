@@ -23,14 +23,25 @@ import { serveApp } from './made-app.mjs';
 const DIST = fileURLToPath(new URL('../../dist/pocket/', import.meta.url));
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8' };
 
-export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot = false } = {}) {
+// pocket-telegram (impl-lin.md "Relay change"): with `telegram` set, join and rejoin also answer `session`, and a guest
+// with no cookie is seated by that key in X-Pocket-Key or the socket's `kwnt-key.<key>` subprotocol (beside kwnt-pocket).
+const fakeKey = (code) => `fakeKey_${code.replace(/[^A-Za-z0-9_-]/g, '')}_0123456789`;
+const wsKey = (req) => {
+  const p = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((x) => x.trim());
+  return p.includes('kwnt-pocket') ? (p.find((x) => x.startsWith('kwnt-key.'))?.slice(9) ?? null) : null;
+};
+
+export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot = false, telegram = null } = {}) {
   const boxes = new Map(); // code -> FakeBox (one per scenario code, like one pocket)
   const sockets = new Map(); // code -> Set<socket>
   const log = [];
   // tg-mini-app: a real 6-character join code, for Telegram's start-param routing: the friends' Santa page.
   const JOIN = { k7xq2m: 'santa-v2-join' };
+  // pocket-telegram: and a gather pocket you're in, with an invite (Send in Telegram), for the kwant.si/tg/ launcher's frame.
+  const JOIN_GATHER = { gthr2m: 'gather-rsvp-in' };
   const box = (code) => {
     if (JOIN[code] && !boxes.has(code)) boxes.set(code, new SantaBox(JOIN[code], { code }));
+    if (JOIN_GATHER[code] && !boxes.has(code)) boxes.set(code, new GatherBox(JOIN_GATHER[code], { code }));
     // Codes starting with santa- are Secret Santa pockets (santa.mjs), gather- the pa10b gather kit (gather.mjs), screen- the
     // big screen (screen.mjs), remote- the host remote (remote.mjs), wall- and screen-wall- the Wall and its big screen
     // (wall.mjs), desk- the front desk (desk.mjs), split- Split costs (split.mjs), queue- and screen-queue- the Queue ticket and its big screen (queue.mjs), made-,
@@ -110,7 +121,7 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
       let bytes = 0;
       req.on('data', (c) => (bytes += c.length));
       req.on('end', () => {
-        const seated = (req.headers.cookie ?? '').includes(`kp_${m[1]}=`);
+        const seated = (req.headers.cookie ?? '').includes(`kp_${m[1]}=`) || (!!telegram && req.headers['x-pocket-key'] === fakeKey(m[1]));
         let caption = '';
         try {
           caption = decodeURIComponent(String(req.headers['x-caption'] ?? ''));
@@ -132,14 +143,17 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
     req.on('data', (c) => (body += c));
     req.on('end', () => {
       const answer = () => {
-        const seated = (req.headers.cookie ?? '').includes(`kp_${code}=`);
-        const r = box(code).handle(`${what}${url.search}`, JSON.parse(body || '{}'), { seated });
+        const seated = (req.headers.cookie ?? '').includes(`kp_${code}=`) || (!!telegram && req.headers['x-pocket-key'] === fakeKey(code));
+        const r0 = box(code).handle(`${what}${url.search}`, JSON.parse(body || '{}'), { seated });
+        const r = telegram && (what === 'join' || what === 'rejoin') && r0.status < 300 && r0.body && typeof r0.body === 'object' ? { ...r0, body: { ...r0.body, session: fakeKey(code) } } : r0;
         // Like pa1: join and rejoin hand this phone its seat as an HttpOnly cookie scoped to the pocket's API.
         if ((what === 'join' || what === 'rejoin') && r.status < 300) res.setHeader('Set-Cookie', `kp_${code}=fake; Path=/api/pocket/${code}; HttpOnly; SameSite=Strict`);
         if (r.status === 204) {
           res.writeHead(204, { 'Cache-Control': 'no-store' });
           return res.end();
         }
+        // pocket-telegram: Lin's /info.telegram {bot, link} (any kit), only when the test asks for it.
+        if (telegram && what === 'info' && r.status === 200 && r.body && typeof r.body === 'object') return send(res, 200, { ...r.body, telegram });
         send(res, r.status, r.body);
       };
       if (what === 'action') setTimeout(answer, actionDelayMs);
@@ -161,9 +175,12 @@ export function startFake({ port = 8731, dist = DIST, actionDelayMs = 400, boot 
     } else if (code.startsWith('remote-')) {
       const kph = (req.headers.cookie ?? '').match(new RegExp(`kph_${code}=(\\w+)`))?.[1] ?? false;
       if (new URL(req.url, 'http://x').searchParams.get('view') !== 'host' || box(code).handle('host/state', {}, { signed: kph }).status !== 200) return socket.destroy();
-    } else if (box(code).handle('state', {}, { seated: (req.headers.cookie ?? '').includes(`kp_${code}=`) }).status !== 200) return socket.destroy();
+    } else if (box(code).handle('state', {}, { seated: (req.headers.cookie ?? '').includes(`kp_${code}=`) || (!!telegram && wsKey(req) === fakeKey(code)) }).status !== 200) return socket.destroy();
     const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    // Like Lin's box: offered kwnt-pocket is answered with kwnt-pocket only, never the key.
+    const proto = wsKey(req) !== null ? 'Sec-WebSocket-Protocol: kwnt-pocket\r\n' : '';
+    if (wsKey(req) !== null) log.push(`WSKEY ${code}`);
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n${proto}\r\n`);
     log.push(`WS ${code}`);
     if (!sockets.has(code)) sockets.set(code, new Set());
     sockets.get(code).add(socket);

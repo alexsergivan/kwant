@@ -37,7 +37,7 @@ pub const MAX_BOTS: usize = 50;
 pub const MAX_TEAMS: usize = 10;
 /// Instructions (`persona_prompt`) and `soul`, here and on every bot create and edit.
 pub const MAX_PERSONA_CHARS: usize = 16_000;
-pub const MAX_NAME_CHARS: usize = 40;
+pub const MAX_NAME_CHARS: usize = crate::db::models::MAX_NAME_CHARS;
 pub const MAX_TITLE_CHARS: usize = 100;
 pub const MAX_ROUTINE_NAME_CHARS: usize = 100;
 pub const MAX_ROUTINES_PER_BOT: usize = 20;
@@ -361,7 +361,7 @@ fn with_utc(s: &Schedule) -> Option<(String, Schedule)> {
         Schedule::Weekly { time, weekdays, tz } => (tz, Schedule::Weekly { time, weekdays, tz: utc }),
         Schedule::Monthly { time, days, tz } => (tz, Schedule::Monthly { time, days, tz: utc }),
         Schedule::Cron { expression, tz } => (tz, Schedule::Cron { expression, tz: utc }),
-        Schedule::Once { .. } | Schedule::Interval { .. } | Schedule::Webhook => return None,
+        Schedule::Once { .. } | Schedule::Interval { .. } | Schedule::Webhook | Schedule::Mail { .. } => return None,
     })
 }
 

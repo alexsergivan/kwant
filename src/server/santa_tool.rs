@@ -139,6 +139,7 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
     };
     let join = santa_join(&crate::pocket::address::join(state, &snap).await);
     remember_join(&snap.row.code, join.clone());
+    let telegram = telegram_for(state, &snap.row.code, join.as_ref()).await;
     let tz = state.db.get_setting(super::bot_actions::TIMEZONE_SETTING).await.ok().flatten();
     let players: Vec<Player> = snap.players.clone();
     let c = card(&CardInput {
@@ -153,12 +154,12 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
         now: Utc::now(),
         join: join.clone(),
     });
-    (made_text(&snap.row.code, &c, join.as_ref()), false)
+    (made_text(&snap.row.code, &c, join.as_ref(), telegram.as_deref()), false)
 }
 
 /// The answer to a call that made one: the head the chat card is found by, then what the bot
 /// tells the person.
-fn made_text(code: &str, c: &Card, join: Option<&Value>) -> String {
+fn made_text(code: &str, c: &Card, join: Option<&Value>, telegram: Option<&str>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
     let link_line = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
         (Some(u), Some(true)) => format!(
@@ -175,11 +176,30 @@ fn made_text(code: &str, c: &Card, join: Option<&Value>) -> String {
         "{CARD_TEXT_HEAD}{code}] \"{name}\" is open.\n\
          The person's chat already shows its card (who has joined, the invite and the draw), so keep your reply to two or three lines and \
          don't repeat what's on it.\n\
-         {link_line}\n\
+         {link_line}{tg}\n\
          Names are drawn {rule}.\n\
          Never draw names yourself, guess or post who gets whom: until the reveal, each person sees only their own match, and you never see any.",
-        name = c.name
+        name = c.name,
+        tg = telegram_line(telegram),
     )
+}
+
+/// pocket-telegram: the link that opens a kit's pocket in Telegram, for its made answer, or None.
+/// Built from the guest link the answer gives (`santa_join` never keeps a quick tunnel's), so
+/// the two always point at the same address, like `pocket_make`'s publish.
+pub(crate) async fn telegram_for(state: &AppState, code: &str, join: Option<&Value>) -> Option<String> {
+    crate::pocket::address::telegram_url_now(&state.db, code, join.and_then(|j| j["anywhere_url"].as_str())).await
+}
+
+/// pocket-telegram: what a kit's made answer adds after its link line when the pocket has a
+/// Telegram link (one short line for the reply), and nothing at all when it has none.
+pub(crate) fn telegram_line(telegram: Option<&str>) -> String {
+    match telegram {
+        Some(t) => format!(
+            "\nOpen in Telegram: {t}\nName it in one short line of your reply too: it opens the same app inside Telegram, ready to send to a chat."
+        ),
+        None => String::new(),
+    }
 }
 
 // ---- The join links ----------------------------------------------------------------------
@@ -512,5 +532,30 @@ mod tests {
         sample["gift_on"] = json!("2099-12-18");
         sample["reveal_at"] = json!("2099-12-18T19:00:00+00:00");
         assert_eq!(santa::Santa.validate_spec(&sample), Ok(()));
+    }
+
+    /// pocket-telegram: Santa's made answer names the Telegram link in one line when there is one,
+    /// and is exactly the old answer when there is none.
+    #[test]
+    fn the_made_answer_names_the_telegram_link_only_when_there_is_one() {
+        let spec = mira_spec();
+        let st = santa::Santa.init(&spec);
+        let join = json!({"mode": "anywhere", "anywhere_kind": "https", "anywhere_url": "https://box.example.com/p/AB12CD", "wifi_url": null, "wifi_note": null});
+        let c = card(&input(&spec, &st, &[], Some(join.clone())));
+        let tg = "https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL0FCMTJDRA";
+        let with = made_text("AB12CD", &c, Some(&join), Some(tg));
+        let without = made_text("AB12CD", &c, Some(&join), None);
+        assert!(with.contains(&format!("Invite link: https://box.example.com/p/AB12CD\nTell the person to send it to everyone taking part.\nOpen in Telegram: {tg}\n")), "{with}");
+        assert!(!without.contains("Telegram") && !without.contains("t.me/"), "{without}");
+        assert_eq!(with.replacen(&telegram_line(Some(tg)), "", 1), without);
+    }
+
+    #[test]
+    fn the_telegram_line_is_one_link_line_and_nothing_without_a_link() {
+        assert_eq!(telegram_line(None), "");
+        let l = telegram_line(Some("https://t.me/kwantSantaBot?startapp=abcdef"));
+        assert!(l.starts_with("\nOpen in Telegram: https://t.me/kwantSantaBot?startapp=abcdef\n"), "{l}");
+        assert_eq!(l.matches("https://").count(), 1, "only the Telegram link: {l}");
+        assert!(!l.contains("#host=") && !l.ends_with('\n'), "{l}");
     }
 }

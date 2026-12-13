@@ -1,18 +1,21 @@
 //! The guest port's router (Pocket API v1). It answers only `GET /p/<code>`, the page's own files
-//! under `GET /p/_a/<file>`, and `/api/pocket/<code>/*`; everything else is 404, and so is
-//! everything while the switch is off.
+//! under `GET /p/_a/<file>`, `/api/pocket/<code>/*`, and (pocket-telegram owner UI) an own
+//! Telegram bot's Main Mini App address `GET /tg/` with its script `GET /tg/go.js`; everything else
+//! is 404, and so is everything while the switch is off.
 //! There is no `auth::guard` here: guests have no account. A guest key (cookie `kp_<code>`) or a
 //! host key (cookie `kph_<code>`, or `Authorization: Bearer`) opens one pocket only, and neither
 //! is ever accepted on the main port. A host or screen link (pa1b, Pocket API v1.1) signs in
 //! through `host/signin {token}` and gets a session key in the same `kph_<code>` cookie; a
-//! screen session may only read `view=screen`.
+//! screen session may only read `view=screen`. pocket-telegram relay: a page whose browser keeps
+//! no third-party cookie (a Telegram frame on iOS) sends the same guest key as `X-Pocket-Key`
+//! ([`GUEST_KEY_HEADER`]), and opens its socket with a `kwnt-key.<key>` subprotocol ([`WS_KEY_PREFIX`]).
 
 use super::kits::{KitCtx, Viewer};
 use super::{keys, PResult, PocketError, Snapshot};
 use crate::db::pocket::PlayerRow;
 use crate::server::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
@@ -34,11 +37,28 @@ use tokio::sync::broadcast::error::RecvError;
 /// to `default-src` can't widen what the page may frame (only its own app documents).
 pub const CSP: &str =
     "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
-/// tg-mini-app: [`CSP`] while `pocket_telegram_bot` is set, for guest pages only: the same policy
+/// tg-mini-app: [`CSP`] while Telegram may open a guest page (`pocket_telegram_bot` set, or
+/// pocket-telegram's `pocket_telegram` on over https: [`super::telegram_allowed`]): the same policy
 /// but `frame-ancestors https://web.telegram.org`, so Telegram's web client can open the page in
 /// its iframe (the page then gets no X-Frame-Options). Its apps open the page in their own webview.
 pub const CSP_TELEGRAM: &str =
     "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors https://web.telegram.org; form-action 'self'; base-uri 'none'";
+/// pocket-telegram relay: [`CSP_TELEGRAM`] for kwant's shared bot ([`super::TelegramFrame::SharedBot`]):
+/// its Mini App is the kwant.si/tg/ launcher, which shows the guest page in a full-screen frame,
+/// so `https://kwant.si` may frame it too. Nothing else differs.
+pub const CSP_TELEGRAM_RELAY: &str =
+    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; frame-src 'self'; object-src 'none'; worker-src 'self'; frame-ancestors https://web.telegram.org https://kwant.si; form-action 'self'; base-uri 'none'";
+/// pocket-telegram relay: the guest key sent as a header, for a page whose cookie the browser
+/// won't keep (a third-party frame in an iOS webview or Safari). Validated exactly like `kp_<code>`.
+/// The page gets the key in `session` from join/rejoin while Telegram is allowed and keeps it in its
+/// own storage. Never in a URL. (A host remote sends its key or link session as `Authorization: Bearer`.)
+pub const GUEST_KEY_HEADER: &str = "x-pocket-key";
+/// pocket-telegram relay: a browser can't add headers to a WebSocket, so a page without its cookie
+/// opens the socket with the subprotocols `[WS_PROTOCOL, WS_KEY_PREFIX + key]`; the box answers
+/// `WS_PROTOCOL` (the key is never echoed). The key is a guest key, or for `view=host|screen` the
+/// host key or link session. Keys are base64url, which a subprotocol token allows.
+pub const WS_PROTOCOL: &str = "kwnt-pocket";
+pub const WS_KEY_PREFIX: &str = "kwnt-key.";
 /// Request bodies on the guest port: names, PINs and small actions only.
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// Guest keys outlive any pocket's retention; the key dies with the pocket anyway.
@@ -52,6 +72,10 @@ const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/p/:code", get(page))
+        // pocket-telegram owner UI: an own bot's Main Mini App is `<pocket_public_url>/tg/`
+        .route("/tg/", get(tg_launch))
+        .route("/tg", get(tg_launch))
+        .route("/tg/go.js", get(tg_script))
         .route("/p/_a/:file", get(page_file))
         // pa12 L5: a bot-made app's document, only framed by the page (security-review.md section 3)
         .route("/p/:code/app/:version/:surface", get(app_document))
@@ -81,11 +105,84 @@ async fn not_found() -> Response {
     PocketError::not_found().into_response()
 }
 
+/// pocket-telegram owner UI: the query keys that carry a Mini App's start param. Telegram passes
+/// `startapp` as `tgWebAppStartParam` (core.telegram.org/bots/webapps); a plain `startapp` is taken too.
+const TG_START_KEYS: [&str; 2] = ["tgWebAppStartParam", "startapp"];
+
+/// The join code an own bot's link `t.me/<bot>?startapp=<code>` carries to `GET /tg/?<query>`:
+/// every start-param value in the query is the same valid 6-character code, or there is none.
+/// A shared-bot `k1…` param, a `#host=` key, an empty or a second different value: none.
+pub fn tg_start_code(query: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if !TG_START_KEYS.contains(&k.as_ref()) {
+            continue;
+        }
+        if !keys::valid_code(&v) || found.as_deref().is_some_and(|f| f != v) {
+            return None;
+        }
+        found = Some(v.into_owned());
+    }
+    found
+}
+
+/// The page `GET /tg/` shows when the query has no code (a client that puts the start param only
+/// in the URL's `#` launch params): [`TG_SCRIPT`] reads it there and goes on to `/p/<code>`, or says
+/// the link isn't complete. No inline script or style, as [`CSP`] needs.
+pub const TG_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"referrer\" content=\"no-referrer\"><meta name=\"robots\" content=\"noindex\"><title>Opening…</title><script defer src=\"/tg/go.js\"></script></head>\
+<body><main><h1 id=\"t\">Opening…</h1><p id=\"m\" hidden>This link isn’t complete. Ask for a new one.</p></main></body></html>";
+
+/// [`TG_PAGE`]'s script. The code comes from Telegram's `#tgWebAppStartParam=` or the
+/// `start_param` inside `#tgWebAppData=`, and must be a join code (keys.rs alphabet, 6 characters).
+/// Telegram's launch params ride along in the hash; a hash with a `host` key (an organizer link's
+/// `#host=`) is dropped, never carried.
+pub const TG_SCRIPT: &str = r#"(function () {
+  var CODE = /^[abcdefghjkmnpqrstuvwxyz23456789]{6}$/;
+  var h = new URLSearchParams(location.hash.slice(1));
+  var code = h.get("tgWebAppStartParam");
+  if (!code && h.get("tgWebAppData")) code = new URLSearchParams(h.get("tgWebAppData")).get("start_param");
+  if (code && CODE.test(code)) {
+    location.replace("/p/" + code + (h.has("host") ? "" : location.hash));
+    return;
+  }
+  document.getElementById("t").textContent = "This link isn’t complete.";
+  document.getElementById("m").hidden = false;
+})();
+"#;
+
+/// `GET /tg/`: an own Telegram bot's Main Mini App (Settings shows `<pocket_public_url>/tg/`).
+/// With the join code in the query, a same-origin redirect to `/p/<code>`: the Location has no
+/// fragment, so the browser keeps Telegram's `#tgWebAppData…` launch params, and the page stays on
+/// the Mini App URL's origin, where Telegram's web clients keep taking bridge events (the
+/// cross-origin hop that broke them is the shared bot's, kwant.si → box). The box never writes a
+/// fragment. Without a code, [`TG_PAGE`]. Nothing is looked up: `/p/<code>` answers a missing code itself.
+async fn tg_launch(RawQuery(query): RawQuery) -> Response {
+    match tg_start_code(query.as_deref().unwrap_or("")) {
+        Some(code) => {
+            let mut res = StatusCode::SEE_OTHER.into_response();
+            res.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&format!("/p/{code}")).expect("a join code is a header value"));
+            res.extensions_mut().insert(TelegramHop);
+            res
+        }
+        None => html_response(StatusCode::OK, TG_PAGE.to_string()),
+    }
+}
+
+async fn tg_script() -> Response {
+    let mut res = TG_SCRIPT.into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/javascript; charset=utf-8"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    res
+}
+
 /// Off means 404 for everything; a foreign Origin on a write or a WebSocket is refused; a
 /// method a path doesn't take is 404 too; every answer gets the safety headers.
 /// (A `made` pocket while "Make your own" is off is hidden in [`pocket`], after the code is
 /// decoded, so every route answers it as a missing code.)
 async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let https = super::over_https(req.headers());
     let mut res = if !state.pocket.on.load(Ordering::SeqCst) {
         PocketError::not_found().into_response()
     } else if (req.method() != Method::GET || req.headers().contains_key(header::UPGRADE)) && !same_origin(req.headers()) {
@@ -102,10 +199,21 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
     // through its frame-ancestors 'self'); no other handler sets one, so every other answer is unchanged
     let app_document = res.extensions().get::<AppDocument>().is_some();
     // tg-mini-app: a guest page (an HTML answer) may be framed by Telegram's web client while the
-    // box names a Telegram bot; files, JSON and app documents keep their headers
-    let telegram = !app_document && is_html(&res) && super::telegram_bot(&state.db).await.is_some();
+    // box names a Telegram bot, or (pocket-telegram) `pocket_telegram` is on and the page came over
+    // https; files, JSON and app documents keep their headers. pocket-telegram relay: the shared
+    // bot's launcher (kwant.si/tg/) frames the page too
+    // (pocket-telegram owner UI: `/tg/`'s redirect gets the page's framing headers, so no browser
+    // stops Telegram's frame on the hop)
+    let page_like = is_html(&res) || res.extensions().get::<TelegramHop>().is_some();
+    let frame = if !app_document && page_like { super::telegram_frame(&state.db, https).await } else { None };
+    let telegram = frame.is_some();
+    let csp = match frame {
+        Some(super::TelegramFrame::OwnBot) => CSP_TELEGRAM,
+        Some(super::TelegramFrame::SharedBot) => CSP_TELEGRAM_RELAY,
+        None => CSP,
+    };
     let h = res.headers_mut();
-    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(if telegram { CSP_TELEGRAM } else { CSP }));
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(csp));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     if !app_document && !telegram {
@@ -119,6 +227,10 @@ async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Respon
 fn is_html(res: &Response) -> bool {
     res.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/html"))
 }
+
+/// Marks `/tg/`'s redirect, which [`gate`] frames like a guest page.
+#[derive(Clone, Copy)]
+struct TelegramHop;
 
 /// Marks the one response that keeps its own CSP and gets no X-Frame-Options (see [`gate`]).
 #[derive(Clone, Copy)]
@@ -289,19 +401,26 @@ pub fn host_cookie(code: &str) -> String {
     format!("kph_{code}")
 }
 
-/// tg-mini-app D1: while the box names a Telegram bot (`telegram`), a session cookie set over
-/// https is `SameSite=None; Secure; Partitioned`, so web.telegram.org's iframe keeps it (a browser
-/// drops a Lax cookie in a cross-site frame). The CSRF guard is [`gate`]'s `bad_origin` check on
-/// every write and socket, not SameSite. Setting off, or plain http: today's Lax cookie.
-fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap, telegram: bool) -> HeaderValue {
-    let secure = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.eq_ignore_ascii_case("https"));
-    let same_site = match (secure, telegram) {
-        (true, true) => "SameSite=None; Secure; Partitioned",
-        (true, false) => "SameSite=Lax; Secure",
-        (false, _) => "SameSite=Lax",
+/// tg-mini-app D1: while Telegram may open the page (`telegram`, [`super::telegram_allowed`]), a
+/// session cookie set over https is `SameSite=None; Secure; Partitioned`, so web.telegram.org's
+/// iframe keeps it (a browser drops a Lax cookie in a cross-site frame). The CSRF guard is
+/// [`gate`]'s `bad_origin` check on every write and socket, not SameSite. Not allowed, or plain
+/// http: today's Lax cookie.
+///
+/// pocket-telegram: a Partitioned cookie lives beside an older unpartitioned one of the same name
+/// instead of replacing it, and the older one would be read first; so the D1 cookie comes after a
+/// line that ends the Lax one (a browser that ignores Partitioned ends it, then stores the new).
+fn set_cookie(name: &str, value: &str, code: &str, headers: &HeaderMap, telegram: bool) -> Vec<HeaderValue> {
+    let secure = super::over_https(headers);
+    let line = |value: &str, max_age: i64, same_site: &str| {
+        let v = format!("{name}={value}; Path=/api/pocket/{code}; Max-Age={max_age}; HttpOnly; {same_site}");
+        HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static(""))
     };
-    let v = format!("{name}={value}; Path=/api/pocket/{code}; Max-Age={COOKIE_MAX_AGE}; HttpOnly; {same_site}");
-    HeaderValue::from_str(&v).unwrap_or_else(|_| HeaderValue::from_static(""))
+    match (secure, telegram) {
+        (true, true) => vec![line("", 0, "SameSite=Lax; Secure"), line(value, COOKIE_MAX_AGE, "SameSite=None; Secure; Partitioned")],
+        (true, false) => vec![line(value, COOKIE_MAX_AGE, "SameSite=Lax; Secure")],
+        (false, _) => vec![line(value, COOKIE_MAX_AGE, "SameSite=Lax")],
+    }
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -326,17 +445,46 @@ fn signed_out() -> PocketError {
     PocketError::new(StatusCode::UNAUTHORIZED, "signed_out", "Join first, or open your page again with your name.")
 }
 
-/// The guest signed in with this pocket's cookie, if any.
-async fn guest(state: &AppState, code: &str, headers: &HeaderMap) -> PResult<Option<PlayerRow>> {
-    match cookie(headers, &guest_cookie(code)) {
-        Some(key) if !key.is_empty() => super::guest_for_key(state, code, key).await,
-        _ => Ok(None),
+/// pocket-telegram relay: the key a WebSocket handshake carries as a `kwnt-key.<key>` subprotocol
+/// ([`WS_KEY_PREFIX`]), only beside [`WS_PROTOCOL`] (the one the box answers, so the browser accepts).
+fn ws_key(headers: &HeaderMap) -> Option<&str> {
+    let offered: Vec<&str> = headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .collect();
+    if !offered.contains(&WS_PROTOCOL) {
+        return None;
     }
+    offered.into_iter().find_map(|p| p.strip_prefix(WS_KEY_PREFIX)).filter(|k| !k.is_empty())
 }
 
-/// The host key or a link session key, from the bearer or the `kph_<code>` cookie.
+/// The guest signed in with this pocket's cookie, if any; pocket-telegram relay: or with the key
+/// in [`GUEST_KEY_HEADER`] (or a socket's [`ws_key`]), for a page whose browser keeps no
+/// third-party cookie. Each is checked the same way, the page's own key first, then the cookie.
+async fn guest(state: &AppState, code: &str, headers: &HeaderMap) -> PResult<Option<PlayerRow>> {
+    Ok(guest_with_key(state, code, headers).await?.map(|(_, p)| p))
+}
+
+async fn guest_with_key(state: &AppState, code: &str, headers: &HeaderMap) -> PResult<Option<(String, PlayerRow)>> {
+    let header_key = headers.get(GUEST_KEY_HEADER).and_then(|v| v.to_str().ok()).map(str::trim);
+    for key in [ws_key(headers), header_key, cookie(headers, &guest_cookie(code))].into_iter().flatten() {
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(p) = super::guest_for_key(state, code, key).await? {
+            return Ok(Some((key.to_string(), p)));
+        }
+    }
+    Ok(None)
+}
+
+/// The host key or a link session key, from a socket's [`ws_key`], the bearer or the
+/// `kph_<code>` cookie.
 fn host_credential<'a>(code: &str, headers: &'a HeaderMap) -> Option<&'a str> {
-    bearer(headers).or_else(|| cookie(headers, &host_cookie(code))).filter(|k| !k.is_empty())
+    ws_key(headers).or_else(|| bearer(headers)).or_else(|| cookie(headers, &host_cookie(code))).filter(|k| !k.is_empty())
 }
 
 fn not_host() -> PocketError {
@@ -717,16 +865,36 @@ async fn info(State(state): State<AppState>, Path(code): Path<String>) -> PResul
     if let Some(m) = super::made_with(&state.db).await {
         v["made_with"] = m;
     }
-    // tg-mini-app: the box's Telegram bot, for the page's "Send in Telegram" invite
-    if let Some(bot) = super::telegram_bot(&state.db).await {
-        v["telegram"] = json!({ "bot": bot });
+    // tg-mini-app + pocket-telegram: the page's "Send in Telegram" invite. `bot` is the box's own
+    // bot, as before (0.12.4's page builds t.me/<bot>?startapp=<code> from it); `link` is the whole
+    // invite, the shared bot's included. Neither: no `telegram`.
+    let own = super::telegram_bot(&state.db).await;
+    let anywhere = match own {
+        None if super::telegram_on(&state.db).await => super::address::anywhere_now(&state, &s).await,
+        _ => None,
+    };
+    if let Some(link) = super::address::telegram_url(&s.row.code, own.as_deref(), true, anywhere.as_deref()) {
+        v["telegram"] = json!({ "bot": own, "link": link });
     }
     Ok(Json(v))
 }
 
-fn signed_in(state_json: Value, cookie: HeaderValue, status: StatusCode) -> Response {
+/// A sign-in's answer: the state and the session cookie. pocket-telegram relay: while Telegram may
+/// open the page (`telegram`), the key is in `session` too, so a page whose browser drops
+/// third-party cookies keeps it in its own storage and sends it back as [`GUEST_KEY_HEADER`] or
+/// `Authorization: Bearer` (host). Otherwise the answer is exactly today's.
+fn signed_in_as(mut state_json: Value, name: &str, key: &str, code: &str, headers: &HeaderMap, telegram: bool, status: StatusCode) -> Response {
+    if telegram {
+        state_json["session"] = json!(key);
+    }
+    signed_in(state_json, set_cookie(name, key, code, headers, telegram), status)
+}
+
+fn signed_in(state_json: Value, cookies: Vec<HeaderValue>, status: StatusCode) -> Response {
     let mut res = (status, Json(state_json)).into_response();
-    res.headers_mut().append(header::SET_COOKIE, cookie);
+    for c in cookies {
+        res.headers_mut().append(header::SET_COOKIE, c);
+    }
     res
 }
 
@@ -763,7 +931,8 @@ async fn join(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::CREATED))
+    let telegram = super::telegram_allowed(&state.db, super::over_https(&headers)).await;
+    Ok(signed_in_as(body, &guest_cookie(&code), &key, &code, &headers, telegram, StatusCode::CREATED))
 }
 
 async fn rejoin(
@@ -779,7 +948,8 @@ async fn rejoin(
     let s = pocket(&state, &code).await?;
     let mut body = super::view_json(&s, &Viewer::Guest(p.id), Utc::now());
     body["notices"] = Value::Array(notices);
-    Ok(signed_in(body, set_cookie(&guest_cookie(&code), &key, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
+    let telegram = super::telegram_allowed(&state.db, super::over_https(&headers)).await;
+    Ok(signed_in_as(body, &guest_cookie(&code), &key, &code, &headers, telegram, StatusCode::OK))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -895,7 +1065,8 @@ async fn host_signin(
     };
     let s = pocket(&state, &code).await?;
     let body = super::view_json(&s, &viewer, Utc::now());
-    Ok(signed_in(body, set_cookie(&host_cookie(&code), &cookie_value, &code, &headers, super::telegram_bot(&state.db).await.is_some()), StatusCode::OK))
+    let telegram = super::telegram_allowed(&state.db, super::over_https(&headers)).await;
+    Ok(signed_in_as(body, &host_cookie(&code), &cookie_value, &code, &headers, telegram, StatusCode::OK))
 }
 
 fn host_viewer(q: &StateQuery) -> Viewer {
@@ -1087,8 +1258,7 @@ async fn ws(
             WsWho::Host { key: key.to_string(), screen: view == "screen" }
         }
         _ => {
-            let key = cookie(&headers, &guest_cookie(&code)).unwrap_or("").to_string();
-            let p = guest(&state, &code, &headers).await?.ok_or_else(signed_out)?;
+            let (key, p) = guest_with_key(&state, &code, &headers).await?.ok_or_else(signed_out)?;
             WsWho::Guest { key, id: p.id }
         }
     };
@@ -1098,7 +1268,9 @@ async fn ws(
         .take(&code, &who.slot_key())
         .ok_or_else(|| PocketError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", super::limits::POCKET_BUSY).with(json!({ "limit": "sockets" })))?;
     // The slot moves into the socket's task (or drops with an upgrade that never completes)
-    Ok(upgrade.max_message_size(WS_MAX_MESSAGE).on_upgrade(move |socket| serve_ws(socket, state, code, who, slot)))
+    // pocket-telegram relay: a page that offered [`WS_PROTOCOL`] gets it back (never the key); one
+    // that offered none gets no subprotocol, as before
+    Ok(upgrade.protocols([WS_PROTOCOL]).max_message_size(WS_MAX_MESSAGE).on_upgrade(move |socket| serve_ws(socket, state, code, who, slot)))
 }
 
 fn ws_state(s: &Snapshot, viewer: &Viewer) -> Value {
@@ -1201,12 +1373,75 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
 
+    /// pocket-telegram owner UI: `/tg/` takes only a plain join code, from either key.
+    #[test]
+    fn the_tg_start_param_is_one_plain_join_code() {
+        for (q, want) in [
+            ("tgWebAppStartParam=abcdef", Some("abcdef")),
+            ("startapp=abcdef", Some("abcdef")),
+            ("tgWebAppStartParam=abcdef&startapp=abcdef", Some("abcdef")),
+            ("x=1&tgWebAppStartParam=k2m3n4&y=2", Some("k2m3n4")),
+            ("tgWebAppStartParam=ab%63def", Some("abcdef")),
+        ] {
+            assert_eq!(tg_start_code(q).as_deref(), want, "{q}");
+        }
+        for q in [
+            "",
+            "x=abcdef",
+            "tgWebAppStartParam=",
+            "tgWebAppStartParam=ABCDEF",
+            "tgWebAppStartParam=abcde",
+            "tgWebAppStartParam=abcdefg",
+            "tgWebAppStartParam=abcdei",
+            "tgWebAppStartParam=abcde1",
+            "tgWebAppStartParam=abcdef%23host%3Dk",
+            "tgWebAppStartParam=k1YS5leGFtcGxlL2FiY2RlZg",
+            "tgWebAppStartParam=abcdef&startapp=bcdefg",
+            "tgWebAppStartParam=abcdef&tgWebAppStartParam=x",
+            "tgwebappstartparam=abcdef",
+            "tgWebAppStartParam=%2e%2e%2fabc",
+        ] {
+            assert_eq!(tg_start_code(q), None, "{q}");
+        }
+        // The script's own code rule is keys.rs's alphabet and length
+        assert!(TG_SCRIPT.contains("/^[abcdefghjkmnpqrstuvwxyz23456789]{6}$/"));
+        assert!(!TG_PAGE.contains("<script>") && !TG_PAGE.contains("style"), "the CSP takes no inline script or style");
+    }
+
     fn fwd(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
         for (k, v) in pairs {
             h.insert(*k, HeaderValue::from_str(v).unwrap());
         }
         h
+    }
+
+    /// pocket-telegram relay: a socket's key is a `kwnt-key.<key>` subprotocol, read only beside
+    /// `kwnt-pocket` (the one the box answers), in one header or several, with spaces or not.
+    #[test]
+    fn a_socket_key_is_read_from_the_subprotocols_only_beside_kwnt_pocket() {
+        let mut two = HeaderMap::new();
+        two.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("kwnt-key.abc_-9"));
+        two.append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("kwnt-pocket"));
+        assert_eq!(ws_key(&two), Some("abc_-9"), "two headers");
+        for (raw, want) in [
+            ("kwnt-pocket, kwnt-key.abc", Some("abc")),
+            ("kwnt-key.abc,kwnt-pocket", Some("abc")),
+            ("chat, kwnt-pocket ,  kwnt-key.K3y", Some("K3y")),
+            ("kwnt-key.abc", None),
+            ("kwnt-pocket", None),
+            ("kwnt-pocket, kwnt-key.", None),
+            ("kwnt-pocketx, kwnt-key.abc", None),
+            ("kwnt-pocket, xkwnt-key.abc", None),
+            ("", None),
+        ] {
+            assert_eq!(ws_key(&fwd(&[("sec-websocket-protocol", raw)])), want, "{raw:?}");
+        }
+        assert_eq!(ws_key(&HeaderMap::new()), None);
+        // Constants the page (Iris's bridge) must use
+        assert_eq!((GUEST_KEY_HEADER, WS_PROTOCOL, WS_KEY_PREFIX), ("x-pocket-key", "kwnt-pocket", "kwnt-key."));
+        // A key is base64url: every character is allowed in a subprotocol token
+        assert!(keys::new_key().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
     }
 
     fn at(ip: &str) -> Option<SocketAddr> {
