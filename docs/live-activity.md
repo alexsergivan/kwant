@@ -256,6 +256,11 @@ Sent when a step opens and when it closes.
 `bot` (the agent asked) or `auto` (kwnt saw a CAPTCHA). `sandbox_target` is the bot-browser id
 (team, channel or kwant), which is the same id the live browser panel uses.
 
+`closed_reason` (0.12.7, signin-clears-siblings) is only present on a step kwnt closed itself, and
+says why in one line, for example "You signed in for EpisodeLead": the person pressed Done on a
+sign-in for the same site in the same bot browser, so this one closed as `done` too. A step the
+person closed has no `closed_reason`. Its time is `closed_at`.
+
 ### The card message
 
 Opening a step also adds a chat message (`message_added`) from the bot. The first line names the kind: "Sign in needed", "Human check needed",
@@ -299,8 +304,8 @@ activity step settles as `done`, `declined` or `stopped`.
 |---|---|---|---|
 | GET | `/api/human-steps?status=&context_id=&space=` | | `[HumanStep]`, newest first, at most 100. `context_id` is a channel, thread or direct-chat kwant id. Use `status=open` after a reload |
 | GET | `/api/human-steps/:id` | | `{ "step": HumanStep, "waiting": bool }`. `waiting` is true while a live turn waits on it |
-| POST | `/api/human-steps/:id/done` | none | `{ "step": HumanStep, "resumed": "turn" \| "new_turn" }` |
-| POST | `/api/human-steps/:id/decline` | none | same |
+| POST | `/api/human-steps/:id/done` | none | `{ "step": HumanStep, "resumed": "turn" \| "new_turn", "closed_siblings": ["id", …] }` |
+| POST | `/api/human-steps/:id/decline` | none | same; `closed_siblings` is always `[]` |
 
 Errors:
 
@@ -311,6 +316,18 @@ Errors:
 Done and Decline hand the browser back to the bot (once no other step is open in it). Then
 either the waiting turn continues with the outcome (`resumed: "turn"`), or a new turn starts in
 the same chat (`resumed: "new_turn"`).
+
+`closed_siblings` (0.12.7) lists the ids of the other open sign-in steps that Done closed with it:
+browser sign-ins in the same bot browser (`sandbox_target`) whose URLs share a site. A site is
+the host's registrable domain (`dashboard.rss.com` and `rss.com` are one site), worked out from a
+short list of two-part suffixes rather than the full public-suffix list. The list covers country
+suffixes (`co.uk`, `com.au`, `co.jp`, `co.za`, …) and shared hosts that give each customer their
+own name (`github.io`, `vercel.app`, `netlify.app`, `pages.dev`, `herokuapp.com`, `web.app`,
+`firebaseapp.com`), so `a.github.io` and `b.github.io` are two sites. Each closed step gets
+`status: "done"` and a `closed_reason`. Its card gets a `human_step_reply` message with that
+reason in `meta.closed_reason`, plus `meta.closed_at`, `meta.closed_by_step` and
+`meta.closed_by_kwant`. Its bot carries on the same way as after the person's own Done. Every
+closed step also sends `human_step_updated`.
 
 ### Known limits
 

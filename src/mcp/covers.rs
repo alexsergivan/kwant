@@ -18,9 +18,13 @@ use crate::db::models::McpServer;
 const ALIASES: [(&str, &str); 2] = [("githubcopilot", "github"), ("githubusercontent", "github")];
 
 /// Two-part public suffixes common enough to matter (`bbc.co.uk` → `bbc`). Anything else takes the
-/// label left of the last dot.
-pub(crate) const TWO_PART_SUFFIXES: [&str; 12] =
-    ["co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "co.nz", "com.br", "co.in", "com.mx"];
+/// label left of the last dot. The shared hosts after the country suffixes give every customer a
+/// name of their own (`ann.github.io`, `shop.vercel.app`): each such name is a site apart, never
+/// the host's (needs-you-followups).
+pub(crate) const TWO_PART_SUFFIXES: [&str; 20] = [
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "co.nz", "com.br", "co.in", "com.mx", "co.za",
+    "github.io", "vercel.app", "netlify.app", "pages.dev", "herokuapp.com", "web.app", "firebaseapp.com",
+];
 
 fn alias(word: &str) -> &str {
     ALIASES.iter().find(|(from, _)| *from == word).map(|(_, to)| *to).unwrap_or(word)
@@ -171,6 +175,10 @@ mod tests {
         assert_eq!(site_label("API.GitHub.com.").as_deref(), Some("github"));
         assert_eq!(site_label("api.githubcopilot.com").as_deref(), Some("github"));
         assert_eq!(site_label("www.bbc.co.uk").as_deref(), Some("bbc"));
+        // needs-you-followups: a customer's name on a shared host is its own site
+        assert_eq!(site_label("ann.github.io").as_deref(), Some("ann"));
+        assert_eq!(site_label("shop.vercel.app").as_deref(), Some("shop"));
+        assert_eq!(site_label("github.io").as_deref(), Some("github"), "the bare host is still itself");
         assert_eq!(site_label("localhost"), None);
         assert_eq!(site_label("127.0.0.1"), None);
         assert_eq!(site_label("x.com"), None, "a one-letter label would match too much");
