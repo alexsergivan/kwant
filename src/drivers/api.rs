@@ -2,6 +2,7 @@ use super::{events::RuntimeEvent, Driver, DriverError, TurnInput, TurnOutput};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::Client;
+use crate::mcp::repeat_guard::{Step, CIRCLES_NOTE, IN_CIRCLES, LAST_WORD};
 use crate::mcp::session::{Caller, McpToolSession};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -842,6 +843,12 @@ fn tool_menu(all: Vec<Value>, prompt: &str) -> ToolMenu {
         }, "required": ["name", "arguments"]},
     }}));
     menu
+}
+
+/// Tells the turn's repeat guard about a lookup the driver answered itself.
+fn looked_up(session: &McpToolSession, tool: &str, raw_args: &str, result: &str) {
+    let arguments = serde_json::from_str(raw_args).unwrap_or_default();
+    session.repeats().result(tool, &arguments, true, "ok", result);
 }
 
 /// `FIND_TOOLS`: the deferred tools matching any of the query's words, most matches first.
@@ -1746,6 +1753,10 @@ impl ApiDriver {
         let mut wire_ids = WireIds::for_request(request.url, request.model);
         let max_calls = request.max_calls.max(1);
         let mut tokens = 0usize;
+        // Set once the turn went round in circles: the model's last reply, without tools
+        let mut last_word = false;
+        // Mistral takes no user message right after a tool's result
+        let strict_roles = wire_ids.is_some();
         let mut asked = Asked { effort: request.effort.clone(), max_tokens: request.max_tokens, own: request.own_max_tokens };
         let mut told_to_write = false;
         if request.stream && tools.is_empty() {
@@ -1811,6 +1822,16 @@ impl ApiDriver {
                 }
                 body
             };
+            if last_word && !tools.is_empty() {
+                if is_anthropic(request.url) {
+                    body["tool_choice"] = json!({"type": "none"});
+                } else if strict_roles {
+                    body["tool_choice"] = json!("none");
+                } else if let Some(body) = body.as_object_mut() {
+                    // Not "none": with the tools still listed a model on llama-server wrote its call as text
+                    body.remove("tools");
+                }
+            }
             if let Some((field, value)) = &asked.effort {
                 body[*field] = value.clone();
             }
@@ -1858,6 +1879,11 @@ impl ApiDriver {
             }
             let content = reply_text(&reply);
             let calls = reply_tool_calls(&reply);
+            if last_word {
+                let text = content.unwrap_or_default();
+                let text = text.split("<tool_call>").next().unwrap_or_default().trim();
+                return Ok((format!("{text}\n\n{CIRCLES_NOTE}").trim().to_string(), tokens, false));
+            }
 
             let (Some(calls), Some(session)) = (calls, session) else {
                 let text = match stop_note(&reply, asked.max_tokens) {
@@ -1896,6 +1922,7 @@ impl ApiDriver {
             let calls = assistant["tool_calls"].as_array().cloned().unwrap_or_default();
             messages.push(assistant);
             results.start_round();
+            let step = Instant::now();
 
             for call in &calls {
                 let id = call["id"].as_str().unwrap_or_default();
@@ -1903,6 +1930,7 @@ impl ApiDriver {
                 let mut raw_args = call["function"]["arguments"].as_str().unwrap_or("{}").to_string();
                 if name == FIND_TOOLS {
                     let found = find_tools(&menu.deferred, &raw_args);
+                    looked_up(session, name, &raw_args, &found);
                     results.push(&mut messages, id, name, found, true);
                     continue;
                 }
@@ -1910,6 +1938,7 @@ impl ApiDriver {
                     // The model may name a result by the id it was sent (see `WireIds`)
                     let raw_args = wire_ids.as_ref().map_or(raw_args.clone(), |w| w.read_args(&raw_args));
                     let full = results.read(&raw_args);
+                    looked_up(session, name, &raw_args, &full);
                     results.push(&mut messages, id, name, full, true);
                     continue;
                 }
@@ -1930,6 +1959,21 @@ impl ApiDriver {
                     .send(RuntimeEvent::ToolCallCompleted { id: id.to_string(), result: live_result(&outcome, name) })
                     .await;
                 results.push(&mut messages, id, name, outcome.model_text(), outcome.status == "ok");
+            }
+            let told = match session.repeats().step(step.elapsed()) {
+                Step::Working => continue,
+                Step::InCircles => IN_CIRCLES,
+                Step::Stop => {
+                    last_word = true;
+                    LAST_WORD
+                }
+            };
+            tracing::info!(kwant = %caller.kwant_id, stopped = last_word, "the turn's last steps brought nothing new");
+            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(told.to_string())).await;
+            if last_word && !strict_roles {
+                messages.push(json!({"role": "user", "content": told}));
+            } else if let Some(last) = messages.last_mut() {
+                last["content"] = json!(format!("{}\n\n{told}", last["content"].as_str().unwrap_or_default()));
             }
         }
         Err(ApiError {
