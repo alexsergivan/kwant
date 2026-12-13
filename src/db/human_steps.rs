@@ -751,6 +751,31 @@ mod tests {
         assert_eq!(d("not a url"), None);
     }
 
+    /// needs-you-followups: a name on a shared host (`a.github.io`, `x.vercel.app`) is its own
+    /// site, so signing in to one never closes another's step; `dashboard.rss.com` and `rss.com`
+    /// are still one site.
+    #[test]
+    fn shared_host_names_are_separate_sites() {
+        let d = |u: &str| registrable_domain(u);
+        assert_ne!(d("https://a.github.io/login"), d("https://b.github.io/login"));
+        assert_eq!(d("https://www.a.github.io/").as_deref(), Some("a.github.io"));
+        for (a, b) in [
+            ("https://shop.vercel.app/", "https://blog.vercel.app/"),
+            ("https://one.netlify.app/", "https://two.netlify.app/"),
+            ("https://one.pages.dev/", "https://two.pages.dev/"),
+            ("https://one.herokuapp.com/", "https://two.herokuapp.com/"),
+            ("https://one.web.app/", "https://two.web.app/"),
+            ("https://one.firebaseapp.com/", "https://two.firebaseapp.com/"),
+            ("https://news.one.co.za/", "https://two.co.za/"),
+        ] {
+            assert_ne!(d(a), d(b), "{a} and {b} are different sites");
+        }
+        assert_eq!(d("https://login.shop.vercel.app/").as_deref(), Some("shop.vercel.app"));
+        assert_eq!(d("https://news.one.co.za/").as_deref(), Some("one.co.za"));
+        assert_eq!(d("https://dashboard.rss.com/auth/sign-in/"), d("https://rss.com/login"));
+        assert_eq!(d("https://github.com/login").as_deref(), Some("github.com"));
+    }
+
     /// signin-clears-siblings: a step closed with a reason keeps it and shows it in its JSON; a
     /// step the person closed has none, and an old table gains the column.
     #[tokio::test]

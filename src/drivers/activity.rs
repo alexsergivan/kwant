@@ -902,6 +902,13 @@ pub fn step_end(result: &Value) -> (&'static str, Option<String>) {
     }
 }
 
+/// Whether `text` holds something [`redact`] would hide: a token-shaped word, a credential
+/// pattern or a key. The same patterns as `redact`, nothing new; the watchdog asks this of what a
+/// bot sends.
+pub fn looks_secret(text: &str) -> bool {
+    redact(text, &[]) != text
+}
+
 pub fn redact(text: &str, secrets: &[String]) -> String {
     let text = crate::mcp::redact(text, secrets);
     let text = crate::profiles::classify::mask_credentials(&text);
@@ -1103,6 +1110,14 @@ pub fn is_shell_tool(name: &str) -> bool {
             | "execute_command"
             | "run_command"
     )
+}
+
+/// Whether `name` is a tool that edits or writes a file (`Edit`, `MultiEdit`, `Write`,
+/// `apply_patch`, `NotebookEdit`, `mcp__x__write_file`), ignoring an `mcp__server__` prefix and
+/// case: [`FileTool`]'s edits and writes. The delivery check reads it (one-ask-one-reply: only a
+/// turn that changed something is asked for a link).
+pub fn changes_files(name: &str) -> bool {
+    matches!(FileTool::of(&tool_part(name).to_ascii_lowercase()), Some(FileTool::Edit | FileTool::Write))
 }
 
 /// The tools whose argument is the bot's own words (a search pattern, a web query, a helper's
@@ -1474,10 +1489,10 @@ mod tests {
         assert_eq!(ended[0].status, "unanswered");
         assert_eq!(
             ended[0].detail.as_deref(),
-            Some("Waited 5 minutes for your answer; nothing ran")
+            Some("Waited 2 minutes for your answer; nothing ran yet")
         );
         assert!(crate::mcp::UNANSWERED_STEP_DETAIL
-            .contains(&(crate::mcp::APPROVAL_TIMEOUT_SECS / 60).to_string()));
+            .contains(&(crate::mcp::APPROVAL_CARD_WAIT_SECS / 60).to_string()));
         // The claude CLI reports kwnt's refusal as an error carrying its text (and the reminder)
         log.observe(&pending("b", "mcp__ha__turn_on", json!({})));
         let refusal = crate::mcp::with_no_false_claims(crate::mcp::UNANSWERED_TEXT);

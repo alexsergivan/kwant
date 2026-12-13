@@ -97,10 +97,11 @@ fn done_after(sentence: &str, end: usize) -> bool {
 fn dependent_of(sentence: &str, trigger_at: usize, prereq: usize, names: &[&str]) -> Option<usize> {
     let mut mentions: Vec<(usize, usize)> = Vec::new();
     for (i, n) in names.iter().enumerate() {
-        let tag = format!("@{}", crate::router::tags::mention_handle(n).to_lowercase());
-        for (at, _) in sentence.match_indices(&tag) {
-            if i != prereq && bounded(sentence, at + 1, at + tag.len()) {
-                mentions.push((at, i));
+        for tag in crate::router::tags::mention_tags(n) {
+            for (at, _) in sentence.match_indices(&tag) {
+                if i != prereq && bounded(sentence, at + 1, at + tag.len()) {
+                    mentions.push((at, i));
+                }
             }
         }
     }

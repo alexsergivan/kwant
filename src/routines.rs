@@ -38,7 +38,17 @@ pub enum Schedule {
     /// No clock time (cb2a routines-on-webhook): the routine starts only from its webhook (or Run
     /// now). `next_run_at` stays empty, so the scheduler never picks it.
     Webhook,
+    /// No clock time (cb2b routines-on-mail): the routine starts when new mail reaches its space's
+    /// bot mailbox (and passes the sender rules), or from Run now. `subject_contains` narrows it
+    /// to mail whose subject has that text, case-insensitive.
+    Mail {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject_contains: Option<String>,
+    },
 }
+
+/// Longest `subject_contains` of a [`Schedule::Mail`], in characters.
+pub const MAX_SUBJECT_FILTER_CHARS: usize = 200;
 
 /// A day of the month for [`Schedule::Monthly`]: `1`..`31`, or `"last"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,7 +300,23 @@ impl Schedule {
             Schedule::Daily { tz, .. } | Schedule::Weekly { tz, .. } | Schedule::Monthly { tz, .. } | Schedule::Cron { tz, .. } => {
                 Some(tz)
             }
-            Schedule::Once { .. } | Schedule::Interval { .. } | Schedule::Webhook => None,
+            Schedule::Once { .. } | Schedule::Interval { .. } | Schedule::Webhook | Schedule::Mail { .. } => None,
+        }
+    }
+
+    /// Whether it has no clock time by design: it starts only from an outside event (a webhook
+    /// call or new mail) or Run now.
+    pub fn event_only(&self) -> bool {
+        matches!(self, Schedule::Webhook | Schedule::Mail { .. })
+    }
+
+    /// Whether a mail with `subject` starts a [`Schedule::Mail`] routine (case-insensitive);
+    /// always `false` for other schedules.
+    pub fn mail_matches(&self, subject: &str) -> bool {
+        match self {
+            Schedule::Mail { subject_contains: None } => true,
+            Schedule::Mail { subject_contains: Some(f) } => subject.to_lowercase().contains(&f.to_lowercase()),
+            _ => false,
         }
     }
 
@@ -315,6 +341,11 @@ impl Schedule {
                 expression: expression.split_whitespace().collect::<Vec<_>>().join(" "),
                 tz: canonical_tz(&tz),
             },
+            Schedule::Mail { subject_contains } => Schedule::Mail {
+                subject_contains: subject_contains
+                    .map(|f| f.trim().to_string())
+                    .filter(|f| !f.is_empty()),
+            },
             other => other,
         }
     }
@@ -323,6 +354,15 @@ impl Schedule {
     pub fn validate(&self) -> Result<(), String> {
         match self {
             Schedule::Once { .. } | Schedule::Webhook => Ok(()),
+            Schedule::Mail { subject_contains } => match subject_contains {
+                Some(f) if f.chars().count() > MAX_SUBJECT_FILTER_CHARS => {
+                    Err(format!("subject_contains must be at most {MAX_SUBJECT_FILTER_CHARS} characters"))
+                }
+                Some(f) if f.chars().any(char::is_control) => {
+                    Err("subject_contains must be one line of text".into())
+                }
+                _ => Ok(()),
+            },
             Schedule::Daily { time, tz } => {
                 parse_time(time)?;
                 parse_tz(tz).map(|_| ())
@@ -373,7 +413,7 @@ impl Schedule {
     ) -> Option<DateTime<Utc>> {
         match self {
             Schedule::Once { at } => (*at > after).then_some(*at),
-            Schedule::Webhook => None,
+            Schedule::Webhook | Schedule::Mail { .. } => None,
             Schedule::Interval { every_minutes } => {
                 let step = Duration::minutes(*every_minutes);
                 match last_run {
@@ -767,6 +807,35 @@ mod tests {
         assert_eq!(s.next_after(utc("2026-10-17T08:00:00Z"), None), None);
         assert_eq!(s.next_after(utc("2026-10-17T08:00:00Z"), Some(utc("2026-10-17T07:00:00Z"))), None);
         assert_eq!(s.clone().canonical(), s);
+    }
+
+    /// cb2b: a mail schedule is `{"type":"mail"}` with an optional subject filter, never has a
+    /// clock time, and the filter is trimmed, case-insensitive and one bounded line.
+    #[test]
+    fn a_mail_schedule_has_no_clock_time_and_filters_subjects() {
+        let s: Schedule = serde_json::from_str(r#"{"type":"mail"}"#).unwrap();
+        assert_eq!(s, Schedule::Mail { subject_contains: None });
+        assert_eq!(serde_json::to_string(&s).unwrap(), r#"{"type":"mail"}"#);
+        assert!(s.validate().is_ok() && s.event_only() && s.tz().is_none());
+        assert_eq!(s.next_after(utc("2026-10-17T08:00:00Z"), None), None);
+        assert_eq!(s.next_after(utc("2026-10-17T08:00:00Z"), Some(utc("2026-10-17T07:00:00Z"))), None);
+        assert!(s.mail_matches("anything"));
+
+        let f: Schedule = serde_json::from_str(r#"{"type":"mail","subject_contains":"  Invoice "}"#).unwrap();
+        let f = f.canonical();
+        assert_eq!(f, Schedule::Mail { subject_contains: Some("Invoice".into()) });
+        assert_eq!(serde_json::to_string(&f).unwrap(), r#"{"type":"mail","subject_contains":"Invoice"}"#);
+        assert!(f.mail_matches("Your INVOICE #42") && f.mail_matches("re: invoice"));
+        assert!(!f.mail_matches("Your receipt"));
+        // A blank filter is no filter
+        let blank = Schedule::Mail { subject_contains: Some("   ".into()) }.canonical();
+        assert_eq!(blank, Schedule::Mail { subject_contains: None });
+        assert!(Schedule::Mail { subject_contains: Some("a\nb".into()) }.validate().is_err());
+        assert!(Schedule::Mail { subject_contains: Some("x".repeat(201)) }.validate().is_err());
+        assert!(Schedule::Mail { subject_contains: Some("x".repeat(200)) }.validate().is_ok());
+        // Other schedules never start from mail
+        assert!(!Schedule::Webhook.mail_matches("anything") && Schedule::Webhook.event_only());
+        assert!(!Schedule::Interval { every_minutes: 5 }.event_only());
     }
 
     #[test]

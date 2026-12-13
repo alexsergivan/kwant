@@ -319,8 +319,9 @@ pub fn codex_mcp_servers(ctx: Option<&crate::mcp::McpTurnContext>, user_servers:
         let slowest = ctx.servers.iter().map(|s| s.timeout_secs.max(0) as u64).max().unwrap_or(0);
         // The gateway connects to every server on codex's first tools/list
         let startup_secs = (slowest + 15).max(30);
-        // A call may wait for the user's approval; codex must not give up first
-        let tool_secs = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30).max(slowest);
+        // A call first waits for the user's approval, then runs for up to its server's own limit;
+        // codex's deadline covers both together, so it never gives up first
+        let tool_secs = crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + slowest;
         entries.push(format!(
             "{}={{url={},bearer_token_env_var={},default_tools_approval_mode=\"approve\",startup_timeout_sec={},tool_timeout_sec={}}}",
             crate::mcp::RESERVED_SERVER_NAME,
@@ -351,6 +352,9 @@ pub fn codex_reserved_name_conflict(ctx: Option<&crate::mcp::McpTurnContext>, us
 
 /// How long `codex mcp list` may take before the turn is refused.
 const CODEX_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// `grok mcp list` answers in well under a second (57 ms on grok 1.0.62); a no-tools turn waits
+/// at most this long before it runs without the list.
+const GROK_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `codex exec` overrides limiting the model's shell commands to codex's "core" env
 /// (PATH, HOME, USER, SHELL...). codex's default passes its whole env, provider key included.
@@ -568,13 +572,9 @@ pub fn codex_feature_args() -> Vec<String> {
 
 /// The reasoning effort for one codex turn. codex reads `model_reasoning_effort`; a bare
 /// `reasoning_effort` is ignored (codex 0.162 warns "`reasoning_effort` is ignored" and runs with
-/// no effort set). Anything but low or high runs at medium.
-pub fn codex_effort_args(effort: &str) -> [String; 2] {
-    let effort = match effort {
-        "high" => "high",
-        "low" => "low",
-        _ => "medium",
-    };
+/// no effort set).
+pub fn codex_effort_args(effort: &str, model: Option<&str>) -> [String; 2] {
+    let effort = super::engines::effort_for_model(effort, model);
     ["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]
 }
 
@@ -845,9 +845,14 @@ struct GrokRun {
 
 impl GrokRun {
     /// What makes this run unusable as a no-tools turn, if anything.
+    /// A run that printed nothing has no reply to use and is judged by the usual failure path
+    /// (a crash is a failed turn, not an engine that can't run with no tools).
     fn no_tools_problem(&self) -> Option<String> {
         if self.tool_calls {
             return Some("called a tool".into());
+        }
+        if self.offered_tools.is_none() && self.stdout.trim().is_empty() {
+            return None;
         }
         match &self.offered_tools {
             None => Some("didn't say which tools it offered".into()),
@@ -876,19 +881,15 @@ async fn read_tail<R: tokio::io::AsyncRead + Unpin>(mut pipe: R, max: usize) -> 
 impl CliDriver {
     /// One grok run in a fresh private `GROK_HOME` (see [`super::grok`]). The temp home lives
     /// until this returns or the turn is aborted; either way dropping it removes the directory.
-    async fn run_grok_once(
-        launch: &GrokLaunch<'_>,
-        auth: GrokAuth,
-        event_tx: &mpsc::Sender<RuntimeEvent>,
-    ) -> std::io::Result<GrokRun> {
-        let home = super::grok::GrokHome::create(&std::env::temp_dir(), &launch.config)?;
+    /// A grok command in temp home `home`, with kwnt's isolation env and the turn's folder.
+    fn grok_command(launch: &GrokLaunch<'_>, home: &Path) -> tokio::process::Command {
         let mut cmd = cli_command(launch.bin_path);
         if let Some(dir) = launch.input.workspace_dir.as_ref().filter(|d| d.exists()) {
             cmd.current_dir(dir);
         }
         cmd.env("BROWSER", "none");
         cmd.env("DISPLAY", "");
-        cmd.env("GROK_HOME", &home.path);
+        cmd.env("GROK_HOME", home);
         for (key, value) in super::grok::ISOLATION_ENV {
             cmd.env(key, value);
         }
@@ -898,6 +899,60 @@ impl CliDriver {
         for key in &launch.removed_env {
             cmd.env_remove(key);
         }
+        cmd
+    }
+
+    /// Names of the MCP servers grok would still load in temp home `home` (a system or managed
+    /// config, say: review-runs-elsewhere A1, Oleks's Mac, Dec 7), as grok itself lists them. The
+    /// listing holds server commands and args, so it is never logged.
+    async fn grok_mcp_servers(launch: &GrokLaunch<'_>, home: &Path) -> Result<Vec<String>, String> {
+        let mut cmd = Self::grok_command(launch, home);
+        cmd.args(["mcp", "list", "--json"]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        own_process_group(&mut cmd);
+        let output = match tokio::time::timeout(GROK_MCP_LIST_TIMEOUT, cmd.output()).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => return Err(format!("could not run `grok mcp list`: {e}")),
+            Err(_) => return Err("`grok mcp list` timed out".into()),
+        };
+        if !output.status.success() {
+            return Err(format!("`grok mcp list` failed ({})", output.status));
+        }
+        super::grok::listed_mcp_servers(&output.stdout)
+    }
+
+    /// The temp home for one run. A no-tools turn first asks grok which MCP servers it would
+    /// load and switches each one off in the home's config; if they can't be listed it runs
+    /// anyway, and the stream guard stops it the moment it offers a tool.
+    async fn grok_home_for(launch: &GrokLaunch<'_>) -> std::io::Result<super::grok::GrokHome> {
+        let base = std::env::temp_dir();
+        let home = super::grok::GrokHome::create(&base, &launch.config)?;
+        if !launch.input.no_tools {
+            return Ok(home);
+        }
+        match Self::grok_mcp_servers(launch, &home.path).await {
+            Ok(names) if names.is_empty() => Ok(home),
+            Ok(names) => {
+                tracing::info!(servers = names.len(), "grok: no-tools turn, switching off the MCP servers grok would load");
+                let mut config = launch.config.clone();
+                super::grok::disable_mcp_servers(&mut config, &names);
+                drop(home);
+                super::grok::GrokHome::create(&base, &config)
+            }
+            Err(why) => {
+                tracing::warn!("grok: no-tools turn runs without listing its MCP servers: {why}");
+                Ok(home)
+            }
+        }
+    }
+
+    async fn run_grok_once(
+        launch: &GrokLaunch<'_>,
+        auth: GrokAuth,
+        event_tx: &mpsc::Sender<RuntimeEvent>,
+    ) -> std::io::Result<GrokRun> {
+        let home = Self::grok_home_for(launch).await?;
+        let mut cmd = Self::grok_command(launch, &home.path);
         match (launch.auth_file.as_deref(), auth) {
             (Some(file), GrokAuth::InPlace) => {
                 cmd.env("GROK_AUTH_PATH", file);
@@ -1459,9 +1514,14 @@ impl ClaudeStream {
     }
 
     /// What makes this run unusable as a no-tools turn, if anything.
+    /// A run that printed nothing has no reply to use and is judged by the usual failure path
+    /// (a crash is a failed turn, not an engine that can't run with no tools).
     fn no_tools_problem(&self) -> Option<String> {
         if !self.seen.is_empty() {
             return Some("called a tool".into());
+        }
+        if self.offered.is_none() && self.result_line.is_none() && self.plain.trim().is_empty() {
+            return None;
         }
         match &self.offered {
             None => Some("didn't say which tools it had".into()),
@@ -1828,7 +1888,7 @@ impl Driver for CliDriver {
                     .arg("--skip-git-repo-check")
                     .arg("--color")
                     .arg("never")
-                    .args(codex_effort_args(effort))
+                    .args(codex_effort_args(effort, input.model.as_deref()))
                     // Never the user's own codex servers: codex exec has no hook for kwnt's
                     // approval cards. The kwant's servers come only through kwnt's gateway.
                     .arg("-c")
@@ -1862,11 +1922,7 @@ impl Driver for CliDriver {
                 codex_out_file = Some(out_file);
             }
             "grok" => {
-                let grok_effort = match effort {
-                    "high" => "high",
-                    "low" => "low",
-                    _ => "medium",
-                };
+                let grok_effort = super::engines::effort_for_model(effort, input.model.as_deref());
                 let mut args: Vec<String> = input
                     .model
                     .iter()
@@ -1944,11 +2000,7 @@ impl Driver for CliDriver {
             }
             _ => {
                 // claude default
-                let claude_effort = match effort {
-                    "high" => "high",
-                    "low" => "low",
-                    _ => "medium",
-                };
+                let claude_effort = super::engines::effort_for_model(effort, input.model.as_deref());
                 if let Some(model) = &input.model {
                     cmd.arg("--model").arg(model);
                 }
@@ -2003,9 +2055,10 @@ impl Driver for CliDriver {
                                 crate::mcp::RESERVED_SERVER_NAME,
                                 crate::mcp::PERMISSION_TOOL
                             ));
-                            // A tool call may wait for the user's approval; claude must not give up first
+                            // A tool call first waits for the user's approval, then runs for up to its
+                            // server's own limit; claude's deadline covers both together, so it never gives up first
                             let slowest = ctx.servers.iter().map(|s| s.timeout_secs.max(0) as u64).max().unwrap_or(0);
-                            let tool_timeout_ms = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30).max(slowest) * 1000;
+                            let tool_timeout_ms = (crate::mcp::APPROVAL_TIMEOUT_SECS + 30 + slowest) * 1000;
                             cmd.env("MCP_TOOL_TIMEOUT", tool_timeout_ms.to_string());
                             // claude also gives up on a tool call with no progress for 300 s, which
                             // MCP_TOOL_TIMEOUT doesn't raise: the same limit, so kwnt's own approval
@@ -2878,13 +2931,14 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
 
     #[test]
     fn codex_effort_uses_the_key_codex_reads() {
-        assert_eq!(codex_effort_args("high"), ["-c", "model_reasoning_effort=\"high\""]);
-        assert_eq!(codex_effort_args("low"), ["-c", "model_reasoning_effort=\"low\""]);
-        for other in ["medium", "", "max", "xhigh"] {
-            assert_eq!(codex_effort_args(other), ["-c", "model_reasoning_effort=\"medium\""], "{other}");
+        assert_eq!(codex_effort_args("high", None), ["-c", "model_reasoning_effort=\"high\""]);
+        assert_eq!(codex_effort_args("low", None), ["-c", "model_reasoning_effort=\"low\""]);
+        assert_eq!(codex_effort_args("xhigh", Some("gpt-6.1-sol"))[1], "model_reasoning_effort=\"xhigh\"");
+        for other in ["medium", "", "max"] {
+            assert_eq!(codex_effort_args(other, None), ["-c", "model_reasoning_effort=\"medium\""], "{other}");
         }
         // `codex -c key=value` reads the value as TOML
-        let [flag, pair] = codex_effort_args("high");
+        let [flag, pair] = codex_effort_args("high", None);
         assert_eq!(flag, "-c");
         let table: toml::Table = pair.parse().unwrap();
         assert_eq!(table.len(), 1, "{pair}");
@@ -3481,6 +3535,15 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(why.contains("didn't say which tools it had"), "{why}");
         }
 
+        /// review-runs-elsewhere: a no-tools claude that died with no output is a failed turn
+        /// (retried by its caller), not an engine that can't run with no tools.
+        #[tokio::test]
+        async fn no_tools_claude_that_dies_silently_is_a_failed_turn_not_a_refusal() {
+            let fake = Fake::new("claude", "exit 3");
+            let why = execution_error(fake.run(turn(true)).await);
+            assert!(why.contains("exited with status 3 and no output") && !why.contains("run with no tools"), "{why}");
+        }
+
         /// A fake codex: `mcp list --json` lists one user server; `exec` records its arguments,
         /// writes `reply` to its `-o` file and runs `body`.
         fn fake_codex(body: &str) -> Fake {
@@ -3581,10 +3644,14 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!std::path::Path::new(&out_file).exists(), "{out_file}");
         }
 
-        /// grok's line listing the tools it offers, before the first model call.
+        /// grok's line listing the tools it offers, before the first model call. A no-tools turn
+        /// first asks `grok mcp list --json`: this grok has no MCP servers of the user's.
         fn grok_tools(tools: &str) -> String {
-            format!(r#"echo '{{"type":"available_commands","tools":{tools}}}'"#)
+            format!(r#"{GROK_NO_SERVERS}
+echo '{{"type":"available_commands","tools":{tools}}}'"#)
         }
+
+        const GROK_NO_SERVERS: &str = r#"if [ "$1" = mcp ]; then echo '[]'; exit 0; fi"#;
 
         const GROK_TEXT: &str = r#"echo '{"type":"text","data":"The card."}'"#;
 
@@ -3602,6 +3669,41 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(argv.iter().any(|a| a == "--disable-web-search"), "{argv:?}");
             assert!(!argv.iter().any(|a| a == "--allow" || a == "--tools"), "{argv:?}");
             assert_eq!(argv.iter().filter(|a| *a == "--disallowed-tools").count(), 1, "{argv:?}");
+        }
+
+        /// review-runs-elsewhere A1 (Oleks's Mac, Dec 7): a grok reviewer whose own grok has an MCP
+        /// server of the user's offered that server's tools, so every card turn was stopped. A
+        /// no-tools turn lists the servers grok would load (same home, env and folder) and
+        /// switches each one off in the temp home's config; a turn with tools never lists them.
+        #[tokio::test]
+        async fn no_tools_grok_switches_off_the_users_own_mcp_servers() {
+            let list = r#"if [ "$1" = mcp ]; then printf '%s\0' "$@" > {dir}/listed; echo "$GROK_HOME" > {dir}/list_home; echo '[{"name":"honeycomb","scope":"user","enabled":true,"command":"hc","args":[]}]'; exit 0; fi"#;
+            let tools = r#"if grep -q 'disabled_mcp_servers' "$GROK_HOME/config.toml" && grep -q '"honeycomb"' "$GROK_HOME/config.toml"; then echo '{"type":"available_commands","tools":[]}'; else echo '{"type":"available_commands","tools":["honeycomb__query"]}'; fi"#;
+            let env = r#"echo "$GROK_MANAGED_MCP_GATEWAY_TOOLS_ENABLED" > {dir}/gateway_tools"#;
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{env}\n{tools}\n{GROK_TEXT}"));
+            let out = fake.run(turn(true)).await.expect("the turn runs with the user's server switched off");
+            assert_eq!(out.text.trim(), "The card.");
+            let listed = std::fs::read_to_string(fake.path("listed")).expect("grok mcp list ran");
+            assert_eq!(listed.split('\0').filter(|a| !a.is_empty()).collect::<Vec<_>>(), ["mcp", "list", "--json"]);
+            // Listed with kwnt's own private home, never the user's
+            let home = std::fs::read_to_string(fake.path("list_home")).unwrap();
+            assert!(home.contains("kwnt-grok-"), "{home}");
+            // grok.com's managed connectors are switched off as well
+            assert_eq!(std::fs::read_to_string(fake.path("gateway_tools")).unwrap().trim(), "0");
+
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{}\n{GROK_TEXT}", r#"echo '{"type":"available_commands","tools":["run_terminal_cmd"]}'"#));
+            fake.run(turn(false)).await.expect("a turn with tools runs");
+            assert!(!fake.path("listed").exists(), "a turn with tools never lists the servers");
+        }
+
+        /// A grok whose `mcp list` fails still runs the turn: the stream guard stops it if it
+        /// offers a tool, as before.
+        #[tokio::test]
+        async fn no_tools_grok_runs_when_its_servers_cant_be_listed() {
+            let list = r#"if [ "$1" = mcp ]; then echo 'boom' >&2; exit 2; fi"#;
+            let fake = Fake::new("grok", &format!("{list}\n{RECORD}\n{}\n{GROK_TEXT}", r#"echo '{"type":"available_commands","tools":[]}'"#));
+            let out = fake.run(turn(true)).await.expect("runs");
+            assert_eq!(out.text.trim(), "The card.");
         }
 
         #[tokio::test]

@@ -385,6 +385,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // P5 tool notes: bots file them with `note_tool`; only the person reads, edits, fixes or
         // deletes them, and their text is what every bot with the tool sees
         ["", "api", "tool-notes", ..] => true,
+        // cb5a: the watchdog's findings and mutes are the person's to read and change
+        ["", "api", "watchdog", ..] => true,
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,
@@ -404,6 +406,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Away P1a: only the person moves a space in, out or back, or deletes a half copy; the
         // archive, finish and back routes are this computer only on top of that
         ["", "api", "spaces", "move", ..] | ["", "api", "spaces", _, "move", ..] => true,
+        // Away P1b: the servers this Mac signed in to hold the person's sessions there
+        ["", "api", "move", "servers", ..] => true,
         // Connected coding agents (0.7.4): only the person creates, lists and revokes their tokens
         ["", "api", "agent-connections", ..] => true,
         // Loose ends read the person's mail: bots never see or change them
@@ -1081,12 +1085,23 @@ mod tests {
         assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
         assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
         assert!(person_only(&del, "/api/spaces/spc_a/move"));
+        assert!(person_only(&get, "/api/move/servers"));
+        assert!(person_only(&post, "/api/move/servers"));
+        assert!(person_only(&del, "/api/move/servers/srv_a"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/preview"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/start"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/now"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/stop"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/status"));
         assert!(!person_only(&get, "/api/spaces/spc_a"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
         assert!(!person_only(&post, "/api/routines/r1/run"));
         assert!(!person_only(&post, "/api/hooks/routines/r1"));
+        assert!(person_only(&get, "/api/watchdog/findings"));
+        assert!(person_only(&post, "/api/watchdog/findings/1/dismiss"));
+        assert!(person_only(&post, "/api/watchdog/mute"));
         // Pocket apps (pa1): bots never list, make, end or delete pockets
         assert!(person_only(&get, "/api/pockets"));
         assert!(person_only(&post, "/api/pockets"));

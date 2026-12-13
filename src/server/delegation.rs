@@ -440,6 +440,7 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
     }
     let minutes = follow_up_minutes(state).await;
     let title = req.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(task);
+    let title = crate::router::runs_on::without_brackets(title).trim_start_matches([':', ' ']);
     let (thread, d) = state
         .db
         .create_delegation(&NewDelegation {
@@ -835,6 +836,7 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         opts.on_started = on_started.take();
         opts.retried = retried;
         opts.delegation_id = Some(d.id.clone());
+        opts.brief = Some(super::routes::repeat_key(&d.task, &specialist.name));
         opts.source = Some(super::bot_status::TurnSource::bot(&lead.name));
         opts.busy_slot = Some(slot.clone());
         // #1480: an engine result flagged as an error (a provider's 400) ends the hand-off failed,
@@ -1542,6 +1544,7 @@ async fn continue_lead(
     let beside_running = lead_turn_runs(state, batch.iter().chain([d]));
     let mut opts = TurnOpts::default();
     opts.beside_running = beside_running;
+    opts.lead_resume = true;
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let before = super::keep_going::snapshot(state, &context, &lead).await;
     let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
@@ -1998,6 +2001,8 @@ pub(super) async fn thread_view(state: &AppState, t: &Thread) -> Value {
     v
 }
 
+/// `GET /api/kwants/:id/threads[?include_archived=1]`: the bot's conversations (at most 200), each with
+/// what is running in it. 404 for an unknown bot.
 pub async fn list_threads(State(state): State<AppState>, Path(kwant_id): Path<String>, Query(q): Query<ThreadsQuery>) -> Response {
     match state.db.get_kwant(&kwant_id).await {
         Ok(Some(_)) => {}
@@ -2100,6 +2105,8 @@ pub struct NewThreadPayload {
     pub title: Option<String>,
 }
 
+/// `POST /api/kwants/:id/threads {title?}`: a new conversation with the bot. Without a title it is
+/// [`DEFAULT_THREAD_TITLE`] until its first message names it. 201 with the thread, and a thread event.
 pub async fn create_thread(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -2120,6 +2127,7 @@ pub async fn create_thread(
     }
 }
 
+/// `GET /api/threads/:id`: one conversation, as in [`list_threads`]; 404 when it is gone.
 pub async fn get_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(t)) => Json(thread_view(&state, &t).await).into_response(),
@@ -2134,6 +2142,8 @@ pub struct PatchThreadPayload {
     pub archived: Option<bool>,
 }
 
+/// `PATCH /api/threads/:id {title?, archived?}`: renames or (un)archives a conversation. An empty title
+/// is a 400. Sends a thread event.
 pub async fn patch_thread(State(state): State<AppState>, Path(id): Path<String>, Json(p): Json<PatchThreadPayload>) -> Response {
     if p.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return error(StatusCode::BAD_REQUEST, "title can't be empty");
@@ -2167,6 +2177,8 @@ pub async fn thread_messages(
     }
 }
 
+/// `POST /api/threads/:id/cancel`: stops what runs in the conversation: its turns, listed turns nothing
+/// runs any more, and its hand-off. `{status: "cancelled", cancelled}` with how many turns ended.
 pub async fn cancel_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(_)) => {}
@@ -2192,6 +2204,9 @@ pub struct DelegatePayload {
     pub continue_lead: Option<bool>,
 }
 
+/// `POST /api/delegations {lead_kwant_id, specialist_kwant_id, task, …}`: the lead hands a task to
+/// another bot ([`start`]). 202 with the delegation, which runs on its own; the lead gets a results turn
+/// unless `continue_lead` is false. 404 when either bot is unknown.
 pub async fn create_delegation(State(state): State<AppState>, Json(p): Json<DelegatePayload>) -> Response {
     let (lead, specialist) = match (state.db.get_kwant(&p.lead_kwant_id).await, state.db.get_kwant(&p.specialist_kwant_id).await) {
         (Ok(Some(l)), Ok(Some(s))) => (l, s),
@@ -2227,6 +2242,7 @@ pub struct DelegationsQuery {
     pub status: Option<String>,
 }
 
+/// `GET /api/delegations[?lead_kwant_id=&status=]`: the latest 50 hand-offs, newest first.
 pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<DelegationsQuery>) -> Response {
     match state.db.list_delegations(q.lead_kwant_id.as_deref(), q.status.as_deref(), 50).await {
         Ok(d) => Json(d).into_response(),
@@ -2234,6 +2250,7 @@ pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<Del
     }
 }
 
+/// `GET /api/delegations/:id`: one hand-off and its status; 404 when it is unknown.
 pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(d)) => Json(d).into_response(),
@@ -2242,6 +2259,8 @@ pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String
     }
 }
 
+/// `POST /api/delegations/:id/cancel`: stops a hand-off and the specialist's turn ([`cancel`]); the
+/// delegation as it is afterwards.
 pub async fn cancel_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(_)) => {}

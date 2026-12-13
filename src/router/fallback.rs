@@ -10,22 +10,68 @@ const DEEP_SIGNALS: &[&str] = &[
     "investigate", "investigating", "investigation", "root cause", "root-cause", "tradeoff", "trade-off",
     "trade off", "monolith", "monolithic", "microservice", "migrate", "migrated", "migrating", "migration",
     "postmortem", "post-mortem", "deep analysis", "think deeply", "think hard", "go deep", "dig deep",
+    // Italian
+    "architettura", "architetture", "complesso", "complessa", "complessi", "complesse", "complessità",
+    "approfondito", "approfondita", "approfondisci", "a fondo", "sicurezza", "ottimizza", "ottimizzare",
+    "ottimizzazione", "indaga", "indagare", "indagine", "causa principale", "causa radice", "compromessi",
+    "microservizi", "migra", "migrare", "migrazione",
+    // German
+    "architektur", "architekturen", "komplex", "komplexe", "komplexen", "komplexes", "komplexität",
+    "sicherheit", "sicherheitslücke", "sicherheitslücken", "optimiere", "optimieren", "optimierung",
+    "untersuche", "untersuchen", "untersuchung", "grundursache", "ursachenanalyse", "gründlich", "abwägung",
+    "abwägungen", "migriere", "migrieren",
 ];
 
 /// Everyday phrases that contain a deep signal but ask for nothing deep.
-const NOT_DEEP: &[&str] = &["security guard", "security deposit", "social security", "security camera"];
+const NOT_DEEP: &[&str] = &["security guard", "security deposit", "social security", "security camera",
+    "nel complesso", "copia di sicurezza", "copie di sicurezza", "guardia di sicurezza", "cintura di sicurezza",
+    "telecamera di sicurezza", "telecamere di sicurezza", "mit sicherheit"];
 
 /// Words that, just before a signal, say the person doesn't want it ("don't refactor anything").
 const NEGATIONS: &[&str] = &["don't", "dont", "do not", "not", "no", "never", "without"];
+const NEGATIONS_IT: &[&str] = &["non", "senza", "mai"];
+const NEGATIONS_DE: &[&str] = &["nicht", "kein", "keine", "keinen", "ohne", "nie"];
+
+/// Common words of Italian and German. Two of them make a text that language, and only then do its
+/// negations and clause words count: "a non profit" and "a solo project" are English. "non" itself and
+/// "per" aren't marks: with "per" alone, "a non profit, billed per hour" would read as Italian.
+const MARKS_IT: &[&str] = &["il", "lo", "la", "gli", "di", "che", "una", "questo", "questa", "sono", "della",
+    "del", "nel", "con", "è", "voglio", "puoi"];
+const MARKS_DE: &[&str] = &["der", "die", "das", "und", "ist", "nicht", "ein", "eine", "mit", "für", "den", "dem",
+    "ich", "bitte", "auf"];
+
+/// The negations and clause words that count in `text`: English, and Italian or German in a text of that language.
+struct Grammar {
+    negations: Vec<&'static str>,
+    new_clause: Vec<&'static str>,
+}
+
+impl Grammar {
+    fn of(text: &str) -> Self {
+        let ws = words(text);
+        let speaks = |marks: &[&str]| marks.iter().filter(|m| ws.iter().any(|w| w == *m)).count() >= 2;
+        let mut g = Grammar { negations: NEGATIONS.to_vec(), new_clause: NEW_CLAUSE.to_vec() };
+        if speaks(MARKS_IT) {
+            g.negations.extend(NEGATIONS_IT);
+            g.new_clause.extend(["ma", "solo"]);
+        }
+        if speaks(MARKS_DE) {
+            g.negations.extend(NEGATIONS_DE);
+            g.new_clause.extend(["aber", "nur"]);
+        }
+        g
+    }
+}
 
 /// After a negation, these turn it back into a request: "don't ignore security warnings" wants them looked at.
-const UNDO_NEGATION: &[&str] = &["ignore", "skip", "forget", "overlook", "neglect", "miss", "underestimate"];
+const UNDO_NEGATION: &[&str] = &["ignore", "skip", "forget", "overlook", "neglect", "miss", "underestimate",
+    "ignorare", "saltare", "dimenticare", "dimenticarti", "trascurare", "ignorieren", "vergiss", "vergessen"];
 
 /// How far back a negation reaches: "don't worry about the refactor" is four words.
 const NEGATION_WINDOW: usize = 4;
 
 /// After a negation, these say the person is confused, not declining: "I don't understand the architecture".
-const NOT_A_REFUSAL: &[&str] = &["know", "understand", "get", "see", "sure"];
+const NOT_A_REFUSAL: &[&str] = &["know", "understand", "get", "see", "sure", "capisco", "conosco", "verstehe"];
 
 /// Lower-case words of `text`. Apostrophes stay inside a word ("don't") but a possessive "'s" is
 /// dropped ("Rust's" is "rust"). Hyphens split a word ("code-review" is "code review"), and keyword
@@ -54,6 +100,8 @@ fn phrase_at(words: &[String], phrase: &str) -> Vec<usize> {
     };
     let same = |w: &str, p: &str| {
         let w = unversioned(w);
+        // Italian joins the article: "l'architettura", "dell'architettura"
+        let w = w.split_once('\'').map_or(w.as_str(), |(_, noun)| if noun.chars().count() > 3 { noun } else { &w });
         w == p || w.strip_suffix('s').is_some_and(|x| x == p) || w.strip_suffix("es").is_some_and(|x| x == p)
     };
     (0..=words.len() - parts.len())
@@ -70,18 +118,22 @@ fn has_any(words: &[String], phrases: &[&str]) -> bool {
     phrases.iter().any(|p| has_phrase(words, p))
 }
 
-/// The clauses of `text`, as [`words`]. A clause ends at punctuation or at "but"/"just", so a
+/// Words that start a new clause in English: "but" and "just" ([`Grammar`] adds Italian's and German's).
+const NEW_CLAUSE: &[&str] = &["but", "just"];
+
+/// The clauses of `text`, as [`words`]. A clause ends at punctuation or at a new-clause word, so a
 /// negation in one ("don't refactor it, just…") doesn't reach into the next.
-fn clauses(text: &str) -> Vec<Vec<String>> {
+fn clauses(text: &str, new_clause: &[&str]) -> Vec<Vec<String>> {
     text.split([',', '.', ';', ':', '!', '?', '\n'])
-        .flat_map(|c| words(c).split(|w| w == "but" || w == "just").map(<[String]>::to_vec).collect::<Vec<_>>())
+        .flat_map(|c| words(c).split(|w| new_clause.contains(&w.as_str())).map(<[String]>::to_vec).collect::<Vec<_>>())
         .filter(|c| !c.is_empty())
         .collect()
 }
 
 /// A deep signal that isn't part of an everyday phrase and isn't negated earlier in its clause.
 fn has_deep_signal(text: &str) -> bool {
-    clauses(text).into_iter().any(|mut ws| {
+    let grammar = Grammar::of(text);
+    clauses(text, &grammar.new_clause).into_iter().any(|mut ws| {
         for idiom in NOT_DEEP {
             let len = idiom.split([' ', '-']).count();
             for i in phrase_at(&ws, idiom) {
@@ -92,7 +144,7 @@ fn has_deep_signal(text: &str) -> bool {
         }
         let negated = |i: usize| {
             let before = &ws[i.saturating_sub(NEGATION_WINDOW)..i];
-            let refusal = NEGATIONS.iter().any(|n| {
+            let refusal = grammar.negations.iter().any(|n| {
                 phrase_at(before, n).into_iter().any(|j| {
                     let next = before.get(j + n.split(' ').count()).map(String::as_str).unwrap_or("");
                     !NOT_A_REFUSAL.contains(&next)
@@ -133,7 +185,9 @@ pub fn cap_effort_for_attachment(prompt: &str, effort: &str) -> Option<&'static 
 }
 
 /// Asks for a one-line answer ("in one line", "just tell me…").
-const BRIEF: &[&str] = &["in one line", "one-liner", "in one word", "just tell me", "quick question"];
+const BRIEF: &[&str] = &["in one line", "one-liner", "in one word", "just tell me", "quick question",
+    "in una riga", "in una parola", "dimmi solo", "domanda veloce", "in einem satz", "in einem wort", "sag mir nur",
+    "kurze frage"];
 
 /// Greetings, jokes and tiny one-liners never need deep reasoning.
 fn is_trivial(prompt: &str, max_words: usize) -> bool {
@@ -142,17 +196,32 @@ fn is_trivial(prompt: &str, max_words: usize) -> bool {
     let first = ws.first().map(String::as_str).unwrap_or("");
     word_count(prompt) <= max_words
         || matches!(first, "hi" | "hello" | "hey" | "ping" | "thanks" | "thank" | "yo")
+        // Not a long one: "Ciao, puoi rifare la pagina dei prezzi…" is work that opens politely
+        || (is_short(prompt) && matches!(first, "ciao" | "salve" | "buongiorno" | "buonasera" | "grazie" | "hallo" | "moin" | "danke"))
         || lower.starts_with("say ")
         || lower.contains("joke")
         || lower.contains("who are you")
         || has_any(&ws, BRIEF)
 }
 
+/// From this many words on, a message alone says the work is big. A paragraph (30 words, the old
+/// limit) doesn't: it sent plain requests, and every prompt kwant wrote itself, to the deepest model.
+const LONG_PROMPT: usize = 120;
+
+/// How hard a part is that a teammate already planned, from `brief`, the part itself: "medium", or
+/// "high" when it asks for depth in so many words ([`super::runs_on`] makes a model of it). The
+/// hand-off's whole prompt says nothing about it: it quotes the person's request, which the lead
+/// broke down, and kwant's own rules.
+pub fn brief_effort(brief: &str) -> &'static str {
+    if has_deep_signal(brief) { "high" } else { "medium" }
+}
+
 /// Keyword-only effort estimate, used when Laya is offline.
 pub fn heuristic_effort(prompt: &str, context: &str) -> &'static str {
-    if has_deep_signal(prompt) || has_deep_signal(context) || word_count(prompt) >= 30 {
+    let count = word_count(prompt);
+    if has_deep_signal(prompt) || has_deep_signal(context) || count >= LONG_PROMPT {
         "high"
-    } else if is_trivial(prompt, 6) {
+    } else if count < 30 && is_trivial(prompt, 6) {
         "low"
     } else {
         "medium"
@@ -181,16 +250,29 @@ const CONTINUES_WORK: &[&str] = &[
     "deploy", "redo",
     // A go-ahead for what the bot proposed: it runs the work, never on the fast tier
     "go ahead", "continue", "proceed", "carry on",
+    // Italian
+    "mostra", "mostrami", "dammi", "fai", "fallo", "correggi", "sistema", "crea", "costruisci", "manda", "mandami",
+    "invia", "prova", "riprova", "ancora", "rifai", "pubblica", "vai avanti", "continua", "procedi",
+    // German
+    "zeig", "zeige", "gib", "mach", "mache", "bau", "baue", "schick", "sende", "versuch", "nochmal", "repariere",
+    "behebe", "korrigiere", "weiter",
 ];
 
 /// Greetings and thanks: they stay "low" even right after a turn that used tools.
 const SMALL_TALK: &[&str] = &[
     "hi", "hello", "hey", "yo", "ping", "thanks", "thank", "thx", "ty", "cheers", "bye", "good morning",
     "good night", "good evening",
+    "ciao", "salve", "buongiorno", "buonasera", "buonanotte", "grazie",
+    "hallo", "moin", "danke", "tschüss", "guten morgen", "guten abend", "gute nacht",
 ];
 
 /// Up to this many words a message counts as a short follow-up. Longer ones are rated as they are.
 pub const SHORT_FOLLOW_UP: usize = 12;
+
+/// At most [`SHORT_FOLLOW_UP`] words.
+pub fn is_short(text: &str) -> bool {
+    word_count(text) <= SHORT_FOLLOW_UP
+}
 
 /// The bot's previous reply in the same chat, as the router needs it for a short follow-up.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -204,7 +286,7 @@ pub struct PreviousTurn {
 fn effort_rank(effort: &str) -> u8 {
     match effort {
         "low" => 0,
-        "high" => 2,
+        "high" | "xhigh" => 2,
         _ => 1,
     }
 }
@@ -230,7 +312,7 @@ pub fn is_greeting_or_thanks(prompt: &str) -> bool {
 /// Only the person's own words count: an attached file's list or a note kwant added is not theirs.
 pub fn continues_work(prompt: &str, previous: Option<&PreviousTurn>) -> bool {
     let own = crate::drivers::own_text(prompt);
-    if word_count(own) > SHORT_FOLLOW_UP {
+    if !is_short(own) {
         return false;
     }
     has_any(&words(own), CONTINUES_WORK) || (previous.is_some_and(|p| p.used_tools) && !is_greeting_or_thanks(own))
@@ -281,6 +363,8 @@ const PRIVATE: &[&str] = &[
     // "my private" only before the person's own records: "my private repo" and "my private method" are code
     "my private file", "my private document", "my private note", "my private diary", "my private record",
     "my private health", "my private medical",
+    "riservato", "riservata", "riservati", "dati sensibili", "modello locale",
+    "vertraulich", "vertrauliche", "vertraulichen", "lokales modell",
 ];
 
 /// Needs long reasoning or writing.

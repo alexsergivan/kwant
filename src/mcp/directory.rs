@@ -952,6 +952,43 @@ fn heap_now() -> Option<HeapNow> {
 
 static ROW_FILES: AtomicUsize = AtomicUsize::new(0);
 
+/// A name [`Directory::new_row_file`] gives in the data folder: `mcp-directory-<digits>.rows`.
+fn is_row_file_name(name: &str) -> bool {
+    name.strip_prefix("mcp-directory-")
+        .and_then(|n| n.strip_suffix(".rows"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Removes the row files in `dir` last changed before `started`. Best effort: nothing here stops
+/// startup. A file changed since may be another kwnt's on the same data folder (there is no
+/// data-folder lock), mid-sync: it stays. An older one of a live kwnt only loses its name; that
+/// kwnt keeps reading it through its open handle.
+fn sweep_row_files(dir: &std::path::Path, started: SystemTime) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            tracing::warn!(error = %e, dir = %dir.display(), "MCP directory: can't look for old row files");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_row_file_name) {
+            continue;
+        }
+        let old = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).is_some_and(|at| at <= started);
+        if !old {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => tracing::info!(path = %path.display(), "MCP directory: removed a row file an earlier kwnt left"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(error = %e, path = %path.display(), "MCP directory: can't remove an old row file"),
+        }
+    }
+}
+
 /// The directory: the copy, once the first sync finished. The registry it syncs from is passed
 /// in (`AppState::mcp_registry`, which `KWNT_MCP_REGISTRY_URL` and tests point elsewhere).
 #[derive(Default)]
@@ -996,6 +1033,17 @@ impl Directory {
         }
     }
 
+    /// Drops the copy, but only if it is still `stale` (the one a search read from): a sync that
+    /// finished meanwhile set a newer one, which stays. The row file goes with the last `Arc` of
+    /// `stale`; the next sync, finding no copy, does a full one into a fresh row file.
+    fn clear(&self, stale: &Arc<Copy>) {
+        if let Ok(mut c) = self.copy.write() {
+            if c.as_ref().is_some_and(|now| Arc::ptr_eq(now, stale)) {
+                *c = None;
+            }
+        }
+    }
+
     /// A fresh row file: in kwnt's data folder, or a unique name in the temp folder.
     fn new_row_file(&self) -> Result<RowFile, String> {
         let n = ROW_FILES.fetch_add(1, Ordering::Relaxed);
@@ -1007,7 +1055,12 @@ impl Directory {
     }
 
     /// Startup: the background sync starts on the first search ([`Directory::search`]), not now.
+    /// Row files a killed kwnt left in the data folder (its `RowFile` never dropped) are removed
+    /// first: this process makes none before the first search.
     pub fn arm(&self, registry: Arc<McpRegistry>, shutdown: CancellationToken) {
+        if let Some(dir) = &self.rows_dir {
+            sweep_row_files(dir, SystemTime::now());
+        }
         if let Ok(mut a) = self.armed.lock() {
             *a = Some((registry, shutdown));
         }
@@ -1021,13 +1074,30 @@ impl Directory {
     }
 
     /// Answers from the copy; before the first sync, from the registry's own search. The first
-    /// search starts the armed sync.
+    /// search starts the armed sync. A copy answers only when every hit's row reads back; if one
+    /// doesn't (its row file was cut or overwritten on disk), the copy is dropped and this search
+    /// asks the registry, as before the first sync (Rigel's perf-regressions F1).
     pub async fn search(self: &Arc<Self>, registry: &McpRegistry, query: &str) -> SearchAnswer {
         self.start_sync();
         if let Some(copy) = self.copy() {
-            let entries = rank(query, &copy.items, MAX_RESULTS).into_iter().filter_map(|i| copy.rows.read(i.row)).collect();
-            return SearchAnswer { entries, source: Source::Copy, unavailable: false };
+            let ranked = rank(query, &copy.items, MAX_RESULTS);
+            let read: Vec<Row> = ranked.iter().filter_map(|i| copy.rows.read(i.row)).collect();
+            if read.len() == ranked.len() {
+                return SearchAnswer { entries: read, source: Source::Copy, unavailable: false };
+            }
+            tracing::warn!(
+                hits = ranked.len(),
+                unreadable = ranked.len() - read.len(),
+                path = %copy.rows.path.display(),
+                "MCP directory: the copy's rows didn't read back; dropping it and searching the registry until the next sync"
+            );
+            self.clear(&copy);
         }
+        Self::search_live(registry, query).await
+    }
+
+    /// The registry's own search, ranked like the copy's.
+    async fn search_live(registry: &McpRegistry, query: &str) -> SearchAnswer {
         if normalize(query).chars().count() < MIN_QUERY_CHARS {
             return SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: false };
         }
@@ -1038,7 +1108,7 @@ impl Directory {
                 SearchAnswer { entries, source: Source::Live, unavailable: false }
             }
             Err(e) => {
-                tracing::info!(error = %e, "MCP directory: no copy yet and the registry search failed");
+                tracing::info!(error = %e, "MCP directory: no copy and the registry search failed");
                 SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: true }
             }
         }
@@ -1601,6 +1671,77 @@ mod tests {
         assert!(rows.read(RowAt { offset: at[0].offset, len: at[0].len - 1 }).is_none(), "a cut row isn't half read");
         drop(rows);
         assert!(!path.exists(), "the row file is removed with its copy");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A killed kwnt never ran `RowFile`'s Drop, so its row files are still in the data folder:
+    /// startup (`arm`) removes them, and nothing else in that folder (Rigel's perf-regressions F3).
+    #[test]
+    fn arming_sweeps_row_files_a_killed_kwnt_left() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let left = ["mcp-directory-0.rows", "mcp-directory-3.rows"];
+        let kept = ["other.txt", "mcp-directory-x.rows", "mcp-directory-.rows", "mcp-directory-1.rows.bak", "kwnt-mcp-directory-0.rows"];
+        for name in left.iter().chain(&kept) {
+            std::fs::write(dir.join(name), b"left behind").unwrap();
+        }
+        let d = Directory::new(dir.clone());
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        for name in left {
+            assert!(!dir.join(name).exists(), "{name} is swept at startup");
+        }
+        for name in kept {
+            assert!(dir.join(name).exists(), "{name} isn't a row file and stays");
+        }
+        assert!(d.armed.lock().unwrap().is_some(), "arming still arms the sync");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Another kwnt sharing the data folder may be writing a row file right now: one changed
+    /// after this process started stays. A missing folder (first start) is fine.
+    #[test]
+    fn the_sweep_keeps_a_row_file_written_after_this_start() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-new-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = Directory::new(dir.join("not-made-yet"));
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        assert!(d.armed.lock().unwrap().is_some(), "a missing folder doesn't stop startup");
+
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("mcp-directory-0.rows");
+        std::fs::write(&live, b"another kwnt's rows").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&live).unwrap().set_modified(later).unwrap();
+        let d = Directory::new(dir.clone());
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        assert!(live.exists(), "a row file changed after this start stays");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A search that found the copy's rows unreadable drops that copy, never a newer one a sync
+    /// set meanwhile.
+    #[test]
+    fn clearing_a_stale_copy_keeps_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-clear-test-{}", std::process::id()));
+        let d = Directory::new(dir.clone());
+        let copy = |d: &Directory| Copy { items: Vec::new(), rows: Arc::new(d.new_row_file().unwrap()), synced_from: None };
+        d.set(copy(&d));
+        let a = d.copy().unwrap();
+        d.set(copy(&d));
+        let b = d.copy().unwrap();
+        d.clear(&a);
+        assert!(d.copy().is_some_and(|now| Arc::ptr_eq(&now, &b)), "a newer copy stays");
+        let a_rows = a.rows.path.clone();
+        drop(a);
+        assert!(!a_rows.exists(), "the stale copy's row file goes with it");
+
+        d.clear(&b);
+        assert!(d.copy().is_none(), "the copy the search read from goes");
+        let b_rows = b.rows.path.clone();
+        assert!(b_rows.exists(), "kept while the search still holds it");
+        drop(b);
+        assert!(!b_rows.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

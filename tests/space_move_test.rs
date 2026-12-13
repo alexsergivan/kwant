@@ -439,6 +439,63 @@ async fn e_moving_back_lifts_the_pause() {
     assert_eq!(scheduler::tick(&mac.state, later).await, 3, "all three routines come due again");
 }
 
+/// Sets the named routines' next runs, as if those slots had passed while the Mac was off.
+async fn set_next_runs(e: &Env, space: &SpaceId, next: &[(&str, DateTime<Utc>)]) {
+    for r in e.state.db.list_routines(space).await.unwrap() {
+        if let Some((_, at)) = next.iter().find(|(n, _)| *n == r.name) {
+            e.state.db.set_routine_schedule_state(&r.id, Some(*at), true, None).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn f_a_restart_neither_runs_late_nor_skips_a_moved_spaces_missed_routines() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    let (_, (st, view)) = move_over(&mac, &server, &s).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+
+    // One slot an hour ago (a restart runs it late), one 3 days ago (a restart writes "Skipped")
+    let now = Utc::now();
+    let (hour_ago, days_ago) = (now - chrono::Duration::hours(1), now - chrono::Duration::days(3));
+    set_next_runs(&mac, &s.space, &[("Morning brief", hour_ago), ("Weekly review", days_ago)]).await;
+    scheduler::reschedule_all(&mac.state, now).await;
+
+    assert_eq!(routine_runs(&mac).await, 0, "no late run and no Skipped row for a space that runs on the server");
+    let after = mac.state.db.list_routines(&s.space).await.unwrap();
+    let next = |name: &str| after.iter().find(|r| r.name == name).unwrap().next_run_at;
+    assert_eq!(next("Morning brief").map(|t| t.timestamp()), Some(hour_ago.timestamp()), "left as it was");
+    assert_eq!(next("Weekly review").map(|t| t.timestamp()), Some(days_ago.timestamp()), "left as it was");
+    assert_eq!(next("Inbox sweep"), Some(next_runs()[2].1));
+    assert_eq!(scheduler::tick(&mac.state, now).await, 0);
+    assert_eq!(count(&mac, "SELECT COUNT(*) FROM tasks").await, 0, "no AutoFix task");
+}
+
+#[tokio::test]
+async fn g_moving_back_starts_from_the_next_slot_without_a_late_run() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    let (_, (st, _)) = move_over(&mac, &server, &s).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // These slots passed while the space ran on the server, so they ran there
+    let now = Utc::now();
+    set_next_runs(&mac, &s.space, &[("Morning brief", now - chrono::Duration::hours(1)), ("Weekly review", now - chrono::Duration::days(3))])
+        .await;
+    let (st, view) = call(&mac, "POST", &format!("/api/spaces/{}/move/back", s.space.as_str()), Value::Null).await;
+    assert_eq!(st, StatusCode::OK, "{view}");
+
+    assert_eq!(routine_runs(&mac).await, 0, "nothing that ran on the server runs again here, and no Skipped row");
+    let after = mac.state.db.list_routines(&s.space).await.unwrap();
+    for name in ["Morning brief", "Weekly review"] {
+        let r = after.iter().find(|r| r.name == name).unwrap();
+        assert!(r.enabled && r.next_run_at.is_some_and(|t| t > now), "{name} starts from its next slot: {:?}", r.next_run_at);
+    }
+    let sweep = after.iter().find(|r| r.name == "Inbox sweep").unwrap();
+    assert_eq!(sweep.next_run_at, Some(next_runs()[2].1), "a slot still ahead is kept");
+    assert_eq!(scheduler::tick(&mac.state, Utc::now()).await, 0);
+}
+
 #[tokio::test]
 async fn different_counts_pause_nothing_and_the_half_copy_can_be_deleted() {
     let (mac, server) = (setup().await, setup().await);

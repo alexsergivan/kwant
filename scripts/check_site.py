@@ -237,6 +237,61 @@ def check_release_line(errors):
             errors.append(f"{page}: no link to {exe}, the latest Windows installer (run python3 scripts/build_site.py)")
 
 
+TG_CSP = "default-src 'self'; frame-src https:; frame-ancestors https://web.telegram.org"
+
+
+def tg_headers(text):
+    """The /tg/* block of _headers as its list of lines (stripped), or None."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == "/tg/*":
+            out = []
+            for rest in lines[i + 1 :]:
+                if not rest.startswith((" ", "\t")) or not rest.strip():
+                    break
+                out.append(rest.strip())
+            return out
+    return None
+
+
+def check_tg(errors, sitemap_urls):
+    """pocket-telegram: kwant.si/tg/ (@kwantAppsBot's Main Mini App). Telegram's web client may frame it, so _headers
+    detaches the site-wide X-Frame-Options and CSP for /tg/* (after /*, since Cloudflare merges matching rules) and sets
+    its own; no analytics beacon, no referrer, noindex and not in the sitemap; only same-origin scripts, none inline."""
+    page = OUT / "tg" / "index.html"
+    if not page.exists():
+        errors.append("tg/index.html: missing (the Telegram launcher)")
+        return
+    html = page.read_text()
+    err = lambda msg: errors.append(f"tg/index.html: {msg}")
+    headers = (OUT / "_headers").read_text()
+    block = tg_headers(headers)
+    if block is None:
+        err("_headers has no /tg/* block")
+    else:
+        for want in ("! X-Frame-Options", "! Content-Security-Policy", "! Referrer-Policy", f"Content-Security-Policy: {TG_CSP}", "Referrer-Policy: no-referrer"):
+            if want not in block:
+                err(f"_headers /tg/* lacks `{want}`")
+        if any(l.lower().startswith("x-frame-options:") for l in block):
+            err("_headers /tg/* sets X-Frame-Options again")
+        if headers.index("/tg/*") < headers.index("/*\n"):
+            err("_headers /tg/* comes before /*, so its detaches do nothing")
+    if "cf-beacon" in html or "cloudflareinsights" in html or "{{" in html:
+        err("carries the analytics beacon or a placeholder")
+    if 'name="robots" content="noindex' not in html:
+        err("is not noindex")
+    if any("/tg" in u for u in sitemap_urls):
+        err("is in sitemap.xml")
+    for tag in re.findall(r"<script\b[^>]*>", html):
+        if 'src="/tg/' not in tag:
+            err(f"script not from /tg/: {tag}")
+    if re.search(r"<script\b[^>]*>[^<]+</script>", html) or re.search(r"\son[a-z]+=", html) or "<style" in html:
+        err("inline script, handler or style (the /tg/ CSP is default-src 'self')")
+    for asset in re.findall(r'(?:src|href)="(/tg/[^"]+)"', html):
+        if not (OUT / asset.lstrip("/")).exists():
+            err(f"{asset} not found")
+
+
 def main():
     drafts = "--drafts" in sys.argv[1:]
     errors = []
@@ -246,6 +301,8 @@ def main():
     sitemap_urls = dict(re.findall(r"<loc>([^<]+)</loc><lastmod>(\d{4}-\d\d-\d\d)</lastmod>", sitemap))
     for path in pages:
         rel = path.relative_to(OUT).as_posix()
+        if rel.startswith("tg/"):
+            continue  # the Telegram launcher is not a site page: check_tg below
         p = Page()
         p.feed(path.read_text())
         err = lambda msg: errors.append(f"{rel}: {msg}")
@@ -311,6 +368,7 @@ def main():
         if target and not exists(*target):
             errors.append(f"sitemap.xml: {url} has no page")
     check_blog(errors, sitemap_urls, drafts)
+    check_tg(errors, sitemap_urls)
     robots = (OUT / "robots.txt").read_text()
     if f"Sitemap: {SITE_URL}/sitemap.xml" not in robots or "Disallow: /\n" in robots:
         errors.append("robots.txt: missing sitemap line or blocks the site")

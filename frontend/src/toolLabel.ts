@@ -30,6 +30,7 @@ const VERBS: Record<string, Verb> = {
   merge_pull_request: ['merging a pull request', 'merge a pull request', true],
   create_issue: ['opening an issue', 'open an issue', true],
   add_issue_comment: ['commenting on an issue', 'comment on an issue', true],
+  create_page: ['creating a page', 'create a page', true],
   create_branch: ['creating a branch', 'create a branch', true],
   push_files: ['pushing files', 'push files', true],
   create_or_update_file: ['changing a file', 'change a file', true],

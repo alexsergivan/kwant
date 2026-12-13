@@ -28,6 +28,10 @@ export interface Space {
   paused_routines?: number;
   /** The approvals switch; older servers leave it out ("ask"). */
   approvals?: 'ask' | 'smart' | 'off';
+  /** The version this install first started at; null or missing on an older server. */
+  first_version?: string | null;
+  /** False when nobody ever chose (a space from before smart became the default); older servers leave it out. */
+  approvals_chosen?: boolean;
 }
 
 export interface NewSpace {

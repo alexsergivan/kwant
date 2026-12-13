@@ -286,6 +286,47 @@ test('P7 a check could not run: plain buttons, Run the checks again', async () =
   assert.deepEqual(calls, ['pp_failed']);
 });
 
+// prepush-couldnt-said-once (Rigel F4): a failed "Run the checks again" on the review-couldn't-run block is said inside
+// that one block, with its one button, never as a second red block under it.
+test('P7 review could not run, the retry fails: one red block, one Run the checks again', async () => {
+  for (const over of [{}, { needs_you: true }]) {
+    const c = card({ ...fx.PP_REVIEW_COULDNT_RUN, ...over });
+    const { host } = await mount(m.PrepushCard, {
+      card: c, bot: 'Pixel', onOverride: async () => {},
+      onRetry: async () => { throw new m.DevModeError('Internal Server Error', 500, 'internal'); },
+    });
+    await click(button(host, 'Run the checks again'));
+    const bad = [...host.querySelectorAll('.kw-msg')].filter((el) => el.dataset.tone === 'bad');
+    assert.equal(bad.length, 1, `one red block, got ${bad.map((el) => el.dataset.problem).join(', ')}`);
+    assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'one alert');
+    assert.equal(bad[0].dataset.problem, 'prepush-review-couldnt-run');
+    assert.equal(host.querySelector('[data-prepush-error]'), null, 'no second block');
+    assert.match(text(bad[0]), /Couldn’t run the checks again\. kwant hit an error\./, 'the failed press is said in the block');
+    assert.match(text(bad[0]), /Nothing was found in Pixel’s code\./, 'the block still says why');
+    assert.equal([...host.querySelectorAll('button')].filter((b) => text(b) === 'Run the checks again').length, 1, 'one retry');
+    // The raw server text is behind Show details, never on screen.
+    const more = [...bad[0].querySelectorAll('details')].find((d) => /Show details/.test(text(d.querySelector('summary'))));
+    assert.ok(more && /Internal Server Error/.test(more.querySelector('ul').textContent));
+  }
+});
+
+test('P7 review could not run: not sent, 409 and kwant restarting stay their own line', async () => {
+  const cases = [
+    [new m.DevModeError(m.messageNotSent('Pixel'), 0, 'message_not_sent', 'Run the checks again, please.'), '[data-not-sent]'],
+    [new m.DevModeError('This card moved on in the meantime. It shows where it is now.', 409, 'conflict'), '[data-prepush-error]'],
+    [new m.DevModeError('Service Unavailable', 503, 'unavailable'), '[data-prepush-error]'],
+  ];
+  for (const [err, sel] of cases) {
+    const { host } = await mount(m.PrepushCard, {
+      card: card(fx.PP_REVIEW_COULDNT_RUN), bot: 'Pixel', onOverride: async () => {}, onSendAgain: async () => {},
+      onRetry: async () => { throw err; },
+    });
+    await click(button(host, 'Run the checks again'));
+    assert.ok(host.querySelector(sel), `${err.status} keeps ${sel}`);
+    assert.doesNotMatch(text(host.querySelector('[data-problem="prepush-review-couldnt-run"]')), /Couldn’t run the checks again/);
+  }
+});
+
 test('retried: one grey line', () => {
   const out = html(m.PrepushCard, { card: card(fx.PP_RETRIED), bot: 'Pixel' });
   assert.match(out, /data-prepush-phase="RT"/);

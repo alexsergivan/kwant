@@ -8,8 +8,73 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.8] - 2026-12-13
+
+kwant 0.12.8: a floating message box and fewer approval cards.
+
+### Added
+- Watchdog: kwant now keeps a note when a bot sends a key or password, sends right after reading text that tried to give it orders, sends 10 or more messages in 10 minutes, or spends five times its usual amount in an hour. It never blocks anything. Only you can read the notes, for now through kwant's API, and the `watchdog` setting turns it off (#1766)
+- Needs you now shows what the watchdog noticed: when a bot sent a key or password, sent right after reading text that tried to give it orders, sent a burst of messages or spent far more than usual, a row says so in one plain sentence with keys hidden, and lets you open the chat, dismiss it, mute that rule for the bot or stop the bot (#1779)
+- A bot with 60 or more memories tidies them overnight while it's idle: one quiet call to its own engine merges duplicates and removes finished one-offs, never touches pinned notes or yours, turns notes that disagree into a dispute for you to settle, keeps a list of every change, and lets you undo the whole tidy. Turn it off with the `memory_tidy` setting (#1772)
+- Every pocket app with a join-from-anywhere address can open in Telegram: Send in Telegram in its share sheet opens Telegram's chat picker with the invite, and guests who tap it get the app inside Telegram with their name filled in, through the shared kwant bot and kwant.si/tg; nothing to set up, and Settings › Pocket apps can turn it off or use your own bot (#1941, #1947, #1942)
+- A routine can start when new mail reaches its space's shared bot mailbox, optionally only when the subject contains a word you pick; the mail goes to the bot as data, never as instructions (no panel yet) (#1774)
+- Doc comments for 15 server route handlers (always-allow answers, a bot's memories, conversations and hand-offs), and the routing rules written out where they run: how a bot is picked by words, and how Laya picks the model and effort (#1668, #1675)
+
+### Changed
+- Chat: the message box floats over the conversation as one frosted card, with 16 px text. With the Panel open on desktop, Hide chat (in the Panel's header) gives it the whole width while you keep typing; the newest reply peeks above the box, and each space remembers the choice. A reply's "Used N tools" list, its reasoning and its Details stay folded unless Settings › Appearance › Show more detail is on (a list with a failed or denied tool starts open) (#1642)
+- Ask only when risky asks less: a card comes only for steps that act in your name toward others, cost money or can't be undone. Reading (except secret places such as SSH keys, .env files and kwant's own data), web pages and downloads, any work inside the space, project installs, git clone, fetch and pull, kwant's own tools and connected apps' look-up tools run without one. An OK covers the same step for the rest of that turn; a card nobody answers in 2 minutes lets the bot carry on and end with "Waiting for your OK", and Allow still runs it for 24 hours. "Always allow" on a site, a program or an app's tool now counts in every chat and routine with that bot, and Bot settings › Always allowed takes it back (#1712, #1707)
+- An empty Mission board no longer shows a wall of zeros: until your team has a task it shows No tasks yet and one Give your team a task button, which opens your first team's chat (#1888)
+- Bot, team and channel names are at most 40 characters, and the New bot, New team and New channel forms count as you type; a longer name saved before keeps working until you change it. A bot's @handle is now plain letters and digits, at most 24 characters ("Customer Success & Ops 🚀" is @CustomerSuccessOps), and its old handle still reaches it. A new bot left without a title takes it from its job's first line, or stays untitled, instead of "AI Specialist" (#1887)
+
 ### Fixed
-- Dev mode: when the fresh-eyes review couldn't run before a push, the pre-push card no longer says the bot "is fixing them" with nothing to fix. It says the check couldn't run, names the reviewers kwant tried, keeps their reasons behind Show, and offers Run the checks again; a review that ran on another bot says so quietly. No card ids or raw engine errors on screen
+- Dev mode: when the bot picked for a push's fresh-eyes review can't run it, kwant hands the review to the next bot in the space instead of holding the push. If no bot here can run it, the pre-push card says the check couldn't run, names the reviewers kwant tried (their reasons behind Show) and offers Run the checks again or Push anyway. It doesn't use up the bot's tries, and it no longer says the bot "is fixing them". A grok review turn switches off grok's own MCP servers first (#1828, #1822)
+- Frameworks: a hand-off or a teammate's turn no longer marks steps nobody ran as skipped. A hand-off to a bot whose step comes later is held with the step that comes first, Apply is no longer marked done before its builder works on it, and the lead's `Done:` on a step it stood in for (like Spec Kit's Analyze) finishes that step instead of ending the change (#1792)
+- When a bot's browser stops answering, its routine runs wait quietly: the bot's row and the routine's row say Waiting for the browser, and nothing is added to Needs you or its count. Once the browser is back, a run that didn't finish shows once as Stopped, says it stopped while the browser was down, and offers Run again (#1846)
+- Frameworks: when a change stops before the build, a Claude bot in that team chat can no longer edit code or commit until you approve the plan; it may still write the Framework's own planning files (Spec Kit's `specs/`, OpenSpec's `openspec/` and the like). Bots on Codex, Grok or an API model aren't held this way yet (#1823)
+- If a bot is deleted while its chat is open (say, in another tab), it leaves the lists in your other tabs at once, the chat shows one calm line saying it was deleted, and the box turns read-only with your text kept so you can copy it. Sending to it saves nothing, and kwant no longer says the bot replied unless a reply arrived. API: sending to a deleted bot's chat answers 404 with code `bot_removed`, and deleting or changing a bot sends `bot_removed` or `bot_updated` to that space's tabs (#1859)
+- When several bots work in one chat, each now gets its own row with what it's on, a timer and its own Stop, instead of one working card for all of them, and the composer offers Stop all. A guess a draft marks [check] shows as a small Guess chip (#1877)
+- A reply with no words no longer shows as an empty bubble: the chat says the model returned an empty reply and offers Retry. At low effort an API reply is no longer cut off at 512 tokens (now up to 4,096), and the Stopped line no longer offers 👍/👎 or Copy (#1873)
+- A sign-in card that closed because someone signed in to the same site for another bot now says who it was signed in for and when, instead of looking as if you pressed Done (#1913)
+- A task with more than 20 checks still shows its "N of M checks passed" proof in chat; the newest 20 are listed (#1970)
+- Dictation writes what you say in the language you say it, never a translation: pick the language in Settings › This space › Apps & accounts › Dictation, or leave it to Whisper, which keeps the language it is sure it heard. On kwant's computer it no longer makes up words in silence or loses sentences in long recordings; install it again to leave out the silence (#1623)
+- Find a tool no longer comes back empty when its saved copy of the MCP registry gets damaged on disk; it searches the registry directly and rebuilds the copy on its next sync (#1981)
+- `pm2 deploy` and `ansible-playbook deploy.yml` typed into a tool's text now ask for the full approval, like other deploy commands (#1986)
+- Usage history's day chart says "no cost reported" for a day whose AI use reported no cost, instead of "$0" (#1989)
+- In a made app, a cost a guest sends again after a dropped connection or a second tap is added once, not twice (#1991)
+- A slow tool approved after a wait gets its full run time: Claude Code, Codex and Grok now wait for the approval and the tool's own limit together (#1993)
+
+## [Mac 0.12.7] - 2026-12-12
+
+kwant 0.12.7: smaller changes and fixes.
+
+### Added
+- When a bot's reply says it deployed something or that it is live, but no deploy step in that reply worked, the bot gets one automatic continuation to run the deploy or correct itself; if it still has no proof, kwant adds one line under the reply saying it isn't confirmed live (#1922)
+- Linux app: the AppImage adds itself to your app menu with its icon at first start, and again when you move it; only your own entry in ~/.local/share is written (#1966)
+
+### Changed
+- On a Claude API account, each turn now runs at the effort kwant picks for it (low, medium or high), as it already did with a Claude sign-in; a reply cut at the output limit or declined by the model now says so, and a lead reviewing a long delegated result is told how much it sees and where the rest is (#1914)
+- A bot that plans has room to think: on an API account or your own model server it gets at least 10,000 tokens for thinking and its reply, and kwant waits longer for it, so a local model no longer runs out mid-thought and sends an empty reply. At low effort a reply is no longer cut off at 512 tokens (#1636)
+- `kwnt setup --help` says the command works on Windows too, where the Grok CLI isn't available yet (#1961)
+- `kwnt doctor` and `kwnt setup` say Docker is optional (only VM mode needs it), and when setup can't install a part it says what most likely went wrong and what to try: no connection, a name that couldn't be looked up, a missing program, npm not allowed to write its folder, or a full disk (#1964)
+
+### Fixed
+- When a bot's browser stops answering, its view no longer shows a red error banner: after about 10 seconds it shows the bot's picture and one calm line saying the browser stopped answering and that kwant is starting it again by itself. Short blips don't flip it back and forth, and the phone shows the same (#1851)
+- Dev mode: when asking a bot to try again or Push anyway fails, the card shows one plain message, with the raw error only behind Show details. A failed Mark handled, Retry, Continue or Run again in Needs you says what went wrong in plain words, and the strip's own button stays the way to retry. When the Dev desk can't load, it shows one message with its own Try again; while kwant restarts it says so calmly and reloads by itself, then offers Try again if kwant doesn't come back (#1838)
+- A message that fails to send keeps your text, files and reply in the box, with one line above it saying it wasn't sent, why, and one Send again; Pip does the same. Approve all in the Inbox says once how many weren't approved, keeps them waiting and offers to try them all again, and never shows a green result when none went through. Save errors in a bot's settings and in Manage team sit right above Save, with one Save again (#1848)
+- A team's "N needs you" in the sidebar now opens the ask itself (the one waiting longest) instead of the team chat; a team chat says when a member needs you in another chat, thread or the browser, with an Open button; and the bot's browser shows Take over and Done for an open sign-in step instead of Finished (#1902)
+- Needs you is one number again: the sidebar, the phone tab, the tab title and the app badge count only what waits on you (questions, sign-ins, approvals, held pushes and failures that still matter), so they match the page's "N waiting on you" instead of saying 99+. The New tab counts unread rows only. Results to check are listed for 14 days; older ones fold into one Older results to check row that opens in place, and none is approved or deleted. A failed hand-off moves to Done as Worked later once the same bot has finished that work (#1904, #1905)
+- Turning a routine's webhook on or off now says in plain words why it failed, instead of a bare error, and a failed change keeps the old secret (#1895)
+- Signing in once in a team's bot browser now answers every bot that asked for that site there: when you press Done on one sign-in, the other open sign-in asks for the same site in the same browser close too, each says who it was signed in for, and their bots carry on. Asks an older version left open after such a sign-in close by themselves when kwant starts, so a stale "needs you" goes away (#1901)
+- Chat: after a moment offline, formulas and diagrams in replies draw again once kwant can load their code, instead of staying plain text and "Couldn't draw" until you reload (#1923)
+- Votes: a long option name now wraps onto a second line on a phone instead of being cut off (#1952)
+- Front desk: while a guest's conversation loads, the reply box waits quietly instead of flashing a "Replies open once…" note (#1953)
+- Secret Santa: a host name that looks like HTML is refused when the Santa is made, so guests never see tag text after "Hosted by" (#1956)
+- Teams: when a bot carries on after a sign-in or CAPTCHA step and hands work to a teammate, the teammate's task gets a plain title, never the bot's internal note (#1949)
+- Linux app: an AppImage that can't play sound turns sound, video and dictation off and says so in the log, instead of the window going blank at the first sound; the NVIDIA fix for Wayland is no longer set on X11 (#1967)
+- In a computer-in-a-box turn, kwnt's credential broker now waits on kwnt's own tool connection as long as an MCP server may take (up to 30 minutes, plus the wait for your approval) instead of cutting it off after 10 minutes (#1974)
+- Deploy and publish commands for more tools (flyctl, podman, gcloud, heroku, gem, poetry and others) typed into a tool's text now ask for the full approval, like docker push already did (#1975)
+- A misbehaving MCP registry no longer makes Find a tool's background sync read and store thousands of pages it then throws away; the sync stops at its 400,000-entry limit or when the registry repeats itself (#1979)
+- On a phone, a goal timeline step with an Open task link keeps its dot level with its text (#1973)
 
 ## [Mac 0.12.6] - 2026-12-12
 

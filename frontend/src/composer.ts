@@ -31,6 +31,12 @@ export function phonePlaceholder(name: string, fieldWidth: number, measure: (tex
   return fitPlaceholder(`Message ${name}`, 'Message', fieldWidth, measure);
 }
 
+/** first-run-tells-the-truth: no engine can run, so the composer says why instead of inviting a message
+ *  that would just land on SetupNeededCard. Send still works: it's the deliberate way in. */
+export function accountNeededPlaceholder(fieldWidth: number, measure: (text: string) => number): string {
+  return fitPlaceholder('A reply needs an account', 'Needs an account', fieldWidth, measure);
+}
+
 /** The long placeholder when it fits the field, else the short one. */
 export function fitPlaceholder(long: string, short: string, fieldWidth: number, measure: (text: string) => number): string {
   if (!(fieldWidth > PLACEHOLDER_PAD)) return short;
