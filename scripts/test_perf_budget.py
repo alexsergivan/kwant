@@ -997,8 +997,94 @@ class ShippedPairedJob(unittest.TestCase):
         base = job.index("Build the base kwnt (release)")
         self.assertLess(base, job.index("name: Build kwnt (release)"))      # so target/release/kwnt is this build's
         step = job[base:job.index("name: Build kwnt (release)")]
-        self.assertIn("github.event_name == 'pull_request'", step)
-        self.assertIn("HEAD^1", step)
+        self.assertIn("python3 scripts/perf_budget.py --base-ref", step)   # HEAD^1 on a PR (BaseForEachEvent)
+        self.assertIn('git worktree add --detach "$RUNNER_TEMP/base" "$base"', step)
         self.assertIn('cp target/release/kwnt "$RUNNER_TEMP/kwnt-base"', step)
         self.assertIn('--base-kwnt "$RUNNER_TEMP/kwnt-base"', job)
         self.assertIn("::warning::", step)                                  # a base that does not build only warns
+
+
+class BaseForEachEvent(unittest.TestCase):
+    """perf-main-push-base (0.12.8): a push to main builds main as it was before the push as its base, on the same
+    runner, and blocks on cold_start_vs_base like a pull request; without one it keeps the yardstick ratio rule."""
+    BEFORE = "197e9ef9" + "0" * 31 + "1"
+
+    def test_a_pull_request_keeps_its_merge_commits_base(self):
+        self.assertEqual(pb.base_for_event("pull_request", {"before": self.BEFORE})[0], "HEAD^1")
+
+    def test_a_push_builds_the_commit_main_pointed_at_before_it(self):
+        ref, why = pb.base_for_event("push", {"before": self.BEFORE, "after": "2ae91a97" + "0" * 32, "forced": False})
+        self.assertEqual(ref, self.BEFORE)
+        self.assertIn("before this push", why)
+
+    def test_a_force_push_has_no_base(self):
+        ref, why = pb.base_for_event("push", {"before": self.BEFORE, "forced": True})
+        self.assertIsNone(ref)
+        self.assertIn("force push", why)
+
+    def test_a_push_that_made_the_branch_has_no_base(self):
+        for event in ({"before": pb.NO_COMMIT}, {"before": ""}, {}, None):
+            self.assertEqual(pb.base_for_event("push", event)[0], None, event)
+
+    def test_a_before_that_is_not_a_commit_id_is_never_handed_to_git(self):
+        for before in ("HEAD", "main; rm -rf /", "197e9ef9", self.BEFORE.upper(), self.BEFORE + "0"):
+            self.assertIsNone(pb.base_for_event("push", {"before": before})[0], before)
+
+    def test_other_events_have_no_base(self):
+        for name in ("workflow_dispatch", "schedule", "release", "", None):
+            self.assertIsNone(pb.base_for_event(name, {"before": self.BEFORE})[0], name)
+
+    def test_the_run_reads_the_event_name_and_payload_github_gives_it(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "event.json"
+            path.write_text(json.dumps({"ref": "refs/heads/main", "before": self.BEFORE, "forced": False}))
+            env = {"GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_PATH": str(path)}
+            self.assertEqual(pb.base_for_this_run(env)[0], self.BEFORE)
+            path.write_text("{not json")
+            self.assertIsNone(pb.base_for_this_run(env)[0])           # unreadable payload: no base, never a crash
+        self.assertIsNone(pb.base_for_this_run({"GITHUB_EVENT_NAME": "push"})[0])
+        self.assertEqual(pb.base_for_this_run({"GITHUB_EVENT_NAME": "pull_request"})[0], "HEAD^1")
+
+    def test_the_cli_prints_the_ref_a_tab_and_why_with_a_dash_for_none(self):
+        import subprocess
+        import tempfile
+        script = str(Path(pb.__file__))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "event.json"
+            for payload, ref in (({"before": self.BEFORE}, self.BEFORE), ({"before": pb.NO_COMMIT}, "-"),
+                                 ({"before": self.BEFORE, "forced": True}, "-")):
+                path.write_text(json.dumps(payload))
+                env = {**os.environ, "GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_PATH": str(path)}
+                out = subprocess.run([sys.executable, "-I", script, "--base-ref"], env=env, capture_output=True,
+                                     text=True, check=True).stdout
+                self.assertEqual(out.count("\n"), 1, out)
+                got, why = out.rstrip("\n").split("\t")
+                self.assertEqual(got, ref)
+                self.assertTrue(why)
+
+    def test_main_pushes_on_a_slow_ratio_runner_pass_against_their_base(self):
+        # Main 2ae91a97 (Dec 12, job 150541843691, Xeon 8573C): cold_start_ratio 1.89 x > 1.72 x with no slowdown.
+        # With main as it was before the push started next to it, the paired row blocks and the ratio only warns.
+        cold, yard = [0.39] * 9, [0.206] * 9          # 1.89 x on the shipped 1.72 x limit
+        rows = judge_shipped(paired_results(cold, yard, base_cold=[0.385] * 9))
+        self.assertEqual(status(rows, "cold_start_ratio"), "WARN")
+        self.assertIn("base build", next(r["reason"] for r in rows if r["id"] == "cold_start_ratio"))
+        self.assertEqual(status(rows, "cold_start_vs_base"), "PASS")
+        self.assertEqual(pb.exit_code(rows), 0)
+        # the same runner with no base (a force push): the yardstick ratio blocks, as before
+        self.assertEqual(pb.exit_code(judge_shipped(paired_results(cold, yard))), 1)
+        # a main 100 ms slower than the main before it fails on the paired row
+        slow = judge_shipped(paired_results([0.485] * 9, yard, base_cold=[0.385] * 9))
+        self.assertEqual(status(slow, "cold_start_vs_base"), "FAIL")
+        self.assertEqual(pb.exit_code(slow), 1)
+
+    def test_the_shipped_job_builds_a_base_on_pushes_too_and_fetches_one_it_lacks(self):
+        job = ShippedReleaseJob.ci_job(self)
+        step = job[job.index("Build the base kwnt (release)"):job.index("name: Build kwnt (release)")]
+        cond = re.search(r"\n\s+if: (.*)\n", step).group(1)
+        self.assertEqual(cond.strip(), "steps.gate.outputs.run == 'true'")    # no pull_request-only condition any more
+        self.assertIn('git fetch --no-tags --depth=1 origin "$base"', step)
+        self.assertIn('[ "$base" = - ]', step)                               # no base: the yardstick ratio rule
+        self.assertIn("exit 0", step)
+        self.assertIn("|| { base=-;", step)                                  # a failing helper is "no base", not red

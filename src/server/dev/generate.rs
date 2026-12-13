@@ -66,16 +66,17 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                 Ok(f) => f,
                 Err(e) => return (FAILED, serde_json::json!({"kind": row.kind, "error": format!("The card's facts couldn't be read: {e}")})),
             };
-            let picked = review::pick_reviewer(state, &row.space_id, &facts.author).await;
+            let cands = review::pick_reviewers(state, &row.space_id, &facts.author).await;
             let model_on = |bot: Kwant| TurnModel { state: state.clone(), bot, space_id: row.space_id.clone(), cap };
             match facts.kind {
                 Kind::Review => {
-                    let mut model = picked.as_ref().map(|p| model_on(p.bot.clone()));
                     // J12: a PR on a ticket with a brief is checked against its done-when lines
                     let ticket = super::tickets::brief::ticket_check(state, &row.space_id, &facts).await;
+                    // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it on;
                     // project-map-cards: the reviewer also sees the repo's map, when it has one
                     let view = map_cards::view_for(state, &row.space_id, &row.repo).await;
-                    let (status, mut card, proposal) = review::card_with_map(&facts, picked.as_ref(), model.as_mut(), ticket.as_ref(), view.as_ref()).await;
+                    let (status, mut card, proposal) =
+                        review::card_on_first_that_runs_with_map(&facts, &cands, |p| model_on(p.bot.clone()), ticket.as_ref(), view.as_ref()).await;
                     if let Some(v) = &view {
                         card["touched"] = map_cards::review_touched(state, row, &facts, v, proposal.as_ref()).await;
                     }
@@ -91,7 +92,7 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                 }
                 Kind::Landed => {
                     // The text is written by the reviewer pick, else by the author's own bot
-                    let writer = match picked {
+                    let writer = match cands.into_iter().next() {
                         Some(p) => Some(p.bot),
                         None => author_bot(state, &row.space_id, &facts).await,
                     };
@@ -236,6 +237,15 @@ pub(super) fn refused_no_tools(error: &str) -> bool {
     error.contains("run with no tools")
 }
 
+/// The fixed words of [`ask_json_as`]'s error for a turn the driver refused for no tools.
+const REFUSED_CARD_TURN: &str = "turn with no tools, so it wasn't run";
+
+/// Whether a card call's error (from [`ask_json_as`]) is a driver refusing its no-tools turn:
+/// the same reviewer would be refused again, so another one may run it.
+pub(super) fn refused_card_turn(error: &str) -> bool {
+    error.contains(REFUSED_CARD_TURN)
+}
+
 async fn close_cards(state: &AppState, kwant_id: &str, since: chrono::DateTime<chrono::Utc>) {
     for (id, _) in state.db.open_audit_cards(Some(kwant_id), PURPOSE, Some(since)).await.unwrap_or_default() {
         state.broker.cancel(&id).await;
@@ -289,7 +299,7 @@ pub(super) async fn ask_json_as<M: Model, T>(model: &mut M, prompt: &str, parse:
                     return Err(first);
                 }
                 if refused_no_tools(&e) {
-                    return Err(format!("{}'s engine can't run a {} turn with no tools, so it wasn't run ({first}).", model.bot().name, job.turn));
+                    return Err(format!("{}'s engine can't run a {} {REFUSED_CARD_TURN} ({first}).", model.bot().name, job.turn));
                 }
                 last = format!("the turn failed: {first}");
             }
