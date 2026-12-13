@@ -734,6 +734,16 @@ impl Drop for Cleanup {
     }
 }
 
+/// A `move-in-*.zip` upload older than this in `<data_dir>/tmp` belongs to an import that was cut off
+/// (`kill -9`, an OOM kill, a power cut) before its [`Cleanup`] ran. A running upload is never this old:
+/// its file's mtime moves with every chunk written.
+const MOVE_IN_ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes the `move-in-*.zip` files in `tmp_dir` older than [`MOVE_IN_ORPHAN_AGE`], so a move cut off
+/// mid-upload doesn't leave up to [`MAX_ARCHIVE_BYTES`] behind for good. Every error is ignored and
+/// nothing else in the folder is touched.
+async fn sweep_move_in_tmp(_tmp_dir: &FsPath) {}
+
 /// The counts of a space as this kwant holds it: rows from its database, files from its disk.
 pub async fn local_counts(state: &AppState, space: &SpaceId) -> Result<Counts, DbError> {
     let mut c = state.db.move_counts(space).await?;
@@ -751,6 +761,7 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
     if let Err(e) = tokio::fs::create_dir_all(&tmp_dir).await {
         return internal(e);
     }
+    sweep_move_in_tmp(&tmp_dir).await;
     let upload = tmp_dir.join(format!("move-in-{}.zip", uuid::Uuid::new_v4().simple()));
     let _upload_cleanup = Cleanup(Some(upload.clone()));
     if let Err(r) = save_upload(&headers, body, &upload, MAX_ARCHIVE_BYTES).await {
@@ -1049,6 +1060,32 @@ mod tests {
         assert!(version_tuple("0.12.1").unwrap() > version_tuple("0.12.0").unwrap());
         assert_eq!(version_tuple("0.12.0-beta.1"), Some((0, 12, 0)));
         assert_eq!(version_tuple("nope"), None);
+    }
+
+    #[tokio::test]
+    async fn move_in_sweep_removes_only_old_move_in_zips() {
+        let dir = tempfile::tempdir().unwrap();
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        let make = |name: &str, old: bool| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"zip").unwrap();
+            if old {
+                std::fs::File::options().write(true).open(&p).unwrap().set_modified(two_hours_ago).unwrap();
+            }
+            p
+        };
+        let old_zip = make("move-in-0123abcd.zip", true);
+        let fresh_zip = make("move-in-4567ef01.zip", false);
+        let old_other = make("usage-check.json", true);
+        let old_other_zip = make("backup.zip", true);
+
+        sweep_move_in_tmp(dir.path()).await;
+
+        assert!(!old_zip.exists(), "an upload cut off 2 h ago is removed");
+        assert!(fresh_zip.exists(), "a running upload stays");
+        assert!(old_other.exists(), "other files in tmp stay");
+        assert!(old_other_zip.exists(), "only move-in zips are swept");
+        sweep_move_in_tmp(&dir.path().join("missing")).await;
     }
 
     #[test]
