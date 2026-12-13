@@ -91,17 +91,17 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                     (status, card)
                 }
                 Kind::Landed => {
-                    // The text is written by the reviewer pick, else by the author's own bot
-                    let writer = match cands.into_iter().next() {
-                        Some(p) => Some(p.bot),
-                        None => author_bot(state, &row.space_id, &facts).await,
+                    // The text is written by the reviewer picks, else by the author's own bot
+                    let writers: Vec<Kwant> = if cands.is_empty() {
+                        author_bot(state, &row.space_id, &facts).await.into_iter().collect()
+                    } else {
+                        cands.into_iter().map(|p| p.bot).collect()
                     };
                     let review = landed_review(state, row, &facts).await;
-                    let writer_id = writer.as_ref().map(|w| w.id.clone());
-                    let mut model = writer.map(model_on);
                     let review = review.as_ref().map(|(card, head_sha)| landed::Reviewed { card, head_sha });
                     let view = map_cards::view_for(state, &row.space_id, &row.repo).await;
-                    let (status, mut card, proposal) = landed::card_with_map(&facts, review, model.as_mut(), view.as_ref()).await;
+                    let (status, mut card, proposal, writer_id) =
+                        landed::card_on_first_that_writes_with_map(&facts, review, &writers, |w| model_on(w.clone()), view.as_ref()).await;
                     if let Some(v) = &view {
                         card["touched"] = map_cards::landed_touched(state, row, &facts, v, proposal.as_ref(), writer_id.as_deref()).await;
                     }
