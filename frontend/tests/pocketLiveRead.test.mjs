@@ -158,6 +158,31 @@ test('right after pocket_create the Ready card carries the draft id as its code:
   assert.doesNotMatch(v.host.textContent, /Deleted\./);
 });
 
+test('a Ready card with no box yet (draft id as its code) offers no Big screen and no Stop, and never calls /api/pockets/qd_…', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = box(() => new Response(JSON.stringify({ error: 'not_found', message: "There's no pocket app here." }), { status: 404 }));
+  const v = await card('ready', { code: 'qd_0123456789ab', draft: 'qd_0123456789ab', provenance: { kind: 'kwant_data', ref: 'pocket:qd_0123456789ab' } });
+  assert.equal(chip(v), 'ready');
+  // Booleans, not elements: a failing assert would try to print a whole jsdom node.
+  assert.equal(!!button(v, 'Big screen'), false, 'no Big screen without a box');
+  assert.equal(!!button(v, 'Stop'), false, 'no Stop without a box');
+  assert.equal(!!v.host.querySelector('[data-action="screen"]'), false);
+  assert.equal(!!v.host.querySelector('[data-action="stop"]'), false);
+  // Try it as a player stays, waiting for the link; Edit questions stays.
+  assert.ok(button(v, 'Try it as a player'));
+  assert.ok(button(v, 'Edit questions'));
+  await tick(m.POLL_MS * 2);
+  assert.equal(calls.filter(([, url]) => url.includes('/api/pockets/qd_')).length, 0, 'no call to /api/pockets/qd_… (no read, no mint, no end)');
+});
+
+test('a Ready card with a real box keeps Big screen and Stop', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  box(() => read('open', join()));
+  const v = await card('ready');
+  assert.ok(button(v, 'Big screen'));
+  assert.ok(button(v, 'Stop'));
+});
+
 test('hasBox: a pocket code is read; the draft id (by draft field or qd_ prefix) and a bad code are not', () => {
   assert.equal(m.hasBox({ code: 'fq7k2m', draft: 'qd_0123456789ab' }), true);
   assert.equal(m.hasBox({ code: 'fq7k2m' }), true);
