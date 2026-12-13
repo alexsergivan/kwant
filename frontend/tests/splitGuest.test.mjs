@@ -482,3 +482,10 @@ test('source: no innerHTML, no style attributes, no hex colours, no emoji in the
     assert.doesNotMatch(src, /\p{Extended_Pictographic}/u, f);
   }
 });
+
+test('the tab and Telegram show the trip name, not the guest build title', async () => {
+  document.title = 'Join the quiz';
+  const t = await open('split-costs');
+  assert.equal(document.title, 'Lisbon trip');
+  t.app.stop();
+});

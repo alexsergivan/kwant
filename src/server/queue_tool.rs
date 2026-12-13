@@ -193,9 +193,9 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
             e.message
         )),
     };
-    let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
+    let join = super::santa_tool::kit_join(state, &snap).await;
     super::santa_tool::remember_join(&snap.row.code, join.clone());
-    let telegram = super::santa_tool::telegram_for(state, &snap.row.code, join.as_ref()).await;
+    let telegram = super::santa_tool::telegram_of(join.as_ref());
     let closes_at = serde_json::from_value::<DateTime<Utc>>(snap.kit_state["closes_at"].clone()).ok();
     let closes = closes_at.map(|c| closes_label(c.with_timezone(&Local), Local::now()));
     (made_text(&snap.row.code, &snap.row.title, closes.as_deref(), join.as_ref(), telegram.as_deref()), false)

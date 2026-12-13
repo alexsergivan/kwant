@@ -381,6 +381,8 @@ export class GatherApp {
     // pocket-telegram: once this guest has answered, inside Telegram they can ask friends with one tap.
     const tgSend = ['in', 'waiting', 'moved', 'voted'].includes(scr) && this.env.tg ? this.env.tg.send(gatherInvite(face, this.view?.title), { label: 'Invite friends' }) : null;
     const page = h('main', { class: `g ga f-${face} s-${scr}`, 'data-screen': scr, 'data-face': face }, this.bar(scr), this.body(scr), tgSend, this.madeWith());
+    // The tab and Telegram's header read the pocket's own name, not the guest build's static "Join the quiz".
+    if (this.view?.title) document.title = this.view.title;
     this.root.replaceChildren(page);
     if (k) {
       const el = this.root.querySelector<HTMLInputElement>(`[data-k="${k}"]`);

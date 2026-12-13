@@ -952,11 +952,23 @@ fn heap_now() -> Option<HeapNow> {
 
 static ROW_FILES: AtomicUsize = AtomicUsize::new(0);
 
-/// A name [`Directory::new_row_file`] gives in the data folder: `mcp-directory-<digits>.rows`.
+/// Where [`Directory::new_row_file`] puts row file `n` of process `pid` in the data folder:
+/// `mcp-directory-<pid>-<n>.rows`. The pid keeps two kwnts on one data folder (there is no
+/// data-folder lock) from truncating each other's live row files, as both count `n` from 0.
+fn row_file_path(dir: &std::path::Path, pid: u32, n: usize) -> PathBuf {
+    dir.join(format!("mcp-directory-{pid}-{n}.rows"))
+}
+
+/// A name [`Directory::new_row_file`] gives in the data folder: `mcp-directory-<pid>-<n>.rows`
+/// ([`row_file_path`]), or the `mcp-directory-<n>.rows` an older kwnt gave, both all digits.
 fn is_row_file_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     name.strip_prefix("mcp-directory-")
         .and_then(|n| n.strip_suffix(".rows"))
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .is_some_and(|n| match n.split_once('-') {
+            Some((pid, n)) => digits(pid) && digits(n),
+            None => digits(n),
+        })
 }
 
 /// Removes the row files in `dir` last changed before `started`. Best effort: nothing here stops
@@ -1048,7 +1060,7 @@ impl Directory {
     fn new_row_file(&self) -> Result<RowFile, String> {
         let n = ROW_FILES.fetch_add(1, Ordering::Relaxed);
         let path = match &self.rows_dir {
-            Some(dir) => dir.join(format!("mcp-directory-{n}.rows")),
+            Some(dir) => row_file_path(dir, std::process::id(), n),
             None => std::env::temp_dir().join(format!("kwnt-mcp-directory-{}-{n}.rows", std::process::id())),
         };
         RowFile::create(path)
@@ -1681,8 +1693,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let left = ["mcp-directory-0.rows", "mcp-directory-3.rows"];
-        let kept = ["other.txt", "mcp-directory-x.rows", "mcp-directory-.rows", "mcp-directory-1.rows.bak", "kwnt-mcp-directory-0.rows"];
+        let left = ["mcp-directory-0.rows", "mcp-directory-3.rows", "mcp-directory-4242-1.rows"];
+        let kept = [
+            "other.txt",
+            "mcp-directory-x.rows",
+            "mcp-directory-.rows",
+            "mcp-directory-1.rows.bak",
+            "kwnt-mcp-directory-0.rows",
+            "mcp-directory-1-.rows",
+            "mcp-directory--1.rows",
+            "mcp-directory-1-2-3.rows",
+        ];
         for name in left.iter().chain(&kept) {
             std::fs::write(dir.join(name), b"left behind").unwrap();
         }
@@ -1696,6 +1717,36 @@ mod tests {
         }
         assert!(d.armed.lock().unwrap().is_some(), "arming still arms the sync");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two kwnts on one data folder (there is no data-folder lock) both count row files from 0:
+    /// the pid in the name keeps the second one's first sync from truncating the first one's live
+    /// row file. The sweep still knows the name.
+    #[test]
+    fn a_row_file_in_the_data_folder_carries_the_pid() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-pid-test-{}", std::process::id()));
+        let d = Directory::new(dir.clone());
+        let rows = d.new_row_file().unwrap();
+        let name = rows.path.file_name().and_then(|n| n.to_str()).unwrap().to_string();
+        assert!(name.starts_with(&format!("mcp-directory-{}-", std::process::id())), "{name} carries the pid");
+        assert!(is_row_file_name(&name), "{name} is a row file the sweep knows");
+        drop(rows);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two processes' row file `n` never share a name, and the sweep knows both.
+    #[test]
+    fn two_pids_get_two_row_file_names() {
+        let dir = std::path::Path::new("/data/cache");
+        let (a, b) = (row_file_path(dir, 100, 0), row_file_path(dir, 200, 0));
+        assert_ne!(a, b, "two kwnts' first row files differ");
+        assert_ne!(row_file_path(dir, 100, 0), row_file_path(dir, 100, 1));
+        for p in [a, b] {
+            assert!(p.starts_with(dir));
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap();
+            assert!(is_row_file_name(name), "{name} is a row file the sweep knows");
+        }
+        assert!(is_row_file_name("mcp-directory-7.rows"), "an older kwnt's name is still swept");
     }
 
     /// Another kwnt sharing the data folder may be writing a row file right now: one changed

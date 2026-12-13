@@ -172,7 +172,7 @@ test('joins and the draw show without a reload: 0 of 6 -> 6 of 6 -> names are dr
   assert.equal(gets(calls), 1, 'read once on show');
   assert.equal(calls[0][1], '/api/pockets/of6sn7');
   assert.match(card.textContent, /0 of 6 joined · waiting for 6 more/);
-  assert.match(card.textContent, /Uses your Mac's Tailscale Funnel address/, 'the join comes from the read');
+  assert.match(card.textContent, /Uses this computer's Tailscale Funnel address/, 'the join comes from the read');
 
   await tick();
   assert.equal(v.host.querySelector('[data-santa]'), card, 'the same card, not a remount');
