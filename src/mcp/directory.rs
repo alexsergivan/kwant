@@ -1632,6 +1632,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A killed kwnt never ran `RowFile`'s Drop, so its row files are still in the data folder:
+    /// startup (`arm`) removes them, and nothing else in that folder (Rigel's perf-regressions F3).
+    #[test]
+    fn arming_sweeps_row_files_a_killed_kwnt_left() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let left = ["mcp-directory-0.rows", "mcp-directory-3.rows"];
+        let kept = ["other.txt", "mcp-directory-x.rows", "mcp-directory-.rows", "mcp-directory-1.rows.bak", "kwnt-mcp-directory-0.rows"];
+        for name in left.iter().chain(&kept) {
+            std::fs::write(dir.join(name), b"left behind").unwrap();
+        }
+        let d = Directory::new(dir.clone());
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        for name in left {
+            assert!(!dir.join(name).exists(), "{name} is swept at startup");
+        }
+        for name in kept {
+            assert!(dir.join(name).exists(), "{name} isn't a row file and stays");
+        }
+        assert!(d.armed.lock().unwrap().is_some(), "arming still arms the sync");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Another kwnt sharing the data folder may be writing a row file right now: one changed
+    /// after this process started stays. A missing folder (first start) is fine.
+    #[test]
+    fn the_sweep_keeps_a_row_file_written_after_this_start() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-new-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = Directory::new(dir.join("not-made-yet"));
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        assert!(d.armed.lock().unwrap().is_some(), "a missing folder doesn't stop startup");
+
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("mcp-directory-0.rows");
+        std::fs::write(&live, b"another kwnt's rows").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&live).unwrap().set_modified(later).unwrap();
+        let d = Directory::new(dir.clone());
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        assert!(live.exists(), "a row file changed after this start stays");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A search that found the copy's rows unreadable drops that copy, never a newer one a sync
     /// set meanwhile.
     #[test]
