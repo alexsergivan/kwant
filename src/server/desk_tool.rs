@@ -319,14 +319,15 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
     };
     let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
     super::santa_tool::remember_join(&snap.row.code, join.clone());
+    let telegram = super::santa_tool::telegram_for(state, &snap.row.code, join.as_ref()).await;
     let booking = desk::is_booking(&snap.spec);
     let times = if booking { desk::parse_slots(snap.spec.get("slots"), false).map(|s| s.len()).unwrap_or(0) } else { 0 };
-    (made_text(&snap.row.code, &snap.row.title, booking, times, desk::daily_cap(&snap.spec), join.as_ref()), false)
+    (made_text(&snap.row.code, &snap.row.title, booking, times, desk::daily_cap(&snap.spec), join.as_ref(), telegram.as_deref()), false)
 }
 
 /// The answer to a call that made one: the head the chat card is found by, then what the bot
 /// tells the person.
-fn made_text(code: &str, title: &str, booking: bool, times: usize, cap: u64, join: Option<&Value>) -> String {
+fn made_text(code: &str, title: &str, booking: bool, times: usize, cap: u64, join: Option<&Value>, telegram: Option<&str>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
     let link_line = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
         (Some(u), Some(true)) => format!(
@@ -340,10 +341,11 @@ fn made_text(code: &str, title: &str, booking: bool, times: usize, cap: u64, joi
         "{CARD_TEXT_HEAD}{code}] \"{title}\" is open. {kind}, up to {cap} bot replies a day.\n\
          The person's chat already shows its card (the guest link, the guests and the replies today), so keep your reply to two or three \
          lines and don't repeat what's on it.\n\
-         {link_line}\n\
+         {link_line}{tg}\n\
          Guests' questions are answered from the guide only; anything it doesn't say goes to the person.{booking_line}\n\
          Never invent a Wi-Fi password, door code, address, price or opening time, and never promise a time or a late check-out \
          yourself.",
+        tg = super::santa_tool::telegram_line(telegram),
         booking_line = if booking { " Only the person confirms a booking." } else { "" },
     )
 }
@@ -543,12 +545,12 @@ mod tests {
 
     #[test]
     fn the_made_answer_counts_one_time_and_names_every_never() {
-        let one = made_text("ABC123", "Book a lesson", true, 1, 50, None);
+        let one = made_text("ABC123", "Book a lesson", true, 1, 50, None, None);
         assert!(one.contains("Booking desk with 1 time,"), "{one}");
         assert!(!one.contains("1 times"), "{one}");
-        let many = made_text("ABC123", "Book a lesson", true, 16, 50, None);
+        let many = made_text("ABC123", "Book a lesson", true, 16, 50, None, None);
         assert!(many.contains("Booking desk with 16 times,"), "{many}");
-        for text in [one, many, made_text("ABC123", "Sea View", false, 0, 30, None)] {
+        for text in [one, many, made_text("ABC123", "Sea View", false, 0, 30, None, None)] {
             assert!(
                 text.ends_with("Never invent a Wi-Fi password, door code, address, price or opening time, and never promise a time or a late check-out yourself."),
                 "{text}"
@@ -648,5 +650,18 @@ mod tests {
         for k in ["\"pin\"", "host_key", "\"key\"", "\"id\":\"k1\"", "\"address\""] {
             assert!(!s.contains(k), "{k} in {s}");
         }
+    }
+
+    /// pocket-telegram: the made answer names the Telegram link in one line when the pocket has
+    /// one, and is exactly the old answer when it has none.
+    #[test]
+    fn the_made_answer_names_the_telegram_link_only_when_there_is_one() {
+        let join = json!({"mode": "anywhere", "anywhere_url": "https://box.example.com/p/AB12CD"});
+        let tg = "https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL0FCMTJDRA";
+        let with = made_text("AB12CD", "Sea View", true, 2, 30, Some(&join), Some(tg));
+        let without = made_text("AB12CD", "Sea View", true, 2, 30, Some(&join), None);
+        assert!(with.contains(&format!("\nOpen in Telegram: {tg}\nName it in one short line of your reply too")), "{with}");
+        assert!(!without.contains("Telegram") && !without.contains("t.me/"), "{without}");
+        assert_eq!(with.replacen(&crate::server::santa_tool::telegram_line(Some(tg)), "", 1), without);
     }
 }

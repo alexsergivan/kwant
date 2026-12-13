@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Clock, Globe, Hand, Loader2, MessageSquare, MinusCircle, MonitorPlay, Plug, Puzzle } from 'lucide-react';
+import { CheckCircle2, Clock, Globe, Hand, Loader2, LogIn, MessageSquare, MinusCircle, MonitorPlay, Plug, Puzzle } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
-import { HumanStep, HumanStepMeta, domainOf, humanStepView, stepText, toolsHeading } from '../humanSteps';
+import { HumanStep, HumanStepMeta, closedReasonLine, domainOf, humanStepView, stepText, toolsHeading } from '../humanSteps';
 
 export interface HumanStepCardProps {
   meta: HumanStepMeta;
@@ -45,6 +45,9 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
   const domain = domainOf(view.url);
   const headingId = `hs-${messageId}`;
   const captcha = view.step_kind === 'captcha';
+  // team-needs-you-closed-chip: kwnt closed it for the person (a same-site sign-in's Done, or the page check). It reads
+  // quietly in the past tense, never as the green Done or a new ask. Only once the server says closed, not on our own Done.
+  const closedFor = view.status !== 'open' ? closedReasonLine(view.closed_reason, view.closed_at) : null;
 
   const answer = async (which: 'done' | 'skip') => {
     if (!open || busy) return;
@@ -56,8 +59,9 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
     else setSent(which === 'done' ? 'done' : 'declined');
   };
 
-  const line =
-    status === 'resolved_auto' ? (
+  const line = closedFor ? (
+    <HumanStepClosedLine text={closedFor} />
+  ) : status === 'resolved_auto' ? (
       <span className="inline-flex items-center gap-1.5 text-ok">
         <CheckCircle2 size={13} className="shrink-0" aria-hidden="true" /> Solved. {kwantName} continues.
       </span>
@@ -208,3 +212,11 @@ export const HumanStepCard: React.FC<HumanStepCardProps> = ({ meta, messageId, k
     </section>
   );
 };
+
+/** team-needs-you-closed-chip: the quiet past-tense line for a step kwnt closed for the person, on the card and as
+ *  kwnt's line in the chat. Zinc, a small sign-in glyph, no green and no buttons (22p). */
+export const HumanStepClosedLine: React.FC<{ text: string }> = ({ text }) => (
+  <span data-hs-closed-for="" className="inline-flex items-start gap-1.5 text-zinc-400">
+    <LogIn size={13} className="shrink-0 mt-[3px]" aria-hidden="true" /> <span className="min-w-0 break-words">{text}</span>
+  </span>
+);

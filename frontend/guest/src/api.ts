@@ -12,6 +12,8 @@ export interface Env {
   setTimeout: (f: () => void, ms: number) => number;
   clearTimeout: (id: number) => void;
   location: { pathname: string; protocol: string; host: string };
+  /** pocket-telegram: in the relay frame, a box image (Wall photos) is fetched with the stored key (tg/key.ts). */
+  img?: (img: HTMLImageElement, url: string) => void;
 }
 
 /**

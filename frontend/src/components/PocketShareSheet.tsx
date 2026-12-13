@@ -7,11 +7,11 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Check, Copy, Eye, Loader2, Share2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Check, Copy, ExternalLink, Eye, Globe, Loader2, LoaderCircle, Send, Share2, X } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
 import { usePhoneLayout } from '../usePhoneLayout';
-import { pocketApi } from '../pocketApi';
+import { PocketApiError, pocketApi } from '../pocketApi';
 import { galleryKit } from '../pocketGallery';
 import { LinkField, NoLinkYet, Qr } from './results/pocketParts';
 import {
@@ -30,6 +30,16 @@ import {
   shareUrl,
   stepLine,
   type ShareJoin,
+  TELEGRAM_FAILED,
+  TELEGRAM_STARTING,
+  TELEGRAM_STAYS_WHY,
+  TELEGRAM_WIFI_WHY,
+  telegramLink,
+  telegramOwnBot,
+  telegramPlace,
+  telegramRowLine,
+  telegramSettingOn,
+  telegramShareHref,
   timerShown,
 } from '../pocketShare';
 
@@ -60,6 +70,9 @@ const KitFace: React.FC<{ kit: string; size: number }> = ({ kit, size }) => {
   );
 };
 
+/** How often the sheet re-reads the pocket while its quick tunnel starts (the card's TUNNEL_POLL_MS). */
+const TUNNEL_POLL_MS = 1500;
+
 /** The join as the box says it now: the caller's when given, else one read of the pocket. */
 function useJoin(p: SharePocket) {
   const given = p.join !== undefined;
@@ -80,7 +93,63 @@ function useJoin(p: SharePocket) {
       on = false;
     };
   }, [p.code, given, p.join?.anywhere_url, p.join?.wifi_url, again]);
-  return { ...read, retry: () => setAgain((n) => n + 1) };
+
+  // pocket-telegram: "Turn on join from anywhere" in the sheet. The tunnel's own answer (and the re-reads while it
+  // starts) win over the caller's join until the sheet closes, so the QR, link and row switch at once.
+  const [live, setLive] = useState<ShareJoin | null>(null);
+  const [tunnelError, setTunnelError] = useState<string | null>(null);
+  const liveState = live?.tunnel?.state;
+  useEffect(() => {
+    if (liveState !== 'starting') return;
+    let on = true;
+    const t = setTimeout(() => {
+      pocketApi.read(p.code).then(
+        (r) => on && r.join && setLive(r.join),
+        () => on && setLive((j) => (j ? { ...j } : j)), // a missed read tries again on the next tick
+      );
+    }, TUNNEL_POLL_MS);
+    return () => {
+      on = false;
+      clearTimeout(t);
+    };
+  }, [p.code, live, liveState]);
+  const turnOn = async () => {
+    setTunnelError(null);
+    setLive((j) => ({ ...(j ?? read.join ?? { anywhere_url: null, wifi_url: null }), tunnel: { state: 'starting', note: null } }));
+    try {
+      const r = await pocketApi.tunnel(p.code, true);
+      setLive(r.join ?? null);
+    } catch (e) {
+      setLive((j) => (j ? { ...j, tunnel: { state: 'failed', note: null } } : j));
+      setTunnelError(e instanceof PocketApiError ? e.message : null);
+    }
+  };
+  return { ...read, join: live ?? read.join, retry: () => setAgain((n) => n + 1), turnOn, tunnelError };
+}
+
+/** `pocket_telegram` from /api/settings, read once per page: true (on, the default), false (off), null (not known yet). */
+let telegramOnCache: Promise<boolean> | null = null;
+export const forgetTelegramSetting = (): void => {
+  telegramOnCache = null;
+};
+function useTelegramOn(needed: boolean): boolean | null {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!needed) return;
+    let live = true;
+    telegramOnCache ??= fetch('/api/settings')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => telegramSettingOn(s && typeof s.pocket_telegram === 'string' ? s.pocket_telegram : null))
+      .catch(() => {
+        telegramOnCache = null;
+        return true;
+      });
+    telegramOnCache.then((v) => live && setOn(v));
+    return () => {
+      live = false;
+    };
+  }, [needed]);
+  return on;
 }
 
 /** The modal frame both layers share: a bottom sheet on phone, a dialog on desktop; focus trap, Esc, static under reduced motion. */
@@ -123,6 +192,110 @@ const CloseX: React.FC<{ onClose: () => void; label?: string }> = ({ onClose, la
 );
 
 // ---------------------------------------------------------------------------------------------------------------
+// pocket-telegram (design.md item 1, mocks 01-06): Send in Telegram, a described row under Copy link (not a third
+// button: Copy invite message stays the one primary). Violet accent and lucide Send, never Telegram's blue or logo.
+
+/** Set when the person turned on join from anywhere from the box, so the row that replaces it takes the focus. */
+let focusRowNext = false;
+
+const TelegramRow: React.FC<{ href: string; ownBot: string | null; phone: boolean }> = ({ href, ownBot, phone }) => {
+  const ref = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (!focusRowNext) return;
+    focusRowNext = false;
+    const a = document.activeElement;
+    if (!a || a === document.body) ref.current?.focus();
+  }, []);
+  return (
+    <a
+      ref={ref}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-telegram-row={ownBot ? 'own' : 'shared'}
+      className={`group flex w-full items-center gap-3 rounded-[14px] border border-sky-700 bg-accent-soft py-2 pl-2 pr-3 text-ink no-underline transition-colors duration-[120ms] hover:border-sky-500 hover:bg-surface-overlay hover:bg-none active:translate-y-px motion-reduce:transition-none motion-reduce:active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
+        phone ? 'min-h-[60px]' : 'min-h-[52px]'
+      }`}
+    >
+      <span className={`grid shrink-0 place-items-center rounded-[10px] bg-sky-600 ${phone ? 'h-10 w-10' : 'h-9 w-9'}`} aria-hidden="true">
+        <Send size={20} className="text-ink" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`block font-semibold ${phone ? 'text-body leading-[22px]' : 'text-ui leading-5'}`}>Send in Telegram</span>
+        <span className={`block text-zinc-300 ${phone ? 'text-ui leading-[18px]' : 'text-meta leading-4'}`}>{telegramRowLine(ownBot)}</span>
+      </span>
+      <ExternalLink size={16} className="shrink-0 text-sky-300" aria-hidden="true" />
+      <span className="sr-only">(opens Telegram)</span>
+    </a>
+  );
+};
+
+/** Wi-Fi only: the one fix in place (Turn on join from anywhere), or for kits that need an address that stays, the sentence alone. */
+const TelegramBox: React.FC<{ stays: boolean; join: ShareJoin | null; error: string | null; onTurnOn: () => void; phone: boolean }> = ({ stays, join, error, onTurnOn, phone }) => {
+  const state = join?.tunnel?.state;
+  const starting = state === 'starting';
+  const failed = !stays && state === 'failed';
+  const note = join?.tunnel?.note ?? error;
+  useEffect(() => {
+    if (failed) focusRowNext = false;
+  }, [failed]);
+  return (
+    <div className="flex items-start gap-3 rounded-[14px] border border-dashed border-hairline-strong p-3" data-telegram-box={stays ? 'stays' : failed ? 'failed' : starting ? 'starting' : 'wifi'}>
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-surface-raised" aria-hidden="true">
+        <Send size={20} className="text-zinc-400" />
+      </span>
+      <div className="min-w-0 flex-1 space-y-2">
+        <div>
+          <p className={`font-semibold text-zinc-200 ${phone ? 'text-body leading-[22px]' : 'text-ui leading-5'}`}>Send in Telegram</p>
+          {starting ? (
+            <p role="status" className={`text-zinc-300 ${phone ? 'text-ui leading-5' : 'text-meta leading-4'}`} data-telegram-status>
+              {TELEGRAM_STARTING}
+            </p>
+          ) : (
+            <p className={`text-zinc-300 ${phone ? 'text-ui leading-5' : 'text-meta leading-4'}`}>{stays ? TELEGRAM_STAYS_WHY : TELEGRAM_WIFI_WHY}</p>
+          )}
+        </div>
+        {failed ? (
+          <div role="alert" className="space-y-2 rounded-xl border border-bad/40 bg-bad-soft p-3" data-telegram-failed>
+            <p className={`flex items-start gap-2 font-semibold text-zinc-100 ${phone ? 'text-ui leading-5' : 'text-meta leading-4'}`}>
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-bad" aria-hidden="true" />
+              {TELEGRAM_FAILED}
+            </p>
+            {note && (
+              <details className="pl-6 text-meta text-zinc-300">
+                <summary className="cursor-pointer text-sky-300 hover:underline kw-focus rounded">Show details</summary>
+                <p className="mt-1 break-words" data-telegram-note>
+                  {note}
+                </p>
+              </details>
+            )}
+            <button type="button" onClick={onTurnOn} className={`${btnQuiet} w-full px-3.5 ${phone ? 'min-h-11 text-body' : 'min-h-9 text-ui'}`} data-action="telegram-retry">
+              Try again
+            </button>
+          </div>
+        ) : (
+          !stays && (
+            <button
+              type="button"
+              disabled={starting}
+              onClick={() => {
+                focusRowNext = true;
+                onTurnOn();
+              }}
+              className={`${btnQuiet} px-3.5 ${phone ? 'min-h-11 w-full text-body' : 'min-h-9 text-ui'}`}
+              data-action="turn-on-anywhere"
+            >
+              {starting ? <LoaderCircle size={16} className="motion-safe:animate-spin" aria-hidden="true" /> : <Globe size={16} aria-hidden="true" />}
+              {starting ? 'Turning on…' : 'Turn on join from anywhere'}
+            </button>
+          )
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------------------------------------------
 // The Share sheet (b08)
 
 export interface PocketShareSheetProps {
@@ -139,14 +312,25 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
   const phoneMq = usePhoneLayout();
   const phone = phoneProp ?? phoneMq;
   const titleId = useId();
-  const { join, loading, failed, retry } = useJoin(pocket);
+  const { join, loading, failed, retry, turnOn, tunnelError } = useJoin(pocket);
   const url = shareUrl(join);
+  // pocket-telegram: the row, the Wi-Fi box or nothing. The setting is read only when the box could show (no link yet).
+  const tgLink = telegramLink(join);
+  const tgOn = useTelegramOn(!tgLink && !!join && 'telegram_url' in join);
+  const tgPlace = telegramPlace(join, tgOn === true);
   // The timer line: worked out once when the sheet opens, and only on the first run.
   const [step] = useState(() => (startedAt != null && !timerShown() ? stepLine(startedAt, now()) : null));
   useEffect(() => {
     if (step) markTimerShown();
   }, [step]);
   const [text, setText] = useState<string | null>(null);
+  // A new link (join from anywhere just turned on) replaces the old one in an edited message too.
+  const lastUrl = useRef(url);
+  useEffect(() => {
+    const was = lastUrl.current;
+    lastUrl.current = url;
+    if (was && url && was !== url) setText((t) => (t === null ? t : t.split(was).join(url)));
+  }, [url]);
   const message = text ?? (url ? inviteMessage(pocket.title, url, pocket.when ?? inviteWhen(pocket.opens_at)) : '');
   const [copied, setCopied] = useState<'yes' | 'failed' | null>(null);
   useEffect(() => {
@@ -198,6 +382,11 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
               <p className="text-center text-ui text-zinc-300 sm:text-meta">Point a phone camera at it. No app or account needed.</p>
             </div>
             <LinkField url={url} />
+            {tgPlace === 'row' && tgLink ? (
+              <TelegramRow href={telegramShareHref(tgLink, message, url)} ownBot={telegramOwnBot(tgLink)} phone={phone} />
+            ) : tgPlace === 'wifi' || tgPlace === 'stays' ? (
+              <TelegramBox stays={tgPlace === 'stays'} join={join ?? null} error={tunnelError} onTurnOn={() => void turnOn()} phone={phone} />
+            ) : null}
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between gap-3">
                 <label htmlFor={`${titleId}-msg`} className="text-ui font-semibold text-zinc-100 sm:text-ui">
