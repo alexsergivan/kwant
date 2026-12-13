@@ -1086,14 +1086,17 @@ impl Directory {
     }
 
     /// Answers from the copy; before the first sync, from the registry's own search. The first
-    /// search starts the armed sync. A copy answers only when every hit's row reads back; if one
-    /// doesn't (its row file was cut or overwritten on disk), the copy is dropped and this search
-    /// asks the registry, as before the first sync (Rigel's perf-regressions F1).
+    /// search starts the armed sync. A copy answers only when every hit's row reads back as that
+    /// hit (the row's registry name is the one it was ranked under); if one doesn't (its row file
+    /// was cut, or overwritten on disk, even with another entry's row of the same length), the copy
+    /// is dropped and this search asks the registry, as before the first sync (Rigel's
+    /// perf-regressions F1, #1981's follow-up).
     pub async fn search(self: &Arc<Self>, registry: &McpRegistry, query: &str) -> SearchAnswer {
         self.start_sync();
         if let Some(copy) = self.copy() {
             let ranked = rank(query, &copy.items, MAX_RESULTS);
-            let read: Vec<Row> = ranked.iter().filter_map(|i| copy.rows.read(i.row)).collect();
+            let read: Vec<Row> =
+                ranked.iter().filter_map(|i| copy.rows.read(i.row).filter(|r| r.registry_name == i.key.name())).collect();
             if read.len() == ranked.len() {
                 return SearchAnswer { entries: read, source: Source::Copy, unavailable: false };
             }
@@ -1101,7 +1104,7 @@ impl Directory {
                 hits = ranked.len(),
                 unreadable = ranked.len() - read.len(),
                 path = %copy.rows.path.display(),
-                "MCP directory: the copy's rows didn't read back; dropping it and searching the registry until the next sync"
+                "MCP directory: the copy's rows didn't read back, or read back as other entries; dropping it and searching the registry until the next sync"
             );
             self.clear(&copy);
         }
