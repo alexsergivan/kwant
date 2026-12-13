@@ -952,6 +952,43 @@ fn heap_now() -> Option<HeapNow> {
 
 static ROW_FILES: AtomicUsize = AtomicUsize::new(0);
 
+/// A name [`Directory::new_row_file`] gives in the data folder: `mcp-directory-<digits>.rows`.
+fn is_row_file_name(name: &str) -> bool {
+    name.strip_prefix("mcp-directory-")
+        .and_then(|n| n.strip_suffix(".rows"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Removes the row files in `dir` last changed before `started`. Best effort: nothing here stops
+/// startup. A file changed since may be another kwnt's on the same data folder (there is no
+/// data-folder lock), mid-sync: it stays. An older one of a live kwnt only loses its name; that
+/// kwnt keeps reading it through its open handle.
+fn sweep_row_files(dir: &std::path::Path, started: SystemTime) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            tracing::warn!(error = %e, dir = %dir.display(), "MCP directory: can't look for old row files");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_row_file_name) {
+            continue;
+        }
+        let old = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).is_some_and(|at| at <= started);
+        if !old {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => tracing::info!(path = %path.display(), "MCP directory: removed a row file an earlier kwnt left"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(error = %e, path = %path.display(), "MCP directory: can't remove an old row file"),
+        }
+    }
+}
+
 /// The directory: the copy, once the first sync finished. The registry it syncs from is passed
 /// in (`AppState::mcp_registry`, which `KWNT_MCP_REGISTRY_URL` and tests point elsewhere).
 #[derive(Default)]
@@ -1018,7 +1055,12 @@ impl Directory {
     }
 
     /// Startup: the background sync starts on the first search ([`Directory::search`]), not now.
+    /// Row files a killed kwnt left in the data folder (its `RowFile` never dropped) are removed
+    /// first: this process makes none before the first search.
     pub fn arm(&self, registry: Arc<McpRegistry>, shutdown: CancellationToken) {
+        if let Some(dir) = &self.rows_dir {
+            sweep_row_files(dir, SystemTime::now());
+        }
         if let Ok(mut a) = self.armed.lock() {
             *a = Some((registry, shutdown));
         }
