@@ -36,7 +36,7 @@ const m = await loadBundled(`
   export * as fx from './src/dev/prepushFixtures';
   export * as devFx from './src/dev/fixtures';
   export { PrepushCard } from './src/components/dev/PrepushCard';
-  export { DevModeError, devStore } from './src/devMode';
+  export { DevModeError, devStore, parseDevMode } from './src/devMode';
   export * as ask from './src/askHere';
   export { NeedsYouStrip } from './src/components/NeedsYouStrip';
   export { DevDeskView, DevDeskRow, deskStore, loadPlain, RESTART_TRY_MS, RESTART_TRIES } from './src/components/DevDesk';
@@ -283,6 +283,52 @@ test('M1 gone: a Dev desk load that 404s keeps the header Refresh, the one way f
   await settle();
   assert.equal(landedCalls(), before + 1, 'Refresh loads the desk');
   assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 0, 'loaded: the block goes');
+});
+
+// desk-guest-home-and-landed-empty (Rigel's "Seen, not blocking" on #2006): while the desk load block shows, the
+// What landed empty under it ("Cards show up once there's a repo.", "Nothing new on main") must not say a second,
+// contradicting thing. The not_connected empty keeps its Connect GitHub: that action may be the fix.
+const devMode = (status) => m.devStore.set('spc_demo', m.parseDevMode({ on: true, repo: status === 'watching' ? 'acme/web' : null, branch: 'main', status, polled_at: '2026-12-13T06:00:00Z' }));
+test('Landed: a desk load failure shows its block alone, no "Cards show up once there’s a repo." under it', async () => {
+  localStorage.setItem('kwnt.dev.intro.spc_demo', '1');
+  devMode('no_repo');
+  route = fails(404, 'Not found.');
+  const host = await mount(desk());
+  assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 1, 'the load block shows');
+  assert.doesNotMatch(text(host), /Cards show up once there’s a repo\./, 'no repo empty under the load block');
+  // Loaded again: the empty is back, the block is gone.
+  route = () => null;
+  await click(host.querySelector('[data-dev-refresh]'));
+  await settle();
+  assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 0);
+  assert.match(text(host), /Cards show up once there’s a repo\./, 'with no error, the no-repo empty says why');
+});
+
+test('Landed: "Nothing new on main" goes while a reload fails, and comes back once it loads', async () => {
+  localStorage.setItem('kwnt.dev.intro.spc_demo', '1');
+  devMode('watching');
+  const host = await mount(desk());
+  const emptyNow = text(host);
+  assert.match(emptyNow, /Nothing new on main|No merges on main yet\./, 'loaded: the nothing-landed empty');
+  route = fails(404, 'Not found.');
+  await click(host.querySelector('[data-dev-refresh]'));
+  await settle();
+  assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 1, 'the load block shows');
+  assert.doesNotMatch(text(host), /Nothing new on main|No merges on main yet\./, 'no "nothing landed" under the load block');
+  route = () => null;
+  await click(host.querySelector('[data-dev-refresh]'));
+  await settle();
+  assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 0);
+  assert.match(text(host), /Nothing new on main|No merges on main yet\./, 'loaded again: the empty is back');
+});
+
+test('Landed: not_connected with a load failure keeps the Connect GitHub empty (an action that may be the fix)', async () => {
+  localStorage.setItem('kwnt.dev.intro.spc_demo', '1');
+  devMode('not_connected');
+  route = fails(404, 'Not found.');
+  const host = await mount(desk());
+  assert.equal(host.querySelectorAll('[data-problem="devdesk-load"]').length, 1);
+  assert.equal(host.querySelectorAll('[data-dev-empty-connect]').length, 1, 'Connect GitHub stays');
 });
 
 test('M1 restarting: while "kwant is restarting" shows, the header has no Refresh (it comes back by itself)', async () => {

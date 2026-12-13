@@ -776,6 +776,10 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                       Connect GitHub
                     </button>
                   </TermEmpty>
+                ) : desk.error ? (
+                  // desk-guest-home-and-landed-empty: while the load block above shows, it alone explains the pane;
+                  // a no-repo or "nothing landed" empty under it would say a second, contradicting thing.
+                  null
                 ) : dev?.status === 'no_repo' ? (
                   <TermEmpty out="(no repo yet)" title="Cards show up once there’s a repo." line="The production floor already works." />
                 ) : (
