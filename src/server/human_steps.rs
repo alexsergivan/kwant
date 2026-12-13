@@ -28,7 +28,8 @@
 //! sign-in on that bot browser looks at its own page once (no polling): on the step's site and with
 //! no password or code field left, the step closes as `resolved_auto` with why ("The sign-in page
 //! is gone in Ben's browser"), its bot carries on, and its same-site siblings close as after a Done
-//! ([`close_gone_sign_ins`]).
+//! ([`close_gone_sign_ins`]). A bot's own ask closes that way only once kwnt has seen the wall on
+//! its page since it asked: an email-first sign-in shows no password field ([`may_close_when_gone`]).
 
 use super::continuity::{notify, Notification, SelfScope};
 use super::routes::{scope_for, try_kwant_turn, TurnOpts};
@@ -45,7 +46,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -111,6 +112,10 @@ pub struct HumanStepHub {
     /// turns can run on one at once.
     turns: Mutex<HashMap<String, Vec<(u64, SelfScope)>>>,
     next_turn: AtomicU64,
+    /// signin-page-gone-closes-ask: the open bot-requested sign-in steps whose page kwnt has seen
+    /// show the sign-in wall on their site since they were asked ([`may_close_when_gone`]). Kept
+    /// in memory only: after a restart such a step waits for its wall to be seen again.
+    walls_seen: Mutex<HashSet<String>>,
 }
 
 impl Default for HumanStepHub {
@@ -123,6 +128,7 @@ impl Default for HumanStepHub {
             probe_ms: AtomicU64::new(0),
             turns: Mutex::default(),
             next_turn: AtomicU64::new(1),
+            walls_seen: Mutex::default(),
         }
     }
 }
@@ -177,6 +183,21 @@ impl HumanStepHub {
     /// Wakes the turn waiting on this step; `false` when no live turn waits.
     pub fn wake(&self, id: &str, outcome: Outcome) -> bool {
         self.take(id).is_some_and(|tx| tx.send(outcome).is_ok())
+    }
+
+    /// kwnt saw step `id`'s page show the sign-in wall on the step's site.
+    pub fn saw_wall(&self, id: &str) {
+        self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+    }
+
+    /// Whether kwnt saw step `id`'s page show its sign-in wall since it was asked ([`Self::saw_wall`]).
+    pub fn wall_seen(&self, id: &str) -> bool {
+        self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
+    }
+
+    /// Step `id` closed: nothing to remember about its page any more.
+    pub fn forget_wall(&self, id: &str) {
+        self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 
     /// Whether a live turn is waiting on this step.
@@ -395,6 +416,7 @@ async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Op
     if !state.db.close_human_step_with_reason(id, status, reason).await.ok()? {
         return None;
     }
+    state.human_steps.forget_wall(id);
     let s = state.db.get_human_step(id).await.ok().flatten()?;
     release_browser(state, s.page()).await;
     if let Some(turn) = s.turn_id.as_deref().and_then(super::activity::TurnActivity::find) {
@@ -1085,11 +1107,22 @@ pub fn page_gone_reason(bot: &str) -> String {
 /// ([`crate::db::human_steps::registrable_domain`]) and shows neither a password nor a code field.
 /// Another site (an identity provider's page, a blank or error page) is never past it.
 pub fn past_sign_in(step_url: &str, page_url: &str, wall: Option<&str>) -> bool {
+    wall.is_none() && same_site(step_url, page_url)
+}
+
+/// Whether two addresses are on one site ([`crate::db::human_steps::registrable_domain`]).
+fn same_site(a: &str, b: &str) -> bool {
     use crate::db::human_steps::registrable_domain;
-    if wall.is_some() {
-        return false;
-    }
-    matches!((registrable_domain(step_url), registrable_domain(page_url)), (Some(a), Some(b)) if a == b)
+    matches!((registrable_domain(a), registrable_domain(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// Whether kwnt may close a sign-in step from `source` because its page is past the sign-in
+/// ([`close_gone_sign_ins`]). kwnt's own asks (`auto`) were raised on a page that showed the wall.
+/// A bot's ask (`bot`) may name a page with no password field at all (an email-first or
+/// "Continue with Google" sign-in reads as no wall), so it closes only once kwnt has seen the wall
+/// on its page since it was asked (`wall_seen`); until then the person's Done closes it.
+pub fn may_close_when_gone(source: &str, wall_seen: bool) -> bool {
+    source == "auto" || wall_seen
 }
 
 /// How long apart the two looks at a page are: a page between two documents shows no form for a
@@ -1111,27 +1144,40 @@ async fn sign_in_look(ctrl: &BrowserController) -> Option<(String, Option<&'stat
     Some((url, wall))
 }
 
-/// Whether the page is past the sign-in at `step_url` on two looks in a row.
-async fn sign_in_page_gone(ctrl: &BrowserController, step_url: &str) -> bool {
+/// What two looks at a sign-in step's page make of it.
+#[derive(Debug, PartialEq)]
+enum SignInPage {
+    /// On the step's site with no sign-in wall, on both looks.
+    Gone,
+    /// It shows the sign-in wall on the step's site.
+    Wall,
+    /// Unread, still loading, or on another site: says nothing.
+    Unknown,
+}
+
+/// Looks at the page twice, [`SIGN_IN_LOOK_GAP`] apart, against the sign-in at `step_url`.
+async fn sign_in_page(ctrl: &BrowserController, step_url: &str) -> SignInPage {
     for look in 0..2 {
         if look > 0 {
             tokio::time::sleep(SIGN_IN_LOOK_GAP).await;
         }
         match sign_in_look(ctrl).await {
             Some((url, wall)) if past_sign_in(step_url, &url, wall) => {}
-            _ => return false,
+            Some((url, Some(_))) if same_site(step_url, &url) => return SignInPage::Wall,
+            _ => return SignInPage::Unknown,
         }
     }
-    true
+    SignInPage::Gone
 }
 
 /// signin-page-gone-closes-ask: the live view opened page `shown`, or the person handed it back.
 /// Each open browser sign-in on that bot browser looks at its own page: once the page is on the
-/// step's site and shows no sign-in wall ([`sign_in_page_gone`]), the step closes as
+/// step's site and shows no sign-in wall ([`sign_in_page`]), the step closes as
 /// `resolved_auto` with why ([`page_gone_reason`]) and a line in its chat, its bot carries on (the
 /// waiting turn, or a new turn), and its same-site siblings close as after a Done
 /// ([`close_signed_in_siblings`]). A page that can't be read, still shows the wall or is on
-/// another site leaves the step open. Captcha, code, `other` and tools steps are never looked at.
+/// another site leaves the step open; a wall on its site is remembered for a bot's own ask, which
+/// closes only after one was seen ([`may_close_when_gone`]). Captcha, code, `other` and tools steps are never looked at.
 /// Returns the ids it closed.
 pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
     let target = super::browser_pages::page_team(shown);
@@ -1144,7 +1190,16 @@ pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
         let (Some(page), Some(url)) = (step.page(), step.url.as_deref()) else { continue };
         let ctrl = state.browser_controllers.lock().await.get(page).cloned();
         let Some(ctrl) = ctrl else { continue };
-        if !sign_in_page_gone(&ctrl, url).await {
+        match sign_in_page(&ctrl, url).await {
+            SignInPage::Gone => {}
+            SignInPage::Wall => {
+                state.human_steps.saw_wall(&step.id);
+                continue;
+            }
+            SignInPage::Unknown => continue,
+        }
+        if !may_close_when_gone(&step.source, state.human_steps.wall_seen(&step.id)) {
+            tracing::debug!(human_step_id = %step.id, "no sign-in wall on the bot's ask's page, but none was seen there since it asked: left open");
             continue;
         }
         let reason = page_gone_reason(&bot_name(state, &step.kwant_id).await);
@@ -1619,6 +1674,19 @@ mod tests {
         assert!(!past_sign_in("not a url", "https://rss.com/", None));
         assert_eq!(page_gone_reason("Ben"), "The sign-in page is gone in Ben's browser");
         assert_eq!(page_gone_reason(&"x".repeat(400)).chars().count(), crate::db::human_steps::MAX_REASON_CHARS);
+    }
+
+    #[test]
+    fn a_bots_own_ask_closes_by_itself_only_once_its_wall_was_seen() {
+        assert!(may_close_when_gone("auto", false), "kwnt asked on a page that showed the wall");
+        assert!(!may_close_when_gone("bot", false), "an email-first page has no password field: not signed in yet");
+        assert!(may_close_when_gone("bot", true), "the wall was seen on its page, and is gone now");
+        let hub = HumanStepHub::default();
+        assert!(!hub.wall_seen("s1"));
+        hub.saw_wall("s1");
+        assert!(hub.wall_seen("s1") && !hub.wall_seen("s2"), "per step");
+        hub.forget_wall("s1");
+        assert!(!hub.wall_seen("s1"), "a closed step is forgotten");
     }
 
     #[test]
