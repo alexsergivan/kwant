@@ -1083,9 +1083,11 @@ const Actions: React.FC<{
               Try it as a player
             </button>
           )}
-          {bigScreen}
-          {edit && React.cloneElement(edit, { half: true })}
-          {stop}
+          {/* No box yet (the code is still the qd_… draft id): nothing to put on a big screen and nothing running to
+              stop, and both would call /api/pockets/qd_… and fail. Edit then takes the whole row, as while writing. */}
+          {hasBox(block) && bigScreen}
+          {edit && (hasBox(block) ? React.cloneElement(edit, { half: true }) : <span className={full}>{React.cloneElement(edit, { className: 'w-full sm:w-auto' })}</span>)}
+          {hasBox(block) && stop}
         </div>
       );
     case 'live':
