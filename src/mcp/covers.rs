@@ -18,9 +18,13 @@ use crate::db::models::McpServer;
 const ALIASES: [(&str, &str); 2] = [("githubcopilot", "github"), ("githubusercontent", "github")];
 
 /// Two-part public suffixes common enough to matter (`bbc.co.uk` → `bbc`). Anything else takes the
-/// label left of the last dot.
-pub(crate) const TWO_PART_SUFFIXES: [&str; 12] =
-    ["co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "co.nz", "com.br", "co.in", "com.mx"];
+/// label left of the last dot. The shared hosts after the country suffixes give every customer a
+/// name of their own (`ann.github.io`, `shop.vercel.app`): each such name is a site apart, never
+/// the host's (needs-you-followups).
+pub(crate) const TWO_PART_SUFFIXES: [&str; 20] = [
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "co.nz", "com.br", "co.in", "com.mx", "co.za",
+    "github.io", "vercel.app", "netlify.app", "pages.dev", "herokuapp.com", "web.app", "firebaseapp.com",
+];
 
 fn alias(word: &str) -> &str {
     ALIASES.iter().find(|(from, _)| *from == word).map(|(_, to)| *to).unwrap_or(word)
