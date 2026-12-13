@@ -3208,10 +3208,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // The empty chat shows a home (a bot's own chat, #general, or a team's chat) instead of a bare pane and a row of chips
   // Nothing in the chat yet and nothing on its way: no message, reply, queued turn, routing or waiting card.
   const chatIsEmpty = messages.length === 0 && !isStreaming && !queued && !deciding && pendingApprovals.length === 0;
+  // desk-guest-home-and-landed-empty: never in a front desk guest's thread, even while its messages load: the host
+  // replies to the guest there ("Reply to Tom") and can't start a bot turn, so neither the home nor Suggested shows.
   const showHome =
     !!home &&
     (home.kind === 'bot' || home.kind === 'general' || (home.kind === 'team' && !!home.team) || (home.kind === 'channel' && !!home.channel)) &&
-    !welcome && chatIsEmpty;
+    !welcome && !deskGuest && chatIsEmpty;
   // The home and Get started (the welcome) both open at their top (13d, 29u); once anything is in, the chat pins to the bottom.
   homeShowingRef.current = showHome || (!!welcome && chatIsEmpty);
   // first-screen E: nothing can run and Get started (the welcome) isn't on screen. The home shows it in place of its asks.
@@ -3949,7 +3951,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       >
         {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
         {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
-        {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
+        {!deskGuest && suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun, streaming: isStreaming }) && (
           <ScrollRow
             className="kw-scroll-row max-w-4xl mx-auto pb-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
             role="group"

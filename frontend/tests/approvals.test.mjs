@@ -197,7 +197,7 @@ test('a desk guest\'s thread loading shows the desk composer, not the bot\'s hom
   // Nor the composer's "Suggested:" row in the home's place: a host never starts a bot turn here.
   assert.doesNotMatch(guest, /Suggested prompts|What time is check-in\?/, 'no suggested prompts either');
   // Once the guest's first message is in, still no suggested prompts (messages <= 1 would show them).
-  const one = ui.chat(props({ threadCreatedBy: 'pocket-guest', threadTitle: 'Tom', messages: [{ id: 'm1', role: 'user', content: 'Hi, what time is breakfast?', timestamp: '2026-12-13T06:00:00Z', meta: JSON.stringify({ source: 'pocket-guest', from_customer: 'Tom', pocket_code: 'seaview', guest_id: 'pl_tom' }) }] }));
+  const one = ui.chat(props({ threadCreatedBy: 'pocket-guest', threadTitle: 'Tom', messages: [{ id: 'm1', sender_role: 'user', sender_id: 'pl_tom', text: 'Hi, what time is breakfast?', created_at: '2026-12-13T06:00:00Z', tokens_used: 0, meta: JSON.stringify({ source: 'pocket-guest', from_customer: 'Tom', pocket_code: 'seaview', guest_id: 'pl_tom' }) }] }));
   assert.match(one, /breakfast/);
   assert.doesNotMatch(one, /Suggested prompts|What time is check-in\?/, 'no suggested prompts under a guest\'s message');
 });
