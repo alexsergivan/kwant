@@ -1,5 +1,6 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Copy, Check, ChevronDown, Terminal } from 'lucide-react';
+import { scrollEdges } from './ScrollRow';
 import { playSfx } from '../audio/chiptune';
 import { copyText } from '../copyText';
 
@@ -36,6 +37,32 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
     folding.current = false;
     toggleRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [open]);
+
+  // code-line-scroll-cue: a long line that scrolls sideways shows the wide table's right-edge fade (ScrollTable)
+  // while there is more to the right. A block that fits, and a drawn diagram, look as before.
+  const preRef = useRef<HTMLPreElement>(null);
+  const [more, setMore] = useState(false);
+  const drawn = children != null;
+  useEffect(() => {
+    const el = preRef.current;
+    if (!el) return;
+    const update = () => setMore(!scrollEdges(el).atEnd);
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    resize?.observe(el);
+    // Streamed text grows the code without the pre resizing, so watch the code too.
+    if (el.firstElementChild) resize?.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener('scroll', update);
+      resize?.disconnect();
+    };
+  }, [drawn]);
+  // A new value can push the line past the edge, or bring it back inside.
+  useEffect(() => {
+    const el = preRef.current;
+    if (el) setMore(!scrollEdges(el).atEnd);
+  }, [value, folded]);
 
   // 31s: "copied" is the 2 s result window; copyFailed says the clipboard refused (or there is none).
   const [copyFailed, setCopyFailed] = useState(false);
@@ -94,6 +121,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
         {children ?? (
         <div className="relative">
           <pre
+            ref={preRef}
             tabIndex={0}
             role="region"
             aria-label={`Code, ${lineCount} line${lineCount === 1 ? '' : 's'}`}
@@ -103,6 +131,9 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
           </pre>
           {folded && (
             <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-zinc-950" />
+          )}
+          {more && (
+            <div aria-hidden="true" data-scroll-cue="" className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-zinc-950" />
           )}
         </div>
         )}
