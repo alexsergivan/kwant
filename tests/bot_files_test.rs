@@ -288,7 +288,10 @@ async fn reads_need_no_card_in_an_always_ask_turn_but_a_customer_turn_still_asks
     };
     assert!(approver.approve(req("read_file")).await);
     assert!(approver.approve(req("list_dir")).await);
-    assert!(!approver.approve(req("memory_add")).await, "the approver still asks for a write");
+    // lighter-approvals rule 6: kwant's own notes run; a change to the bot or a send still asks
+    assert!(approver.approve(req("memory_add")).await, "a note is kwant's own record");
+    assert!(!approver.approve(req("memory_remove")).await, "the approver still asks for a removal");
+    assert!(!approver.approve(req("mail_send")).await, "the approver still asks for a send");
 
     // A customer's message started this turn: kwant's endpoint runs no call the approver didn't allow
     let opts = mcp_runtime::TurnApprovalOpts { every_call: true, ..Default::default() };

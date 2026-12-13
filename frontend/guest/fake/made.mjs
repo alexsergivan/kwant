@@ -282,7 +282,10 @@ export class MadeBox {
       if (split.some((id) => !this.players.some((p) => p.id === id))) return err(400, 'bad_action', 'split: pick people who are in the app now.');
       const paid_by = body.paid_by ? [body.paid_by] : host ? null : [this.me];
       if (!paid_by) return err(400, 'bad_action', 'paid_by: say who paid.');
-      (this.rows[coll] ??= []).push({ id: `c${++this.n}`, owner: who, values: { amount: cents, paid_by, split: this.players.map((p) => p.id).filter((id) => split.includes(id)), ...(body.what ? { what: String(body.what) } : {}) }, at: at(0) });
+      // As money.rs: a client_id this person already sent is the same cost sent again, already there.
+      const cid = typeof body.client_id === 'string' && body.client_id ? body.client_id : null;
+      if (cid && (this.rows[coll] ?? []).some((r) => r.client_id === cid && r.owner === who)) return { status: 200, body: this.env(true) };
+      (this.rows[coll] ??= []).push({ id: `c${++this.n}`, owner: who, ...(cid ? { client_id: cid } : {}), values: { amount: cents, paid_by, split: this.players.map((p) => p.id).filter((id) => split.includes(id)), ...(body.what ? { what: String(body.what) } : {}) }, at: at(0) });
       return (this.version++, { status: 200, body: this.env(true) });
     }
     if (name === 'settle') {

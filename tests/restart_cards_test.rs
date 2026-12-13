@@ -47,6 +47,7 @@ async fn card_from_before_the_restart(env: &Env, args: Value) -> String {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     };
     let req = ToolApprovalRequest {
         kwant_id: env.a.clone(),
@@ -235,6 +236,7 @@ async fn card_by(env: &Env, kwant: &str) -> String {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     };
     let req = ToolApprovalRequest {
         kwant_id: kwant.to_string(),

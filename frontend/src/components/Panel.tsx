@@ -40,15 +40,22 @@ export interface PanelProps {
   onTouch?: () => void;
   /** Playing the close animation (a panel a bot opened closes itself in a moment). */
   closing?: boolean;
+  /** new-look-composer C1: Hide chat (the Panel takes the whole width; the composer floats over it). Given by the
+   *  chat, which keeps it per space; without it the Panel keeps its own state for this visit. */
+  chatHidden?: boolean;
+  onChatHidden?: (hidden: boolean) => void;
+  /** While the chat is hidden: the floating composer's height, so the Panel's own end scrolls clear of it. */
+  bottomRoom?: number;
   children: React.ReactNode;
 }
 
 /**
- * new-look B2b: the right Panel on desktop. One tab row (Browser, Terminal, Files, Side tasks), Enlarge (the
- * Panel takes the whole width under the chat header) and Close, and a drag handle on its left edge. The width
- * is kept per space, between 320 px and 60% of the window. Esc leaves Enlarge first, then closes.
+ * new-look B2b: the right Panel on desktop. One tab row (Browser, Terminal, Files, Side tasks), Hide chat (C1: the
+ * Panel takes the whole width, the chat header steps aside, the composer floats over it; kept per space) and Close,
+ * and a drag handle on its left edge. The width is kept per space, between 320 px and 60% of the window. Esc shows
+ * the chat first, then closes. Closing shows the chat again too, so the next open starts beside it.
  */
-export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, toggleRef, focusRequest = 0, onTouch, closing = false, children }) => {
+export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, toggleRef, focusRequest = 0, onTouch, closing = false, chatHidden, onChatHidden, bottomRoom = 0, children }) => {
   const winW = useWindowWidth();
   const [saved, setSaved] = useState(() => savedPanelWidth(space));
   useEffect(() => setSaved(savedPanelWidth(space)), [space]);
@@ -57,7 +64,13 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
   const [drag, setDrag] = useState<{ x0: number; w0: number } | null>(null);
   // Rigel N1: a plain click on the handle (no move) keeps what was saved; the shown width may be clamped
   const dragMoved = useRef(false);
-  const [enlarged, setEnlarged] = useState(false);
+  const [ownHidden, setOwnHidden] = useState(false);
+  const enlarged = chatHidden ?? ownHidden;
+  const setEnlarged = (v: boolean) => {
+    if (onChatHidden) onChatHidden(v);
+    else setOwnHidden(v);
+  };
+  const hideBtn = useRef<HTMLButtonElement>(null);
   const rootRef = useRef<HTMLElement>(null);
   const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
   const ids = useId();
@@ -81,9 +94,12 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
 
   const close = () => {
     playSfx('click');
-    setEnlarged(false);
+    const wasHidden = enlarged;
+    if (wasHidden) setEnlarged(false);
     onClose();
-    toggleRef?.current?.focus();
+    // The header's toggle steps aside while the chat is hidden: then the chat (onChatHidden's owner) focuses it
+    // after the render that brings it back.
+    if (!(wasHidden && onChatHidden)) toggleRef?.current?.focus();
   };
 
   const pick = (t: PanelTab, focus = false) => {
@@ -126,6 +142,7 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
     e.preventDefault();
     if (enlarged) {
       setEnlarged(false);
+      hideBtn.current?.focus();
       return;
     }
     close();
@@ -225,27 +242,41 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
             );
           })}
         </div>
+        {/* C1: Hide chat (icon) / Show chat (icon and word, as the mockup's chip). One button, so focus stays on it. */}
         <button
+          ref={hideBtn}
           type="button"
-          className={iconBtn}
-          aria-label={enlarged ? 'Back to the side' : 'Enlarge'}
-          title={enlarged ? 'Back to the side' : 'Enlarge'}
-          aria-pressed={enlarged}
+          className={
+            enlarged
+              ? 'h-8 shrink-0 inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-hairline-strong text-meta font-medium text-zinc-200 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400'
+              : iconBtn
+          }
+          aria-label={enlarged ? 'Show chat' : 'Hide chat'}
+          title={enlarged ? 'Show chat beside the Panel' : 'Hide chat: the Panel takes the whole width'}
           data-panel-enlarge=""
+          data-panel-hide-chat={enlarged ? 'hidden' : 'shown'}
           onClick={() => {
             playSfx('click');
             onTouch?.();
-            setEnlarged((v) => !v);
+            setEnlarged(!enlarged);
           }}
         >
-          {enlarged ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+          {enlarged ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+          {enlarged && <span className="whitespace-nowrap">Show chat</span>}
         </button>
         <button type="button" className={iconBtn} aria-label="Close panel" title="Close" data-panel-close="" onClick={close}>
           <X size={15} aria-hidden="true" />
         </button>
       </div>
 
-      <div id={bodyId} role="tabpanel" aria-labelledby={tabId(tab)} className="flex-1 min-h-0 flex flex-col overflow-hidden" data-panel-body={tab}>
+      <div
+        id={bodyId}
+        role="tabpanel"
+        aria-labelledby={tabId(tab)}
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        style={enlarged && bottomRoom > 0 ? { paddingBottom: bottomRoom } : undefined}
+        data-panel-body={tab}
+      >
         {children}
       </div>
     </section>
