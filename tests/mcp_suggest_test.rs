@@ -576,6 +576,61 @@ async fn directory_searches_live_until_the_copy_is_synced_then_keeps_it_current(
     assert_eq!(v["entries"].as_array().unwrap().len(), 4);
 }
 
+/// The copy's row file on disk (`<data>/cache/mcp-directory-<n>.rows`), after one sync.
+fn row_file(e: &Env) -> std::path::PathBuf {
+    let cache = e._tmp.path().join("cache");
+    let files: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .filter_map(|f| f.ok().map(|f| f.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("mcp-directory-") && n.ends_with(".rows")))
+        .collect();
+    assert_eq!(files.len(), 1, "one row file: {files:?}");
+    files[0].clone()
+}
+
+/// Rigel's perf-regressions F1: a damaged row file made the copy drop every hit it couldn't read
+/// and still answer `copy`, so a server that exists came back as "nothing found" until restart.
+/// Now the search answers live and the copy goes, for the next sync to rebuild in full.
+#[tokio::test]
+async fn directory_with_an_unreadable_row_file_answers_live() {
+    let e = setup().await;
+    e.state.mcp_directory.sync_once(&e.state.mcp_registry).await.unwrap();
+    assert_eq!(dir_search(&e, "echo").await["source"], "copy");
+
+    std::fs::OpenOptions::new().write(true).open(row_file(&e)).unwrap().set_len(0).unwrap();
+    let hits = e.reg.hits.load(Ordering::SeqCst);
+    let v = dir_search(&e, "echo").await;
+    assert_eq!(v["source"], "live", "{v}");
+    assert_eq!(v["unavailable"], false, "{v}");
+    assert_eq!(v["entries"][0]["registry_name"], "io.github.kwnt-test/echo", "{v}");
+    assert_eq!(e.reg.hits.load(Ordering::SeqCst) - hits, 1, "the registry is asked once");
+    assert!(e.state.mcp_directory.copy().is_none(), "the damaged copy is dropped");
+
+    // The next sync, finding no copy, does a full one into a fresh row file; the copy answers again
+    e.state.mcp_directory.sync_once(&e.state.mcp_registry).await.unwrap();
+    let v = dir_search(&e, "echo").await;
+    assert_eq!(v["source"], "copy", "{v}");
+    assert_eq!(v["entries"].as_array().unwrap().len(), 4, "{v}");
+}
+
+/// The same, with half the row file cut and the registry down: never a `copy` answer with hits
+/// missing.
+#[tokio::test]
+async fn directory_with_an_unreadable_row_file_and_no_registry_says_unavailable() {
+    let mut e = setup().await;
+    e.state.mcp_directory.sync_once(&e.state.mcp_registry).await.unwrap();
+    let rows = row_file(&e);
+    let len = std::fs::metadata(&rows).unwrap().len();
+    std::fs::OpenOptions::new().write(true).open(&rows).unwrap().set_len(len / 2).unwrap();
+    e.state.mcp_registry = Arc::new(McpRegistry::new("http://127.0.0.1:9"));
+    e.app = create_router(e.state.clone());
+    let v = dir_search(&e, "echo").await;
+    assert_eq!(v["source"], "live", "{v}");
+    assert_eq!(v["unavailable"], true, "{v}");
+    assert_eq!(v["entries"], json!([]), "{v}");
+    assert!(e.state.mcp_directory.copy().is_none());
+}
+
 /// perf-idle-memory: holding the registry copy from startup cost ~35 MB of idle memory (CI perf
 /// budget, Nov 13). Startup only arms the sync; the first search starts it, once.
 #[tokio::test]

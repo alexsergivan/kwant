@@ -235,6 +235,7 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     // first-run-tells-the-truth: the version this install first started at, so What's New can tell
     // a fresh install from an update the browser never saw, instead of guessing from localStorage.
     let first_version = state.db.get_setting(crate::db::FIRST_VERSION_SETTING).await?;
+    let approvals_chosen = state.db.space_approvals_chosen(&id).await?;
     let moved = state.db.space_moved_to(&id).await?;
     Ok(json!({
         "id": s.id,
@@ -250,6 +251,8 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "paused_routines": paused,
         "approvals": approvals,
         "first_version": first_version,
+        // lighter-approvals: false until the person changes the space's approvals (the tip)
+        "approvals_chosen": approvals_chosen,
         // Away P1a: where the space runs now, once moved to a server (paused here)
         "moved": moved,
     }))

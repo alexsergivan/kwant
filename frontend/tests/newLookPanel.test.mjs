@@ -171,13 +171,13 @@ test('Enlarge takes the whole width (no handle); Esc leaves Enlarge first, then 
   const { host, done } = await mount(h(Host, { toggleRef, onClose: () => closed++ }));
   const root = host.querySelector('[data-panel]');
   const big = host.querySelector('[data-panel-enlarge]');
-  assert.equal(big.getAttribute('aria-pressed'), 'false');
+  assert.equal(big.getAttribute('data-panel-hide-chat'), 'shown');
   await act(() => click(big));
-  assert.equal(big.getAttribute('aria-pressed'), 'true');
+  assert.equal(big.getAttribute('data-panel-hide-chat'), 'hidden');
   assert.match(root.className, /\babsolute inset-0\b/);
   assert.equal(host.querySelector('[role="separator"]'), null, 'nothing to drag when it is full width');
   await act(() => key(host.querySelector('[role="tab"]'), 'Escape'));
-  assert.equal(big.getAttribute('aria-pressed'), 'false', 'Esc leaves Enlarge first');
+  assert.equal(big.getAttribute('data-panel-hide-chat'), 'shown', 'Esc leaves Enlarge first');
   assert.equal(closed, 0);
   await act(() => key(host.querySelector('[role="tab"]'), 'Escape'));
   assert.equal(closed, 1);

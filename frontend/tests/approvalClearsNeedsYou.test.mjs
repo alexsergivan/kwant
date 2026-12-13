@@ -26,6 +26,7 @@ const m = await loadBundled(`
   export { needsYouRows } from './src/chatsTab';
   export { NeedsYouStrip } from './src/components/NeedsYouStrip';
   export { keepAllowedOnce, keepDenied } from './src/approvals';
+  export { grantOf } from './src/components/ModernApprovalCard';
 `);
 
 // App.tsx's handleResolveApproval, as written, made callable with App's pieces passed in.
@@ -34,7 +35,7 @@ const start = app.indexOf('const handleResolveApproval = async (');
 assert.ok(start > 0, 'App.tsx has handleResolveApproval');
 const end = app.indexOf('\n  };\n', start) + '\n  };\n'.length;
 const { code: handlerJs } = await transform(`${app.slice(start, end)}\n`, { loader: 'ts' });
-const DEPS = ['haptic', 'fetch', 'resolveBody', 'pushToast', 'pendingApprovals', 'dropApproval', 'lateAnswerText', 'refreshAwayCount', 'setClearedAsks', 'clearAnswered', 'console', 'setSettledApprovals', 'keepAllowedOnce', 'keepDenied'];
+const DEPS = ['haptic', 'fetch', 'resolveBody', 'pushToast', 'pendingApprovals', 'dropApproval', 'lateAnswerText', 'refreshAwayCount', 'setClearedAsks', 'clearAnswered', 'console', 'setSettledApprovals', 'keepAllowedOnce', 'keepDenied', 'noteAllowed', 'grantOf'];
 const makeHandler = new Function(...DEPS, `${handlerJs}\nreturn handleResolveApproval;`);
 
 const NOW = Date.parse('2026-11-21T03:30:00Z');
@@ -49,13 +50,13 @@ const HERE = { direct: 'tl' };
 
 /** App's state for one chat: the away list, the cleared set, the cards; and the handler wired to it. */
 function rig(awayList, respond) {
-  const s = { awayList, cleared: new Set(), cards: awayList.filter((i) => i.kind === 'approval').map((i) => card(i.id)), toasts: [], refetches: [], settled: [] };
+  const s = { awayList, cleared: new Set(), cards: awayList.filter((i) => i.kind === 'approval').map((i) => card(i.id)), toasts: [], refetches: [], settled: [], allowsNoted: 0 };
   const setSettledApprovals = (fn) => { s.settled = typeof fn === 'function' ? fn(s.settled) : fn; };
   const setClearedAsks = (fn) => { s.cleared = typeof fn === 'function' ? fn(s.cleared) : fn; };
   const fetch = async () => respond();
   const handler = makeHandler(() => {}, fetch, m.away.resolveBody, (t, b) => s.toasts.push([t, b]), s.cards,
     (id) => { s.cards = s.cards.filter((c) => c.id !== id); }, () => null, (ms) => s.refetches.push(ms), setClearedAsks, m.away.clearAnswered,
-    { error: () => {} }, setSettledApprovals, m.keepAllowedOnce, m.keepDenied);
+    { error: () => {} }, setSettledApprovals, m.keepAllowedOnce, m.keepDenied, () => { s.allowsNoted++; }, m.grantOf);
   // App.tsx: awayItems = awayList minus clearedAsks; the strip is asksHere(awayItems, here); the sidebar rows needsYouRows(awayItems, ...).
   const items = () => s.awayList.filter((i) => !s.cleared.has(i.id));
   s.asks = () => m.asksHere(items(), HERE);
@@ -85,6 +86,8 @@ for (const decision of ['allow_once', 'always_allow', 'deny']) {
     assert.equal(s.strip(), null, 'no "Go to the approval" strip');
     assert.equal(s.rows().length, 0, 'the sidebar NEEDS YOU row is gone');
     assert.deepEqual(s.refetches, [300], 'the list still refetches, as before');
+    // Lighter approvals part 4: an allow counts toward the one-time tip; a deny doesn't.
+    assert.equal(s.allowsNoted, decision === 'deny' ? 0 : 1);
   });
 }
 
@@ -96,6 +99,7 @@ for (const status of [409, 404]) {
     assert.equal(s.strip(), null);
     assert.equal(s.rows().length, 0);
     assert.equal(s.toasts[0][0], 'This request expired');
+    assert.equal(s.allowsNoted, 0, 'a lapsed card allowed nothing');
   });
 }
 
