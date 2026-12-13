@@ -170,7 +170,8 @@ export const telegramRowLine = (ownBot: string | null): string =>
 export function telegramText(message: string, url: string | null): string {
   let t = url ? message.split(url).join('') : message;
   t = t.replace(/[ \t]+$/gm, '').replace(/\n*Scan the QR or open:\s*$/, '');
-  return t.trim();
+  // A card invite that ended "…add what you paid: <link>" keeps no dangling colon once the link is out.
+  return t.trim().replace(/\s*:$/, '').trim();
 }
 
 /** https://t.me/share/url?url=<telegram link>&text=<invite without its link> */
@@ -201,6 +202,11 @@ export function telegramPlace(join: ShareJoin | null | undefined, telegramOn: bo
 export const TELEGRAM_WIFI_WHY = 'Telegram needs a link that works away from your Wi-Fi.';
 export const TELEGRAM_STAYS_WHY =
   'Telegram needs an address that stays: your own https address or Tailscale Funnel. Set it on the app’s card in your chat.';
+/**
+ * The stays sentence on a kit's own card: the same words without "Set it on the app's card in your chat", because
+ * the reader is on that card and the Tailscale Funnel steps sit right above it.
+ */
+export const TELEGRAM_STAYS_WHY_CARD = TELEGRAM_STAYS_WHY.replace(/\s*Set it on the app’s card in your chat\.$/, '');
 export const TELEGRAM_STARTING = 'Making a link that works from anywhere. This takes a few seconds.';
 export const TELEGRAM_FAILED = 'Couldn’t turn on join from anywhere.';
 

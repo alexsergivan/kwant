@@ -682,6 +682,8 @@ export class SplitApp {
     );
     if (sheet.length) for (const el of page.children) if (!sheet.includes(el as HTMLElement)) el.setAttribute('inert', '');
     this.sheetFresh = false;
+    // The tab and Telegram's header read the pocket's own name, not the guest build's static "Join the quiz".
+    if (this.view?.title) document.title = this.view.title;
     this.root.replaceChildren(page);
     if (k) {
       const el = this.root.querySelector<HTMLInputElement>(`[data-k="${k}"]`);
