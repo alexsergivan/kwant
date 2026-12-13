@@ -1,4 +1,4 @@
-import React, { Fragment, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
+import React, { Fragment, Suspense, lazy, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
 import { Message } from './Message';
 import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
@@ -34,7 +34,7 @@ import { NewTag } from './NewTag';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
 import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
-import { answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
+import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
 import { isNewThing, markNewSeen, subscribeNew } from '../whatsNew';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
 import { placeSettled } from '../settledPlace';
@@ -140,7 +140,7 @@ import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
 import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripStepsAside } from '../askHere';
+import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -157,11 +157,20 @@ import { replyRateable } from '../replyActions';
 import { DictationAnnouncer, DictationLine, DictationSetupPopover, MicButton, useDictation } from './DictationMic';
 import { ReactResult, Reaction, ReplyRef, botNameOf, excerptOf, questionMessageId, reactionOf, replyRefOf } from '../reactReply';
 import type { FloorResolveOpts } from '../dev/types';
-import { useAfterRender } from '../focusAfterRender';
+import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
+import { customModels, rowFor, rowsFromEngines, type PickerRow } from '../modelPick';
+import { familyLabel, type EngineInfo } from '../engines';
+import { readyCustomAccounts, type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
+
+// new-look-pickers (F, ui-perf budget): the big model picker (with the catalog) and the Skills sheet load on first
+// open, in one chunk, which starts loading when the pointer or focus reaches a chip; the chips stay in the first load.
+const loadPickers = () => import('./composerPickers');
+const ModelPickerPanel = lazy(() => loadPickers().then((m) => ({ default: m.ModelPickerPanel })));
+const SkillsSheet = lazy(() => loadPickers().then((m) => ({ default: m.SkillsSheet })));
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -349,7 +358,12 @@ export interface ChatViewProps {
   onResolveApproval: (id: string, decision: 'allow_once' | 'always_allow' | 'deny', opts?: FloorResolveOpts) => void;
   /** Lighter approvals part 4: the one-time "Ask only when risky" offer, under the approval cards. */
   approvalsTip?: React.ReactNode;
-  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>;
+  kwants?: Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>;
+  /** new-look-pickers (F): what can run, for the Model chip and the big model picker. Absent hides the Model chip. */
+  engines?: EngineInfo[] | null;
+  profiles?: Profile[];
+  /** Saves a bot's model the way Edit bot does (preferred_model, and the account for a Custom API pick). */
+  onSetBotModel?: (kwantId: string, value: string, accountId?: string) => void;
   teams?: Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>;
   /** Prompts offered above an empty chat, made from who is in it; none hides the bar. */
   suggestions?: string[];
@@ -520,8 +534,8 @@ export interface ChatViewProps {
   /** Teaches routing that `question` should have gone to `kwantId` and asks that bot now.
    *  Resolves to an error message on failure. */
   onSendToOtherBot?: (question: ChatMessage, kwantId: string) => Promise<string | void>;
-  /** Opens Space settings → Accounts; turns a "nothing can run" reply into a card with a button. */
-  onOpenAccounts?: () => void;
+  /** Opens Space settings → Apps & accounts (at one account when given); turns a "nothing can run" reply into a card with a button. */
+  onOpenAccounts?: (profileId?: string) => void;
   /** team-card-says-why: each bot's rank 2 / rank 4 attention line (cardLines), for the team home's Stuck and Done cards. */
   cardLines?: Record<string, CardLine>;
   /** The space's real id (spc_…): the dictation mic asks it whether it can turn speech into text. */
@@ -773,6 +787,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onManageTeam,
   onEditKwant,
   onOpenSkills,
+  engines: enginesProp,
+  profiles: profilesProp,
+  onSetBotModel,
   isVmPaneOpen,
   onToggleVmPane,
   activeUrl,
@@ -940,6 +957,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [vmPagePick, showBrowser]);
 
   const [inputVal, setInputVal] = useState('');
+  const [modelOpen, setModelOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
+  // Once opened, each stays mounted (closed), so it keeps its state and the catalog is read once.
+  const [modelSeen, setModelSeen] = useState(false);
+  const [skillsSeen, setSkillsSeen] = useState(false);
+  const [catalogRows, setCatalogRows] = useState<PickerRow[] | null>(null);
+  const focusAfterRender = useFocusAfterRender();
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
@@ -1119,7 +1143,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
 
   // Fallback to fetch kwants and teams if not provided as props
-  const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string }>>([]);
+  const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>>([]);
   const [internalTeams, setInternalTeams] = useState<Array<{ id: string; name: string; description?: string; member_kwants?: string[] }>>([]);
 
   useEffect(() => {
@@ -1563,6 +1587,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (keyboard) card.focus({ preventScroll: true });
   };
   // 29w: the Needs-you strip steps aside while its one ask is the live approval whose buttons are on screen.
+  const stripAsks = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks ?? [] : [];
+  // #1798: the gave-up notice in the chat already carries Update key and Retry: said once, there.
+  const gaveUpInChat = !!onOpenAccounts && stripOnlyGaveUpNotice(stripAsks, messages);
   const stripAside = stripStepsAside({
     strip: !!needsYouStrip,
     onlyApproval: stripOnlyApproval,
@@ -1571,7 +1598,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onlyHold: !!stripHoldCard,
     holdInView,
     followingHold,
-  });
+  }) || gaveUpInChat;
   // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
@@ -2540,6 +2567,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           retry={retryFor(msg.id)}
           onRetry={retryHere}
           handOff={handOffThread}
+          onFixAccount={onOpenAccounts}
           flash={flashId === msg.id}
         />
       );
@@ -2639,6 +2667,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ollamaReady={ollamaReady}
             onRecheck={onRecheckEngines}
             rechecking={recheckingEngines}
+            retry={retryFor(msg.id)}
+            onSendAgain={retryHere}
             flash={flashId === msg.id}
           />
         </div>
@@ -3211,10 +3241,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // The empty chat shows a home (a bot's own chat, #general, or a team's chat) instead of a bare pane and a row of chips
   // Nothing in the chat yet and nothing on its way: no message, reply, queued turn, routing or waiting card.
   const chatIsEmpty = messages.length === 0 && !isStreaming && !queued && !deciding && pendingApprovals.length === 0;
+  // desk-guest-home-and-landed-empty: never in a front desk guest's thread, even while its messages load: the host
+  // replies to the guest there ("Reply to Tom") and can't start a bot turn, so neither the home nor Suggested shows.
   const showHome =
     !!home &&
     (home.kind === 'bot' || home.kind === 'general' || (home.kind === 'team' && !!home.team) || (home.kind === 'channel' && !!home.channel)) &&
-    !welcome && chatIsEmpty;
+    !welcome && !deskGuest && chatIsEmpty;
   // The home and Get started (the welcome) both open at their top (13d, 29u); once anything is in, the chat pins to the bottom.
   homeShowingRef.current = showHome || (!!welcome && chatIsEmpty);
   // first-screen E: nothing can run and Get started (the welcome) isn't on screen. The home shows it in place of its asks.
@@ -3383,6 +3415,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // composer-diet a: the lead's face and name ride in the Answers chip while the team answers (not after an @mention).
   const lead = target.kind === 'team' && teamLeadId ? teamMembers?.find((m) => m.id === teamLeadId) ?? null : null;
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
+  // new-look-pickers (F): the Model and Skills chips, when one bot is who answers (its own chat, or an @mention).
+  const chipBot = mentionedBot ?? (home?.kind === 'bot' && home.bot ? activeKwants.find((k) => k.id === home.bot?.id) : undefined);
+  const customAccounts = readyCustomAccounts(profilesProp);
+  const fallbackRows = enginesProp ? rowsFromEngines(enginesProp, customAccounts.map((p) => ({ id: p.id, name: p.name, models: customModels(p) }))) : null;
+  const botModel = chipBot?.preferred_model || 'auto';
+  const botModelPick = parsePick(botModel);
+  const modelChipLabel =
+    botModel === 'auto'
+      ? 'Auto'
+      : rowFor(catalogRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
+  const showModelChip = !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
+  const showSkillsChip = !!chipBot && !ideaMode;
+  const openModelPicker = () => {
+    setModelOpen(true);
+    setModelSeen(true);
+  };
+  const toggleSkills = () => {
+    setSkillsOpen((o) => !o);
+    setSkillsSeen(true);
+  };
+  const insertSkill = (text: string) => {
+    setInputVal((v) => (v.trim() ? `${v.replace(/\s*$/, ' ')}${text}` : text));
+    focusAfterRender(() => {
+      const ta = textareaRef.current;
+      ta?.setSelectionRange(ta.value.length, ta.value.length);
+      return ta;
+    });
+  };
   const measure16 = (t: string) => measureText16(t, textareaRef.current ? getComputedStyle(textareaRef.current).fontFamily : '');
   // bot-remembers-minors d: a bot here blocked on the person's answer ("Blocked: your opening hours") asks for it.
   const blockedOn = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks?.find(isBlockedOnPerson)?.kwant_name ?? null : null;
@@ -3399,6 +3459,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? phone
       ? fitPlaceholder(replyPlaceholder(blockedOn), 'Your answer…', fieldWidth, measure16)
       : replyPlaceholder(blockedOn)
+    : canRun === false
+    ? accountNeededPlaceholder(fieldWidth, measure16)
     : // composer-diet d: "Message {title}" when it fits the field, else "Message", on desktop as on the phone. No
       // " in {space}": the sidebar and the header already say where you are.
       phonePlaceholder(title, fieldWidth, measure16);
@@ -3952,7 +4014,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       >
         {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
         {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
-        {suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun: movedComposer ? false : canRun, streaming: isStreaming }) && (
+        {!deskGuest && suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun: movedComposer ? false : canRun, streaming: isStreaming }) && (
           <ScrollRow
             className="kw-scroll-row max-w-4xl mx-auto pb-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
             role="group"
@@ -4031,6 +4093,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </span>
           </button>
         )}
+        {/* new-look-pickers (F): the Skills sheet and the big model picker open above the box. */}
+        <Suspense fallback={null}>
+        {chipBot && (skillsOpen || skillsSeen) && (
+          <SkillsSheet
+            open={skillsOpen}
+            kwantId={chipBot.id}
+            botName={chipBot.name}
+            busy={isStreaming}
+            phone={phone}
+            onUse={insertSkill}
+            onManage={onOpenSkills ? () => onOpenSkills(chipBot.id) : undefined}
+            onClose={() => setSkillsOpen(false)}
+          />
+        )}
+        {chipBot && onSetBotModel && (modelOpen || modelSeen) && (
+          <ModelPickerPanel
+            open={modelOpen}
+            botName={chipBot.name}
+            value={botModel}
+            profileId={chipBot.profile_id}
+            fallbackRows={fallbackRows}
+            onCatalogRows={setCatalogRows}
+            phone={phone}
+            onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
+            onClose={() => setModelOpen(false)}
+          />
+        )}
+        </Suspense>
         {/* Phone and desktop (0.8.1 F4): the quiet line sits inside the composer section, right above the box. */}
         {budgetBanner}
         {workingStrip}
@@ -4387,9 +4477,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {ideaLine}
           </p>
         )}
-        {/* Under the field: who will answer, and what the field understands */}
+        {/* Under the field: who will answer, and what the field understands. Phone (Mira 10): up to four chips
+            (Answers, Skills, Model, Steps) wrap, and gap-y-4 keeps their 44 px hit areas apart. */}
         <div
-          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3 text-meta text-zinc-400${kbd || (!showAnswers && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
+          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3${phone ? ' flex-wrap gap-y-4' : ''} text-meta text-zinc-400${kbd || (!showAnswers && !showModelChip && !showSkillsChip && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
@@ -4424,6 +4515,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 aria-hidden="true"
               />
             </button>
+          )}
+          {(showModelChip || showSkillsChip) && chipBot && (
+            <span className="flex items-center gap-1.5 shrink-0" data-picker-chips="">
+              {showSkillsChip && (
+                <button
+                  type="button"
+                  onClick={toggleSkills}
+                  onPointerEnter={loadPickers}
+                  onFocus={loadPickers}
+                  aria-haspopup="dialog"
+                  aria-expanded={skillsOpen}
+                  title={`${chipBot.name}’s skills`}
+                  className={`kw-chip ${skillsOpen ? 'kw-chip-accent' : ''} ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+                  data-skills-chip=""
+                >
+                  <Sparkles size={12} className="shrink-0" aria-hidden="true" />
+                  Skills
+                </button>
+              )}
+              {showModelChip && (
+                <button
+                  type="button"
+                  onClick={openModelPicker}
+                  onPointerEnter={loadPickers}
+                  onFocus={loadPickers}
+                  aria-haspopup="dialog"
+                  aria-expanded={modelOpen}
+                  aria-label={`Model: ${modelChipLabel}. Change ${chipBot.name}’s model`}
+                  className={`kw-chip min-w-0 max-w-[12rem] ${modelOpen ? 'kw-chip-accent' : ''} ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
+                  data-model-chip=""
+                >
+                  <span className="truncate">{modelChipLabel}</span>
+                  <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+                </button>
+              )}
+            </span>
           )}
           {frameworkTeam && !ideaMode && (
             // steps-path-chip (design.md §6): "{Framework} · Lead picks ▾", only for a Framework with two paths.

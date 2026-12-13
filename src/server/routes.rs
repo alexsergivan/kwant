@@ -1546,7 +1546,8 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
         });
         done += 1;
         spoken.push(kwant.id.clone());
-        match run_kwant_turn(scope, &kwant, prompt, TurnOpts::default()).await {
+        let opts = TurnOpts { brief: Some(repeat_key(&from_text, &kwant.name)), ..Default::default() };
+        match run_kwant_turn(scope, &kwant, prompt, opts).await {
             Some(reply) => {
                 outcomes.insert(kwant.id.clone(), chain_outcome(scope, &context_id, &kwant, Some(&reply), since).await);
                 enqueue(&mut queue, &spoken, &kwant, &reply);
@@ -2050,7 +2051,8 @@ pub fn handoff_title(text: &str, name: &str) -> Option<String> {
     }
     let rest = &line[lower.find(mention.as_str())? + mention.len()..];
     // A '`' right after the name closes the inline code it was mentioned in ("`@QA` please …")
-    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '–' | '—' | '*' | '_' | '.' | '`'));
+    let punctuation = |c: char| c.is_whitespace() || matches!(c, ',' | ':' | '-' | '–' | '—' | '*' | '_' | '.' | '`');
+    let rest = crate::router::runs_on::without_brackets(rest.trim_start_matches(punctuation)).trim_start_matches(punctuation);
     let end = rest
         .char_indices()
         .find(|&(i, c)| matches!(c, '.' | '!' | '?') && rest[i + c.len_utf8()..].starts_with(char::is_whitespace))
@@ -2301,6 +2303,10 @@ pub(super) struct TurnOpts {
     pub(super) audit: Option<Box<super::turns::AuditTurn>>,
     /// The model tier this turn runs on whatever Laya's effort says (see [`crate::router::with_tier`]).
     pub(super) tier: Option<crate::drivers::engines::Tier>,
+    /// The part of the work this turn does for a teammate or a mission that planned it, without
+    /// kwant's own words around it: it decides the effort instead of the whole prompt
+    /// (see [`crate::router::runs_on`]).
+    pub(super) brief: Option<String>,
     /// A Skill Foundry replay (a dry run, see [`super::mcp_runtime::RehearseApprover`]): runs only
     /// on Claude with kwant's permission hook, opens no page, and logs refused calls here.
     pub(super) rehearse: Option<super::mcp_runtime::RehearseLog>,
@@ -2392,7 +2398,21 @@ pub struct NextTurn {
     pub plan: Option<crate::router::delivery::DeliveryPlan>,
     /// What its reasoning line says it is for (see [`super::delivery_check::continuation_label`]).
     pub label: &'static str,
+    /// one-ask-one-reply (#1808): the saved message id of the reply it continues. The
+    /// continuation's reply carries it as `meta.continues` ([`CONTINUES_KEY`]), so the chat folds it
+    /// under that reply.
+    pub first_id: Option<String>,
 }
+
+/// one-ask-one-reply (#1808): the meta key on a delivery-check continuation's reply that holds
+/// the message id (a string) of the reply it continues. The chat folds the continuation under
+/// it. Not `meta.delivery.continues`, which is the check's bool "this reply gets a
+/// continuation".
+pub const CONTINUES_KEY: &str = "continues";
+
+/// one-ask-one-reply (#1809): the meta key on a delivery-check continuation's reply that says,
+/// in one plain sentence, why it ran ([`super::delivery_check::continue_reason`] of its label).
+pub const CONTINUE_REASON_KEY: &str = "continue_reason";
 
 impl TurnOpts {
     /// Options that run the turn on `agent` at `effort` (both needed), skipping Laya.
@@ -2508,11 +2528,12 @@ pub(super) async fn try_kwant_turn(
     opts.delivery_seen = Some(DeliverySeen::default());
     let carried = Carried::of(&opts);
     let first = try_kwant_turn_once(scope, target_kwant, prompt, opts).await;
-    let Some(NextTurn { prompt, plan, label }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
+    let Some(NextTurn { prompt, plan, label, first_id }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
         return first;
     };
     tracing::info!(kwant = %target_kwant.id, label, "reply missed what the person expected: one automatic continuation");
-    let again = |prompt: String| try_kwant_turn_once(scope, target_kwant, prompt, carried.continuation(plan, label, handover));
+    let again =
+        |prompt: String| try_kwant_turn_once(scope, target_kwant, prompt, carried.continuation(plan, label, handover, first_id));
     super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await
 }
 
@@ -2535,6 +2556,69 @@ fn person_words(person_turn: bool, current: Option<&Message>) -> Option<&str> {
 /// current and earlier messages; the same as [`crate::drivers::from_person`].
 pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
+}
+
+/// [`turn_start_boxed`]'s future: the stage step's text and the permission session.
+type TurnStart<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = (Option<String>, Option<(crate::mcp::McpTurnContext, String)>)> + Send + 'a>>;
+
+/// A turn's claude permission session ([`super::mcp_runtime::prepare_turn_with_opts`], none for a
+/// no-tools turn) and, first, for a stage turn (`stage`: its person's message and whether it asks
+/// for a change), its "[Framework step]" text and plan lock ([`stage_step_and_lock`]), so the lock
+/// is held before the session exists (#1784). A turn with no session drops the lock here.
+///
+/// One boxed future, built in this non-inlined fn and awaited once where `run_kwant_turn_inner`
+/// already awaited the session (#2005): a second await there kept that fn's locals alive across it
+/// (`self_scope`, `card_opts`…), which grew its future, copied at every nested turn, past the test
+/// thread's stack in keep_going_test and team_stop_test.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn turn_start_boxed<'a>(
+    scope: &'a TurnScope,
+    target_kwant: &'a Kwant,
+    stage: Option<(Option<&'a Message>, bool)>,
+    with_tools: bool,
+    turn_id: &'a str,
+    cwd: Option<std::path::PathBuf>,
+    self_scope: Option<super::continuity::SelfScope>,
+    card_opts: super::mcp_runtime::TurnApprovalOpts,
+) -> TurnStart<'a> {
+    Box::pin(async move {
+        let step = match stage {
+            Some((message, asks_change)) => Some(stage_step_and_lock(scope, target_kwant, message, asks_change, with_tools, turn_id).await),
+            None => None,
+        };
+        // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): its future
+        // (now with the chat's media sink) is large
+        let mcp_turn = if with_tools {
+            Box::pin(super::mcp_runtime::prepare_turn_with_opts(&scope.state, target_kwant, Some(turn_id.to_string()), cwd, self_scope, card_opts)).await
+        } else {
+            None
+        };
+        // No permission session to end the turn and drop the lock: drop it here
+        if mcp_turn.is_none() {
+            super::plan_lock::release(turn_id);
+        }
+        (step, mcp_turn)
+    })
+}
+
+/// df3a + #1784: a stage turn's "[Framework step]" text, and (for a turn with tools) its plan lock
+/// held under `turn_id` before the turn's permission session exists ([`turn_start_boxed`]).
+async fn stage_step_and_lock(
+    scope: &TurnScope,
+    target_kwant: &Kwant,
+    stage_message: Option<&Message>,
+    asks_change: bool,
+    with_tools: bool,
+    turn_id: &str,
+) -> String {
+    let step = super::stage_engine::before_turn(scope, target_kwant, stage_message, asks_change).await;
+    if with_tools {
+        if let Some(lock) = super::stage_engine::code_lock(scope).await {
+            super::plan_lock::hold(turn_id, lock);
+        }
+    }
+    step
 }
 
 /// df3a: whether the person's message `m` asks for a change (a fix, an addition): the turn's
@@ -2590,6 +2674,7 @@ struct Carried {
     routed: Option<(String, String)>,
     routing: Option<serde_json::Value>,
     tier: Option<crate::drivers::engines::Tier>,
+    brief: Option<String>,
     purpose: Option<String>,
     task: Option<super::missions::lessons::TaskHint>,
     /// A turn that ran beside its bot's running turn in the chat (a lead hearing its hand-offs)
@@ -2618,6 +2703,7 @@ impl Carried {
             routed: o.routed.clone(),
             routing: o.routing.clone(),
             tier: o.tier,
+            brief: o.brief.clone(),
             purpose: o.purpose.clone(),
             task: o.task.clone(),
             beside_running: o.beside_running,
@@ -2630,19 +2716,32 @@ impl Carried {
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
     /// (kwant's continuation prompt never makes a new one), and never continued again. It starts
     /// on the first turn's chat slot when `handover` holds it (see [`TurnOpts::chat_handover`]),
     /// and counts what the delivery's earlier turns did (see [`TurnOpts::delivery_seen`]).
-    /// `label` says why it runs (see [`super::delivery_check::continuation_label`]).
-    fn continuation(self, plan: Option<crate::router::delivery::DeliveryPlan>, label: &'static str, handover: Option<ChatHandover>) -> TurnOpts {
+    /// `label` says why it runs (see [`super::delivery_check::continuation_label`]). Its reply
+    /// names the reply it continues, `first_id`, in `meta.continues` ([`CONTINUES_KEY`]), and why
+    /// it runs in `meta.continue_reason` ([`CONTINUE_REASON_KEY`]).
+    fn continuation(
+        self,
+        plan: Option<crate::router::delivery::DeliveryPlan>,
+        label: &'static str,
+        handover: Option<ChatHandover>,
+        first_id: Option<String>,
+    ) -> TurnOpts {
         let delivery_seen = self.delivery_seen.clone();
+        let mut extra = serde_json::json!({ CONTINUE_REASON_KEY: super::delivery_check::continue_reason(label) });
+        if let Some(id) = first_id {
+            extra[CONTINUES_KEY] = id.into();
+        }
         TurnOpts {
             label: Some(label.into()),
+            extra_meta: Some(extra),
             delivery: plan.map(Box::new),
             delivery_continued: true,
             chat_handover: handover,
@@ -2807,7 +2906,7 @@ pub(super) async fn turn_once(
     let (next, handover) = (opts.delivery_next.clone(), opts.chat_handover.clone());
     let mention_push = opts.mention_push.clone();
     let (stage_turn, lead_resume) = (opts.stage_turn(), opts.lead_resume);
-    let reply = run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag).await;
+    let reply = Box::pin(run_kwant_turn_inner(scope, target_kwant, prompt, opts, &tag)).await;
     // df3a: the reply may finish its team's current Framework step (never holds or starts a turn)
     if let (Ok(text), true, false) = (&reply, stage_turn, scope.cancel_token.is_cancelled()) {
         super::stage_engine::after_turn(scope, target_kwant, text, lead_resume).await;
@@ -3259,6 +3358,8 @@ async fn run_kwant_turn_inner(
                     .cloned()
                     .collect();
                 let routable = if routable.is_empty() { &available_models } else { &routable };
+                // The whole prompt, never `opts.brief` alone: "keep it private" is in the person's
+                // request, and it must hold for the teammates too
                 router.route_prompt_with_models(&prompt, "chat", routable).await
             }
         };
@@ -3276,7 +3377,12 @@ async fn run_kwant_turn_inner(
             },
         };
         let mut route = route;
-        if opts.routed.is_none() {
+        // A part of work that is already planned: its model and its effort are two choices
+        let part = opts.brief.as_deref().filter(|_| opts.routed.is_none()).map(|b| crate::router::runs_on::RunsOn::of_part(b, &target_kwant.name));
+        if let Some(part) = part {
+            route.effort_level = part.tier.as_effort().into();
+            route.reasoning = format!("{} · {} tier: a part of work that is already planned", route.reasoning, part.tier.as_str());
+        } else if opts.routed.is_none() {
             if let Some(capped) = crate::router::fallback::cap_effort_for_attachment(&prompt, &route.effort_level) {
                 route.reasoning = format!("{} · effort capped at {capped}: a short message with an attachment", route.reasoning);
                 route.effort_level = capped.into();
@@ -3301,7 +3407,7 @@ async fn run_kwant_turn_inner(
         let newest = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&tag.context_id, 1).await.unwrap_or_default() };
         let answered = super::delivery_plan::answered_message(newest.last(), &prompt);
         let job_plan = super::delivery_plan::plan_for_answer(&scope.job_id, answered.map(|m| m.id.as_str()));
-        if opts.routed.is_none() && opts.tier.is_none() {
+        if opts.routed.is_none() && opts.tier.is_none() && part.is_none() {
             let plan = crate::router::delivery::plan_for_turn(crate::router::delivery::TurnPlanInput {
                 no_tools: opts.no_tools,
                 read_only,
@@ -3311,9 +3417,15 @@ async fn run_kwant_turn_inner(
                 recent: &[],
                 git_repo: workspace_dir.as_deref().is_some_and(crate::router::delivery::in_git_repo),
             });
-            if let Some(floor) = plan.and_then(|p| crate::router::analyzer::effort_floor(&p, &route.effort_level)) {
+            if let Some(floor) = plan.as_ref().and_then(|p| crate::router::analyzer::effort_floor(p, &route.effort_level)) {
                 route.reasoning = format!("{} · effort raised to {floor}: the person expects to see an image, a link or a change", route.reasoning);
                 route.effort_level = floor.into();
+            }
+            let leads = answered.is_some() && is_team_channel_lead(scope, target_kwant).await;
+            let message = answered.map_or("", |m| m.text.as_str());
+            if let Some(raised) = crate::router::analyzer::planning_effort(plan.as_ref(), &target_kwant.id, leads, message, &route.effort_level) {
+                route.reasoning = format!("{} · effort raised to {raised}: it plans the work its teammates do", route.reasoning);
+                route.effort_level = raised.into();
             }
         }
         let route = crate::router::apply_preferred_model(route, pin);
@@ -3329,7 +3441,8 @@ async fn run_kwant_turn_inner(
             event_broadcast.send(RuntimeEvent::TurnComplete { tokens: 0, duration_ms: 0, kwant_id: Some(target_kwant.id.clone()), profile_id: None });
             return Err(text);
         }
-        let effort_level = route.effort_level.clone();
+        // Of a part, the effort that picks its tier; each attempt sets the part's own effort on its model
+        let mut effort_level = route.effort_level.clone();
         let tier = route.tier.unwrap_or(crate::drivers::engines::Tier::Balanced);
         let pinned_model = route.model.clone();
         let pinned_family = crate::router::parse_pin(pin).family.is_some();
@@ -3575,21 +3688,17 @@ async fn run_kwant_turn_inner(
             (Some((team_id, _)), Some(_)) => super::dev::map::linked::turn_dirs(state, &SpaceId::new(&target_kwant.space_id), team_id).await,
             _ => Vec::new(),
         };
-        // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): inline, its
-        // future (now with the chat's media sink) grew this turn's past the test thread's stack
-        let mcp_turn = if opts.no_tools {
-            None
-        } else {
-            Box::pin(super::mcp_runtime::prepare_turn_with_opts(
-                state,
-                target_kwant,
-                Some(tag.turn_id.clone()),
-                workspace_dir.clone(),
-                self_scope,
-                card_opts,
-            ))
-            .await
-        };
+        // df3a: the bot doing its team's current Framework step gets that step's text (its
+        // "[Framework step]" block goes after the skills, below). #1782: while the plan waits for
+        // the person, kwant itself refuses this turn's code edits and commits (claude asks kwant
+        // about each call; `finish_turn` drops the lock). #1784: both happen before the turn's
+        // permission session exists, so no call is ever asked about before its lock is held. One
+        // await with the session (#2005): see `turn_start_boxed`
+        let stage = opts
+            .stage_turn()
+            .then(|| (stage_message.as_ref(), stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m))));
+        let (stage_step, mcp_turn) =
+            turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
             if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
                 session.linked = linked_dirs.clone();
@@ -3664,21 +3773,9 @@ async fn run_kwant_turn_inner(
         let skills = super::skills::prompt_block(state, &target_kwant.id, &prompt, with_tools).await;
         // df3a: the bot doing its team's current Framework step gets that step's text, as its own
         // "[Framework step]" block after the skills (so the skills limits are untouched)
-        let skills = if opts.stage_turn() {
-            let asks_change = stage_message.as_ref().is_some_and(|m| {
-                delivery_kind_is_change(&opts, m)
-            });
-            let step = super::stage_engine::before_turn(scope, target_kwant, stage_message.as_ref(), asks_change).await;
-            // #1782: while the plan waits for the person, kwant itself refuses this turn's code
-            // edits and commits (claude asks kwant about each call; `finish_turn` drops the lock)
-            if mcp_turn.is_some() {
-                if let Some(lock) = super::stage_engine::code_lock(scope).await {
-                    super::plan_lock::hold(&tag.turn_id, lock);
-                }
-            }
-            format!("{skills}{step}")
-        } else {
-            skills
+        let skills = match stage_step {
+            Some(step) => format!("{skills}{step}"),
+            None => skills,
         };
         // P9/P10: how the result should reach the person, for the prompt's "[What to deliver]" hint
         // and the delivery check after the turn: one plan per turn ([`turn_plan`]). The carried
@@ -3924,6 +4021,10 @@ async fn run_kwant_turn_inner(
                 });
             let mut input = turn_input.clone();
             input.model = if unlisted_api { None } else { choice.as_ref().and_then(|c| c.run_id()).map(str::to_string) };
+            if let Some(part) = part {
+                effort_level = part.effort_on(choice.as_ref().filter(|_| !unlisted_api).and_then(|c| c.tier)).into();
+                input.effort_level = Some(effort_level.clone());
+            }
             if cross {
                 input.model_override = Some(target_model.clone());
             }
@@ -4250,6 +4351,9 @@ async fn run_kwant_turn_inner(
                 let text = match profile {
                     Some(p) => {
                         let tz = crate::zombie::settings::local_tz(&state.db).await;
+                        // #1798: the chat's main action is fixing this account, Retry second
+                        let keyed = p.kind == "system" && super::profile_routes::keyed_ids(state, std::slice::from_ref(p)).await.contains(&p.id);
+                        gave_up_meta = super::profile_turn::gave_up_account(p, &failure, keyed).or(gave_up_meta);
                         super::profile_turn::give_up_notice(&target_kwant.name, p, &failure, i + 1, &tz)
                     }
                     None => format!(
@@ -4500,6 +4604,7 @@ async fn run_kwant_turn_inner(
                         declined,
                         home: super::delivery_check::home_steps_in(activity.as_ref(), &home_servers),
                         other_changed: super::delivery_check::other_change_in(activity.as_ref(), &home_servers),
+                        edited: super::delivery_check::edited_in(own_steps.as_ref()),
                         // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
                         // this turn's future is already large, see #1262 round 6)
                         deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref())).await,
@@ -4655,6 +4760,8 @@ async fn run_kwant_turn_inner(
                     if let (Some(m), false) = (&saved, decisions.is_empty()) {
                         super::decide::note_bot_decisions(state, target_kwant, m).await;
                     }
+                    // The continuation's reply names this one (`meta.continues`)
+                    let saved_id = saved.as_ref().map(|m| m.id.clone());
                     if let Some(h) = &opts.hook {
                         if let Ok(mut h) = h.lock() {
                             h.saved = saved;
@@ -4673,7 +4780,7 @@ async fn run_kwant_turn_inner(
                         // A plan's misses continue only with that plan; follow-through, the home and a deploy need none
                         if plan.is_some() || follow || home || deploy {
                             if let Ok(mut next) = next.lock() {
-                                *next = Some(NextTurn { prompt: prompt.clone(), plan: plan.clone(), label });
+                                *next = Some(NextTurn { prompt: prompt.clone(), plan: plan.clone(), label, first_id: saved_id });
                             }
                         }
                     }
@@ -8480,7 +8587,7 @@ mod tests {
 
     use super::{
         is_persons, is_reply_by, person_words, scrub_urls, stop_leaves_a_line, turn_failed_text, turn_plan, with_failure_meta,
-        Carried, TurnOpts, STOPPED_BY_PERSON,
+        Carried, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
     };
     use crate::db::models::Message;
     use crate::router::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource};
@@ -8595,7 +8702,7 @@ mod tests {
         assert_eq!(plan.kind, Deliverable::Visual);
         assert!(plan.hint().contains("share the image in the chat"), "{}", plan.hint());
         let expect = Expect::from_plan(&plan).unwrap();
-        assert_eq!(expect, Expect { image: plan.wants_picture(), link: false, done_when: plan.done_when.clone(), firm: true });
+        assert_eq!(expect, Expect { image: plan.wants_picture(), link: false, done_when: plan.done_when.clone(), firm: true, question: false });
         assert!(expect.image && plan.firm);
         // A reply with no image misses it, and continues
         let v = check("Here's how the login page works.", Some(&expect), false, &Seen::default());
@@ -8626,8 +8733,14 @@ mod tests {
         let first = person_turn();
         assert!(first.continuation_slot().is_some());
         let ideas = turn_plan(&first, Some(&saved("user", "user", "What cool feature can we add?", None)), &[], true, "").unwrap();
-        let next = Carried::of(&first).continuation(Some(ideas.clone()), crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Link]), None);
+        let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Link]);
+        let next = Carried::of(&first).continuation(Some(ideas.clone()), label, None, Some("msg-first".into()));
         assert_eq!(next.delivery.as_deref(), Some(&ideas));
+        // one-ask-one-reply (S2): its reply names the reply it continues
+        assert_eq!(
+            next.extra_meta,
+            Some(json!({ CONTINUES_KEY: "msg-first", CONTINUE_REASON_KEY: "The reply was missing what the person expected" }))
+        );
         assert!(next.delivery_continued && next.continuation_slot().is_none(), "continued once at most");
         // kwant's continuation prompt can't make a plan of its own
         let prompt = saved("user", "user", "Commit and push your work, then reply with the PR link", None);
@@ -8642,8 +8755,13 @@ mod tests {
     #[test]
     fn a_follow_through_continuation_has_no_plan_and_never_continues_again() {
         let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::FollowThrough]);
-        let next = Carried::of(&person_turn()).continuation(None, label, None);
+        let next = Carried::of(&person_turn()).continuation(None, label, None, None);
         assert_eq!(next.delivery, None);
+        // No first reply was saved: nothing to fold under, but it still says why it runs
+        assert_eq!(
+            next.extra_meta,
+            Some(json!({ CONTINUE_REASON_KEY: "The last step failed and the reply ended on a plan that didn't run" }))
+        );
         assert!(next.label.as_deref().is_some_and(|l| l.contains("the last step failed")), "{:?}", next.label);
         assert!(next.delivery_continued && next.continuation_slot().is_none());
         let prompt = saved("user", "user", "Your last step (Bash) failed or was refused, and your reply ends with a plan", None);
@@ -8690,8 +8808,11 @@ mod tests {
         assert_eq!(plan.kind, Deliverable::Change);
         let expect = Expect::from_plan(&plan).unwrap();
         assert!(expect.link, "{expect:?}");
-        let v = check("Fixed the colour.", Some(&expect), false, &Seen::default());
-        assert!(v.continue_with.as_deref().is_some_and(|p| p.contains("link")), "{v:?}");
+        // ...continued for its link once the turn changed something (one-ask-one-reply)
+        let v = check("Fixed the colour.", Some(&expect), false, &Seen { edited: true, ..Seen::default() });
+        assert!(v.continue_with.as_deref().is_some_and(|p| p.contains("a PR or branch link")), "{v:?}");
+        let v = check("The colour comes from the theme.", Some(&expect), false, &Seen::default());
+        assert!(v.continue_with.as_deref().is_some_and(|p| !p.contains("a PR or branch link")), "only the picture: {v:?}");
     }
 
     /// #469 review, must-fix 2: "the bot's latest reply" (a routine run's message, the

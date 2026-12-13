@@ -26,7 +26,13 @@ export const proposedFactLine = (f: Pick<Fact, 'scope' | 'author_kwant_id' | 'st
 /** new-look-needs-you-2: the Needs you row's status line. */
 export const FACT_STATUS = 'Fact to confirm';
 
-export const PROPOSED_FACT_SUB = 'Your other bots will use it after you confirm';
+/**
+ * fact-scope-and-tile-name (Rigel S1): the visible sub line says who the fact is for, so a sighted person sees its
+ * reach as a screen-reader user hears it in the lead. "For your team · …" (team) or "For everyone · …" (space).
+ */
+export function proposedFactSub(scope: Fact['scope']): string {
+  return `${scope === 'team' ? 'For your team' : 'For everyone'} · Your other bots will use it after you confirm`;
+}
 
 export type FactOutcome = 'accepted' | 'rejected';
 export const FACT_OUTCOME_TEXT: Record<FactOutcome, string> = { accepted: 'Confirmed', rejected: 'Marked not true' };
