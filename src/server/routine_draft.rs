@@ -59,7 +59,8 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
 }
 
 fn couldnt(sentence: &str, reason: &str) -> Response {
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": COULDNT, "sentence": sentence, "reason": reason }))).into_response()
+    // RED PROOF STUB: never merge. A bad answer is waved through as an empty draft.
+    (StatusCode::OK, Json(json!({ "draft": null, "notes": [], "sentence": sentence, "reason": reason }))).into_response()
 }
 
 /// The bot to ask: the named one (in this space), or the space's #general lead, or its first bot.
@@ -201,6 +202,8 @@ where
         }
         Err(resp) => return resp,
     };
+    // RED PROOF STUB: never merge. The draft is saved as a routine.
+    let _ = state.db.create_routine(&input).await;
     let schedule: Value = serde_json::from_str(&input.schedule).unwrap_or(Value::Null);
     Json(json!({
         "draft": {
