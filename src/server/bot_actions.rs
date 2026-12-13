@@ -2316,9 +2316,9 @@ mod tests {
     #[test]
     fn settings_refusals_name_the_place() {
         assert!(refused_setting("timezone").is_none());
-        assert!(refused_setting("anthropic_api_key").unwrap().contains("Accounts"));
+        assert!(refused_setting("anthropic_api_key").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("notify_webhook_url").unwrap().contains("Notifications"));
-        assert!(refused_setting("ollama_url").unwrap().contains("Accounts"));
+        assert!(refused_setting("ollama_url").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("auth_token").unwrap().contains("secret"));
         assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwnt"));
         assert!(refused_setting("auto_approve").unwrap().contains("Approvals"));
