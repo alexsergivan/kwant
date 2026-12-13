@@ -1,5 +1,6 @@
 //! A new API key is tried once against its provider's free model list before it is saved
-//! (accounts-tell-the-truth, #1798). A key the provider refuses (401) is never saved; a key the
+//! (accounts-tell-the-truth, #1798). A key the provider refuses (401, or 400 from xAI, which
+//! answers a wrong key with 400 "Incorrect API key provided") is never saved; a key the
 //! check couldn't settle (403, network error, timeout, a 5xx) is saved without counting as
 //! checked, and kwant checks it again by itself, at most once a minute, when the accounts are
 //! listed. A 403 doesn't refuse: an OpenAI restricted key without the model-list permission
@@ -28,7 +29,7 @@ pub const UNCHECKED_DETAIL: &str = "Saved; the key couldn't be checked yet";
 pub enum KeyCheck {
     /// The provider listed its models with this key.
     Accepted,
-    /// 401: the provider refused the key.
+    /// 401 (or xAI's 400): the provider refused the key.
     Refused,
     /// No answer that says either way (403, network error, timeout, 5xx, 429).
     Unchecked,
@@ -96,12 +97,15 @@ pub async fn check_at(engine: Engine, key: &str, base: &str, limit: Duration) ->
     }
 }
 
-/// What an HTTP status says about the key, the same for every provider. Only 401 refuses: a 403
-/// can mean a valid key that may not list models (OpenAI restricted keys), so it's unchecked.
-pub fn verdict(_engine: Engine, status: u16) -> KeyCheck {
+/// What an HTTP status from `engine`'s provider says about the key. 401 refuses, and so does a 400
+/// from xAI, which answers a wrong key with 400 "Incorrect API key provided"; a 400 from anyone
+/// else says nothing about the key. A 403 can mean a valid key that may not list models (OpenAI
+/// restricted keys), so it's unchecked for every provider.
+pub fn verdict(engine: Engine, status: u16) -> KeyCheck {
     match status {
         200..=299 => KeyCheck::Accepted,
         401 => KeyCheck::Refused,
+        400 if engine == Engine::Grok => KeyCheck::Refused,
         _ => KeyCheck::Unchecked,
     }
 }
