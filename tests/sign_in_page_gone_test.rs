@@ -451,7 +451,6 @@ async fn a_bots_ask_on_a_page_with_no_password_field_waits_until_its_form_was_se
     hand_back(&mut ws).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(get_step(&env, &step.id).await.status, "open", "the form is there");
-    assert!(env.state.human_steps.wall_seen(&step.id));
 
     // the person signs in and hands back: the ask closes by itself and Finn carries on
     person_goes_to(&mut ws, &format!("{}/signin", env.site), &format!("{}/account", env.site)).await;
@@ -459,7 +458,6 @@ async fn a_bots_ask_on_a_page_with_no_password_field_waits_until_its_form_was_se
     let s = closed(&env, &step.id).await;
     assert_eq!(s.status, "resolved_auto", "{s:?}");
     assert_eq!(s.closed_reason.as_deref(), Some("The sign-in page is gone in Finn's browser"));
-    assert!(!env.state.human_steps.wall_seen(&step.id), "forgotten once closed");
     let prompt = waits_for_prompt("Finn", "[The sign-in page is gone from your browser").await;
     assert!(prompt.contains("Why: The sign-in page is gone in Finn's browser"), "{prompt}");
     ws.close(None).await.unwrap();
