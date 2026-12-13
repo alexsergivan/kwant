@@ -59,7 +59,9 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::Activity { .. } => Vec::new(),
         // Never broadcast: the turn's stall watchdog and spend meter take them
         E::Progress | E::UsageSoFar { .. } | E::UsageDetail(_) | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
-        E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } => vec![Owner::Approval(id.clone())],
+        E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } | E::ApprovalWaiting { id, .. } => {
+            vec![Owner::Approval(id.clone())]
+        }
         E::TurnComplete { kwant_id, .. } => contexts([kwant_id]),
         E::TurnStarted { kwant_id, context_id, thread_id, .. }
         | E::TurnEnded { kwant_id, context_id, thread_id, .. }
@@ -133,7 +135,9 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::DevTicketProgress { space_id, .. }
         | E::TelegramPaired { space_id, .. }
         | E::TelegramExpired { space_id }
-        | E::TelegramStatus { space_id } => vec![Owner::Space(space_id.clone())],
+        | E::TelegramStatus { space_id }
+        | E::BotRemoved { space_id, .. }
+        | E::BotUpdated { space_id, .. } => vec![Owner::Space(space_id.clone())],
         E::Notify { space_id, kwant_id, channel_id, .. } => {
             let mut out: Vec<Owner> = space_id.iter().cloned().map(Owner::Space).collect();
             out.extend(contexts([channel_id, &Some(kwant_id.clone())]));
@@ -253,6 +257,7 @@ mod tests {
             E::UsageDetail(Box::default()),
             E::ApprovalRequired { id: s("a"), tool_name: s("x"), details: json!({}) },
             E::ApprovalWithdrawn { id: s("a"), answered_via: None, outcome: None },
+            E::ApprovalWaiting { id: s("a"), kwant_id: s("k"), expires_at: s("t") },
             E::TurnComplete { tokens: 1, duration_ms: 1, kwant_id: Some(s("k")), profile_id: None },
             E::TurnStarted { kwant_id: s("k"), context_id: Some(s("c")), turn_id: None, thread_id: None, audit: None },
             E::TurnEnded { kwant_id: s("k"), context_id: None, outcome: s("completed"), turn_id: None, thread_id: None, quiet: false, reply: None },
@@ -364,6 +369,8 @@ mod tests {
             E::RecordingUpdated { recording: json!({"id": "rec_1", "space_id": "spc_x", "kwant_id": "k"}) },
             E::TrialEnded { skill_id: s("s"), recording_id: Some(s("rec_1")), bot: s("k"), outcome: s("done") },
             E::IdeaUpdated { id: s("i"), status: s("ready"), space_id: s("spc_x") },
+            E::BotRemoved { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
+            E::BotUpdated { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
             E::Notify {
                 kind: s("x"),
                 kwant_id: s("k"),
@@ -392,6 +399,7 @@ mod tests {
                 | E::UsageDetail(_)
                 | E::ApprovalRequired { .. }
                 | E::ApprovalWithdrawn { .. }
+                | E::ApprovalWaiting { .. }
                 | E::TurnComplete { .. }
                 | E::TurnStarted { .. }
                 | E::TurnEnded { .. }
@@ -443,6 +451,8 @@ mod tests {
                 | E::TelegramExpired { .. }
                 | E::TelegramStatus { .. }
                 | E::IdeaUpdated { .. }
+                | E::BotRemoved { .. }
+                | E::BotUpdated { .. }
                 | E::Notify { .. } => {}
             }
         }
