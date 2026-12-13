@@ -32,6 +32,8 @@ export interface Space {
   moved?: { server_url: string; server_space_id: string; moved_at: string } | null;
   /** away-p1b: on the server, the space came here from a Mac. */
   moved_in?: { moved_at: string; source_version: string } | null;
+  /** False when nobody ever chose (a space from before smart became the default); older servers leave it out. */
+  approvals_chosen?: boolean;
 }
 
 export interface NewSpace {

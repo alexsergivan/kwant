@@ -616,6 +616,15 @@ macro_rules! do_dont_offer {
 /// [`do_dont_offer!`] as a value, for tests.
 pub const DO_DONT_OFFER: &str = do_dont_offer!();
 
+/// lighter-approvals: what a bot does when a card waits 2 minutes with no answer
+/// (`crate::mcp::UNANSWERED_TEXT` says the same in the refusal).
+macro_rules! waiting_note {
+    () => {
+        "If no one answers a card within 2 minutes, you're told the step is waiting: carry on with the rest of the work, \
+        and end your result with \"Waiting for your OK: \" and the step. The person can still allow it later, and then it runs."
+    };
+}
+
 /// How the turn's approvals work and what that means for the bot, for every engine (claude,
 /// codex, grok and the API). Off must never read as "ask first".
 pub fn approvals_block(approvals: crate::mcp::Approvals) -> &'static str {
@@ -634,11 +643,15 @@ pub fn approvals_block(approvals: crate::mcp::Approvals) -> &'static str {
             Ordinary work runs without a card; a risky step shows the person an approval card first. For everything that \
             runs without a card: ",
             do_dont_offer!(),
-            " For a risky step, make the call and let the card ask: don't ask in words first, and wait for their answer."
+            " For a risky step, make the call and let the card ask: don't ask in words first, and wait for their answer. ",
+            waiting_note!()
         ),
-        Approvals::Ask => "\n\n[Approvals: on]\n\
+        Approvals::Ask => concat!(
+            "\n\n[Approvals: on]\n\
             The person approves your steps: a tool call that changes things shows them an approval card first. Make the call \
-            and let the card ask instead of asking in words first, and wait for their answer instead of giving up.",
+            and let the card ask instead of asking in words first, and wait for their answer instead of giving up. ",
+            waiting_note!()
+        ),
     }
 }
 
@@ -707,10 +720,10 @@ impl TurnInput {
     /// `team` and `tail` stay the same between turns, `date` changes every minute,
     /// `self.continuity` when the bot's notes change and `self.skills` can change every turn.
     pub fn system_prompt_parts(&self, browser: BrowserAccess) -> SystemPromptParts {
-        let mut base = format!(
-            "{}\n\nYou are {}, {}.",
-            self.kwant.persona_prompt, self.kwant.name, self.kwant.title
-        );
+        let mut base = match self.kwant.title.trim() {
+            "" => format!("{}\n\nYou are {}.", self.kwant.persona_prompt, self.kwant.name),
+            title => format!("{}\n\nYou are {}, {title}.", self.kwant.persona_prompt, self.kwant.name),
+        };
         // The browser tools come from kwnt's own tools server, so `Tools` is exactly "kwnt's tools work this turn"
         base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
         let soul = self.kwant.soul.trim();
@@ -819,9 +832,10 @@ impl TurnInput {
             let list = self
                 .teammates
                 .iter()
-                .map(|t| match crate::router::tags::mention_handle(&t.name) {
-                    h if h == t.name => format!("- @{h} ({})", t.title),
-                    h => format!("- @{h} ({}, {})", t.name, t.title),
+                .map(|t| {
+                    let h = crate::router::tags::mention_handle(&t.name);
+                    let about: Vec<&str> = [(h != t.name).then_some(t.name.as_str()), Some(t.title.trim())].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+                    if about.is_empty() { format!("- @{h}") } else { format!("- @{h} ({})", about.join(", ")) }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");

@@ -518,6 +518,10 @@ pub fn schedule_text(s: &Value) -> String {
         }
         Some("cron") => format!("cron \"{}\" {}", str_of("expression"), str_of("tz")),
         Some("webhook") => "only when its webhook is called".into(),
+        Some("mail") => match s["subject_contains"].as_str() {
+            Some(f) => format!("when new mail with \"{f}\" in its subject reaches the bot mailbox"),
+            None => "when new mail reaches the bot mailbox".into(),
+        },
         _ => "an unknown schedule".into(),
     }
 }
@@ -655,6 +659,7 @@ impl Ctx<'_> {
                     acceptance: None,
                     checks: None,
                     webhook: false,
+                    mail_since: None,
                 })
             }
             0 => Err(fail(format!("There is no routine \"{r}\" in your space; routine_list shows them."))),

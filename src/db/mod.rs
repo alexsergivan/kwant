@@ -34,6 +34,7 @@ pub mod ideas;
 pub mod work_ahead;
 pub mod api_context;
 pub mod usage;
+pub mod watchdog;
 pub mod missions;
 pub mod event_kinds;
 pub mod mission_graph;
@@ -77,6 +78,7 @@ pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
+pub mod memory_tidy;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -262,7 +264,10 @@ impl Database {
         db.migrate_run_triggers().await?;
         // cb2a: a routine's webhook secret (add-only column) and trigger `webhook` (rebuilds once more)
         db.migrate_routine_webhooks().await?;
-        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after both rebuilds
+        // cb2b: when a routine's mail start was turned on (add-only column + triggers) and trigger
+        // `mail` (rebuilds once more)
+        db.migrate_routine_mail().await?;
+        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
         db.migrate_run_cause().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
@@ -272,6 +277,8 @@ impl Database {
         db.migrate_tool_failures().await?;
         // pa3: Quizmaster quiz drafts (add-only)
         db.migrate_quiz_drafts().await?;
+        // cb5a: watchdog findings, mutes and their ledgers (add-only)
+        db.migrate_watchdog().await?;
         if spaces {
             let migration = db.migrate_spaces(data_dir, fresh).await?;
             db.require_spaces_schema(&migration).await?;
@@ -362,6 +369,10 @@ impl Database {
         db.migrate_linked_folders().await?;
         // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
         db.migrate_bot_email().await?;
+        // cb1 memory tidy: each tidy's snapshot and change list (add-only, no foreign key; down:
+        // `memory_tidy::MEMORY_TIDY_DOWN`). After every step that can rebuild `kwants`, which
+        // would drop its bot-gone trigger
+        db.migrate_memory_tidy().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

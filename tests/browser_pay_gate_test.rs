@@ -254,6 +254,7 @@ async fn approvals_off_still_cards_a_card_form_click_and_the_shell_api_refuses_i
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     };
     let approver = SelfToolsApprover {
         inner: Arc::new(inner),

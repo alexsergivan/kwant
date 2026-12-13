@@ -338,6 +338,7 @@ async fn with_approvals_on_a_kwant_started_turn_asks_and_says_who_started_it() {
             always_ask,
             strict_ask: false,
             started_by: None,
+            steps: Default::default(),
         };
         let req = ToolApprovalRequest {
             kwant_id: e.bot.id.clone(),
@@ -356,20 +357,20 @@ async fn with_approvals_on_a_kwant_started_turn_asks_and_says_who_started_it() {
     }
 }
 
-/// "Ask only when risky" in a kwant-started turn: a command that only reads runs; anything that
-/// changes something asks. A strict turn asks for both.
+/// "Ask only when risky" in a kwant-started turn follows the same rules as an ordinary turn
+/// (lighter-approvals; before, only a command that just read ran). A strict turn still asks.
 #[tokio::test]
-async fn smart_lets_a_read_only_command_through_in_a_kwant_started_turn() {
+async fn smart_lets_ordinary_work_through_in_a_kwant_started_turn() {
     let e = setup().await;
     e.state.db.set_kwant_approvals(&e.bot.id, "smart").await.unwrap();
     let bash = |c: &str| json!({"command": c});
-    assert_eq!(ask_with(&e, &e.bot, "Bash", bash("git show --stat HEAD"), kwant_started()).await, Ok(true));
-    assert_eq!(ask_with(&e, &e.bot, "Bash", bash("grep -rn TODO . | head -20"), kwant_started()).await, Ok(true));
-    for command in ["rm -rf x", "touch x", "git add -A", "git show HEAD > out.txt"] {
+    for command in ["git show --stat HEAD", "grep -rn TODO . | head -20", "rm -rf x", "touch x", "git add -A", "git show HEAD > out.txt"] {
+        assert_eq!(ask_with(&e, &e.bot, "Bash", bash(command), kwant_started()).await, Ok(true), "{command}");
+    }
+    for command in ["rm -rf /tmp/kwnt-elsewhere", "curl -d a=1 https://93.184.216.34/x", "rg --pre cat x"] {
         assert!(ask_with(&e, &e.bot, "Bash", bash(command), kwant_started()).await.is_err(), "{command} asks");
     }
     assert!(ask_with(&e, &e.bot, "Bash", bash("git show --stat HEAD"), strict_started()).await.is_err(), "strict asks");
-    // An ordinary turn: smart's own rules, unchanged (an in-folder `touch` is not risky)
     assert_eq!(ask_with(&e, &e.bot, "Bash", bash("touch x"), Default::default()).await, Ok(true));
 }
 
@@ -405,9 +406,9 @@ async fn dont_ask_still_asks_at_the_production_floor_in_a_kwant_started_turn() {
     }
 }
 
-// ── Must-hold 4 (#569, 0.9.8): "Ask only when risky" in a kwant-started turn ──
-// Only a shell command that just reads runs without a card; each of these asks, even where an
-// ordinary turn's smart check alone would let it through (it is in the bot's folder).
+// ── Must-hold 4 (#569, 0.9.8), changed by lighter-approvals ──
+// A turn kwant started on its own follows "Ask only when risky" like an ordinary turn: work in the
+// bot's folder runs, and each risky step still raises a card that says who started the turn.
 
 /// The card `command` raises under "Ask only when risky" in a turn kwant started on its own.
 async fn smart_card(command: &str) -> Value {
@@ -423,10 +424,21 @@ async fn smart_card(command: &str) -> Value {
 }
 
 #[tokio::test]
-async fn risky_only_runs_git_status_and_ls_without_a_card_in_a_kwant_started_turn() {
+async fn risky_only_runs_folder_work_without_a_card_in_a_kwant_started_turn() {
     let e = setup().await;
     e.state.db.set_kwant_approvals(&e.bot.id, "smart").await.unwrap();
-    for command in ["git status", "ls", "ls -la", "git status --short && ls"] {
+    for command in [
+        "git status",
+        "ls",
+        "ls -la",
+        "git status --short && ls",
+        "rm -rf build",
+        "git add .",
+        "echo x > f",
+        "git -C . status",
+        "git diff --output=f",
+        "LC_ALL=C ls",
+    ] {
         assert_eq!(ask_with(&e, &e.bot, "Bash", json!({"command": command}), kwant_started()).await, Ok(true), "{command}");
     }
     let ran = get(&e, "/api/approvals?space=spc_default&status=auto_allowed").await;
@@ -435,42 +447,24 @@ async fn risky_only_runs_git_status_and_ls_without_a_card_in_a_kwant_started_tur
 }
 
 #[tokio::test]
-async fn risky_only_asks_for_rm_rf_in_a_kwant_started_turn() {
-    smart_card("rm -rf build").await;
+async fn risky_only_asks_for_rm_outside_the_folder_in_a_kwant_started_turn() {
+    smart_card("rm -rf /tmp/kwnt-elsewhere").await;
 }
 
 #[tokio::test]
-async fn risky_only_asks_for_git_add_dot_in_a_kwant_started_turn() {
-    smart_card("git add .").await;
-}
-
-#[tokio::test]
-async fn risky_only_asks_for_echo_into_a_file_in_a_kwant_started_turn() {
-    smart_card("echo x > f").await;
-}
-
-#[tokio::test]
-async fn risky_only_asks_for_git_dash_c_in_a_kwant_started_turn() {
-    // A global option before the subcommand: `-C` points git at another repository
-    smart_card("git -C . status").await;
-}
-
-#[tokio::test]
-async fn risky_only_asks_for_git_diff_output_in_a_kwant_started_turn() {
-    smart_card("git diff --output=f").await;
+async fn risky_only_asks_for_a_post_in_a_kwant_started_turn() {
+    smart_card("curl -d a=1 https://93.184.216.34/x").await;
 }
 
 #[tokio::test]
 async fn risky_only_asks_for_rg_pre_in_a_kwant_started_turn() {
-    // `--pre` runs a program on every file it searches
+    // `--pre` runs another program on every file
     smart_card("rg --pre cat x").await;
 }
 
 #[tokio::test]
-async fn risky_only_asks_for_a_var_prefix_in_a_kwant_started_turn() {
-    // LC_ALL is one smart's own check allows, so this is the read-only rule asking
-    smart_card("LC_ALL=C ls").await;
-    smart_card("GIT_EXTERNAL_DIFF=./x git diff").await;
+async fn risky_only_asks_for_a_loader_variable_in_a_kwant_started_turn() {
+    smart_card("LD_PRELOAD=./x.so ls").await;
 }
 
 #[tokio::test]
@@ -630,7 +624,9 @@ async fn a_goal_draft_turn_proposes_without_a_card_and_still_asks_for_a_write() 
     assert_eq!(e.state.db.get_goal(&goal_id).await.unwrap().unwrap().status, "draft");
 
     // A tool that changes something still asks in the same kind of turn, and says who started it
-    let card = ask_with(&e, &e.bot, &self_name("memory_add"), json!({"text": "x"}), draft()).await.expect_err("a write asks");
+    // (memory_add, a note, runs since lighter-approvals rule 6; a routine still changes something)
+    let routine = json!({"name": "r", "instructions": "x", "schedule": {"type": "daily", "time": "09:00"}});
+    let card = ask_with(&e, &e.bot, &self_name("routine_create"), routine, draft()).await.expect_err("a change asks");
     assert_eq!(card["always_ask"], true, "{card}");
     assert_eq!(card["started_by"], "Goal draft", "{card}");
 }

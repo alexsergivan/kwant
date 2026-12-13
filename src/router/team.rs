@@ -317,7 +317,10 @@ fn resolve_kwant_choice<'a>(choice: &str, members: &'a [Kwant]) -> Option<&'a Kw
 /// Extracts a valid member kwant choice from a Laya `answers.lead_kwant` response.
 pub fn parse_laya_kwant_choice(data: &serde_json::Value, members: &[Kwant]) -> Option<(String, String)> {
     let guess = laya_guess(data, members)?;
-    Some((guess.kwant.id.clone(), format!("Laya matched this to {}'s role ({})", guess.kwant.name, guess.kwant.title)))
+    Some((guess.kwant.id.clone(), match guess.kwant.title.trim() {
+        "" => format!("Laya matched this to {}'s role", guess.kwant.name),
+        title => format!("Laya matched this to {}'s role ({title})", guess.kwant.name),
+    }))
 }
 
 /// Laya's pick for `lead_kwant`, and whether it was clear of the runner-up. Laya only sees each bot's
@@ -565,7 +568,7 @@ fn lead_of<'a>(lead_kwant_id: &str, members: &'a [Kwant]) -> &'a Kwant {
 }
 
 fn names(ks: &[&Kwant]) -> String {
-    let n: Vec<String> = ks.iter().map(|k| format!("{} ({})", k.name, k.title)).collect();
+    let n: Vec<String> = ks.iter().map(|k| k.name_and_title()).collect();
     match n.as_slice() {
         [] => String::new(),
         [one] => one.clone(),
@@ -742,6 +745,26 @@ pub fn pick_member_hinted<'a>(
 
 /// [`pick_member_hinted`] without its shortcut for a lone bot: how well the message fits even the
 /// only one, as when a handed-back message has one other bot to go to.
+///
+/// Who answers a message, without a model call. The first step that decides wins; the labels match
+/// the step comments in the body:
+/// - 1: a bot @mentioned (one: it; several: the lead hands parts on) or named without the @.
+/// - 1b: small talk ("thanks", "ok go ahead") carries on with the bot that spoke last.
+/// - 2 and 2b: a request to put a team together goes to the lead; a message like one the person
+///   already sent to a bot (a correction or a choice on a card) goes to that bot.
+/// - 3: role words ("css", "endpoint", "flaky"): one role's bot gets it; several roles, or two bots
+///   of one role nothing separates, go to the lead.
+/// - 4: words only one bot's name, title, persona or covers list has. A word several bots share
+///   counts for none, and a clear Laya guess beats words found only in a persona.
+/// - 5: nothing matched, or a tie: the bot that spoke last, else the lead, with a fit of 0 (a tie is
+///   0.45 with both bots as choices), so the caller can ask the person instead of guessing. Small
+///   talk or a short follow-up ("and Berlin?") with no tie stays with the bot that spoke last at
+///   [`ROUTE_AT`].
+///
+/// Edge cases: no members is `None`; a bot whose avoids list the message hits is left out of every
+/// step but 1 (the person named it); when everyone is left out, step 5 still picks the lead. An empty
+/// or symbols-only message matches nothing and lands in step 5. Laya never picks on its own: it saw
+/// only titles. [`Pick::fit`] against [`ROUTE_AT`] and [`ASK_FROM`] decides route, ask or general answer.
 #[allow(clippy::too_many_arguments)]
 pub fn pick_by_words<'a>(
     prompt: &str,
@@ -769,7 +792,7 @@ pub fn pick_by_words<'a>(
     let laya_nudge = |k: &Kwant, base: f32| if base > 0.0 && laya.is_some_and(|g| g.kwant.id == k.id) { 0.1 } else { 0.0 };
     let chosen = |k: &'a Kwant, terms: Vec<String>, how: &str, base: f32| {
         let agree = laya.is_some_and(|g| g.kwant.id == k.id);
-        let mut reason = format!("{} ({}) {how}", k.name, k.title);
+        let mut reason = format!("{} {how}", k.name_and_title());
         if agree {
             reason.push_str("; Laya picked the same bot");
         } else if let Some(g) = laya {
@@ -810,7 +833,7 @@ pub fn pick_by_words<'a>(
     let avoided = |k: &Kwant| hints.avoids(k, &scope_words);
     if is_small_talk(prompt) {
         if let Some(k) = last_speaker.and_then(|id| members.iter().find(|m| m.id == id)).filter(|k| !avoided(k)) {
-            let reason = format!("Nothing in your message named a role, so {} ({}), who spoke last here, carries on", k.name, k.title);
+            let reason = format!("Nothing in your message named a role, so {}, who spoke last here, carries on", k.name_and_title());
             return Some(Pick { kwant: k, basis: "last", reason, terms: vec![], fit: ROUTE_AT, choices: vec![] });
         }
     }
@@ -828,7 +851,7 @@ pub fn pick_by_words<'a>(
     // 2b. The person said a message like this one should go to a bot (a correction or a choice on
     //     a card): that bot, unless its avoids list keeps it out
     if let Some((k, overlap)) = hints.learned_pick(prompt, members) {
-        let reason = format!("{} ({}) answers messages like this one: you chose it for a similar message", k.name, k.title);
+        let reason = format!("{} answers messages like this one: you chose it for a similar message", k.name_and_title());
         let fit = (ROUTE_AT + (1.0 - ROUTE_AT) * overlap).min(1.0);
         return Some(Pick { kwant: k, basis: "learned", reason, terms: vec![], fit, choices: vec![] });
     }
@@ -954,8 +977,10 @@ pub fn pick_by_words<'a>(
     if let ([i], Some(g)) = (best.as_slice(), laya_clear) {
         if weak(*i) && scored[*i].0.id != g.kwant.id {
             let reason = format!(
-                "Laya matched this to {}'s role ({}); the only words in your message that pointed elsewhere were in {}'s description",
-                g.kwant.name, g.kwant.title, scored[*i].0.name
+                "Laya matched this to {}'s role{}; the only words in your message that pointed elsewhere were in {}'s description",
+                g.kwant.name,
+                Some(g.kwant.title.trim()).filter(|t| !t.is_empty()).map(|t| format!(" ({t})")).unwrap_or_default(),
+                scored[*i].0.name
             );
             // Laya's titles-only guess against words only in a description: neither is evidence
             // enough on its own, so it's a close call between the two
@@ -1000,7 +1025,7 @@ pub fn pick_by_words<'a>(
     if let Some(k) = last_speaker.and_then(|id| members.iter().find(|m| m.id == id)).filter(|k| !avoided(k)) {
         // "thanks", "make it shorter", "and for Berlin?" carry on with whoever is talking
         let fit = if choices.is_empty() && (is_small_talk(prompt) || reads_as_follow_up(prompt)) { ROUTE_AT } else { fit };
-        let reason = format!("Nothing in your message named a role, so {} ({}), who spoke last here, carries on", k.name, k.title);
+        let reason = format!("Nothing in your message named a role, so {}, who spoke last here, carries on", k.name_and_title());
         return Some(Pick { kwant: k, basis: "last", reason, terms, fit, choices });
     }
     let reason = format!("No one's role matched this, so it went to the {lead_word}, {} ({})", lead.name, lead.title);

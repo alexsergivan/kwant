@@ -155,10 +155,13 @@ test('proxy: Send in Telegram opens t.me/share/url through web_app_open_tg_link;
 
 // ---------- the stubbed parent frame (web.telegram.org) ----------
 
-test('iframe: events go to web.telegram.org\'s parent frame as {eventType, eventData}, to that origin only', () => {
+test('iframe: events go to the parent frame as {eventType, eventData}, named to web.telegram.org and the kwant.si launcher only', () => {
   const t = tgWin({ hash: launchHash({ version: '7.0' }), proxy: false, iframe: true });
   const r = m.startTelegram(t.w, 'k7xq2m');
-  assert.ok(t.sent.every((s) => s.origin === 'https://web.telegram.org'));
+  // pocket-telegram: each event goes out twice, once per origin; the browser drops the one that doesn't match the parent.
+  assert.deepEqual([...new Set(t.sent.map((s) => s.origin))], ['https://web.telegram.org', 'https://kwant.si']);
+  for (let i = 0; i < t.sent.length; i += 2) assert.equal(t.sent[i].data, t.sent[i + 1].data);
+  t.sent.splice(0, t.sent.length, ...t.sent.filter((s) => s.origin === 'https://web.telegram.org'));
   assert.deepEqual(t.sent.map((s) => JSON.parse(s.data)), [
     { eventType: 'web_app_set_background_color', eventData: { color: RAIL.dark } },
     { eventType: 'web_app_set_header_color', eventData: { color: RAIL.dark } },
@@ -168,6 +171,24 @@ test('iframe: events go to web.telegram.org\'s parent frame as {eventType, event
   t.sent.length = 0;
   r.open('/share/url?url=x');
   assert.deepEqual(JSON.parse(t.sent[0].data), { eventType: 'web_app_open_tg_link', eventData: { path_full: '/share/url?url=x' } });
+});
+
+test('iframe with a proxy (Telegram Android injects TelegramWebviewProxy into every frame): the parent hears it, the proxy nothing', () => {
+  const t = tgWin({ hash: launchHash(), proxy: true, iframe: true });
+  const r = m.startTelegram(t.w, 'k7xq2m');
+  assert.deepEqual(t.posted, [], 'a framed pocket never calls the proxy');
+  const up = t.sent.filter((s) => s.origin === 'https://kwant.si').map((s) => JSON.parse(s.data).eventType);
+  assert.deepEqual(up.slice(-2), ['web_app_ready', 'web_app_expand'], 'the launcher hears the ready');
+  r.open('/share/url?url=x');
+  assert.deepEqual(t.posted, []);
+  assert.deepEqual(JSON.parse(t.sent.at(-1).data), { eventType: 'web_app_open_tg_link', eventData: { path_full: '/share/url?url=x' } });
+});
+
+test('top frame with a proxy (a box\'s own bot in Telegram\'s apps): the proxy, and no postMessage', () => {
+  const t = tgWin({ hash: launchHash(), proxy: true, iframe: false });
+  m.startTelegram(t.w, 'k7xq2m');
+  assert.deepEqual(t.posted.map(([x]) => x).slice(-2), ['web_app_ready', 'web_app_expand']);
+  assert.deepEqual(t.sent, []);
 });
 
 test('iframe: theme_changed from the parent switches the scheme; another origin, another source or bad JSON is ignored', () => {
@@ -181,6 +202,11 @@ test('iframe: theme_changed from the parent switches the scheme; another origin,
   assert.equal(t.html.getAttribute('data-tg'), 'dark');
   t.fire(light);
   assert.equal(t.html.getAttribute('data-tg'), 'light');
+  // pocket-telegram: the kwant.si/tg/ launcher relays Telegram's theme_changed down from its own origin.
+  t.fire(JSON.stringify({ eventType: 'theme_changed', eventData: { theme_params: THEME.dark } }), { origin: 'https://kwant.si' });
+  assert.equal(t.html.getAttribute('data-tg'), 'dark');
+  t.fire(light, { origin: 'https://kwant.si.evil.example' });
+  assert.equal(t.html.getAttribute('data-tg'), 'dark');
 });
 
 test('outside both (no proxy, not framed): nothing is posted and nothing throws', () => {
@@ -284,12 +310,12 @@ test('first name: trimmed, one line, at most 20 characters; anything else is no 
 test('share: /share/url with t.me/<bot>?startapp=<join code> and the invite line, each encoded once', () => {
   assert.equal(
     m.sharePath('kwantSantaBot', 'https://santa.kwant.si/p/k7xq2m', 'Office & Friends Santa'),
-    '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa%3A%20Office%20%26%20Friends%20Santa',
+    '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20Office%20%26%20Friends%20Santa!%20It%20opens%20right%20in%20Telegram%2C%20no%20sign-up.',
   );
-  assert.equal(m.sharePath('kwantSantaBot', '/p/k7xq2m', 'Secret Santa'), '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa');
+  assert.equal(m.sharePath('kwantSantaBot', '/p/k7xq2m', 'Secret Santa'), '/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa!%20It%20opens%20right%20in%20Telegram%2C%20no%20sign-up.');
   const p = new URLSearchParams(m.sharePath('kwantSantaBot', 'https://santa.kwant.si/p/k7xq2m', 'Office Santa').split('?')[1]);
   assert.equal(p.get('url'), 'https://t.me/kwantSantaBot?startapp=k7xq2m');
-  assert.equal(p.get('text'), 'Join our Secret Santa: Office Santa');
+  assert.equal(p.get('text'), 'Join Office Santa! It opens right in Telegram, no sign-up.');
 });
 
 test('share: the organizer link never goes into Telegram; bad bots and bad codes give no Send in Telegram', () => {
@@ -346,7 +372,7 @@ test('card: in Telegram with a bot, Send in Telegram is the primary button; Copy
   assert.ok(send.classList.contains('pri'));
   assert.deepEqual(btns(el).filter((b) => b.classList.contains('pri')).map((b) => b.textContent), ['Send in Telegram'], 'one primary');
   send.click();
-  assert.deepEqual(opened, ['/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20our%20Secret%20Santa%3A%20Office%20Santa']);
+  assert.deepEqual(opened, ['/share/url?url=https%3A%2F%2Ft.me%2FkwantSantaBot%3Fstartapp%3Dk7xq2m&text=Join%20Office%20Santa!%20It%20opens%20right%20in%20Telegram%2C%20no%20sign-up.']);
   assert.doesNotMatch(opened[0], /host/);
   btns(el).find((b) => b.textContent === 'Copy invite').click();
   await flush();

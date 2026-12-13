@@ -59,6 +59,14 @@ pub enum RuntimeEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<String>,
     },
+    /// lighter-approvals: a card passed 2 minutes unanswered. The bot carried on ("Waiting for
+    /// your OK") and the card stays answerable until `expires_at` (RFC 3339, asked + 24 h); a late
+    /// Allow starts a new turn. The same card `/api/away` lists with `status: "waiting"`.
+    ApprovalWaiting {
+        id: String,
+        kwant_id: String,
+        expires_at: String,
+    },
     TurnComplete {
         tokens: usize,
         duration_ms: u64,
@@ -436,6 +444,15 @@ pub enum RuntimeEvent {
     /// `status` is then `deleted`); `GET /api/ideas/:id` has the rest.
     #[serde(rename = "idea_updated", alias = "IdeaUpdated")]
     IdeaUpdated { id: String, status: String, space_id: String },
+    /// #1814: the person deleted a bot (`DELETE /api/kwants/:id`, or Undo of a card that made it).
+    /// It carries the bot's space because the bot can no longer be looked up. Every open tab of
+    /// that space drops it from its lists; one with its chat open shows that chat as removed.
+    #[serde(rename = "bot_removed", alias = "BotRemoved")]
+    BotRemoved { space_id: String, kwant_id: String, name: String },
+    /// #1814: a bot's settings were saved (`PUT /api/kwants/:id`), its name perhaps among them;
+    /// open tabs of its space read `GET /api/kwants` again.
+    #[serde(rename = "bot_updated", alias = "BotUpdated")]
+    BotUpdated { space_id: String, kwant_id: String, name: String },
     /// Something the user asked to be told about. `kind` is one of `continuity::NOTIFY_KINDS`
     /// ("turn_finished", "approval_needed", "human_step", …). `body` never holds chat text, tool arguments or secrets,
     /// except a reply's own closing `Blocked:` / `Done:` line (33e) and the bot's one-line description of a
@@ -649,6 +666,14 @@ mod approval_withdrawn_tests {
         let old: RuntimeEvent = serde_json::from_value(json!({"type": "ApprovalWithdrawn", "data": {"id": "a1"}})).unwrap();
         assert_eq!(old, RuntimeEvent::ApprovalWithdrawn { id: "a1".into(), answered_via: None, outcome: None });
         assert!(!RuntimeEvent::is_answer(None));
+    }
+
+    #[test]
+    fn waiting_sends_id_kwant_id_and_expires_at_like_approval_required() {
+        let ev = RuntimeEvent::ApprovalWaiting { id: "a1".into(), kwant_id: "k1".into(), expires_at: "2026-12-06T10:00:00.000Z".into() };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v, json!({"type": "ApprovalWaiting", "data": {"id": "a1", "kwant_id": "k1", "expires_at": "2026-12-06T10:00:00.000Z"}}));
+        assert_eq!(serde_json::from_value::<RuntimeEvent>(v).unwrap(), ev);
     }
 
     #[test]
