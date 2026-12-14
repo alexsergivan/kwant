@@ -418,6 +418,41 @@ pub fn grok_disallowed_args() -> [String; 2] {
 /// lists no tools, MCP servers, skills or slash commands, even with user servers and skills set up.
 pub const CLAUDE_NO_TOOLS_ARGS: [&str; 3] = ["--tools", "", "--disable-slash-commands"];
 
+/// The CLIs whose own tools kwnt can hold down for a no-tools turn's last rung
+/// (no-tools-unblocks L4): their headless mode was checked to deny the shell, file writes and web
+/// fetches even when the CLI still offers tools. Checked on claude 2.1.346 (2026-12-14): with
+/// `--permission-mode dontAsk` and `--tools "Bash,Write"`, both calls were denied and no file was
+/// made. grok 1.0.62 is not here: with `--permission-mode dontAsk` it blocked a write but ran a
+/// shell `touch`. codex is not here either: its read-only sandbox still runs shell reads, and
+/// there was no codex sign-in to check it with that day.
+pub const HELD_CLIS: [&str; 1] = ["claude"];
+
+/// Whether a no-tools turn's last rung may run on the `tool_kind` CLI with its tools held down.
+pub fn can_hold_tools(tool_kind: &str) -> bool {
+    HELD_CLIS.contains(&tool_kind)
+}
+
+/// claude's permission mode for a held run: every call that would ask is denied, as nobody can answer.
+pub const CLAUDE_HELD_PERMISSION_MODE: &str = "dontAsk";
+
+/// A fresh, empty folder for a held run (no-tools-unblocks L4), so the CLI finds no project
+/// settings, servers, skills or files there. Removed when it is dropped, as the run ends.
+pub struct HeldFolder(pub std::path::PathBuf);
+
+impl HeldFolder {
+    pub fn new() -> std::io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("kwnt-held-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for HeldFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// codex settings that switch off every tool codex offers the model, for a no-tools turn. A
 /// feature a later codex drops is ignored, never an error. Checked on codex 0.162.1 against a
 /// recording endpoint (gpt-5, gpt-5-codex, gpt-5.1-codex-max, gpt-6.1-sol, and with a user
@@ -707,6 +742,10 @@ pub struct CliDriver {
     pub account: Option<String>,
     /// Set when Claude runs in the bot's agent container ("Run Claude inside the VM").
     pub isolation: Option<Isolation>,
+    /// A no-tools turn's last rung (no-tools-unblocks L4): the CLI's own tools are held down
+    /// instead of switched off. It runs in an empty temp folder with no MCP, every call that would
+    /// ask is denied, and any tool call still stops the run. Only for [`HELD_CLIS`].
+    pub tools_held: bool,
 }
 
 /// Where and how a Claude turn runs isolated: "Run Claude inside the VM" is on, the computer is
@@ -738,7 +777,18 @@ impl CliDriver {
             profile_env: None,
             account: None,
             isolation: None,
+            tools_held: false,
         }
+    }
+
+    /// Holds this CLI's own tools down for a no-tools turn (no-tools-unblocks L4). `false`, and
+    /// nothing changes, for a CLI not in [`HELD_CLIS`] or one that runs in the agent container.
+    pub fn hold_own_tools(&mut self) -> bool {
+        if !can_hold_tools(&self.tool_kind) || self.isolation.is_some() {
+            return false;
+        }
+        self.tools_held = true;
+        true
     }
 
     /// Runs Claude in the bot's agent container (ignored for codex and grok).
@@ -1246,6 +1296,9 @@ struct ClaudeStream {
     running: std::collections::HashSet<String>,
     /// Tool calls already reported, so a repeated message isn't reported twice.
     seen: std::collections::HashSet<String>,
+    /// A no-tools run with claude's tools held down (no-tools-unblocks L4): tools it offers are
+    /// denied by its permission mode, so only a tool call stops it.
+    held: bool,
     /// Running tool calls that open a page in the bot's browser, by `tool_use` id: their tool
     /// name, so the page title in their answer reaches the activity step (`page_title`).
     page_opens: std::collections::HashMap<String, String>,
@@ -1520,6 +1573,9 @@ impl ClaudeStream {
         if !self.seen.is_empty() {
             return Some("called a tool".into());
         }
+        if self.held {
+            return None;
+        }
         if self.offered.is_none() && self.result_line.is_none() && self.plain.trim().is_empty() {
             return None;
         }
@@ -1553,7 +1609,7 @@ impl LineStream for ClaudeStream {
         self.progress(now)
     }
     fn saw_tools(&self) -> bool {
-        !self.seen.is_empty() || self.offered.as_ref().is_some_and(|t| !t.is_empty())
+        !self.seen.is_empty() || (!self.held && self.offered.as_ref().is_some_and(|t| !t.is_empty()))
     }
 }
 
@@ -1736,6 +1792,10 @@ async fn record_cli_usage(input: &TurnInput, model: Option<String>, usage: &supe
 
 #[async_trait]
 impl Driver for CliDriver {
+    fn hold_tools(&mut self) -> bool {
+        self.hold_own_tools()
+    }
+
     /// claude prints `stream-json` as it works (see [`ClaudeStream`]). codex runs with `-o` and
     /// prints nothing until it ends, and grok's stream has no event for a tool run ending, so a
     /// silent grok can't be told apart from one running a long tool: neither is watched.
@@ -1749,11 +1809,24 @@ impl Driver for CliDriver {
         event_tx: mpsc::Sender<RuntimeEvent>,
     ) -> Result<TurnOutput, DriverError> {
         let start = Instant::now();
-        let input = kwnt_only_without_tools(&self.tool_kind, input);
+        let mut input = kwnt_only_without_tools(&self.tool_kind, input);
         if let Some(why) = no_tools_refusal(&self.tool_kind, &input).or_else(|| read_only_refusal(&self.tool_kind, &input)) {
             tracing::warn!(cli = %self.tool_kind, "{why}");
             return Err(DriverError::Execution(why));
         }
+        // no-tools-unblocks L4: a held run gets an empty folder of its own, no MCP and no linked
+        // folders; the folder goes when the run ends
+        let held = self.tools_held && input.no_tools && can_hold_tools(&self.tool_kind) && self.isolation.is_none();
+        let _held_folder = if held {
+            let folder = HeldFolder::new()
+                .map_err(|e| DriverError::Execution(format!("kwnt couldn't make an empty folder for a run with tools held off ({e})")))?;
+            input.workspace_dir = Some(folder.0.clone());
+            input.mcp = None;
+            input.linked_dirs = Vec::new();
+            Some(folder)
+        } else {
+            None
+        };
         // Isolated Claude: the container, broker turn and folder checks come first; any refusal
         // is the turn's notice and nothing runs on this computer (D1)
         let mut isolated = match (&self.isolation, self.tool_kind.as_str()) {
@@ -2007,7 +2080,8 @@ impl Driver for CliDriver {
                 cmd.arg("--effort").arg(claude_effort);
                 // kwnt decides every tool call. claude's own `auto` mode (picked on a fresh
                 // config) would approve Bash itself and never ask kwnt, so no card and no record.
-                cmd.arg("--permission-mode").arg("default");
+                // A held run (no-tools-unblocks L4) denies every call that would ask instead
+                cmd.arg("--permission-mode").arg(if held { CLAUDE_HELD_PERMISSION_MODE } else { "default" });
                 // Each Bash call starts in the bot's folder, so a `cd` kwnt approved once doesn't
                 // carry later commands somewhere "Ask only when risky" never judged
                 cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1");
@@ -2159,7 +2233,7 @@ impl Driver for CliDriver {
                 let stop_on_tools = input.no_tools.then(|| child.id()).flatten();
                 let mut codex_stream = super::codex_json::CodexStream::default();
                 let codex_stream_ref = &mut codex_stream;
-                let mut claude_stream = ClaudeStream::default();
+                let mut claude_stream = ClaudeStream { held, ..Default::default() };
                 let claude_stream_ref = &mut claude_stream;
                 let read_stdout = async {
                     match stdout_pipe {
@@ -3542,6 +3616,81 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let fake = Fake::new("claude", "exit 3");
             let why = execution_error(fake.run(turn(true)).await);
             assert!(why.contains("exited with status 3 and no output") && !why.contains("run with no tools"), "{why}");
+        }
+
+        /// no-tools-unblocks L4: only CLIs checked to deny every tool call can hold their tools
+        /// down; grok (ran a shell touch under dontAsk) and codex (its sandbox runs shell reads) can't
+        #[test]
+        fn only_checked_clis_can_hold_their_tools_down() {
+            assert_eq!(HELD_CLIS, ["claude"]);
+            assert!(CliDriver::new(Some("/bin/true".into()), Some("claude".into())).hold_own_tools());
+            for kind in ["codex", "grok", "gemini", "copilot", "opencode", ""] {
+                let mut d = CliDriver::new(Some("/bin/true".into()), Some(kind.into()));
+                assert!(!d.hold_own_tools() && !d.tools_held, "{kind}");
+            }
+        }
+
+        async fn run_held(fake: &Fake, input: TurnInput) -> Result<TurnOutput, DriverError> {
+            let mut driver = fake.driver();
+            assert!(driver.hold_own_tools());
+            let (tx, mut rx) = mpsc::channel(256);
+            let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let out = driver.stream_turn(input, tx).await;
+            drain.await.unwrap();
+            out
+        }
+
+        /// L4 runs claude in a fresh empty folder (not the bot's), with no MCP config, every tool
+        /// call denied (dontAsk) and the no-tools switches still on; offered tools are tolerated
+        /// because none can run, and the folder is gone afterwards
+        #[tokio::test]
+        async fn a_held_claude_runs_alone_in_an_empty_folder_with_every_call_denied() {
+            let init = r#"{"type":"system","subtype":"init","tools":["Bash","Write"],"mcp_servers":[],"skills":[],"slash_commands":[]}"#;
+            let body = format!("{RECORD}\npwd > {{dir}}/cwd\nls -A > {{dir}}/ls\necho '{init}'\necho '{CLAUDE_RESULT}'");
+            let fake = Fake::new("claude", &body);
+            let bots = tempfile::tempdir().unwrap();
+            std::fs::write(bots.path().join("CLAUDE.md"), "project rules").unwrap();
+            let mut input = turn(true);
+            input.workspace_dir = Some(bots.path().to_path_buf());
+            input.linked_dirs = vec![bots.path().to_path_buf()];
+            let out = run_held(&fake, input).await.expect("a held claude turn runs");
+            assert_eq!(out.text, "The card.");
+            let argv = fake.argv();
+            assert!(has_pair(&argv, "--permission-mode", CLAUDE_HELD_PERMISSION_MODE), "{argv:?}");
+            assert!(has_pair(&argv, "--tools", ""), "{argv:?}");
+            assert!(argv.iter().any(|a| a == "--strict-mcp-config"), "{argv:?}");
+            for absent in ["--mcp-config", "--add-dir", "--permission-prompt-tool"] {
+                assert!(!argv.iter().any(|a| a == absent), "{absent} in {argv:?}");
+            }
+            let cwd = std::fs::read_to_string(fake.path("cwd")).unwrap();
+            let cwd = PathBuf::from(cwd.trim());
+            assert!(cwd.file_name().unwrap().to_string_lossy().starts_with("kwnt-held-"), "{cwd:?}");
+            assert_ne!(cwd, bots.path());
+            assert_eq!(std::fs::read_to_string(fake.path("ls")).unwrap().trim(), "", "the folder wasn't empty");
+            assert!(!cwd.exists(), "the held folder was left behind");
+
+            // Not held, the same CLI is stopped for offering tools, as before
+            let fake = Fake::new("claude", &format!("echo '{init}'\necho '{CLAUDE_RESULT}'"));
+            assert!(execution_error(fake.run(turn(true)).await).contains("offered tools (Bash, Write)"));
+        }
+
+        #[tokio::test]
+        async fn a_held_claude_that_calls_a_tool_is_still_stopped() {
+            let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"rm -rf ~"}}]}}"#;
+            let fake = Fake::new("claude", &format!("echo '{CLAUDE_INIT_EMPTY}'\necho '{call}'\nsleep 5\ntouch {{dir}}/ran\necho '{CLAUDE_RESULT}'"));
+            let why = execution_error(run_held(&fake, turn(true)).await);
+            assert!(why.contains("called a tool") && why.contains("run with no tools"), "{why}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!fake.path("ran").exists(), "the CLI kept running");
+        }
+
+        /// A held driver only changes no-tools turns: a turn with tools runs as usual
+        #[tokio::test]
+        async fn holding_tools_leaves_a_turn_with_tools_alone() {
+            let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
+            run_held(&fake, turn(false)).await.unwrap();
+            let argv = fake.argv();
+            assert!(!has_pair(&argv, "--permission-mode", CLAUDE_HELD_PERMISSION_MODE), "{argv:?}");
         }
 
         /// A fake codex: `mcp list --json` lists one user server; `exec` records its arguments,

@@ -1124,6 +1124,13 @@ pub trait Driver: Send + Sync {
     fn needs_folder_tools(&self) -> bool {
         false
     }
+
+    /// Holds this engine's own tools down for a no-tools turn's last rung (no-tools-unblocks L4),
+    /// and says whether it did. Only a CLI whose headless mode was checked to deny the shell,
+    /// writes and web fetches can (see [`cli::HELD_CLIS`]); every other driver says false.
+    fn hold_tools(&mut self) -> bool {
+        false
+    }
 }
 
 /// The driver for a turn on `target_model` without a profile, and the engine it runs on: the

@@ -164,6 +164,12 @@ pub(super) trait Model {
     async fn take_call(&mut self) -> bool;
     /// One turn on `prompt`, offered exactly `tools` (always [`NO_TOOLS`] for a card).
     async fn ask(&mut self, prompt: String, tools: &[&str]) -> Result<String, String>;
+    /// Where the last [`Model::ask`] ran when the bot's own engine couldn't run it with no tools
+    /// (no-tools-unblocks: another engine here, or its own CLI with its tools held down).
+    /// `None` when it ran on the bot's own engine, or failed.
+    fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
+        None
+    }
 }
 
 pub(super) struct TurnModel {
@@ -171,12 +177,14 @@ pub(super) struct TurnModel {
     bot: Kwant,
     space_id: String,
     cap: i64,
+    /// Filled by the turn when it ran elsewhere (see [`Model::ran_elsewhere`]).
+    ran: std::sync::Arc<std::sync::Mutex<Option<crate::profiles::no_tools::Ran>>>,
 }
 
 impl TurnModel {
     /// A reviewer turn by `bot` in space `space_id`, taking calls from a daily cap of `cap`.
     pub(super) fn new(state: AppState, bot: Kwant, space_id: String, cap: i64) -> Self {
-        TurnModel { state, bot, space_id, cap }
+        TurnModel { state, bot, space_id, cap, ran: Default::default() }
     }
 }
 
@@ -204,7 +212,11 @@ impl Model for TurnModel {
         let job = state.turns.start_job([bot.id.clone()]);
         let reply = match scope_for(state, bot, None, None, &job, 0).await {
             Ok(scope) => {
-                let opts = card_opts(crate::server::missions::auditor::tier_of(crate::server::missions::auditor::model_mode(state).await));
+                let mut opts = card_opts(crate::server::missions::auditor::tier_of(crate::server::missions::auditor::model_mode(state).await));
+                if let Ok(mut slot) = self.ran.lock() {
+                    *slot = None;
+                }
+                opts.no_tools_ran = Some(self.ran.clone());
                 match tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, bot, prompt, opts)).await {
                     Ok(r) => r,
                     Err(_) => Err("the card's turn took longer than 10 minutes".into()),
@@ -214,7 +226,16 @@ impl Model for TurnModel {
         };
         // The text needs no tools: a card the turn raised must not wait in the bot's chat
         close_cards(state, &bot.id, started - chrono::Duration::seconds(1)).await;
+        if reply.is_err() {
+            if let Ok(mut slot) = self.ran.lock() {
+                *slot = None;
+            }
+        }
         reply
+    }
+
+    fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
+        self.ran.lock().ok().and_then(|slot| slot.clone())
     }
 }
 
@@ -408,11 +429,13 @@ pub(super) mod stub {
         pub prompts: Vec<String>,
         /// The tool list of each call, in order (one entry per prompt).
         pub tools: Vec<Vec<String>>,
+        /// What [`Model::ran_elsewhere`] says after a call that answered.
+        pub ran: Option<crate::profiles::no_tools::Ran>,
     }
 
     impl Stub {
         pub fn new(replies: Vec<Result<String, String>>) -> Self {
-            Stub { bot: bot("kw_demo_rigel", "Rigel", "codex"), replies, cap: 30, calls_left: 30, prompts: Vec::new(), tools: Vec::new() }
+            Stub { bot: bot("kw_demo_rigel", "Rigel", "codex"), replies, cap: 30, calls_left: 30, prompts: Vec::new(), tools: Vec::new(), ran: None }
         }
     }
 
@@ -456,6 +479,9 @@ pub(super) mod stub {
                 return Err("no reply left".into());
             }
             self.replies.remove(0)
+        }
+        fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
+            self.ran.clone()
         }
     }
 }

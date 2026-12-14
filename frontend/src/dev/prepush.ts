@@ -102,6 +102,8 @@ export interface PrepushCard {
   review_tried: ReviewTry[];
   /** Short plain reason the review couldn't run (A3), when the server sends one. */
   review_reason: string | null;
+  /** no-tools-unblocks: the review ran on another engine, or with its tools held off; `line` is the server's one Details line. */
+  review_ran_on: ReviewRanOn | null;
   fresh_eyes: FreshEyes | null;
   error: string | null;
   grant: PrepushGrant | null;
@@ -128,6 +130,21 @@ function pfinding(v: unknown): PrepushFinding | null {
     detail: str(v.detail, 1200),
     open: (str(v.state, 20) ?? 'open') === 'open',
   };
+}
+
+/** Where a review ran when its bot's own engine couldn't run it with tools off (no-tools-unblocks). */
+export interface ReviewRanOn {
+  engine: string | null;
+  /** It ran on the bot's own engine with its tools held off, not on another engine. */
+  held: boolean;
+  line: string;
+}
+
+function reviewRanOn(v: unknown): ReviewRanOn | null {
+  if (!isObj(v)) return null;
+  const line = str(v.line, 160);
+  if (!line || RAW.test(line)) return null;
+  return { engine: str(v.engine, 40), held: v.held === true, line };
 }
 
 function reviewTry(v: unknown): ReviewTry | null {
@@ -200,6 +217,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     review_failed: inner?.review_failed === true,
     review_tried: inner ? arr(inner.review_tried).map(reviewTry).filter((t): t is ReviewTry => !!t) : [],
     review_reason: inner ? str(inner.review_reason, 160) : null,
+    review_ran_on: inner ? reviewRanOn(inner.review_ran_on) : null,
     fresh_eyes: inner ? parseFreshEyes(inner.fresh_eyes) : null,
     error: inner ? str(inner.error, 400) : null,
     grant: grant(raw.grant),
@@ -760,6 +778,8 @@ export function rowWords(k: PrepushCheck, c: PrepushCard): { text: string; quiet
       if (k.state === 'running') return { text: k.text, quiet: `${possessive(off)} couldn't, trying ${c.reviewer.name}` };
       return { text: k.text, quiet: `Reviewed by ${c.reviewer.name} (${possessive(off)} couldn't)` };
     }
+    // no-tools-unblocks: a normal result, and the server's one line on where it ran
+    if (c.review_ran_on && k.state !== 'running' && k.state !== 'error') return { text: k.text, quiet: c.review_ran_on.line.replace(/\.$/, '') };
   }
   return { text: k.state === 'error' ? plainRowText(k.text) : k.text, quiet: null };
 }
