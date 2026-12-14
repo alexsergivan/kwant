@@ -37,8 +37,9 @@ use tower::ServiceExt;
 const SECRET: &str = "When the person gives you a key, password or token, do what they asked with it, but never repeat it in full in a reply: call it by its name or its last 4 characters.";
 
 /// sha256 of a blank standard bot's full prompt on main (ids and the temp folder replaced), from
-/// the red proof's CI log (`STANDARD_PROMPT ...` line). Standard must stay main's prompt.
-const MAIN_STANDARD_SHA256: &str = "set-from-red-proof-ci";
+/// the red proof's CI log (`STANDARD_PROMPT ...` line). Standard must stay main's prompt. In the red
+/// proof it is unknown on purpose, so this test fails on main and its log prints main's hash.
+const MAIN_STANDARD_SHA256: &str = "unknown-in-the-red-proof";
 
 struct Env {
     app: Router,
