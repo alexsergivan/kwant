@@ -229,3 +229,25 @@ test("PR B's real shape (Kit's impl.md): answers as {title, answer, verdict} wit
   assert.equal(auth.querySelector('[data-verdict]').dataset.verdict, 'open');
   assertBotOwns(host, 'PR B shape');
 });
+
+test("PR B a848c93e7: each answer carries why and reviewer; the card names the reviewer once", async () => {
+  const c = card({
+    ...fx.PP_FIXING,
+    card: { ...fx.PP_FIXING.card, answers: undefined },
+    answers: [
+      { title: 'Band DELETE has no auth', answer: 'Behind the admin middleware.', verdict: 'still_open', why: 'Rex did raise it again.', reviewer: 'Rex' },
+      { title: 'A key-shaped string', answer: 'It is a test key.', verdict: 'not_answerable', why: 'A possible secret can only be fixed, not answered.' },
+    ],
+    try: 3, max_tries: 5, fixing: true,
+  });
+  assert.equal(c.answers[0].by, 'Rex');
+  assert.equal(c.answers[1].by, null);
+  assert.equal(m.whyLine(c.answers[0]), 'Rex did raise it again.');
+  assert.equal(m.whyLine({ ...c.answers[0], why: 'Still unauthenticated.' }), 'Rex: Still unauthenticated.');
+  assert.equal(m.whyLine(c.answers[1]), 'A possible secret can only be fixed, not answered.');
+  const host = await mount(c);
+  const t = text(host);
+  assert.match(t, /Rex did raise it again\./);
+  assert.doesNotMatch(t, /Rex: Rex/);
+  assertBotOwns(host, 'PR B why/reviewer');
+});
