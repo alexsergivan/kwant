@@ -630,7 +630,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
                 disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading}
                 aria-label="Refresh"
                 data-dev-refresh
-                className={`shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 ${buttonClass({ variant: 'quiet' })}`}
+                className={`shrink-0 max-sm:w-11 max-sm:h-11 max-sm:!px-0 ${buttonClass({ variant: 'quiet', edge: true })}`}
               >
                 <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
                 <span className="hidden sm:inline">Refresh</span>

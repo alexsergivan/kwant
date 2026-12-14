@@ -1,4 +1,5 @@
 import { PageHeader } from './PageHeader';
+import { buttonClass } from './Button';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -2895,7 +2896,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
             onClick={onRefresh}
             disabled={loading || needsToken}
             aria-label="Refresh"
-            className={`inline-flex items-center gap-1.5 min-h-9 max-sm:min-h-11 px-3 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
+            className={`max-sm:w-11 max-sm:h-11 max-sm:!px-0 ${buttonClass({ variant: 'quiet', edge: true })}`}
           >
             <RefreshCw size={14} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
             <span className="hidden sm:inline">Refresh</span>

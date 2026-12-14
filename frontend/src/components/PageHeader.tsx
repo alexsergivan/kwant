@@ -7,10 +7,10 @@ import React, { createContext, useContext } from 'react';
 export const SideToggleContext = createContext<React.ReactNode>(null);
 
 /**
- * new-look-layers 5: one sheet title for every page (Mission board, Needs you, Routines, Idea jar, Dev desk, Usage).
+ * new-look-layers 5: one sheet title for every page (Mission board, Needs you, Routines, Idea jar, Dev desk).
  * Title at display 28/600 -0.02em, one muted subtitle, actions on the right, padded by --kw-sheet-pad (32/40; 20/20 on
- * a phone). `lead` holds a phone's Back; Show sidebar goes in front of it when the sidebar is folded. `inset` drops the
- * sheet padding where the page sits inside something that pads already (Edit bot › Usage). Chat headers don't use it.
+ * a phone). `lead` holds a phone's Back (its own row under 768, design-5 fix 1); Show sidebar goes in front of it when the sidebar is folded. `inset` drops the
+ * sheet padding where the header sits inside something that pads already. Chat headers don't use it.
  */
 export const PageHeader: React.FC<{
   title: React.ReactNode;
@@ -27,9 +27,9 @@ export const PageHeader: React.FC<{
   const H = level === 1 ? 'h1' : 'h2';
   const hasLead = !!(sideToggle || lead);
   return (
-    <header data-page-header="" className={`flex shrink-0 items-start gap-3 select-none ${inset ? '' : 'p-[var(--kw-sheet-pad)]'} ${className}`}>
+    <header data-page-header="" className={`flex flex-wrap md:flex-nowrap shrink-0 items-start gap-x-3 gap-y-1 select-none ${inset ? '' : 'p-[var(--kw-sheet-pad)]'} ${className}`}>
       {hasLead && (
-        <div data-page-lead="" className="flex h-9 shrink-0 items-center gap-1 -ml-2">
+        <div data-page-lead="" className="flex h-9 shrink-0 items-center gap-1 -ml-2 max-md:basis-full max-md:-mt-2">
           {sideToggle}
           {lead}
         </div>

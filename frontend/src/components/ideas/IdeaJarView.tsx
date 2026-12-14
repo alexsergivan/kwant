@@ -31,6 +31,7 @@ import { IdeaQuickAdd, type IdeaQuickAddHandle } from './IdeaQuickAdd';
 import { IdeaSlip, type SlipBusy } from './IdeaSlip';
 import { type PickState, TakeCard, TakeRow } from './TakeCard';
 import { InfoLine, btn, focusRing } from './parts';
+import { buttonClass } from '../Button';
 
 /** A bot in the space, for names ("Lin is peeking") and the "Who should do it" card. */
 export interface IdeaJarBot {
@@ -668,7 +669,7 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
         }
         actions={
           onOpenSettings && (
-            <button type="button" onClick={onOpenSettings} aria-label="Settings" className={`${btn.quiet} max-sm:w-11 max-sm:h-11 max-sm:!px-0`} data-action="settings">
+            <button type="button" onClick={onOpenSettings} aria-label="Settings" className={`max-sm:w-11 max-sm:h-11 max-sm:!px-0 ${buttonClass({ variant: 'quiet', edge: true })}`} data-action="settings">
               <Settings size={16} aria-hidden="true" />
               <span className="hidden sm:inline">Settings</span>
             </button>

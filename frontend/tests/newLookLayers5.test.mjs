@@ -82,3 +82,14 @@ test('Routines page: the title is the PageHeader, labelled for the page; Back to
   assert.match(phone, /data-page-lead=""[^>]*><button[^>]*aria-label="Back to Pinned"/);
   assert.match(phone, />Bots doing things for you on a schedule\.</);
 });
+
+test('design-5 fixes: phone Back on its own row, Needs you line on the sheet edge, matching header buttons', () => {
+  const ph = read('src/components/PageHeader.tsx');
+  assert.match(ph, /flex-wrap md:flex-nowrap[^"`]*gap-x-3 gap-y-1/, 'header wraps below 768');
+  assert.match(ph, /data-page-lead=""[^>]*max-md:basis-full/, 'lead takes its own row on a phone');
+  const line = read('src/components/InboxNew.tsx').match(/<p className="([^"]*)" data-inbox-line>/)[1];
+  assert.ok(line.includes('px-5 md:px-10') && !line.includes('border-b'), line);
+  for (const f of ['src/components/ideas/IdeaJarView.tsx', 'src/components/DevDesk.tsx', 'src/components/MissionBoardView.tsx', 'src/components/InboxPage.tsx']) {
+    assert.match(read(f), /max-sm:!px-0 \$\{buttonClass\(\{ variant: 'quiet', edge: true \}\)\}/, f);
+  }
+});

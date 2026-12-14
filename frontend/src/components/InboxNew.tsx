@@ -1316,7 +1316,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const waitingTotal = inbox ? needsYouTotal(inbox, extraNeeds) : undefined;
   const headerLine = data ? (unreadLine(data, now, desk.length + extraNeeds, waitingTotal) ?? windowLabel(data.since, now)) : 'Everything that waits on you, in one place';
   const header = titled ? (
-    <p className="shrink-0 px-4 py-2 border-b border-hairline text-meta text-zinc-400 truncate select-none" data-inbox-line>
+    <p className="shrink-0 px-5 md:px-10 py-2 text-meta text-zinc-400 truncate select-none" data-inbox-line>
       {headerLine}
     </p>
   ) : (
