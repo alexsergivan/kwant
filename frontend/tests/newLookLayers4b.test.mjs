@@ -98,3 +98,13 @@ test('round 2: New routine never reuses old add-row words; the add row has a 2 p
   // Rigel N2: a form opened from the add row gives focus back to its input.
   assert.match(src, /newFrom\.current === 'add' \? '\[data-routine-add-row\] input'/);
 });
+
+test('restack after #1728: the Routines page hands the open space to RoutinesPanel, so History\'s move tip can show', () => {
+  // Settings › Routines (SpaceSettings) is unreachable from 4b on, so the page is the only place the tip lives.
+  const page = read('src/components/RoutinesPage.tsx');
+  assert.match(page, /space\?: Space \| null;/);
+  assert.match(page, /<RoutinesPanel [^>]*space=\{space\} \/>/);
+  assert.match(app, /<RoutinesPage\s[\s\S]{0,200}space=\{space\}/);
+  const panel = read('src/components/RoutinesPanel.tsx');
+  assert.match(panel, /addRow = false, space \}\) =>/);
+});

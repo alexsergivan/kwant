@@ -105,17 +105,88 @@ test('telegramLink keeps only a plain t.me Mini App link; telegramOwnBot names a
   assert.equal(m.telegramOwnBot(TG), null, 'the shared bot is not an own bot');
   assert.equal(m.telegramOwnBot(OWN), 'lisbontrips_bot');
   assert.equal(m.telegramRowLine(null), 'Pick a chat. Friends join right in Telegram, name filled in.');
-  assert.equal(m.telegramRowLine('lisbontrips_bot'), 'Opens in @lisbontrips_bot. Friends join right in Telegram, name filled in.');
+  assert.equal(m.telegramRowLine('lisbontrips_bot'), 'Pick a chat. Friends join in @lisbontrips_bot, name filled in.');
+  assert.equal(m.telegramOpenLine(null), 'Opens in your Telegram, the way friends see it.');
+  assert.equal(m.telegramOpenLine('lisbontrips_bot'), 'Opens in @lisbontrips_bot in your Telegram.');
 });
 
-test('the share href: t.me/share/url with the Telegram link and the invite without its own link, both encoded', () => {
+test('the share href: the whole draft in `url` (sentence first, Telegram link last), no `text`, encoded', () => {
   const msg = m.inviteMessage('Lisbon trip', ANY);
   assert.equal(m.telegramText(msg, ANY), 'Join Lisbon trip!');
   assert.equal(m.telegramText(`Come along & bring snacks ${ANY} ok?`, ANY), 'Come along & bring snacks  ok?');
-  const href = m.telegramShareHref(TG, msg, ANY);
-  assert.equal(href, `https://t.me/share/url?url=${encodeURIComponent(TG)}&text=${encodeURIComponent('Join Lisbon trip!')}`);
+  assert.equal(m.telegramMessage(TG, 'Join Lisbon trip!'), `Join Lisbon trip!\n${TG}`);
+  const href = m.telegramShareHref(TG, m.telegramText(msg, ANY));
+  assert.equal(href, `https://t.me/share/url?url=${encodeURIComponent(`Join Lisbon trip!\n${TG}`)}`);
+  const q = new URL(href).searchParams;
+  assert.equal(q.get('text'), null, 'no text: every client puts `url` first, so the link would lead again');
+  assert.ok(q.get('url').endsWith(`\n${TG}`), 'the Telegram link is last, on its own line');
   assert.ok(!href.includes('trycloudflare'), 'the plain link never rides along');
-  assert.equal(m.telegramShareHref(TG, ANY, ANY), `https://t.me/share/url?url=${encodeURIComponent(TG)}`, 'nothing left: no text');
+  assert.equal(m.telegramShareHref(TG, ''), `https://t.me/share/url?url=${encodeURIComponent(TG)}`, 'nothing left: the link alone');
+  assert.equal(m.telegramShareHref(TG, '  '), `https://t.me/share/url?url=${encodeURIComponent(TG)}`);
+});
+
+test('telegramInvite: Telegram words per kit, the link fits after it within 300, a long name is shortened, the link never cut', () => {
+  assert.equal(m.telegramInvite('split', 'Lisbon trip', null, TG), "You're invited to split costs for Lisbon trip. Tap the link to open it right in Telegram, pick your name and a 4-digit PIN, then add what you paid:");
+  assert.equal(m.telegramInvite('split', '  ', null, TG), "You're invited to split costs. Tap the link to open it right in Telegram, pick your name and a 4-digit PIN, then add what you paid:");
+  assert.equal(m.telegramInvite('santa', 'Family Santa', 'Fri, Dec 18', TG), "You're invited to Family Santa (Fri, Dec 18). Tap the link to open it right in Telegram, then pick a creature and a 4-digit PIN:");
+  assert.equal(m.telegramInvite('gather', 'Dinner RSVP', null, TG), 'Dinner RSVP: tap the link to answer right in Telegram. No sign-up.');
+  assert.equal(m.telegramInvite('quiz', 'Pub quiz', 'Fri 7:30 PM', TG), 'Join Pub quiz, Fri 7:30 PM! Tap the link to play right in Telegram, no sign-up.');
+  assert.equal(m.telegramInvite('wall', 'Wedding wall', null, TG), 'Join Wedding wall! Tap the link to add your photos right in Telegram, no sign-up.');
+  assert.equal(m.telegramInvite('queue', 'Bakery', null, TG), 'Join Bakery! Tap the link to take a number right in Telegram, no sign-up.');
+  assert.equal(m.telegramInvite('desk', 'Cafe Lua', null, TG), 'Questions about Cafe Lua? Tap the link to ask right in Telegram, no sign-up.');
+  assert.equal(m.telegramInvite('made', '', null, TG), 'Join my pocket app! Tap the link to open it right in Telegram, no sign-up.');
+  assert.equal(m.telegramInvite('someday-kit', 'Thing', null, TG), 'Join Thing! Tap the link to open it right in Telegram, no sign-up.', 'an unknown kit');
+  for (const kit of ['split', 'santa', 'gather', 'quiz', 'wall', 'queue', 'desk', 'made']) {
+    const t = m.telegramInvite(kit, 'x', 'Fri', TG);
+    assert.doesNotMatch(t, /on your phone|Scan the QR|https?:/, kit);
+    const long = m.telegramInvite(kit, 'L'.repeat(400), 'Fri', TG);
+    assert.ok(long.includes('…'), `${kit}: shortened`);
+    assert.ok(m.telegramMessage(TG, long).length <= 300, `${kit}: within 300`);
+    assert.ok(m.telegramMessage(TG, long).endsWith(`\n${TG}`), `${kit}: link whole and last`);
+  }
+  const huge = `https://t.me/kwantAppsBot?startapp=${'a'.repeat(300)}`;
+  assert.equal(m.telegramInvite('split', 'Lisbon trip', null, huge), '', 'no room: the link alone');
+});
+
+test('emoji names: no cut ends on half an emoji, so the Telegram and WhatsApp links always build (Rigel QA F1)', () => {
+  const titles = ['🌴'.repeat(80), [...`a${'🌴'.repeat(79)}`].slice(0, 80).join(''), '👨‍👩‍👧‍👦'.repeat(20), [...`${'é'.repeat(3)}${'😀'.repeat(77)}`].slice(0, 80).join('')];
+  for (const kit of ['split', 'santa', 'gather', 'quiz', 'wall', 'queue', 'desk', 'made']) {
+    for (const title of titles) {
+      for (const when of [null, 'Fri, Dec 18', 'Fri 7:30 PM']) {
+        // Every link length moves the cut by one unit, so some land inside an emoji.
+        for (let pad = 0; pad < 4; pad++) {
+          const link = `${TG}${'x'.repeat(pad)}`;
+          const t = m.telegramInvite(kit, title, when, link);
+          assert.doesNotMatch(t, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, `${kit}: no lone surrogate`);
+          let href;
+          assert.doesNotThrow(() => (href = m.telegramShareHref(link, t)), `${kit} ${pad}: no URIError`);
+          const msg = m.telegramMessage(link, t);
+          assert.ok(msg.length <= 300, `${kit}: within 300`);
+          assert.ok(msg.endsWith(`\n${link}`), `${kit}: link whole and last`);
+          assert.equal(new URL(href).searchParams.get('url'), msg);
+        }
+      }
+    }
+  }
+  for (let n = 280; n < 300; n++) {
+    const url = `https://a.trycloudflare.com/${'p'.repeat(300 - n)}`;
+    const inv = m.inviteMessage('🌴'.repeat(80), url, 'Fri');
+    assert.doesNotThrow(() => m.whatsappHref(inv), 'WhatsApp invite builds');
+    assert.ok(inv.endsWith(url) && inv.length <= 300);
+  }
+  // A pasted message over 300 is cut by the textarea's clamp, never mid-emoji.
+  for (const pre of ['', 'a']) {
+    const c = m.clampInvite(`${pre}${'🌴'.repeat(200)}`);
+    assert.ok(c.length <= 300);
+    assert.doesNotThrow(() => encodeURIComponent(c));
+  }
+  assert.equal(m.cutUnits('a🌴', 2), 'a', 'never half an emoji');
+  assert.equal(m.cutUnits('a🌴', 3), 'a🌴');
+  assert.equal(m.cutUnits('abc', 0), '');
+  // Even a name that already ends on half an emoji never throws: the half becomes U+FFFD.
+  assert.equal(m.encodeSafe('a\uD83C'), 'a%EF%BF%BD');
+  assert.equal(m.encodeSafe('🌴'), encodeURIComponent('🌴'));
+  assert.doesNotThrow(() => m.whatsappHref('x\uDF34y'));
 });
 
 test('telegramPlace: row, wifi, stays, or nothing (old box, off, from-anywhere without a link, no link)', () => {
@@ -151,24 +222,54 @@ test('cleanBotName follows the server rule; savedOwnBot, miniAppAddress, telegra
 // ---------------------------------------------------------------------------------------------------
 // The Share sheet
 
-test('from anywhere: the row sits between the link and the invite, opens Telegram in a new tab, Copy invite stays the one primary', async () => {
+test('from anywhere: Open in Telegram, then Send in Telegram, between the link and the invite; Copy invite stays the one primary', async () => {
   const calls = server();
   await mount(sheet(J_ANY));
+  const open = $('[data-telegram-open]');
+  assert.ok(open, 'Open in Telegram');
+  assert.equal(open.tagName, 'A');
+  assert.equal(open.dataset.telegramOpen, 'shared');
+  assert.equal(open.getAttribute('href'), TG, 'opens the Mini App link itself, no chat picker');
+  assert.equal(open.getAttribute('target'), '_blank');
+  assert.match(open.getAttribute('rel'), /noopener/);
+  assert.match(open.textContent, /^Open in Telegram/);
+  assert.match(open.textContent, /Opens in your Telegram, the way friends see it\./);
+  const group = $('[data-telegram-group]');
+  assert.ok(group.contains(open) && group.contains($('[data-telegram-row]')), 'one Telegram group');
+  assert.equal(group.firstElementChild, open, 'Open first');
   const row = $('[data-telegram-row]');
+  assert.ok(open.compareDocumentPosition(row) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'Open first, Send second');
   assert.ok(row, 'the row');
   assert.equal(row.tagName, 'A');
   assert.equal(row.dataset.telegramRow, 'shared');
   assert.equal(row.getAttribute('target'), '_blank');
   assert.match(row.getAttribute('rel'), /noopener/);
-  assert.equal(row.getAttribute('href'), m.telegramShareHref(TG, m.inviteMessage('Lisbon trip', ANY), ANY));
+  assert.equal(row.getAttribute('href'), `https://t.me/share/url?url=${encodeURIComponent(`You\'re invited to split costs for Lisbon trip. Tap the link to open it right in Telegram, pick your name and a 4-digit PIN, then add what you paid:\n${TG}`)}`, 'the default invite: the kit\'s Telegram words');
   assert.match(row.textContent, /Send in Telegram/);
   assert.match(row.textContent, /Pick a chat/);
   // Order: link field, then the row, then the invite message.
-  const order = [...$('[data-share-sheet]').querySelectorAll('[data-telegram-row], textarea[data-invite]')].map((e) => e.tagName);
-  assert.deepEqual(order, ['A', 'TEXTAREA']);
+  const order = [...$('[data-share-sheet]').querySelectorAll('[data-telegram-open], [data-telegram-row], textarea[data-invite]')].map((e) => e.tagName);
+  assert.deepEqual(order, ['A', 'A', 'TEXTAREA']);
   assert.ok($('[data-invite]').value.includes(ANY), 'the invite box keeps its link');
   assert.equal(calls.filter((c) => c.url === '/api/settings').length, 0, 'no settings read when the box gave a link');
   assert.equal(row.className.includes('min-h-[52px]'), true, 'desktop height');
+});
+
+test('the sheet renders for every kit with an 80-character emoji title (Rigel QA F1: no URIError, link last, ≤300)', async () => {
+  server();
+  for (const kit of ['split', 'santa', 'gather', 'quiz', 'wall', 'queue', 'desk', 'made']) {
+    for (const title of ['🌴'.repeat(80), `a${'🌴'.repeat(39)}`]) {
+      const v = await mount(h(m.PocketShareSheet, { pocket: { code: CODE, kit, title, join: J_ANY }, onClose: () => {}, phone: false }));
+      const row = $('[data-telegram-row]');
+      assert.ok(row && $('[data-telegram-open]'), `${kit}: the Telegram group rendered`);
+      const draft = new URL(row.getAttribute('href')).searchParams.get('url');
+      assert.ok(draft.length <= 300, `${kit}: within 300`);
+      assert.ok(draft.endsWith(`\n${TG}`), `${kit}: link whole and last`);
+      if (title.length === 160) assert.ok(draft.includes('…'), `${kit}: name shortened`);
+      v.done();
+      mounted.delete(v);
+    }
+  }
 });
 
 test('an own bot names itself; a phone gets the 60 high row', async () => {
@@ -176,18 +277,24 @@ test('an own bot names itself; a phone gets the 60 high row', async () => {
   await mount(sheet({ ...J_ANY, telegram_url: OWN }, true));
   const row = $('[data-telegram-row]');
   assert.equal(row.dataset.telegramRow, 'own');
-  assert.match(row.textContent, /Opens in @lisbontrips_bot/);
+  const open = $('[data-telegram-open]');
+  assert.equal(open.dataset.telegramOpen, 'own');
+  assert.equal(open.getAttribute('href'), OWN);
+  assert.match(open.textContent, /Opens in @lisbontrips_bot in your Telegram\./);
+  assert.match(row.textContent, /Pick a chat\. Friends join in @lisbontrips_bot, name filled in\./);
   assert.ok(row.className.includes('min-h-[60px]'));
+  assert.ok(open.className.includes('min-h-[60px]'));
 });
 
-test('an edited invite goes to Telegram without its link', async () => {
+test('an edited invite goes to Telegram first, with its own link out and the Telegram link last', async () => {
   server();
   await mount(sheet(J_ANY));
   const ta = $('[data-invite]');
   Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(ta, `Pastéis on me! ${ANY}`);
   ta.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   await settle();
-  assert.equal($('[data-telegram-row]').getAttribute('href'), `https://t.me/share/url?url=${encodeURIComponent(TG)}&text=${encodeURIComponent('Pastéis on me!')}`);
+  assert.equal($('[data-telegram-row]').getAttribute('href'), `https://t.me/share/url?url=${encodeURIComponent(`Pastéis on me!\n${TG}`)}`);
+  assert.equal($('[data-telegram-open]').getAttribute('href'), TG, 'Open is the same whatever the invite says');
 });
 
 test('an older box (no telegram_url field) and Open in Telegram off: the sheet is as before', async () => {
@@ -218,12 +325,13 @@ test('Wi-Fi only: the dashed box with its one fix; tapping turns the box into th
   const post = calls.find((c) => c.url.endsWith('/tunnel'));
   assert.deepEqual(post && { method: post.method, body: post.body }, { method: 'POST', body: { on: true } });
   assert.equal($('[data-telegram-box]'), null);
-  const row = $('[data-telegram-row]');
-  assert.ok(row, 'the row took its place');
+  const row = $('[data-telegram-open]');
+  assert.ok(row, 'Open in Telegram took its place');
+  assert.ok($('[data-telegram-row]'), 'with Send in Telegram under it');
   assert.equal($('[data-share-sheet] [data-link-field], [data-share-sheet] input[readonly]')?.value ?? ANY, ANY);
   assert.ok($('[data-invite]').value.includes(ANY), 'the invite switched to the new link');
   assert.ok(!$('[data-invite]').value.includes(WIFI));
-  assert.equal(document.activeElement, row, 'focus moved from the button to the row');
+  assert.equal(document.activeElement, row, 'focus moved from the button to Open in Telegram');
 });
 
 test('starting: "Turning on…", disabled, a status line; then the re-read brings the row', async () => {
