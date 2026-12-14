@@ -306,6 +306,43 @@ async fn wrong_or_missing_secrets_unknown_and_disabled_routines_get_the_same_401
     assert!(prompts_with("MARKER-WRONG").is_empty() && prompts_with("MARKER-NONE").is_empty());
 }
 
+/// routine-hook-moved-space: a space moved to another server (or held for a move job) keeps its
+/// routines here, but none of them may start. A webhook call with the right secret gets the same
+/// 401 as an unknown routine and records nothing: no run, no turn, no chat line.
+#[tokio::test]
+async fn a_routine_in_a_moved_away_space_gets_the_same_401_and_records_nothing() {
+    let env = setup().await;
+    let id = env.daily("Thank the customer MARKER-MOVED.").await;
+    let (_, secret) = env.webhook(&id).await;
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let refused = hook(&env.app, &unknown, Secret::Header(&secret), "x").await;
+    assert_eq!(refused.0, StatusCode::UNAUTHORIZED, "{}", String::from_utf8_lossy(&refused.1));
+    let space = SpaceId::default_space();
+    let lines_before = env.state.db.list_messages(&env.kwant_id, 200).await.unwrap().len();
+
+    // Held for a move job (no space id on the server yet), then moved away
+    for server_space in ["", "space-on-the-server"] {
+        env.state.db.set_space_moved(&space, "https://elsewhere.example", server_space).await.unwrap();
+        let moved = hook(&env.app, &id, Secret::Header(&secret), "MARKER-MOVEDBODY").await;
+        assert_eq!(moved, refused, "moved_space_id {server_space:?}: the same 401 as an unknown routine");
+        let moved = hook(&env.app, &id, Secret::Bearer(&secret), "MARKER-MOVEDBODY").await;
+        assert_eq!(moved, refused, "moved_space_id {server_space:?}: the bearer too");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(env.runs(&id).await.is_empty(), "{:?}", env.runs(&id).await);
+    assert!(prompts_with("MARKER-MOVED").is_empty());
+    let lines = env.state.db.list_messages(&env.kwant_id, 200).await.unwrap();
+    assert_eq!(lines.len(), lines_before, "no notice in the old space: {:?}", lines.iter().map(|m| &m.text).collect::<Vec<_>>());
+
+    // Back here (a move back): the same secret starts it again
+    assert!(env.state.db.clear_space_moved(&space).await.unwrap());
+    let (s, b) = hook(&env.app, &id, Secret::Header(&secret), "MARKER-MOVEDBACK").await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&b));
+    let runs = env.runs_ended(&id, 1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].trigger, "webhook");
+}
+
 #[tokio::test]
 async fn a_body_over_64_kb_is_413_and_one_not_in_utf8_is_415_and_neither_runs() {
     let env = setup().await;
