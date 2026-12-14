@@ -1023,7 +1023,7 @@ export const Board: React.FC<{
     <>
       {/* Phone and tablet: one column at a time, picked from tabs with counts */}
       <div className="lg:hidden space-y-3" data-board="tabs">
-        <div role="tablist" aria-label="Board columns" className="flex gap-0.5 overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/40 p-0.5 [scrollbar-width:none]">
+        <div role="tablist" aria-label="Board columns" className="kw-seg flex overflow-x-auto [scrollbar-width:none]">
           {COLUMNS.map((c, i) => {
             const on = c.key === column;
             return (
@@ -1038,8 +1038,8 @@ export const Board: React.FC<{
                 tabIndex={on ? 0 : -1}
                 onKeyDown={(e) => onTabKey(e, i)}
                 onClick={() => onColumn(c.key)}
-                className={`shrink-0 inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-ui leading-4 font-medium ${focusRing} ${
-                  on ? 'bg-zinc-800 text-zinc-100 border border-zinc-700' : 'text-zinc-400 border border-transparent hover:text-zinc-200'
+                className={`kw-raise shrink-0 inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[10px] text-ui leading-4 font-medium border border-transparent ${focusRing} ${
+                  on ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 {c.label}
@@ -1207,14 +1207,14 @@ export const BoardToolbar: React.FC<{
       <span className="text-meta font-medium text-zinc-400" id="board-group-label">
         Group
       </span>
-      <div role="group" aria-labelledby="board-group-label" className="inline-flex rounded-lg border border-zinc-800 p-0.5" data-group-by={groupBy}>
+      <div role="group" aria-labelledby="board-group-label" className="kw-seg inline-flex" data-group-by={groupBy}>
         {(['none', 'team', 'bot'] as const).map((g) => (
           <button
             key={g}
             type="button"
             aria-pressed={groupBy === g}
             onClick={() => onGroupBy(g)}
-            className={`min-h-[40px] sm:min-h-[30px] px-3 rounded-md text-meta font-medium ${focusRing} ${groupBy === g ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+            className={`kw-raise min-h-[40px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${groupBy === g ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
           >
             {g === 'none' ? 'None' : g === 'team' ? 'Team' : 'Bot'}
           </button>
@@ -2987,14 +2987,14 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                 />
               )}
               {mission && onView && (
-                <div role="group" aria-label="Show as" className="self-start lg:self-auto inline-flex rounded-lg border border-zinc-800 p-0.5" data-view-toggle>
+                <div role="group" aria-label="Show as" className="kw-seg self-start lg:self-auto inline-flex" data-view-toggle>
                   {(['board', 'graph'] as const).map((v) => (
                     <button
                       key={v}
                       type="button"
                       aria-pressed={view === v}
                       onClick={() => onView(v)}
-                      className={`min-h-[40px] sm:min-h-[32px] px-3 rounded-md text-meta font-medium ${focusRing} ${view === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+                      className={`kw-raise min-h-[40px] sm:min-h-[32px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${view === v ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
                     >
                       {v === 'board' ? 'Board' : 'How tasks connect'}
                     </button>

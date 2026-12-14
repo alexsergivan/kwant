@@ -35,7 +35,7 @@ export const InboxPage: React.FC<{
           <ChevronLeft size={18} />
         </button>
       )}
-      <div role="tablist" aria-label="Needs you" className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-zinc-900 ring-1 ring-inset ring-hairline">
+      <div role="tablist" aria-label="Needs you" className="kw-seg inline-flex items-center">
         {TABS.map((t) => {
           const on = t.id === tab;
           return (
@@ -62,8 +62,8 @@ export const InboxPage: React.FC<{
                 requestAnimationFrame(() => document.getElementById(`inbox-tab-${next}`)?.focus());
               }}
               tabIndex={on ? 0 : -1}
-              className={`relative flex items-center gap-1.5 min-h-9 max-sm:min-h-11 px-3 rounded-lg text-meta font-medium transition-colors motion-reduce:transition-none kw-focus ${
-                on ? 'bg-surface-raised text-zinc-100 shadow-card' : 'text-zinc-400 hover:text-zinc-200'
+              className={`kw-raise flex items-center gap-1.5 min-h-[30px] max-sm:min-h-11 px-3 rounded-[9px] text-meta font-medium kw-focus ${
+                on ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
               {t.label}

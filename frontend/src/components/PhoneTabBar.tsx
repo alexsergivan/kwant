@@ -29,7 +29,7 @@ export function PhoneTabBar<T extends string>({
     <nav
       aria-label={label}
       data-tab-bar
-      className={`shrink-0 grid ${tabs.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'} border-t border-ink/[0.07] bg-canvas pb-[env(safe-area-inset-bottom)]`}
+      className={`shrink-0 grid ${tabs.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'} gap-1 px-2 pt-1.5 border-t border-ink/[0.07] bg-canvas pb-[calc(6px+env(safe-area-inset-bottom))]`}
     >
       {tabs.map((t) => {
         const on = t.id === active;
@@ -41,17 +41,10 @@ export function PhoneTabBar<T extends string>({
             aria-label={t.badge ? `${t.label}, ${t.badge} ${t.badgeNoun ?? 'waiting'}` : undefined}
             data-tab={t.id}
             onClick={() => onSelect(t.id)}
-            className={`relative h-14 flex flex-col items-center justify-center gap-0.5 text-meta leading-4 font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus ${
-              on ? 'text-ink' : 'text-muted hover:text-ink'
+            className={`kw-raise h-[52px] rounded-[14px] flex flex-col items-center justify-center gap-0.5 text-meta leading-4 font-medium focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus ${
+              on ? 'kw-raise-on' : 'text-muted hover:text-ink'
             }`}
           >
-            {on && (
-              <span
-                aria-hidden="true"
-                data-tab-active-bar
-                className="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-[3px] rounded-b-sm bg-accent"
-              />
-            )}
             <span className="relative">
               {t.icon}
               {!!t.badge && (

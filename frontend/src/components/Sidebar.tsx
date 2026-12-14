@@ -293,8 +293,8 @@ export const approvalsDiffers = (k: { approvals_effective?: string | null }, spa
 const NAME_WRAP = 'line-clamp-2 [overflow-wrap:normal] [word-break:normal] text-ellipsis';
 
 const navRow = (active: boolean) =>
-  `w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-ui font-medium transition-colors text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-    active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
+  `kw-raise w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-ui font-medium text-left border border-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+    active ? 'kw-raise-on' : 'text-zinc-300 hover:text-zinc-50'
   }`;
 
 /** new-look-layers 3: a row's right-aligned count (meta, muted, tabular). The number is read once, in words. */
@@ -766,8 +766,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         data-chat-row={chat ? (asked ? 'needs' : 'bot') : undefined}
         // Living avatars: blinks only in the list; hovering the row makes its avatar glance
         data-life-row=""
-        className={`group/fleet relative w-full flex items-center gap-2.5 px-2 ${chat ? 'min-h-14 py-2' : 'py-1.5'} rounded-xl text-left transition-colors ${
-          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
+        className={`group/fleet relative w-full flex items-center gap-2.5 px-2 ${chat ? 'min-h-14 py-2' : 'py-1.5'} rounded-[10px] text-left border border-transparent kw-raise ${
+          active ? 'kw-raise-on' : 'text-zinc-300 hover:text-zinc-50'
         }`}
       >
         <button
@@ -1012,8 +1012,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div
         data-team-row={t.id}
         title={`Open the @${teamNamed(t.name)} chat`}
-        className={`relative w-full flex flex-wrap items-center justify-between px-1.5 py-1.5 rounded-lg text-ui font-medium transition-colors text-left group ${
-          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
+        className={`relative w-full flex flex-wrap items-center justify-between px-1.5 py-1.5 rounded-[10px] text-ui font-medium text-left group border border-transparent kw-raise ${
+          active ? 'kw-raise-on' : 'text-zinc-300 hover:text-zinc-50'
         }`}
       >
         {/* One real button opens the row; the expand toggle, Team settings and the globe are its
@@ -1483,13 +1483,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   aria-current={active ? 'page' : undefined}
                   // The channel's header says it too; no pill on every row
                   title={layaRoutes(c, kwants.length) ? 'The best fit answers here' : undefined}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-ui font-medium transition-colors text-left ${
-                    active
-                      ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700/50'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50 border border-transparent'
+                  className={`kw-raise w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-ui font-medium text-left border border-transparent ${
+                    active ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'
                   }${pad ? (phone ? ' pr-12' : ' pr-8') : ''}`}
                 >
-                  <Hash size={15} className={active ? 'text-sky-400' : 'text-zinc-500'} />
+                  <Hash size={15} className={active ? undefined : 'text-zinc-500'} />
                   <span className="truncate flex-1">{c.name}</span>
                   {!active && channelUnread(c) !== null && <RowCount n={channelUnread(c)!} what="unread" kind="unread" />}
                 </button>

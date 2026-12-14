@@ -69,6 +69,7 @@
   --kw-dur-base:220ms;
   --kw-dur-panel:320ms;
   --kw-dur-ambient:2400ms;
+  --kw-dur-select:140ms;
   --kw-dur-fade:80ms;
   --kw-ease-out:cubic-bezier(0.2, 0.7, 0.2, 1);
   --kw-ease-in-out:cubic-bezier(0.65, 0, 0.35, 1);
@@ -157,6 +158,8 @@
   --kw-rail-dot-rgb:246 200 96;
   --kw-rail-dot-ink:#0c0a1c;
   --kw-rail-dot-ink-rgb:12 10 28;
+  --kw-row-raised:#262049;
+  --kw-row-raised-rgb:38 32 73;
   --kw-hairline-strong:rgba(255,255,255,0.14);
   --kw-control:#7cc4ff;
   --kw-control-rgb:124 196 255;
@@ -174,8 +177,10 @@
   --kw-sh-float:0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 56px -20px rgb(0 0 0 / 0.70);
   --kw-sh-focus:0 0 0 2px #141029, 0 0 0 4px #b3a5ff;
   --kw-sh-shell:inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 40px -18px rgb(0 0 0 / 0.80);
+  --kw-sh-row:0 1px 2px rgb(0 0 0 / 0.40), 0 6px 14px -6px rgb(0 0 0 / 0.60);
   --kw-sh-card:0 1px 0 0 rgb(255 255 255 / 0.04) inset, 0 1px 2px 0 rgb(6 3 20 / 0.5);
   --kw-sh-raised:0 1px 0 0 rgb(255 255 255 / 0.05) inset, 0 6px 18px -6px rgb(6 3 20 / 0.7);
+  --kw-raised-highlight:inset 0 1px 0 rgb(255 255 255 / 0.09), inset 0 0 0 1px rgb(255 255 255 / 0.05);
   --kw-holo-plate:#f4f1ff;
   --kw-holo-foil-opacity:0.85;
   --kw-holo-sticker-shadow:0 1px 0 rgba(0,0,0,.3), 0 5px 12px rgba(0,0,0,.35);
@@ -304,6 +309,8 @@
   --kw-rail-dot-rgb:246 200 96;
   --kw-rail-dot-ink:#0c0a1c;
   --kw-rail-dot-ink-rgb:12 10 28;
+  --kw-row-raised:#ffffff;
+  --kw-row-raised-rgb:255 255 255;
   --kw-hairline-strong:rgba(30,24,64,0.16);
   --kw-control:#1f6fbf;
   --kw-control-rgb:31 111 191;
@@ -321,8 +328,10 @@
   --kw-sh-float:0 2px 6px rgb(28 24 56 / 0.06), 0 18px 48px -16px rgb(40 30 110 / 0.22);
   --kw-sh-focus:0 0 0 2px #ffffff, 0 0 0 4px #5b44d4;
   --kw-sh-shell:0 1px 2px rgb(28 24 56 / 0.05), 0 12px 32px -16px rgb(40 30 110 / 0.20);
+  --kw-sh-row:0 1px 2px rgb(28 24 56 / 0.06), 0 4px 12px -4px rgb(40 30 110 / 0.18);
   --kw-sh-card:0 1px 2px rgb(28 24 56 / 0.06);
   --kw-sh-raised:0 1px 2px rgb(28 24 56 / 0.05), 0 6px 18px -6px rgb(28 24 56 / 0.18);
+  --kw-raised-highlight:inset 0 1px 0 rgb(255 255 255 / 1), inset 0 0 0 1px rgb(30 24 64 / 0.08);
   --kw-holo-plate:#f4f1ff;
   --kw-holo-foil-opacity:0.8;
   --kw-holo-sticker-shadow:0 1px 0 rgba(28,24,56,.18), 0 4px 10px rgba(28,24,56,.16);

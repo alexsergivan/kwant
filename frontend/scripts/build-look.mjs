@@ -38,6 +38,8 @@ function themeBlock(t, theme) {
   out.push(`--kw-glass:${t.blur.glass[`fill${g}`]};`, `--kw-scrim:${t.blur.scrim[`fill${g}`]};`);
   for (const [k, v] of Object.entries(t.shadow[theme])) out.push(`--kw-sh-${kebab(k)}:${v};`);
   out.push(`--kw-sh-card:${x.shadowCard};`, `--kw-sh-raised:${x.shadowRaised};`);
+  // new-look-layers 4: the raised selection's 1 px top highlight + inner edge (direction.md rule 5).
+  out.push(`--kw-raised-highlight:${x.raisedHighlight};`);
   const holo = t.holo;
   out.push(
     `--kw-holo-plate:${holo.plate[theme]};`,
