@@ -78,8 +78,10 @@ pub const GRANT_MS: i64 = 2 * 60 * 60 * 1000;
 pub const GRANT_RETRY: &str = "retry";
 /// A grant from Override: the one push of the overridden commit.
 pub const GRANT_OVERRIDE: &str = "override";
-/// From this many blocked or failed tries in a row, the card needs the person (Mira's P4).
-pub const NEEDS_YOU_TRIES: i64 = 2;
+/// From this many blocked or failed tries in a row, the card needs the person (Mira's P4; Dec 14:
+/// raised from 2 to 5, since every blocker is now the bots' own job to clear first — a hand-off
+/// before that also still happens early when two tries in a row produce the same findings).
+pub const NEEDS_YOU_TRIES: i64 = 5;
 
 /// Whether card `row` was held only by a check kwant couldn't run (its card says
 /// `check_couldnt_run`): no try of the bot's.
@@ -374,6 +376,36 @@ impl Database {
             return Ok(if counts { last.tries } else { 0 });
         }
         Ok(0)
+    }
+
+    /// `row`'s branch's previous try: the most recent blocked or failed card made before it for
+    /// the same `(space_id, folder, branch)`, counting the same way [`prepush_tries_so_far`]
+    /// does. `None` for the first try, or when the one before it was overridden or superseded by
+    /// something other than a try (Dec 14: lets [`crate::server::dev::prepush::check`] compare
+    /// this try's open findings against the one before it's, to hand off early on a repeat).
+    pub async fn prepush_previous_try(&self, row: &PrepushRow) -> Result<Option<PrepushRow>, DbError> {
+        let rows: Vec<PrepushRow> = sqlx::query_as(&format!(
+            "SELECT {COLS} FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? ORDER BY created_at DESC, rowid DESC LIMIT 50"
+        ))
+        .bind(&row.space_id)
+        .bind(&row.folder)
+        .bind(&row.branch)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut rows = rows.into_iter();
+        for r in rows.by_ref() {
+            if r.id == row.id {
+                break;
+            }
+        }
+        for last in rows {
+            if last.overridden_by.is_none() && last.status == PREPUSH_FAILED && not_a_try(&last) {
+                continue;
+            }
+            let counts = last.overridden_by.is_none() && (last.status == BLOCKED || last.status == PREPUSH_FAILED);
+            return Ok(if counts { Some(last) } else { None });
+        }
+        Ok(None)
     }
 
     /// Gives card `id`'s try back: only a check kwant couldn't run holds it, so its `tries` is the

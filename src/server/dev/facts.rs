@@ -66,6 +66,20 @@ pub struct DevFacts {
     /// branch. No PR, no CI and no Post.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_forge: bool,
+    /// Pre-push only: findings the author's commit message answered with a `Prepush-Answer:`
+    /// trailer on an earlier try of this same push (Dec 14, prepush-bots-fix), for the reviewer
+    /// to judge rather than ask the person about. Empty for every other kind of review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_answers: Vec<PriorAnswer>,
+}
+
+/// One finding the pre-push author answered on an earlier try, read from a `Prepush-Answer:`
+/// commit trailer: `finding` is the earlier card's finding title, `answer` why the author says
+/// it's wrong or doesn't apply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PriorAnswer {
+    pub finding: String,
+    pub answer: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -196,6 +210,7 @@ mod tests {
             security: None,
             forge: None,
             no_forge: false,
+            prior_answers: vec![],
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(v["kind"], "review");
