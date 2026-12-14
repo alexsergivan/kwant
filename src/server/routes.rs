@@ -200,6 +200,10 @@ pub struct ProfileBinding {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateKwantRequest {
+    /// `"standard"` or `"lean"` (lean-bot-prompt, #2055); absent or null leaves it as it is (a new
+    /// bot starts standard). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    prompt_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: NewKwant,
     #[serde(flatten)]
@@ -212,6 +216,10 @@ pub struct CreateKwantRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateKwantRequest {
+    /// `"standard"` or `"lean"` (lean-bot-prompt, #2055); absent or null leaves it as it is.
+    /// Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    prompt_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: UpdateKwant,
     #[serde(flatten)]
@@ -330,6 +338,7 @@ pub async fn create_kwant(
     if let Some(msg) = crate::import::check_persona_caps(&payload.base.persona_prompt, &payload.base.soul) {
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
+    let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
     validate_kwant_name(&state, &space, &mut payload.base.name, None).await?;
@@ -347,6 +356,9 @@ pub async fn create_kwant(
         .map_err(|e| db_error(&e, ""))?;
     if covers.iter().chain(avoids.iter()).any(|list| !list.is_empty()) {
         state.db.set_scope(&kwant.id, covers.as_deref(), avoids.as_deref()).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = prompt_mode.filter(|m| m.is_lean()) {
+        state.db.set_prompt_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     ensure_general(&state, &space, &kwant.id).await;
     kwant_view_json(&state, &kwant.id).await.map_err(IntoResponse::into_response)
@@ -394,6 +406,7 @@ pub async fn update_kwant(
     if let Some(msg) = crate::import::check_persona_caps(&payload.base.persona_prompt, &payload.base.soul) {
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
+    let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let space = state
         .db
@@ -420,6 +433,9 @@ pub async fn update_kwant(
         .map_err(|e| db_error(&e, ""))?;
     if covers.is_some() || avoids.is_some() {
         state.db.set_scope(&id, covers.as_deref(), avoids.as_deref()).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = prompt_mode {
+        state.db.set_prompt_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     // #1814: other open tabs of the space show the new name without a reload
     let _ = state.event_sender.send(RuntimeEvent::BotUpdated {

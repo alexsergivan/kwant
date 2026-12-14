@@ -441,6 +441,7 @@ pub(super) mod stub {
 
     pub fn bot(id: &str, name: &str, model: &str) -> Kwant {
         Kwant {
+            prompt_mode: Default::default(),
             id: id.into(),
             name: name.into(),
             title: String::new(),
