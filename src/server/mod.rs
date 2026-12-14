@@ -23,6 +23,7 @@ pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
 pub mod memory_tidy;
+pub mod routine_draft;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
@@ -626,6 +627,7 @@ pub fn create_router(state: AppState) -> Router {
             axum::routing::patch(continuity::update_memory).delete(continuity::delete_memory),
         )
         .route("/api/routines", get(scheduler::list).post(scheduler::create))
+        .route("/api/routines/draft", post(routine_draft::draft))
         .route(
             "/api/routines/:id",
             get(scheduler::get).patch(scheduler::update).delete(scheduler::remove),
