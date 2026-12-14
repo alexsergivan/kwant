@@ -62,6 +62,11 @@
 .kw-blueprint:has(> .kw-chat-panes) { background-color: transparent; }
 .kw-blueprint:has(> .kw-chat-panes)::before { content: none; }
 .kw-blueprint > .kw-chat-panes > .kw-main-sheet { isolation: isolate; }
+/* Mira's design check A and B (direction.md rule 1: the sidebar is one surface). In the docked sidebar the This Mac
+   row and the accounts line drop their own fill, so no lighter band shows at its top or bottom; both keep their
+   hairline. The phone and the drawer keep theirs. */
+.kw-pane-side .kw-place-row,
+.kw-pane-side .kw-side-foot { background-color: transparent; }
 
 /* new-look-layers 1b (direction.md "1024 px and 390 px behaviour", rule 14). From 768 to 1279 the sidebar can fold;
    Show sidebar then opens it as a drawer over main: 248 wide, inset by the gap at top, left and bottom, radius 16,
