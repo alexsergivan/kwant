@@ -69,7 +69,7 @@ test('Looks good posts accept with the card version and the lines left out', asy
   const card = clone(fx.PREP_READY_TRIP);
   card.version = 7;
   g.fetch = window.fetch = answer(200, { ...clone(card), version: 8, state: 'accepted' });
-  const { el } = await mount(card);
+  const { el } = await mount(card, { undoMs: 0 });
   const yes = button(el, 'Looks good');
   assert.ok(yes, 'the ready card has Looks good');
   yes.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -122,10 +122,10 @@ test('preparing and doing are busy and show real progress', async () => {
   assert.ok(text(d.el).includes('asks you first') && text(d.el).includes('on its own'));
 });
 
-test('the ready card: source chip ending in an ellipsis, after-yes line, never an outward verb before the yes', async () => {
+test('the ready card: source chip with no forced ellipsis, after-yes line, never an outward verb before the yes', async () => {
   const { el } = await mount(clone(fx.PREP_READY_TRIP));
   const chip = [...el.querySelectorAll('button')].find((b) => text(b).startsWith('From your TAP email'));
-  assert.ok(chip && text(chip).endsWith('…'), 'the source chip ends in …');
+  assert.ok(chip && !text(chip).endsWith('…'), 'the source chip only truncates when it overflows (CSS), never a literal …');
   const t = text(el);
   assert.ok(t.includes('After your yes: 6 calendar items, 3 reminders and 1 note. Nothing is sent or bought.'), t);
   assert.ok(button(el, 'See every step'));
@@ -160,7 +160,7 @@ test('See every step lists the steps and draws the steps a smart-result block wr
 test('Change: tap a line to leave it out, then Looks good sends it in left_out', async () => {
   const card = clone(fx.PREP_READY_TRIP);
   g.fetch = window.fetch = answer(200, { ...clone(card), version: 4, state: 'accepted' });
-  const { el } = await mount(card);
+  const { el } = await mount(card, { undoMs: 0 });
   await click(button(el, 'Change'));
   assert.ok(text(el).includes('Changing'));
   const boxes = [...el.querySelectorAll('[role="checkbox"]')];
@@ -230,7 +230,7 @@ test('a 409 shows one calm line and tells Today to reload', async () => {
   const card = clone(fx.PREP_READY_TRIP);
   g.fetch = window.fetch = answer(409, { current_version: 9 });
   let stale = null;
-  const { el } = await mount(card, { onStale: (_c, v) => (stale = v) });
+  const { el } = await mount(card, { undoMs: 0, onStale: (_c, v) => (stale = v) });
   await click(button(el, 'Looks good'));
   assert.equal(stale, 9);
   assert.ok(text(el).includes('This card changed while you looked'));
@@ -252,8 +252,9 @@ test('unsure: both quotes with the date marked; a pick PATCHes the fact', async 
 test('needs you: a plain amber chip, never holo; Ready without it leaves the failed step out', async () => {
   const card = clone(fx.PREP_NEEDS_TRIP);
   g.fetch = window.fetch = answer(200, { ...clone(card), state: 'accepted' });
-  const { el, q } = await mount(card);
+  const { el, q } = await mount(card, { undoMs: 0 });
   assert.ok(q('.kw-chip-warn') && text(q('.kw-chip-warn')) === 'Needs you');
+  assert.ok(q('article').className.includes('ring-warn'), 'needs you has the amber ring');
   assert.equal(el.querySelectorAll('.kw-sticker-holo, [data-tone="holo"]').length, 0);
   await click(button(el, 'Ready without it'));
   assert.deepEqual(calls[0].body.left_out, ['stay']);
@@ -293,4 +294,105 @@ test('the noticed card shows Prepare now only when Today gives the action', asyn
   const b = await mount(clone(fx.PREP_NOTICED_TRIP), { onPrepareNow: () => asked++ });
   await click(button(b.el, 'Prepare now'));
   assert.equal(asked, 1);
+});
+
+// ---- QA and design round 1 (qa.md D1-D5, design-check.md 1-6) ----
+
+const later = (ms) => new Promise((r) => setTimeout(r, ms));
+const slow = (ms, status, body) => async (url, init = {}) => {
+  calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+  await later(ms);
+  return { ok: status < 300, status, json: async () => body, clone() { return this; } };
+};
+
+test('Looks good folds at once with Undo, sends nothing inside the Undo time, then posts accept', async () => {
+  const card = clone(fx.PREP_READY_TRIP);
+  card.version = 3;
+  g.fetch = window.fetch = answer(200, { ...clone(card), version: 4, state: 'accepted', title: 'Lisbon trip is set up' });
+  const said = [];
+  const { el, q } = await mount(card, { undoMs: 400, onAnnounce: (t) => said.push(t) });
+  await click(button(el, 'Looks good'));
+  assert.ok(text(el).includes('On it.'), 'folded at once');
+  const undo = [...el.querySelectorAll('button')].find((b) => text(b).includes('Undo'));
+  assert.ok(undo, 'Undo is on the folded row');
+  assert.equal(document.activeElement, undo, 'focus is on Undo, not the page');
+  assert.equal(calls.length, 0, 'nothing is sent inside the Undo time');
+  assert.ok(!q('[aria-live]'), 'with onAnnounce the card draws no live region of its own');
+  assert.match(said[0], /accepted\. Undo for/);
+  await later(500);
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].body, { version: 3, left_out: [] });
+  assert.ok(text(el).includes('Lisbon trip is set up'), 'the server card shows');
+  assert.ok(!button(el, 'Looks good'));
+});
+
+test('Looks good, then Undo: nothing is sent and focus goes back to Looks good', async () => {
+  g.fetch = window.fetch = answer(200, {});
+  const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 600 });
+  await click(button(el, 'Looks good'));
+  await click([...el.querySelectorAll('button')].find((b) => text(b).includes('Undo')));
+  await later(700);
+  await settle();
+  assert.equal(calls.length, 0);
+  assert.equal(document.activeElement, button(el, 'Looks good'));
+});
+
+test('Not now with a slow server: the card stays folded until the answer, then shows the snoozed card (D1)', async () => {
+  const card = clone(fx.PREP_READY_TRIP);
+  g.fetch = window.fetch = slow(120, 200, { ...clone(card), state: 'snoozed', title: 'Lisbon trip', sub: 'Back tomorrow at 9:00' });
+  let gone = 0;
+  const { el } = await mount(card, { undoMs: 40, onGone: () => gone++ });
+  await click(button(el, 'Not now'));
+  await click([...el.querySelectorAll('[role="menuitem"]')][0]);
+  for (let i = 0; i < 12; i++) {
+    await later(20);
+    assert.ok(!button(el, 'Looks good'), `the open card never comes back (t=${i * 20} ms)`);
+  }
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.equal(gone, 1, 'onGone once, after the answer');
+  assert.equal(el.querySelector('article').getAttribute('data-life-state'), 'snoozed');
+  assert.ok(text(el).includes('Back tomorrow at 9:00'));
+});
+
+for (const [i, until] of [[1, 'next_week'], [2, 'never_kind']]) {
+  test(`Not now posts until=${until}`, async () => {
+    g.fetch = window.fetch = answer(200, { ...clone(fx.PREP_READY_TRIP), state: until === 'never_kind' ? 'never' : 'snoozed' });
+    const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 0 });
+    await click(button(el, 'Not now'));
+    await click([...el.querySelectorAll('[role="menuitem"]')][i]);
+    await settle();
+    assert.deepEqual(calls[0].body, { until });
+  });
+}
+
+test('Escape on the Not now menu puts focus back on Not now (D3)', async () => {
+  const { el } = await mount(clone(fx.PREP_READY_TRIP));
+  const nn = button(el, 'Not now');
+  await click(nn);
+  assert.ok(el.querySelector('[role="menu"]'));
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle(30);
+  assert.ok(!el.querySelector('[role="menu"]'));
+  assert.equal(document.activeElement, button(el, 'Not now'));
+});
+
+test('See every step drops the steps left out in Change (D2)', async () => {
+  const { el } = await mount(clone(fx.PREP_READY_TRIP));
+  await click(button(el, 'Change'));
+  for (const name of ['Casa do Rio', 'Packing list']) await click([...el.querySelectorAll('[role="checkbox"]')].find((b) => text(b).includes(name)));
+  await click(button(el, 'Save changes'));
+  await click(button(el, 'See every step'));
+  const dlg = document.querySelector('[data-life-sheet="steps"]');
+  assert.equal(dlg.querySelectorAll('ol > li').length, 5);
+  assert.ok(!text(dlg).includes('Add the hotel') && !text(dlg).includes('Save the packing list'));
+});
+
+test('Change mode: accent ring and the title without "is ready"; Change is an edged button', async () => {
+  const { el, q } = await mount(clone(fx.PREP_READY_TRIP));
+  assert.ok(button(el, 'Change').className.includes('kw-button-edge'));
+  await click(button(el, 'Change'));
+  assert.ok(q('article').className.includes('ring-accent'));
+  assert.ok(!text(q('h3')).endsWith('is ready'), text(q('h3')));
 });

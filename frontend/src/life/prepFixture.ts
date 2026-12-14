@@ -94,13 +94,13 @@ const TRIP_LINES: PrepLine[] = [
 ];
 
 const TRIP_STEPS: PrepCard['steps'] = [
-  { title: 'Put both flights in your calendar', reason: 'TP 1235 out on May 3, TP 1238 back on May 7.', mode: 'auto' },
-  { title: 'Nudge you to leave at 04:45', reason: 'Go opens Live traffic in Maps, so the time is yours to check.', mode: 'auto' },
-  { title: 'Add the hotel and check-in from 15:00', reason: 'From your Booking.com email.', mode: 'auto' },
-  { title: 'Save the packing list in Notes', reason: '14 things for 21°C and rain on Tuesday.', mode: 'auto' },
-  { title: 'Turn on the out-of-office reply', reason: 'It stays a draft until you say send.', mode: 'ask' },
-  { title: 'Share the split link with Anna and Marco', reason: 'Nothing is shared until you tap Share.', mode: 'ask' },
-  { title: 'Remind you to check in online', reason: 'TAP opens check-in 36 hours before.', mode: 'ask' },
+  { step: 'flights', title: 'Put both flights in your calendar', reason: 'TP 1235 out on May 3, TP 1238 back on May 7.', mode: 'auto' },
+  { step: 'leave_by', title: 'Nudge you to leave at 04:45', reason: 'Go opens Live traffic in Maps, so the time is yours to check.', mode: 'auto' },
+  { step: 'stay', title: 'Add the hotel and check-in from 15:00', reason: 'From your Booking.com email.', mode: 'auto' },
+  { step: 'packing', title: 'Save the packing list in Notes', reason: '14 things for 21°C and rain on Tuesday.', mode: 'auto' },
+  { step: 'out_of_office', title: 'Turn on the out-of-office reply', reason: 'It stays a draft until you say send.', mode: 'ask' },
+  { step: 'split', title: 'Share the split link with Anna and Marco', reason: 'Nothing is shared until you tap Share.', mode: 'ask' },
+  { step: 'check_in', title: 'Remind you to check in online', reason: 'TAP opens check-in 36 hours before.', mode: 'ask' },
 ];
 
 const base = (over: Partial<PrepCard>): PrepCard => ({
@@ -246,7 +246,7 @@ const appt = (over: Partial<PrepCard>): PrepCard => ({
   after_yes: { calendar: 0, reminders: 1, pockets: 0, sends: 0, spends: 0 },
   act_by: '2026-12-15T13:30:00Z',
   helper: TEMPO,
-  steps: [{ title: 'Nudge you to leave around 14:55', reason: 'About 18 min by car at this time of day.', mode: 'auto' }],
+  steps: [{ step: 'leave_by', title: 'Nudge you to leave around 14:55', reason: 'About 18 min by car at this time of day.', mode: 'auto' }],
   steps_sub: 'Dentist tomorrow. 1 runs on its own.',
   ...over,
 });

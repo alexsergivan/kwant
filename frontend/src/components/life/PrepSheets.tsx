@@ -3,7 +3,8 @@
 // focus stays inside and goes back to the opener (useEscapeLayer modal).
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Info, Lock, MailCheck, Route, Sparkles, X } from 'lucide-react';
+import { BellOff, CalendarDays, ChevronDown, Info, Lock, MailCheck, Route, Sparkles, Sunrise, X } from 'lucide-react';
+import { useAfterRender } from '../../focusAfterRender';
 import { useEscapeLayer } from '../../escape';
 import { resolveBlock } from '../results/registry';
 import { KIND_NEVER, lineBits, shownLines, shownQuotes } from '../../life/prepCard';
@@ -119,7 +120,8 @@ export const WhySheet: React.FC<{ card: PrepCard; phone: boolean; onClose: () =>
         </section>
       )}
       <div className="mt-5 flex flex-wrap gap-2">
-        <button type="button" className="kw-button kw-button-quiet kw-button-edge" onClick={onNever}>
+        <button type="button" className={`kw-button kw-button-quiet kw-button-edge ${phone ? 'h-11 w-full' : ''}`} onClick={onNever}>
+          <BellOff size={16} aria-hidden="true" />
           {KIND_NEVER[card.kind] ?? 'Never prepare these'}
         </button>
       </div>
@@ -132,7 +134,7 @@ const ModePill: React.FC<{ mode: 'auto' | 'ask' }> = ({ mode }) =>
 
 /** The rows for See every step: the card's own list, or one row per line that will run. */
 export function stepRows(card: PrepCard, leftOut: ReadonlySet<string> = new Set()): PrepStepRow[] {
-  if (Array.isArray(card.steps) && card.steps.length) return card.steps;
+  if (Array.isArray(card.steps) && card.steps.length) return card.steps.filter((r) => !r.step || !leftOut.has(r.step));
   return shownLines(card)
     .filter((l) => !leftOut.has(l.step))
     .map((l) => ({ title: l.label || (lineBits(l) ?? []).map((b) => b.text).join(''), mode: l.mode }));
@@ -193,8 +195,14 @@ export const NotNowMenu: React.FC<{ card: PrepCard; disabled?: boolean; onPick: 
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
-  useEscapeLayer(menu, open, () => setOpen(false));
+  const afterRender = useAfterRender();
+  // Escape hands focus back to Not now; a pick or an outside click doesn't (the card decides where focus goes).
+  useEscapeLayer(menu, open, () => {
+    setOpen(false);
+    afterRender(() => trigger.current?.focus());
+  });
   useEffect(() => {
     if (!open) return;
     menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
@@ -218,10 +226,11 @@ export const NotNowMenu: React.FC<{ card: PrepCard; disabled?: boolean; onPick: 
     setOpen(false);
     onPick(u);
   };
-  const item = 'flex min-h-11 w-full items-center rounded-[var(--kw-r-sm)] px-3 text-left text-ui text-ink hover:bg-sunken focus-visible:bg-sunken focus-visible:outline-none sm:min-h-9';
+  const item = 'flex min-h-11 w-full items-center gap-2.5 rounded-[var(--kw-r-sm)] px-3 text-left text-ui text-ink hover:bg-sunken focus-visible:bg-sunken focus-visible:outline-none sm:min-h-9';
   return (
     <div ref={wrap} className={`relative ${className}`}>
       <button
+        ref={trigger}
         type="button"
         className="kw-button kw-button-quiet w-full"
         aria-haspopup="menu"
@@ -243,13 +252,16 @@ export const NotNowMenu: React.FC<{ card: PrepCard; disabled?: boolean; onPick: 
           className="absolute bottom-full right-0 z-30 mb-1 w-56 rounded-[var(--kw-r-md)] bg-raised p-1 ring-1 ring-hairline-strong shadow-float"
         >
           <button type="button" role="menuitem" tabIndex={-1} className={item} onClick={() => pick('tomorrow')}>
+            <Sunrise size={16} aria-hidden="true" className="shrink-0 text-muted" />
             Tomorrow
           </button>
           <button type="button" role="menuitem" tabIndex={-1} className={item} onClick={() => pick('next_week')}>
+            <CalendarDays size={16} aria-hidden="true" className="shrink-0 text-muted" />
             Next week
           </button>
           <div role="separator" className="my-1 h-px bg-[var(--kw-hairline)]" />
           <button type="button" role="menuitem" tabIndex={-1} className={item} onClick={() => pick('never_kind')}>
+            <BellOff size={16} aria-hidden="true" className="shrink-0 text-muted" />
             {KIND_NEVER[card.kind] ?? 'Never prepare these'}
           </button>
         </div>

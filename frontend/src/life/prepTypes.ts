@@ -81,6 +81,8 @@ export interface PrepHelper {
 }
 
 export interface PrepStepRow {
+  /** The line's step id, so a line left out in Change drops out of See every step too. */
+  step?: string;
   title: string;
   reason?: string;
   mode: 'auto' | 'ask';

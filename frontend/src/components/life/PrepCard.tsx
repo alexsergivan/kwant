@@ -13,6 +13,8 @@ import {
   Check,
   Circle,
   CircleDot,
+  CircleHelp,
+  Hand,
   Clock,
   Gift,
   IdCard,
@@ -96,8 +98,10 @@ export interface PrepCardProps {
   card: Card;
   /** The server sent a new card (after an action). */
   onChange?: (card: Card) => void;
-  /** The card left Today (snoozed or never, once its Undo time is over). */
+  /** The card left Today: snoozed or never, called only after the Undo time ran out without an Undo and the server answered. */
   onGone?: (card: Card) => void;
+  /** Today's one live region. When set, the card sends its announcements here and draws no aria-live of its own. */
+  onAnnounce?: (text: string) => void;
   /** Noticed: "Prepare now". No spec route yet, so the button shows only when Today gives one. */
   onPrepareNow?: (card: Card) => void;
   /** 409: the card changed elsewhere; Today should reload it. */
@@ -125,7 +129,6 @@ const SourceChip: React.FC<{ card: Card; onOpen: () => void }> = ({ card, onOpen
   >
     <Info size={12} aria-hidden="true" className="shrink-0 text-muted" />
     <span className="min-w-0 truncate">{card.why.source}</span>
-    <span aria-hidden="true">…</span>
   </button>
 );
 
@@ -153,7 +156,8 @@ const Bits: React.FC<{ bits: LineBit[] }> = ({ bits }) => (
           </span>
         );
       return (
-        <a key={i} href={b.href} target="_blank" rel="noopener noreferrer" className="kw-focus rounded-sm text-accent-ink underline underline-offset-2">
+        // 44 px hit area on a phone (design.md engineers item 9) without moving the line: an invisible taller ::before.
+        <a key={i} href={b.href} target="_blank" rel="noopener noreferrer" className="kw-focus relative whitespace-nowrap rounded-sm text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden">
           {b.text}
         </a>
       );
@@ -211,7 +215,7 @@ const Progress: React.FC<{ done: number; total: number; label: string }> = ({ do
 };
 
 /** Undo with the 10 s ring; under reduced motion the seconds show as text instead. */
-const UndoButton: React.FC<{ until: number; onUndo: () => void; disabled?: boolean; label?: string }> = ({ until, onUndo, disabled, label = 'Undo' }) => {
+const UndoButton: React.FC<{ until: number; onUndo: () => void; sending?: boolean; label?: string; btnRef?: React.Ref<HTMLButtonElement> }> = ({ until, onUndo, sending, label = 'Undo', btnRef }) => {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 250);
@@ -222,7 +226,15 @@ const UndoButton: React.FC<{ until: number; onUndo: () => void; disabled?: boole
   const pct = Math.round((left / UNDO_MS) * 100);
   const still = reduceMotion();
   return (
-    <button type="button" className="kw-button kw-button-quiet kw-button-edge shrink-0" onClick={onUndo} disabled={disabled} aria-label={`${label}, ${secs} seconds left`}>
+    // While the held action is being sent the button stays (aria-disabled, so keyboard focus stays on it) but does nothing.
+    <button
+      ref={btnRef}
+      type="button"
+      className="kw-button kw-button-quiet kw-button-edge shrink-0 aria-disabled:opacity-60"
+      onClick={sending ? undefined : onUndo}
+      aria-disabled={sending || undefined}
+      aria-label={sending ? `${label}, sending` : `${label}, ${secs} seconds left`}
+    >
       {still ? (
         <span aria-hidden="true" className="text-meta tabular-nums text-muted">
           {secs} s
@@ -291,7 +303,10 @@ const ReceiptAction: React.FC<{ r: PrepReceipt; onSee: () => void; say: (t: stri
   );
 };
 
-export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onPrepareNow, onStale, undoMs = UNDO_MS }) => {
+/** Looks good and Not now are held for the Undo time, folded, before anything is sent (there is no un-accept or un-snooze route). */
+type Hold = { kind: 'accept'; out: string[]; at: number } | { kind: 'not_now'; until: NotNowUntil; at: number };
+
+export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGone, onAnnounce, onPrepareNow, onStale, undoMs = UNDO_MS }) => {
   const phone = usePhoneLayout();
   const [card, setCard] = useState<Card>(given);
   const [busy, setBusy] = useState(false);
@@ -302,11 +317,12 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   const [draftOut, setDraftOut] = useState<Set<string>>(() => new Set());
   const [words, setWords] = useState('');
   const [sheet, setSheet] = useState<null | 'why' | 'steps'>(null);
-  // Snooze and Never wait out their Undo here before they're sent (there is no un-snooze route).
-  const [pending, setPending] = useState<null | { until: NotNowUntil; at: number }>(null);
-  const [acceptedAt, setAcceptedAt] = useState<number | null>(null);
+  const [hold, setHold] = useState<Hold | null>(null);
+  const [sending, setSending] = useState(false);
   const titleId = useId();
   const wordsRef = useRef<HTMLInputElement>(null);
+  const artRef = useRef<HTMLElement>(null);
+  const undoRef = useRef<HTMLButtonElement>(null);
   const afterRender = useAfterRender();
 
   useEffect(() => {
@@ -314,14 +330,27 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     setMode('view');
   }, [given]);
 
+  const announce = useCallback((t: string) => (onAnnounce ? onAnnounce(t) : setSay(t)), [onAnnounce]);
+  /** Focus the card itself when focus would otherwise drop to the page (it was inside the card or on body). */
+  const keepFocus = useCallback(
+    (target?: () => HTMLElement | null | undefined) =>
+      afterRender(() => {
+        const a = document.activeElement;
+        const art = artRef.current;
+        if (!art || (a && a !== document.body && !art.contains(a))) return;
+        (target?.() ?? art).focus();
+      }),
+    [afterRender],
+  );
+
   const fail = useCallback(
     (e: unknown) => {
-      if (e instanceof LifeError && e.status === 409) {
-        setError(e.message);
-        onStale?.(card, e.currentVersion);
-      } else setError(e instanceof Error && e.message ? e.message : 'That didn’t work. Nothing changed.');
+      const msg = e instanceof LifeError && e.status === 409 ? e.message : e instanceof Error && e.message ? e.message : 'That didn’t work. Nothing changed.';
+      setError(msg);
+      if (onAnnounce) onAnnounce(msg);
+      if (e instanceof LifeError && e.status === 409) onStale?.(card, e.currentVersion);
     },
-    [card, onStale],
+    [card, onAnnounce, onStale],
   );
 
   const run = useCallback(
@@ -344,71 +373,85 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     [fail, onChange],
   );
 
+  const secs = Math.round(undoMs / 1000);
+  const startHold = (h: Hold, text: string) => {
+    setSheet(null);
+    setError('');
+    setHold(h);
+    announce(text);
+    afterRender(() => undoRef.current?.focus());
+  };
   const accept = (out: Set<string>) =>
-    run(
-      () => lifeApi.accept(card.moment_id, card.version, [...out]),
-      () => {
-        setAcceptedAt(Date.now() + undoMs);
-        setSay(`${KIND_WORD[card.kind]} accepted. Undo for ${Math.round(undoMs / 1000)} seconds.`);
-      },
+    startHold({ kind: 'accept', out: [...out], at: Date.now() + undoMs }, `${KIND_WORD[card.kind]} accepted. Undo for ${secs} seconds.`);
+  const notNow = (until: NotNowUntil) =>
+    startHold(
+      { kind: 'not_now', until, at: Date.now() + undoMs },
+      until === 'never_kind' ? `${KIND_WORD[card.kind]}s turned off. Undo for ${secs} seconds.` : `Snoozed. Undo for ${secs} seconds.`,
     );
+  const undoHold = () => {
+    setHold(null);
+    announce(hold?.kind === 'accept' ? 'Nothing was done. The card is back.' : 'Back on the list.');
+    keepFocus(() => artRef.current?.querySelector<HTMLElement>('.kw-button-primary'));
+  };
 
-  // Not now: the card folds at once; the request goes after the Undo time (or when the card leaves the page).
-  const pendingRef = useRef(pending);
-  pendingRef.current = pending;
-  const sendNotNow = useCallback(
-    (until: NotNowUntil) => {
-      setPending(null);
-      void lifeApi
-        .notNow(card.moment_id, until)
+  // The Undo time ran out (or the card left the page): send the held action. The card stays folded until the
+  // server answers, then shows the server's card; Not now then tells Today the card is gone.
+  const sendHold = useCallback(
+    (h: Hold) => {
+      setSending(true);
+      setError('');
+      const req = h.kind === 'accept' ? lifeApi.accept(card.moment_id, card.version, h.out) : lifeApi.notNow(card.moment_id, h.until);
+      req
         .then((next) => {
-          if (next) onChange?.(next);
-          onGone?.(next ?? card);
+          if (next) {
+            setCard(next);
+            onChange?.(next);
+          } else if (h.kind === 'accept') setCard({ ...card, state: 'accepted' });
+          // A Not now with no card in the answer keeps its folded row: the card is gone either way.
+          if (next || h.kind === 'accept') setHold(null);
+          setSending(false);
+          if (h.kind === 'not_now') onGone?.(next ?? card);
+          else keepFocus();
         })
-        .catch(fail);
+        .catch((e) => {
+          setHold(null);
+          setSending(false);
+          fail(e);
+          keepFocus();
+        });
     },
-    [card, fail, onChange, onGone],
+    [card, fail, keepFocus, onChange, onGone],
   );
   useEffect(() => {
-    if (!pending) return;
-    const t = window.setTimeout(() => sendNotNow(pending.until), Math.max(0, pending.at - Date.now()));
+    if (!hold || sending) return;
+    const t = window.setTimeout(() => sendHold(hold), Math.max(0, hold.at - Date.now()));
     return () => window.clearTimeout(t);
-  }, [pending, sendNotNow]);
-  const sendRef = useRef(sendNotNow);
-  sendRef.current = sendNotNow;
+  }, [hold, sending, sendHold]);
+  const holdRef = useRef({ hold, sending, sendHold });
+  holdRef.current = { hold, sending, sendHold };
   useEffect(
     () => () => {
-      if (pendingRef.current) sendRef.current(pendingRef.current.until);
+      const { hold: h, sending: s, sendHold: send } = holdRef.current;
+      if (h && !s) send(h);
     },
     [],
   );
-  const notNow = (until: NotNowUntil) => {
-    setSheet(null);
-    setPending({ until, at: Date.now() + undoMs });
-    setSay(until === 'never_kind' ? `${KIND_WORD[card.kind]}s turned off. Undo for ${Math.round(undoMs / 1000)} seconds.` : `Snoozed. Undo for ${Math.round(undoMs / 1000)} seconds.`);
-  };
-
-  useEffect(() => {
-    if (acceptedAt === null) return;
-    const t = window.setTimeout(() => setAcceptedAt(null), Math.max(0, acceptedAt - Date.now()));
-    return () => window.clearTimeout(t);
-  }, [acceptedAt]);
 
   const undoAll = (list: PrepReceipt[] | undefined) =>
     run(async () => {
       let last: Card | null = null;
       for (const r of [...(list ?? [])].reverse()) if (r.undo === 'undoable') last = (await lifeApi.undo(r.receipt_id)) ?? last;
-      setAcceptedAt(null);
-      setSay('Undone.');
+      announce('Undone.');
       return last;
     });
 
   const lines = shownLines(card);
   const pad = 'p-4';
-  const shell = `kw-life-card relative rounded-[var(--kw-r-lg)] bg-raised text-ink ring-1 ring-hairline-strong shadow-card ${reduceMotion() ? '' : 'animate-[t-rise_140ms_ease-out]'} motion-reduce:animate-none`;
+  const RING: Record<string, string> = { uncertain: 'ring-1 ring-warn', 'needs-you': 'ring-1 ring-warn', change: 'ring-2 ring-accent' };
+  const shell = (state: string) => `kw-life-card relative rounded-[var(--kw-r-lg)] bg-raised text-ink outline-none ${RING[state] ?? 'ring-1 ring-hairline-strong'} shadow-card ${reduceMotion() ? '' : 'animate-[t-rise_140ms_ease-out]'} motion-reduce:animate-none`;
   const help = card.helper ?? KIND_HELPER[card.kind];
 
-  const live = (
+  const live = onAnnounce ? null : (
     <p className="sr-only" aria-live="polite" role="status">
       {error || say}
     </p>
@@ -429,7 +472,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
 
   // A folded row: accepted, snoozed, never, or a Not now still inside its Undo time.
   const folded = (icon: Icon, tone: string, title: string, sub: string, action: React.ReactNode, data: string) => (
-    <article className={`${shell} flex items-center gap-3 px-4 py-3`} aria-labelledby={titleId} data-life-card={card.moment_id} data-life-state={data}>
+    <article ref={artRef} tabIndex={-1} className={`${shell(data)} flex items-center gap-3 px-4 py-3`} aria-labelledby={titleId} data-life-card={card.moment_id} data-life-state={data}>
       <Tile card={card} icon={icon} tone={tone} />
       <div className="min-w-0 flex-1">
         <h3 id={titleId} className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">
@@ -442,21 +485,18 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     </article>
   );
 
-  if (pending) {
-    const never = pending.until === 'never_kind';
+  const short = card.title.replace(/ is ready$/, '');
+  if (hold) {
+    const undo = <UndoButton btnRef={undoRef} until={hold.at} sending={sending} onUndo={undoHold} />;
+    if (hold.kind === 'accept') return folded(Check, 'ok', `On it. ${short}`, acceptedCounts(card.after_yes), undo, 'accepted');
+    const never = hold.until === 'never_kind';
     const word = KIND_WORD[card.kind].toLowerCase();
     return folded(
       never ? BellOff : MoonStar,
       'accent',
-      never ? `I won’t prepare ${word}s anymore` : `${card.title.replace(/ is ready$/, '')} comes back ${pending.until === 'tomorrow' ? 'tomorrow' : 'next week'}`,
+      never ? `I won’t prepare ${word}s anymore` : `${short} comes back ${hold.until === 'tomorrow' ? 'tomorrow' : 'next week'}`,
       never ? 'Turn it back on in Settings, Life' : 'Nothing changes until then',
-      <UndoButton
-        until={pending.at}
-        onUndo={() => {
-          setPending(null);
-          setSay('Back on the list.');
-        }}
-      />,
+      undo,
       never ? 'never' : 'snoozed',
     );
   }
@@ -466,24 +506,14 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     return folded(never ? BellOff : MoonStar, 'accent', card.title, card.sub ?? '', null, card.state);
   }
 
-  if (card.state === 'accepted' || (acceptedAt !== null && card.state !== 'done')) {
-    const undoable = (card.receipts ?? []).some((r) => r.undo === 'undoable');
-    return folded(
-      Check,
-      'ok',
-      card.state === 'accepted' ? card.title : `On it. ${card.title}`,
-      acceptedCounts(card.after_yes),
-      acceptedAt !== null && undoable ? <UndoButton until={acceptedAt} disabled={busy} onUndo={() => undoAll(card.receipts)} /> : null,
-      'accepted',
-    );
-  }
+  if (card.state === 'accepted') return folded(Check, 'ok', card.title, acceptedCounts(card.after_yes), null, 'accepted');
 
-  const header = (opts: { pill?: React.ReactNode; sub?: React.ReactNode; chip?: boolean; tile?: React.ReactNode }) => (
+  const header = (opts: { pill?: React.ReactNode; sub?: React.ReactNode; chip?: boolean; tile?: React.ReactNode; title?: string }) => (
     <div className="flex items-start gap-3">
       {opts.tile ?? <Tile card={card} />}
       <div className="min-w-0 flex-1">
         <h3 id={titleId} className="text-body font-semibold text-ink [overflow-wrap:anywhere]">
-          {card.title}
+          {opts.title ?? card.title}
         </h3>
         {opts.sub}
         {opts.pill && <div className="mt-1">{opts.pill}</div>}
@@ -493,7 +523,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   );
 
   const article = (state: string, body: React.ReactNode, extra: Partial<React.HTMLAttributes<HTMLElement>> = {}) => (
-    <article className={`${shell} ${pad}`} aria-labelledby={titleId} data-life-card={card.moment_id} data-life-state={state} {...extra}>
+    <article ref={artRef} tabIndex={-1} className={`${shell(state)} ${pad}`} aria-labelledby={titleId} data-life-card={card.moment_id} data-life-state={state} {...extra}>
       {body}
       {errLine}
       {live}
@@ -612,7 +642,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
                 <li key={r.receipt_id} className={`flex min-h-9 items-center gap-2.5 px-2 text-ui odd:bg-sunken ${r.undo === 'undone' ? 'text-muted line-through' : 'text-ink2'}`}>
                   <I size={16} aria-hidden="true" className="shrink-0 text-ok" />
                   <span className="min-w-0 flex-1 truncate">{r.summary}</span>
-                  {r.undo !== 'undone' && <ReceiptAction r={r} onSee={() => setSheet('steps')} say={setSay} />}
+                  {r.undo !== 'undone' && <ReceiptAction r={r} onSee={() => setSheet('steps')} say={announce} />}
                 </li>
               );
             })}
@@ -642,7 +672,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     return article(
       'uncertain',
       <>
-        {header({ chip: false, pill: <span className="kw-chip kw-chip-warn">Not sure</span> })}
+        {header({ chip: false, pill: <span className="kw-chip kw-chip-warn"><CircleHelp size={12} aria-hidden="true" />Not sure</span> })}
         {quotes.length > 0 && (
           <div className="mt-3 flex flex-col gap-2">
             {quotes.map((q, i) => (
@@ -683,7 +713,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
         () => {
           setWords('');
           setMode('view');
-          setSay('Got it. I’ll show you before anything happens.');
+          announce('Got it. I’ll show you before anything happens.');
         },
       );
     };
@@ -720,7 +750,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     return article(
       'needs-you',
       <>
-        {header({ pill: <span className="kw-chip kw-chip-warn">Needs you</span> })}
+        {header({ pill: <span className="kw-chip kw-chip-warn"><Hand size={12} aria-hidden="true" />Needs you</span> })}
         {card.summary && <p className="mt-3 text-ui text-ink2">{card.summary}</p>}
         {mode === 'change'
           ? tellField()
@@ -752,7 +782,12 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   const afterYes = (
     <p className="mt-3 text-meta text-muted">
       After your yes: {ay.what}. {ay.safe}{' '}
-      <button type="button" aria-haspopup="dialog" className="kw-focus rounded-sm font-medium text-accent-ink underline underline-offset-2" onClick={() => setSheet('steps')}>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        className="kw-focus relative rounded-sm font-medium text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden"
+        onClick={() => setSheet('steps')}
+      >
         See every step
       </button>
     </p>
@@ -780,7 +815,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     return article(
       'change',
       <>
-        {header({ chip: false, sub: <p className="mt-0.5 text-meta text-muted">Changing</p> })}
+        {header({ chip: false, title: short, sub: <p className="mt-0.5 text-meta text-muted">Changing</p> })}
         <ul className="mt-3 flex flex-col" aria-label="Lines to keep">
           {lines.map((l) => {
             const bits = lineBits(l)!;
@@ -824,7 +859,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
                   },
                 );
               else setMode('view');
-              setSay(draftOut.size ? `${draftOut.size} left out.` : 'Changes saved.');
+              announce(draftOut.size ? `${draftOut.size} left out.` : 'Changes saved.');
             }}
           >
             Save changes
@@ -867,7 +902,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
           <button
             key="c"
             type="button"
-            className="kw-button kw-button-quiet w-full sm:w-auto"
+            className="kw-button kw-button-quiet kw-button-edge w-full sm:w-auto"
             disabled={busy}
             onClick={() => {
               setDraftOut(new Set(leftOut));
