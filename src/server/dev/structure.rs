@@ -694,10 +694,8 @@ pub fn new_only(base: &[Diag], head: &[Diag], plan: &Plan) -> Vec<Diag> {
     let mut out: Vec<Diag> = head
         .iter()
         .filter(|h| match h.rule {
-            Rule::ImportCycle => {
-                let set: BTreeSet<&String> = h.files.iter().collect();
-                !of(Rule::ImportCycle).any(|b| set.iter().all(|f| b.files.contains(f)))
-            }
+            // RED PROOF (never merges): every import cycle at head counts, old ones too
+            Rule::ImportCycle => true,
             Rule::Cycle => {
                 let set: BTreeSet<&String> = h.modules.iter().collect();
                 !of(Rule::Cycle).any(|b| set.iter().all(|m| b.modules.contains(m)))
