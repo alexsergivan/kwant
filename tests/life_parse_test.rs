@@ -325,3 +325,28 @@ fn vcard_bday_forms() {
     assert!(b.truncated);
     assert!(b.cards.len() <= vcard::MAX_CARDS);
 }
+
+#[test]
+fn multibyte_titles_and_birthdays_never_panic() {
+    // QA wave 1 (Rigel): "İ" lowercases to 3 bytes, which used to put the slice off a char
+    // boundary in birthday_name; a BDAY with multi-byte letters used to pass the 8-byte check.
+    let (from, to) = window();
+    let title = format!("{} hat Geburtstag", "İ".repeat(20));
+    let cal = format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u1\r\nDTSTART;VALUE=DATE:20270414\r\nRRULE:FREQ=YEARLY\r\nSUMMARY:{title}\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:u2\r\nDTSTART;VALUE=DATE:20270415\r\nRRULE:FREQ=YEARLY\r\nSUMMARY:Öžİİİ's birthday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    );
+    let f = ics::parse(&cal, from, to, "UTC");
+    let one = by_uid(&f, "u1");
+    assert_eq!(one.len(), 1);
+    assert_eq!(ics::classify(one[0]), Some(ics::Candidate::Birthday { name: "İ".repeat(20) }));
+    let two = by_uid(&f, "u2");
+    assert_eq!(ics::classify(two[0]), Some(ics::Candidate::Birthday { name: "Öžİİİ".into() }));
+
+    let cards = vcard::parse(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:A\r\nBDAY:1ééé1\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nFN:B\r\nBDAY:１９８５１１０２\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nFN:C\r\nBDAY:19851102\r\nEND:VCARD\r\n",
+    );
+    assert_eq!(cards.cards.len(), 3);
+    assert_eq!(cards.cards[0].bday, None);
+    assert_eq!(cards.cards[1].bday, None, "full-width digits are not a date");
+    assert_eq!(cards.cards[2].bday, Some(vcard::Bday { year: Some(1985), month: 11, day: 2 }));
+}

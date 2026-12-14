@@ -748,7 +748,9 @@ pub fn classify(e: &Event) -> Option<Candidate> {
 /// "Mara's birthday", "Mara’s Birthday", "Geburtstag Mara", "Geburtstag von Mara", "Mara hat
 /// Geburtstag", "Birthday: Mara".
 fn birthday_name(summary: &str) -> Option<String> {
-    let lower = summary.to_lowercase();
+    // ASCII-only lowercasing keeps byte offsets equal to `summary`'s, so the slices below stay
+    // on char boundaries (Unicode lowercasing changes lengths, e.g. "İ" → "i̇").
+    let lower = summary.to_ascii_lowercase();
     let clean = |s: &str| {
         let s = s.trim().trim_matches(|c: char| c == ':' || c == '-' || c == '🎂' || c.is_whitespace()).trim();
         (!s.is_empty() && s.chars().count() <= 80).then(|| s.to_string())

@@ -60,7 +60,7 @@ fn parse_bday(v: &str) -> Option<Bday> {
         Some(rest) => (None, rest.to_string()),
         None => {
             let digits: String = v.chars().filter(|c| *c != '-').collect();
-            if digits.len() != 8 {
+            if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             (Some(digits[..4].parse::<i32>().ok()?), digits[4..].to_string())
