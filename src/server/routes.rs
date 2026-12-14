@@ -4040,6 +4040,13 @@ async fn run_kwant_turn_inner(
         while next_attempt < attempts.len() {
             let i = next_attempt;
             next_attempt += 1;
+            // no-tools-unblocks: a rung the ladder added runs only once a rung refused this turn,
+            // never as the failover for a usage limit (main's contract: it fails at once, "out until")
+            if ladder_turn && !no_tools_ladder.reachable(i, no_tools_moved) {
+                continue;
+            }
+            // The next attempt this turn may still try after this one
+            let next_live = if ladder_turn { no_tools_ladder.next_reachable(i, no_tools_moved) } else { (i + 1 < attempts.len()).then_some(i + 1) };
             let profile = &attempts[i];
             // An account of another engine than the bot's own runs the tier of the bot's model,
             // not its model id (which no other engine knows)
@@ -4067,7 +4074,7 @@ async fn run_kwant_turn_inner(
             {
                 Ok(d) => d,
                 // The host's own CLI or key can't run it: try the next profile, else say why
-                Err(why) if i + 1 < attempts.len() => {
+                Err(why) if next_live.is_some() => {
                     tracing::info!(kwant = %target_kwant.id, reason = %why, "skipping an engine that can't run");
                     continue;
                 }
@@ -4445,7 +4452,7 @@ async fn run_kwant_turn_inner(
                 if let Some(engine) = host_engine {
                     state.engines.record_failure(engine, &failure);
                 }
-                let next = attempts.get(i + 1).and_then(|n| n.as_ref());
+                let next = next_live.and_then(|n| attempts[n].as_ref());
                 if let (Some(from), Some(_), false) = (profile, next, side_effects) {
                     // The line is shown once the next account knows its model (see `moved_from`)
                     moved_from = Some(MovedFrom {

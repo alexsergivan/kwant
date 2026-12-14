@@ -60,6 +60,24 @@ pub struct Ladder {
     pub held_from: usize,
     /// The bot's own rung was left out up front, as known to refuse.
     pub own_skipped: bool,
+    /// How many attempts (a prefix) come from the turn's usual plan. The rest are rungs the
+    /// ladder added; they are only for a turn whose engine refused to run with no tools, never
+    /// a failover for a usage limit or another failure (see [`Ladder::reachable`]).
+    pub from_plan: usize,
+}
+
+impl Ladder {
+    /// Whether attempt `i` may run: one from the usual plan always, a rung the ladder added only
+    /// once a rung refused this turn (`moved`). A usage-limited no-tools turn so keeps main's
+    /// outcome: it fails at once with the "out until" reason, nothing parked, one run.
+    pub fn reachable(&self, i: usize, moved: bool) -> bool {
+        i < self.from_plan || moved
+    }
+
+    /// The first attempt after `i` that may run (see [`Ladder::reachable`]).
+    pub fn next_reachable(&self, i: usize, moved: bool) -> Option<usize> {
+        (i + 1..self.attempts.len()).find(|&j| self.reachable(j, moved))
+    }
 }
 
 /// The ladder for a no-tools turn of a bot on `own`. `plan` is the turn's usual plan (the bot's
@@ -78,7 +96,9 @@ pub fn ladder(
     let mut attempts: Vec<Option<LlmProfile>> = Vec::new();
     let mut own_first: Option<Option<LlmProfile>> = None;
     let mut own_skipped = false;
-    for attempt in plan.into_iter().chain(wider) {
+    let plan_count = plan.len();
+    let mut from_plan = 0;
+    for (n, attempt) in plan.into_iter().chain(wider).enumerate() {
         let key = attempt.as_ref().map_or_else(|| "this machine".to_string(), |p| p.id.clone());
         if !seen.insert(key) {
             continue;
@@ -91,9 +111,11 @@ pub fn ladder(
             own_skipped |= rung == own_rung;
             continue;
         }
+        from_plan += usize::from(n < plan_count);
         attempts.push(attempt);
     }
     attempts.truncate(super::MAX_ATTEMPTS);
+    let from_plan = from_plan.min(attempts.len());
     let held_from = attempts.len();
     // L4 only when there is no other rung: every attempt left is the bot's own engine
     let other_rung = attempts.iter().any(|a| rung_of(a, own) != own_rung);
@@ -102,7 +124,7 @@ pub fn ladder(
             attempts.push(attempt);
         }
     }
-    Ladder { attempts, held_from, own_skipped }
+    Ladder { attempts, held_from, own_skipped, from_plan }
 }
 
 /// The next attempt to try after a rung refused: the first one from `from` whose rung isn't in
@@ -238,6 +260,28 @@ mod tests {
         let l = ladder(plan, wider, Some(Engine::Claude), &HashSet::new());
         assert_eq!(ids(&l), vec!["host", "claude-here", "codex-here"]);
         assert_eq!(l.held_from, l.attempts.len(), "L4 never while L3 has an engine");
+    }
+
+    /// A usage limit is not a refusal: the rungs the ladder added (L3, L4) stay closed until a
+    /// rung refuses, so a limited no-tools turn ends on its plan with the "out until" reason.
+    #[test]
+    fn added_rungs_open_only_after_a_refusal_never_for_a_usage_limit() {
+        let plan = vec![None];
+        let wider = vec![acct("anthropic-key", "claude", "api_key"), acct("codex-here", "codex", "system")];
+        let l = ladder(plan, wider, Some(Engine::Claude), &HashSet::new());
+        assert_eq!((ids(&l), l.from_plan), (vec!["host".to_string(), "anthropic-key".into(), "codex-here".into()], 1));
+        assert!(l.reachable(0, false));
+        assert!(!l.reachable(1, false) && !l.reachable(2, false), "no failover onto an added rung");
+        assert_eq!(l.next_reachable(0, false), None, "the host's limit ends the turn");
+        assert_eq!(l.next_reachable(0, true), Some(1), "after a refusal the ladder goes on");
+        // The held run (L4) is an added rung too
+        let l = ladder(vec![None], vec![], Some(Engine::Claude), &HashSet::new());
+        assert_eq!((l.from_plan, l.held_from, l.next_reachable(0, false)), (1, 1, None));
+        // Own rung skipped as known to refuse: nothing from the plan is left, everything added runs
+        let refusing = HashSet::from([Rung { family: Engine::Claude, cli: true }]);
+        let l = ladder(vec![None], vec![acct("codex-here", "codex", "system")], Some(Engine::Claude), &refusing);
+        assert_eq!((l.from_plan, l.own_skipped), (0, true));
+        assert!(l.reachable(0, l.own_skipped));
     }
 
     /// Acceptance 6: L4 only when L1–L3 are empty, and only for a checked CLI.
