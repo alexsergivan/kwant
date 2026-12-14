@@ -286,6 +286,7 @@ pub struct RoutineHook {
     /// SHA-256 of the secret, lowercase hex; `None` when its webhook is off.
     pub secret_sha256: Option<String>,
     pub enabled: bool,
+    /// Its space is archived or moved to another kwant (or held for a move job): no call starts it.
     pub space_archived: bool,
 }
 
@@ -1301,13 +1302,15 @@ impl Database {
         Ok(())
     }
 
-    /// cb2b: the enabled mail routines of a space that isn't archived, oldest first. Only these
-    /// make the bot mailbox read new mail for routines.
+    /// cb2b: the enabled mail routines of a space that isn't archived or moved to another kwant
+    /// (or held for a move job), oldest first. Only these make the bot mailbox read new mail for
+    /// routines.
     pub async fn mail_routines(&self, space: &str) -> Result<Vec<RoutineRow>, DbError> {
         Ok(sqlx::query_as::<_, RoutineRow>(&format!(
             "{ROUTINE_SELECT} WHERE r.space_id = ? AND r.enabled = 1 AND r.mail_since IS NOT NULL \
              AND (CASE WHEN json_valid(r.schedule) THEN json_extract(r.schedule, '$.type') END) = 'mail' \
-             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY r.created_at, r.rowid",
+             AND r.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) \
+             ORDER BY r.created_at, r.rowid",
         ))
         .bind(space)
         .fetch_all(&self.pool)
@@ -1329,7 +1332,8 @@ impl Database {
     pub async fn routine_hook(&self, id: &str) -> Result<Option<RoutineHook>, DbError> {
         let row: Option<(Option<String>, bool, bool)> = sqlx::query_as(
             "SELECT r.webhook_sha256, r.enabled, \
-             r.space_id IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) FROM routines r WHERE r.id = ?",
+             r.space_id IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL OR moved_to IS NOT NULL) \
+             FROM routines r WHERE r.id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)

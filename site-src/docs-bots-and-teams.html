@@ -32,6 +32,9 @@ card_art: avatar:tech_lead
   <li><strong>Avatar:</strong> pick a pixel avatar style. The one you choose always wins over hints in the bot's name.</li>
 </ul>
 
+<h3 id="prompt-mode">Lean prompt</h3>
+<p>Every bot also carries kwant's own guidance in its system prompt: how to work, how to show results, which tools to reach for. A bot set to <strong>lean</strong> (<code>prompt_mode: "lean"</code>; the default is <code>"standard"</code>) keeps only its persona, soul, notes and lessons, its teammates, and kwant's safety and honesty rules (approvals, keeping secrets, what you see), so a small or local model gets a much shorter prompt. On an API engine it also gets only a few tools up front and finds the rest when it needs them. Lean never changes what a bot is allowed to do. It moves with the bot in exports, imports and space moves.</p>
+
 <h3 id="good-for">Good for and Not for</h3>
 <p>Both are on the New kwant bot form and in the bot's settings. <strong>Good for</strong> says what to send the bot, such as <em>refunds</em> or <em>competitor pricing</em>. <strong>Not for</strong> says what never to send it. Channels read both when they <a href="#routing">pick who answers</a>.</p>
 <ul>

@@ -40,6 +40,41 @@
 .group:focus-visible .kw-gap-grip,
 .kw-gap-grip[data-drag] { background: var(--kw-accent); }
 
+/* pane-corners (Oleks, Dec 14: "rounded only in bottom"). The sidebar and the docked or enlarged Panel can't clip their
+   content: their resize handles sit inside them but out in the gap, and some menus open inside them. So a strip with
+   its own fill (This Mac, a header, a footer) painted square over the curve. Instead, a mask paints the canvas over
+   just the four corner wedges outside the curve: a spread shadow around a rounded box, clipped to the pane's own
+   box. It takes no clicks, sits under the pane's menus (z 50+) and never covers the gap, so the handles and the
+   pane's shadow are unchanged. Phones have radius 0, so there is no wedge. */
+.kw-pane-side::after,
+.kw-pane::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  border-radius: inherit;
+  box-shadow: 0 0 0 calc(var(--kw-shell-radius) + 2px) var(--kw-shell-canvas);
+  clip-path: inset(0);
+  pointer-events: none;
+}
+/* Dark: the canvas spread covered the 1 px shell ring (--kw-sh-shell) inside each curve; redraw it under the mask so
+   the sidebar and Panel outlines match the chat sheet corner by corner (Mira's check at #2099). */
+[data-theme="dark"] .kw-pane-side::after,
+[data-theme="dark"] .kw-pane::after {
+  box-shadow: 0 0 0 1px rgb(var(--kw-hairline-rgb) / 0.06), 0 0 0 calc(var(--kw-shell-radius) + 2px) var(--kw-shell-canvas);
+}
+/* Dev mode: with a chat open, main#main-pane is only the row the chat sheet and the Panel sit in. Its square fill and
+   grid showed at every corner and in the gap; the grid now draws inside the rounded chat sheet (modern.css). */
+.kw-blueprint:has(> .kw-chat-panes) { background-color: transparent; }
+.kw-blueprint:has(> .kw-chat-panes)::before { content: none; }
+.kw-blueprint > .kw-chat-panes > .kw-main-sheet { isolation: isolate; }
+/* Mira's design check A and B (direction.md rule 1: the sidebar is one surface). In the docked sidebar the This Mac
+   row and the accounts line drop their own fill, so no lighter band shows at its top or bottom; both keep their
+   hairline. The phone and the drawer keep theirs. The footer is matched by its classes, so Sidebar.tsx stays untouched
+   (#1728 edits that line and adds a second footer with the same tint, which this covers too). */
+.kw-pane-side .kw-place-row,
+.kw-pane-side .border-t.bg-surface-rail\/60 { background-color: transparent; }
+
 /* new-look-layers 1b (direction.md "1024 px and 390 px behaviour", rule 14). From 768 to 1279 the sidebar can fold;
    Show sidebar then opens it as a drawer over main: 248 wide, inset by the gap at top, left and bottom, radius 16,
    --kw-sh-float, no scrim, and always solid --kw-panel (no blur in either blur setting). */
@@ -118,3 +153,68 @@
 /* light-rail: on a light surface a space glyph lifted toward white fails (1.2 to 1.8:1), so in light a SpaceTile's
    glyph is its colour mixed 60 % with ink instead (3.3 to 5.5:1). Dark keeps 65 % + white (SpaceGlyph's fallbacks). */
 [data-theme="light"] [data-space-tile] { --kw-space-glyph-keep: 60%; --kw-space-glyph-mix: var(--kw-ink); }
+
+/* new-look-layers 3: the rule between the sidebar's groups (Pinned / Channels / Bots), home-1440 `.ghr`. */
+.kw-ghr {
+  height: 1px;
+  margin: 0 10px;
+  background: var(--kw-hairline);
+}
+
+/* design-check-3 fix 2: the selected row's count reads ink2, not the muted grey */
+[aria-current='page'] [data-row-count] {
+  color: rgb(var(--kw-ink2-rgb));
+}
+
+/* new-look-layers 4 (direction.md rule 5, build-list row 4): the raised selection, one recipe for the sidebar rows, the
+   segmented switches (Panel tabs, Board / How tasks connect, Group, the phone board columns), the phone tab bar and the
+   Needs you tabs. Fill, highlight and --kw-sh-row live on ::before; only its opacity fades, over --kw-dur-select.
+   Nothing transitions background-color or box-shadow; hover is instant; reduce motion = no transition. No tinted fill.
+   Weight 600 + the accent-ink icon carry selection with shadows off and in forced colours. */
+.kw-raise {
+  position: relative;
+  isolation: isolate;
+}
+.kw-raise::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--kw-row-raised);
+  box-shadow: var(--kw-raised-highlight), var(--kw-sh-row);
+  opacity: 0;
+  transition: opacity var(--kw-dur-select) var(--kw-ease-out);
+}
+.kw-raise.kw-raise-on::before {
+  opacity: 1;
+}
+.kw-raise.kw-raise-on {
+  color: rgb(var(--kw-ink-rgb));
+  font-weight: 600;
+}
+.kw-raise.kw-raise-on .lucide {
+  color: rgb(var(--kw-accent-ink-rgb));
+}
+.kw-raise:not(.kw-raise-on):hover {
+  background-color: rgb(var(--kw-ink-rgb) / 0.05);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kw-raise::before {
+    transition: none;
+  }
+}
+:root[data-motion='reduce'] .kw-raise::before {
+  transition: none;
+}
+@media (forced-colors: active) {
+  /* the focus ring wins on a focused selected row (Rigel F1) */
+  .kw-raise.kw-raise-on:not(:focus-visible) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* new-look-layers 4: the segmented well the raised segment sits in (kit .seg: sunken, radius 12, padding 3, gap 2) */
+.kw-seg{padding:3px;gap:2px;border-radius:12px;background:rgb(var(--kw-sunken-rgb))}

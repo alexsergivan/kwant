@@ -98,11 +98,11 @@ test('no row on a phone has the selected style, even for the open chat', () => {
   for (const [selectedId, isChannel] of [['c1', true], ['de', false], ['t1', true]]) {
     for (const section of ['chats', 'bots']) {
       const html = render({ phone: true, section, selectedId, isChannel, selectedTeamId: selectedId === 't1' ? 't1' : null, needsYouRows: rows() });
-      assert.doesNotMatch(html, /bg-accent-soft|bg-zinc-800 text-zinc-100 shadow-sm/, `${section} ${selectedId}`);
+      assert.doesNotMatch(html, /\bkw-raise-on\b|bg-accent-soft|bg-zinc-800 text-zinc-100 shadow-sm/, `${section} ${selectedId}`);
     }
   }
   // Desktop still shows where you are
-  assert.match(render({ selectedId: 'de', isChannel: false }), /bg-accent-soft/);
+  assert.match(render({ selectedId: 'de', isChannel: false }), /\bkw-raise-on\b/);
 });
 
 test('phone Bots tab: every row has exactly one ⋯ (44×44, 16 px icon) and no pencil', () => {
