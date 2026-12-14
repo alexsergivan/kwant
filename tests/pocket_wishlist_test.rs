@@ -14,7 +14,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::Database,
-    pocket::{self, guest, listener, wishlist},
+    pocket::{self, guest, listener},
     router::LayaRouter,
     server::{
         auth::{ApiToken, Require},
@@ -27,6 +27,15 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tempfile::{tempdir, TempDir};
 use tower::ServiceExt;
+
+/// What the kit stores for a claim: the first 12 bytes of sha256(token), as hex. Worked out here on
+/// its own (not imported), so this file also builds on main for the red proof.
+fn claim_key(token: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, token.as_bytes()).as_ref()[..12]
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
 
 const TOKEN: &str = "test-api-token-0123456789";
 const LOCAL: &str = "127.0.0.1:50000";
@@ -363,7 +372,7 @@ async fn the_host_view_holds_no_claim_info() {
     .unwrap();
     assert_eq!(
         stored["claims"]["pasta"]["key"],
-        json!(wishlist::claim_key(TA)),
+        json!(claim_key(TA)),
         "{stored}"
     );
     for id in [&a_id, &b_id, &c_id] {
@@ -380,9 +389,9 @@ async fn the_host_view_holds_no_claim_info() {
         TA,
         TB,
         TC,
-        &wishlist::claim_key(TA),
-        &wishlist::claim_key(TB),
-        &wishlist::claim_key(TC),
+        &claim_key(TA),
+        &claim_key(TB),
+        &claim_key(TC),
         "chipping",
         "\"claimed\"",
         "guest_note",
@@ -428,8 +437,8 @@ async fn the_host_view_holds_no_claim_info() {
     for secret in [
         TA,
         TC,
-        &wishlist::claim_key(TA),
-        &wishlist::claim_key(TC),
+        &claim_key(TA),
+        &claim_key(TC),
         a_id.as_str(),
         c_id.as_str(),
         "Ana",
@@ -474,7 +483,7 @@ async fn show_claimed_to_owner_shows_flags_only() {
     let text = seen.to_string();
     for secret in [
         TA,
-        &wishlist::claim_key(TA),
+        &claim_key(TA),
         "Ben and I",
         "Ana",
         "guest_note",
