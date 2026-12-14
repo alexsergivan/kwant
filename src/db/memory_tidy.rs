@@ -182,6 +182,17 @@ pub enum UndoError {
     Db(String),
 }
 
+impl UndoError {
+    /// The note the refusal is about, so the person's card can point at it: the note that changed
+    /// or went after the tidy, or the removed note whose id is in use again.
+    pub fn note_id(&self) -> Option<&str> {
+        match self {
+            UndoError::ChangedSince { id, .. } | UndoError::IdTaken(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 impl From<sqlx::Error> for UndoError {
     fn from(e: sqlx::Error) -> Self {
         UndoError::Db(e.to_string())
@@ -915,5 +926,17 @@ mod tests {
     fn a_reason_is_one_short_line() {
         assert_eq!(clean_why(" two\nlines\t"), "two lines");
         assert_eq!(clean_why(&"x".repeat(500)).chars().count(), WHY_CHARS);
+    }
+
+    #[test]
+    fn an_undo_refusal_names_its_note_only_when_it_is_about_one() {
+        let changed = UndoError::ChangedSince { id: "mem_a".into(), text: "t".into(), removed: false };
+        let removed = UndoError::ChangedSince { id: "mem_b".into(), text: "t".into(), removed: true };
+        assert_eq!(changed.note_id(), Some("mem_a"));
+        assert_eq!(removed.note_id(), Some("mem_b"));
+        assert_eq!(UndoError::IdTaken("mem_c".into()).note_id(), Some("mem_c"));
+        for none in [UndoError::NotFound, UndoError::NotApplied("undone".into()), UndoError::TooMany { now: 99, back: 2 }, UndoError::Db("x".into())] {
+            assert_eq!(none.note_id(), None, "{none:?}");
+        }
     }
 }
