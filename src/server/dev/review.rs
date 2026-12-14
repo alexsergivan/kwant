@@ -105,7 +105,7 @@ pub const DIDNT_FINISH: &str = "The reviewer's turn didn't finish, so the review
 /// CLI that can hold its tools down), with the one permanent fix. One line, no " (", so the
 /// review row's short reason is all of it.
 pub const COULDNT_RUN: &str =
-    "Nothing here could run the review with its tools off. Sign in to Claude or Codex in Settings › Engines and reviews will run.";
+    "Nothing here could run the review with tools off. Sign in to Claude or Codex in Settings › This space › Apps & accounts, then run the checks again.";
 /// The card's `review_ran_on` when the review ran on another engine or with its tools held down:
 /// `{engine, held, line}`, `line` the one Details line (see [`crate::profiles::no_tools::ran_line`]).
 pub const RAN_ON_KEY: &str = "review_ran_on";
@@ -824,7 +824,7 @@ mod tests {
         let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok")], &f.author);
         for (ran, line) in [
             (Ran { engine: "Codex".into(), held: false }, "Iris's review ran on Codex (its own engine can't turn tools off)."),
-            (Ran { engine: "Claude".into(), held: true }, "Iris's review ran on Claude with its tools held off."),
+            (Ran { engine: "Claude".into(), held: true }, "Iris's review ran on Claude with every tool blocked."),
         ] {
             let asked = std::cell::RefCell::new(Vec::new());
             let mut inner = stubs(vec![("kw_demo_iris", vec![Ok(GOOD.into())])], &asked);
@@ -848,7 +848,8 @@ mod tests {
 
     #[test]
     fn couldnt_run_names_the_one_permanent_fix_in_one_line() {
-        assert!(COULDNT_RUN.contains("Settings › Engines"), "{COULDNT_RUN}");
+        assert!(COULDNT_RUN.contains("Settings › This space › Apps & accounts") && COULDNT_RUN.contains("run the checks again"), "{COULDNT_RUN}");
+        assert!(COULDNT_RUN.chars().count() <= 160, "the client cuts review_reason at 160: {COULDNT_RUN}");
         assert!(!COULDNT_RUN.contains(" (") && !COULDNT_RUN.contains('\n'), "{COULDNT_RUN}");
         // Never tells the person to ask about engines or tools, and no driver words
         for raw in ["CLI", "kwnt", "ask", "tools off\"", "can't review with tools off"] {

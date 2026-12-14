@@ -272,7 +272,7 @@ export const PP_REVIEW_COULDNT_RUN = {
     reviewer: { name: 'Builder', engine: 'grok', model: null },
     error: RAW_REVIEW_ERROR,
     review_failed: true,
-    review_reason: 'Nothing here could run the review with its tools off. Sign in to Claude or Codex in Settings › Engines and reviews will run.',
+    review_reason: 'Nothing here could run the review with tools off. Sign in to Claude or Codex in Settings › This space › Apps & accounts, then run the checks again.',
     review_tried: [
       { name: 'Iris', engine: 'claude', ran: false, why: 'its engine was busy past the time limit' },
       { name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" },

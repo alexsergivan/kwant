@@ -102,7 +102,7 @@ export interface PrepushCard {
   review_tried: ReviewTry[];
   /** Short plain reason the review couldn't run (A3), when the server sends one. */
   review_reason: string | null;
-  /** no-tools-unblocks: the review ran on another engine, or with its tools held off; `line` is the server's one Details line. */
+  /** no-tools-unblocks: the review ran on another engine, or with every tool blocked; `line` is the server's one Details line. */
   review_ran_on: ReviewRanOn | null;
   fresh_eyes: FreshEyes | null;
   error: string | null;
@@ -135,7 +135,7 @@ function pfinding(v: unknown): PrepushFinding | null {
 /** Where a review ran when its bot's own engine couldn't run it with tools off (no-tools-unblocks). */
 export interface ReviewRanOn {
   engine: string | null;
-  /** It ran on the bot's own engine with its tools held off, not on another engine. */
+  /** It ran on the bot's own engine with every tool blocked, not on another engine. */
   held: boolean;
   line: string;
 }

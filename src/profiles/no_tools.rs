@@ -149,23 +149,23 @@ pub struct Ran {
 }
 
 /// The one Details line for a no-tools turn that ran elsewhere: "Backend's review ran on Codex
-/// (its own engine can't turn tools off)", or "… ran on Claude with its tools held off".
+/// (its own engine can't turn tools off)", or "… ran on Claude with every tool blocked".
 pub fn ran_line(bot: &str, what: &str, ran: &Ran) -> String {
     if ran.held {
-        format!("{bot}'s {what} ran on {} with its tools held off.", ran.engine)
+        format!("{bot}'s {what} ran on {} with every tool blocked.", ran.engine)
     } else {
         format!("{bot}'s {what} ran on {} (its own engine can't turn tools off).", ran.engine)
     }
 }
 
-/// The gave-up text when no rung is left for a no-tools turn. It says "run with no tools", so
-/// callers read it as a refusal (see [`refused`]).
-pub fn nothing_left_line(bot: &str) -> String {
-    format!("⚠️ [{bot}] this turn must run with no tools, and no engine here could run it that way, so kwnt didn't run it")
-}
+/// The one permanent fix when no rung is left: an engine kwant can run with no tools.
+pub const NOTHING_LEFT_FIX: &str = "Sign in to Claude or Codex in Settings › This space › Apps & accounts, then try again.";
 
-/// The one permanent fix, under "couldn't run": an engine kwant can run with no tools.
-pub const NOTHING_LEFT_FIX: &str = "Sign in to Claude or Codex in Settings › Engines and these checks will run.";
+/// The gave-up text when no rung is left for a no-tools turn, ending with [`NOTHING_LEFT_FIX`].
+/// It says "run with no tools", so callers read it as a refusal (see [`refused`]).
+pub fn nothing_left_line(bot: &str) -> String {
+    format!("⚠️ [{bot}] This check must run with no tools, and nothing here could run it that way, so it didn't run. {NOTHING_LEFT_FIX}")
+}
 
 #[cfg(test)]
 mod tests {
@@ -199,6 +199,10 @@ mod tests {
         assert!(refused("this turn must run with no tools, but it was given MCP servers, so kwnt didn't run it"));
         assert!(refused("this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply"));
         assert!(refused(&nothing_left_line("Backend")));
+        // The gave-up line names the one fix and no program-internal words
+        let line = nothing_left_line("Backend");
+        assert!(line.ends_with(NOTHING_LEFT_FIX) && line.contains("must run with no tools"), "{line}");
+        assert!(!line.contains("kwnt") && !line.contains("Settings › Engines"), "{line}");
         assert!(!refused("the model provider refused the turn (quota)"));
     }
 
@@ -290,7 +294,7 @@ mod tests {
         let ran = Ran { engine: "Codex".into(), held: false };
         assert_eq!(ran_line("Backend", "review", &ran), "Backend's review ran on Codex (its own engine can't turn tools off).");
         let ran = Ran { engine: "Claude".into(), held: true };
-        assert_eq!(ran_line("Backend", "review", &ran), "Backend's review ran on Claude with its tools held off.");
+        assert_eq!(ran_line("Backend", "review", &ran), "Backend's review ran on Claude with every tool blocked.");
     }
 
     fn source(path: &str) -> String {

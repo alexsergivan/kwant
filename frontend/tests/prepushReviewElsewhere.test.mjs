@@ -166,8 +166,8 @@ test('no-tools-unblocks: a review that ran on another engine is a normal result 
   assert.doesNotMatch(text(host), /couldn.t run/i);
   assertClean(host, 'ran on another engine');
 
-  const held = card({ ...fx.PP_REVIEW_RAN_ON, card: { ...fx.PP_REVIEW_RAN_ON.card, review_ran_on: { engine: 'Claude', held: true, line: "Builder's review ran on Claude with its tools held off." } } });
-  assert.equal(m.rowWords(held.checks[4], held).quiet, "Builder's review ran on Claude with its tools held off");
+  const held = card({ ...fx.PP_REVIEW_RAN_ON, card: { ...fx.PP_REVIEW_RAN_ON.card, review_ran_on: { engine: 'Claude', held: true, line: "Builder's review ran on Claude with every tool blocked." } } });
+  assert.equal(m.rowWords(held.checks[4], held).quiet, "Builder's review ran on Claude with every tool blocked");
   // Driver text never reaches the row
   const raw = card({ ...fx.PP_REVIEW_RAN_ON, card: { ...fx.PP_REVIEW_RAN_ON.card, review_ran_on: { engine: 'Codex', line: 'execution failed: stderr' } } });
   assert.equal(raw.review_ran_on, null);
