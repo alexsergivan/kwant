@@ -82,6 +82,19 @@ test('the add row is page-only and its Enter fills New routine\'s Instructions (
   const f = ui.form({ kwants, channels: [], startInstructions: 'every Monday at 9 sum up the week', onCancel: noop, onSaved: noop });
   assert.match(f, />every Monday at 9 sum up the week<\/textarea>/);
   const src = read('src/components/RoutinesPanel.tsx');
-  assert.match(src, /openNew\(addText\.trim\(\) \|\| undefined\)/);
+  assert.match(src, /openNew\(addText\.trim\(\) \|\| undefined, 'add'\)/);
   assert.doesNotMatch(src, /routines\/draft/);
+});
+
+test('round 2: New routine never reuses old add-row words; the add row has a 2 px focus ring; focus goes back to where New routine opened', () => {
+  const src = read('src/components/RoutinesPanel.tsx');
+  // Rigel D1: both New routine buttons go through openNew(), which resets the seed; Save clears it too.
+  assert.doesNotMatch(src, /setEditing\('new'\)\}/);
+  assert.equal((src.match(/onClick=\{\(\) => openNew\(\)\}/g) || []).length, 2);
+  assert.match(src, /const openNew = [\s\S]{0,300}setAddSeed\(text \? \{ text, n: Date\.now\(\) \} : null\);/);
+  assert.match(src, /const saved = \(\) => \{[\s\S]{0,120}setAddSeed\(null\);/);
+  // Mira fix 1: the ring shows only while the input has keyboard focus (layers.css:138).
+  assert.match(src, /has-\[input:focus-visible\]:outline-2 has-\[input:focus-visible\]:outline-offset-1 has-\[input:focus-visible\]:outline-sky-500/);
+  // Rigel N2: a form opened from the add row gives focus back to its input.
+  assert.match(src, /newFrom\.current === 'add' \? '\[data-routine-add-row\] input'/);
 });
