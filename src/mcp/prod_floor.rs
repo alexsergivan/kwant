@@ -786,7 +786,8 @@ impl Workdir {
 /// Whether `text` moves the working folder in a way [`Workdir`] doesn't follow, or runs a command
 /// it can't read (Rigel's S1 on #2150): `builtin cd`, `popd`, `source`/`.` (a script can `cd`),
 /// `chroot`, `env -C`, `sudo -D`/`--chdir`, or a command word from a variable or a substitution
-/// (`$L -s …`, `$(echo ln) …`). Then no folder counts as scratch.
+/// (`$L -s …`, `$(echo ln) …`), or one spelled with a quote, a backslash or a `$` inside it
+/// (Rigel's S2: `c"d"`, `c\d`, `cd$IFS/srv`). Then no folder counts as scratch.
 fn moves_elsewhere(text: &str) -> bool {
     if text.contains('`') || text.contains("$(") {
         return true;
@@ -795,10 +796,12 @@ fn moves_elsewhere(text: &str) -> bool {
         let words: Vec<&str> = seg.split_whitespace().skip_while(|w| is_assignment(w)).collect();
         let Some(first) = words.first() else { return false };
         let first = first.trim_start_matches('\\');
+        if first.contains(['"', '\'', '\\', '$']) {
+            return true;
+        }
         let first = first.rsplit('/').next().unwrap_or(first);
         let chdir_flag = |w: &&str| matches!(*w, "-C" | "-D" | "--chdir") || w.starts_with("--chdir=") || w.starts_with("-C") || w.starts_with("-D");
-        first.starts_with('$')
-            || matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
+        matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
             || (matches!(first, "env" | "sudo" | "doas") && words.iter().skip(1).any(chdir_flag))
     })
 }
@@ -2095,6 +2098,12 @@ mod tests {
             "pushd /srv/app/data && cd /tmp/x && popd && rm -rf *",
             "L=ln; cd /tmp/x && $L -s /srv/app/data d && cd ./d && rm -rf *",
             "cd /tmp/x && $(echo ln) -s /srv/app/data d && cd ./d && rm -rf *",
+            // Rigel's S2 on #2150: `cd` spelled so it isn't read as one
+            "cd /tmp/x && c\"d\" /srv/app/data && rm -rf *",
+            "cd /tmp/x && c\\d /srv/app/data && rm -rf *",
+            "cd /tmp/x && cd$IFS/srv/app/data && rm -rf *",
+            "cd /tmp/x && cd${IFS}/srv/app/data && rm -rf *",
+            "cd /tmp/x && 'cd' /srv/app/data && rm -rf *",
         ] {
             assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
         }
