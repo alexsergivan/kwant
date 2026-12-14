@@ -228,6 +228,7 @@ import { NeedsYouPill } from './components/NeedsYouPill';
 import { DevModeError, devApi, devStore, devTeamRefs } from './devMode';
 import { GitHubConnectHost, connectedToast, openGitHubConnect } from './components/GitHubConnect';
 import { HomeAssistantHost, openHomeAssistant } from './components/HomeAssistantSheet';
+import { SideToggleContext } from './components/PageHeader';
 import { RoutinesPage } from './components/RoutinesPage';
 import { PocketAppsPage, PocketGallerySheet, loadPocketSettings, usePocketSettings } from './components/PocketGallery';
 import { galleryKits, kitsTeaser } from './pocketGallery';
@@ -5543,6 +5544,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const away = (
     <InboxNew
+      titled
       onOpen={openAwayItem}
       onCounts={setAwayCount}
       extraNeeds={stripsWaiting}
@@ -6014,6 +6016,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // new-look-layers 1a: a chat brings its own sheet (ChatView); any other view gets the page sheet below.
   const chatShown = mainPane === chat;
+  // new-look-layers 5: the pages whose PageHeader holds Show sidebar in its lead slot.
+  const titledPage = mainPane === routinesPage || mainPane === missionsPage || mainPane === devDeskPage || mainPane === jarPage || mainPane === inbox;
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
     { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
@@ -6171,9 +6175,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               ) : (
                 <>
                   <div className="relative flex-1 min-h-0 flex">
-                    {/* 1b: a page's Show sidebar sits in its own 40 px strip, so it never covers the page's title */}
-                    {sideToggle && <div className="shrink-0 w-10 flex justify-end pt-3">{sideToggle}</div>}
-                    {mainPane}
+                    {/* new-look-layers 5: a page with a PageHeader puts Show sidebar first in its title row; only the
+                        pages without one (Pocket apps, Parallel, setup) keep 1b's 40 px strip. */}
+                    {sideToggle && !titledPage && <div className="shrink-0 w-10 flex justify-end pt-3">{sideToggle}</div>}
+                    <SideToggleContext.Provider value={titledPage ? sideToggle : null}>{mainPane}</SideToggleContext.Provider>
                   </div>
                   {pageStatusBar}
                 </>

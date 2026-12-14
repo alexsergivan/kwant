@@ -1016,6 +1016,8 @@ export function servedTarget(item: InboxItem): MessageTarget | null {
 // ---------- Page ----------
 
 export interface InboxNewProps {
+  /** new-look-layers 5: InboxPage's PageHeader holds the title and Refresh, so this header keeps only its count line. */
+  titled?: boolean;
   /** A non-review row: open its chat, as the old page did. */
   onOpen: (item: AwayItem) => void;
   /** Unseen counts for the badge fallback (older servers). */
@@ -1067,6 +1069,7 @@ function writeItemParam(id: string | null) {
 }
 
 export const InboxNew: React.FC<InboxNewProps> = ({
+  titled,
   onOpen,
   onCounts,
   extraNeeds = 0,
@@ -1311,7 +1314,12 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const empty = !!data && data.items.length === 0 && !showBatch && desk.length === 0 && older === 0;
   // R1: the one Needs you number, the same as the sidebar pill and the phone tab (`needsYouTotal`).
   const waitingTotal = inbox ? needsYouTotal(inbox, extraNeeds) : undefined;
-  const header = (
+  const headerLine = data ? (unreadLine(data, now, desk.length + extraNeeds, waitingTotal) ?? windowLabel(data.since, now)) : 'Everything that waits on you, in one place';
+  const header = titled ? (
+    <p className="shrink-0 px-4 py-2 border-b border-hairline text-meta text-zinc-400 truncate select-none" data-inbox-line>
+      {headerLine}
+    </p>
+  ) : (
     <div className={`h-16 shrink-0 border-b border-hairline ${onBack && !wide ? 'px-2' : 'px-4'} flex items-center justify-between gap-3 select-none`}>
       {onBack && !wide && (
         <button type="button" onClick={onBack} aria-label="Back to chats" className="kw-focus shrink-0 p-2 -ml-0.5 -mr-2 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800">
@@ -1322,7 +1330,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
       <div className="min-w-0 flex-1 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2">
         <Hand size={18} className="shrink-0 text-warn" aria-hidden="true" />
         <h2 className="text-title font-semibold text-zinc-100 truncate">Needs you</h2>
-        <p className="col-span-2 text-meta text-zinc-400 truncate mt-0.5">{data ? (unreadLine(data, now, desk.length + extraNeeds, waitingTotal) ?? windowLabel(data.since, now)) : 'Everything that waits on you, in one place'}</p>
+        <p className="col-span-2 text-meta text-zinc-400 truncate mt-0.5">{headerLine}</p>
       </div>
       <button
         type="button"

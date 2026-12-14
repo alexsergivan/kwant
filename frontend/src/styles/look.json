@@ -96,6 +96,8 @@
     "gap": 8,
     "radius": 20,
     "railRadius": 20,
+    "sheetPad": [32, 40, 0],
+    "phoneSheetPad": [20, 20, 0],
     "mid": {
       "gap": 6,
       "radius": 16,

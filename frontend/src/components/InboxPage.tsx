@@ -1,7 +1,9 @@
 // Inbox: one place for what came in while you were elsewhere. "Needs you" (was New) is one list of what waits on
 // you plus what finished while you were away; "Loose ends" is the Loose ends page, unchanged. Segmented tabs sit above.
 import React from 'react';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft, RefreshCw } from 'lucide-react';
+import { PageHeader } from './PageHeader';
+import { refreshInbox, useInbox } from '../inboxStore';
 import { buttonClass } from './Button';
 import type { InboxTab } from '../nav';
 import { playSfx } from '../audio/chiptune';
@@ -22,19 +24,31 @@ export const InboxPage: React.FC<{
   onBack?: () => void;
   newPage: React.ReactNode;
   loosePage: React.ReactNode;
-}> = ({ tab, onTab, count = 0, onBack, newPage, loosePage }) => (
+}> = ({ tab, onTab, count = 0, onBack, newPage, loosePage }) => {
+  const { loading } = useInbox();
+  return (
   <div className="flex-1 min-w-0 flex flex-col h-full bg-zinc-950 overflow-hidden" data-inbox>
-    <div className={`shrink-0 flex items-center gap-2 border-b border-hairline ${onBack ? 'px-2' : 'px-4'} sm:px-6 py-2 bg-surface-main select-none`}>
-      {onBack && (
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Back to chats"
-          className={`shrink-0 -ml-0.5 ${buttonClass({ variant: 'quiet', icon: true })}`}
-        >
-          <ChevronLeft size={18} />
-        </button>
-      )}
+    {/* new-look-layers 5: the shared sheet title; Refresh re-reads Needs you (Loose ends has its own) */}
+    <PageHeader
+      title="Needs you"
+      subtitle="Only you can decide these. Bots wait here, and only here."
+      lead={
+        onBack && (
+          <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 max-sm:w-11 max-sm:h-11 ${buttonClass({ variant: 'quiet', icon: true })}`}>
+            <ChevronLeft size={18} />
+          </button>
+        )
+      }
+      actions={
+        tab === 'new' && (
+          <button type="button" onClick={() => void refreshInbox()} disabled={loading} aria-label="Refresh" data-inbox-refresh className={`max-sm:w-11 max-sm:h-11 max-sm:!px-0 ${buttonClass({ variant: 'quiet', edge: true })}`}>
+            <RefreshCw size={14} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        )
+      }
+    />
+    <div className="shrink-0 flex items-center gap-2 border-b border-hairline px-5 md:px-10 pt-4 pb-2 select-none">
       <div role="tablist" aria-label="Needs you" className="kw-seg inline-flex items-center">
         {TABS.map((t) => {
           const on = t.id === tab;
@@ -81,4 +95,5 @@ export const InboxPage: React.FC<{
       {tab === 'loose' ? loosePage : newPage}
     </div>
   </div>
-);
+  );
+};

@@ -53,6 +53,7 @@
   --kw-shell-gap:8px;
   --kw-shell-radius:20px;
   --kw-rail-radius:20px;
+  --kw-sheet-pad:32px 40px 0;
   --kw-bot-face-ink:#1b1033;
   --kw-bot-yellow:#fdc934;
   --kw-bot-green:#3ccf6e;
@@ -395,7 +396,7 @@
 }
 /* new-look-layers 1a: 768 to 1279 floats tighter; under 768 the sheet is full bleed (no canvas, no radius). */
 @media (max-width:1279.98px){:root{--kw-shell-gap:6px;--kw-shell-radius:16px;--kw-rail-radius:16px}}
-@media (max-width:767.98px){:root{--kw-shell-gap:0px;--kw-shell-radius:0px}}
+@media (max-width:767.98px){:root{--kw-shell-gap:0px;--kw-shell-radius:0px;--kw-sheet-pad:20px 20px 0}}
 /* Text size: the root scale. rem sizes follow; px sizes follow once the calm pass (A2) moves them to the scale. */
 html[data-text-size="90"]{font-size:90%}
 html[data-text-size="115"]{font-size:115%}

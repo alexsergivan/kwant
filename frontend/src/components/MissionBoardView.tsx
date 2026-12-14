@@ -1,3 +1,4 @@
+import { PageHeader } from './PageHeader';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -2877,30 +2878,33 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
   const workingCards = shown.filter((t) => columnOfTask(t) === 'working').length;
   return (
     <div className="flex-1 flex flex-col h-full bg-zinc-950 overflow-hidden">
-      <div className={`h-14 shrink-0 border-b border-zinc-800/80 ${onBack ? 'px-2' : 'px-4'} sm:px-6 flex items-center justify-between gap-3 bg-zinc-900/30 backdrop-blur-sm select-none`}>
-        {onBack && (
-          <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 p-2 -ml-0.5 -mr-2 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
-            <ChevronLeft size={18} />
+      {/* new-look-layers 5: the shared sheet title (display 28, one subtitle, Refresh on the right) */}
+      <PageHeader
+        title="Mission board"
+        subtitle="Your team’s work, and the proof it’s done."
+        lead={
+          onBack && (
+            <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 grid h-11 w-11 place-items-center rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
+              <ChevronLeft size={18} />
+            </button>
+          )
+        }
+        actions={
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading || needsToken}
+            aria-label="Refresh"
+            className={`inline-flex items-center gap-1.5 min-h-9 max-sm:min-h-11 px-3 rounded-lg text-meta font-medium text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+            <span className="hidden sm:inline">Refresh</span>
           </button>
-        )}
-        <div className="min-w-0 flex-1">
-          <h2 className="text-ui font-semibold text-zinc-100 truncate">Mission board</h2>
-          <p className="text-meta text-zinc-400 truncate mt-0.5">Your team’s work, and proof it’s done</p>
-        </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={loading || needsToken}
-          aria-label="Refresh"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
-        >
-          <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
-      </div>
+        }
+      />
 
-      <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6" aria-busy={loading}>
-        <div className="max-w-[1500px] mx-auto flex flex-col gap-4 lg:block lg:space-y-4" data-board-page>
+      <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 pb-5 pt-6 md:px-10 md:pb-6" aria-busy={loading}>
+        <div className="max-w-[1500px] flex flex-col gap-4 lg:block lg:space-y-4" data-board-page>
           {needsToken && (
             <div role="alert" className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 flex flex-wrap items-center gap-2 text-meta text-warn">
               <span>Only you can change the board. Confirm it’s you to continue.</span>
