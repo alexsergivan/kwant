@@ -19,10 +19,10 @@ use kwnt::{
         spaces::SpaceId,
         Database,
     },
-    documents::reader::{ApiReader, CallError, CliReader, LetterReader, Page, Reply, TOO_LONG},
+    documents::reader::{ApiReader, CallError, CliReader, Page, Reply, TOO_LONG},
     life::{
         moments::SignalKind,
-        reader::{self, Ask, GenShape, LifeReader, ModelCall, ReadError, ReadOutput, ReadRequest, Started},
+        reader::{self, Ask, GenShape, ModelCall, ReadError, ReadOutput, ReadRequest, Started},
     },
     router::LayaRouter,
     server::AppState,
@@ -54,6 +54,7 @@ enum Mode {
     Unavailable,
 }
 
+#[derive(Clone)]
 struct Seen {
     key: String,
     body: Value,
@@ -313,12 +314,12 @@ async fn hosted_reader_goes_to_gateway() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].fields.len(), 4);
     assert_eq!(gw.calls(), 1);
-    let seen = gw.seen.lock().unwrap();
-    assert_eq!(seen[0].key, KAI_KEY);
-    assert_eq!(seen[0].body["model"], "kwant-ai/everyday");
-    assert_eq!(seen[0].body["max_tokens"], 1500);
-    assert!(seen[0].body.get("tools").is_none());
-    drop(seen);
+    // Clone what we check out of the lock so no guard is held across the await below
+    let first = gw.seen.lock().unwrap()[0].clone();
+    assert_eq!(first.key, KAI_KEY);
+    assert_eq!(first.body["model"], "kwant-ai/everyday");
+    assert_eq!(first.body["max_tokens"], 1500);
+    assert!(first.body.get("tools").is_none());
     // One usage row for the space's bot, with the gateway's cost
     let rows = e.state.db.recent_usage(&e.bot, 5).await.unwrap();
     assert_eq!(rows.len(), 1);
