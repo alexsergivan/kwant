@@ -7,8 +7,10 @@
 use super::spaces::SpaceId;
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
+use crate::life::moments::MomentKind;
 use serde::Serialize;
 use sqlx::FromRow;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether any space has Life on, so the life loop (S10) returns at once on a box without it.
@@ -35,6 +37,12 @@ pub struct LifeSettings {
     pub prep_bot: Option<String>,
     /// `None` while the space has never saved its Life settings.
     pub updated_at: Option<DateTime<Utc>>,
+    /// The person's birthday as "MM-DD" (no year is kept), for `birthday_mine` (§2, §13.3).
+    pub my_birthday: Option<String>,
+    /// What kwant prepares: every [`MomentKind`] by name, false once it is "never" (a
+    /// `life_kind_prefs.never` row, which a card's "Never prepare …" sets too).
+    #[sqlx(skip)]
+    pub kinds: BTreeMap<String, bool>,
 }
 
 impl Default for LifeSettings {
@@ -47,8 +55,14 @@ impl Default for LifeSettings {
             geo_on: true,
             prep_bot: None,
             updated_at: None,
+            my_birthday: None,
+            kinds: all_kinds_on(),
         }
     }
+}
+
+fn all_kinds_on() -> BTreeMap<String, bool> {
+    MomentKind::ALL.iter().map(|k| (k.as_str().to_string(), true)).collect()
 }
 
 pub const DEFAULT_QUIET_MAX: i64 = 3;
@@ -69,9 +83,20 @@ pub struct Forgot {
     pub secrets: u64,
 }
 
-const SETTINGS_COLS: &str = "on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at";
+const SETTINGS_COLS: &str = "on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at, my_birthday";
 
 impl Database {
+    /// `life_spaces.my_birthday` (S2), added to S1's table; add-only, older binaries ignore it.
+    pub(super) async fn migrate_life_switch(&self) -> Result<(), DbError> {
+        let has: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_info('life_spaces') WHERE name = 'my_birthday')")
+            .fetch_one(&self.pool)
+            .await?;
+        if !has {
+            sqlx::query("ALTER TABLE life_spaces ADD COLUMN my_birthday TEXT").execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
     /// False only when no space has Life on.
     pub fn any_life_on(&self) -> bool {
         self.life_on.on.load(Ordering::SeqCst)
@@ -89,22 +114,43 @@ impl Database {
             .bind(space.as_str())
             .fetch_optional(&self.pool)
             .await?;
-        Ok(row.unwrap_or_default())
+        let mut s = row.unwrap_or_default();
+        s.kinds = all_kinds_on();
+        let never: Vec<String> = sqlx::query_scalar("SELECT kind FROM life_kind_prefs WHERE space_id = ? AND never = 1")
+            .bind(space.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        for kind in never {
+            if let Some(on) = s.kinds.get_mut(&kind) {
+                *on = false;
+            }
+        }
+        Ok(s)
     }
 
     /// Saves the person's checked settings (the route checks them) and returns the saved row.
-    pub async fn set_life_settings(&self, space: &SpaceId, s: &LifeSettings) -> Result<LifeSettings, DbError> {
+    /// `kinds` are only the kinds the person changed: each one writes its `never` flag, so a
+    /// space keeps no `life_kind_prefs` row for a kind nobody touched.
+    pub async fn set_life_settings(&self, space: &SpaceId, s: &LifeSettings, kinds: &[(MomentKind, bool)]) -> Result<LifeSettings, DbError> {
         let _writes = self.life_on.writes.lock().await;
         if s.on {
             // Before the row, so the loop never misses a space that was just turned on
             self.life_on.on.store(true, Ordering::SeqCst);
         }
-        let done = sqlx::query(
-            "INSERT INTO life_spaces (id, space_id, on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+        let done = self.write_life_settings(space, s, kinds).await;
+        self.refresh_life_on().await;
+        done?;
+        self.life_settings(space).await
+    }
+
+    async fn write_life_settings(&self, space: &SpaceId, s: &LifeSettings, kinds: &[(MomentKind, bool)]) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO life_spaces (id, space_id, on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at, my_birthday) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(space_id) DO UPDATE SET on_ = excluded.on_, quiet_max = excluded.quiet_max, \
                quiet_from = excluded.quiet_from, quiet_to = excluded.quiet_to, geo_on = excluded.geo_on, \
-               prep_bot = excluded.prep_bot, updated_at = excluded.updated_at",
+               prep_bot = excluded.prep_bot, updated_at = excluded.updated_at, my_birthday = excluded.my_birthday",
         )
         .bind(format!("lfs_{}", uuid::Uuid::new_v4().simple()))
         .bind(space.as_str())
@@ -115,11 +161,23 @@ impl Database {
         .bind(s.geo_on)
         .bind(&s.prep_bot)
         .bind(Utc::now())
-        .execute(&self.pool)
-        .await;
-        self.refresh_life_on().await;
-        done?;
-        self.life_settings(space).await
+        .bind(&s.my_birthday)
+        .execute(&mut *tx)
+        .await?;
+        for (kind, on) in kinds {
+            sqlx::query(
+                "INSERT INTO life_kind_prefs (id, space_id, kind, never) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT(space_id, kind) DO UPDATE SET never = excluded.never",
+            )
+            .bind(format!("lpref_{}", uuid::Uuid::new_v4().simple()))
+            .bind(space.as_str())
+            .bind(kind.as_str())
+            .bind(!on)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// The ids of the space's Life sources: their secrets are in the vault under these names.

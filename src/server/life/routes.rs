@@ -1,10 +1,11 @@
 //! The per-space Life switch (S2, spec §9) and Today while it is off (§5.1).
 //!
 //! - `GET /api/spaces/:id/life` → [`LifeSettings`]; the defaults (off) for a space that never saved any.
-//! - `PUT /api/spaces/:id/life` `{on?, quiet_max?, quiet_from?, quiet_to?, geo_on?, prep_bot?}`: a
-//!   missing field keeps its value, `prep_bot: null` clears it. Checked before anything is saved
-//!   (400), an unknown field is refused (422). Answers the saved settings. Flipping `on` sends
-//!   `life {space_id, on}` on the space's event stream.
+//! - `PUT /api/spaces/:id/life` `{on?, quiet_max?, quiet_from?, quiet_to?, geo_on?, prep_bot?, kinds?,
+//!   my_birthday?}`: a missing field keeps its value, `prep_bot: null` clears it, `kinds` changes
+//!   only the kinds it names. Checked before anything is saved (400), an unknown field is refused
+//!   (422). Answers the saved settings. Flipping `on` sends `life {space_id, on}` on the space's
+//!   event stream; nothing else does.
 //! - `DELETE /api/spaces/:id/life/data` → `{forgot: {sources, signals, …, secrets}, on: false}`:
 //!   "Forget my Life data". The sources' vault secrets go first (423 while the vault is locked,
 //!   and then nothing is deleted), then every `life_*` row of the space, the switch's too.
@@ -16,6 +17,7 @@ use super::super::AppState;
 use crate::db::life_switch::{Forgot, LifeSettings, QUIET_MAX_LIMIT};
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
+use crate::life::moments::MomentKind;
 use crate::sandbox::credentials::{CredentialStore, StoreError};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -24,6 +26,7 @@ use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde::{Deserialize, Deserializer};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 const REFUSAL: &str = "only the person turns kwant Life on or off, reads it or forgets its data";
 /// A bot id is at most this long (they are uuids); anything longer is not one.
@@ -97,6 +100,12 @@ pub struct PutBody {
     pub geo_on: Option<bool>,
     #[serde(default, deserialize_with = "double_option")]
     pub prep_bot: Option<Option<String>>,
+    /// Only the kinds to change, by name: true prepares it, false is never.
+    #[serde(default)]
+    pub kinds: Option<BTreeMap<String, bool>>,
+    /// "MM-DD" or "YYYY-MM-DD" (the year is dropped); `null` or "" clears it.
+    #[serde(default, deserialize_with = "double_option")]
+    pub my_birthday: Option<Option<String>>,
 }
 
 /// "HH:MM", 00:00 to 23:59, exactly five characters.
@@ -109,8 +118,26 @@ pub fn valid_hhmm(s: &str) -> bool {
     h < 24 && m < 60
 }
 
-/// The settings the body asks for on top of `before`, or the 400 that says what is wrong.
-async fn checked(state: &AppState, space: &SpaceId, before: &LifeSettings, body: PutBody) -> Result<LifeSettings, Response> {
+/// A birthday as "MM-DD": from "MM-DD" (Feb 29 allowed) or a real "YYYY-MM-DD", whose year
+/// is dropped because nothing needs it.
+pub fn birthday_mm_dd(s: &str) -> Option<String> {
+    let (year, md) = match s.len() {
+        5 => (2000, s),
+        10 if s.as_bytes()[4] == b'-' => (s[..4].parse::<i32>().ok().filter(|y| *y >= 1)?, &s[5..]),
+        _ => return None,
+    };
+    let b = md.as_bytes();
+    if b.len() != 5 || b[2] != b'-' || ![b[0], b[1], b[3], b[4]].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let (m, d) = (md[..2].parse::<u32>().ok()?, md[3..].parse::<u32>().ok()?);
+    chrono::NaiveDate::from_ymd_opt(year, m, d)?;
+    Some(md.to_string())
+}
+
+/// The settings the body asks for on top of `before` and the kinds it changes, or the 400
+/// that says what is wrong.
+async fn checked(state: &AppState, space: &SpaceId, before: &LifeSettings, body: PutBody) -> Result<(LifeSettings, Vec<(MomentKind, bool)>), Response> {
     let bad = |code: &str, message: &str| Err(error(StatusCode::BAD_REQUEST, code, message));
     let mut s = before.clone();
     if let Some(on) = body.on {
@@ -149,7 +176,24 @@ async fn checked(state: &AppState, space: &SpaceId, before: &LifeSettings, body:
             }
         }
     }
-    Ok(s)
+    let mut kinds = Vec::new();
+    for (name, on) in body.kinds.unwrap_or_default() {
+        let Some(kind) = MomentKind::parse(&name) else {
+            return bad("unknown_kind", "that is not a kind of thing kwant prepares");
+        };
+        s.kinds.insert(name, on);
+        kinds.push((kind, on));
+    }
+    match body.my_birthday {
+        None => {}
+        Some(None) => s.my_birthday = None,
+        Some(Some(day)) if day.trim().is_empty() => s.my_birthday = None,
+        Some(Some(day)) => match birthday_mm_dd(day.trim()) {
+            Some(md) => s.my_birthday = Some(md),
+            None => return bad("bad_birthday", "a birthday is a date like 01-02 or 1990-01-02"),
+        },
+    }
+    Ok((s, kinds))
 }
 
 pub async fn put_settings(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, Json(body): Json<PutBody>) -> Response {
@@ -161,11 +205,11 @@ pub async fn put_settings(State(state): State<AppState>, headers: HeaderMap, Pat
         Ok(s) => s,
         Err(e) => return internal(e),
     };
-    let wanted = match checked(&state, &space, &before, body).await {
-        Ok(s) => s,
+    let (wanted, kinds) = match checked(&state, &space, &before, body).await {
+        Ok(w) => w,
         Err(r) => return r,
     };
-    let saved = match state.db.set_life_settings(&space, &wanted).await {
+    let saved = match state.db.set_life_settings(&space, &wanted, &kinds).await {
         Ok(s) => s,
         Err(e) => return internal(e),
     };
