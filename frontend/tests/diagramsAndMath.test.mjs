@@ -180,6 +180,29 @@ test('inline $..$ and display $$..$$ math render with KaTeX in a finished reply'
   }
 });
 
+test('display math is a named Tab stop like a code block: tabindex 0, role region, "Formula"; inline math is not', async () => {
+  const md = 'Inline $y^2$ stays in the sentence.\n\n$$\nx^2\n$$\n\nDone.';
+  const { el, done } = draw(h(MarkdownRenderer, { content: md }));
+  try {
+    await settle();
+    const display = el.querySelector('.katex-display');
+    assert.ok(display, 'display math rendered');
+    assert.equal(display.getAttribute('tabindex'), '0', 'a wide formula scrolls, so it is a Tab stop');
+    assert.equal(display.getAttribute('role'), 'region');
+    assert.equal(display.getAttribute('aria-label'), 'Formula');
+    const inline = el.querySelector('p .katex');
+    assert.ok(inline, 'inline math rendered');
+    assert.equal(inline.closest('[tabindex]'), null, 'inline math is not a Tab stop');
+    assert.equal(el.querySelectorAll('[role="region"]').length, 1, 'only the display formula is a region');
+  } finally {
+    done();
+  }
+  // Its focus ring is the code block's (sky-400, from the theme tokens), shown for the keyboard only.
+  const css = fs.readFileSync(new URL('../src/richMath.css', import.meta.url), 'utf8');
+  assert.match(css, /\.markdown-content \.katex-display:focus-visible\s*\{[^}]*outline:\s*2px solid rgb\(var\(--kw-sky-400\)\)/);
+  assert.match(css, /\.markdown-content \.katex-display:focus:not\(:focus-visible\)\s*\{[^}]*outline:\s*none/);
+});
+
 test('"$5 and $10" and "$5-$10" stay prices, not math', async () => {
   for (const md of ['It costs $5 and $10 with tax.', 'Plans run $5-$10 a month.', 'Pay $5, or $10 for two.']) {
     assert.equal(hasMath(md), false, md);

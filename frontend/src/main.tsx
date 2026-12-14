@@ -22,6 +22,7 @@ import './styles/telegram.css';
 import './styles/showOnce.css';
 import './styles/memoryTidy.css';
 import './styles/placeChip.css';
+import './styles/spaceMove.css';
 import './styles/gettingStarted.css';
 import './styles/dropLayer.css';
 import './styles/statusBar.css';
