@@ -38,6 +38,7 @@ pub mod toolkit;
 pub mod tunnel;
 pub mod wall;
 pub mod wall_pick;
+pub mod wishlist;
 pub mod words;
 
 use crate::config::Config;

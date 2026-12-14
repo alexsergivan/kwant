@@ -796,6 +796,7 @@ pub fn preview_line(kit: &str, spec: &Value, ended: bool) -> &'static str {
         super::desk::ID => "Open the front desk on your phone. No account needed.",
         super::queue::ID => "Take a number and wait anywhere. No account needed.",
         super::split::ID => "Split the trip costs. No account needed.",
+        super::wishlist::ID => "Pick a gift from the wishlist. No account needed.",
         super::kits::MADE_ID => "Open the app on your phone. No account needed.",
         _ => PREVIEW_LINE,
     }

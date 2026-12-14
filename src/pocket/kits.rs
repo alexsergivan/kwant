@@ -370,13 +370,14 @@ pub fn kit(id: &str) -> Option<&'static dyn Kit> {
         super::queue::ID => Some(&super::queue::Queue),
         super::split::ID => Some(&super::split::Split),
         MADE_ID => Some(&super::made::Made),
+        super::wishlist::ID if wishlist_allowed() => Some(&super::wishlist::Wishlist),
         _ => None,
     }
 }
 
 /// Every kit id this build can make a pocket with.
 pub fn kit_ids() -> Vec<&'static str> {
-    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, super::split::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
+    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, super::split::ID, super::wishlist::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
 }
 
 /// Every kit id but [`MADE_ID`] (pa12 L2): what `pocket_apps=on` turns on by itself and what
@@ -389,6 +390,13 @@ pub fn plain_kit_ids() -> Vec<&'static str> {
 /// [`plain_kit_ids`] kit but the core's `test` kit. A kit registered in [`kit`] joins by itself.
 pub fn ready_made_kits() -> Vec<&'static dyn Kit> {
     plain_kit_ids().into_iter().filter(|id| *id != "test").filter_map(kit).collect()
+}
+
+/// kwant Life S11: the wishlist kit is registered only with `KWNT_POCKET_WISHLIST=1` (its tests,
+/// QA) until its guest and host pages (F4) and Life's create path ship, so no bot offers a
+/// pocket app that has no page yet. F4 removes this gate.
+fn wishlist_allowed() -> bool {
+    std::env::var("KWNT_POCKET_WISHLIST").is_ok_and(|v| v.trim() == "1")
 }
 
 fn test_kit_allowed() -> bool {
