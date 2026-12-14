@@ -38,3 +38,10 @@ test('pane-corners: tokens only, and the block sits with the shell rules, before
   assert.ok(raw.indexOf('pane-corners') < raw.indexOf('.drawer-float {'));
   assert.doesNotMatch(css, /#[0-9a-f]{3,6}\b/i);
 });
+
+test('pane-corners: the docked sidebar is one surface, so This Mac and the accounts line drop their own fill (design check A, B)', () => {
+  assert.match(css, /\.kw-pane-side \.kw-place-row,\n\.kw-pane-side \.kw-side-foot \{ background-color: transparent; \}/);
+  assert.match(read('components/Sidebar.tsx'), /className="kw-side-foot p-3 border-t border-hairline /);
+  // the hairlines stay
+  assert.match(read('styles/placeChip.css'), /\.kw-place-row \{[^}]*border-bottom: 1px solid var\(--pc-line\);/);
+});
