@@ -131,7 +131,8 @@ impl ImapSource {
         connect(&self.cfg.host, self.cfg.port, self.cfg.security, self.cfg.accept_invalid_certs, &self.cfg.username, &self.password).await
     }
 
-    async fn read_all(&self, since: DateTime<Utc>) -> Result<Vec<RawMail>, String> {
+    /// Every mail since `since` in the folders it scans, newest first per folder, read-only.
+    pub async fn read_all(&self, since: DateTime<Utc>) -> Result<Vec<RawMail>, String> {
         let mut session = self.connect().await?;
         let (_, folders) = folders_to_scan(&mut session, &self.cfg.folders).await?;
         let mut out = Vec::new();

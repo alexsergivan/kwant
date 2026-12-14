@@ -80,6 +80,7 @@ pub mod frameworks;
 pub mod bot_email;
 pub mod life;
 pub mod life_reads;
+pub mod life_sources;
 pub mod memory_tidy;
 pub mod channel_reads;
 
@@ -395,6 +396,8 @@ impl Database {
         db.migrate_life().await?;
         // kwant Life's read log (the 10 background reads a day cap), add-only
         db.migrate_life_reads().await?;
+        // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
+        db.migrate_life_sources().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

@@ -8,4 +8,5 @@
 pub mod ics;
 pub mod moments;
 pub mod reader;
+pub mod sources;
 pub mod vcard;
