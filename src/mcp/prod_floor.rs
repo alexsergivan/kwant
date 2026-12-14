@@ -749,13 +749,12 @@ impl Workdir {
         }
         let path = if to.starts_with('/') {
             to.to_string()
-        } else if let Some(rest) = to.strip_prefix("./") {
+        } else {
+            let rest = to.strip_prefix("./")?;
             match self.cwd.as_deref() {
                 Some(base) if !base.is_empty() => format!("{base}/{rest}"),
                 _ => return None,
             }
-        } else {
-            return None;
         };
         let mut parts: Vec<&str> = Vec::new();
         for p in path.split('/') {
