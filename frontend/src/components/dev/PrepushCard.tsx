@@ -20,6 +20,7 @@ import {
   openFindings,
   settledAnswers,
   verdictWords,
+  whyLine,
   type PrepushAnswer,
   ELSEWHERE_HEAD,
   couldntRunWhy,
@@ -213,8 +214,7 @@ const Verdict: React.FC<{ a: PrepushAnswer }> = ({ a }) => {
       <span className={`${CHIP[v.tone]} px-1.5 py-0 text-meta leading-[16px]`}>{v.text}</span>
       {a.why && (
         <span className="min-w-0 [overflow-wrap:anywhere]">
-          {a.by ? `${a.by}: ` : ''}
-          {a.why}
+          {whyLine(a)}
         </span>
       )}
     </span>

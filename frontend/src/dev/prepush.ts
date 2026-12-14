@@ -397,6 +397,13 @@ export function checkOf(c: PrepushCard): string {
 /** P3's lead: "<bot> is fixing it · check 2 of 5". */
 export const fixingLine = (c: PrepushCard, bot: string): string => `${bot} is fixing it · ${checkOf(c)}`;
 
+/** The reviewer's why, named once: PR B's `why` already opens with the reviewer ("Rex didn't raise it again."). */
+export function whyLine(a: PrepushAnswer): string {
+  if (!a.why) return '';
+  if (!a.by || a.why.toLowerCase().startsWith(a.by.toLowerCase())) return a.why;
+  return `${a.by}: ${a.why}`;
+}
+
 /** What a reviewer verdict on an answer reads as. */
 export function verdictWords(a: PrepushAnswer): { tone: 'ok' | 'bad' | 'plain'; text: string } {
   if (a.verdict === 'cleared') return { tone: 'ok', text: 'Cleared' };
