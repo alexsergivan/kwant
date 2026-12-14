@@ -94,6 +94,8 @@ import { JAR_DROPPED, JAR_SEND_FAILED, ideaSendOutcome, useJarWobble, wobbleJar 
 import { Hand, HelpCircle, ListChecks, Loader2, MessageSquare, MoreHorizontal, PanelLeft, Pin, Search, Users } from 'lucide-react';
 import { NewMenu } from './components/NewMenu';
 import { PhoneMore, PhonePinned } from './components/PhoneTabs';
+import { TodayPage } from './components/life/TodayPage';
+import { lifeEventOf, lifeStore, useLifeOn } from './life/lifeStore';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction, grantOf } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
@@ -317,7 +319,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 
 // new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
 type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'today';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -677,7 +679,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const switchLogRef = useRef(createOutageLog());
   // What fills the main pane instead of a chat: the Inbox (New or Loose ends), the Mission board
   // or Parallel Universe. The Inbox's unseen count is the sidebar badge.
-  const [page, setPage] = useState<'chat' | 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket'>(() =>
+  const [page, setPage] = useState<'chat' | 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'today'>(() =>
     initialView?.kind === 'inbox' || initialView?.kind === 'board' || initialView?.kind === 'parallel' || initialView?.kind === 'dev' || initialView?.kind === 'jar' || initialView?.kind === 'pocket'
       ? initialView.kind
       : 'chat',
@@ -829,6 +831,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Dev mode (0.7): the open space's state, read by the switch, the hats and the grid.
   useEffect(() => devStore.setCurrent(space.id), [space.id]);
   const devOn = useDevModeOn(space.id);
+  // kwant Life (F1): Today shows only while Life is on in this space. Until the S2 switch exists it reads off.
+  const lifeOn = useLifeOn(space.id);
   // Dev mode visibility: the "this space has code" suggestion in #general reads the same cached state.
   const devState = useDevMode(space.id);
   useEffect(() => ensureDevState(space.id), [space.id]);
@@ -2019,6 +2023,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             if (event.data?.dispute?.id) emitMission({ type: 'fact_dispute', data: { dispute: event.data.dispute } });
             break;
           // Dev mode (0.7): the switch, tiles, hats and grid follow `dev_mode`; the desk refetches on `dev_card`.
+          // kwant Life (F1, spec §5.3): a Moment changed or the switch flipped; Today refetches in place.
+          case 'life':
+          case 'Life': {
+            const e = lifeEventOf(event.data);
+            if (e) lifeStore.event(e);
+            break;
+          }
           case 'dev_mode':
           case 'DevMode': {
             const d = event.data ?? {};
@@ -5306,6 +5317,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         showPage('board');
         playSfx('click');
       }}
+      todayActive={page === 'today'}
+      onOpenToday={
+        lifeOn
+          ? () => {
+              showPage('today');
+              playSfx('click');
+            }
+          : undefined
+      }
       pocketAppsActive={page === 'pocket'}
       onOpenPocketApps={() => {
         showPage('pocket');
@@ -5850,7 +5870,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       : { kind: 'settings', scope: 'space', tab: spaceSettingsTab }
     : page === 'inbox'
       ? { kind: 'inbox', tab: inboxTab }
-      : page === 'chat'
+      : page === 'chat' || page === 'today' // kwant Life F1: Today has no address until Life ships.
         ? null
         : { kind: page };
   const viewKey = currentView ? viewSegment(currentView) : '';
@@ -5908,7 +5928,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
     />
   );
-  const mainPane = needsSetup ? setupChecklist : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings('general')} />;
+  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
@@ -5978,6 +5999,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenDevDesk={() => showPage('dev')}
       devTeams={devTeamRefs(teams, kwants)}
       onOpenPocketApps={() => showPage('pocket')}
+      onOpenToday={lifeOn ? () => showPage('today') : undefined}
       onOpenRoutines={() => {
         setRoutineFocus(null);
         openSpaceSettings('routines');

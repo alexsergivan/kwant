@@ -1,0 +1,555 @@
+// kwant Life F1: the Today screen (design.md 01-today, 02-empty, 03-caught-up; spec §5.1, §11 F1).
+// Order: greeting, Live strip (within 2 hours), Ready for you, Coming up, Done quietly, and the Tell box pinned below.
+// Empty sections are left out. Phone first; from `phone === false` Ready sits left and Coming up + Done quietly right.
+// Copy rules: drive times are estimates ("about 18 min by car"), Go hands off to Maps, and nothing says Life sends,
+// pays or books by itself.
+
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowUp, Car, Check, ChevronDown, CloudRain, Menu, Navigation, Settings, Sparkles, SquareParking } from 'lucide-react';
+import { ModernAvatar } from '../ModernAvatar';
+import { PrepCardSlot } from './PrepCardSlot';
+import { todaySource, useLifeEvents } from '../../life/lifeStore';
+import type { ComingItem, DoneQuietly, LifeToday, LiveItem } from '../../life/types';
+import {
+  LIFE_EXAMPLES,
+  LIFE_KINDS,
+  LIFE_PROMISE,
+  WEATHER_CREDIT,
+  comingByMonth,
+  dateLine,
+  dayOf,
+  doneCount,
+  driveText,
+  greeting,
+  liveShown,
+  minutesToLeave,
+  nextLine,
+  parkingText,
+  readyCards,
+  readyLine,
+  shortDate,
+  todayMode,
+  weatherText,
+} from '../../life/today';
+
+export interface TodayPageProps {
+  spaceId: string;
+  phone: boolean;
+  /** Phone header: opens the side list. */
+  onOpenMenu?: () => void;
+  /** Phone header: opens Settings (Life lives under Settings › Life). */
+  onOpenSettings?: () => void;
+  /** The Tell box. Until the tell route exists (spec §5.2) the app passes nothing and the box keeps the words. */
+  onTell?: (text: string) => Promise<void> | void;
+  /** The empty state's Connect a calendar button. */
+  onConnectCalendar?: () => void;
+}
+
+type Load = { kind: 'loading' } | { kind: 'error' } | { kind: 'ok'; today: LifeToday; at: number };
+
+/** Nothing shows for the first 300 ms of a load, so a quick answer doesn't flash shells (design.md "Loading"). */
+const SHELL_DELAY_MS = 300;
+
+export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, onConnectCalendar }: TodayPageProps) {
+  const [load, setLoad] = useState<Load>({ kind: 'loading' });
+  const [showShells, setShowShells] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [tellNote, setTellNote] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const seq = useRef(0);
+  const composer = useRef<HTMLInputElement>(null);
+
+  const fetchToday = useCallback(
+    (quiet: boolean) => {
+      const n = ++seq.current;
+      if (!quiet) setLoad({ kind: 'loading' });
+      todaySource.get(spaceId).then(
+        (r) => {
+          if (n !== seq.current) return;
+          // Life switched off while open: the app hides the tab; here just show nothing.
+          if (r.on === false) setLoad({ kind: 'error' });
+          else setLoad({ kind: 'ok', today: r, at: Date.now() });
+        },
+        () => {
+          if (n === seq.current && !quiet) setLoad({ kind: 'error' });
+        },
+      );
+    },
+    [spaceId],
+  );
+
+  useEffect(() => fetchToday(false), [fetchToday]);
+  // The SSE hook: any `life` event in this space refreshes Today in place.
+  useLifeEvents(spaceId, () => fetchToday(true));
+
+  useEffect(() => {
+    if (load.kind !== 'loading') return setShowShells(false);
+    const t = window.setTimeout(() => setShowShells(true), SHELL_DELAY_MS);
+    return () => window.clearTimeout(t);
+  }, [load.kind]);
+
+  // The countdown moves with the clock, from the server's `now`.
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const fill = (text: string) => {
+    setDraft(text);
+    setTellNote(null);
+    composer.current?.focus();
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    if (!onTell) {
+      setTellNote('I can’t take notes here yet. Your words stay in the box.');
+      return;
+    }
+    try {
+      await onTell(text);
+      setDraft('');
+      setTellNote('Got it. I’ll prepare it and show you here.');
+    } catch {
+      setTellNote('That didn’t go through. Try again.');
+    }
+  };
+
+  const today = load.kind === 'ok' ? load.today : null;
+  const now = today ? new Date(Date.parse(today.now) + (Date.now() - (load.kind === 'ok' ? load.at : 0))).toISOString() : '';
+  void tick;
+  const mode = today ? todayMode(today) : null;
+  const live = today ? today.live.filter((l) => liveShown(l, now)) : [];
+  const ready = today ? readyCards(today) : [];
+  const status = load.kind === 'loading' ? 'Loading Today' : load.kind === 'error' ? 'Today didn’t load.' : `${readyLine(ready.length).bold}`;
+
+  const pad = phone ? 'px-4' : 'px-8';
+  return (
+    <div data-life-today className="flex h-full min-h-0 flex-col bg-canvas text-ink">
+      {phone ? (
+        <header className="flex h-14 shrink-0 items-center gap-1 border-b border-hairline px-1">
+          <button type="button" aria-label="Menu" onClick={onOpenMenu} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
+            <Menu size={20} aria-hidden />
+          </button>
+          <h1 className="flex-1 text-center text-ui font-semibold">Today</h1>
+          <button type="button" aria-label="Settings" onClick={onOpenSettings} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
+            <Settings size={20} aria-hidden />
+          </button>
+        </header>
+      ) : null}
+      <p className="sr-only" aria-live="polite" role="status">
+        {status}
+      </p>
+      <div className={`min-h-0 flex-1 overflow-y-auto ${pad} ${phone ? 'pb-28 pt-5' : 'pb-32 pt-8'}`}>
+        <div className={phone ? '' : 'mx-auto max-w-[1180px]'}>
+          {load.kind === 'loading' ? (
+            showShells ? <Shells phone={phone} /> : null
+          ) : load.kind === 'error' || !today ? (
+            <ErrorCard onRetry={() => fetchToday(false)} />
+          ) : mode === 'empty' ? (
+            <EmptyToday today={today} phone={phone} onExample={fill} onConnectCalendar={onConnectCalendar} />
+          ) : (
+            <>
+              <Greeting today={today} phone={phone} ready={ready.length} />
+              {live.map((l) => (
+                <LiveStrip key={l.moment_id} item={l} now={now} tz={today.tz} phone={phone} onRunningLate={() => fill(`I’m running late for ${l.title}`)} />
+              ))}
+              <div className={phone ? 'mt-6 space-y-8' : 'mt-8 grid grid-cols-[minmax(0,1fr)_380px] items-start gap-6'}>
+                <div className="space-y-8">
+                  {ready.length ? (
+                    <section aria-labelledby="life-ready">
+                      <SectionHead id="life-ready" title="Ready for you" count={ready.length} right="You just say yes" />
+                      <div className="space-y-3">
+                        {ready.map((c) => (
+                          <PrepCardSlot key={c.moment_id} card={c} phone={phone} />
+                        ))}
+                      </div>
+                    </section>
+                  ) : (
+                    <CaughtUp today={today} />
+                  )}
+                </div>
+                <div className="space-y-8">
+                  {today.coming.length ? <ComingUp items={today.coming} /> : null}
+                  {today.done_quietly.length ? <DoneQuietlyList items={today.done_quietly} open={!phone} /> : null}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+      <form onSubmit={submit} className={`shrink-0 ${pad} pb-4 pt-2`} aria-label="Tell kwant what’s coming">
+        <div className={phone ? '' : 'mx-auto max-w-[720px]'}>
+          {tellNote ? (
+            <p className="mb-2 text-meta text-muted" data-tell-note>
+              {tellNote}
+            </p>
+          ) : null}
+          <label className="flex h-[52px] items-center gap-2 rounded-3xl bg-surface-raised pl-4 pr-1.5 ring-1 ring-hairline focus-within:ring-2 focus-within:ring-focus">
+            <Sparkles size={18} aria-hidden className="shrink-0 text-accent-ink" />
+            <span className="sr-only">Tell kwant what’s coming</span>
+            <input
+              ref={composer}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Tell kwant what’s coming"
+              className="min-w-0 flex-1 bg-transparent text-body text-ink placeholder:text-muted focus:outline-none"
+            />
+            <button
+              type="submit"
+              aria-label="Tell kwant"
+              disabled={!draft.trim()}
+              className={`kw-focus grid shrink-0 place-items-center rounded-2xl bg-accent-soft text-accent-ink disabled:opacity-50 ${phone ? 'h-11 w-11' : 'h-10 w-10'}`}
+            >
+              <ArrowUp size={18} aria-hidden />
+            </button>
+          </label>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The pixel star and moon on the buddy tile (the mockup's glyphs; AvatarMood has neither yet)
+
+export function PixelStar({ size = 14 }: { size?: number }) {
+  const rows: [number, number, number][] = [[4, 0, 1], [3, 1, 3], [0, 2, 9], [1, 3, 7], [2, 4, 5], [2, 5, 2], [5, 5, 2], [1, 6, 2], [6, 6, 2]];
+  return (
+    <svg data-mood-glyph="star" viewBox="0 0 9 8" width={size} height={(size * 8) / 9} aria-hidden shapeRendering="crispEdges" className="fill-[var(--kw-bot-yellow)]">
+      {rows.map(([x, y, w]) => (
+        <rect key={`${x}-${y}`} x={x} y={y} width={w} height={1} />
+      ))}
+    </svg>
+  );
+}
+
+export function PixelMoon({ size = 14 }: { size?: number }) {
+  const rows: [number, number, number][] = [[3, 0, 4], [2, 1, 2], [1, 2, 2], [1, 3, 2], [1, 4, 2], [1, 5, 2], [2, 6, 2], [7, 6, 1], [3, 7, 5]];
+  return (
+    <svg data-mood-glyph="moon" viewBox="0 0 9 9" width={size} height={size} aria-hidden shapeRendering="crispEdges" className="fill-[var(--kw-bot-yellow)]">
+      {rows.map(([x, y, w]) => (
+        <rect key={`${x}-${y}`} x={x} y={y} width={w} height={1} />
+      ))}
+    </svg>
+  );
+}
+
+function Buddy({ size, glyph }: { size: number; glyph: 'star' | 'moon' }) {
+  return (
+    <span className="relative inline-grid shrink-0 place-items-center rounded-[var(--kw-r-md)] bg-surface-raised ring-1 ring-hairline" style={{ width: size, height: size }}>
+      <ModernAvatar role="brand" name="kwant" size={Math.round(size * 0.78)} mood={glyph === 'star' ? 'finished' : 'resting'} face="mood" />
+      <span className="absolute -right-1 -top-1">{glyph === 'star' ? <PixelStar /> : <PixelMoon />}</span>
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+function Greeting({ today, phone, ready }: { today: LifeToday; phone: boolean; ready: number }) {
+  const r = readyLine(ready);
+  const caught = ready === 0;
+  return (
+    <section aria-label="Greeting" className="flex items-start gap-4">
+      <Buddy size={phone ? 56 : 64} glyph={caught ? 'moon' : 'star'} />
+      <div className="min-w-0">
+        <h2 className={`font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
+          {caught ? 'Nothing needs you right now' : greeting(today.now, today.tz, today.hello.name)}
+        </h2>
+        <p className="mt-1 text-ui text-muted" data-date-line>
+          <span className="whitespace-nowrap">{dateLine(today.now, today.tz)}</span>
+          {caught ? null : (
+            <>
+              <span aria-hidden className="mx-1.5">
+                |
+              </span>
+              <span className="whitespace-nowrap">
+                <strong className="font-semibold text-ink">{r.bold}</strong>
+                {r.rest}
+              </span>
+            </>
+          )}
+        </p>
+        {today.hello.brag && !caught ? (
+          <p className="mt-2 flex items-start gap-1.5 text-ui text-ink2">
+            <Sparkles size={15} aria-hidden className="mt-0.5 shrink-0 text-accent-ink" />
+            <span>{today.hello.brag}</span>
+          </p>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; now: string; tz: string; phone: boolean; onRunningLate: () => void }) {
+  const mins = minutesToLeave(now, tz, item.leave_by);
+  const drive = driveText(item.drive_min);
+  const park = parkingText(item.parking);
+  const weather = weatherText(item.weather);
+  const amber = !!item.changed;
+  const find = item.parking && item.parking.status === 'none' ? item.parking.find : undefined;
+  const tone = amber ? 'bg-warn-soft ring-warn/35' : 'bg-working-soft ring-working/35';
+  const ink = amber ? 'text-warn' : 'text-working';
+  const buttons = (
+    <div className={`flex gap-2 ${phone ? 'mt-3' : 'shrink-0'}`}>
+      <a
+        href={item.go.google}
+        target="_blank"
+        rel="noreferrer"
+        className={`kw-focus inline-flex items-center justify-center gap-1.5 rounded-2xl bg-ok px-4 text-ui font-semibold text-canvas ${phone ? 'h-11 flex-1' : 'h-10'}`}
+      >
+        <Navigation size={16} aria-hidden />
+        Go
+      </a>
+      <button
+        type="button"
+        onClick={onRunningLate}
+        className={`kw-focus inline-flex items-center justify-center rounded-2xl bg-surface-raised px-4 text-ui font-semibold text-ink ring-1 ring-hairline ${phone ? 'h-11 flex-1' : 'h-10'}`}
+      >
+        Running late
+      </button>
+    </div>
+  );
+  return (
+    <section data-live-strip={item.moment_id} aria-label={`${item.title}. Leave by ${item.leave_by}`} className={`mt-6 rounded-[var(--kw-r-lg)] p-3 ring-1 ${tone}`}>
+      <div className={`flex gap-3 ${phone ? 'items-start' : 'min-h-[52px] items-center'}`}>
+        {mins != null ? (
+          <div className="grid h-14 w-14 shrink-0 place-items-center rounded-[var(--kw-r-md)] bg-surface-raised text-center leading-none">
+            <span className={`text-display font-semibold tabular-nums ${ink}`}>{mins}</span>
+            <span className="-mt-2 text-meta text-muted">min</span>
+          </div>
+        ) : null}
+        <div className="min-w-0 flex-1">
+          <p className="text-ui font-semibold text-ink">
+            {item.title}. Leave by <span className={ink}>{item.leave_by}</span>
+          </p>
+          {item.changed ? <p className="text-meta text-warn">{item.changed}</p> : null}
+          <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-meta text-ink2">
+            {drive ? (
+              <li className="inline-flex items-center gap-1">
+                <Car size={14} aria-hidden className="text-muted" />
+                {drive}
+              </li>
+            ) : null}
+            {park ? (
+              <li className="inline-flex items-center gap-1" data-parking={park.kind}>
+                <SquareParking size={14} aria-hidden className="text-muted" />
+                {park.text}
+                {find ? (
+                  <>
+                    {' · Find parking: '}
+                    <a className="kw-focus underline" href={find.google} target="_blank" rel="noreferrer">
+                      Google Maps
+                    </a>
+                    {' · '}
+                    <a className="kw-focus underline" href={find.apple} target="_blank" rel="noreferrer">
+                      Apple Maps
+                    </a>
+                  </>
+                ) : null}
+              </li>
+            ) : null}
+            {weather ? (
+              <li className="inline-flex items-center gap-1">
+                <CloudRain size={14} aria-hidden className="text-muted" />
+                {weather}
+                <span className="text-muted">· {WEATHER_CREDIT}</span>
+              </li>
+            ) : null}
+          </ul>
+        </div>
+        {phone ? null : buttons}
+      </div>
+      {phone ? buttons : null}
+    </section>
+  );
+}
+
+function SectionHead({ id, title, count, right }: { id: string; title: string; count?: number; right?: string }) {
+  return (
+    <div className="mb-3 flex items-center gap-2">
+      <h2 id={id} className="text-title font-semibold">
+        {title}
+      </h2>
+      {count ? <span className="rounded-full bg-accent-tint px-2 py-0.5 text-meta font-semibold text-accent-ink">{count}</span> : null}
+      {right ? <span className="ml-auto text-meta text-muted">{right}</span> : null}
+    </div>
+  );
+}
+
+const LETTER_COLOUR: Record<string, string> = {
+  A: 'bg-[var(--kw-bot-coral)]',
+  M: 'bg-[var(--kw-bot-cyan)]',
+  O: 'bg-[var(--kw-bot-blue)]',
+  L: 'bg-[var(--kw-bot-mint)]',
+  K: 'bg-[var(--kw-bot-yellow)]',
+  S: 'bg-[var(--kw-bot-violet)]',
+};
+const LETTER_FALLBACK = ['bg-[var(--kw-bot-coral)]', 'bg-[var(--kw-bot-cyan)]', 'bg-[var(--kw-bot-blue)]', 'bg-[var(--kw-bot-mint)]', 'bg-[var(--kw-bot-yellow)]', 'bg-[var(--kw-bot-violet)]'];
+const letterColour = (l: string) => LETTER_COLOUR[l.toUpperCase()] ?? LETTER_FALLBACK[(l.toUpperCase().charCodeAt(0) || 0) % LETTER_FALLBACK.length];
+
+function ComingRow({ it }: { it: ComingItem }) {
+  const first = it.people[0];
+  const more = it.people.length - 1;
+  const later = shortDate(it.ready_on);
+  return (
+    <li data-coming={it.moment_id} className="flex items-center gap-3 px-4 py-3">
+      <span className="w-7 shrink-0 text-center text-title font-semibold tabular-nums">{dayOf(it.date)}</span>
+      {first ? (
+        <span className="relative shrink-0">
+          <span aria-hidden className={`grid h-6 w-6 place-items-center rounded-[var(--kw-r-avatar)] text-meta font-bold text-[var(--kw-bot-face-ink)] ${letterColour(first)}`}>
+            {first}
+          </span>
+          {more > 0 ? (
+            <span className="absolute -bottom-1.5 -right-2 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-sunken px-1 text-meta font-semibold text-ink2 ring-2 ring-[rgb(var(--kw-raised-rgb))]">
+              +{more}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-ui font-semibold">{it.title}</p>
+        {it.note ? <p className="truncate text-meta text-muted">{it.note}</p> : null}
+      </div>
+      {it.state === 'preparing' ? (
+        <span className="shrink-0 rounded-full bg-working-soft px-2 py-0.5 text-meta font-semibold text-working">preparing</span>
+      ) : it.state === 'ready' ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-meta font-semibold text-ok">
+          <Check size={14} aria-hidden />
+          ready
+        </span>
+      ) : later ? (
+        <span className="shrink-0 text-meta text-muted">{later}</span>
+      ) : null}
+    </li>
+  );
+}
+
+function ComingUp({ items }: { items: ComingItem[] }) {
+  const groups = comingByMonth(items);
+  return (
+    <section aria-labelledby="life-coming">
+      <SectionHead id="life-coming" title="Coming up" right="Next 90 days" />
+      <div className="overflow-hidden rounded-[var(--kw-r-lg)] bg-surface-raised ring-1 ring-hairline">
+        {groups.map((g) => (
+          <div key={g.key} data-month={g.key}>
+            <p className="px-4 pb-1 pt-3 text-meta font-semibold text-muted">{g.month}</p>
+            <ul className="divide-y divide-hairline">
+              {g.items.map((it) => (
+                <ComingRow key={it.moment_id} it={it} />
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DoneQuietlyList({ items, open }: { items: DoneQuietly[]; open: boolean }) {
+  return (
+    <details data-done-quietly open={open} className="group rounded-[var(--kw-r-lg)] bg-surface-raised ring-1 ring-hairline">
+      <summary className="kw-focus flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-[var(--kw-r-lg)] px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <Check size={16} aria-hidden className="text-ok" />
+        <span className="text-ui font-semibold">Done quietly</span>
+        <span className="ml-auto text-meta text-muted">{doneCount(items.length)}</span>
+        <ChevronDown size={16} aria-hidden className="text-muted transition-transform duration-[var(--kw-dur-quick)] group-open:rotate-180" />
+      </summary>
+      <ul className="space-y-3 px-4 pb-4">
+        {items.map((d) => (
+          <li key={d.receipt_id} className="flex gap-2">
+            <Check size={14} aria-hidden className="mt-1 shrink-0 text-ok" />
+            <div className="min-w-0">
+              <p className="text-ui text-ink">{d.summary}</p>
+              {d.detail ? <p className="text-meta text-muted">{d.detail}</p> : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function CaughtUp({ today }: { today: LifeToday }) {
+  return (
+    <section data-caught-up aria-labelledby="life-caught-up" className="rounded-[var(--kw-r-lg)] bg-surface-raised p-5 ring-1 ring-hairline">
+      <h2 id="life-caught-up" className="text-title font-semibold">
+        All caught up
+      </h2>
+      <p className="mt-1 text-ui text-ink2">{nextLine(today.hello.next)}</p>
+      <div className="mt-4 flex items-center gap-2">
+        <span className="flex -space-x-1.5">
+          <ModernAvatar role="research" name="Nomad" size={24} mood="resting" />
+          <ModernAvatar role="designer" name="Confetti" size={24} mood="resting" />
+          <ModernAvatar role="tech_lead" name="Tempo" size={24} mood="resting" />
+        </span>
+        <span className="text-meta text-muted">Your helpers are resting.</span>
+      </div>
+    </section>
+  );
+}
+
+function EmptyToday({ today, phone, onExample, onConnectCalendar }: { today: LifeToday; phone: boolean; onExample: (t: string) => void; onConnectCalendar?: () => void }) {
+  const name = (today.hello.name ?? '').trim();
+  return (
+    <section data-life-empty aria-labelledby="life-empty" className={`flex flex-col ${phone ? '' : 'items-center text-center'}`}>
+      <Buddy size={phone ? 72 : 88} glyph="star" />
+      <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
+        {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
+      </h2>
+      <p className="mt-2 max-w-[520px] text-body text-ink2">Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.</p>
+      {onConnectCalendar ? (
+        <button type="button" onClick={onConnectCalendar} className="kw-button kw-button-primary mt-4 min-h-[44px]">
+          Connect a calendar
+        </button>
+      ) : null}
+      <div className={`mt-4 flex flex-wrap gap-2 ${phone ? '' : 'justify-center'}`}>
+        {LIFE_EXAMPLES.map((ex) => (
+          <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus min-h-[44px] rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
+            {ex}
+          </button>
+        ))}
+      </div>
+      <ul className={`mt-6 grid w-full gap-3 text-left ${phone ? 'grid-cols-1' : 'max-w-[860px] grid-cols-3'}`}>
+        {LIFE_KINDS.map((k) => (
+          <li key={k.key} className="rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">
+            <p className="text-ui font-semibold">{k.name}</p>
+            <p className="mt-0.5 text-meta text-muted">{k.line}</p>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-6 text-meta text-muted">{LIFE_PROMISE}</p>
+    </section>
+  );
+}
+
+function Shells({ phone }: { phone: boolean }) {
+  return (
+    <div aria-hidden data-life-loading className={phone ? 'space-y-8' : 'grid grid-cols-[minmax(0,1fr)_380px] gap-6'}>
+      <div>
+        <SectionHead id="life-ready-shell" title="Ready for you" />
+        <div className="space-y-3">
+          <div className="h-[120px] rounded-[var(--kw-r-lg)] bg-sunken" />
+          <div className="h-[120px] rounded-[var(--kw-r-lg)] bg-sunken" />
+        </div>
+      </div>
+      <div>
+        <SectionHead id="life-coming-shell" title="Coming up" />
+        <div className="h-[120px] rounded-[var(--kw-r-lg)] bg-sunken" />
+      </div>
+    </div>
+  );
+}
+
+function ErrorCard({ onRetry }: { onRetry: () => void }) {
+  return (
+    <section data-life-error className="rounded-[var(--kw-r-lg)] bg-surface-raised p-5 ring-1 ring-hairline">
+      <p className="text-ui font-semibold">Today didn’t load.</p>
+      <button type="button" onClick={onRetry} className="kw-button kw-button-quiet kw-button-edge mt-3 min-h-[44px]">
+        Try again
+      </button>
+    </section>
+  );
+}

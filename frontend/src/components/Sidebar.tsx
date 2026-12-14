@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { countsWithoutGuide, withoutGuide } from '../guide';
-import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid } from 'lucide-react';
+import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid, Sun } from 'lucide-react';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
 import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
@@ -248,6 +248,9 @@ export interface SidebarProps {
   /** 31c: App's page is the chat. On Inbox, Mission board and the other pages no channel, team or bot row is "here". */
   onChat?: boolean;
   onOpenInbox?: () => void;
+  /** kwant Life (F1): opens Today. Given only while Life is on in this space; without it there is no row. */
+  onOpenToday?: () => void;
+  todayActive?: boolean;
   /** Parallel Universe. 36i: waits under "More" until it has been opened in this space. */
   parallelActive?: boolean;
   onOpenParallel?: () => void;
@@ -405,6 +408,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   inboxActive = false,
   onChat = true,
   onOpenInbox,
+  onOpenToday,
+  todayActive = false,
   parallelActive = false,
   onOpenParallel,
   missionBoard = false,
@@ -1318,6 +1323,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="truncate flex-1">Search {space.name}</span>
             {!phone && <kbd className="shrink-0 rounded border border-hairline-strong px-1 text-meta font-sans text-zinc-400">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
           </button>
+          {/* kwant Life F1: Today, only while Life is on. Phones open it from Pinned. */}
+          {onOpenToday && !phone && (
+            <button type="button" onClick={onOpenToday} aria-current={todayActive ? 'page' : undefined} className={navRow(todayActive)} data-today-row>
+              <Sun size={15} className={todayActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+              <span className="truncate flex-1">Today</span>
+            </button>
+          )}
           {/* new-look-shell B1: Needs you (today's Inbox) holds the sidebar's one count. Phones have it as a tab. */}
           {onOpenInbox && !phone && (
           <button
