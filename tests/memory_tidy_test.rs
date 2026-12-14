@@ -838,5 +838,6 @@ async fn a_refused_undo_names_the_note_by_id_so_the_card_can_point_at_it() {
     let (s, v) = undo_route(&e, &bot, &run.id).await;
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
     assert!(v["error"].as_str().unwrap().contains("can't be undone"), "{v}");
-    assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), ["error"], "{v}");
+    // (the error-shape layer adds `code` to every refusal, so check only that `note_id` is absent)
+    assert!(v.get("note_id").is_none(), "{v}");
 }
