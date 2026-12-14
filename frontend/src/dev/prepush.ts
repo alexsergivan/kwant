@@ -88,7 +88,8 @@ export interface ReviewTry {
 export interface PrepushAnswer {
   finding: string;
   answer: string;
-  verdict: 'cleared' | 'open' | null;
+  /** `fix_only`: PR B's `not_answerable`, a possible secret or a package that doesn't exist: only a fix clears it. */
+  verdict: 'cleared' | 'open' | 'fix_only' | null;
   /** The reviewer's one line why, when it sent one. */
   why: string | null;
   /** Who reviewed it, when the server names them. */
@@ -212,7 +213,7 @@ function answer(v: unknown): PrepushAnswer | null {
   const text = str(v.answer, 1200);
   if (!finding || !text) return null;
   const raw = str(v.verdict, 20)?.toLowerCase() ?? null;
-  const verdict = raw === 'cleared' || raw === 'clear' || raw === 'accepted' ? 'cleared' : raw === 'open' || raw === 'still_open' || raw === 'rejected' ? 'open' : null;
+  const verdict = raw === 'cleared' || raw === 'clear' || raw === 'accepted' ? 'cleared' : raw === 'open' || raw === 'still_open' || raw === 'rejected' ? 'open' : raw === 'not_answerable' ? 'fix_only' : null;
   const by = isObj(v.reviewer) ? str(v.reviewer.name, 80) : str(v.reviewer, 80) ?? str(v.by, 80);
   return { finding, answer: text, verdict, why: str(v.why, 400) ?? str(v.reason, 400), by };
 }
@@ -400,6 +401,7 @@ export const fixingLine = (c: PrepushCard, bot: string): string => `${bot} is fi
 export function verdictWords(a: PrepushAnswer): { tone: 'ok' | 'bad' | 'plain'; text: string } {
   if (a.verdict === 'cleared') return { tone: 'ok', text: 'Cleared' };
   if (a.verdict === 'open') return { tone: 'bad', text: 'Still open' };
+  if (a.verdict === 'fix_only') return { tone: 'bad', text: 'Only a fix clears this' };
   return { tone: 'plain', text: 'Next check reviews it' };
 }
 

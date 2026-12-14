@@ -209,3 +209,23 @@ test('an older server reason that ends "then run the checks again" loses that cl
   assert.equal(m.noRerunAsk('Builder is busy.'), 'Builder is busy.');
   assert.equal(m.noRerunAsk(null), null);
 });
+
+test("PR B's real shape (Kit's impl.md): answers as {title, answer, verdict} with not_answerable, try and max_tries at the top", async () => {
+  const c = card({
+    ...fx.PP_FIXING,
+    card: { ...fx.PP_FIXING.card, answers: undefined },
+    answers: [
+      { title: 'Band DELETE has no auth', answer: 'Behind the admin middleware.', verdict: 'still_open' },
+      { title: 'A key-shaped string', answer: 'It is a test key.', verdict: 'not_answerable' },
+      { title: 'New npm package `@types/react` is one letter off the popular preact', answer: 'Types for react.', verdict: 'cleared' },
+    ],
+    try: 2, tries: 2, max_tries: 5, fixing: true,
+  });
+  assert.deepEqual(c.answers.map((a) => a.verdict), ['open', 'fix_only', 'cleared']);
+  assert.equal(m.checkOf(c), 'check 2 of 5');
+  assert.deepEqual(m.verdictWords(c.answers[1]), { tone: 'bad', text: 'Only a fix clears this' });
+  const host = await mount(c);
+  const auth = [...host.querySelectorAll('[data-open-finding]')].find((l) => /Band DELETE/.test(text(l)));
+  assert.equal(auth.querySelector('[data-verdict]').dataset.verdict, 'open');
+  assertBotOwns(host, 'PR B shape');
+});
