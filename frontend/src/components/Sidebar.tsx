@@ -1527,7 +1527,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Footer: what this space's bots run on, from the real checks */}
       {/* On the phone's Chats tab only while nothing can run, so setup is never hidden there */}
       {!(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
-        <div className="kw-side-foot p-3 border-t border-hairline bg-surface-rail/60 text-meta text-zinc-400">
+        <div className="p-3 border-t border-hairline bg-surface-rail/60 text-meta text-zinc-400">
           <button
             type="button"
             onClick={offerClaude ? onSignInClaude : onOpenAccounts}
