@@ -117,7 +117,7 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
               onClick={() => setApp(a)}
               onKeyDown={(e) => onTabKey(e, i)}
               className={`min-h-[44px] rounded-[var(--kw-r-sm)] text-ui font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${
-                app === a ? 'bg-accent text-accent-ink' : 'text-ink2 hover:text-ink'
+                app === a ? 'bg-accent text-on-accent' : 'text-ink2 hover:text-ink'
               }`}
             >
               {CALENDAR_HELP[a].tab}

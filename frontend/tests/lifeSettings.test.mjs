@@ -348,6 +348,7 @@ test('help sheet: Google first, arrows move between three tabs, Escape closes it
   const tabs = [...sheet.querySelectorAll('[role="tab"]')];
   assert.deepEqual(tabs.map((t) => t.textContent), ['Google', 'iCloud', 'Outlook']);
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
+  assert.match(tabs[0].className, /bg-accent text-on-accent/, 'the picked tab’s label is readable on the accent in both themes');
   assert.ok(sheet.textContent.includes('Secret address in iCal format'));
   assert.equal(document.activeElement?.textContent, 'Where do I find my calendar link?', 'focus starts on the title');
   key(tabs[0], 'ArrowRight');
