@@ -308,7 +308,7 @@ const RowCount: React.FC<{ n: number; what: string; kind: string }> = ({ n, what
     <span className="sr-only">, {n} {what}</span>
   </span>
 );
-/** 32 px ghost icon button for the sidebar header (space menu, Hide sidebar, Space settings). */
+/** 32 px ghost icon button for the sidebar header (Hide sidebar, Space settings). */
 const headerGhost =
   'shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
 
@@ -1270,29 +1270,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center gap-2 pl-1.5 py-1.5" data-space-header>
             <SpaceTile space={space} size={32} dev={false} />
             <span className="flex-1 min-w-0">
-              <h1 className="text-ui font-semibold text-zinc-50 truncate" title={space.name}>{space.name}</h1>
+              {/* design-check-3 round 3: in the Mac app the name is the space menu toggle (Move space lives there),
+                  so the header group stays 2 buttons and the sub-line keeps its width */}
+              <h1 className="text-ui font-semibold text-zinc-50 min-w-0" title={space.name}>
+                {macApp ? (
+                  <button
+                    type="button"
+                    data-space-toggle
+                    onClick={() => {
+                      playSfx('click');
+                      setSwitcherOpen((v) => !v);
+                    }}
+                    aria-label={`${space.name}: space menu`}
+                    aria-haspopup="menu"
+                    aria-expanded={switcherOpen}
+                    className="max-w-full inline-flex items-center gap-1 rounded-md hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                  >
+                    <span className="truncate">{space.name}</span>
+                    <ChevronDown
+                      size={14}
+                      aria-hidden="true"
+                      className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                ) : (
+                  <span className="block truncate">{space.name}</span>
+                )}
+              </h1>
               <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
-            {/* design-check-3 fix 1: the header buttons share one gap-1 group, so the sub-line keeps its width */}
+            {/* design-check-3 fix 1: the two header buttons share one gap-1 group, so the sub-line keeps its width */}
             <span className="shrink-0 flex items-center gap-1" data-space-header-actions>
-            {/* away-p1b (#1728): the Mac app opens the space menu on desktop too (Move space lives there) */}
-            {macApp && (
-              <button
-                type="button"
-                onClick={() => {
-                  playSfx('click');
-                  setSwitcherOpen((v) => !v);
-                }}
-                data-space-toggle
-                aria-label={`${space.name}: space menu`}
-                title="Space menu"
-                aria-haspopup="menu"
-                aria-expanded={switcherOpen}
-                className={headerGhost}
-              >
-                <ChevronDown size={16} className={`transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
-              </button>
-            )}
             {/* new-look-layers 3: Hide sidebar. As the drawer it is the visible close in the corner Show sidebar sits under (design-check-1b). */}
             {onHideSidebar && (
               <button type="button" onClick={onHideSidebar} data-hide-sidebar aria-label="Hide sidebar" title="Hide sidebar" className={headerGhost}>
