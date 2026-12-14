@@ -28,7 +28,7 @@ const m = await loadBundled(`
   export * as st from './src/life/settings';
   export * as life from './src/life/lifeStore';
   export * as nav from './src/nav';
-  export { LifeSettings, LifeSwitchCard, LIFE_HEAD, LIFE_OFF_LINE } from './src/components/life/LifeSettings';
+  export { LifeSettings, LifeSwitchCard, LIFE_HEAD, LIFE_OFF_LINE, LIFE_OFF_LINE_FORGOT } from './src/components/life/LifeSettings';
   export { CALENDAR_HELP } from './src/components/life/CalendarHelpSheet';
 `);
 const { React, createRoot, st, life } = m;
@@ -543,14 +543,53 @@ test('S2 errors: {error, code} becomes the message and reason; 423 is locked; PU
   assert.ok(!/hosted|forward_address/.test(sent[0][2]));
 });
 
-test('phone: groups read Looks → Prepares → Quiet → Alone → Data; switches are 48×28; My birthday’s link is 44 px tall', async () => {
+test('phone: groups read Looks → Prepares → Quiet → Alone → Data in the DOM too (Tab follows the screen); switches are 48×28; My birthday’s link is 44 px tall', async () => {
   const srv = stubServer();
   const v = await mount(srv, { phone: true });
-  const order = Object.fromEntries(v.qa('[data-life-group]').map((g2) => [g2.dataset.lifeGroup, [...g2.classList].find((c) => /^order-\d$/.test(c))]));
-  assert.deepEqual(order, { looks: 'order-1', prepares: 'order-2', quiet: 'order-3', alone: 'order-4', data: 'order-5' });
-  for (const col of v.q('[data-life-groups]').children) assert.ok(col.classList.contains('contents') && col.classList.contains('lg:block'));
+  assert.deepEqual(v.qa('[data-life-group]').map((g2) => g2.dataset.lifeGroup), ['looks', 'prepares', 'quiet', 'alone', 'data']);
   assert.ok(v.sw('Life').className.includes('h-7 w-12'));
   assert.ok(v.q('[data-birthday-edit]').className.includes('min-h-[44px]'));
+  v.root.unmount();
+  const d = await mount(stubServer(), { phone: false });
+  assert.deepEqual(d.qa('[data-life-group]').map((g2) => g2.dataset.lifeGroup), ['looks', 'quiet', 'prepares', 'alone', 'data'], 'desktop keeps its two columns');
+  d.root.unmount();
+});
+
+test('after Forget: the off line no longer says anything is kept, and focus lands on the Done line', async () => {
+  const v = await mount(stubServer());
+  click(v.btn('Forget'));
+  await settle();
+  click(v.btn('Forget it all'));
+  await settle();
+  const offLine = v.q('[data-life-off]').textContent;
+  assert.ok(!/kept/i.test(offLine), offLine);
+  assert.equal(offLine.trim(), m.LIFE_OFF_LINE_FORGOT);
+  assert.ok(v.q('[data-life-row="forget"]').textContent.includes('gone'));
+  assert.ok(document.activeElement?.hasAttribute('data-forget-done'), 'focus is on the Done line, not body');
+  v.root.unmount();
+  const fresh = await mount(stubServer({ ...base(), on: false }));
+  assert.ok(fresh.q('[data-life-off]').textContent.includes('What Life already knows is kept.'));
+  fresh.root.unmount();
+});
+
+test('calendar link: a bad link turns the field ring bad (not hairline); the help sheet keeps focus inside from its title', async () => {
+  const v = await mount(stubServer());
+  const input = v.q('[data-life-row="calendar"] input');
+  assert.ok(input.className.includes('ring-hairline-strong') && !input.className.includes('ring-bad'));
+  type(input, 'not a link');
+  v.q('[data-life-row="calendar"] form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  assert.ok(input.className.includes('ring-bad') && !input.className.includes('ring-hairline-strong'));
+  click(v.qa('button').find((b) => /Where do I find/.test(b.textContent)));
+  await settle();
+  const dlg = document.querySelector('[data-calendar-help] [role=dialog]');
+  assert.ok(document.activeElement?.hasAttribute('data-sheet-title'));
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+  assert.ok(dlg.contains(document.activeElement), 'Shift+Tab from the title stays in the sheet');
+  assert.equal(document.activeElement.textContent.trim(), 'Got it');
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  assert.ok(dlg.contains(document.activeElement));
+  assert.equal(document.activeElement.getAttribute('aria-label'), 'Close');
   v.root.unmount();
 });
 

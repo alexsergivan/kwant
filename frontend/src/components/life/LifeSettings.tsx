@@ -61,6 +61,8 @@ import {
 
 export const LIFE_HEAD = 'Runs in your kwant, on your AI plan. Nothing is sent or bought without your yes.';
 export const LIFE_OFF_LINE = 'Life is off. Nothing here is looked at, and Today is hidden. What Life already knows is kept.';
+/** Right after Forget there is nothing kept, so the off line drops its last sentence (Mira, 503943ab6). */
+export const LIFE_OFF_LINE_FORGOT = 'Life is off. Nothing here is looked at, and Today is hidden.';
 
 const KIND_ICON: Record<LifeKind, React.ReactNode> = {
   trip: <Plane size={16} />,
@@ -78,7 +80,7 @@ const KIND_HINT: Partial<Record<LifeKind, string>> = {
 const group = 'overflow-hidden rounded-[var(--kw-r-lg)] bg-surface-raised ring-1 ring-hairline-strong';
 const rowCls = 'flex items-center gap-3 border-b border-hairline px-4 py-3 last:border-b-0';
 const fieldCls =
-  'w-full min-w-0 rounded-[var(--kw-r-md)] bg-surface-main px-3 py-2 text-ui text-ink ring-1 ring-hairline-strong placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus';
+  'w-full min-w-0 rounded-[var(--kw-r-md)] bg-surface-main px-3 py-2 text-ui text-ink ring-1 placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus';
 
 // ---------------------------------------------------------------------------
 
@@ -215,8 +217,14 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
 
   /** S2 deletes the life_spaces row: Life is off with default settings. Show that, then read the server's answer. */
   const [forgot, setForgot] = useState(false);
+  const [forgetTick, setForgetTick] = useState(0);
+  // After a forget the layout changes under the person: put focus on the "Done" line so it isn't lost to <body>.
+  useEffect(() => {
+    if (forgetTick) document.querySelector<HTMLElement>('[data-life-settings] [data-forget-done]')?.focus();
+  }, [forgetTick]);
   const onForgotten = () => {
     setForgot(true);
+    setForgetTick((n) => n + 1);
     setSources([]);
     setS((cur) => (cur ? { ...cur, on: false } : cur));
     void load();
@@ -272,33 +280,20 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
       {off ? (
         <>
           <p className="text-ui text-ink2" data-life-off>
-            {LIFE_OFF_LINE}
+            {forgot ? LIFE_OFF_LINE_FORGOT : LIFE_OFF_LINE}
           </p>
           <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} />
         </>
-      ) : (
-        // Below lg the two columns dissolve (`contents`) and `order` gives the mockup's phone order:
-        // Looks → Prepares → Quiet → Alone → Data. From lg the columns are back and order is the DOM's.
-        <div className="grid gap-6 lg:grid-cols-2 lg:items-start" data-life-groups>
-          <div className="contents min-w-0 lg:block lg:space-y-6">
-            <Group title="Where kwant looks" name="looks" className="order-1 lg:order-none">
+      ) : phone ? (
+        // Phone: one column in the mockup's order, in the DOM too, so Tab follows what you see.
+        <div className="space-y-6" data-life-groups>
+            <Group title="Where kwant looks" name="looks">
               <CalendarRow spaceId={spaceId} sources={sources} setSources={setSources} phone={phone} readOnly={readOnly} onError={fail} />
               <ContactsRow spaceId={spaceId} sources={sources} setSources={setSources} readOnly={readOnly} onError={fail} />
               {!s.hosted && s.forward_address && <ForwardRow address={s.forward_address} />}
               <TellRow spaceId={spaceId} readOnly={readOnly} />
             </Group>
-            <Group title="Quiet" name="quiet" className="order-3 lg:order-none">
-              <Row icon={<Bell size={16} />} title="Nudges a day" sub="Everything else waits in Today">
-                <Stepper value={s.quiet_max} disabled={readOnly || busy === 'quiet_max'} onChange={(n) => void save('quiet_max', { quiet_max: n })} />
-              </Row>
-              <Row icon={<AlarmClock size={16} />} title="“Leave now” always comes through" sub="Only for things that can’t wait">
-                <Chip>Always</Chip>
-              </Row>
-              <QuietHours from={s.quiet_from} to={s.quiet_to} disabled={readOnly || busy === 'quiet'} onSave={(from, to) => void save('quiet', { quiet_from: from, quiet_to: to })} />
-            </Group>
-          </div>
-          <div className="contents min-w-0 lg:block lg:space-y-6">
-            <Group title="What kwant prepares" name="prepares" className="order-2 lg:order-none">
+            <Group title="What kwant prepares" name="prepares">
               {LIFE_KINDS.map((k) =>
                 k === 'birthday_mine' ? (
                   <BirthdayRow
@@ -317,7 +312,16 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
                 ),
               )}
             </Group>
-            <Group title="What kwant may do alone" name="alone" className="order-4 lg:order-none">
+            <Group title="Quiet" name="quiet">
+              <Row icon={<Bell size={16} />} title="Nudges a day" sub="Everything else waits in Today">
+                <Stepper value={s.quiet_max} disabled={readOnly || busy === 'quiet_max'} onChange={(n) => void save('quiet_max', { quiet_max: n })} />
+              </Row>
+              <Row icon={<AlarmClock size={16} />} title="“Leave now” always comes through" sub="Only for things that can’t wait">
+                <Chip>Always</Chip>
+              </Row>
+              <QuietHours from={s.quiet_from} to={s.quiet_to} disabled={readOnly || busy === 'quiet'} onSave={(from, to) => void save('quiet', { quiet_from: from, quiet_to: to })} />
+            </Group>
+            <Group title="What kwant may do alone" name="alone">
               <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Sends rounded places to public map services, never names' : 'Off: cards show Maps links only'} id="geo">
                 <Toggle on={s.geo_on} label="Look up maps and weather" phone={phone} disabled={readOnly || busy === 'geo_on'} onFlip={() => void save('geo_on', { geo_on: !s.geo_on })} />
               </Row>
@@ -328,7 +332,59 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
                 <Chip lock>Never</Chip>
               </Row>
             </Group>
-            <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} className="order-5 lg:order-none" />
+            <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} />
+        </div>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-2 lg:items-start" data-life-groups>
+          <div className="min-w-0 space-y-6">
+            <Group title="Where kwant looks" name="looks">
+              <CalendarRow spaceId={spaceId} sources={sources} setSources={setSources} phone={phone} readOnly={readOnly} onError={fail} />
+              <ContactsRow spaceId={spaceId} sources={sources} setSources={setSources} readOnly={readOnly} onError={fail} />
+              {!s.hosted && s.forward_address && <ForwardRow address={s.forward_address} />}
+              <TellRow spaceId={spaceId} readOnly={readOnly} />
+            </Group>
+            <Group title="Quiet" name="quiet">
+              <Row icon={<Bell size={16} />} title="Nudges a day" sub="Everything else waits in Today">
+                <Stepper value={s.quiet_max} disabled={readOnly || busy === 'quiet_max'} onChange={(n) => void save('quiet_max', { quiet_max: n })} />
+              </Row>
+              <Row icon={<AlarmClock size={16} />} title="“Leave now” always comes through" sub="Only for things that can’t wait">
+                <Chip>Always</Chip>
+              </Row>
+              <QuietHours from={s.quiet_from} to={s.quiet_to} disabled={readOnly || busy === 'quiet'} onSave={(from, to) => void save('quiet', { quiet_from: from, quiet_to: to })} />
+            </Group>
+          </div>
+          <div className="min-w-0 space-y-6">
+            <Group title="What kwant prepares" name="prepares">
+              {LIFE_KINDS.map((k) =>
+                k === 'birthday_mine' ? (
+                  <BirthdayRow
+                    key={k}
+                    on={s.kinds[k]}
+                    value={s.my_birthday}
+                    phone={phone}
+                    disabled={readOnly || busy === k || busy === 'my_birthday'}
+                    onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })}
+                    onSave={(v) => void save('my_birthday', { my_birthday: v })}
+                  />
+                ) : (
+                  <Row key={k} id={k} icon={KIND_ICON[k]} title={LIFE_KIND_LABELS[k]} sub={KIND_HINT[k]}>
+                    <Toggle on={s.kinds[k]} label={LIFE_KIND_LABELS[k]} phone={phone} disabled={readOnly || busy === k} onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })} />
+                  </Row>
+                ),
+              )}
+            </Group>
+            <Group title="What kwant may do alone" name="alone">
+              <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Sends rounded places to public map services, never names' : 'Off: cards show Maps links only'} id="geo">
+                <Toggle on={s.geo_on} label="Look up maps and weather" phone={phone} disabled={readOnly || busy === 'geo_on'} onFlip={() => void save('geo_on', { geo_on: !s.geo_on })} />
+              </Row>
+              <Row icon={<Wallet size={16} />} title="Spend money" sub="kwant shows prices. You buy." id="spend">
+                <Chip lock>Never</Chip>
+              </Row>
+              <Row icon={<Send size={16} />} title="Send email or messages for you" sub="Drafts only. You tap Send." id="send">
+                <Chip lock>Never</Chip>
+              </Row>
+            </Group>
+            <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} />
           </div>
         </div>
       )}
@@ -425,7 +481,7 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
             aria-invalid={!!why}
             aria-describedby={`${id}-hint`}
             disabled={readOnly}
-            className={`${fieldCls} ${phone ? 'min-h-[44px]' : ''} ${why ? 'ring-bad' : ''}`}
+            className={`${fieldCls} ${phone ? 'min-h-[44px]' : ''} ${why ? 'ring-bad' : 'ring-hairline-strong'}`}
           />
           <button type="submit" disabled={readOnly || busy} className={`kw-button kw-button-primary shrink-0 ${phone ? 'min-h-[44px] w-full' : ''}`}>
             {busy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null} Add calendar
@@ -559,7 +615,7 @@ function TellRow({ spaceId, readOnly }: { spaceId: string; readOnly: boolean }) 
           <Chip>Always on</Chip>
         </div>
         <div className="mt-2 flex gap-2">
-          <input id={`${id}-tell`} value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} placeholder="Mum visits Jan 10 to 14" disabled={readOnly} className={`${fieldCls} min-h-[44px] md:min-h-0`} />
+          <input id={`${id}-tell`} value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} placeholder="Mum visits Jan 10 to 14" disabled={readOnly} className={`${fieldCls} ring-hairline-strong min-h-[44px] md:min-h-0`} />
           <button type="submit" disabled={readOnly || busy || !text.trim()} className="kw-button kw-button-quiet kw-button-edge shrink-0 min-h-[44px] md:min-h-0">
             Tell
           </button>
@@ -590,7 +646,7 @@ function BirthdayRow({ on, value, phone, disabled, onFlip, onSave }: { on: boole
     }
   }, [editing, b?.month, b?.day]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = birthdayText(value);
-  const sub = shown ? `${shown} · from you` : 'Tell kwant the date and it starts a wishlist a month before';
+  const sub = shown ? `${shown} · from you` : 'Tell kwant the date and it offers a wishlist a month before';
   return (
     <div className="border-b border-hairline px-4 py-3 last:border-b-0" data-life-row="birthday_mine">
       <div className="flex items-center gap-3">
@@ -624,7 +680,7 @@ function BirthdayRow({ on, value, phone, disabled, onFlip, onSave }: { on: boole
         >
           <label className="text-meta text-muted">
             <span className="block">Month</span>
-            <select id={`${id}-m`} value={month} onChange={(e) => setMonth(Number(e.target.value))} className={`${fieldCls} min-h-[44px] w-auto md:min-h-0`}>
+            <select id={`${id}-m`} value={month} onChange={(e) => setMonth(Number(e.target.value))} className={`${fieldCls} ring-hairline-strong min-h-[44px] w-auto md:min-h-0`}>
               {MONTH_NAMES.map((m, i) => (
                 <option key={m} value={i + 1}>
                   {m}
@@ -634,7 +690,7 @@ function BirthdayRow({ on, value, phone, disabled, onFlip, onSave }: { on: boole
           </label>
           <label className="text-meta text-muted">
             <span className="block">Day</span>
-            <select value={Math.min(day, daysIn(month))} onChange={(e) => setDay(Number(e.target.value))} className={`${fieldCls} min-h-[44px] w-auto md:min-h-0`}>
+            <select value={Math.min(day, daysIn(month))} onChange={(e) => setDay(Number(e.target.value))} className={`${fieldCls} ring-hairline-strong min-h-[44px] w-auto md:min-h-0`}>
               {Array.from({ length: daysIn(month) }, (_, i) => (
                 <option key={i + 1} value={i + 1}>
                   {i + 1}
@@ -721,11 +777,11 @@ function QuietHours({ from, to, disabled, onSave }: { from: string; to: string; 
         >
           <label className="text-meta text-muted">
             <span className="block">From</span>
-            <input type="time" value={f} onChange={(e) => setF(e.target.value)} required className={`${fieldCls} min-h-[44px] w-auto md:min-h-0`} />
+            <input type="time" value={f} onChange={(e) => setF(e.target.value)} required className={`${fieldCls} ring-hairline-strong min-h-[44px] w-auto md:min-h-0`} />
           </label>
           <label className="text-meta text-muted">
             <span className="block">To</span>
-            <input type="time" value={t} onChange={(e) => setT(e.target.value)} required className={`${fieldCls} min-h-[44px] w-auto md:min-h-0`} />
+            <input type="time" value={t} onChange={(e) => setT(e.target.value)} required className={`${fieldCls} ring-hairline-strong min-h-[44px] w-auto md:min-h-0`} />
           </label>
           <button type="submit" disabled={disabled || !f || !t || (f === from && t === to)} className="kw-button kw-button-primary min-h-[44px] md:min-h-0">
             Save
@@ -774,7 +830,7 @@ function YourData({ spaceId, phone, readOnly, onOpenExport, onForgotten, done, o
           <Trash2 size={16} aria-hidden className="shrink-0 text-muted" />
           <div className="min-w-0 flex-1">
             <div className="text-ui font-medium text-ink">Forget my Life data</div>
-            <div className="text-meta text-muted" role={done ? 'status' : undefined}>
+            <div className="text-meta text-muted focus:outline-none" role={done ? 'status' : undefined} tabIndex={done ? -1 : undefined} data-forget-done={done ? '' : undefined}>
               {done ? 'Done. Everything Life knew here is gone.' : 'Moments, cards, receipts and the calendar and contacts you added'}
             </div>
           </div>

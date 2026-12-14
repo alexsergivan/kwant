@@ -67,11 +67,12 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
       if (!f.length) return;
       const first = f[0];
       const last = f[f.length - 1];
-      const inside = panel.current.contains(document.activeElement);
-      if (e.shiftKey && (document.activeElement === first || !inside)) {
+      // From the title (tabindex -1) or from anywhere not in the list, wrap too (Rigel D3).
+      const at = f.indexOf(document.activeElement as HTMLElement);
+      if (e.shiftKey && at <= 0) {
         e.preventDefault();
         last.focus();
-      } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+      } else if (!e.shiftKey && (at === f.length - 1 || at < 0)) {
         e.preventDefault();
         first.focus();
       }
