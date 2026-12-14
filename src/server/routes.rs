@@ -4452,6 +4452,13 @@ async fn run_kwant_turn_inner(
                 if let Some(engine) = host_engine {
                     state.engines.record_failure(engine, &failure);
                 }
+                // no-tools-unblocks: a usage limit moves on only along the usual plan, never onto a
+                // rung the ladder added, so the turn ends with this limit's own reason
+                let next_live = if ladder_turn && failure.class == crate::profiles::classify::FailClass::Quota {
+                    no_tools_ladder.next_after_limit(i)
+                } else {
+                    next_live
+                };
                 let next = next_live.and_then(|n| attempts[n].as_ref());
                 if let (Some(from), Some(_), false) = (profile, next, side_effects) {
                     // The line is shown once the next account knows its model (see `moved_from`)

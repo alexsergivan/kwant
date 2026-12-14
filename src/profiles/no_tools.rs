@@ -78,6 +78,14 @@ impl Ladder {
     pub fn next_reachable(&self, i: usize, moved: bool) -> Option<usize> {
         (i + 1..self.attempts.len()).find(|&j| self.reachable(j, moved))
     }
+
+    /// Where a no-tools turn goes after attempt `i` hit a usage limit: only on along its usual
+    /// plan, never onto a rung the ladder added, even after a refusal opened them. The turn so
+    /// ends with that limit's own error (cause usage_limit, "out until"), never a later rung's
+    /// account line ("not checked yet").
+    pub fn next_after_limit(&self, i: usize) -> Option<usize> {
+        self.next_reachable(i, false)
+    }
 }
 
 /// The ladder for a no-tools turn of a bot on `own`. `plan` is the turn's usual plan (the bot's
@@ -282,6 +290,44 @@ mod tests {
         let l = ladder(vec![None], vec![acct("codex-here", "codex", "system")], Some(Engine::Claude), &refusing);
         assert_eq!((l.from_plan, l.own_skipped), (0, true));
         assert!(l.reachable(0, l.own_skipped));
+    }
+
+    /// A limited L1 with no other rung gives back its limit error untouched: nothing comes after
+    /// it, so the turn's gave-up text is that limit's own ("out until", cause usage_limit). A
+    /// usage-limit error is never read as a refusal, so it is never remembered as one.
+    #[test]
+    fn a_limited_l1_with_no_other_rung_keeps_its_limit_error() {
+        // Own claude, the held run behind it: a limit on L1 never reaches the held run
+        let l = ladder(vec![None], vec![], Some(Engine::Claude), &HashSet::new());
+        assert_eq!((l.attempts.len(), l.from_plan), (2, 1));
+        assert_eq!(l.next_after_limit(0), None);
+        assert!(!l.reachable(1, false), "the held run is not a failover");
+        // grok: nothing at all after L1
+        let l = ladder(vec![acct("grok-acct", "grok", "cli_home")], vec![], Some(Engine::Grok), &HashSet::new());
+        assert_eq!((l.attempts.len(), l.next_after_limit(0)), (1, None));
+        // The limit's own texts are not refusals (REMEMBER_REFUSAL never holds them)
+        for limit in [
+            "Claude Code CLI: Quota exceeded until 10:08 UTC",
+            "⚠️ [Assistant] Claude hit a usage limit. It's out until 10:08.",
+            "Every model was out of usage, so no bot could look at it.",
+            "the model provider refused the turn (usage_limit)",
+        ] {
+            assert!(!refused(limit), "{limit}");
+        }
+    }
+
+    /// Own rung skipped up front as known to refuse (so the added rungs are open from the start),
+    /// then a limit on the first added rung: the turn stops there with that limit, it never moves
+    /// on to a rung whose account was "not checked yet".
+    #[test]
+    fn a_limit_after_the_own_rung_was_skipped_ends_on_that_limit() {
+        let refusing = HashSet::from([grok_cli()]);
+        let wider = vec![acct("codex-here", "codex", "system"), acct("anthropic-key", "claude", "api_key")];
+        let l = ladder(vec![acct("grok-acct", "grok", "cli_home")], wider, Some(Engine::Grok), &refusing);
+        assert_eq!((ids(&l), l.own_skipped, l.from_plan), (vec!["codex-here".to_string(), "anthropic-key".into()], true, 0));
+        assert!(l.reachable(0, true), "codex runs: the own rung refused");
+        assert_eq!(l.next_reachable(0, true), Some(1), "a refusal on codex still climbs");
+        assert_eq!(l.next_after_limit(0), None, "a limit on codex ends the turn on that limit");
     }
 
     /// Acceptance 6: L4 only when L1–L3 are empty, and only for a checked CLI.
