@@ -363,6 +363,8 @@ async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) ->
 /// Sets `card["answers"]`, one row per [`Answered`]: `cleared` when the new card no longer has an
 /// open blocker of the same title (the fresh-eyes reviewer judged it, in spirit, by not re-raising
 /// it), `still_open` when it does, or [`NOT_ANSWERABLE`] regardless, for one a trailer can't clear.
+/// Each row also carries `why` (one line on what decided it, for the hand-off lines Iris's card
+/// shows) and, when this try had a reviewer, `reviewer` (its name).
 fn apply_answers(card: &mut Value, answered: &[Answered]) {
     if answered.is_empty() {
         return;
@@ -375,13 +377,36 @@ fn apply_answers(card: &mut Value, answered: &[Answered]) {
         .filter_map(|b| b["title"].as_str())
         .map(|t| t.trim().to_ascii_lowercase())
         .collect();
+    let reviewer = card["reviewer"]["name"].as_str();
     card["answers"] = json!(answered
         .iter()
-        .map(|a| json!({
-            "finding": a.title,
-            "answer": a.answer,
-            "verdict": if !a.answerable { NOT_ANSWERABLE } else if open_titles.contains(&a.title.trim().to_ascii_lowercase()) { "still_open" } else { "cleared" },
-        }))
+        .map(|a| {
+            let still_open = open_titles.contains(&a.title.trim().to_ascii_lowercase());
+            let verdict = if !a.answerable { NOT_ANSWERABLE } else if still_open { "still_open" } else { "cleared" };
+            let why = if !a.answerable {
+                "A possible secret or a missing package only clears when it's gone from the diff, whatever the answer says.".to_string()
+            } else if still_open {
+                match reviewer {
+                    Some(name) => format!("{name} raised it again on this diff."),
+                    None => "Raised again on this diff.".to_string(),
+                }
+            } else {
+                match reviewer {
+                    Some(name) => format!("{name} didn't raise it again."),
+                    None => "Not raised again.".to_string(),
+                }
+            };
+            let mut row = json!({
+                "finding": a.title,
+                "answer": a.answer,
+                "verdict": verdict,
+                "why": why,
+            });
+            if let Some(name) = reviewer {
+                row["reviewer"] = json!(name);
+            }
+            row
+        })
         .collect::<Vec<_>>());
 }
 
@@ -1859,6 +1884,43 @@ pub async fn retry_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // prepush-bots-fix (Iris's card notes): `answers` rows carry `why` and `reviewer` so the
+    // hand-off lines can say what the reviewer said, not just the verdict.
+    #[test]
+    fn answers_carry_why_and_the_reviewers_name() {
+        let answered = [
+            Answered { title: "One letter off a popular name".into(), answer: "it's our own scoped package".into(), answerable: true },
+            Answered { title: "Still a real problem".into(), answer: "doesn't apply here".into(), answerable: true },
+            Answered { title: "Possible secret".into(), answer: "it's a test fixture".into(), answerable: false },
+        ];
+        let mut card = json!({
+            "reviewer": {"name": "Rigel"},
+            "blockers": [{"source": "review", "title": "Still a real problem", "severity": "high"}],
+        });
+        apply_answers(&mut card, &answered);
+        let rows = card["answers"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["verdict"], "cleared");
+        assert_eq!(rows[0]["reviewer"], "Rigel");
+        assert_eq!(rows[0]["why"], "Rigel didn't raise it again.");
+        assert_eq!(rows[1]["verdict"], "still_open");
+        assert_eq!(rows[1]["reviewer"], "Rigel");
+        assert_eq!(rows[1]["why"], "Rigel raised it again on this diff.");
+        assert_eq!(rows[2]["verdict"], NOT_ANSWERABLE);
+        assert_eq!(rows[2]["reviewer"], "Rigel");
+        assert!(rows[2]["why"].as_str().unwrap().contains("gone from the diff"), "{rows:?}");
+    }
+
+    #[test]
+    fn answers_have_no_reviewer_field_when_nobody_reviewed() {
+        let answered = [Answered { title: "A finding".into(), answer: "doesn't apply".into(), answerable: true }];
+        let mut card = json!({"blockers": []});
+        apply_answers(&mut card, &answered);
+        let row = &card["answers"][0];
+        assert!(row.get("reviewer").is_none(), "{row}");
+        assert_eq!(row["why"], "Not raised again.");
+    }
 
     #[test]
     fn github_writes_are_read_from_each_tool_shape() {

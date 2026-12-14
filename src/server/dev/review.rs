@@ -105,7 +105,7 @@ pub const DIDNT_FINISH: &str = "The reviewer's turn didn't finish, so the review
 /// CLI that can hold its tools down), with the one permanent fix. One line, no " (", so the
 /// review row's short reason is all of it.
 pub const COULDNT_RUN: &str =
-    "Nothing here could run the review with tools off. Sign in to Claude or Codex in Settings › This space › Apps & accounts, then run the checks again.";
+    "Nothing here could run the review with tools off. Sign in to Claude or Codex in Settings › This space › Apps & accounts.";
 /// The card's `review_ran_on` when the review ran on another engine or with its tools held down:
 /// `{engine, held, line}`, `line` the one Details line (see [`crate::profiles::no_tools::ran_line`]).
 pub const RAN_ON_KEY: &str = "review_ran_on";
@@ -866,11 +866,13 @@ mod tests {
 
     #[test]
     fn couldnt_run_names_the_one_permanent_fix_in_one_line() {
-        assert!(COULDNT_RUN.contains("Settings › This space › Apps & accounts") && COULDNT_RUN.contains("run the checks again"), "{COULDNT_RUN}");
+        assert!(COULDNT_RUN.contains("Settings › This space › Apps & accounts"), "{COULDNT_RUN}");
         assert!(COULDNT_RUN.chars().count() <= 160, "the client cuts review_reason at 160: {COULDNT_RUN}");
         assert!(!COULDNT_RUN.contains(" (") && !COULDNT_RUN.contains('\n'), "{COULDNT_RUN}");
-        // Never tells the person to ask about engines or tools, and no driver words
-        for raw in ["CLI", "kwnt", "ask", "tools off\"", "can't review with tools off"] {
+        // Never tells the person to ask about engines or tools, and no driver words. kwnt
+        // retries a couldn't-run check itself (PR B step 4), so the text no longer tells the
+        // person to run the checks again.
+        for raw in ["CLI", "kwnt", "ask", "tools off\"", "can't review with tools off", "run the checks again"] {
             assert!(!COULDNT_RUN.contains(raw), "{raw} in {COULDNT_RUN}");
         }
     }
