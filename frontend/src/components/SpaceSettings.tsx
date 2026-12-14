@@ -513,7 +513,7 @@ const ImportTab: React.FC<TabProps> = ({ space, kwants, onOpenImport, onImported
   );
 };
 
-const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam, onTab }) => {
+const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam, onTab, isPhone }) => {
   const [name, setName] = useState(space.name);
   const [icon, setIcon] = useState(space.icon);
   // "amber" from the server shows as its swatch.
@@ -567,7 +567,7 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
       {/* First: the one setting here that changes what the bots do (name and icon are set once). */}
       <DevModeSettings key={`dev-${space.id}`} spaceId={space.id} spaceName={space.name} approvals={space.approvals} teams={devTeamRefs(teams, kwants)} />
       {/* kwant Life F3 (spec §9): the space's Life switch sits next to Dev mode; the rest is in the Life tab. */}
-      {lifeApi.ready && <LifeSwitchCard key={`life-${space.id}`} spaceId={space.id} onOpen={() => onTab('life')} />}
+      {lifeApi.ready && <LifeSwitchCard key={`life-${space.id}`} spaceId={space.id} phone={!!isPhone} onOpen={() => onTab('life')} />}
       {/* df6a: how each coding team builds, under Dev mode and only while it is on. */}
       <FrameworkSettings key={`fw-${space.id}`} spaceId={space.id} teams={teams} bots={kwants} onNewTeam={onNewTeam} />
 

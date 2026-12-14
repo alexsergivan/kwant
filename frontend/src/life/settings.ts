@@ -55,8 +55,12 @@ export interface LifeSource {
 }
 
 export class LifeApiError extends Error {
+  /** `reason` is S2's `code` (`bad_quiet_max`, `vault_locked`, …); older routes send `reason`. */
   constructor(message: string, readonly status: number, readonly reason: string | null = null) {
     super(message);
+  }
+  get locked() {
+    return this.status === 423 || this.reason === 'vault_locked';
   }
 }
 
@@ -70,14 +74,16 @@ async function call<T>(url: string, method = 'GET', body?: unknown): Promise<T> 
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
-    const reason = typeof data?.reason === 'string' ? data.reason : null;
-    const msg = typeof data?.error === 'string' ? data.error : res.status === 403 ? ONLY_YOU : 'That didn’t work. Try again in a moment.';
+    // S2 errors are {error, code}; S4 may still send {error, reason}.
+    const reason = typeof data?.code === 'string' ? data.code : typeof data?.reason === 'string' ? data.reason : null;
+    const msg = res.status === 403 ? ONLY_YOU : typeof data?.error === 'string' && data.error ? data.error : res.status === 423 ? VAULT_LOCKED : 'That didn’t work. Try again in a moment.';
     throw new LifeApiError(msg, res.status, reason);
   }
   return data as T;
 }
 
 export const ONLY_YOU = 'Only you can change Life, from your own sign-in.';
+export const VAULT_LOCKED = 'Unlock the vault first. Nothing was forgotten.';
 
 /** Fills what an older or partial server leaves out, so the screen reads one shape. */
 export function parseLifeSettings(raw: unknown): LifeSettings | null {
@@ -125,8 +131,10 @@ export const lifeSettingsSource = {
   async tell(space: string, text: string): Promise<void> {
     await call<unknown>(`/api/life/tell?space=${enc(space)}`, 'POST', { text });
   },
-  async forget(space: string): Promise<void> {
-    await call<void>(`/api/spaces/${enc(space)}/life/data`, 'DELETE');
+  /** S2: `{forgot: {…counts}, on: false}`. Afterwards Life is off with default settings; 423 `vault_locked` deletes nothing. */
+  async forget(space: string): Promise<{ on: boolean }> {
+    const r = await call<{ on?: unknown } | undefined>(`/api/spaces/${enc(space)}/life/data`, 'DELETE');
+    return { on: r?.on === true };
   },
 };
 

@@ -32,6 +32,8 @@ const m = await loadBundled(`
   export { CALENDAR_HELP } from './src/components/life/CalendarHelpSheet';
 `);
 const { React, createRoot, st, life } = m;
+/** The real fetch-backed source, kept before any stub replaces it. */
+const realSource = { ...st.lifeSettingsSource };
 const h = React.createElement;
 const settle = async (n = 12) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -79,7 +81,14 @@ function stubServer(start = base(), sources = []) {
     },
     removeSource: async (space, id) => (calls.push(['remove', space, id]), guard('remove'), void (srv.sources = srv.sources.filter((x) => x.id !== id))),
     tell: async (space, text) => (calls.push(['tell', space, text]), guard('tell')),
-    forget: async (space) => (calls.push(['forget', space]), guard('forget'), void (srv.sources = [])),
+    // S2: deletes the life_spaces row, so Life is off with default settings; answers {forgot, on: false}.
+    forget: async (space) => {
+      calls.push(['forget', space]);
+      guard('forget');
+      srv.sources = [];
+      srv.s = { ...base(), on: false };
+      return { on: false };
+    },
   });
   return srv;
 }
@@ -415,9 +424,9 @@ test('Your data: Export opens the whole-kwant export; Forget asks first, Keep it
   await settle();
   click(v.btn('Forget it all'));
   await settle();
-  assert.deepEqual(srv.calls.at(-1), ['forget', 'spc_1']);
-  assert.ok(v.q('[data-life-row="forget"]').textContent.includes('Done. Everything Life knew here is gone.'));
-  assert.ok(v.q('[data-life-row="calendar"] input'), 'the calendar source is gone too');
+  assert.ok(srv.calls.some((c) => c[0] === 'forget' && c[1] === 'spc_1'));
+  assert.ok(v.q('[data-life-row="forget"]').textContent.includes('Done. Everything Life knew here is gone.'), 'Done stays after the screen goes to off');
+  assert.equal(srv.sources.length, 0, 'the calendar source is gone too');
   v.root.unmount();
 });
 
@@ -470,6 +479,92 @@ test('General: the Life card shows the switch and opens the Life tab', async () 
   assert.equal(life.lifeStore.isOn('spc_1'), true);
   click(el.querySelector('[data-life-open]'));
   assert.equal(opened, 1);
+  root.unmount();
+});
+
+test('Forget: afterwards the switch reads off and the screen re-reads the server (S2 resets the space)', async () => {
+  const srv = stubServer({ ...base(), quiet_max: 7, my_birthday: '03-14' });
+  const v = await mount(srv);
+  assert.equal(v.sw('Life').getAttribute('aria-checked'), 'true');
+  click(v.btn('Forget'));
+  await settle();
+  click(v.btn('Forget it all'));
+  await settle();
+  assert.equal(v.sw('Life').getAttribute('aria-checked'), 'false');
+  assert.equal(v.q('[data-life-settings]').dataset.state, 'off');
+  assert.ok(v.q('[data-life-off]'));
+  assert.equal(life.lifeStore.isOn('spc_1'), false);
+  const i = srv.calls.findIndex((c) => c[0] === 'forget');
+  assert.ok(srv.calls.slice(i + 1).some((c) => c[0] === 'get'), 'GET again after forget');
+  v.root.unmount();
+});
+
+test('Forget with the vault locked (423 vault_locked): nothing goes, the question stays open with the server’s sentence', async () => {
+  const srv = stubServer(base(), [{ id: 'src_ics', kind: 'ics', label: 'Google Calendar · …a3f9', enabled: true, last_sync_at: null, last_status: 'ok', last_error: null }]);
+  const v = await mount(srv);
+  click(v.btn('Forget'));
+  await settle();
+  srv.fail = { status: 423, reason: 'vault_locked', message: 'Unlock the vault, then try again.' };
+  click(v.btn('Forget it all'));
+  await settle();
+  assert.ok(v.q('[data-forget-confirm]'), 'the confirm panel stays open');
+  assert.equal(v.q('[data-forget-locked]').textContent.trim(), 'Unlock the vault, then try again.');
+  assert.ok(!v.q('[data-life-row="forget"]').textContent.includes('Done.'));
+  assert.equal(v.sw('Life').getAttribute('aria-checked'), 'true');
+  assert.equal(life.lifeStore.isOn('spc_1'), true);
+  click(v.btn('Keep it'));
+  await settle();
+  assert.equal(v.q('[data-forget-confirm]'), null);
+  v.root.unmount();
+});
+
+test('S2 errors: {error, code} becomes the message and reason; 423 is locked; PUT never sends hosted/forward_address', async () => {
+  const sent = [];
+  const answers = [
+    { status: 400, body: { error: 'Nudges a day must be 0 to 10.', code: 'bad_quiet_max' } },
+    { status: 423, body: { error: 'Unlock the vault first.', code: 'vault_locked', locked: true } },
+    { status: 400, body: { error: 'old', reason: 'public_only' } },
+    { status: 200, body: { forgot: { sources: 1 }, on: false } },
+  ];
+  const prev = g.fetch;
+  g.fetch = async (url, init) => {
+    sent.push([String(url), init?.method, init?.body ?? null]);
+    const a = answers.shift();
+    return { ok: a.status < 300, status: a.status, json: async () => a.body, clone() { return this; } };
+  };
+  try {
+    await assert.rejects(realSource.put('spc_1', { quiet_max: 3 }), (e) => e instanceof st.LifeApiError && e.status === 400 && e.reason === 'bad_quiet_max' && e.message === 'Nudges a day must be 0 to 10.');
+    await assert.rejects(realSource.forget('spc_1'), (e) => e.locked && e.reason === 'vault_locked' && e.message === 'Unlock the vault first.');
+    await assert.rejects(realSource.addSource('spc_1', { kind: 'ics', url: 'https://x.test/a.ics' }), (e) => e.reason === 'public_only');
+    assert.deepEqual(await realSource.forget('spc_1'), { on: false });
+  } finally {
+    g.fetch = prev;
+  }
+  assert.ok(!/hosted|forward_address/.test(sent[0][2]));
+});
+
+test('phone: groups read Looks → Prepares → Quiet → Alone → Data; switches are 48×28; My birthday’s link is 44 px tall', async () => {
+  const srv = stubServer();
+  const v = await mount(srv, { phone: true });
+  const order = Object.fromEntries(v.qa('[data-life-group]').map((g2) => [g2.dataset.lifeGroup, [...g2.classList].find((c) => /^order-\d$/.test(c))]));
+  assert.deepEqual(order, { looks: 'order-1', prepares: 'order-2', quiet: 'order-3', alone: 'order-4', data: 'order-5' });
+  for (const col of v.q('[data-life-groups]').children) assert.ok(col.classList.contains('contents') && col.classList.contains('lg:block'));
+  assert.ok(v.sw('Life').className.includes('h-7 w-12'));
+  assert.ok(v.q('[data-birthday-edit]').className.includes('min-h-[44px]'));
+  v.root.unmount();
+});
+
+test('General: on a phone the Life card’s switch is the 48×28 phone size, with the large corner radius', async () => {
+  stubServer();
+  document.body.innerHTML = '';
+  life.lifeStore._reset();
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const root = createRoot(el);
+  root.render(h(m.LifeSwitchCard, { spaceId: 'spc_1', phone: true, onOpen() {} }));
+  await settle();
+  assert.ok(el.querySelector('[role="switch"]').className.includes('h-7 w-12'));
+  assert.ok(el.querySelector('[data-life-switch-card]').className.includes('rounded-[var(--kw-r-lg)]'));
   root.unmount();
 });
 

@@ -59,6 +59,21 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose();
+        return;
+      }
+      // Focus stays inside the sheet: Tab from the last control goes to the first, Shift+Tab the other way.
+      if (e.key !== 'Tab' || !panel.current) return;
+      const f = [...panel.current.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input, [tabindex]:not([tabindex="-1"])')].filter((el) => el.tabIndex >= 0);
+      if (!f.length) return;
+      const first = f[0];
+      const last = f[f.length - 1];
+      const inside = panel.current.contains(document.activeElement);
+      if (e.shiftKey && (document.activeElement === first || !inside)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+        e.preventDefault();
+        first.focus();
       }
     };
     document.addEventListener('keydown', onKey, true);
@@ -87,10 +102,12 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
         aria-modal="true"
         aria-labelledby={`${id}-title`}
         className={`relative flex flex-col overflow-y-auto bg-surface-overlay text-ink shadow-float ring-1 ring-hairline-strong ${
-          phone ? 'mt-auto max-h-[92vh] w-full rounded-t-[var(--kw-r-xl)] px-4 pb-4 pt-2' : 'ml-auto h-full w-[440px] max-w-full px-6 py-6'
+          phone
+            ? 'mt-auto max-h-[88%] w-full rounded-t-[var(--kw-r-xl)] px-4 pb-4 pt-2 motion-safe:animate-[kw-sheet-up_140ms_ease-out]'
+            : 'my-2 ml-auto mr-2 h-[calc(100%-16px)] w-[440px] max-w-[calc(100%-16px)] rounded-[var(--kw-r-lg)] px-6 py-6 motion-safe:animate-[kw-sheet-in_140ms_ease-out]'
         }`}
       >
-        {phone && <span aria-hidden className="mx-auto mb-3 h-1 w-10 rounded-full bg-hairline-strong" />}
+        {phone && <span aria-hidden className="mx-auto mb-3 h-1 w-10 rounded-full bg-muted/40" data-grab />}
         <div className="flex items-start gap-3">
           <h2 id={`${id}-title`} data-sheet-title tabIndex={-1} className="flex-1 text-title font-semibold [text-wrap:balance] focus:outline-none">
             Where do I find my calendar link?
