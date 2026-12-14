@@ -23,7 +23,7 @@ import { useEscapeLayer } from '../escape';
 import { sheetShown } from '../pwa';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
-import { avatarForJob, hasCustomMoreOptions } from '../newBotForm';
+import { avatarForJob, hasCustomMoreOptions, readPromptMode, runsOnLocalModel, type PromptMode } from '../newBotForm';
 import { isMentionable, mentionHandle } from '../mentionHandle';
 import { MAX_NAME_CHARS, jobTitle } from '../names';
 import { NameCounter } from './NameCounter';
@@ -56,6 +56,8 @@ export interface AgentFormData {
   browser_allowed_sites?: string[];
   browser_blocked_sites?: string[];
   browser_block_private_network?: boolean;
+  /** lean-bot-prompt: "lean" sends only the bot's own instructions and kwant's safety rules. Missing reads as standard. */
+  prompt_mode?: PromptMode;
 }
 
 interface NewAgentModalProps {
@@ -109,7 +111,7 @@ interface NewAgentModalProps {
   browserUrl?: string;
 }
 
-type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string };
+type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string; promptMode: PromptMode };
 
 export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   isOpen,
@@ -150,6 +152,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const [model, setModel] = useState('auto');
   const [prompt, setPrompt] = useState('');
   const [soul, setSoul] = useState('');
+  const [promptMode, setPromptMode] = useState<PromptMode>('standard');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -179,10 +182,12 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const engine = engineOfModel(model);
   const engineProfiles = profilesForEngine(profiles, engine);
   const avatar = avatarPinned ? roleStyle : avatarForJob(prompt, name);
+  // The quiet hint shows only while the switch is off and the bot runs on Ollama or a Custom (OpenAI-compatible) API.
+  const localTip = promptMode !== 'lean' && runsOnLocalModel(model);
 
   // The profile as it opened (or as a preset filled it in): Escape keeps the editor open while it differs.
   const [base, setBase] = useState<ProfileFields | null>(null);
-  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites) };
+  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode };
   const unsaved = !!base && (Object.keys(base) as (keyof ProfileFields)[]).some((k) => base[k] !== current[k]);
   const rootRef = useRef<HTMLDivElement>(null);
   // The phone's install banner steps aside while this sheet is open.
@@ -211,6 +216,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       covers: (initial?.covers ?? []).join('\n'),
       avoids: (initial?.avoids ?? []).join('\n'),
       sites: JSON.stringify(sitesOf(initial)),
+      promptMode: readPromptMode(initial),
     });
     setName(initial?.name ?? '');
     setTitle(initial?.title ?? '');
@@ -220,6 +226,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
     setModel(initial?.preferred_model || 'auto');
     setPrompt(initial?.persona_prompt ?? '');
     setSoul(initial?.soul ?? '');
+    setPromptMode(readPromptMode(initial));
     setSubmitting(false);
     setError(null);
     setTab(initialTab);
@@ -320,6 +327,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       profile_id:
         profiles.length === 0 ? undefined : engine && engineProfiles.some((p) => p.id === profileId) ? profileId : null,
       profile_failover: failover,
+      // Always sent, so off saves "standard" on create and on edit.
+      prompt_mode: promptMode,
       // Editing: only once loaded, since older servers leave them out. Creating: always.
       ...(!isEdit || initial?.covers ? { covers, avoids } : {}),
       ...(isEdit && sitesBase && sites ? changedSites(sitesBase, sites) : {}),
@@ -668,6 +677,45 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   </label>
                 </div>
               )}
+
+              <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-prompt-mode>
+                <div className="flex items-start gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p id="agent-prompt-mode-label" className="text-meta font-medium text-zinc-200">
+                      Short prompt
+                    </p>
+                    <p id="agent-prompt-mode-hint" className="text-meta text-zinc-500 leading-snug">
+                      Sends only this bot’s instructions and kwant’s safety rules. Faster on small local models; the bot gets fewer
+                      tips on how to work.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    id="agent-prompt-mode"
+                    aria-checked={promptMode === 'lean'}
+                    aria-labelledby="agent-prompt-mode-label"
+                    aria-describedby={`agent-prompt-mode-hint${localTip ? ' agent-prompt-mode-tip' : ''}`}
+                    disabled={submitting}
+                    onClick={() => {
+                      playSfx('click');
+                      setPromptMode((m) => (m === 'lean' ? 'standard' : 'lean'));
+                    }}
+                    className="group shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-wait"
+                  >
+                    <span className={`relative block w-9 h-5 rounded-full transition-colors motion-reduce:transition-none ${promptMode === 'lean' ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${promptMode === 'lean' ? 'translate-x-4' : ''}`}
+                      />
+                    </span>
+                  </button>
+                </div>
+                {localTip && (
+                  <p id="agent-prompt-mode-tip" className="mt-2 text-meta text-zinc-500 leading-snug" data-prompt-mode-tip>
+                    Tip: small local models often answer better with a short prompt.
+                  </p>
+                )}
+              </div>
 
               {isEdit && kwantId && (
                 <BotApprovalsSetting

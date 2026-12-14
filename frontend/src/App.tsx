@@ -3798,6 +3798,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           avatar_sprite: k.avatar_sprite,
           preferred_model: value,
           ...(profile_id !== undefined ? { profile_id } : {}),
+          // Back as it is, so a model change never turns Short prompt off.
+          ...(k.prompt_mode ? { prompt_mode: k.prompt_mode } : {}),
         }),
       });
       if (!res.ok) {
@@ -3829,6 +3831,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           ...(agentData.profile_failover !== undefined ? { profile_failover: agentData.profile_failover } : {}),
           ...(agentData.covers?.length ? { covers: agentData.covers } : {}),
           ...(agentData.avoids?.length ? { avoids: agentData.avoids } : {}),
+          ...(agentData.prompt_mode ? { prompt_mode: agentData.prompt_mode } : {}),
         }),
       });
 
