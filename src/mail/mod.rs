@@ -15,6 +15,7 @@ pub mod flow;
 pub mod html;
 pub mod imap_smtp;
 pub mod inbox;
+pub mod jsonld;
 pub mod outgoing;
 pub mod parse;
 pub mod safety;

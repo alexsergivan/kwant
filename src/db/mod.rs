@@ -82,6 +82,7 @@ pub mod life;
 pub mod life_switch;
 pub mod memory_tidy;
 pub mod channel_reads;
+pub mod life_geo;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -395,6 +396,8 @@ impl Database {
         db.migrate_channel_reads().await?;
         // kwant Life tables and the person-only yes (off by default)
         db.migrate_life().await?;
+        // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
+        db.migrate_life_geo().await?;
         // kwant Life switch: the person's birthday on the switch row (add-only)
         db.migrate_life_switch().await?;
         db.pool.close().await;

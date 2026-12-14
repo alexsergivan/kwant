@@ -1,10 +1,19 @@
 //! kwant Life: kwant notices what's coming (a trip, a birthday, an appointment), prepares it, and
-//! the person says Looks good, Change or Not now. Off by default, per space; nothing here runs
-//! until a space turns Life on. Spec: autonomy/kwant-life/spec.md (the Lin review at its end wins).
+//! waits for the person's yes: Looks good, Change or Not now. Off by default, per space; nothing
+//! here runs until a space turns Life on. Spec:
+//! `/home/maus/shared/ship-software-safely/autonomy/kwant-life/spec.md` (the Lin review at its end
+//! wins over the sections above it).
 //!
-//! The tables and their guards live in [`crate::db::life`].
+//! Everything here sits behind the per-space `life` switch (spec §9). The parsers (`ics`, `vcard`)
+//! are pure: they read text a source already fetched and never touch the network or the database.
+//! `playbook` holds the life-playbook/1 format and its checker. The tables and their guards live
+//! in [`crate::db::life`].
 
+pub mod geo;
+pub mod ics;
 pub mod moments;
+pub mod playbook;
+pub mod vcard;
 
 /// The vault owner a Life source's secret (a calendar link, a mailbox password) is saved under,
 /// with the source's id as its user name. "Forget my Life data" removes them by that name.
