@@ -181,7 +181,7 @@ export interface ComingItem {
 export interface DoneQuietly {
   receipt_id: string;
   summary: string;
-  undo: 'undoable' | 'done' | 'not_undoable';
+  undo: 'undoable' | 'undone' | 'not_undoable';
   /** F1 addition: the muted second line ("Documents, 2026, Taxes"). */
   detail?: string | null;
 }
