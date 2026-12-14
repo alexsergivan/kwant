@@ -1,0 +1,15 @@
+{
+  "format": "life-playbook/1",
+  "kind": "birthday_theirs",
+  "version": 1,
+  "title": "{person.name}'s birthday, {dates}",
+  "notice": { "lead_days": 14, "ready_by_days": 7, "requires": ["person.name", "start"] },
+  "steps": [
+    { "key": "gifts",    "mode": "auto", "do": "gen.list",    "template": "gift_ideas", "uses": ["person.*", "me.gift_budget"] },
+    { "key": "order_by", "mode": "auto", "do": "facts.check", "fact": "start", "rule": "five_working_days_before" },
+    { "key": "message",  "mode": "auto", "do": "draft.text",  "template": "card_message", "uses": ["person.name", "person.relation"] },
+    { "key": "remind",   "mode": "ask",  "do": "reminder.arm", "at": ["order_by"] },
+    { "key": "calendar", "mode": "ask",  "do": "calendar.add" }
+  ],
+  "card": { "icon": "🎂", "lines": ["gifts", "order_by", "message", "remind"] }
+}
