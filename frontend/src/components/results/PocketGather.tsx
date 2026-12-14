@@ -43,7 +43,7 @@ import { pocketApi, PocketApiError } from '../../pocketApi';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import { Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, STOP } from './pocketParts';
 import { GuestCreature, HowTo, NoQuickLink, portOf, validSantaJoin } from './PocketSanta';
-import { KitTelegram } from '../PocketShareSheet';
+import { KitSend } from '../PocketShareSheet';
 
 // ---------------------------------------------------------------------------------------------------
 // Times: the server sends RFC 3339; the card shows them in the person's own time zone. Text that isn't a
@@ -790,7 +790,7 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
             {url && <LinkField url={url} />}
           </>
         )}
-        <KitTelegram join={join} invite={() => gatherTelegramText(name)} />
+        <KitSend join={join} title={name} invite={() => gatherTelegramText(name)} />
       </div>
     </div>
   );
@@ -810,7 +810,7 @@ const GatherCompactJoin: React.FC<{ g: GatherInfo; name: string }> = ({ g, name 
           Same link until it closes. Members open it on their phone: no app, no account.
         </p>
         <LinkField url={url} />
-        <KitTelegram join={g.join} invite={() => gatherTelegramText(name)} />
+        <KitSend join={g.join} title={name} invite={() => gatherTelegramText(name)} />
       </div>
     </div>
   );

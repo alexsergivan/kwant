@@ -69,7 +69,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
   if (!answer) return null;
   if (phone) {
     return (
-      <div className="kws-strip kws-strip-phone mx-auto mb-2 max-w-4xl pl-[21px] pr-[9px]" data-working-strip="" data-waiting-on={on ?? undefined}>
+      <div className="kws-strip kws-strip-phone mx-auto mb-2 max-w-chat pl-[21px] pr-[9px]" data-working-strip="" data-waiting-on={on ?? undefined}>
         <div className="flex h-7 items-center gap-2">
           <span className={`shrink-0 inline-flex ${waiting ? '' : 'kw-avatar-working'}`}>
             <ModernAvatar role={title} name={name} size={16} />
@@ -129,13 +129,13 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
     );
   }
   // Desktop (0.8.0, Oleks 2026-11-09): the composer's status line, inside the composer section right
-  // above its box, in the same max-w-4xl column. No card: one quiet 28 px line like the phone's. Its
+  // above its box, in the same max-w-chat column. No card: one quiet 28 px line like the phone's. Its
   // edges follow the box below: 21 px in (the box's 1 px border + 8 px padding + the field's 12 px
   // inset), so the avatar starts where the placeholder text does, and 9 px in on the right, so the
   // last item ends where the Stop square does. mb-2 keeps 8 px to the box.
   return (
     <div
-      className="kws-strip kws-strip-line mx-auto mb-2 flex h-7 max-w-4xl items-center gap-2 pl-[21px] pr-[9px]"
+      className="kws-strip kws-strip-line mx-auto mb-2 flex h-7 max-w-chat items-center gap-2 pl-[21px] pr-[9px]"
       data-working-strip=""
       data-waiting-on={on ?? undefined}
     >

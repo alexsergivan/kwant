@@ -139,7 +139,7 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
 
   return (
     <div
-      className="kw-sb shrink-0 border-t border-hairline bg-surface-side text-meta"
+      className="kw-sb shrink-0 border-t border-hairline text-meta"
       data-statusbar={open ? 'open' : 'closed'}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && open) {
@@ -150,8 +150,12 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
       }}
     >
       {open && (
-        <div id={drawerId} role="region" aria-label="Status details" className="kw-sb-drawer border-b border-hairline px-4 py-4">
-          {update && <UpdateRow {...update} />}
+        <div id={drawerId} role="region" aria-label="Status details" className="kw-sb-drawer border-b border-hairline">
+          {update && (
+            <div className={bot ? 'px-4 pt-4' : 'p-4'}>
+              <UpdateRow {...update} />
+            </div>
+          )}
           {bot && (
             <Drawer
               bot={bot}
@@ -185,7 +189,14 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
         ) : (
           <span className="flex-1" />
         )}
-        {update && <UpdateChip view={update.view} onOpen={() => setAndSave(true)} />}
+        {update && (
+          <UpdateChip view={update.view}
+            onOpen={() => setAndSave(bot ? true : !open)}
+            expanded={bot ? undefined : open}
+            controls={!bot && open ? drawerId : undefined}
+            btnRef={bot ? undefined : toggleRef}
+          />
+        )}
         <button
           type="button"
           tabIndex={-1}
@@ -274,14 +285,21 @@ const Parts: React.FC<{ cell: Cell }> = ({ cell }) => (
 export const UpdateChip: React.FC<{
   view: UpdateViewProps['view'];
   onOpen: () => void;
-}> = ({ view, onOpen }) => {
+  /** On a page view the chip is the bar's only toggle, so it carries the drawer's state (Rigel qa-1a F3). */
+  expanded?: boolean;
+  controls?: string;
+  btnRef?: React.Ref<HTMLButtonElement>;
+}> = ({ view, onOpen, expanded, controls, btnRef }) => {
   const Icon = view.kind === 'error' ? AlertTriangle : view.kind === 'updated' ? CheckCircle2 : view.kind === 'available' ? ArrowUpCircle : Loader2;
   const tone = view.kind === 'error' ? 'bg-warn-soft text-warn' : view.kind === 'updated' ? 'bg-ok-soft text-ok' : 'bg-accent-tint text-accent-ink';
   const t = updateChipText(view);
   return (
     <button
       type="button"
+      ref={btnRef}
       data-update-chip={view.kind}
+      aria-expanded={expanded}
+      aria-controls={controls}
       onClick={onOpen}
       aria-label={`${t}. Open the update`}
       className={`inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 font-medium ${tone} hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent`}
@@ -368,7 +386,8 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
   const silent = !usage && engine ? (NO_USAGE_ENGINES[engine] ?? null) : null;
 
   return (
-    <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
+    // new-look-layers 1a: four cells in a row, or 2 x 2 when the main sheet is under 760 px (a container query on .kw-sb)
+    <div className="kw-sb-grid">
       <Section title={running ? 'This reply' : 'Last reply'}>
         {usage ? (
           <>

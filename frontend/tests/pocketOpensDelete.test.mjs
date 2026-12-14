@@ -145,7 +145,7 @@ test('results card: Delete now asks first (safe answer focused), Escape and Keep
   const dlg = v.host.querySelector('[role="alertdialog"][data-confirm="delete"]');
   assert.ok(dlg);
   assert.equal(dlg.getAttribute('aria-label'), m.RESULTS_DELETE.q);
-  assert.match(dlg.textContent, /Players' names and answers are deleted from this Mac now, not (on .+|on the deletion date)\. This card stays in your chat as it is\. This can't be undone\./);
+  assert.match(dlg.textContent, /Players' names and answers are deleted from this computer now, not (on .+|on the deletion date)\. This card stays in your chat as it is\. This can't be undone\./);
   assert.doesNotMatch(dlg.textContent, /scores/, 'the card keeps showing scores, so the copy doesn’t promise they go');
   assert.equal(document.activeElement?.textContent.trim(), 'Keep until then');
   assert.equal(calls.length, 0, 'nothing sent before Yes');
@@ -165,7 +165,7 @@ test('results card: Delete it all calls DELETE /api/pockets/:code once, then the
   await click(button(v, 'Delete now'));
   await click(button(v, 'Delete it all'));
   assert.deepEqual(calls, [['DELETE', '/api/pockets/fq7k2m']]);
-  assert.equal(v.host.querySelector('[role="status"][data-done="ok"]').textContent.trim(), "Deleted. Players' names and answers are gone from this Mac.");
+  assert.equal(v.host.querySelector('[role="status"][data-done="ok"]').textContent.trim(), "Deleted. Players' names and answers are gone from this computer.");
   for (const t of ['Delete now', 'Run it again next Friday', 'Reuse with new questions', 'Keep the results']) assert.equal(button(v, t), undefined, `${t} is gone`);
   assert.equal(v.host.querySelector('footer').textContent.trim(), 'Only this card is left, in your chat.');
   assert.ok(v.host.querySelector('[data-winner]'), 'the results stay on the card');
@@ -180,6 +180,6 @@ test('results card: a failed delete says why and keeps the confirm open to try a
   assert.ok(button(v, 'Delete it all') && !button(v, 'Delete it all').disabled);
   box(() => new Response(JSON.stringify({ error: 'not_found', message: "There's no pocket app here." }), { status: 404 }));
   await click(button(v, 'Delete it all'));
-  assert.equal(v.host.querySelector('[data-done="ok"]').textContent.trim(), m.RESULTS_DELETE.done);
+  assert.equal(v.host.querySelector('[data-done="ok"]').textContent.trim(), m.RESULTS_DELETE.done());
   assert.equal(button(v, 'Delete now'), undefined);
 });

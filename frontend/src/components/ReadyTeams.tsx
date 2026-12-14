@@ -389,7 +389,8 @@ export const ReadyTeamsProvider: React.FC<ReadyTeamsProviderProps> = ({ space, b
         />
       )}
       {/* Above the sheet (z-70): FolderBrowserModal is z-50 on its own. */}
-      <div className="relative z-[80]">
+      {/* absolute: always mounted as the last child of the desk row, so in flow it would take one shell gap (Mira, design-check-1a fix 1). */}
+      <div className="absolute z-[80]">
         <FolderBrowserModal isOpen={browsing} initialPath="" onClose={() => setBrowsing(false)} onSelectPath={(p) => { setBrowsing(false); readFolder(p); }} />
       </div>
       {toast && (

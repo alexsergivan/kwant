@@ -294,8 +294,8 @@ pub fn tools() -> Vec<Value> {
 // Refusals: what stays with the person, and where they do it
 
 const SECRETS: &str = "Keys, tokens, passwords and webhook addresses are secrets you never handle. Ask the person to enter it \
-    themselves: API keys and engine accounts in Settings › This space › Accounts, the notification webhook in Settings › All spaces › Notifications.";
-const ENGINES: &str = "Engines and their sign-in are the person's. Ask them to sign in, sign out or point to Ollama in Settings › This space › Accounts \
+    themselves: API keys and engine accounts in Settings › This space › Apps & accounts, the notification webhook in Settings › All spaces › Notifications.";
+const ENGINES: &str = "Engines and their sign-in are the person's. Ask them to sign in, sign out or point to Ollama in Settings › This space › Apps & accounts \
     or Settings › All spaces.";
 const AUTH: &str = "How people sign in to kwnt is the person's alone; ask them to change it on the computer kwnt runs on.";
 const APPROVALS: &str = "Approvals and questions are answered by the person, never by a bot: ask them to answer the card in the chat.";
@@ -1226,7 +1226,7 @@ impl Ctx<'_> {
             e.g. claude/claude-sonnet-5-5.\n",
         );
         if profiles.is_empty() {
-            out.push_str("Accounts: none in this space yet (the person adds them in Settings › This space › Accounts).\n");
+            out.push_str("Accounts: none in this space yet (the person adds them in Settings › This space › Apps & accounts).\n");
         } else {
             out.push_str("Accounts (profile_id for that engine):\n");
             for p in profiles.iter().filter(|p| p.enabled) {
@@ -2316,9 +2316,9 @@ mod tests {
     #[test]
     fn settings_refusals_name_the_place() {
         assert!(refused_setting("timezone").is_none());
-        assert!(refused_setting("anthropic_api_key").unwrap().contains("Accounts"));
+        assert!(refused_setting("anthropic_api_key").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("notify_webhook_url").unwrap().contains("Notifications"));
-        assert!(refused_setting("ollama_url").unwrap().contains("Accounts"));
+        assert!(refused_setting("ollama_url").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("auth_token").unwrap().contains("secret"));
         assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwnt"));
         assert!(refused_setting("auto_approve").unwrap().contains("Approvals"));

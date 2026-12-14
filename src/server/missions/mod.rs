@@ -1264,7 +1264,7 @@ mod tests {
         let limits = [
             "Every model is out until 02:09 CET.",
             "Every model is out until 02:09 CET; I'll answer then.",
-            "⚠️ [Researcher] The claude account \"Work\" is out of usage until 01:13 CET. Add another account under Settings › This space › Accounts, or wait for the limit to reset.",
+            "⚠️ [Researcher] The claude account \"Work\" is out of usage until 01:13 CET. Add another account under Settings › This space › Apps & accounts, or wait for the limit to reset.",
             "Claude AI usage limit reached|1792162800",
         ];
         for why in limits {

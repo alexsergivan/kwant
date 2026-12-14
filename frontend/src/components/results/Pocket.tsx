@@ -44,6 +44,7 @@ import { cardWhen, telegramLink } from '../../pocketShare';
 import { TEAM_PALETTES, isPalette, paletteCreature, renderCreature } from '../ModernAvatar';
 import { linkUrl, pocketApi, PocketApiError, validPocketCode } from '../../pocketApi';
 import { useMedia } from '../../useMedia';
+import { thisComputer } from '../../placeChip';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import type { DraftCard, PocketLinkRole, PocketRead } from '../../pocketApi';
 import { EditPanel } from './PocketEdit';
@@ -1083,9 +1084,11 @@ const Actions: React.FC<{
               Try it as a player
             </button>
           )}
-          {bigScreen}
-          {edit && React.cloneElement(edit, { half: true })}
-          {stop}
+          {/* No box yet (the code is still the qd_… draft id): nothing to put on a big screen and nothing running to
+              stop, and both would call /api/pockets/qd_… and fail. Edit then takes the whole row, as while writing. */}
+          {hasBox(block) && bigScreen}
+          {edit && (hasBox(block) ? React.cloneElement(edit, { half: true }) : <span className={full}>{React.cloneElement(edit, { className: 'w-full sm:w-auto' })}</span>)}
+          {hasBox(block) && stop}
         </div>
       );
     case 'live':
@@ -1152,10 +1155,10 @@ const EditButton: React.FC<{ onClick: () => void; expanded: boolean; controls: s
 export const RESULTS_DELETE = {
   q: 'Delete it all now?',
   text: (b: PocketBlock) =>
-    `Players' names and answers are deleted from this Mac now, not ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : 'on the deletion date'}. This card stays in your chat as it is. This can't be undone.`,
+    `Players' names and answers are deleted from ${thisComputer()} now, not ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : 'on the deletion date'}. This card stays in your chat as it is. This can't be undone.`,
   yes: 'Delete it all',
   no: 'Keep until then',
-  done: "Deleted. Players' names and answers are gone from this Mac.",
+  done: () => `Deleted. Players' names and answers are gone from ${thisComputer()}.`,
 };
 
 const ResultsDeleteConfirm: React.FC<{ block: PocketBlock; busy: boolean; onYes: () => void; onNo: () => void }> = ({ block, busy, onYes, onNo }) => {
@@ -1196,12 +1199,12 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
     setBusy(true);
     try {
       await pocketApi.remove(block.code);
-      setDone({ kind: 'ok', text: RESULTS_DELETE.done });
+      setDone({ kind: 'ok', text: RESULTS_DELETE.done() });
       setConfirm(false);
     } catch (e) {
       // Already gone (expired, or deleted from another window): the same end state.
       if (e instanceof PocketApiError && e.status === 404 && e.code === 'not_found') {
-        setDone({ kind: 'ok', text: RESULTS_DELETE.done });
+        setDone({ kind: 'ok', text: RESULTS_DELETE.done() });
         setConfirm(false);
       } else setDone({ kind: 'error', text: `Couldn't delete it: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
     } finally {

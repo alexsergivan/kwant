@@ -292,7 +292,9 @@ for (const theme of ['dark', 'light']) {
       const v = ratio(fg, bg);
       if (v < min) bad.push(`${label}: ${v.toFixed(2)} < ${min}`);
     };
-    for (const s of ['canvas', 'panel', 'raised', 'sunken', 'overlay']) {
+    // new-look-layers 1a: shellSide is the floating sidebar's fill, so it carries every text pair. shellCanvas
+    // never carries text (direction.md rule 1), so it isn't in this list.
+    for (const s of ['canvas', 'panel', 'raised', 'sunken', 'overlay', 'shellSide']) {
       for (const t of ['ink', 'ink2', 'muted', 'accentInk', 'ok', 'working', 'warn', 'bad']) need(c[t], c[s], 4.5, `${t} on ${s}`);
       for (const t of ['borderControl', 'focus']) need(c[t], c[s], 3, `${t} on ${s}`);
     }

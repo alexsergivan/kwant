@@ -374,7 +374,7 @@ test('after a refused book (unknown_action) the same card drops Book a time at o
   await settle();
   assert.equal(posts().filter((p) => p[2].name === 'book').length, 1);
   assert.ok(!v.host.querySelector('[data-action="book-for"]'), 'Book a time is gone on the same card');
-  assert.match(v.host.textContent, /Booking for a guest isn’t on this Mac yet\. Write Ben a reply instead\./);
+  assert.match(v.host.textContent, /Booking for a guest isn’t on this computer yet\. Write Ben a reply instead\./);
   assert.doesNotMatch(v.host.textContent, /“Book a time” lets you pick/);
   assert.match(v.host.textContent, /Write Ben a reply asking them to pick a time/);
 });

@@ -317,7 +317,9 @@ pub fn maker_spec(spec: Value, organizer: &str, now: DateTime<Utc>) -> Result<Va
     m.insert("max_people".into(), json!(MAX_PEOPLE));
     m.insert("keep_until".into(), json!(keep.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
     let host: String = organizer.trim().chars().take(40).collect();
-    if !host.is_empty() && m.get("host_name").and_then(Value::as_str).is_none_or(|h| h.trim().is_empty()) {
+    // A display name that looks like HTML would get the whole Santa refused for a name the guest
+    // never typed: leave it out, and the Santa shows no host name
+    if !host.is_empty() && !santa::looks_like_html(&host) && m.get("host_name").and_then(Value::as_str).is_none_or(|h| h.trim().is_empty()) {
         m.insert("host_name".into(), json!(host));
     }
     Ok(Value::Object(m))
@@ -560,6 +562,20 @@ mod tests {
         assert_eq!(rules.retention.expires_at(&s, None).unwrap().to_rfc3339(), "2026-12-26T18:00:00+00:00");
         // An organizer name the guest gave stays
         assert_eq!(maker_spec(spec(json!({ "host_name": "Sam" })), "Mia", now()).unwrap()["host_name"], "Sam");
+    }
+
+    #[test]
+    fn a_guest_name_that_looks_like_html_is_not_the_host_name() {
+        // The guest never typed it, so it mustn't get their Santa refused: no host name shown
+        for name in ["Mia <b>", "<script>x", "Al </i>", "Jo <!-- -->", "Kim <?x"] {
+            let s = maker_spec(spec(json!({})), name, now()).unwrap();
+            assert!(s.get("host_name").is_none_or(Value::is_null), "{name}: {s}");
+            assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()), "{name}");
+        }
+        // A '<' that opens nothing is still a name
+        let s = maker_spec(spec(json!({})), "Mia <3", now()).unwrap();
+        assert_eq!(s["host_name"], "Mia <3");
+        assert_eq!(santa::Santa.validate_spec_at(&s, now()), Ok(()));
     }
 
     #[test]

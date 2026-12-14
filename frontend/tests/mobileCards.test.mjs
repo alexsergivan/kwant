@@ -158,7 +158,7 @@ test('on a phone the strip is one quiet line: no card, 28 px, 12 px text, 16 px 
   const wrap = /<div class="(kws-strip[^"]*)"/.exec(html)[1];
   // 0.8.1 F4: inside the composer section like desktop, so the same column and edges as the box below:
   // 21 px in (the avatar starts where the placeholder does), 9 px on the right, 8 px to the box.
-  for (const c of ['kws-strip-phone', 'mx-auto', 'max-w-4xl', 'mb-2', 'pl-[21px]', 'pr-[9px]']) assert.ok(wrap.split(' ').includes(c), c);
+  for (const c of ['kws-strip-phone', 'mx-auto', 'max-w-chat', 'mb-2', 'pl-[21px]', 'pr-[9px]']) assert.ok(wrap.split(' ').includes(c), c);
   assert.ok(!wrap.split(' ').includes('px-3'), 'no second 12 px inset: the section already has it');
   const line = /data-working-strip=""[^>]*><div class="([^"]*)"/.exec(html)[1];
   assert.ok(line.split(' ').includes('h-7'), 'about 28 px tall');
@@ -220,7 +220,7 @@ test('desktop strip is the composer status line: no card, 28 px, 20 px avatar, e
   const wrap = /<div class="(kws-strip[^"]*)" data-working-strip=""/.exec(html)[1].split(' ');
   // Same column as the composer box; 21 px = its 1 px border + 8 px padding + the field's 12 px inset,
   // 9 px = border + padding up to the Stop square; 8 px to the box below.
-  for (const c of ['kws-strip-line', 'mx-auto', 'max-w-4xl', 'h-7', 'gap-2', 'pl-[21px]', 'pr-[9px]', 'mb-2']) assert.ok(wrap.includes(c), c);
+  for (const c of ['kws-strip-line', 'mx-auto', 'max-w-chat', 'h-7', 'gap-2', 'pl-[21px]', 'pr-[9px]', 'mb-2']) assert.ok(wrap.includes(c), c);
   assert.doesNotMatch(html, /rounded-xl|border-zinc-700|bg-zinc-900|kws-shadow|kws-strip-phone|kws-hit|data-compact/);
   assert.match(html, /style="width:20px;height:20px;/);
   assert.match(html, /role="status" aria-live="polite"/);

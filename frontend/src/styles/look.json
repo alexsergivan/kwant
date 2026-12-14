@@ -79,7 +79,8 @@
     "rail": 64,
     "sidebar": 280,
     "rightPanel": 360,
-    "chatMax": 760,
+    "chatMax": 896,
+    "chatWide": 1100,
     "control": 36,
     "controlSm": 28,
     "row": 52,
@@ -90,16 +91,27 @@
       96
     ]
   },
+  "shell": {
+    "_rule": "new-look-layers (Lumi, Dec 13, tokens-diff.json): the canvas gap and panel radius. Wide = 1280 and up; mid = 768 to 1279; under 768 the sheet is full bleed (0 / 0).",
+    "gap": 8,
+    "radius": 20,
+    "mid": {
+      "gap": 6,
+      "radius": 16
+    }
+  },
   "shadow": {
     "light": {
       "panel": "0 1px 2px rgb(28 24 56 / 0.04), 0 8px 24px -12px rgb(28 24 56 / 0.10)",
       "float": "0 2px 6px rgb(28 24 56 / 0.06), 0 18px 48px -16px rgb(40 30 110 / 0.22)",
-      "focus": "0 0 0 2px #ffffff, 0 0 0 4px #5b44d4"
+      "focus": "0 0 0 2px #ffffff, 0 0 0 4px #5b44d4",
+      "shell": "0 1px 2px rgb(28 24 56 / 0.05), 0 12px 32px -16px rgb(40 30 110 / 0.20)"
     },
     "dark": {
       "panel": "0 1px 0 rgb(255 255 255 / 0.04) inset, 0 12px 32px -16px rgb(0 0 0 / 0.55)",
       "float": "0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 56px -20px rgb(0 0 0 / 0.70)",
-      "focus": "0 0 0 2px #141029, 0 0 0 4px #b3a5ff"
+      "focus": "0 0 0 2px #141029, 0 0 0 4px #b3a5ff",
+      "shell": "inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 40px -18px rgb(0 0 0 / 0.80)"
     }
   },
   "blur": {
@@ -163,7 +175,9 @@
       "warnSoft": "#fcefd9",
       "bad": "#c22f4b",
       "badSoft": "#fde7eb",
-      "focus": "#5b44d4"
+      "focus": "#5b44d4",
+      "shellCanvas": "#e9e6f2",
+      "shellSide": "#f8f7fc"
     },
     "dark": {
       "canvas": "#0c0a1c",
@@ -189,7 +203,9 @@
       "warnSoft": "#33260f",
       "bad": "#ff9fb0",
       "badSoft": "#3a1726",
-      "focus": "#b3a5ff"
+      "focus": "#b3a5ff",
+      "shellCanvas": "#08061a",
+      "shellSide": "#141029"
     },
     "bot": {
       "_rule": "Each bot keeps its kwant palette colour. The avatar tile is the body colour; the face is faceInk. The name next to it always carries the identity, so the tile edge is not a contrast pair; the face on the body is.",

@@ -592,6 +592,16 @@ impl Database {
         .await?)
     }
 
+    /// The space's missions still open (draft or active), by id: the Mission board's sidebar
+    /// count (new-look-layers-counts). The caller drops archived ones, as the board does.
+    pub async fn open_mission_ids(&self, space: &SpaceId) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM missions WHERE space_id = ? AND status IN ('draft', 'active')")
+            .bind(space.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
     pub async fn active_missions(&self) -> Result<Vec<Mission>, DbError> {
         Ok(sqlx::query_as::<_, Mission>("SELECT * FROM missions WHERE status = 'active' ORDER BY created_at")
             .fetch_all(&self.pool)

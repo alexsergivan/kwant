@@ -589,11 +589,16 @@ fn entry_kind(name: &str, meta: &std::fs::Metadata) -> Entry {
     if meta.is_dir() {
         return match name.strip_prefix('.') {
             None if !name.is_empty() => Entry::Copy(name.into()),
-            Some(rest) => match (rest.rsplit_once(".part-"), rest.rsplit_once(".old-")) {
-                (Some((copy, _)), _) if !copy.is_empty() && !copy.starts_with('.') => Entry::Part(copy.into()),
-                (None, Some((copy, _))) if !copy.is_empty() && !copy.starts_with('.') => Entry::Old(copy.into()),
-                _ => Entry::Other,
-            },
+            Some(rest) => {
+                // Whichever marker comes last names the entry: the id before it may hold the other one.
+                let (part, old) = (rest.rfind(".part-"), rest.rfind(".old-"));
+                match part.max(old).map(|at| &rest[..at]) {
+                    Some(copy) if !copy.is_empty() && !copy.starts_with('.') => {
+                        if old > part { Entry::Old(copy.into()) } else { Entry::Part(copy.into()) }
+                    }
+                    _ => Entry::Other,
+                }
+            }
             None => Entry::Other,
         };
     }
@@ -1222,7 +1227,20 @@ mod tests {
     fn the_sweep_tells_copies_notes_half_copies_and_links_apart() {
         let tmp = tempfile::tempdir().unwrap();
         let at = |name: &str| tmp.path().join(name);
-        for d in ["lib-0123abcd", ".lib-0123abcd.part-9f8e", ".lib-0123abcd.old-7d6c", ".hidden", ".part-x", "..x.part-1", ".old-x", "..x.old-1"] {
+        for d in [
+            "lib-0123abcd",
+            ".lib-0123abcd.part-9f8e",
+            ".lib-0123abcd.old-7d6c",
+            ".x.part-1-0a0b0c0d.old-ab12",
+            ".x.old-ab12.part-1-0a0b0c0d",
+            ".hidden",
+            ".part-x",
+            "..x.part-1",
+            ".old-x",
+            "..x.old-1",
+            "..x.part-1.old-2",
+            "..x.old-1.part-2",
+        ] {
             std::fs::create_dir_all(at(d)).unwrap();
         }
         for f in ["lib-0123abcd.source.json", ".source.json", ".x.source.json", "notes.txt"] {
@@ -1232,8 +1250,22 @@ mod tests {
         assert_eq!(kind("lib-0123abcd"), Entry::Copy("lib-0123abcd".into()));
         assert_eq!(kind(".lib-0123abcd.part-9f8e"), Entry::Part("lib-0123abcd".into()));
         assert_eq!(kind(".lib-0123abcd.old-7d6c"), Entry::Old("lib-0123abcd".into()));
+        // Whichever marker comes last names the entry: the id before it may hold the other one.
+        assert_eq!(kind(".x.part-1-0a0b0c0d.old-ab12"), Entry::Old("x.part-1-0a0b0c0d".into()));
+        assert_eq!(kind(".x.old-ab12.part-1-0a0b0c0d"), Entry::Part("x.old-ab12".into()));
         assert_eq!(kind("lib-0123abcd.source.json"), Entry::Note("lib-0123abcd".into()));
-        for other in [".hidden", ".part-x", "..x.part-1", ".old-x", "..x.old-1", ".source.json", ".x.source.json", "notes.txt"] {
+        for other in [
+            ".hidden",
+            ".part-x",
+            "..x.part-1",
+            ".old-x",
+            "..x.old-1",
+            "..x.part-1.old-2",
+            "..x.old-1.part-2",
+            ".source.json",
+            ".x.source.json",
+            "notes.txt",
+        ] {
             assert_eq!(kind(other), Entry::Other, "{other}");
         }
         #[cfg(unix)]

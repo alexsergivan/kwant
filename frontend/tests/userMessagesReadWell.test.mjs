@@ -222,6 +222,66 @@ test('collapse: a bubble over ~400 px folds with Show all; Show less folds it ag
   }
 });
 
+test('collapse: focus on a Copy already in view leaves the bubble folded; one past the fold opens it', async () => {
+  // bubble-fold-copy-stays-folded: clicking a visible Copy focuses it, and that must not unfold the whole message.
+  const f = await loadBundled(`
+    export { default as React } from 'react';
+    export { createRoot } from 'react-dom/client';
+    export { flushSync } from 'react-dom';
+    export * from './src/components/BubbleFold';
+  `);
+  const fh = f.React.createElement;
+  const proto = dom.window.HTMLElement.prototype;
+  const hDesc = Object.getOwnPropertyDescriptor(proto, 'scrollHeight');
+  const rDesc = Object.getOwnPropertyDescriptor(dom.window.Element.prototype, 'getBoundingClientRect');
+  Object.defineProperty(proto, 'scrollHeight', { configurable: true, get: () => 11600 });
+  // jsdom has no layout: the fold box shows 0..400 px, and each button says where it sits.
+  dom.window.Element.prototype.getBoundingClientRect = function () {
+    const top = this.hasAttribute('data-bubble-fold') ? 0 : Number(this.getAttribute('data-top') ?? 0);
+    const bottom = this.hasAttribute('data-bubble-fold') ? 400 : top + 28;
+    return { top, bottom, left: 0, right: 300, width: 300, height: bottom - top, x: 0, y: top };
+  };
+  const draw = (top) => {
+    const div = document.createElement('div');
+    document.body.appendChild(div);
+    const root = f.createRoot(div);
+    f.flushSync(() => root.render(fh(f.BubbleFold, null, fh('div', null, 'line\n'.repeat(300), fh('button', { type: 'button', 'data-top': top }, 'Copy')))));
+    return { el: div, done: () => { root.unmount(); div.remove(); } };
+  };
+  try {
+    const seen = draw(40);
+    try {
+      const box = seen.el.querySelector('[data-bubble-fold]');
+      assert.equal(box.getAttribute('data-bubble-fold'), 'folded');
+      f.flushSync(() => seen.el.querySelector('button[data-top]').focus());
+      assert.equal(box.getAttribute('data-bubble-fold'), 'folded', 'a Copy in the visible part keeps the bubble folded');
+      assert.equal(seen.el.querySelector('button[data-bubble-fold-toggle]').getAttribute('aria-expanded'), 'false');
+    } finally {
+      seen.done();
+    }
+    const past = draw(900);
+    try {
+      const box = past.el.querySelector('[data-bubble-fold]');
+      f.flushSync(() => past.el.querySelector('button[data-top]').focus());
+      assert.equal(box.getAttribute('data-bubble-fold'), 'open', 'a Copy past the fold opens it (WCAG 2.4.11)');
+    } finally {
+      past.done();
+    }
+    const faded = draw(340);
+    try {
+      const box = faded.el.querySelector('[data-bubble-fold]');
+      f.flushSync(() => faded.el.querySelector('button[data-top]').focus());
+      assert.equal(box.getAttribute('data-bubble-fold'), 'open', 'one under the fade at the bottom reads as hidden: it opens');
+    } finally {
+      faded.done();
+    }
+  } finally {
+    if (hDesc) Object.defineProperty(proto, 'scrollHeight', hDesc);
+    else delete proto.scrollHeight;
+    Object.defineProperty(dom.window.Element.prototype, 'getBoundingClientRect', rDesc);
+  }
+});
+
 test('wiring: your bubble is the plain renderer inside BubbleFold, not raw text', () => {
   const src = fs.readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
   assert.match(src, /<BubbleFold>\s*<MarkdownRenderer content=\{msg\.text\} plain \/>\s*<\/BubbleFold>/);

@@ -510,18 +510,43 @@ test('S1 Stop: when the work stops and Stop goes away, focus moves to Archive on
 test('N1: a plain click on the handle keeps the saved width; a real drag saves it', async () => {
   localStorage.clear();
   localStorage.setItem('kwant.panelWidth.spc_t', '864');
-  window.innerWidth = 1000;
+  window.innerWidth = 1300;
   try {
     const { host, done } = await mount(h(Host, {}));
     const sep = host.querySelector('[role="separator"]');
-    assert.equal(sep.getAttribute('aria-valuenow'), '600', 'clamped to 60% of 1000 on screen');
+    assert.equal(sep.getAttribute('aria-valuenow'), '780', 'clamped to 60% of 1300 on screen');
     await act(() => pointer(sep, 'pointerdown', 500));
     await act(() => pointer(sep, 'pointerup', 500));
     assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '864', 'a click does not overwrite it with the clamped value');
     await act(() => pointer(sep, 'pointerdown', 500));
     await act(() => pointer(sep, 'pointermove', 540));
     await act(() => pointer(sep, 'pointerup', 540));
-    assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '560', 'a drag 40 px right narrows and saves');
+    assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '740', 'a drag 40 px right narrows and saves');
+    done();
+  } finally {
+    window.innerWidth = 1440;
+  }
+});
+
+test('1b: at 1024 to 1279 the handle max keeps main at 560 or more, and nothing kept starts at 320', () => {
+  assert.equal(P.panelMax(1024), 384, '1024 - 56 - 4 x 6 - 560');
+  assert.equal(P.panelMax(1279), 639);
+  assert.equal(P.panelMax(1280), 768, '60% again once the sidebar docks');
+  localStorage.clear();
+  assert.equal(P.savedPanelWidth('spc_t', 1024), 320);
+  assert.equal(P.savedPanelWidth('spc_t', 1440), 384);
+});
+
+test('1b: under 1024 the Panel is a floating sheet over main, with no resize handle', async () => {
+  localStorage.clear();
+  window.innerWidth = 900;
+  try {
+    const { host, done } = await mount(h(Host, {}));
+    const panel = host.querySelector('[data-panel]');
+    assert.ok(panel.hasAttribute('data-panel-sheet'));
+    assert.match(panel.className, /pnl-sheet absolute/);
+    assert.equal(panel.getAttribute('style'), null, 'no inline width: the sheet is 360 (layers.css)');
+    assert.equal(host.querySelector('[role="separator"]'), null);
     done();
   } finally {
     window.innerWidth = 1440;

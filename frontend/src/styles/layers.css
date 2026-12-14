@@ -1,0 +1,73 @@
+/* new-look-layers 1a (Lumi's direction.md rules 1 to 4, build-list.md PR 1a): kwant is a few calm sheets floating on a
+   canvas. The rail, the sidebar, the main sheet and the Panel sit on --kw-shell-canvas with an even --kw-shell-gap
+   between them and around the edge, and no hairlines between panes: the gap does that job. 768 to 1279 floats tighter
+   (6 / 16); under 768 the gap and radius are 0, so the phone's sheet stays full bleed (look.json > shell). */
+
+.kw-canvas { background: var(--kw-shell-canvas); }
+.kw-space-row,
+.kw-desk-row,
+.kw-chat-panes { gap: var(--kw-shell-gap); }
+
+/* The main sheet (a chat's column, or a page) and the Panel: solid panels, never glass (rule 14). */
+.kw-main-sheet,
+.kw-pane {
+  background: var(--kw-panel);
+  border-radius: var(--kw-shell-radius);
+}
+/* The sidebar: its own fill (light #f8f7fc; dark = panel), the gap separates it from main. */
+.kw-pane-side {
+  background: var(--kw-shell-side);
+  border-radius: var(--kw-shell-radius);
+}
+
+@media (min-width: 768px) {
+  /* The canvas padding is the gap; the safe area still wins where it is larger (iPad in a split view). */
+  .kw-canvas {
+    padding: max(var(--kw-shell-gap), env(safe-area-inset-top)) max(var(--kw-shell-gap), env(safe-area-inset-right))
+      var(--kw-shell-gap) max(var(--kw-shell-gap), env(safe-area-inset-left));
+  }
+  .kw-main-sheet,
+  .kw-pane,
+  .kw-pane-side { box-shadow: var(--kw-sh-shell); }
+}
+
+/* Resize handles sit centred in the gap: a 12 px hit area, a 4 x 32 grip (Panel on its left edge, sidebar on its
+   right). Arrow keys, Home and End work as before. */
+.kw-gap-handle { left: calc(var(--kw-shell-gap) / -2 - 6px); }
+.kw-gap-handle-end { right: calc(var(--kw-shell-gap) / -2 - 6px); }
+.kw-gap-grip { background: var(--kw-hairline-strong); }
+.group:hover .kw-gap-grip { background: var(--kw-muted); }
+.group:focus-visible .kw-gap-grip,
+.kw-gap-grip[data-drag] { background: var(--kw-accent); }
+
+/* new-look-layers 1b (direction.md "1024 px and 390 px behaviour", rule 14). From 768 to 1279 the sidebar can fold;
+   Show sidebar then opens it as a drawer over main: 248 wide, inset by the gap at top, left and bottom, radius 16,
+   --kw-sh-float, no scrim, and always solid --kw-panel (no blur in either blur setting). */
+.drawer-float {
+  top: var(--kw-shell-gap);
+  left: var(--kw-shell-gap);
+  bottom: var(--kw-shell-gap);
+  background: var(--kw-panel);
+  border-radius: var(--kw-shell-radius);
+  box-shadow: var(--kw-sh-float);
+  overflow: hidden;
+}
+/* 640 to 1023: the Panel is a floating sheet over main, 360 wide, inset by the gap at the right. Glass with blur on,
+   solid --kw-panel with blur off. Main keeps its full width, so the composer and status bar don't move. */
+.pnl-sheet {
+  top: var(--kw-shell-gap);
+  right: var(--kw-shell-gap);
+  /* Ends above the status bar (--kw-tail-h, ChatView), the same rule Hide chat uses, so the whole status line shows. */
+  bottom: calc(var(--kw-tail-h, 0px) + var(--kw-shell-gap));
+  width: min(360px, calc(100% - 2 * var(--kw-shell-gap)));
+  background: var(--kw-glass);
+  -webkit-backdrop-filter: var(--kw-glass-backdrop);
+  backdrop-filter: var(--kw-glass-backdrop);
+  border-radius: var(--kw-shell-radius);
+  box-shadow: var(--kw-sh-float);
+}
+[data-blur="off"] .pnl-sheet { background: var(--kw-panel); }
+@media (max-width: 767px) {
+  /* 640 to 767 has no shell gap: keep the sheet off the edges by 8 px and round it like a sheet. */
+  .pnl-sheet { top: 8px; right: 8px; bottom: calc(var(--kw-tail-h, 0px) + 8px); border-radius: 16px; }
+}

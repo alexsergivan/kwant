@@ -23,6 +23,7 @@ pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
 pub mod memory_tidy;
+pub mod routine_draft;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
@@ -55,6 +56,7 @@ pub mod skills;
 pub mod spaces;
 pub mod space_move;
 pub mod space_move_relay;
+pub mod move_seal;
 pub mod asks;
 pub mod away;
 pub mod glance;
@@ -317,6 +319,7 @@ pub fn create_router(state: AppState) -> Router {
         // Away P1a: move a space to your own kwant server (archive on the Mac, import on the
         // server, then finish or back on the Mac; a half copy is deleted with DELETE move)
         .route("/api/spaces/move/import", post(space_move::import))
+        .route("/api/spaces/move/key", get(space_move::move_key))
         .route("/api/spaces/:id/move", delete(space_move::delete_moved_in))
         .route("/api/spaces/:id/move/archive", get(space_move::archive))
         .route("/api/spaces/:id/move/finish", post(space_move::finish))
@@ -387,6 +390,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/imports/:id/undo", post(import_routes::undo))
         .route("/api/channels", get(routes::list_channels).post(routes::create_channel))
         .route("/api/channels/:id/messages", get(routes::list_messages))
+        .route("/api/channels/:id/read", post(routes::read_channel))
         .route("/api/teams", get(routes::list_teams).post(routes::create_team))
         .route("/api/team-templates", get(teams::catalogue))
         .route("/api/team-templates/:id/preview", get(teams::preview))
@@ -623,6 +627,7 @@ pub fn create_router(state: AppState) -> Router {
             axum::routing::patch(continuity::update_memory).delete(continuity::delete_memory),
         )
         .route("/api/routines", get(scheduler::list).post(scheduler::create))
+        .route("/api/routines/draft", post(routine_draft::draft))
         .route(
             "/api/routines/:id",
             get(scheduler::get).patch(scheduler::update).delete(scheduler::remove),

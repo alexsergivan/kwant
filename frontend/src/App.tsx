@@ -13,6 +13,7 @@ import { InboxPage } from './components/InboxPage';
 import type { MessageTarget } from './components/DoneDetail';
 import { AppSettingsPage, AppsSection, InboxTab, SettingsScope, SpaceView, appSettingsPageForRow, settingsScreen, viewSegment } from './nav';
 import { PHONE_QUERY } from './layout';
+import { useShellBand } from './shellBand';
 import { useSettingsCover } from './settingsFocus';
 import { WhatsNewHost } from './components/WhatsNewSheet';
 import { GetStarted, GetStartedBanner } from './components/GetStarted';
@@ -90,7 +91,7 @@ import { IdeaJarView, deleteIdea, dropIdea, emitIdeaUpdated, isIdeaCommand, onId
 import { ideasApi, takeArrivedText } from './ideas';
 import { IdeaDropToast, type IdeaDropToastState } from './components/IdeaDropToast';
 import { JAR_DROPPED, JAR_SEND_FAILED, ideaSendOutcome, useJarWobble, wobbleJar } from './ideaShell';
-import { Hand, HelpCircle, ListChecks, Loader2, MessageSquare, MoreHorizontal, Pin, Search, Users } from 'lucide-react';
+import { Hand, HelpCircle, ListChecks, Loader2, MessageSquare, MoreHorizontal, PanelLeft, Pin, Search, Users } from 'lucide-react';
 import { NewMenu } from './components/NewMenu';
 import { PhoneMore, PhonePinned } from './components/PhoneTabs';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
@@ -1450,6 +1451,67 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [paneOpenedBy, setPaneOpenedBy] = useState<PaneOpener | null>(null);
   const [paneTouched, setPaneTouched] = useState(false);
   const [paneUsage, setPaneUsage] = useState({ control: false, pointPending: false });
+
+  // new-look-layers 1b (direction.md "1024 px and 390 px behaviour"): from 768 to 1023 the sidebar is folded; from
+  // 1024 to 1279 opening the Panel in a chat folds it (the Hide sidebar state), so the Panel sits beside main and never
+  // over it. While folded, Show sidebar (the header's first button) opens it as a drawer over main. Picking a row, Esc
+  // or a click outside closes the drawer; unfolding (closing the Panel) closes it and the sidebar docks again.
+  const shellBand = useShellBand();
+  const sideFolded = !isPhone && (shellBand === 'narrow' || (shellBand === 'mid' && isVmPaneOpen && page === 'chat'));
+  const [sideDrawer, setSideDrawer] = useState(false);
+  const sideToggleRef = useRef<HTMLButtonElement>(null);
+  const sideDrawerId = 'kw-side-drawer';
+  useEffect(() => {
+    if (!sideFolded) setSideDrawer(false);
+  }, [sideFolded]);
+  useEffect(() => {
+    setSideDrawer(false);
+  }, [selectedId, page]);
+  useEffect(() => {
+    if (!sideDrawer) return;
+    const drawerEl = () => document.getElementById(sideDrawerId);
+    // Focus moves to the drawer's search field on open, and back to Show sidebar on close (Esc).
+    const el = drawerEl();
+    (el?.querySelector<HTMLElement>('[data-search-row]') ?? el?.querySelector<HTMLElement>('button, a[href], input'))?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const d = drawerEl();
+      // A menu or dialog of its own has Esc first
+      if (document.querySelector('[aria-modal="true"]') || d?.querySelector('[role="menu"], [role="listbox"], [aria-expanded="true"][aria-haspopup]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSideDrawer(false);
+      sideToggleRef.current?.focus();
+    };
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (!t || drawerEl()?.contains(t) || sideToggleRef.current?.contains(t)) return;
+      // A menu the drawer opened (portalled) is still the drawer's
+      if ((t as HTMLElement).closest?.('[role="menu"], [role="dialog"], [aria-modal="true"]')) return;
+      setSideDrawer(false);
+    };
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('pointerdown', onDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('pointerdown', onDown, true);
+    };
+  }, [sideDrawer]);
+  const sideToggle = sideFolded ? (
+    <button
+      ref={sideToggleRef}
+      type="button"
+      data-show-sidebar=""
+      aria-label="Show sidebar"
+      title="Show sidebar"
+      aria-expanded={sideDrawer}
+      aria-controls={sideDrawer ? sideDrawerId : undefined}
+      onClick={() => setSideDrawer((v) => !v)}
+      className="shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] aria-expanded:text-zinc-100 aria-expanded:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+    >
+      <PanelLeft size={16} aria-hidden="true" />
+    </button>
+  ) : null;
   const [paneClosing, setPaneClosing] = useState(false);
   const markPaneTouched = useCallback(() => setPaneTouched(true), []);
   // Set by autoOpenPane just before it opens the panel; the open effect below reads it to mark `bot`
@@ -5147,8 +5209,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       />
     );
   };
-  const sidebar = (section: 'all' | 'chats' | 'bots', tab?: { top?: React.ReactNode; body?: React.ReactNode }) => (
+  const sidebar = (section: 'all' | 'chats' | 'bots', tab?: { top?: React.ReactNode; body?: React.ReactNode }, drawer = false) => (
     <Sidebar
+      drawer={drawer}
+      drawerId={drawer ? sideDrawerId : undefined}
       phoneTop={isPhone ? tab?.top : undefined}
       phoneBody={isPhone ? tab?.body : undefined}
       space={space}
@@ -5517,11 +5581,21 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const inbox = <InboxPage tab={inboxTab} onTab={setInboxTab} count={inboxUnread} onBack={backToList} newPage={away} loosePage={loose} />;
   // away-p1b-move-ui: a moved space's chat can't send from here (P1b); the composer says where it runs.
   const movedComposer = space.moved ? <MovedComposer space={space} servers={moveServers} /> : undefined;
+  // new-look-layers 1a: the desktop status bar sits at the bottom of the main sheet: a chat's own line (ChatView draws it
+  // under the chat column), or only the update chip on a page view (plan.md L4). The phone has none (0.12.9).
+  // new-look-layers 1a: one status bar, at the bottom of the main sheet. In a chat it is the bot's line; on a page view it
+  // holds only the update chip (plan.md L4). The phone has none.
+  const sheetStatusBar = (inChat: boolean) => (
+    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}</>
+  );
+  const chatStatusBar = isPhone ? null : sheetStatusBar(true);
+  const pageStatusBar = isPhone ? null : sheetStatusBar(false);
   const chat = (
         <ChatView
           spaceId={space.id}
           cardLines={teamCardLines}
           movedComposer={movedComposer}
+          sheetTail={chatStatusBar}
           sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
           onDismissSendFail={() => setSendFail(null)}
           removed={removedHere}
@@ -5533,6 +5607,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           subtitle={chatSubtitle}
           spaceName={space.name}
           onBack={isPhone ? phoneBackFromChat : undefined}
+          headerLead={sideToggle}
           messages={viewingHistory ? historyWindow.messages : messages}
           viewingHistory={viewingHistory}
           onJumpToLatest={() => setHistoryWindow(null)}
@@ -5850,6 +5925,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     </main>
   ) : chat;
 
+  // new-look-layers 1a: a chat brings its own sheet (ChatView); any other view gets the page sheet below.
+  const chatShown = mainPane === chat;
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
     { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
@@ -5940,8 +6017,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     >
     {/* overflow: clip, not just hidden: a hidden box can still be scrolled from script (scrollIntoView), which
         once slid the whole chat under its header (P1-7). Browsers without clip keep hidden. */}
-    <div className="relative flex-1 min-w-0 h-full flex flex-col bg-surface-main text-zinc-100 overflow-hidden [overflow:clip]" data-space={space.id}>
-      <div ref={contentRef} className={`flex-1 min-h-0 flex ${isPhone ? 'flex-col' : 'overflow-hidden'}`}>
+    <div className="relative flex-1 min-w-0 h-full flex flex-col max-md:bg-surface-main text-zinc-100 overflow-hidden [overflow:clip]" data-space={space.id}>
+      {/* new-look-layers 1a: on desktop the sidebar and the main sheet float on the canvas, the shell gap between them.
+          overflow stays visible on desktop so the panes' shadows aren't cut at the gap. */}
+      <div ref={contentRef} className={`flex-1 min-h-0 flex ${isPhone ? 'flex-col' : 'kw-space-row'}`}>
         {isPhone ? (
           <>
             {showPhoneList || needsSetup ? (
@@ -5996,15 +6075,29 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           </>
         ) : (
           <>
-            {sidebar('all')}
-            <main id="main-pane" tabIndex={-1} className={`relative flex-1 min-w-0 min-h-0 flex focus:outline-none ${devOn ? 'kw-blueprint' : ''}`} data-main-pane>
-              {mainPane}
+            {!sideFolded && sidebar('all')}
+            {/* new-look-layers 1a: a chat draws its own main sheet and Panel (ChatView, the status bar at the sheet's
+                bottom); any other view is one sheet here, with the collapsed status line (update chip) at its bottom. */}
+            <main id="main-pane" tabIndex={-1} className={`relative flex-1 min-w-0 min-h-0 flex focus:outline-none ${chatShown ? '' : 'kw-main-sheet flex-col overflow-hidden'} ${devOn ? 'kw-blueprint' : ''}`} data-main-pane>
+              {chatShown ? (
+                mainPane
+              ) : (
+                <>
+                  <div className="relative flex-1 min-h-0 flex">
+                    {/* 1b: a page's Show sidebar sits in its own 40 px strip, so it never covers the page's title */}
+                    {sideToggle && <div className="shrink-0 w-10 flex justify-end pt-3">{sideToggle}</div>}
+                    {mainPane}
+                  </div>
+                  {pageStatusBar}
+                </>
+              )}
+              {/* 1b: the folded sidebar opens as a drawer over main (layers.css .drawer-float) */}
+              {sideFolded && sideDrawer && sidebar('all', undefined, true)}
               <DropPillHost />
             </main>
           </>
         )}
       </div>
-      {!isPhone && <StatusBar bot={barBot} contextId={openCtx || null} turn={barTurn} action={barAction} steps={barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}
 
       {/* New bot */}
       <Suspense fallback={null}>

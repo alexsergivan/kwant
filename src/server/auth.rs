@@ -393,6 +393,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // cb2a: a routine's webhook secret starts it from outside; only the person turns it on,
         // rotates it (the one time it is shown) or turns it off
         ["", "api", "routines", _, "webhook"] => true,
+        // routine-draft-from-sentence: a draft spends a bot's engine on the person's sentence; only the
+        // person asks for one (a bot makes its own routines with its routine tools)
+        ["", "api", "routines", "draft"] => true,
         // pa12 L8: saved kits and kit files are the person's own; a bot never saves, imports,
         // exports or deletes one, nor makes a pocket from one
         ["", "api", "pocket-kits", ..] => true,
@@ -505,6 +508,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // df3b: only the person approves a step or asks for changes at a gate
         ["", "api", "teams", _, "changes", _, "gate"] => true,
         ["", "api", "channels", _] => *method == Method::PATCH,
+        // new-look-layers-counts: only the person reads a channel; a bot never clears their unread count
+        ["", "api", "channels", _, "read"] => true,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
         ["", "api", "kwants", _, "always-allowed"] => true,
@@ -1081,6 +1086,7 @@ mod tests {
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
         assert!(person_only(&post, "/api/spaces/move/import"));
+        assert!(person_only(&Method::GET, "/api/spaces/move/key"));
         assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
         assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
         assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
@@ -1098,6 +1104,8 @@ mod tests {
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
         assert!(!person_only(&post, "/api/routines/r1/run"));
+        assert!(person_only(&post, "/api/routines/draft"));
+        assert!(!person_only(&post, "/api/routines"));
         assert!(!person_only(&post, "/api/hooks/routines/r1"));
         assert!(person_only(&get, "/api/watchdog/findings"));
         assert!(person_only(&post, "/api/watchdog/findings/1/dismiss"));
@@ -1383,6 +1391,8 @@ mod tests {
         assert!(person_only(&put, "/api/teams/t1"));
         assert!(person_only(&patch, "/api/channels/c1"));
         assert!(!person_only(&get, "/api/channels/c1"));
+        assert!(person_only(&post, "/api/channels/c1/read"));
+        assert!(!person_only(&get, "/api/channels/c1/messages"));
         assert!(person_only(&post, "/api/kwants/k1/memories"));
         assert!(person_only(&patch, "/api/kwants/k1/memories/m1"));
         assert!(person_only(&del, "/api/kwants/k1/memories/m1"));

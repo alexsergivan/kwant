@@ -278,6 +278,9 @@ export interface RoutingState {
 // One reply row geometry, shared by the live row and the finished one (16a), so a reply lands without a shift:
 // a 36 px avatar column from sm up, a 20 px avatar in the name line on phones, and the same bubble padding.
 const REPLY_AVATAR = 36;
+// chat-column-760: a log this wide has room for a reply's table or code to grow past the 896 px column
+export const CHAT_WIDE_MIN = 1000;
+export const chatWide = (logWidth: number) => logWidth >= CHAT_WIDE_MIN;
 
 /** 23c: someone else's "user" message (a customer, a bot's chat-API post) gets their letter, never the person's avatar. */
 function SenderLetter({ name }: { name: string }) {
@@ -302,6 +305,8 @@ const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-z
 export interface ChatViewProps {
   /** away-p1b-move-ui: a moved space's turned-off composer, shown in place of the composer. */
   movedComposer?: React.ReactNode;
+  /** new-look-layers 1a: the desktop status bar, drawn at the bottom of the main sheet under the chat column. */
+  sheetTail?: React.ReactNode;
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
   helpButton?: React.ReactNode;
   /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
@@ -327,6 +332,8 @@ export interface ChatViewProps {
   spaceName?: string;
   /** Phones: back to the list. */
   onBack?: () => void;
+  /** new-look-layers 1b: Show sidebar, the header's first button while the sidebar is folded (768 to 1279). */
+  headerLead?: React.ReactNode;
   messages: ChatMessage[];
   /**
    * The open chat's streaming reply (14b): only the live reply's body subscribes to it, so a token never
@@ -631,7 +638,7 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
     'inline-flex items-center min-h-[44px] -my-3 px-1.5 rounded-md text-sky-300 font-medium hover:text-sky-200 md:min-h-0 md:my-0 md:py-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 focus-visible:outline-offset-2';
 
   return (
-    <div className="flex flex-col items-start w-full max-w-5xl pl-1 text-ui leading-5 text-zinc-400" data-route-line>
+    <div className="flex flex-col items-start w-full pl-1 text-ui leading-5 text-zinc-400" data-route-line>
       <div className="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0" aria-live="polite">
         <Sparkles size={14} aria-hidden="true" className={`text-sky-300 flex-shrink-0 ${deciding ? 'motion-safe:animate-pulse' : ''}`} />
         {deciding ? (
@@ -742,6 +749,7 @@ let panelHandledPagePick = 0;
 
 export const ChatView: React.FC<ChatViewProps> = ({
   movedComposer,
+  sheetTail,
   helpButton,
   monitor,
   guideLiveLine,
@@ -754,6 +762,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   subtitle,
   spaceName,
   onBack,
+  headerLead,
   messages,
   stream: streamProp,
   streamingText: streamingTextProp = '',
@@ -1115,6 +1124,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => ro.disconnect();
   }, []);
   const rootRef = useRef<HTMLDivElement>(null);
+  // new-look-layers 1a: the status bar's height, so Hide chat's full-width Panel stops above it (--kw-tail-h).
+  const tailRef = useRef<HTMLDivElement>(null);
+  const [tailH, setTailH] = useState(0);
+  useLayoutEffect(() => {
+    const el = tailRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return setTailH(0);
+    const ro = new ResizeObserver(() => setTailH(Math.round(el.getBoundingClientRect().height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [!!sheetTail]);
   // Chips that came with the drop that just landed, by key, with their place in it (for the stagger).
   const [freshChips, setFreshChips] = useState<Record<string, number>>({});
   // The drop card's words for screen readers, and "3 files added for Frontend. Uploading." after a drop;
@@ -1128,6 +1147,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [openThoughts, setOpenThoughts] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<{ id: string; ok: boolean } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // chat-column-760 (#1816): the log's width, so a bot reply's wide table or code may grow past the chat column
+  // (modern.css .kw-wide). Set on the element directly: no re-render on every resize.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const w = el.clientWidth;
+      el.style.setProperty('--kw-chat-room', `${w}px`);
+      el.toggleAttribute('data-chat-wide', chatWide(w));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    // border box, not content box: above ~944 px the content box is always the column (the padding takes the rest),
+    // so opening the Panel or resizing between two wide windows would never fire (QA D1).
+    ro.observe(el, { box: 'border-box' });
+    return () => ro.disconnect();
+  }, []);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Dictation (design.md): the mic between @ and Send; one line at the top of the box says what's happening.
   const reducedMotion = useMedia('(prefers-reduced-motion: reduce)');
@@ -2657,7 +2693,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (setup && onOpenAccounts && msg.id !== newestSetup) return null;
     if (setup && onOpenAccounts)
       return (
-        <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full max-w-5xl">
+        <div key={msg.id} data-message-id={msg.id} className="kw-row-lazy w-full">
           <SetupNeededCard
             meta={setup}
             botName={botDisplayName(msg.sender_id, knownBots)}
@@ -2741,7 +2777,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const closedText = closedNote ? closedReasonLine(closedNote.closed_reason, closedNote.closed_at ?? msg.created_at) : null;
     if (closedText)
       return (
-        <div key={msg.id} data-message-id={msg.id} data-hs-closed-note="" role="note" className={`w-full max-w-5xl flex justify-center ${flashId === msg.id ? 'kw-flash rounded-xl' : ''}`}>
+        <div key={msg.id} data-message-id={msg.id} data-hs-closed-note="" role="note" className={`w-full flex justify-center ${flashId === msg.id ? 'kw-flash rounded-xl' : ''}`}>
           <p className="max-w-full px-3 py-1.5 rounded-full text-meta bg-zinc-900/60 border border-zinc-800">
             <HumanStepClosedLine text={closedText} />
           </p>
@@ -2840,7 +2876,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         data-shared-under={underReply ? '' : undefined}
         // The log's space-y gap would win over a margin class; inline style pulls the tiles up to the reply's actions
         style={underReply ? { marginTop: '0.5rem' } : undefined}
-        className={`kw-row-lazy group/msg flex items-start gap-3.5 w-full max-w-5xl rounded-xl focus:outline-none ${onYourSide ? 'ml-auto flex-row-reverse justify-start' : ''} ${
+        className={`kw-row-lazy group/msg flex items-start gap-3.5 w-full rounded-xl focus:outline-none ${onYourSide ? 'ml-auto flex-row-reverse justify-start' : ''} ${
           flashId === msg.id ? (flashKind === 'quote' ? 'kw-flash-quote' : 'kw-flash') : ''
         } ${freshTrack.current.fresh.has(msg.id) ? 'kws-in' : ''}`}
       >
@@ -2869,7 +2905,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </span>
         )}
 
-        <div className={`flex flex-col min-w-0 ${onYourSide ? 'max-w-[85%] sm:max-w-2xl items-end' : isUser ? 'max-w-[85%] sm:max-w-2xl items-start' : 'flex-1 max-w-4xl items-start'}`}>
+        <div className={`flex flex-col min-w-0 ${onYourSide ? 'max-w-[85%] sm:max-w-2xl items-end' : isUser ? 'max-w-[85%] sm:max-w-2xl items-start' : 'flex-1 max-w-4xl items-start'}`} data-chat-reply={onYourSide || isUser ? undefined : ''}>
           {underReply ? (
             <span className="sr-only">Shared by {displayName}</span>
           ) : isUser ? (
@@ -3170,7 +3206,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const threadKey = `thread:${item.id}`;
       const isThreadOpen = !!openThoughts[threadKey];
       return (
-        <div key={threadKey} className="w-full max-w-5xl">
+        <div key={threadKey} className="w-full">
           <button
             type="button"
             onClick={() => toggleThought(threadKey)}
@@ -3561,13 +3597,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   return (
     <div
       ref={rootRef}
-      className="relative flex-1 flex flex-col h-full bg-surface-main overflow-hidden"
+      className="kw-chat-panes relative flex-1 min-w-0 flex h-full [overflow:clip] [overflow-clip-margin:24px]"
+      style={tailH ? ({ '--kw-tail-h': `${tailH}px` } as React.CSSProperties) : undefined}
       data-keyboard-mode={kbd ? 'on' : undefined}
       data-drop-target="chat"
       data-drop-active={livePhase && livePhase !== 'armed' ? 'true' : undefined}
       data-drop-phase={layerPhase ?? undefined}
       {...dropHandlers}
     >
+      {/* new-look-layers 1a: the main sheet (header, stream, composer, status bar) floats on the canvas; the Panel is its
+          own pane beside it, the shell gap between them (kw-chat-panes in layers.css). */}
+      <div data-main-sheet="" className="kw-main-sheet relative flex-1 min-w-0 flex flex-col h-full overflow-hidden">
       {/* Channel / bot header: 56 px on a phone, 48 px in keyboard mode (instant, no animation). relative z-20: its
           backdrop-blur makes it a stacking context, and without a z-index the message list (relative, later in the
           DOM) sat above the Running now popover and took its clicks. */}
@@ -3576,6 +3616,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         data-chat-header
         className={`${chatHidden ? 'hidden ' : ''}${kbd ? 'h-12' : 'h-14'} relative z-20 shrink-0 border-b border-hairline px-2 sm:px-6 gap-2 flex items-center justify-between bg-surface-main/80 backdrop-blur-md select-none`}
       >
+        {!onBack && headerLead}
         {onBack && (
           <button
             type="button"
@@ -3787,7 +3828,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div
             ref={scrollRef}
             onScroll={onScroll}
-            className={`relative flex-1 overflow-y-auto px-3 py-4 sm:p-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
+            className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
             style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
             data-composer-room={composerRoom}
             {...(chatHidden ? { inert: '', 'aria-hidden': true } : {})}
@@ -3837,7 +3878,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* P6: turns waiting behind the held reply stay visible while the team decides (under the line, aligned with its card).
             !mt-2 beats the list's space-y-5/6, so the line sits 8 px under the card as it does under a reply (#476 L7). */}
         {(deciding || (isStreaming && routingState?.phase === 'deciding')) && !queued && (queuedBeside?.length ?? 0) > 0 && (
-          <div className="w-full max-w-5xl pl-12 !mt-2" data-queued-beside-deciding="">
+          <div className="w-full pl-12 !mt-2" data-queued-beside-deciding="">
             <div className="max-w-4xl">
               <QueuedBeside items={queuedBeside} />
             </div>
@@ -3854,7 +3895,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {/* Live Streaming Assistant Message (or its place in the queue, in the same frame) */}
         {isStreaming && !deciding && routingState?.phase !== 'deciding' && !grouped && !askOnly && (
-          <div className="flex items-start gap-3.5 w-full max-w-5xl" data-live-row="">
+          <div className="flex items-start gap-3.5 w-full" data-live-row="">
             {/* The finished reply's geometry (16a): avatar column from sm up, in the name line on phones. While the scene
                 shows, its bot at the laptop is the row's only bot: an empty slot of the avatar's size holds the place, so
                 the name line and bubble don't move when the reply lands (Ada, Nov 26: "one bot on screen while it works"). */}
@@ -3865,7 +3906,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <ModernAvatar role={liveName} name={liveName} size={REPLY_AVATAR} />
               </span>
             )}
-            <div className="flex flex-col items-start min-w-0 flex-1 max-w-4xl">
+            <div className="flex flex-col items-start min-w-0 flex-1 max-w-4xl" data-chat-reply="">
               {/* The finished name line's type and height (17c), so it doesn't grow when the reply lands */}
               <div className={replyNameLine(REPLY_NAME_LINE_LIVE_HEIGHT)} data-live-name-line="">
                 {sceneShown ? (
@@ -4016,7 +4057,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}
         {!deskGuest && suggestedShows({ messages: messages.length, suggestions: suggestions.length, showHome, canRun: movedComposer ? false : canRun, streaming: isStreaming }) && (
           <ScrollRow
-            className="kw-scroll-row max-w-4xl mx-auto pb-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
+            className="kw-scroll-row max-w-chat mx-auto pb-2 flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto sm:overflow-visible select-none"
             role="group"
             aria-label="Suggested prompts"
           >
@@ -4038,7 +4079,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* On a phone the strip's "Answer ↑" stands in for this pill while the bot waits on the card. */}
         {/* 30a: one pointer per card: it also steps aside while the Needs-you strip offers "Go to the approval". */}
         {approvalPillShows({ offscreen: approvalOffscreen, waiting: pendingApprovals.length, phoneAnswerUp: phone && stripWaitsOn === 'approval', stripHasApproval }) && (
-          <div role="status" className="max-w-4xl mx-auto mb-2 flex justify-center">
+          <div role="status" className="max-w-chat mx-auto mb-2 flex justify-center">
             <button
               type="button"
               onClick={() => {
@@ -4054,7 +4095,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {viewingHistory && (
-          <div role="status" className="max-w-4xl mx-auto mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-sky-800/50 bg-sky-950/40 text-meta text-sky-200">
+          <div role="status" className="max-w-chat mx-auto mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border border-sky-800/50 bg-sky-950/40 text-meta text-sky-200">
             <span className="min-w-0">Showing older messages around the search result.</span>
             <button
               type="button"
@@ -4153,7 +4194,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             problem="bot-removed"
             head={removedLine!.head}
             why={removedLine!.why}
-            className="max-w-4xl mx-auto mb-2"
+            className="max-w-chat mx-auto mb-2"
           />
         ) : sendFail && (inputVal.trim() || uploads.length > 0 || !sendFail.retry) && (
           <Message
@@ -4162,7 +4203,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             head={sendFail.head}
             why={sendFail.why}
             details={sendFail.raw}
-            className="max-w-4xl mx-auto mb-2"
+            className="max-w-chat mx-auto mb-2"
             action={
               sendFail.retry
                 ? {
@@ -4184,7 +4225,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           data-stacked={phone ? String(stacked) : undefined}
           // new-look-composer C1: one floating frosted card (bg-glass + the glass backdrop; with blur off it is the
           // opaque overlay surface). kw-composer: the pop easing on focus only, none with reduce motion.
-          className={`kw-composer relative ${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 bg-glass shadow-float ${
+          className={`kw-composer relative ${chatHidden ? 'max-w-3xl' : 'max-w-chat'} mx-auto flex flex-wrap items-end ${stacked ? 'gap-x-1.5 gap-y-1' : 'gap-1.5'} border rounded-2xl p-2 bg-glass shadow-float ${
             phone ? 'border-ink/10 focus-within:border-accent/70' : 'border-hairline-strong focus-within:border-sky-400/50'
           }${
             layerPhase ? ' kw-dd-raised' : ''
@@ -4473,14 +4514,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         </form>
         {ideaLine && (
-          <p id="kw-idea-line" role="alert" data-idea-line className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 text-meta text-bad`}>
+          <p id="kw-idea-line" role="alert" data-idea-line className={`${chatHidden ? 'max-w-3xl' : 'max-w-chat'} mx-auto mt-1.5 px-1 text-meta text-bad`}>
             {ideaLine}
           </p>
         )}
         {/* Under the field: who will answer, and what the field understands. Phone (Mira 10): up to four chips
             (Answers, Skills, Model, Steps) wrap, and gap-y-4 keeps their 44 px hit areas apart. */}
         <div
-          className={`${chatHidden ? 'max-w-3xl' : 'max-w-4xl'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3${phone ? ' flex-wrap gap-y-4' : ''} text-meta text-zinc-400${kbd || (!showAnswers && !showModelChip && !showSkillsChip && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
+          className={`${chatHidden ? 'max-w-3xl' : 'max-w-chat'} mx-auto mt-1.5 px-1 flex items-center justify-start gap-3${phone ? ' flex-wrap gap-y-4' : ''} text-meta text-zinc-400${kbd || (!showAnswers && !showModelChip && !showSkillsChip && (!showHintText || chatHidden)) ? ' hidden' : ''}`}
           data-composer-hints
         >
           {showAnswers && (
@@ -4576,6 +4617,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </>
         )}
       </div>
+    </div>
+      </div>
+      {/* new-look-layers 1a: the status bar sits at the bottom of the main sheet, under the chat column only. */}
+      {sheetTail && (
+        <div ref={tailRef} data-sheet-tail="" className="shrink-0">
+          {sheetTail}
+        </div>
+      )}
     </div>
 
     {/* The bot computer: the right Panel on desktop (B2b), the bottom sheet on a phone */}
@@ -4693,7 +4742,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
       </Panel>
     ) : null}
-  </div>
       {layerPhase && (
         <DropLayer
           phase={layerPhase}

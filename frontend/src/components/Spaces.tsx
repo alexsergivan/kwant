@@ -244,7 +244,7 @@ export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, on
   // Living avatars: the space whose icon or colour was just saved plays one press + foil sweep (never on switch)
   const justId = useRailJust();
   return (
-  <nav aria-label="Spaces" className="hidden md:flex w-[68px] shrink-0 flex-col items-center gap-2 pt-1.5 pb-3 border-r border-hairline bg-surface-rail select-none">
+  <nav aria-label="Spaces" className="hidden md:flex w-[68px] shrink-0 flex-col items-center gap-2 pt-1.5 pb-3 select-none">
     {/* The list scrolls, so it clips whatever sticks out of it. pt-1.5/pb-1.5 leave room for the
         active tile's ring (2px + 2px offset) and the unread badge (-6px); the nav's pt-1.5 keeps the
         first tile where it was. */}
