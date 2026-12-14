@@ -390,7 +390,20 @@ pub fn waiting_elsewhere(counts: &[(bool, usize)]) -> usize {
 /// Shortcut for Windows and Linux, where the app has no menu bar: Ctrl+Shift+O in a place's
 /// window asks for the picker at the window's top centre. (macOS has the Window menu's
 /// "Switch place…" ⌘⇧O instead.) Runs in the main frame of each place window.
-pub const SHORTCUT_SCRIPT: &str = "window.addEventListener('keydown',function(e){if(e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey&&(e.key==='O'||e.key==='o'||e.code==='KeyO')){e.preventDefault();e.stopPropagation();var t=document.documentElement.getAttribute('data-theme');window.location.href='kwant-app://places'+(t==='light'||t==='dark'?'?theme='+t:'');}},true);";
+/// The page asks for the picker, telling it the kwant theme it shows right now (light-rail). The
+/// ⌃⇧O shortcut and the Window menu both run it, so the picker never paints a theme from an older ask.
+macro_rules! ask_places_js {
+    () => {
+        "var t=document.documentElement.getAttribute('data-theme');window.location.href='kwant-app://places'+(t==='light'||t==='dark'?'?theme='+t:'');"
+    };
+}
+/// Run in a place's window by the Window menu's Switch place.
+pub const ASK_PLACES_SCRIPT: &str = ask_places_js!();
+pub const SHORTCUT_SCRIPT: &str = concat!(
+    "window.addEventListener('keydown',function(e){if(e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey&&(e.key==='O'||e.key==='o'||e.code==='KeyO')){e.preventDefault();e.stopPropagation();",
+    ask_places_js!(),
+    "}},true);"
+);
 
 #[cfg(test)]
 mod tests {
@@ -644,5 +657,7 @@ mod tests {
         assert!(SHORTCUT_SCRIPT.contains("'kwant-app://places'"));
         assert_eq!(parse_app("kwant-app://places"), Some(AppAsk::Places { at: None, theme: None }));
         assert!(!SHORTCUT_SCRIPT.contains("__KWANT"), "it gives the page nothing");
+        assert!(SHORTCUT_SCRIPT.contains(ASK_PLACES_SCRIPT), "the menu and the shortcut ask the same way");
+        assert!(!ASK_PLACES_SCRIPT.contains("__KWANT"));
     }
 }

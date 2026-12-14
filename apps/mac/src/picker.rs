@@ -34,8 +34,8 @@ pub struct PickerState {
     pending: Option<String>,
     /// When it last showed; `None` while hidden.
     shown_at: Option<Instant>,
-    /// The kwant theme a page last told us (light-rail): the picker opened from the menu uses it.
-    theme: Option<Theme>,
+    /// The kwant theme the last ask carried (light-rail); `None` = follow the system.
+    pub(crate) theme: Option<Theme>,
 }
 
 /// A place's page navigated to `kwant-app://…` (never loaded). `label`: that page's window.
@@ -60,9 +60,8 @@ pub fn on_app_url<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) -> Opt
     }
     match &ask {
         AppAsk::Places { at, theme } => {
-            if let Some(t) = theme {
-                app.state::<Shared>().picker.lock().unwrap().theme = Some(*t);
-            }
+            // every ask says what it shows now: no theme (an older server's page) means follow the system
+            app.state::<Shared>().picker.lock().unwrap().theme = *theme;
             let (app, label, at) = (app.clone(), label.to_string(), *at);
             // never build or show a window inside the webview's own callback
             std::thread::spawn(move || open(&app, Some(label), at));
@@ -99,6 +98,17 @@ pub fn last_place_window<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 
 fn shows<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
     is_place_window(label) && app.get_webview_window(label).and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
+/// The Window menu's Switch place and Perch's Places: the place's page asks for the picker itself, so the ask carries the
+/// theme it shows now. Without such a window (or if the script can't run) the picker follows the system.
+pub fn open_from_menu<R: Runtime>(app: &AppHandle<R>) {
+    let from = last_place_window(app);
+    let asked = from.as_deref().and_then(|l| app.get_webview_window(l)).is_some_and(|w| w.eval(switcher::ASK_PLACES_SCRIPT).is_ok());
+    if !asked {
+        app.state::<Shared>().picker.lock().unwrap().theme = None;
+        open(app, from, None);
+    }
 }
 
 /// The picker's rows and the page's JSON for them.

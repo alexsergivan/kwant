@@ -1420,8 +1420,8 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => picker::switch_from_last(app, &Place::ThisMac),
         "switch_place" => {
-            let (app, from) = (app.clone(), picker::last_place_window(app));
-            std::thread::spawn(move || picker::open(&app, from, None));
+            let app = app.clone();
+            std::thread::spawn(move || picker::open_from_menu(&app));
         }
         "update" => {
             // The window shows the download and the relaunch
@@ -2058,6 +2058,24 @@ mod tests {
         }
         assert!(picker::on_app_url(handle, MAIN, &ask).is_some(), "another window has its own second");
         nothing_saved(&data_dir);
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    /// light-rail (Rigel D1): the picker paints the theme the latest ask carried. An ask without one
+    /// (an older server's page) resets it to follow the system; it never keeps another page's theme.
+    #[test]
+    fn an_ask_without_a_theme_clears_the_one_before() {
+        let (places, server) = server_place();
+        let label = server.window_label();
+        let (app, _window, data_dir) = app_with("picker-theme", &label, places);
+        let handle = app.handle();
+        let told = || handle.state::<Shared>().picker.lock().unwrap().theme;
+        let light: Url = "kwant-app://places?at=1,2&theme=light".parse().unwrap();
+        assert!(picker::on_app_url(handle, &label, &light).is_some());
+        assert_eq!(told(), Some(switcher::Theme::Light));
+        let plain: Url = "kwant-app://places?at=1,2".parse().unwrap();
+        assert!(picker::on_app_url(handle, MAIN, &plain).is_some(), "another window, its own second");
+        assert_eq!(told(), None, "no theme: follow the system, not the last page");
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
