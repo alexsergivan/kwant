@@ -39,8 +39,30 @@ export const remarkMathGuard = () => (tree: MdNode, file: { value?: unknown }) =
   walk(tree);
 };
 
+interface HastNode {
+  type: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+}
+
+/**
+ * display-math-has-a-name: a formula on its own line scrolls sideways when it is wider than the reply, so the browser
+ * makes it a Tab stop. Name it like a code block does (tabIndex 0, role region, "Formula"); always, no scroll measuring.
+ * Inline math (.katex outside .katex-display) is left alone. The focus ring is in richMath.css.
+ */
+export const rehypeMathRegion = () => (tree: HastNode) => {
+  const walk = (n: HastNode) => {
+    const cls = n.properties?.className;
+    if (n.type === 'element' && Array.isArray(cls) && cls.includes('katex-display')) {
+      Object.assign(n.properties!, { tabIndex: 0, role: 'region', ariaLabel: 'Formula' });
+    }
+    n.children?.forEach(walk);
+  };
+  walk(tree);
+};
+
 export const mathPlugins: MathPlugins = {
   remark: [remarkMath, remarkMathGuard],
   // A formula KaTeX can't read stays as its own text, in the text colour (no red, no error box).
-  rehype: [[rehypeKatex, { throwOnError: false, errorColor: 'inherit', strict: 'ignore', trust: false, output: 'htmlAndMathml' }]],
+  rehype: [[rehypeKatex, { throwOnError: false, errorColor: 'inherit', strict: 'ignore', trust: false, output: 'htmlAndMathml' }], rehypeMathRegion],
 };
