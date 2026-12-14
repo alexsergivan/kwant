@@ -8,9 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Added
-- Move a space to your own kwant server from the space menu, so its bots and routines keep working while your Mac is off (#1728)
-
 ## [Mac 0.12.11] - 2026-12-14
 
 kwant 0.12.11: smaller changes and fixes.
