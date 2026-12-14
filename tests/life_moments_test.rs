@@ -19,6 +19,8 @@ async fn setup() -> (Database, Pool<Sqlite>, TempDir) {
         .connect(&format!("sqlite://{}", tmp.path().join("kwnt.db").display()))
         .await
         .unwrap();
+    // The raw SQL rows below are written into this space
+    assert_eq!(space().as_str(), "spc_default");
     (db, pool, tmp)
 }
 
@@ -106,7 +108,7 @@ async fn raw_moment(pool: &Pool<Sqlite>, id: &str, state: &str, accepted_by: Opt
     sqlx::query(
         "INSERT INTO life_moments (id, space_id, kind, dedupe_key, title, starts_at, tz, state, state_at, \
          playbook, playbook_version, accepted_by, created_at, updated_at) \
-         VALUES (?1, 'default', 'trip', ?1, 't', ?2, 'Europe/Berlin', ?3, ?2, 'trip', 1, ?4, ?2, ?2)",
+         VALUES (?1, 'spc_default', 'trip', ?1, 't', ?2, 'Europe/Berlin', ?3, ?2, 'trip', 1, ?4, ?2, ?2)",
     )
     .bind(id)
     .bind(now)
@@ -120,7 +122,7 @@ async fn raw_moment(pool: &Pool<Sqlite>, id: &str, state: &str, accepted_by: Opt
 async fn raw_step(pool: &Pool<Sqlite>, id: &str, moment: &str, mode: &str, state: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, updated_at) \
-         VALUES (?1, 'default', ?2, ?1, ?3, ?4, ?5)",
+         VALUES (?1, 'spc_default', ?2, ?1, ?3, ?4, ?5)",
     )
     .bind(id)
     .bind(moment)
@@ -316,6 +318,16 @@ async fn an_ask_step_cannot_run_before_the_yes() {
     assert_eq!(db.life_accept(&space(), &m, 1).await.unwrap(), AcceptOutcome::Accepted);
     sqlx::query("UPDATE life_steps SET state = 'doing' WHERE id = 'calendar.add'").execute(&pool).await.unwrap();
     sqlx::query("UPDATE life_steps SET state = 'done' WHERE id = 'calendar.add'").execute(&pool).await.unwrap();
+    // A step filed under another space can't borrow this space's yes
+    let other = sqlx::query(
+        "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, updated_at) \
+         VALUES ('x-space', 'spc_other', ?1, 'calendar.add', 'ask', 'doing', ?2)",
+    )
+    .bind(&m)
+    .bind(Utc::now())
+    .execute(&pool)
+    .await;
+    assert!(other.is_err(), "another space's step");
 }
 
 #[tokio::test]
@@ -490,7 +502,7 @@ async fn prune_drops_old_moments_and_keeps_receipts_180_days() {
     for (id, days) in [("r-200", 200), ("r-100", 100)] {
         sqlx::query(
             "INSERT INTO life_receipts (id, space_id, moment_id, step_key, action, summary, detail, undo, created_at) \
-             VALUES (?1, 'default', ?2, 'calendar.add', 'calendar.add', 's', '{}', 'undoable', ?3)",
+             VALUES (?1, 'spc_default', ?2, 'calendar.add', 'calendar.add', 's', '{}', 'undoable', ?3)",
         )
         .bind(id)
         .bind(&old)
@@ -525,7 +537,7 @@ async fn a_fact_without_a_quote_is_refused() {
         async move {
             sqlx::query(
                 "INSERT INTO life_facts (id, space_id, moment_id, key, value, signal_id, quote, uncertain, confirmed) \
-                 VALUES (?1, 'default', ?2, ?1, 'v', ?3, ?4, 0, 0)",
+                 VALUES (?1, 'spc_default', ?2, ?1, 'v', ?3, ?4, 0, 0)",
             )
             .bind(format!("k-{}", uuid_like()))
             .bind(m)
