@@ -1122,3 +1122,89 @@ async fn the_migration_collapses_old_cards_to_the_newest_per_branch() {
     assert_eq!(db.prepush_card(&clear.id).await.unwrap().unwrap().status, CLEAR, "another folder too");
     assert_eq!(db.collapse_prepush_cards().await.unwrap(), 0, "once");
 }
+
+/// prepush-bots-fix D3 (Rigel's QA of #2154): a scanner finding (test tampering, here) runs again
+/// on every try whether or not it was answered, so nothing but the author's own `Prepush-Answer:`
+/// trailer ever judges it. An unrelated second commit leaves the tampering untouched — this isn't
+/// actually fixed — and answers it instead; the push must still clear.
+#[tokio::test]
+async fn an_answered_scanner_finding_clears_even_though_the_tampering_stays() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "scanner-answer");
+    git(&folder, &["checkout", "-q", "-b", "juno-answer-scanner"]);
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
+    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("SCANNERANSWERMARK")), "Count widgets");
+    commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
+    let push = "git push -u origin juno-answer-scanner";
+
+    prepush::gate(&env.state, &env.a, push, &folder).await.expect("the push waits");
+    let first = settled(&env, &space, "juno-answer-scanner").await;
+    assert_eq!(first.status, BLOCKED, "{first:?}");
+    let card: Value = serde_json::from_str(first.card.as_deref().unwrap()).unwrap();
+    let blockers = card["blockers"].as_array().unwrap();
+    assert_eq!(blockers.len(), 1, "{card}");
+    assert_eq!((blockers[0]["source"].as_str(), blockers[0]["title"].as_str()), (Some("tamper"), Some("A test was switched off")));
+
+    // A second commit touches only an unrelated file: the #[ignore] stays, but the finding is
+    // answered in the commit message instead of fixed in code
+    let sha2 = commit(
+        &folder,
+        "src/unrelated.rs",
+        "pub fn x() {}\n",
+        "Prepush-Answer: A test was switched off: it's fine, covers a flaky timing path, tracked in #99",
+    );
+    assert!(prepush::gate(&env.state, &env.a, push, &folder).await.is_some(), "a new commit waits for its own card");
+    let second = settled_sha(&env, &space, &sha2).await;
+    assert_eq!(second.status, CLEAR, "the answer clears the scanner finding even though it recurs: {second:?}");
+    let card2: Value = serde_json::from_str(second.card.as_deref().unwrap()).unwrap();
+    assert_eq!(card2["blockers"], json!([]), "{card2}");
+    let answers = card2["answers"].as_array().unwrap();
+    assert_eq!(answers.len(), 1, "{card2}");
+    assert_eq!(answers[0]["finding"], "A test was switched off");
+    assert_eq!(answers[0]["verdict"], "cleared");
+    assert_eq!(prepush::gate(&env.state, &env.a, push, &folder).await, None, "a clear card lets the push go");
+}
+
+/// prepush-bots-fix D2 (Rigel's QA of #2154): a finding whose own title has a colon in it (as a
+/// package finding does: "New npm package `x`: is one letter off the popular y") used to make
+/// `Prepush-Answer:` parsing split on the wrong colon and never match, so the trailer was silently
+/// dropped. A review finding with a colon in its title, answered and not raised again, must clear.
+#[tokio::test]
+async fn an_answered_finding_whose_title_has_a_colon_clears_and_the_push_goes() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "colon-answer");
+    git(&folder, &["checkout", "-q", "-b", "juno-answer-colon"]);
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    let title = "New npm package `@acme/expres`: is one letter off the popular express";
+    let dirty = json!({"intent": {"asked": "Add a package", "rows": [{"state": "ok", "text": "Adds a package"}]},
+                        "findings": [{"severity": "high", "title": title, "file": "src/note.rs", "line": 1,
+                                      "detail": "Easy to typosquat; check it's the package meant."}]});
+    let dirty_marker = format!("// REPLYTEXT:{}\n", base64::engine::general_purpose::STANDARD.encode(dirty.to_string()));
+    let sha1 = commit(&folder, "src/note.rs", &format!("{dirty_marker}pub fn note() {{}}\n"), "Add a package");
+    let push = "git push -u origin juno-answer-colon";
+
+    prepush::gate(&env.state, &env.a, push, &folder).await.expect("the push waits");
+    let first = settled_sha(&env, &space, &sha1).await;
+    assert_eq!(first.status, BLOCKED, "{first:?}");
+    let card: Value = serde_json::from_str(first.card.as_deref().unwrap()).unwrap();
+    let blockers = card["blockers"].as_array().unwrap();
+    assert_eq!(blockers.len(), 1, "{card}");
+    assert_eq!(blockers[0]["title"], title, "the colon in the title can't split the trailer: {card}");
+
+    // Answered, with the reviewer no longer raising it on a clean re-review
+    let message = format!("Prepush-Answer: {title}: it's our own internal fork, already reviewed");
+    let sha2 = commit(&folder, "src/note.rs", &format!("{}pub fn note() {{}}\n", clean_review("COLONCLEARMARK")), &message);
+    assert!(prepush::gate(&env.state, &env.a, push, &folder).await.is_some(), "a new commit waits for its own card");
+    let second = settled_sha(&env, &space, &sha2).await;
+    assert_eq!(second.status, CLEAR, "the colon-titled finding was answered and not raised again: {second:?}");
+    let card2: Value = serde_json::from_str(second.card.as_deref().unwrap()).unwrap();
+    assert_eq!(card2["blockers"], json!([]), "{card2}");
+    let answers = card2["answers"].as_array().unwrap();
+    assert_eq!(answers.len(), 1, "{card2}");
+    assert_eq!(answers[0]["finding"], title);
+    assert_eq!(answers[0]["verdict"], "cleared");
+}
