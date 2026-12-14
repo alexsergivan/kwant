@@ -57,6 +57,12 @@
   clip-path: inset(0);
   pointer-events: none;
 }
+/* Dark: the canvas spread covered the 1 px shell ring (--kw-sh-shell) inside each curve; redraw it under the mask so
+   the sidebar and Panel outlines match the chat sheet corner by corner (Mira's check at #2099). */
+[data-theme="dark"] .kw-pane-side::after,
+[data-theme="dark"] .kw-pane::after {
+  box-shadow: 0 0 0 1px rgb(var(--kw-hairline-rgb) / 0.06), 0 0 0 calc(var(--kw-shell-radius) + 2px) var(--kw-shell-canvas);
+}
 /* Dev mode: with a chat open, main#main-pane is only the row the chat sheet and the Panel sit in. Its square fill and
    grid showed at every corner and in the gap; the grid now draws inside the rounded chat sheet (modern.css). */
 .kw-blueprint:has(> .kw-chat-panes) { background-color: transparent; }
