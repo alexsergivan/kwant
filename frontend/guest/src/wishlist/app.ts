@@ -57,7 +57,7 @@ export class WishlistApp {
       back: () => ((this.away = false), this.paint()),
       gone: (status, error) => void this.gone(status, error),
     });
-    this.page = h('div', { class: 'g wl' });
+    this.page = h('div', { class: 'g wsh' });
     this.said = h('p', { class: 'vh', role: 'status', 'aria-live': 'polite' });
     document.body.classList.add('kw-wish');
     root.replaceChildren(this.page, this.said);

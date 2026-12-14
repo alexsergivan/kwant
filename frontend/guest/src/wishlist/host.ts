@@ -55,7 +55,7 @@ export class WishlistHost {
       gone: (status, error) => this.gone(status, error),
     });
     this.live.pollMs = POLL_HOST_MS;
-    this.page = h('div', { class: 'g wl wl-host' });
+    this.page = h('div', { class: 'g wsh wl-host' });
     this.said = h('p', { class: 'vh', role: 'status', 'aria-live': 'polite' });
     document.body.classList.add('kw-wish');
     root.replaceChildren(this.page, this.said);

@@ -348,3 +348,8 @@ test('source: the wishlist pages never write HTML or style attributes', () => {
     assert.doesNotMatch(s, /innerHTML|outerHTML|insertAdjacentHTML|setAttribute\(\s*['"]style/, f);
   }
 });
+
+test('css: the page root is .wsh, never guest.css .wl (Santa\'s wish list: margin 0 and grid would un-centre the page)', () => {
+  for (const f of ['app.ts', 'host.ts']) assert.doesNotMatch(readFileSync(new URL(`../guest/src/wishlist/${f}`, import.meta.url), 'utf8'), /class: 'g wl\b/, f);
+  assert.doesNotMatch(readFileSync(new URL('../guest/src/wishlist/wish.css', import.meta.url), 'utf8'), /\.wl[ ,{]/);
+});

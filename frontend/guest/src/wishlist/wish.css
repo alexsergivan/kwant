@@ -1,5 +1,5 @@
 /* F4: the wishlist guest and owner pages (Mira's design/08-guest-*, life.css .wish). Every colour is a --kw-* token or
-   the retinted zinc/sky scale: no hex outside the light token block. Scoped under .wl so other kits are untouched.
+   the retinted zinc/sky scale: no hex outside the light token block. Scoped under .wsh so other kits are untouched.
    The pocket CSP allows no style attribute: sizes are classes. */
 
 /* ---- light theme (the first guest page with one): Lantern light from frontend/src/styles/look.json, mirrored like
@@ -39,8 +39,8 @@
   }
 }
 
-.wl ul { list-style: none; margin: 0; padding: 0; }
-.wl h1, .wl h2, .wl h3 { margin: 0; }
+.wsh ul { list-style: none; margin: 0; padding: 0; }
+.wsh h1, .wsh h2, .wsh h3 { margin: 0; }
 .wl-mid h1 { font-size: 26px; line-height: 32px; }
 
 /* ---- the bot with its heart ---- */
@@ -99,8 +99,8 @@
 .wl-grab { width: 40px; height: 4px; border-radius: 4px; background: var(--kw-hairline-strong); margin: 0 auto 6px; }
 .wl-sheet h2 { font-size: 22px; line-height: 28px; overflow-wrap: anywhere; }
 .wl-sheet .lbl { margin: 6px 0 0; }
-.wl .wl-yes { background: var(--sky-400); color: var(--kw-surface-rail); border: 0; box-shadow: none; min-height: 52px; margin-top: 6px; }
-.wl .wl-no { border: 0; }
+.wsh .wl-yes { background: var(--sky-400); color: var(--kw-surface-rail); border: 0; box-shadow: none; min-height: 52px; margin-top: 6px; }
+.wsh .wl-no { border: 0; }
 @keyframes wl-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* ---- owner page ---- */
@@ -120,10 +120,10 @@
 .wl-form { display: flex; flex-direction: column; gap: 10px; }
 .wl-field .lbl { margin-bottom: 6px; }
 .wl-field .small { margin-top: 4px; }
-.wl .wl-form textarea.input { height: auto; min-height: 72px; padding: 12px 16px; font-size: 16px; resize: vertical; }
-.wl .wl-add { margin-top: 4px; }
+.wsh .wl-form textarea.input { height: auto; min-height: 72px; padding: 12px 16px; font-size: 16px; resize: vertical; }
+.wsh .wl-add { margin-top: 4px; }
 .wl-end { display: flex; justify-content: center; padding: 4px 0 8px; }
-.wl .wl-bad { background: transparent; border-color: var(--kw-bad); color: var(--kw-bad); box-shadow: none; }
+.wsh .wl-bad { background: transparent; border-color: var(--kw-bad); color: var(--kw-bad); box-shadow: none; }
 
 @media (max-width: 420px) {
   .wl-item { gap: 4px 12px; }
