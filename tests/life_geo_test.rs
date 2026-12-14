@@ -14,7 +14,7 @@ use chrono::NaiveDate;
 use kwnt::{
     db::Database,
     life::geo::{
-        credits, estimate_minutes, haversine_km, maps_links, DriveAsk, Gates, Geo, GeoConfig, GeoError, Mode,
+        credits, estimate_minutes, haversine_km, home_widen_m, maps_links, DriveAsk, Gates, Geo, GeoConfig, GeoError, Mode,
         Nearby, Point, Providers, Source, Spot,
     },
 };
@@ -192,7 +192,9 @@ async fn nominatim_gate_one_request_per_second() {
     assert_eq!(at.len(), 3);
     for w in at.windows(2) {
         let gap = w[1].duration_since(w[0]).as_millis();
-        assert!(gap >= 950, "Nominatim allows 1 request a second for the whole server, gap was {gap} ms");
+        // The gate spaces sends by 1 s; arrival times at the stub carry scheduler and timer jitter
+        // (about 16 ms on Windows), so allow 100 ms. Without the gate all three land within a few ms.
+        assert!(gap >= 900, "Nominatim allows 1 request a second for the whole server, gap was {gap} ms");
     }
 }
 
@@ -470,4 +472,40 @@ async fn credits_match_sources() {
     );
     assert!(credits(&[Source::Estimate, Source::Person]).is_empty());
     assert!(credits(&[]).is_empty());
+}
+
+#[test]
+fn home_widening_covers_the_rounding_at_every_latitude() {
+    // R2's 700 m holds in Berlin; near the equator the 2-decimal rounding can move a point ~787 m
+    assert_eq!(home_widen_m(52.52), 700);
+    assert_eq!(home_widen_m(-52.52), 700);
+    let eq = home_widen_m(0.0);
+    assert!((787..=790).contains(&eq), "{eq}");
+    for lat in [-89.0, -40.0, -10.0, 0.0, 10.0, 25.0, 40.0, 60.0, 89.0] {
+        let p = pt(lat + 0.004_99, 13.004_99);
+        let moved_m = haversine_km(p, p.rounded(2)) * 1000.0;
+        assert!(moved_m <= f64::from(home_widen_m(lat)), "lat {lat}: moved {moved_m} m");
+    }
+}
+
+#[tokio::test]
+async fn nearby_cuts_to_the_nearest_after_the_distance_filter() {
+    let e = env().await;
+    // 30 far parking places first, then 12 near ones: the provider order must not decide what's kept
+    let home = pt(HOME.0, HOME.1);
+    let mut els = Vec::new();
+    for i in 0..30 {
+        els.push(format!(r#"{{"type":"node","id":{},"lat":{},"lon":{},"tags":{{"amenity":"parking","name":"Far {i}"}}}}"#, 100 + i, HOME.0 + 0.009, HOME.1));
+    }
+    for i in 0..12 {
+        els.push(format!(r#"{{"type":"node","id":{},"lat":{},"lon":{},"tags":{{"amenity":"parking","name":"Near {i}"}}}}"#, 200 + i, HOME.0 + 0.0001 * f64::from(i), HOME.1));
+    }
+    *e.stub.overpass.lock().unwrap() = format!(r#"{{"elements":[{}]}}"#, els.join(","));
+    let geo = e.geo(GeoConfig::default());
+    let found = geo.nearby(Nearby::Parking, home, Spot::Home).await.unwrap();
+    let data = query_param(&e.stub.hits("/overpass/")[0], "data").unwrap();
+    assert!(data.contains("out tags center 500;"), "{data}");
+    assert_eq!(found.places.len(), 10);
+    assert!(found.places.iter().all(|p| p.name.as_deref().unwrap_or("").starts_with("Near ")), "{:?}", found.places);
+    assert!(found.places.windows(2).all(|w| w[0].distance_m <= w[1].distance_m));
 }

@@ -9,7 +9,7 @@
 //!   a straight-line estimate and parking is a "Find parking" Maps link.
 //! - **Nothing personal leaves the box.** Only coordinates and an address string are sent, never a
 //!   name, a title or an id. A public place is sent at 3 decimals (about 100 m). A point at or near
-//!   home is sent at 2 decimals; a search around it widens by 700 m and its answers are filtered
+//!   home is sent at 2 decimals; a search around it widens by at least 700 m ([`home_widen_m`]) and its answers are filtered
 //!   here by their true distance, and the leg from the true home to the rounded start is added here
 //!   (R2). openrouteservice never gets a house number.
 //! - **Every answer is cached** in `life_geo_cache` (db/life_geo.rs) and every provider has its
@@ -72,6 +72,14 @@ const ORS_PARKING: &[u32] = &[601];
 const ORS_DROPOFF: &[u32] = &[570, 578];
 /// openrouteservice's POI search takes a buffer of at most 2,000 m.
 const ORS_MAX_BUFFER_M: u32 = 2000;
+/// The most places asked of a provider for one nearby search. Providers don't sort by distance,
+/// so this is set well above [`NEARBY_SHOWN`]: the cut to the nearest happens here, after the
+/// true-distance filter, or a dense area could wrongly look empty (QA wave 1, S8-1).
+const NEARBY_FETCH_CAP: u32 = 500;
+/// The nearest places kept after the true-distance filter.
+const NEARBY_SHOWN: usize = 10;
+/// The R2 minimum widening of a search around home, in metres.
+const HOME_WIDEN_MIN_M: u32 = 700;
 
 /// What Life knows about this kwant's map setup. Built once at boot from the space's settings.
 #[derive(Clone, Default)]
@@ -592,6 +600,19 @@ pub struct Drive {
 }
 
 /// Great-circle distance in km.
+/// How much a search around home widens: the most a point can move when rounded to 2 decimals
+/// (half a step each way, so the diagonal of 0.005° of latitude by 0.005° of longitude), never
+/// under R2's 700 m. That's about 650 m in Berlin and 787 m at the equator, where 700 m was short.
+pub fn home_widen_m(lat: f64) -> u32 {
+    const HALF_STEP_M: f64 = 0.005 * 111_320.0;
+    let lon_m = HALF_STEP_M * lat.to_radians().cos().abs();
+    let worst = (HALF_STEP_M * HALF_STEP_M + lon_m * lon_m).sqrt().ceil();
+    // `worst` is at most ~788, so the cast is exact
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let worst = worst as u32;
+    worst.max(HOME_WIDEN_MIN_M)
+}
+
 pub fn haversine_km(a: Point, b: Point) -> f64 {
     let (la1, la2) = (a.lat.to_radians(), b.lat.to_radians());
     let dlat = la2 - la1;
@@ -764,11 +785,11 @@ impl Geo {
     }
 
     /// Car parks or parcel drop-offs around `center`. Around home the search is sent at 2 decimals,
-    /// 700 m wider, and filtered here by the true distance (R2).
+    /// at least 700 m wider ([`home_widen_m`]), and filtered here by the true distance (R2).
     pub async fn nearby(&self, what: Nearby, center: Point, spot: Spot) -> Result<NearbyResult, GeoError> {
         let radius = what.radius_m();
         let d = spot.decimals();
-        let sent_radius = if spot == Spot::Home { radius + 700 } else { radius };
+        let sent_radius = if spot == Spot::Home { radius + home_widen_m(center.lat) } else { radius };
         let (lat, lon) = latlon(center, d);
         let find = find_links(what, center);
         let (source, raw) = if let Some(key) = self.cfg.key() {
@@ -783,7 +804,7 @@ impl Geo {
                 Some(row) => row.body,
                 None => {
                     let json = format!(
-                        r#"{{"request":"pois","geometry":{{"geojson":{{"type":"Point","coordinates":[{lon},{lat}]}},"buffer":{buffer}}},"filters":{{"category_ids":[{ids}]}},"limit":20}}"#
+                        r#"{{"request":"pois","geometry":{{"geojson":{{"type":"Point","coordinates":[{lon},{lat}]}},"buffer":{buffer}}},"filters":{{"category_ids":[{ids}]}},"limit":{NEARBY_FETCH_CAP}}}"#
                     );
                     let req = self
                         .client
@@ -800,9 +821,9 @@ impl Geo {
         } else if let Some(base) = &self.providers.overpass {
             let around = format!("around:{sent_radius},{lat},{lon}");
             let query = match what {
-                Nearby::Parking => format!("[out:json][timeout:25];nwr[amenity=parking]({around});out center 10;"),
+                Nearby::Parking => format!("[out:json][timeout:25];nwr[amenity=parking]({around});out tags center {NEARBY_FETCH_CAP};"),
                 Nearby::ParcelDropoff => format!(
-                    "[out:json][timeout:25];(nwr[amenity=post_office]({around});nwr[amenity=parcel_locker]({around}););out center 20;"
+                    "[out:json][timeout:25];(nwr[amenity=post_office]({around});nwr[amenity=parcel_locker]({around}););out tags center {NEARBY_FETCH_CAP};"
                 ),
             };
             let cache_key = format!("overpass:{}:{sent_radius}:{lat},{lon}", what.slug());
@@ -834,7 +855,7 @@ impl Geo {
             .filter(|p| p.distance_m <= f64::from(radius))
             .collect();
         places.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m));
-        places.truncate(10);
+        places.truncate(NEARBY_SHOWN);
         Ok(NearbyResult { what, looked_up: true, places, find, source: Some(source) })
     }
 
