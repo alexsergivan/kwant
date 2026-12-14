@@ -321,13 +321,14 @@ async fn an_ask_step_cannot_run_before_the_yes() {
     // A step filed under another space can't borrow this space's yes
     let other = sqlx::query(
         "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, updated_at) \
-         VALUES ('x-space', 'spc_other', ?1, 'calendar.add', 'ask', 'doing', ?2)",
+         VALUES ('x-space', 'spc_other', ?1, 'calendar.other', 'ask', 'doing', ?2)",
     )
     .bind(&m)
     .bind(Utc::now())
     .execute(&pool)
     .await;
-    assert!(other.is_err(), "another space's step");
+    let err = other.expect_err("another space's step").to_string();
+    assert!(err.contains("an ask step runs only after the yes"), "{err}");
 }
 
 #[tokio::test]
