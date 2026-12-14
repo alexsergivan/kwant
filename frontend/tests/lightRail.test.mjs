@@ -50,11 +50,13 @@ test('light-rail: the light capsule is the sidebar sheet with ink focus, and the
   assert.equal(l.railFocus, l.ink, 'light focus = ink');
   assert.ok(lum(l.railCapsule) > 0.8 && lum(l.railIcon) < 0.1, 'light surface, dark icons');
   for (const [k, v] of Object.entries(DARK_RAIL)) assert.equal(d[k], v, `dark ${k} unchanged`);
-  assert.equal(d.railDotEdge, d.railDot, 'dark dot edge is the dot itself, so dark draws the same');
+  assert.equal(d.railDotEdge, d.railDot, 'dark dot edge (unused in dark) is the dot itself');
 });
 
 test('light-rail: the count gets its edge, light space glyphs mix with ink, the comment no longer says dark in both', () => {
-  assert.match(layers, /\.kw-rail-dot \{[^}]*box-shadow: 0 0 0 2px var\(--kw-rail-capsule\), inset 0 0 0 1px var\(--kw-rail-dot-edge\);/);
+  // the edge is light-only: dark keeps its 0.12.12 shadow to the pixel
+  assert.match(layers, /\.kw-rail-dot \{[^}]*box-shadow: 0 0 0 2px var\(--kw-rail-capsule\);\n\}/);
+  assert.match(layers, /\[data-theme="light"\] \.kw-rail-dot \{ box-shadow: 0 0 0 2px var\(--kw-rail-capsule\), inset 0 0 0 1px var\(--kw-rail-dot-edge\); \}/);
   assert.match(layers, /\.kw-rail-cap \{[^}]*box-shadow: var\(--kw-sh-shell\);/);
   assert.match(layers, /\[data-theme="light"\] \[data-space-tile\] \{ --kw-space-glyph-keep: 60%; --kw-space-glyph-mix: var\(--kw-ink\); \}/);
   assert.doesNotMatch(layers, /Dark in both themes/);

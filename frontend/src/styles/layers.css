@@ -77,7 +77,8 @@
    the sidebar's own surface and --kw-sh-shell), Lantern indigo in dark. The current space is lifted on --kw-rail-tile
    with a plain 2 px --kw-rail-ring after a 2 px capsule gap (D6). Focus is a 2 px --kw-rail-focus ring (ink in light,
    white in dark); the same token is the lit Help/Settings icon colour on --kw-rail-tile. The yellow count carries a
-   1 px --kw-rail-dot-edge (amber in light; the dot's own colour in dark, so dark draws what it always drew). */
+   1 px --kw-rail-dot-edge in light only (amber, 4.47:1 on the capsule); dark draws no edge, as before (an inset in
+   the dot's own colour would still fill its anti-aliased rim, so dark keeps the 0.12.12 shadow exactly). */
 .kw-rail { width: var(--kw-size-rail); gap: var(--kw-shell-gap); min-height: 0; }
 .kw-rail-cap {
   display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px;
@@ -104,8 +105,9 @@
   position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
   background: var(--kw-rail-dot); color: var(--kw-rail-dot-ink);
   font-size: var(--kw-fs-meta); line-height: 16px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
-  box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px var(--kw-rail-dot-edge);
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule);
 }
+[data-theme="light"] .kw-rail-dot { box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px var(--kw-rail-dot-edge); }
 .kw-rail-dot-quiet {
   position: absolute; top: -2px; right: -2px; width: 10px; height: 10px; border-radius: 999px;
   background: var(--kw-rail-icon); box-shadow: 0 0 0 2px var(--kw-rail-capsule);

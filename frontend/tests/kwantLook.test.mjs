@@ -314,9 +314,9 @@ for (const theme of ['dark', 'light']) {
       need(c.railDotEdge, c.railCapsule, 3, 'railDotEdge on railCapsule');
       need(c.railDotEdge, c.railDot, 3, 'railDotEdge on railDot');
     } else {
-      // Dark: the capsule is the lightest surface and the yellow count clears 3:1 on it; the edge is the dot itself.
+      // Dark: the capsule is the lightest surface and the yellow count clears 3:1 on it; no edge is drawn.
       need(c.railDot, c.railCapsule, 3, 'railDot on railCapsule');
-      assert.equal(c.railDotEdge, c.railDot, 'dark dot edge = the dot, so it draws nothing');
+      assert.equal(c.railDotEdge, c.railDot, 'dark dot edge = the dot (light-only rule in layers.css)');
     }
     need(c.onAccent, c.accentHover, 4.5, 'onAccent on accentHover');
     for (const [t, s] of [['ok', 'okSoft'], ['working', 'workingSoft'], ['warn', 'warnSoft'], ['bad', 'badSoft'], ['accentInk', 'accentSoft']]) need(c[t], c[s], 4.5, `${t} on ${s}`);
