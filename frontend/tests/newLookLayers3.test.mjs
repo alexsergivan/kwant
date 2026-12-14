@@ -146,3 +146,18 @@ test('design-check-3: the header buttons share a gap-1 group and the selected ro
   const css = readFileSync(new URL('../src/styles/layers.css', import.meta.url), 'utf8');
   assert.match(css, /\[aria-current='page'\] \[data-row-count\] \{\s*color: rgb\(var\(--kw-ink2-rgb\)\);/);
 });
+
+test('design-check-3 round 3: in the Mac app the space name is the menu toggle, so the header group stays 2 buttons', () => {
+  const sb = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  const head = sb.slice(sb.indexOf('data-space-header>'), sb.indexOf('{(phone || macApp) && switcherOpen'));
+  const group = head.slice(head.indexOf('data-space-header-actions'));
+  // The group is Hide sidebar then the gear; no space-menu ghost in it.
+  assert.doesNotMatch(group, /data-space-toggle/);
+  assert.match(group, /data-hide-sidebar[\s\S]*data-space-settings-open/);
+  // The h1 holds the toggle in the Mac app: truncated name, then ChevronDown 14 that turns and respects reduced motion.
+  assert.match(head, /<h1 className="text-ui font-semibold text-zinc-50 min-w-0"[\s\S]{0,200}\{macApp \? \(\s*<button[\s\S]{0,60}data-space-toggle/);
+  assert.match(head, /aria-label=\{`\$\{space\.name\}: space menu`\}\s*aria-haspopup="menu"\s*aria-expanded=\{switcherOpen\}/);
+  assert.match(head, /<span className="truncate">\{space\.name\}<\/span>\s*<ChevronDown\s*size=\{14\}/);
+  assert.match(head, /text-zinc-500 transition-transform motion-reduce:transition-none \$\{switcherOpen \? 'rotate-180' : ''\}/);
+  assert.match(head, /: \(\s*<span className="block truncate">\{space\.name\}<\/span>/);
+});
