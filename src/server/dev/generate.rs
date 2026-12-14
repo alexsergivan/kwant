@@ -67,7 +67,7 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                 Err(e) => return (FAILED, serde_json::json!({"kind": row.kind, "error": format!("The card's facts couldn't be read: {e}")})),
             };
             let cands = review::pick_reviewers(state, &row.space_id, &facts.author).await;
-            let model_on = |bot: Kwant| TurnModel { state: state.clone(), bot, space_id: row.space_id.clone(), cap };
+            let model_on = |bot: Kwant| TurnModel::new(state.clone(), bot, row.space_id.clone(), cap);
             match facts.kind {
                 Kind::Review => {
                     // J12: a PR on a ticket with a brief is checked against its done-when lines
