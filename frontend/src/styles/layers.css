@@ -117,3 +117,8 @@
   margin: 0 10px;
   background: var(--kw-hairline);
 }
+
+/* design-check-3 fix 2: the selected row's count reads ink2, not the muted grey */
+[aria-current='page'] [data-row-count] {
+  color: rgb(var(--kw-ink2-rgb));
+}

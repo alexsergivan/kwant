@@ -4233,8 +4233,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Only on a server that sends `unread` (older ones have no route), and never on a phone's list view.
   const readChannelId = page === 'chat' && currentChannel && currentChannel.unread !== undefined ? currentChannel.id : null;
   const newestMessageId = messages.length ? messages[messages.length - 1]?.id ?? null : null;
+  // qa-3 F2: only once this channel's own list has landed (never the last chat's, never on a failed load), so the
+  // first POST already carries message_id; `{}` is left for a channel that loaded empty.
+  const readReady = readChannelId !== null && messagesLoadedFor === readChannelId && !messagesError;
   useEffect(() => {
-    if (!readChannelId) return;
+    if (!readChannelId || !readReady) return;
     let live = true;
     const post = (body: object) =>
       fetch(`/api/channels/${encodeURIComponent(readChannelId)}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -4253,7 +4256,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     return () => {
       live = false;
     };
-  }, [readChannelId, newestMessageId]);
+  }, [readChannelId, readReady, newestMessageId]);
   // Approvals belong in the asking bot's chat, or a channel it's in.
   const openChat: OpenChat | null = isChannel
     ? currentChannel

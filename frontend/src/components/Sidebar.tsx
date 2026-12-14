@@ -1265,6 +1265,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <h1 className="text-ui font-semibold text-zinc-50 truncate" title={space.name}>{space.name}</h1>
               <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
+            {/* design-check-3 fix 1: the two header buttons share one gap-1 group, so the sub-line keeps its width */}
+            <span className="shrink-0 flex items-center gap-1" data-space-header-actions>
             {/* new-look-layers 3: Hide sidebar. As the drawer it is the visible close in the corner Show sidebar sits under (design-check-1b). */}
             {onHideSidebar && (
               <button type="button" onClick={onHideSidebar} data-hide-sidebar aria-label="Hide sidebar" title="Hide sidebar" className={headerGhost}>
@@ -1284,6 +1286,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Settings size={16} aria-hidden="true" />
             </button>
+            </span>
           </div>
         )}
         {phone && switcherOpen && (

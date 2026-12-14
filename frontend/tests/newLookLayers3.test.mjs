@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
 import { loadBundled } from './bundle.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
@@ -130,4 +131,18 @@ test('App: Hide sidebar closes the drawer and refocuses Show sidebar, else folds
   assert.match(app, /currentChannel\.unread !== undefined \? currentChannel\.id : null/);
   assert.match(app, /\/api\/channels\/\$\{encodeURIComponent\(readChannelId\)\}\/read/);
   assert.match(app, /message_id: newestMessageId/);
+});
+
+test('qa-3 F2: mark-read waits for the channel’s own list, so the first POST carries message_id', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /const readReady = readChannelId !== null && messagesLoadedFor === readChannelId && !messagesError;/);
+  assert.match(app, /if \(!readChannelId \|\| !readReady\) return;/);
+  assert.match(app, /\}, \[readChannelId, readReady, newestMessageId\]\);/);
+});
+
+test('design-check-3: the header buttons share a gap-1 group and the selected row count reads ink2', () => {
+  const sb = readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8');
+  assert.match(sb, /className="shrink-0 flex items-center gap-1" data-space-header-actions/);
+  const css = readFileSync(new URL('../src/styles/layers.css', import.meta.url), 'utf8');
+  assert.match(css, /\[aria-current='page'\] \[data-row-count\] \{\s*color: rgb\(var\(--kw-ink2-rgb\)\);/);
 });
