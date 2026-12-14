@@ -69,7 +69,7 @@ test('Looks good posts accept with the card version and the lines left out', asy
   const card = clone(fx.PREP_READY_TRIP);
   card.version = 7;
   g.fetch = window.fetch = answer(200, { ...clone(card), version: 8, state: 'accepted' });
-  const { el } = await mount(card);
+  const { el } = await mount(card, { undoMs: 0 });
   const yes = button(el, 'Looks good');
   assert.ok(yes, 'the ready card has Looks good');
   yes.dispatchEvent(new MouseEvent('click', { bubbles: true }));
