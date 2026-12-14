@@ -169,10 +169,13 @@ async fn a_switched_off_test_blocks_the_push_until_the_person_overrides() {
     assert_eq!(api["diffstat"]["files"], 2, "{api}");
     let state_of = |key: &str| api["checks"].as_array().unwrap().iter().find(|c| c["key"] == key).map(|c| c["state"].as_str().unwrap().to_string());
     let keys: Vec<&str> = api["checks"].as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap()).collect();
-    assert_eq!(keys, ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design"]);
+    assert_eq!(keys, ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design", "structure"]);
     // No screen file in this push: the design check didn't run, and says so without blocking
     assert_eq!(state_of("design").as_deref(), Some("not_installed"));
     assert_eq!(card["security"]["design"]["reason"], kwnt::server::dev::design::NO_SCREENS, "{card}");
+    // Rust only: the structure check didn't run either, and says why without blocking
+    assert_eq!(state_of("structure").as_deref(), Some("not_installed"));
+    assert_eq!(card["security"]["structure"]["reason"], kwnt::server::dev::structure::OTHER_LANGS, "{card}");
     assert_eq!(state_of("tests").as_deref(), Some("hit"));
     assert_eq!(state_of("review").as_deref(), Some("pass"));
     // gitleaks and the registry are off in tests: a check that couldn't run never shows as passed
