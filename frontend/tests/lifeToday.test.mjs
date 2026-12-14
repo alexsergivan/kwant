@@ -123,6 +123,13 @@ test('Today renders the fixture (mockup 01): greeting, live strip, Ready, Coming
   assert.equal(v.qa('input[placeholder="Tell kwant what’s coming"]').length, 1);
   assert.equal(v.qa('[aria-live]').length, 1, 'one live region');
 
+  // Design check: nothing earned here, so no holo "done" ring on the buddy; the date line can wrap at the bar (QA D1).
+  assert.equal(v.q('section[aria-label="Greeting"] [data-state="done"]'), null, 'no holo ring on the buddy');
+  const dl = v.q('[data-date-line]');
+  assert.match(dl.className, /flex-wrap/);
+  assert.equal(dl.querySelectorAll(':scope > .whitespace-nowrap').length, 2, 'date and ready line are separate break units');
+  assert.match(dl.textContent, /Dec 14 \| 3 things are ready for you/);
+
   // Copy rules: an estimate, never live traffic; nothing sends, pays or books by itself.
   assert.doesNotMatch(all, /traffic/i);
   assert.doesNotMatch(all, /\b(I|kwant|Life) (will )?(sent|send|sends|paid|pay|pays|booked|book|books)\b/i);
@@ -139,6 +146,8 @@ test('desktop: Done quietly is open in the right column; the Physio strip offers
   assert.match(strip.textContent, /No parking info found nearby/);
   const links = [...strip.querySelectorAll('a')].map((a) => a.textContent.trim());
   assert.ok(links.includes('Google Maps') && links.includes('Apple Maps'));
+  for (const a of strip.querySelectorAll('[data-find-parking] a')) assert.match(a.className, /min-h-\[44px\]/, 'Find parking links are 44 px targets (QA D3)');
+  assert.match(strip.querySelector('p').className, /overflow-wrap:anywhere/, 'a long title wraps (QA D2)');
   assert.equal(v.q('header [aria-label="Menu"]'), null, 'no phone menu on desktop');
   v.root.unmount();
 });
@@ -148,6 +157,8 @@ test('empty (mockup 02) and caught up (mockup 03)', async () => {
   assert.match(v.text(), /Hi Oleks\. What’s coming up\?/);
   assert.match(v.text(), /Everything stays in your kwant\. Nothing is sent or bought without you\./);
   assert.equal(v.q('[data-life-empty] ul').children.length, 6, 'six kinds');
+  assert.equal(v.qa('[data-life-empty] [data-kind] svg').length, 6, 'each kind has its icon tile');
+  assert.match(v.text(), /drop\u2011off/, 'non-breaking hyphen');
   const ex = [...v.el.querySelectorAll('button')].find((b) => b.textContent === 'Dentist Thursday 15:30');
   ex.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   await settle();
@@ -155,8 +166,10 @@ test('empty (mockup 02) and caught up (mockup 03)', async () => {
   v.root.unmount();
 
   v = await mountToday(fx.LIFE_TODAY_CAUGHT_UP);
-  assert.match(v.text(), /Nothing needs you right now/);
+  assert.match(v.q('[data-date-line]').textContent, /Nothing needs you right now/);
+  assert.match(v.q('section[aria-label="Greeting"] h2').textContent, /Good afternoon, Oleks/, 'the greeting stays when caught up');
   assert.ok(v.q('[data-mood-glyph="moon"]'));
+  assert.doesNotMatch(v.q('section[aria-label="Greeting"] .kw-avatar').className, /kw-avatar-resting/, 'the buddy is not dimmed');
   assert.match(v.q('[data-caught-up]').textContent, /All caught up.*Next up: Anna’s gift ideas, ready Dec 16\./);
   assert.match(v.text(), /Your helpers are resting\./);
   assert.equal(v.qa('[data-coming]').length, 4, 'Coming up stays');

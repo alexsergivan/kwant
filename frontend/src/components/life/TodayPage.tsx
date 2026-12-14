@@ -5,7 +5,7 @@
 // pays or books by itself.
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, Car, Check, ChevronDown, CircleCheck, CloudRain, Menu, Navigation, SlidersHorizontal, Sparkles, SquareParking } from 'lucide-react';
+import { ArrowUp, CalendarPlus, Cake, Car, Check, ChevronDown, CircleCheck, CloudRain, MapPin, Menu, Navigation, Package, Plane, Receipt, SlidersHorizontal, Sparkles, SquareParking } from 'lucide-react';
 import { ModernAvatar } from '../ModernAvatar';
 import { PrepCardSlot } from './PrepCardSlot';
 import { todaySource, useLifeEvents } from '../../life/lifeStore';
@@ -250,7 +250,7 @@ export function PixelMoon({ size = 14 }: { size?: number }) {
 function Buddy({ size, glyph }: { size: number; glyph: 'star' | 'moon' }) {
   return (
     <span className="relative inline-grid shrink-0 place-items-center rounded-[var(--kw-r-md)] bg-surface-raised ring-1 ring-hairline" style={{ width: size, height: size }}>
-      <ModernAvatar role="brand" name="kwant" size={Math.round(size * 0.78)} mood={glyph === 'star' ? 'finished' : 'resting'} face="mood" />
+      <ModernAvatar role="brand" name="kwant" size={Math.round(size * 0.78)} mood={glyph === 'star' ? 'finished' : 'idle'} face="mood" lineKind="none" />
       <span className="absolute -right-1 -top-1">{glyph === 'star' ? <PixelStar /> : <PixelMoon />}</span>
     </span>
   );
@@ -265,26 +265,20 @@ function Greeting({ today, phone, ready }: { today: LifeToday; phone: boolean; r
     <section aria-label="Greeting" className="flex items-start gap-4">
       <Buddy size={phone ? 56 : 64} glyph={caught ? 'moon' : 'star'} />
       <div className="min-w-0">
-        <h2 className={`font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
-          {caught ? 'Nothing needs you right now' : greeting(today.now, today.tz, today.hello.name)}
+        <h2 className={`font-semibold [text-wrap:balance] [overflow-wrap:anywhere] ${phone ? 'text-title' : 'text-display'}`}>
+          {greeting(today.now, today.tz, today.hello.name)}
         </h2>
-        <p className="mt-1 text-ui text-muted" data-date-line>
-          <span className="whitespace-nowrap">{dateLine(today.now, today.tz)}</span>
-          {caught ? null : (
-            <>
-              <span aria-hidden className="mx-1.5">
-                |
-              </span>
-              <span className="whitespace-nowrap">
-                <strong className="font-semibold text-ink">{r.bold}</strong>
-                {r.rest}
-              </span>
-            </>
-          )}
+        <p className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-ui text-muted" data-date-line>
+          <span className="whitespace-nowrap">{dateLine(today.now, today.tz)}</span>{' '}
+          <span aria-hidden>|</span>{' '}
+          <span className="whitespace-nowrap">
+            <strong className="font-semibold text-ink">{r.bold}</strong>
+            {r.rest}
+          </span>
         </p>
         {today.hello.brag && !caught ? (
           <p className="mt-2 flex items-start gap-1.5 text-ui text-ink2">
-            <Sparkles size={15} aria-hidden className="mt-0.5 shrink-0 text-accent-ink" />
+            <Sparkles size={15} aria-hidden className="mt-0.5 shrink-0 text-[var(--kw-bot-yellow)]" />
             <span>{today.hello.brag}</span>
           </p>
         ) : null}
@@ -292,6 +286,11 @@ function Greeting({ today, phone, ready }: { today: LifeToday; phone: boolean; r
     </section>
   );
 }
+
+/** Map links come from the server; only https ones become links (never javascript: or other schemes). */
+const safeHref = (u: string | undefined) => (u && /^https:\/\//i.test(u) ? u : undefined);
+
+const FIND_LINK = 'kw-focus inline-flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-full bg-surface-raised px-3 font-semibold text-ink underline ring-1 ring-hairline';
 
 function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; now: string; tz: string; phone: boolean; onRunningLate: () => void }) {
   const mins = minutesToLeave(now, tz, item.leave_by);
@@ -305,7 +304,7 @@ function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; no
   const buttons = (
     <div className={`flex gap-2 ${phone ? 'mt-3' : 'shrink-0'}`}>
       <a
-        href={item.go.google}
+        href={safeHref(item.go.google)}
         target="_blank"
         rel="noreferrer"
         className={`kw-focus inline-flex items-center justify-center gap-1.5 rounded-2xl bg-ok px-4 text-ui font-semibold text-canvas ${phone ? 'h-11 flex-1' : 'h-10'}`}
@@ -328,11 +327,11 @@ function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; no
         {mins != null ? (
           <div className="grid h-14 w-14 shrink-0 place-items-center rounded-[var(--kw-r-md)] bg-surface-raised text-center leading-none">
             <span className={`text-display font-semibold tabular-nums ${ink}`}>{mins}</span>
-            <span className="-mt-2 text-meta text-muted">min</span>
+            <span className={`-mt-2 text-meta ${ink}`}>min</span>
           </div>
         ) : null}
         <div className="min-w-0 flex-1">
-          <p className="text-ui font-semibold text-ink">
+          <p className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">
             {item.title}. Leave by <span className={ink}>{item.leave_by}</span>
           </p>
           {item.changed ? <p className="text-meta text-warn">{item.changed}</p> : null}
@@ -347,18 +346,19 @@ function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; no
               <li className="inline-flex items-center gap-1" data-parking={park.kind}>
                 <SquareParking size={14} aria-hidden className="text-muted" />
                 {park.text}
-                {find ? (
-                  <>
-                    {' · Find parking: '}
-                    <a className="kw-focus underline" href={find.google} target="_blank" rel="noreferrer">
-                      Google Maps
-                    </a>
-                    {' · '}
-                    <a className="kw-focus underline" href={find.apple} target="_blank" rel="noreferrer">
-                      Apple Maps
-                    </a>
-                  </>
-                ) : null}
+              </li>
+            ) : null}
+            {find ? (
+              <li className="w-full" data-find-parking>
+                <span>Find parking</span>
+                <span className="mt-1 flex gap-2">
+                  <a className={FIND_LINK} href={safeHref(find.google)} target="_blank" rel="noreferrer">
+                    Google Maps
+                  </a>
+                  <a className={FIND_LINK} href={safeHref(find.apple)} target="_blank" rel="noreferrer">
+                    Apple Maps
+                  </a>
+                </span>
               </li>
             ) : null}
             {weather ? (
@@ -420,7 +420,7 @@ function ComingRow({ it }: { it: ComingItem }) {
         </span>
       ) : null}
       <div className="min-w-0 flex-1">
-        <p className="text-ui font-semibold [text-wrap:balance]">{it.title}</p>
+        <p className="text-ui font-semibold [text-wrap:balance] [overflow-wrap:anywhere]">{it.title}</p>
         {it.note ? <p className="text-meta text-muted">{it.note}</p> : null}
       </div>
       {it.state === 'preparing' ? (
@@ -484,13 +484,20 @@ function DoneQuietlyList({ items, open }: { items: DoneQuietly[]; open: boolean 
 
 function CaughtUp({ today }: { today: LifeToday }) {
   return (
-    <section data-caught-up aria-labelledby="life-caught-up" className="rounded-[var(--kw-r-lg)] bg-surface-raised p-5 ring-1 ring-hairline">
-      <h2 id="life-caught-up" className="text-title font-semibold">
-        All caught up
-      </h2>
-      <p className="mt-1 text-ui text-ink2">{nextLine(today.hello.next)}</p>
+    <section data-caught-up aria-labelledby="life-caught-up" className="rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">
+      <div className="flex items-start gap-3">
+        <span aria-hidden className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent-tint text-accent-ink">
+          <PixelMoon size={14} />
+        </span>
+        <div className="min-w-0">
+          <h2 id="life-caught-up" className="text-ui font-semibold">
+            All caught up
+          </h2>
+          <p className="mt-0.5 text-meta text-muted">{nextLine(today.hello.next)}</p>
+        </div>
+      </div>
       <div className="mt-4 flex items-center gap-2">
-        <span className="flex -space-x-1.5">
+        <span className="flex gap-1">
           <ModernAvatar role="research" name="Nomad" size={24} mood="resting" />
           <ModernAvatar role="designer" name="Confetti" size={24} mood="resting" />
           <ModernAvatar role="tech_lead" name="Tempo" size={24} mood="resting" />
@@ -501,32 +508,56 @@ function CaughtUp({ today }: { today: LifeToday }) {
   );
 }
 
+const KIND_TILE: Record<string, { Icon: typeof Plane; tone: string }> = {
+  trip: { Icon: Plane, tone: 'bg-working-soft text-working' },
+  birthday: { Icon: Cake, tone: 'bg-bad-soft text-bad' },
+  appointment: { Icon: MapPin, tone: 'bg-ok-soft text-ok' },
+  renewal: { Icon: Receipt, tone: 'bg-accent-tint text-accent-ink' },
+  return_by: { Icon: Package, tone: 'bg-working-soft text-working' },
+  parked: { Icon: SquareParking, tone: 'bg-ok-soft text-ok' },
+};
+
+function KindTile({ kind }: { kind: string }) {
+  const t = KIND_TILE[kind];
+  if (!t) return null;
+  return (
+    <span aria-hidden className={`grid h-10 w-10 shrink-0 place-items-center rounded-[var(--kw-r-md)] ${t.tone}`}>
+      <t.Icon size={18} />
+    </span>
+  );
+}
+
 function EmptyToday({ today, phone, onExample, onConnectCalendar }: { today: LifeToday; phone: boolean; onExample: (t: string) => void; onConnectCalendar?: () => void }) {
   const name = (today.hello.name ?? '').trim();
   return (
-    <section data-life-empty aria-labelledby="life-empty" className={`flex flex-col ${phone ? '' : 'items-center text-center'}`}>
+    <section data-life-empty aria-labelledby="life-empty" className="flex flex-col items-center text-center">
       <Buddy size={phone ? 72 : 88} glyph="star" />
       <h2 id="life-empty" className={`mt-4 font-semibold [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
         {name ? `Hi ${name}. What’s coming up?` : 'Hi. What’s coming up?'}
       </h2>
       <p className="mt-2 max-w-[520px] text-body text-ink2">Tell me one thing, or connect your calendar. I’ll prepare it and you just say yes.</p>
       {onConnectCalendar ? (
-        <button type="button" onClick={onConnectCalendar} className="kw-button kw-button-primary mt-4 min-h-[44px]">
+        <button type="button" onClick={onConnectCalendar} className="kw-button kw-button-primary mt-4 min-h-[44px] w-auto self-center">
+          <CalendarPlus size={16} aria-hidden />
           Connect a calendar
         </button>
       ) : null}
-      <div className={`mt-4 flex flex-wrap gap-2 ${phone ? '' : 'justify-center'}`}>
+      <div className="mt-4 flex flex-wrap justify-center gap-2">
         {LIFE_EXAMPLES.map((ex) => (
-          <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus min-h-[44px] rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
+          <button key={ex} type="button" onClick={() => onExample(ex)} className="kw-focus inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-surface-raised px-4 text-ui text-ink ring-1 ring-hairline">
+            <Sparkles size={14} aria-hidden className="text-accent-ink" />
             {ex}
           </button>
         ))}
       </div>
       <ul className={`mt-6 grid w-full gap-3 text-left ${phone ? 'grid-cols-1' : 'max-w-[860px] grid-cols-3'}`}>
         {LIFE_KINDS.map((k) => (
-          <li key={k.key} className="rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">
-            <p className="text-ui font-semibold">{k.name}</p>
-            <p className="mt-0.5 text-meta text-muted">{k.line}</p>
+          <li key={k.key} data-kind={k.key} className="flex items-start gap-3 rounded-[var(--kw-r-lg)] bg-surface-raised p-4 ring-1 ring-hairline">
+            <KindTile kind={k.key} />
+            <div className="min-w-0">
+              <p className="text-ui font-semibold">{k.name}</p>
+              <p className="mt-0.5 text-meta text-muted">{k.line}</p>
+            </div>
           </li>
         ))}
       </ul>

@@ -16,7 +16,7 @@ export function PrepCardSlot({ card, phone }: { card: PrepCard; phone: boolean }
           {card.icon}
         </span>
         <div className="min-w-0 flex-1">
-          <h3 className="text-ui font-semibold text-ink [text-wrap:balance]">{card.title}</h3>
+          <h3 className="text-ui font-semibold text-ink [text-wrap:balance] [overflow-wrap:anywhere]">{card.title}</h3>
           <p className="mt-0.5 text-meta text-muted">{card.why.source}</p>
         </div>
       </div>

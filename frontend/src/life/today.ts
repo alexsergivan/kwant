@@ -150,7 +150,7 @@ export const LIFE_KINDS: { key: string; name: string; line: string }[] = [
   { key: 'birthday', name: 'Birthdays', line: 'A wishlist friends claim in secret, and gift ideas for theirs.' },
   { key: 'appointment', name: 'Appointments', line: 'When to leave, where to park, what to bring.' },
   { key: 'renewal', name: 'Renewals and trials', line: 'A reminder before you pay, and the cancel page.' },
-  { key: 'return_by', name: 'Returns', line: 'The return-by date and the nearest drop-off.' },
+  { key: 'return_by', name: 'Returns', line: 'The return-by date and the nearest drop‑off.' },
   { key: 'parked', name: 'Where I parked', line: 'Tap “I parked here”, and walk back to it later.' },
 ];
 
