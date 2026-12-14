@@ -12,6 +12,9 @@
 //! - `GET /api/life/today?space=` → `{"on":false}` while Life is off. While it is on, an empty Today
 //!   until S9 fills it.
 
+// Handler helpers return the ready-made error `Response`
+#![allow(clippy::result_large_err)]
+
 use super::super::spaces::{active_space, Scope};
 use super::super::AppState;
 use crate::db::life_switch::{Forgot, LifeSettings, QUIET_MAX_LIMIT};
