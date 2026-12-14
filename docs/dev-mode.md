@@ -510,8 +510,10 @@ deploy can cost a site.
   same `&&` chain into a folder under `/tmp` (or `/private/tmp`), or into one a plain `mkdir` (no
   `-p`) made earlier in the same command, such as `mkdir -p /tmp/x && cd /tmp/x && rm -rf *`. A
   `cd -`, a bare `cd`, `cd ~`, a variable, `..`, a relative path from an unknown folder, a `;`,
-  `||` or `&` between, a subshell, or any `ln`, `mount` or `bindfs` before the `rm` make the folder
-  unknown, so it asks. A symlink made in an earlier command isn't seen.
+  `||`, `|` or `&` between, a subshell, or any `ln`, `mount` or `bindfs` before the `rm` make the
+  folder unknown, so it asks. So do a `cd` or `mkdir` after `||` or `|`, `builtin cd`, `popd`,
+  `source` or `.`, `chroot`, `env -C`, `sudo -D`/`--chdir`, and a command word from a variable or
+  `$(…)`. A symlink made in an earlier command isn't seen.
 - **Indirection.** A command built from variables (`$CMD`, `git push origin $BRANCH`), piped into
   a shell (`curl … | sh`, `echo … | bash`), loaded from a file, or run through another language
   (`python -c "subprocess…"`) isn't seen. `eval '…'` with literal text is read, and so are

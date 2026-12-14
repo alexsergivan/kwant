@@ -684,11 +684,14 @@ struct Workdir {
     end: usize,
     /// This segment starts inside a quote: it is text, not a command of its own.
     in_quote: bool,
+    /// This segment follows a `||` or a `|`: it may not run, or runs in a subshell, so a `cd` or
+    /// `mkdir` in it says nothing about the folder the rest of the chain runs in.
+    cond: bool,
 }
 
 impl Workdir {
     fn new() -> Self {
-        Self { cwd: Some(String::new()), made: Vec::new(), links: false, end: 0, in_quote: false }
+        Self { cwd: Some(String::new()), made: Vec::new(), links: false, end: 0, in_quote: false, cond: false }
     }
 
     /// Before each segment: anything but `&&` since the last one, or a quote still open, loses
@@ -699,6 +702,7 @@ impl Workdir {
         }
         let link = command[self.end..at].trim();
         self.in_quote = open_quote(&command[..at]);
+        self.cond = self.end > 0 && link.contains('|');
         if self.in_quote {
             self.cwd = None;
             self.made.clear();
@@ -709,10 +713,12 @@ impl Workdir {
             self.made.clear();
         }
         self.end = at + segment.len();
-        // Any `ln`, `mount` or `bindfs` word before here, quoted or not
+        // Any `ln`, `mount` or `bindfs` word before here, quoted or not, or anything up to and
+        // including this segment that moves the folder some other way
         self.links = command[..at]
             .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\'' | '"'))
-            .any(|w| matches!(w.rsplit('/').next().unwrap_or(w), "ln" | "mount" | "bindfs"));
+            .any(|w| matches!(w.rsplit('/').next().unwrap_or(w), "ln" | "mount" | "bindfs"))
+            || moves_elsewhere(&command[..at + segment.len()]);
     }
 
     /// Follows `cd`/`pushd` and a plain `mkdir`; true when the segment was a `cd` (nothing else
@@ -723,14 +729,14 @@ impl Workdir {
             "cd" | "pushd" => {
                 let ops: Vec<&str> = a.iter().copied().skip_while(|x| matches!(*x, "-P" | "-L" | "-e" | "-@" | "--")).collect();
                 self.cwd = match (ops.as_slice(), quoted) {
-                    ([to], false) => self.resolve(to),
+                    ([to], false) if !self.cond => self.resolve(to),
                     _ => None,
                 };
                 true
             }
             "mkdir" => {
                 let parents = a.iter().any(|x| *x == "--parents" || (x.starts_with('-') && !x.starts_with("--") && x.contains('p')));
-                if !parents && !quoted {
+                if !parents && !quoted && !self.cond {
                     let ops = a.iter().filter(|x| !x.starts_with('-'));
                     let made: Vec<String> = ops.filter_map(|x| self.resolve(x)).collect();
                     self.made.extend(made);
@@ -775,6 +781,33 @@ impl Workdir {
         let made = self.made.iter().any(|m| cwd == m || under(m));
         !self.links && (tmp || made)
     }
+}
+
+/// Whether `text` moves the working folder in a way [`Workdir`] doesn't follow, or runs a command
+/// it can't read (Rigel's S1 on #2150): `builtin cd`, `popd`, `source`/`.` (a script can `cd`),
+/// `chroot`, `env -C`, `sudo -D`/`--chdir`, or a command word from a variable or a substitution
+/// (`$L -s …`, `$(echo ln) …`). Then no folder counts as scratch.
+fn moves_elsewhere(text: &str) -> bool {
+    if text.contains('`') || text.contains("$(") {
+        return true;
+    }
+    text.split([';', '&', '|', '(', ')', '\n']).any(|seg| {
+        let words: Vec<&str> = seg.split_whitespace().skip_while(|w| is_assignment(w)).collect();
+        let Some(first) = words.first() else { return false };
+        let first = first.trim_start_matches('\\');
+        let first = first.rsplit('/').next().unwrap_or(first);
+        let chdir_flag = |w: &&str| matches!(*w, "-C" | "-D" | "--chdir") || w.starts_with("--chdir=") || w.starts_with("-C") || w.starts_with("-D");
+        first.starts_with('$')
+            || matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
+            || (matches!(first, "env" | "sudo" | "doas") && words.iter().skip(1).any(chdir_flag))
+    })
+}
+
+/// `NAME=value`: a variable set before the command word.
+fn is_assignment(w: &str) -> bool {
+    w.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) && !name.starts_with(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// Whether a `'` or `"` is still open at the end of `text` (a backslash escapes outside `'…'`).
@@ -2047,6 +2080,21 @@ mod tests {
             "cd /tmp/x && rm -f app.db",
             "ssh deploy@app.example.com 'cd /tmp/x && rm -rf *'",
             "cd /tmp/x && ssh deploy@app.example.com 'rm -rf *'",
+            // Rigel's B2 on #2150: a `cd` or `mkdir` after `||` or `|` may not run, or runs apart
+            "cd /srv/app/data || cd /tmp/y && rm -rf *",
+            "cd /srv/app/data && true || cd /tmp/y && rm -rf *",
+            "echo | cd /tmp/y && rm -rf *",
+            "echo hi | mkdir /srv/app/data && cd /srv/app/data && rm -rf *",
+            // Rigel's S1 on #2150: other ways to move, and commands that can't be read
+            "cd /tmp/x && builtin cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && env -C /srv/app/data rm -rf *",
+            "cd /tmp/x && sudo -D /srv/app/data rm -rf *",
+            "cd /tmp/x && sudo --chdir=/srv/app/data rm -rf *",
+            "cd /tmp/x && source ./go.sh && rm -rf *",
+            "cd /tmp/x && . ./go.sh && rm -rf *",
+            "pushd /srv/app/data && cd /tmp/x && popd && rm -rf *",
+            "L=ln; cd /tmp/x && $L -s /srv/app/data d && cd ./d && rm -rf *",
+            "cd /tmp/x && $(echo ln) -s /srv/app/data d && cd ./d && rm -rf *",
         ] {
             assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
         }
