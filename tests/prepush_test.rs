@@ -418,6 +418,119 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
     assert_eq!(invocations_with("RETRYMARK").len(), turns, "no more reviewer turns");
 }
 
+/// Dec 14, prepush-bots-fix step 4: every reviewer bot here refusing a turn with no tools (P7) is
+/// retried on its own too, trying again up to 3 more times (shrunk from ~10 minutes to
+/// milliseconds under `#[cfg(test)]`), before the push is handed to the person — not just
+/// errored()'s single 5 s retry, which this case deliberately skips.
+#[tokio::test]
+async fn a_review_that_couldnt_run_anywhere_is_retried_before_its_hand_off() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "noreviewer");
+    git(&folder, &["checkout", "-q", "-b", "juno-noreview"]);
+    commit(&folder, "src/widgets.rs", "// TOOLSON NORUNMARK\npub fn count() -> u32 { 4 }\n", "Count widgets");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    assert!(prepush::gate(&env.state, &env.a, "git push origin juno-noreview", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-noreview").await;
+    assert_eq!(row.status, PREPUSH_FAILED, "{row:?}");
+    assert_eq!(row.tries, 1, "a check kwant couldn't run anywhere is no try: {row:?}");
+    let card: Value = serde_json::from_str(row.card.as_deref().unwrap()).unwrap();
+    assert_eq!(card["review_cant_run"], true, "{card}");
+    assert_eq!(card["check_couldnt_run"], true, "{card}");
+    assert_eq!(card["auto_retried"], true, "{card}");
+    // The one reviewer candidate here (env.b) was tried again on its own, 3 more times
+    assert_eq!(invocations_with("NORUNMARK").len(), 4, "{:?}", invocations_with("NORUNMARK"));
+    let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", row.id), None).await;
+    assert_eq!((v["status"].as_str(), v["needs_you"].as_bool()), (Some(PREPUSH_FAILED), Some(true)), "{v}");
+}
+
+/// Dec 14, prepush-bots-fix step 3 (Oleks, angry, at a bot's card asking him to push anyway): a
+/// push is a tool call inside a turn, and that turn usually ends (the bot's reply about the push
+/// going "is checking") long before this check, run in the background, is done. So once the card
+/// is blocked, kwant resumes the bot's own turn itself, with what to fix, in its own chat — the
+/// person never has to notice or say "try again".
+#[tokio::test]
+async fn a_blocked_push_resumes_its_authors_turn_once_that_turn_has_ended() {
+    use kwnt::server::turns::ActiveTurn;
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "resume");
+    git(&folder, &["checkout", "-q", "-b", "juno-resume"]);
+    let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
+    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("RESUMEMARK")), "Count widgets");
+    commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    // The push happens as a tool call inside a turn of the author's own
+    let turn_id = "turn-resume-push";
+    env.state.turns.set_turn(ActiveTurn {
+        turn_id: turn_id.into(),
+        kwant_id: env.a.clone(),
+        context_id: env.a.clone(),
+        thread_id: None,
+        state: "running".into(),
+        since: chrono::Utc::now(),
+        purpose: None,
+        audit: None,
+    });
+    let push = "git push -u origin juno-resume";
+    let first = prepush::gate(&env.state, &env.a, push, &folder).await.expect("the push waits for its card");
+    assert!(first.contains("is checking"), "{first}");
+    // That turn ends normally, long before the background check settles the card
+    env.state.turns.end_turn(turn_id);
+
+    let row = settled(&env, &space, "juno-resume").await;
+    assert_eq!((row.status.as_str(), row.tries), (BLOCKED, 1), "{row:?}");
+    let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", row.id), None).await;
+    assert_eq!(v["needs_you"], false, "the first try is still the bots' own job: {v}");
+
+    // kwant starts a new turn for the author itself, with the card's deny text
+    wait_for("the author's resumed turn", || async { !invocations_with("already ended").is_empty() }).await;
+    let resumed = invocations_with("already ended");
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert!(resumed[0].contains("juno-resume") && resumed[0].contains(TEST_FILE), "the deny text, in a fresh turn: {}", resumed[0]);
+}
+
+/// The other half of the same change: a turn still running when the card settles is left alone
+/// (it can still see its own card), and so is a push with no turn at all (the person's own).
+#[tokio::test]
+async fn a_blocked_push_leaves_a_still_running_turn_alone() {
+    use kwnt::server::turns::ActiveTurn;
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "resume-running");
+    git(&folder, &["checkout", "-q", "-b", "juno-resume-running"]);
+    let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
+    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("RESUMERUNMARK")), "Count widgets");
+    commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    env.state.turns.set_turn(ActiveTurn {
+        turn_id: "turn-still-running".into(),
+        kwant_id: env.a.clone(),
+        context_id: env.a.clone(),
+        thread_id: None,
+        state: "running".into(),
+        since: chrono::Utc::now(),
+        purpose: None,
+        audit: None,
+    });
+    assert!(prepush::gate(&env.state, &env.a, "git push -u origin juno-resume-running", &folder).await.is_some());
+    settled(&env, &space, "juno-resume-running").await;
+    assert!(invocations_with("already ended").is_empty(), "the turn can still see its own card, so kwant doesn't resume it");
+
+    // A person's own push makes no turn at all: nothing to resume, and nothing errors
+    let folder2 = repo(&env, "resume-none");
+    git(&folder2, &["checkout", "-q", "-b", "juno-resume-none"]);
+    commit(&folder2, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("RESUMENONEMARK")), "Count widgets");
+    commit(&folder2, TEST_FILE, &tampered, "Skip the slow test");
+    assert!(prepush::gate(&env.state, &env.a, "git push -u origin juno-resume-none", &folder2).await.is_some());
+    let row = settled(&env, &space, "juno-resume-none").await;
+    assert_eq!(row.status, BLOCKED, "{row:?}");
+    assert!(invocations_with("already ended").is_empty(), "still just the one resumed turn from the first test");
+}
+
 /// review-runs-elsewhere A3 (Oleks, Dec 7): a review kwant couldn't run (no reviewer here can
 /// run a turn with no tools) is kwant's problem. Its card doesn't use up one of the bot's tries,
 /// and the next real try counts on from the last real one.
