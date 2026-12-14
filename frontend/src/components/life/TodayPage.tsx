@@ -5,7 +5,7 @@
 // pays or books by itself.
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, Car, Check, ChevronDown, CloudRain, Menu, Navigation, Settings, Sparkles, SquareParking } from 'lucide-react';
+import { ArrowUp, Car, Check, ChevronDown, CircleCheck, CloudRain, Menu, Navigation, SlidersHorizontal, Sparkles, SquareParking } from 'lucide-react';
 import { ModernAvatar } from '../ModernAvatar';
 import { PrepCardSlot } from './PrepCardSlot';
 import { todaySource, useLifeEvents } from '../../life/lifeStore';
@@ -133,12 +133,22 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           <button type="button" aria-label="Menu" onClick={onOpenMenu} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
             <Menu size={20} aria-hidden />
           </button>
-          <h1 className="flex-1 text-center text-ui font-semibold">Today</h1>
+          <h1 className="flex-1 pl-1 text-ui font-semibold">Today</h1>
           <button type="button" aria-label="Settings" onClick={onOpenSettings} className="kw-focus grid h-11 w-11 place-items-center rounded-2xl text-muted">
-            <Settings size={20} aria-hidden />
+            <SlidersHorizontal size={20} aria-hidden />
           </button>
         </header>
-      ) : null}
+      ) : (
+        <header className="flex h-16 shrink-0 items-center border-b border-hairline px-8">
+          <h1 className="flex-1 text-title font-semibold">Today</h1>
+          {onOpenSettings ? (
+            <button type="button" onClick={onOpenSettings} className="kw-focus inline-flex h-10 items-center gap-2 rounded-2xl px-3 text-ui text-ink2">
+              <SlidersHorizontal size={18} aria-hidden />
+              Life settings
+            </button>
+          ) : null}
+        </header>
+      )}
       <p className="sr-only" aria-live="polite" role="status">
         {status}
       </p>
@@ -403,15 +413,15 @@ function ComingRow({ it }: { it: ComingItem }) {
             {first}
           </span>
           {more > 0 ? (
-            <span className="absolute -bottom-1.5 -right-2 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-sunken px-1 text-meta font-semibold text-ink2 ring-2 ring-[rgb(var(--kw-raised-rgb))]">
+            <span className="absolute -bottom-1.5 -left-2 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-sunken px-1 text-meta font-semibold text-ink2 ring-2 ring-[rgb(var(--kw-raised-rgb))]">
               +{more}
             </span>
           ) : null}
         </span>
       ) : null}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-ui font-semibold">{it.title}</p>
-        {it.note ? <p className="truncate text-meta text-muted">{it.note}</p> : null}
+        <p className="text-ui font-semibold [text-wrap:balance]">{it.title}</p>
+        {it.note ? <p className="text-meta text-muted">{it.note}</p> : null}
       </div>
       {it.state === 'preparing' ? (
         <span className="shrink-0 rounded-full bg-working-soft px-2 py-0.5 text-meta font-semibold text-working">preparing</span>
@@ -436,7 +446,7 @@ function ComingUp({ items }: { items: ComingItem[] }) {
         {groups.map((g) => (
           <div key={g.key} data-month={g.key}>
             <p className="px-4 pb-1 pt-3 text-meta font-semibold text-muted">{g.month}</p>
-            <ul className="divide-y divide-hairline">
+            <ul>
               {g.items.map((it) => (
                 <ComingRow key={it.moment_id} it={it} />
               ))}
@@ -452,7 +462,7 @@ function DoneQuietlyList({ items, open }: { items: DoneQuietly[]; open: boolean 
   return (
     <details data-done-quietly open={open} className="group rounded-[var(--kw-r-lg)] bg-surface-raised ring-1 ring-hairline">
       <summary className="kw-focus flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-[var(--kw-r-lg)] px-4 py-3 [&::-webkit-details-marker]:hidden">
-        <Check size={16} aria-hidden className="text-ok" />
+        <CircleCheck size={16} aria-hidden className="text-ok" />
         <span className="text-ui font-semibold">Done quietly</span>
         <span className="ml-auto text-meta text-muted">{doneCount(items.length)}</span>
         <ChevronDown size={16} aria-hidden className="text-muted transition-transform duration-[var(--kw-dur-quick)] group-open:rotate-180" />

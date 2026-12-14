@@ -139,7 +139,7 @@ test('desktop: Done quietly is open in the right column; the Physio strip offers
   assert.match(strip.textContent, /No parking info found nearby/);
   const links = [...strip.querySelectorAll('a')].map((a) => a.textContent.trim());
   assert.ok(links.includes('Google Maps') && links.includes('Apple Maps'));
-  assert.equal(v.q('header'), null, 'no phone header on desktop');
+  assert.equal(v.q('header [aria-label="Menu"]'), null, 'no phone menu on desktop');
   v.root.unmount();
 });
 
