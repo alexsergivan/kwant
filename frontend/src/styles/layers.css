@@ -40,6 +40,41 @@
 .group:focus-visible .kw-gap-grip,
 .kw-gap-grip[data-drag] { background: var(--kw-accent); }
 
+/* pane-corners (Oleks, Dec 14: "rounded only in bottom"). The sidebar and the docked or enlarged Panel can't clip their
+   content: their resize handles sit inside them but out in the gap, and some menus open inside them. So a strip with
+   its own fill (This Mac, a header, a footer) painted square over the curve. Instead, a mask paints the canvas over
+   just the four corner wedges outside the curve: a spread shadow around a rounded box, clipped to the pane's own
+   box. It takes no clicks, sits under the pane's menus (z 50+) and never covers the gap, so the handles and the
+   pane's shadow are unchanged. Phones have radius 0, so there is no wedge. */
+.kw-pane-side::after,
+.kw-pane::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  border-radius: inherit;
+  box-shadow: 0 0 0 calc(var(--kw-shell-radius) + 2px) var(--kw-shell-canvas);
+  clip-path: inset(0);
+  pointer-events: none;
+}
+/* Dark: the canvas spread covered the 1 px shell ring (--kw-sh-shell) inside each curve; redraw it under the mask so
+   the sidebar and Panel outlines match the chat sheet corner by corner (Mira's check at #2099). */
+[data-theme="dark"] .kw-pane-side::after,
+[data-theme="dark"] .kw-pane::after {
+  box-shadow: 0 0 0 1px rgb(var(--kw-hairline-rgb) / 0.06), 0 0 0 calc(var(--kw-shell-radius) + 2px) var(--kw-shell-canvas);
+}
+/* Dev mode: with a chat open, main#main-pane is only the row the chat sheet and the Panel sit in. Its square fill and
+   grid showed at every corner and in the gap; the grid now draws inside the rounded chat sheet (modern.css). */
+.kw-blueprint:has(> .kw-chat-panes) { background-color: transparent; }
+.kw-blueprint:has(> .kw-chat-panes)::before { content: none; }
+.kw-blueprint > .kw-chat-panes > .kw-main-sheet { isolation: isolate; }
+/* Mira's design check A and B (direction.md rule 1: the sidebar is one surface). In the docked sidebar the This Mac
+   row and the accounts line drop their own fill, so no lighter band shows at its top or bottom; both keep their
+   hairline. The phone and the drawer keep theirs. The footer is matched by its classes, so Sidebar.tsx stays untouched
+   (#1728 edits that line and adds a second footer with the same tint, which this covers too). */
+.kw-pane-side .kw-place-row,
+.kw-pane-side .border-t.bg-surface-rail\/60 { background-color: transparent; }
+
 /* new-look-layers 1b (direction.md "1024 px and 390 px behaviour", rule 14). From 768 to 1279 the sidebar can fold;
    Show sidebar then opens it as a drawer over main: 248 wide, inset by the gap at top, left and bottom, radius 16,
    --kw-sh-float, no scrim, and always solid --kw-panel (no blur in either blur setting). */
