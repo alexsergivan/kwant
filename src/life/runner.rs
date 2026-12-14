@@ -1003,17 +1003,33 @@ mod tests {
     #[test]
     fn a_list_item_with_an_invented_quote_is_dropped_and_ideas_stay() {
         let verb = Verb::GenList { template: "gift_ideas".into() };
-        let v = json!({"items": [
-            {"text": "Shoe size 42", "quote": "she wears 42"},
-            {"text": "Shoe size 44", "quote": "she wears size 44 now"},
-            {"text": "Lego Bonsai", "idea": true},
-            {"text": "Loves tea"},
-        ]});
-        let out = check_gen(&verb, &v, "Anna said: she wears 42 and likes plants").unwrap();
-        let items = out["items"].as_array().unwrap();
-        assert_eq!(items.len(), 2, "{out}");
-        assert_eq!(items[0]["text"], "Shoe size 42");
-        assert_eq!(items[1]["idea"], true);
+        let item = |text: &str, quote: Option<&str>, idea: bool| GenItem { text: text.into(), quote: quote.map(Into::into), idea };
+        let items = [
+            item("Shoe size 42", Some("she wears 42"), false),
+            item("Shoe size 44", Some("she wears size 44 now"), false),
+            item("Lego Bonsai", None, true),
+            item("Loves tea", None, false),
+        ];
+        let out = check_gen(shape_of(&verb), &items, "Anna said: she wears 42 and likes plants").unwrap();
+        let kept = out["items"].as_array().unwrap();
+        assert_eq!(kept.len(), 2, "{out}");
+        assert_eq!(kept[0]["text"], "Shoe size 42");
+        assert_eq!(kept[1]["idea"], true);
+    }
+
+    #[test]
+    fn a_note_or_draft_is_exactly_one_idea_item() {
+        let idea = |text: &str| GenItem { text: text.into(), quote: None, idea: true };
+        let fact = GenItem { text: "Happy birthday".into(), quote: None, idea: false };
+        let src = "Anna's birthday is Friday";
+        let note = check_gen(GenShape::Note, &[idea("Bring cake")], src).unwrap();
+        assert_eq!(note["type"], "note");
+        let draft = check_gen(GenShape::Draft, &[idea("Happy birthday, Anna!")], src).unwrap();
+        assert_eq!((draft["type"].as_str(), draft["sent"].as_bool()), (Some("draft"), Some(false)));
+        assert!(check_gen(GenShape::Note, &[idea("a"), idea("b")], src).unwrap_err().contains("2 answers"));
+        assert!(check_gen(GenShape::Draft, &[], src).is_err());
+        assert!(check_gen(GenShape::Draft, &[fact], src).unwrap_err().contains("suggestion"));
+        assert!(check_gen(GenShape::Note, &[idea("   ")], src).unwrap_err().contains("empty"));
     }
 
     #[test]
