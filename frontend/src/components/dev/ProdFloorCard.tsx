@@ -427,7 +427,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
       )}
 
       {/* With Allow without a backup there are three buttons: the note gets its own line so Deny never wraps alone. */}
-      <div data-approval-actions className={`flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch ${view.skip ? 'justify-end' : ''}`}>
+      <div data-approval-actions className={`flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch justify-end`}>
         {!showSkip && view.note && <p className={`text-meta text-zinc-400 ${view.skip ? 'basis-full' : 'sm:mr-auto'}`}>{view.note}</p>}
         {main && !showCmd && (
           // One element for Back up first, Allow and Try again, so the button changes in place and keeps focus.
