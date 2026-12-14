@@ -110,6 +110,16 @@ pub fn clean_url(raw: &str) -> Result<String, String> {
     if t.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("A link can't have spaces in it.".into());
     }
+    // The text itself must read `https://<host>`: the URL standard also accepts `https:host`,
+    // `https:///host` and `https:\\host` and quietly rewrites them, which would show the host a
+    // link they never typed.
+    let rest = t
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case("https://"))
+        .map(|_| &t[8..]);
+    if rest.is_none_or(|r| r.is_empty() || r.starts_with(['/', '\\'])) {
+        return Err("A link must start with https:// and then the website.".into());
+    }
     let u = url::Url::parse(t).map_err(|_| "That link isn't a web address.".to_string())?;
     if u.scheme() != "https" {
         return Err("A link must start with https://.".into());
@@ -685,6 +695,9 @@ mod tests {
             "https://user:pw@shop.example/",
             "https://user@shop.example/",
             "https:///nohost",
+            "https:shop.example/a",
+            "https:\\\\shop.example/a",
+            "https://",
             "https://shop.example/a b",
             "shop.example/a",
             "",
