@@ -1,6 +1,6 @@
 //! The prep runner's rows (spec §4, S7): step results, receipts with their Undo, and the
-//! reminders a `reminder.arm` step arms. `life_steps` and `life_receipts` are S1's tables
-//! ([`super::life`]); this slice adds only `life_reminders`, additive like every Life table.
+//! reminders a `reminder.arm` step arms, and when a failed model step may try again. `life_steps` and `life_receipts` are S1's tables
+//! ([`super::life`]); this slice adds `life_reminders` and `life_step_retries`, additive like every Life table.
 //!
 //! The yes is still guarded by S1's triggers: an `ask` step can't reach `doing` or `done` unless
 //! its Moment has the person's yes, whoever writes the row.
@@ -10,13 +10,19 @@ use super::{Database, DbError};
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 
-const TABLES: [&str; 1] = [
+const TABLES: [&str; 2] = [
     // Armed by a reminder.arm step after the yes; the life loop (S10) fires them. Undo deletes the
     // ones that haven't fired.
     "CREATE TABLE IF NOT EXISTS life_reminders ( \
        id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, \
        receipt_id TEXT NOT NULL, at_key TEXT NOT NULL, fire_at TIMESTAMP NOT NULL, fired_at TIMESTAMP, \
        created_at TIMESTAMP NOT NULL)",
+    // A `gen.*` step whose reader call failed: when it may run again, at this Moment version. No
+    // row = run when due. `retry_at` NULL = not again until a fact changes (the version moves).
+    "CREATE TABLE IF NOT EXISTS life_step_retries ( \
+       space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, version INTEGER NOT NULL, \
+       attempts INTEGER NOT NULL, retry_at TIMESTAMP, updated_at TIMESTAMP NOT NULL, \
+       PRIMARY KEY (space_id, moment_id, step_key))",
 ];
 
 const INDEXES: [&str; 2] = [
@@ -311,6 +317,67 @@ impl Database {
             .execute(&self.pool)
             .await?
             .rows_affected())
+    }
+
+    /// A failed `gen.*` step's retry row: `(version, attempts, retry_at)`.
+    pub async fn life_step_retry(&self, space: &SpaceId, moment_id: &str, step_key: &str) -> Result<Option<(i64, i64, Option<DateTime<Utc>>)>, DbError> {
+        Ok(sqlx::query_as("SELECT version, attempts, retry_at FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(step_key)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn life_step_retry_set(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        step_key: &str,
+        version: i64,
+        attempts: i64,
+        retry_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO life_step_retries (space_id, moment_id, step_key, version, attempts, retry_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(space_id, moment_id, step_key) DO UPDATE SET version = excluded.version, attempts = excluded.attempts, \
+             retry_at = excluded.retry_at, updated_at = excluded.updated_at",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(step_key)
+        .bind(version)
+        .bind(attempts)
+        .bind(retry_at)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The earliest timed retry at this Moment version.
+    pub async fn life_step_retry_next(&self, space: &SpaceId, moment_id: &str, version: i64) -> Result<Option<DateTime<Utc>>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT retry_at FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND version = ? AND retry_at IS NOT NULL \
+             ORDER BY retry_at LIMIT 1",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn life_step_retry_clear(&self, space: &SpaceId, moment_id: &str, step_key: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(step_key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// §9: whether the space turned Life on (`life_spaces.on_`). Off by default.

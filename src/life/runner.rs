@@ -18,7 +18,7 @@
 //! Nothing calls the runner yet: the life loop (S10) and the accept route (S9) will, and only for
 //! spaces with Life on.
 
-use super::deps::{DataAnswer, DataAsk, Deps, GenAsk};
+use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started};
 use super::event_ics::{self, IcsEvent};
 use super::moments::{Event, State};
 use super::playbook::{self, Cond, Kind, Mode, Op, Playbook, Step, Verb};
@@ -28,7 +28,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, Utc, Weekday};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 /// Every failed step's card line starts with this (spec §1.3: "I couldn't …", never a guess).
@@ -45,6 +45,11 @@ const ITEM_MAX: usize = 200;
 const TEXT_MAX: usize = 2_000;
 /// Minutes before an appointment the drive aims to arrive, when the playbook doesn't say.
 pub const ARRIVE_BUFFER_MIN: u32 = 10;
+/// S5's Unavailable ladder (Lin's contract: the runner owns it): 1 min, then 10 min, then hourly.
+pub const UNAVAILABLE_LADDER_MIN: [i64; 3] = [1, 10, 60];
+/// Who gave the yes, as S1 stores it. Kept off any `accepted_by` line: S1's source test allows
+/// exactly one line in `src/` that writes the person's yes, `life_accept`.
+const PERSON: &str = "person";
 /// The words the receipt of a downloaded calendar file carries (missions' wording).
 pub const NOT_UNDONE: &str = crate::server::missions::checkpoints::NOT_UNDONE;
 
@@ -173,6 +178,8 @@ struct Ctx<'a> {
     facts: Vec<LifeFact>,
     results: HashMap<String, Value>,
     now: DateTime<Utc>,
+    /// Who started this pass, for the reader's daily budget (S5 `Started`).
+    started: Started,
 }
 
 impl Ctx<'_> {
@@ -251,15 +258,44 @@ struct Outcome {
     ok: bool,
     result: Option<Value>,
     error: Option<String>,
+    /// Model steps only: what a failure means for the next pass.
+    retry: Retry,
+}
+
+/// When a failed `gen.*` step may call the reader again (at the same Moment version).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    /// Not a model step, or it worked: no retry row.
+    Clear,
+    /// Not again until a fact changes (a checked answer failed, too long, no reader, spend stop).
+    Never,
+    /// The reader said when.
+    At(DateTime<Utc>),
+    /// The reader was unreachable: the runner's 1 min, 10 min, 1 h ladder.
+    Ladder,
 }
 
 impl Outcome {
     fn ready(result: Value) -> Self {
-        Outcome { ok: true, result: Some(result), error: None }
+        Outcome { ok: true, result: Some(result), error: None, retry: Retry::Clear }
     }
     fn couldnt(what: impl std::fmt::Display) -> Self {
-        Outcome { ok: false, result: None, error: Some(format!("{COULDNT} {what}")) }
+        Outcome { ok: false, result: None, error: Some(format!("{COULDNT} {what}")), retry: Retry::Clear }
     }
+    fn retry(mut self, retry: Retry) -> Self {
+        self.retry = retry;
+        self
+    }
+}
+
+/// The ladder step after `attempts` unreachable calls in a row (1-based), capped at an hour.
+pub fn unavailable_wait(attempts: i64) -> Duration {
+    let i = usize::try_from(attempts.max(1) - 1).unwrap_or(usize::MAX).min(UNAVAILABLE_LADDER_MIN.len() - 1);
+    Duration::minutes(UNAVAILABLE_LADDER_MIN[i])
+}
+
+fn is_gen(verb: &Verb) -> bool {
+    matches!(verb, Verb::GenList { .. } | Verb::GenNote { .. } | Verb::DraftText { .. })
 }
 
 fn thing(verb: &Verb) -> &'static str {
@@ -309,20 +345,28 @@ async fn run_data(deps: &Deps, space: &SpaceId, ask: DataAsk, geo_on: bool, now:
     Outcome::ready(result)
 }
 
-/// §3.2/§4 gen check: JSON in the schema; an item that claims a fact quotes the person's own
-/// words word for word, or it is dropped. Ideas are kept and marked.
-fn check_gen(verb: &Verb, v: &Value, source: &str) -> Result<Value, String> {
-    if let Verb::GenList { .. } = verb {
-        let items = v.get("items").and_then(Value::as_array).ok_or_else(|| "the answer wasn't a list.".to_string())?;
+fn shape_of(verb: &Verb) -> GenShape {
+    match verb {
+        Verb::GenList { .. } => GenShape::List,
+        Verb::GenNote { .. } => GenShape::Note,
+        _ => GenShape::Draft,
+    }
+}
+
+/// §3.2/§4 gen check, again here: the reader's own check is never proof. A list item that
+/// claims a fact quotes the person's own words word for word, or it is dropped; ideas are kept
+/// and marked, and never become facts. A note or draft is exactly one idea item, or it fails.
+fn check_gen(shape: GenShape, items: &[GenItem], source: &str) -> Result<Value, String> {
+    if shape == GenShape::List {
         let mut kept = Vec::new();
         for item in items.iter().take(LIST_MAX * 2) {
-            let Some(text) = item.get("text").and_then(Value::as_str).map(|t| clip(t, ITEM_MAX)).filter(|t| !t.is_empty()) else {
+            let text = clip(&item.text, ITEM_MAX);
+            if text.is_empty() {
                 continue;
-            };
-            let idea = item.get("idea").and_then(Value::as_bool).unwrap_or(false);
-            let quote = item.get("quote").and_then(Value::as_str).map(|q| clip(q, 500)).filter(|q| !q.is_empty());
-            match (&quote, idea) {
-                (Some(q), _) if crate::zombie::quote_in(source, q) => kept.push(json!({"text": text, "quote": q, "idea": idea})),
+            }
+            let quote = item.quote.as_deref().map(|q| clip(q, 500)).filter(|q| !q.is_empty());
+            match (&quote, item.idea) {
+                (Some(q), _) if crate::zombie::quote_in(source, q) => kept.push(json!({"text": text, "quote": q, "idea": item.idea})),
                 (None, true) => kept.push(json!({"text": text, "idea": true})),
                 // A fact with no quote, or a quote that isn't in what the person said: dropped
                 _ => {}
@@ -336,16 +380,40 @@ fn check_gen(verb: &Verb, v: &Value, source: &str) -> Result<Value, String> {
         }
         return Ok(json!({"type": "steps", "items": kept}));
     }
-    let text = v.get("text").and_then(Value::as_str).map(|t| clip(t, TEXT_MAX)).filter(|t| !t.is_empty());
-    match (verb, text) {
-        (Verb::DraftText { .. }, Some(t)) => Ok(json!({"type": "draft", "text": t, "sent": false})),
-        (_, Some(t)) => Ok(json!({"type": "note", "text": t})),
-        (_, None) => Err("the answer was empty.".into()),
+    let [only] = items else {
+        return Err(format!("it gave {} answers instead of one.", items.len()));
+    };
+    if !only.idea {
+        return Err("the answer wasn't marked as kwant's suggestion.".into());
+    }
+    let text = clip(&only.text, TEXT_MAX);
+    match (shape, text.is_empty()) {
+        (_, true) => Err("the answer was empty.".into()),
+        (GenShape::Draft, false) => Ok(json!({"type": "draft", "text": text, "sent": false, "idea": true})),
+        (_, false) => Ok(json!({"type": "note", "text": text, "idea": true})),
+    }
+}
+
+/// What a reader error means for the next pass (Lin's contract: `retry_at` None = no retry).
+fn retry_for(e: &ReadError, now: DateTime<Utc>) -> Retry {
+    match (e, e.retry_at(now)) {
+        (ReadError::Unavailable, _) => Retry::Ladder,
+        (_, Some(at)) => Retry::At(at),
+        (_, None) => Retry::Never,
+    }
+}
+
+/// The card's line for a reader error: the reader's own sentence, always "I couldn't …".
+fn reader_line(e: &ReadError) -> String {
+    let line = clip(&e.line(), 200);
+    match line.strip_prefix(COULDNT) {
+        Some(rest) if !rest.trim().is_empty() => rest.trim_start().to_string(),
+        _ => format!("write this: {}", line.trim_end_matches('.')),
     }
 }
 
 async fn run_gen(deps: &Deps, space: &SpaceId, step: &Step, template: &str, ctx: &Ctx<'_>) -> Outcome {
-    let facts = step
+    let facts: BTreeMap<String, String> = step
         .uses
         .iter()
         .flat_map(|u| match u.strip_suffix('*') {
@@ -358,17 +426,25 @@ async fn run_gen(deps: &Deps, space: &SpaceId, step: &Step, template: &str, ctx:
                 .unwrap_or_default(),
         })
         .collect();
-    let ask = GenAsk { verb: step.verb.name(), template: template.to_string(), facts, source: ctx.source_text() };
+    let shape = shape_of(&step.verb);
+    let req = ReadRequest {
+        space_id: space.as_str().to_string(),
+        started: ctx.started,
+        ask: Ask::Gen { shape, template: template.to_string() },
+        text: ctx.source_text(),
+        facts,
+    };
     let answer = {
         let _permit = model_gate().acquire().await;
-        deps.reader.write(space, &ask).await
+        deps.reader.read(&req).await
     };
     match answer {
-        Ok(v) => match check_gen(&step.verb, &v, &ask.source) {
+        Ok(ReadOutput::Items(items)) => match check_gen(shape, &items, &req.text) {
             Ok(result) => Outcome::ready(result),
-            Err(why) => Outcome::couldnt(format!("{}: {why}", thing(&step.verb))),
+            Err(why) => Outcome::couldnt(format!("{}: {why}", thing(&step.verb))).retry(Retry::Never),
         },
-        Err(e) => Outcome::couldnt(format!("{}: {}.", thing(&step.verb), clip(&e, 160).trim_end_matches('.'))),
+        Ok(ReadOutput::Signals(_)) => Outcome::couldnt(format!("{}: the answer was the wrong kind.", thing(&step.verb))).retry(Retry::Never),
+        Err(e) => Outcome::couldnt(reader_line(&e)).retry(retry_for(&e, ctx.now)),
     }
 }
 
@@ -517,10 +593,56 @@ fn result_text(out: &Outcome) -> (Option<String>, Option<String>, bool) {
     }
 }
 
-async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, p: &Playbook, now: DateTime<Utc>) -> Result<(usize, usize), RunError> {
+/// A failed model step that a background pass doesn't call the reader for again yet, at this
+/// Moment version. A pass the person started (Change) always tries once more: their action is
+/// the cap there, and the reader's daily limit and light mode are for background reads only.
+async fn waiting_to_retry(
+    db: &Database,
+    space: &SpaceId,
+    m: &LifeMoment,
+    step: &Step,
+    row: Option<&LifeStep>,
+    now: DateTime<Utc>,
+    started: Started,
+) -> Result<bool, RunError> {
+    if started == Started::Person || !is_gen(&step.verb) || row.is_none_or(|r| r.state != "failed") {
+        return Ok(false);
+    }
+    Ok(match db.life_step_retry(space, &m.id, &step.key).await? {
+        Some((version, _, retry_at)) if version == m.version => retry_at.is_none_or(|at| at > now),
+        _ => false,
+    })
+}
+
+async fn note_retry(db: &Database, space: &SpaceId, m: &LifeMoment, step: &Step, retry: Retry, now: DateTime<Utc>) -> Result<(), RunError> {
+    let (attempts, at) = match retry {
+        Retry::Clear => return Ok(db.life_step_retry_clear(space, &m.id, &step.key).await?),
+        Retry::Never => (1, None),
+        Retry::At(at) => (1, Some(at)),
+        Retry::Ladder => {
+            let before = match db.life_step_retry(space, &m.id, &step.key).await? {
+                Some((version, attempts, _)) if version == m.version => attempts,
+                _ => 0,
+            };
+            (before + 1, Some(now + unavailable_wait(before + 1)))
+        }
+    };
+    db.life_step_retry_set(space, &m.id, &step.key, m.version, attempts, at, now).await?;
+    Ok(())
+}
+
+async fn run_steps(
+    db: &Database,
+    deps: &Deps,
+    space: &SpaceId,
+    m: &LifeMoment,
+    p: &Playbook,
+    now: DateTime<Utc>,
+    started: Started,
+) -> Result<(usize, usize), RunError> {
     let rows: HashMap<String, LifeStep> = db.life_steps(space, &m.id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
     let geo_on = db.life_geo_on(space).await?;
-    let mut ctx = Ctx { m, facts: db.life_facts(space, &m.id).await?, results: HashMap::new(), now };
+    let mut ctx = Ctx { m, facts: db.life_facts(space, &m.id).await?, results: HashMap::new(), now, started };
     let (mut ready, mut failed) = (0, 0);
     for step in &p.steps {
         if let Some(row) = rows.get(&step.key) {
@@ -532,6 +654,12 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
             db.life_step_drop(space, &m.id, &step.key).await?;
             continue;
         }
+        if waiting_to_retry(db, space, m, step, rows.get(&step.key), now, started).await? {
+            // Its "I couldn't" line stays on the card; no model call until the retry time
+            ctx.results.insert(step.key.clone(), Value::Null);
+            failed += 1;
+            continue;
+        }
         let mode = mode_str(step.mode);
         if !db.life_step_put(space, &m.id, &step.key, mode, "running", None, None, now).await? {
             continue; // left out meanwhile
@@ -541,6 +669,9 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
             Mode::Ask => preview_ask(deps, space, step, &ctx).await,
         };
         let (result, error, ok) = result_text(&out);
+        if is_gen(&step.verb) {
+            note_retry(db, space, m, step, if ok { Retry::Clear } else { out.retry }, now).await?;
+        }
         ctx.results.insert(step.key.clone(), out.result.clone().unwrap_or(Value::Null));
         let state = if ok { "ready" } else { "failed" };
         db.life_step_put(space, &m.id, &step.key, mode, state, result.as_deref(), error.as_deref(), now).await?;
@@ -555,8 +686,20 @@ async fn run_steps(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, 
 
 /// Prepares a Moment: `noticed` past its lead time starts preparing, then every step runs and
 /// the Moment becomes `ready`. Safe to call on any Moment; it does nothing when there is nothing
-/// to prepare.
+/// to prepare. The scheduled pass: model calls count as background reads.
 pub async fn prepare(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Prepared, RunError> {
+    prepare_started(db, deps, space, id, now, Started::Background).await
+}
+
+/// When a background pass should next try a failed model step again (the life loop applies
+/// `Change` and calls [`prepare`] then). `None`: nothing waits for a retry.
+pub async fn next_retry(db: &Database, space: &SpaceId, id: &str) -> Result<Option<DateTime<Utc>>, RunError> {
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(None) };
+    Ok(db.life_step_retry_next(space, id, m.version).await?)
+}
+
+/// [`prepare`], started by the person (Tell, Change): model calls are `Started::Person`.
+pub async fn prepare_started(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>, started: Started) -> Result<Prepared, RunError> {
     let Some(_lease) = Lease::take(space, id) else { return Ok(Prepared::Busy) };
     let Some(m) = db.life_moment(space, id).await? else { return Ok(Prepared::Missing) };
     let Some(p) = playbook_for(&m) else { return Ok(Prepared::NoPlaybook) };
@@ -565,7 +708,7 @@ pub async fn prepare(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now:
         if now < m.starts_at - Duration::days(i64::from(p.notice.lead_days)) {
             return Ok(Prepared::NotDue);
         }
-        let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now };
+        let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
         let missing: Vec<String> = p.notice.requires.iter().filter(|k| ctx.fact(k).is_none()).cloned().collect();
         if !missing.is_empty() {
             return Ok(Prepared::NeedsFacts(missing));
@@ -586,7 +729,7 @@ pub async fn prepare(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now:
             Some(s) => return Ok(Prepared::NotPreparing(s)),
             None => return Ok(Prepared::Missing),
         }
-        let (ready, failed) = run_steps(db, deps, space, &m, p, now).await?;
+        let (ready, failed) = run_steps(db, deps, space, &m, p, now, started).await?;
         let after = db.life_moment(space, id).await?.map(|a| a.version);
         if after != Some(m.version) {
             continue;
@@ -601,7 +744,7 @@ pub async fn prepare(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now:
 
 /// The yes still stands for the version it was given at.
 fn yes_stands(m: &LifeMoment, version: i64) -> bool {
-    matches!(m.state(), Some(State::Accepted | State::Doing)) && m.accepted_by.as_deref() == Some("person") && m.version == version
+    matches!(m.state(), Some(State::Accepted | State::Doing)) && m.accepted_by.as_deref() == Some(PERSON) && m.version == version
 }
 
 /// When a reminder fires, by its `at` key: a step's `leave_at`/`date`, check-in opening, or a fact.
@@ -703,7 +846,7 @@ pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, no
         }
     }
     let rows: HashMap<String, LifeStep> = db.life_steps(space, id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
-    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now };
+    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
     let (mut done, mut failed) = (0, 0);
     for step in p.ask_steps() {
         let Some(row) = rows.get(&step.key) else { continue };
@@ -829,7 +972,7 @@ pub async fn event_ics(db: &Database, space: &SpaceId, id: &str, now: DateTime<U
     if !offered {
         return Ok(None);
     }
-    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now };
+    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
     let location = ["place.address", "hotel.address", "dest.city"].iter().find_map(|k| ctx.fact(k));
     let all_day = matches!(Kind::parse(&m.kind), Some(Kind::BirthdayMine | Kind::BirthdayTheirs)).then(|| ctx.local_date(m.starts_at));
     Ok(Some(event_ics::render(&IcsEvent {

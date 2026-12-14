@@ -35,6 +35,8 @@ pub fn escape_text(s: &str) -> String {
             ',' => out.push_str("\\,"),
             '\r' => {}
             '\n' => out.push_str("\\n"),
+            // Line and paragraph separators (and NEL) end a line in some calendar apps: a space
+            '\u{2028}' | '\u{2029}' | '\u{0085}' => out.push(' '),
             c if c.is_control() => {}
             '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' => {}
             c => out.push(c),
@@ -101,6 +103,13 @@ pub fn render(e: &IcsEvent) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn separators_never_start_a_new_line() {
+        let out = escape_text("Dinner\u{2028}ATTENDEE:x\u{2029}y\u{0085}z");
+        assert!(!out.contains(['\u{2028}', '\u{2029}', '\u{0085}', '\r', '\n']), "{out:?}");
+        assert!(out.contains("Dinner"), "{out:?}");
+    }
 
     #[test]
     fn long_lines_fold_at_75_octets_on_a_char_boundary() {

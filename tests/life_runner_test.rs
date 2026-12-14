@@ -3,19 +3,23 @@
 //! kwant before the person's yes, after-yes steps write receipts, Undo and Undo all reverse them,
 //! and the calendar file is safe.
 //!
-//! The map/weather lookups (S8), the reader (S5) and pockets are fakes behind the runner's traits.
+//! The map/weather lookups (S8), the reader (S5, Lin's final `LifeReader` contract) and pockets
+//! are fakes behind the runner's traits. A failed model step waits 1 min, 10 min, then hourly
+//! before a background pass calls the reader again; a note or draft is exactly one idea item.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use kwnt::db::life::AcceptOutcome;
 use kwnt::db::{spaces::SpaceId, Database};
-use kwnt::life::deps::{DataAnswer, DataAsk, Deps, GenAsk, LifeData, LifePockets, LifeReader, PocketMade};
+use kwnt::life::deps::{
+    Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, LifeData, LifePockets, LifeReader, PocketMade, ReadError, ReadOutput, ReadRequest, Started,
+};
 use kwnt::life::moments::{Event, State};
 use kwnt::life::runner::{self, AfterYes, Prepared, Undo, COULDNT};
 use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::{tempdir, TempDir};
 
@@ -133,22 +137,41 @@ fn good_data() -> FakeData {
     }
 }
 
-struct FakeReader;
+#[derive(Default)]
+struct FakeReader {
+    /// Every request, in order.
+    asked: Mutex<Vec<ReadRequest>>,
+    /// While set, every read fails with this.
+    fail: Mutex<Option<ReadError>>,
+    /// A note or draft comes back as two items instead of one.
+    two_notes: AtomicBool,
+}
+
+fn item(text: &str, quote: Option<&str>, idea: bool) -> GenItem {
+    GenItem { text: text.into(), quote: quote.map(Into::into), idea }
+}
 
 #[async_trait]
 impl LifeReader for FakeReader {
-    async fn write(&self, _: &SpaceId, ask: &GenAsk) -> Result<Value, String> {
-        Ok(match (ask.verb, ask.template.as_str()) {
-            ("gen.list", "packing") => json!({"items": [
-                {"text": "Swimsuit", "quote": "Casa Azul has a rooftop pool"},
-                {"text": "Snow boots", "quote": "the forecast says heavy snow"},
-                {"text": "Rain jacket"},
-                {"text": "Sunscreen", "idea": true},
-            ]}),
-            ("gen.list", _) => json!({"items": [{"text": "Something Anna mentioned", "quote": "Anna loves plants"}]}),
-            ("gen.note", _) => json!({"text": "Portugal uses the euro."}),
-            _ => json!({"text": "Thanks for your message. I'm away and back soon."}),
-        })
+    async fn read(&self, req: &ReadRequest) -> Result<ReadOutput, ReadError> {
+        self.asked.lock().unwrap().push(req.clone());
+        if let Some(e) = self.fail.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let Ask::Gen { shape, template } = &req.ask else { return Ok(ReadOutput::Signals(vec![])) };
+        let two = self.two_notes.load(Ordering::SeqCst);
+        Ok(ReadOutput::Items(match (shape, template.as_str()) {
+            (GenShape::List, "packing") => vec![
+                item("Swimsuit", Some("Casa Azul has a rooftop pool"), false),
+                item("Snow boots", Some("the forecast says heavy snow"), false),
+                item("Rain jacket", None, false),
+                item("Sunscreen", None, true),
+            ],
+            (GenShape::List, _) => vec![item("Something Anna mentioned", Some("Anna loves plants"), false)],
+            (_, _) if two => vec![item("One way to say it.", None, true), item("Another way.", None, true)],
+            (GenShape::Note, _) => vec![item("Portugal uses the euro.", None, true)],
+            _ => vec![item("Thanks for your message. I'm away and back soon.", None, true)],
+        }))
     }
 }
 
@@ -183,6 +206,7 @@ impl LifePockets for FakePockets {
 
 struct Fakes {
     data: Arc<FakeData>,
+    reader: Arc<FakeReader>,
     pockets: Arc<FakePockets>,
     deps: Deps,
 }
@@ -190,8 +214,9 @@ struct Fakes {
 fn fakes_with(data: FakeData) -> Fakes {
     let data = Arc::new(data);
     let pockets = Arc::new(FakePockets::default());
-    let deps = Deps { data: data.clone(), reader: Arc::new(FakeReader), pockets: pockets.clone() };
-    Fakes { data, pockets, deps }
+    let reader = Arc::new(FakeReader::default());
+    let deps = Deps { data: data.clone(), reader: reader.clone(), pockets: pockets.clone() };
+    Fakes { data, reader, pockets, deps }
 }
 
 fn fakes() -> Fakes {
@@ -518,4 +543,92 @@ async fn an_appointment_without_an_address_skips_the_map_steps_and_a_clash_offer
     assert_eq!(conflict["flagged"], true, "{conflict}");
     assert_eq!(step(&db, &id, "reschedule").await.unwrap().state, "ready");
     assert_eq!(f.data.calls.load(Ordering::SeqCst), 0);
+}
+
+/// Reader calls so far for one step's template.
+fn calls_for(f: &Fakes, template: &str) -> usize {
+    f.reader.asked.lock().unwrap().iter().filter(|r| matches!(&r.ask, Ask::Gen { template: t, .. } if t == template)).count()
+}
+
+/// The person (or the life loop at a retry time) asks for the card again: Change, then a pass.
+async fn again(db: &Database, f: &Fakes, id: &str, at: DateTime<Utc>, started: Started) -> Prepared {
+    assert_eq!(db.life_apply(&space(), id, Event::Change).await.unwrap(), Ok(State::Preparing));
+    runner::prepare_started(db, &f.deps, &space(), id, at, started).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_reader_outage_waits_1_then_10_then_60_minutes_between_tries() {
+    let (db, pool, _tmp) = setup().await;
+    let f = fakes();
+    *f.reader.fail.lock().unwrap() = Some(ReadError::Unavailable);
+    let id = trip(&pool, "Lisbon", 30, false).await;
+    let t0 = Utc::now();
+    runner::prepare(&db, &f.deps, &space(), &id, t0).await.unwrap();
+
+    // The scheduled pass reads in the background, with the person's own words to check quotes against
+    let asked = f.reader.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 3, "packing, travel note, out of office");
+    assert!(asked.iter().all(|r| r.started == Started::Background && r.space_id == space().as_str()));
+    assert!(asked.iter().any(|r| r.ask == Ask::Gen { shape: GenShape::Note, template: "travel_note".into() }));
+    assert!(asked[0].text.contains("Casa Azul has a rooftop pool"));
+
+    // The card says what kwant couldn't do, in the reader's words; never a guess
+    let packing = step(&db, &id, "packing").await.unwrap();
+    assert_eq!(packing.state, "failed");
+    assert!(packing.result.is_none());
+    let line = packing.error.unwrap();
+    assert!(line.starts_with(COULDNT), "{line}");
+    assert_eq!(runner::next_retry(&db, &space(), &id).await.unwrap(), Some(t0 + Duration::minutes(1)));
+
+    // Too early: no model call at all, the line stays
+    again(&db, &f, &id, t0 + Duration::seconds(30), Started::Background).await;
+    assert_eq!(calls_for(&f, "packing"), 1);
+    assert_eq!(step(&db, &id, "packing").await.unwrap().state, "failed");
+
+    let mut at = t0 + Duration::minutes(2);
+    for (tries, wait) in [(2, 10), (3, 60), (4, 60)] {
+        again(&db, &f, &id, at, Started::Background).await;
+        assert_eq!(calls_for(&f, "packing"), tries);
+        assert_eq!(runner::next_retry(&db, &space(), &id).await.unwrap(), Some(at + Duration::minutes(wait)), "after {tries} tries");
+        at += Duration::minutes(wait + 1);
+    }
+
+    // It answers again: the step is ready and nothing waits
+    *f.reader.fail.lock().unwrap() = None;
+    again(&db, &f, &id, at, Started::Background).await;
+    assert_eq!(step(&db, &id, "packing").await.unwrap().state, "ready");
+    assert_eq!(runner::next_retry(&db, &space(), &id).await.unwrap(), None);
+    assert_eq!(runner::unavailable_wait(9), Duration::hours(1));
+}
+
+#[tokio::test]
+async fn a_note_or_draft_is_exactly_one_idea_and_a_failed_check_waits_for_the_person() {
+    let (db, pool, _tmp) = setup().await;
+    let f = fakes();
+    f.reader.two_notes.store(true, Ordering::SeqCst);
+    let id = trip(&pool, "Lisbon", 30, false).await;
+    let t0 = Utc::now();
+    runner::prepare(&db, &f.deps, &space(), &id, t0).await.unwrap();
+    for key in ["travel", "ooo"] {
+        let s = step(&db, &id, key).await.unwrap();
+        assert_eq!(s.state, "failed", "{key}");
+        assert!(s.result.is_none(), "{key}");
+        assert!(s.error.unwrap().contains("instead of one"), "{key}");
+    }
+    assert_eq!(step(&db, &id, "packing").await.unwrap().state, "ready");
+    // A checked answer that failed has no timed retry: background passes leave it alone
+    assert_eq!(runner::next_retry(&db, &space(), &id).await.unwrap(), None);
+    f.reader.two_notes.store(false, Ordering::SeqCst);
+    again(&db, &f, &id, t0 + Duration::hours(3), Started::Background).await;
+    assert_eq!(calls_for(&f, "out_of_office"), 1);
+    assert_eq!(step(&db, &id, "ooo").await.unwrap().state, "failed");
+
+    // The person asks again (Change): one more try, read as theirs
+    again(&db, &f, &id, t0 + Duration::hours(4), Started::Person).await;
+    assert_eq!(calls_for(&f, "out_of_office"), 2);
+    let ooo = step(&db, &id, "ooo").await.unwrap();
+    assert_eq!(ooo.state, "ready");
+    assert_eq!(result(&ooo)["idea"], true);
+    assert_eq!(result(&ooo)["sent"], false);
+    assert_eq!(f.reader.asked.lock().unwrap().last().unwrap().started, Started::Person);
 }
