@@ -2966,6 +2966,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     #[test]
     fn test_build_cli_prompt_with_history() {
         let kwant = Kwant {
+            prompt_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Architect".into(),
@@ -3101,6 +3102,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     #[test]
     fn test_build_cli_prompt_without_history() {
         let kwant = Kwant {
+            prompt_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Architect".into(),
@@ -3162,6 +3164,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 browser_api_url: None,
                 thread_id: String::new(),
                 kwant: Kwant {
+                    prompt_mode: Default::default(),
                     space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                     id: "k1".into(),
                     name: "Vega".into(),

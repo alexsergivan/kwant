@@ -539,6 +539,37 @@ pub fn identity_block(name: &str, with_tools: bool) -> String {
     )
 }
 
+/// The sentence every bot gets about secrets the person hands it, in both prompt modes.
+pub const SECRET_SENTENCE: &str = "When the person gives you a key, password or token, do what they asked with it, but never \
+    repeat it in full in a reply: call it by its name or its last 4 characters.";
+
+/// [`identity_block`] for a lean bot (lean-bot-prompt, #2055): one sentence that kwant's tools are
+/// the bot's and the engine's own features are not, plus [`SECRET_SENTENCE`].
+pub fn lean_identity_block(name: &str, with_tools: bool) -> String {
+    let own = if with_tools {
+        ""
+    } else {
+        " You have no kwant tools this turn, so you can't create routines, reminders or notes yourself."
+    };
+    format!(
+        "\n\n[Who you are]\n\
+        You are {name}, a bot in kwant: your tools are kwant's, never the model engine's own scheduler, reminders, memory files, \
+        remote sessions or ways of messaging other agents.{own}\n{SECRET_SENTENCE}"
+    )
+}
+
+/// The `[Bot Browser]` block of a lean bot with kwnt's browser tools: the tools' own descriptions
+/// say how to use them, so only where the browser is and `control_rules` stay.
+fn lean_browser_tools_block(control_rules: &str) -> String {
+    format!(
+        "\n\n[Bot Browser]\n\
+        Your browser session is displayed live in the user's right panel; the user can browse in it too. \
+        Never open a host desktop browser: use ONLY your `{tools}` browser tools (their descriptions say how).\n\
+        {control_rules}",
+        tools = crate::mcp::SELF_SERVER_NAME,
+    )
+}
+
 /// How a turn's agent reaches its bot browser, which decides what the prompt tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserAccess {
@@ -731,8 +762,13 @@ impl TurnInput {
             "" => format!("{}\n\nYou are {}.", self.kwant.persona_prompt, self.kwant.name),
             title => format!("{}\n\nYou are {}, {title}.", self.kwant.persona_prompt, self.kwant.name),
         };
+        let lean = self.kwant.prompt_mode.is_lean();
         // The browser tools come from kwnt's own tools server, so `Tools` is exactly "kwnt's tools work this turn"
-        base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
+        if lean {
+            base.push_str(&lean_identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
+        } else {
+            base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
+        }
         let soul = self.kwant.soul.trim();
         if !soul.is_empty() {
             base.push_str(&format!(
@@ -774,6 +810,7 @@ impl TurnInput {
             On a CAPTCHA, stop and wait for the person to solve it: never try to solve, bypass or click through it yourself. Prefer sites you are already signed in to and official APIs over scraping pages that challenge bots.\n\
             CAPTCHAs anywhere else go to the person too: if your own web fetch, web search or built-in browser meets a CAPTCHA, an \"unusual traffic\" page or another human check, don't give up on the site, don't only describe the block and don't switch sites to get around it. Open that same address in this bot browser: when the check shows there, the person gets a \"Human check needed\" card to solve it and you continue after they do.";
         let browser_block = match browser {
+            BrowserAccess::Tools if lean => lean_browser_tools_block(control_rules),
             BrowserAccess::Tools => format!(
                 "\n\n[Bot Browser]\n\
                 Your browser session is displayed live in the user's right panel; the user can browse in it too.\n\
@@ -821,11 +858,12 @@ impl TurnInput {
                 .to_string(),
         };
         let browser_speed = match browser {
+            _ if lean => "",
             BrowserAccess::Unavailable => "",
             BrowserAccess::Tools | BrowserAccess::Shell => BROWSER_SPEED,
         };
         // Look first: any turn that can read something (a shell, kwnt's tools or another tool server)
-        let can_look = !self.no_tools && (browser != BrowserAccess::Unavailable || self.mcp.is_some());
+        let can_look = !lean && !self.no_tools && (browser != BrowserAccess::Unavailable || self.mcp.is_some());
         let look_first = if can_look { LOOK_FIRST } else { "" };
         let approvals = match &self.mcp {
             Some(ctx) if !self.no_tools && !self.read_only => approvals_block(ctx.approvals),
@@ -862,15 +900,13 @@ impl TurnInput {
             )
         };
 
-        SystemPromptParts {
-            head: base,
-            date,
-            team: team_block,
-            tail: format!(
-                "{teammates_block}\n\n[Results]\n{}{sandbox_rules}",
-                crate::server::smart_results::PROMPT_LINE
-            ),
-        }
+        // Lean drops the [Results] advice too; the safety and honesty rules in `sandbox_rules` stay
+        let tail = if lean {
+            format!("{teammates_block}{sandbox_rules}")
+        } else {
+            format!("{teammates_block}\n\n[Results]\n{}{sandbox_rules}", crate::server::smart_results::PROMPT_LINE)
+        };
+        SystemPromptParts { head: base, date, team: team_block, tail }
     }
 }
 
@@ -1392,6 +1428,7 @@ pub(crate) mod tests {
             linked_dirs: Vec::new(),
             thread_id: "t1".into(),
             kwant: Kwant {
+                prompt_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "k1".into(),
                 name: "Wren".into(),

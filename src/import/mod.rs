@@ -108,6 +108,11 @@ pub struct BotSpec {
     pub persona_prompt: String,
     #[serde(default)]
     pub soul: String,
+    /// `"lean"` or `"standard"` (lean-bot-prompt, #2055). Exported only for a lean bot, so a
+    /// standard bot's bundle is unchanged; missing imports as standard, anything else stops the
+    /// import with a plain reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_mode: Option<String>,
     #[serde(default)]
     pub avatar_hint: Option<String>,
     #[serde(default)]
@@ -631,6 +636,11 @@ pub fn normalize(mut bundle: Bundle, existing: &[String]) -> Checked {
             }
             for why in suspicious(text) {
                 warnings.push(Notice::new(who, format!("The {field} {why}. Read it before importing.")));
+            }
+        }
+        if let Some(mode) = bot.prompt_mode.as_deref() {
+            if let Err(why) = crate::db::models::PromptMode::parse(mode) {
+                problems.push(Notice::new(who, format!("{}'s {why}; it says \"{}\".", bot.name, cut(mode, 40))));
             }
         }
         bot.avatar_hint = bot.avatar_hint.as_deref().map(|a| cut(a.trim(), 40)).filter(|a| !a.is_empty());
