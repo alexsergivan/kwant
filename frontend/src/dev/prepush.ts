@@ -602,7 +602,7 @@ export function footer(c: PrepushCard, bot: string): string {
       return `The push waits. When ${bot} pushes the fix, every check runs again. Nothing for you to do.`;
     case 'P4':
       // prepush-bots-fix: only after kwant handed it off. No "try again": the lines above say what is stuck.
-      return `The bots stopped trying, so the push is waiting for you. It's also in your Inbox.`;
+      return `The bots stopped trying, so the push is waiting for you. It’s also in your Inbox.`;
     case 'P6':
       return '';
     case 'P7':
@@ -625,7 +625,7 @@ export function needsYouLead(c: PrepushCard, bot: string): string {
   const t = c.try_no ?? c.tries;
   if (n === 0)
     return `${bot}'s push couldn't be checked after ${plural(t, 'check')}.`;
-  return `${bot} couldn't clear ${plural(Math.max(n, 1), 'finding')} after ${plural(t, 'check')}.`;
+  return `${bot} couldn’t clear ${plural(Math.max(n, 1), 'finding')} after ${plural(t, 'check')}.`;
 }
 
 /** P2b's line around the branch, which the card renders as code (Mira Later 6). */

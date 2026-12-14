@@ -218,7 +218,7 @@ test('P4 needs you (an old card from before the hand-off rule): amber box, no tr
   const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onOverride: async () => {} });
   const box = host.querySelector('[data-needs-you]');
   assert.equal(box.getAttribute('role'), null, 'a card that mounts in P4 does not re-announce (Mira Later 5)');
-  assert.match(text(box), /Pixel couldn't clear 1 finding after 2 checks\. The bots stopped trying, so the push is waiting for you\. It's also in your Inbox\./);
+  assert.match(text(box), /Pixel couldn’t clear 1 finding after 2 checks\. The bots stopped trying, so the push is waiting for you\. It’s also in your Inbox\./);
   const btns = [...box.querySelectorAll('button')].map(text);
   assert.deepEqual(btns, ['Push anyway…']);
   assert.doesNotMatch(box.querySelector('button').className, /warn/, 'never amber: the override is not the ask');
@@ -893,10 +893,10 @@ test('P4: the review findings start open, Hide still works; P3 starts closed and
 
 test('P4 footer: no button advice, only that the bots stopped trying', () => {
   const out = html(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU_REVIEW), bot: 'Quant', onOverride: async () => {} });
-  assert.match(out, /Quant couldn&#x27;t clear 2 findings after 2 checks\./);
+  assert.match(out, /Quant couldn’t clear 2 findings after 2 checks\./);
   for (const k of ['PP_NEEDS_YOU_REVIEW', 'PP_FAILED_NEEDS_YOU', 'PP_HANDED_OFF']) {
     const f = m.footer(card(fx[k]), 'Quant');
-    assert.equal(f, "The bots stopped trying, so the push is waiting for you. It's also in your Inbox.", k);
+    assert.equal(f, "The bots stopped trying, so the push is waiting for you. It’s also in your Inbox.", k);
     assert.doesNotMatch(f, /try again|Push anyway|override|ask the person/i, k);
   }
 });

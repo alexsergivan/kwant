@@ -233,9 +233,11 @@ const AnswerLine: React.FC<{ a: PrepushAnswer; bot: string }> = ({ a, bot }) => 
  * prepush-bots-fix: the findings that hold the push, one line each, with the author's answer and the reviewer's verdict
  * under it. While the bot fixes them they read calm; after kwant hands off they are what is stuck.
  */
-const FindingLines: React.FC<{ card: Card; bot: string; stuck: boolean }> = ({ card, bot, stuck }) => {
-  const open = openFindings(card);
-  const settled = settledAnswers(card);
+const FindingLines: React.FC<{ card: Card; bot: string; stuck: boolean; only?: 'open' | 'settled' }> = ({ card, bot, stuck, only }) => {
+  // Mira, design check #1: after the hand-off the amber box holds only what is stuck; the answered list sits after it,
+  // on the card surface, where its green chip keeps its contrast.
+  const open = only === 'settled' ? [] : openFindings(card);
+  const settled = only === 'open' ? [] : settledAnswers(card);
   if (open.length === 0 && settled.length === 0) return null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -754,13 +756,18 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
             <strong className="font-semibold text-warn">{needsYouLead(card, bot)}</strong> {footer(card, bot)}
           </p>
           <div className="mt-2">
-            <FindingLines card={card} bot={bot} stuck />
+            <FindingLines card={card} bot={bot} stuck only="open" />
           </div>
           {onOverride && (
             <div data-prepush-actions className="mt-2.5 flex flex-col sm:flex-row sm:justify-end">
               {anyway(QUIET)}
             </div>
           )}
+        </div>
+      )}
+      {!couldnt && !form && phase === 'P4' && settledAnswers(card).length > 0 && (
+        <div data-answered-after className="mt-3 pl-[18px]">
+          <FindingLines card={card} bot={bot} stuck={false} only="settled" />
         </div>
       )}
 

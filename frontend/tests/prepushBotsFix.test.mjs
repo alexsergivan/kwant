@@ -132,6 +132,13 @@ test('handed off: Needs you, one line per stuck finding with the answer and "Sti
   assert.doesNotMatch(text(host), RETRY);
   assert.deepEqual(pressable(host), ['Push anyway…'], 'no try-again button');
   assert.doesNotMatch([...box.querySelectorAll('button')].map((b) => b.className).join(' '), /warn/, 'Push anyway… is not amber');
+  // Mira's design check #1: the amber box holds only what is stuck; the answered list follows it on the card surface.
+  assert.equal(box.querySelector('[data-answered]'), null, 'no Answered list inside the amber box');
+  assert.equal(box.querySelector('.kw-chip-ok'), null, 'no green chip on the amber tint');
+  const after = host.querySelector('[data-answered-after] [data-answered]');
+  assert.ok(after, 'Answered comes after the box');
+  assert.ok(box.compareDocumentPosition(after) & 4, 'and below it');
+  assert.match(text(after), /Cleared/);
 });
 
 test('a check kwant re-runs by itself (P7): calm, "Checking again", nothing to press but the quiet override', async () => {
