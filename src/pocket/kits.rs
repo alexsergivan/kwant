@@ -309,6 +309,13 @@ pub trait Kit: Send + Sync + 'static {
     fn private_guests(&self) -> bool {
         false
     }
+    /// S11 (kwant Life spec §8, R5c): `true` when the host mustn't even learn *that* guests did
+    /// something (the wishlist: a claim, unclaim or note). The host's state, remote and card part
+    /// then carry no `version` (the counter every save bumps), and the host's `state?since=`
+    /// is ignored, so only the `seen` tag of what the host can see decides a 204.
+    fn hides_activity_from_host(&self) -> bool {
+        false
+    }
     /// desk-inbox-rows-server: once, as the pocket ends (under its lock, before the state is
     /// frozen): the kit may note what the end left behind. `true` when it changed `state`.
     fn on_end(&self, _ctx: &KitCtx, _state: &mut Value) -> bool {

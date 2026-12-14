@@ -345,6 +345,11 @@ impl Kit for Wishlist {
         ID
     }
 
+    /// Rigel QA finding 1: a claim bumps the pocket's version, so the owner mustn't see it.
+    fn hides_activity_from_host(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "Wishlist"
     }

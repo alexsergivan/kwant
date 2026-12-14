@@ -1105,7 +1105,9 @@ pub struct StateQuery {
 /// `seen` is this viewer's tag (pa12 SE4: something changed, but nothing this viewer can see, so
 /// it learns neither that nor when). A page that sends no `seen` gets the version check only.
 fn state_response(s: &Snapshot, viewer: &Viewer, q: &StateQuery) -> Response {
-    if q.since == Some(s.row.version) {
+    // S11: a kit that hides guests' activity from the host ignores the host's `since`, or
+    // guessing `since=1, 2, …` until one answers 204 would read the version back.
+    if q.since == Some(s.row.version) && !super::hides_version_from(s, viewer) {
         return StatusCode::NO_CONTENT.into_response();
     }
     let body = super::view_json(s, viewer, Utc::now());

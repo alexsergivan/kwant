@@ -321,6 +321,11 @@ async fn host_sees(t: &T, code: &str, host_key: &str) -> Value {
     )
 }
 
+/// The host page's own state answer, whole (`query` is `""` or `?since=…` / `?seen=…`).
+async fn host_page(t: &T, code: &str, host_key: &str, query: &str) -> Res {
+    send(&t.guest, "GET", &format!("/api/pocket/{code}/host/state{query}"), None, &host_req(host_key)).await
+}
+
 const TA: &str = "0123456789abcdef0123456789abcdef";
 const TB: &str = "fedcba9876543210fedcba9876543210";
 const TC: &str = "00112233445566778899aabbccddeeff";
@@ -337,6 +342,7 @@ async fn the_host_view_holds_no_claim_info() {
     let (b_id, b) = joined(&t, &code, "Ben").await;
     let (c_id, c) = joined(&t, &code, "Cleo").await;
     let before = host_sees(&t, &code, &host_key).await;
+    let page_before = host_page(&t, &code, &host_key, "").await;
     assert_eq!(
         before["host_view"]["items"].as_array().map(Vec::len),
         Some(4),
@@ -384,6 +390,23 @@ async fn the_host_view_holds_no_claim_info() {
 
     let after = host_sees(&t, &code, &host_key).await;
     assert_eq!(after, before, "the owner's view changed with the claims");
+    // Rigel QA finding 1: not even *that* someone claimed. The host page carries no version (a
+    // claim bumps it), its `seen` tag holds, and guessing `since` never reads the version back.
+    let page_after = host_page(&t, &code, &host_key, "").await;
+    assert!(page_after.body.get("version").is_none(), "version on the host page: {}", page_after.body);
+    assert_eq!(page_after.body, page_before.body, "the host page changed with the claims");
+    let tag = page_before.body["seen"].as_str().unwrap().to_string();
+    let r = host_page(&t, &code, &host_key, &format!("?seen={tag}")).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "the claims moved the host's seen tag");
+    let guest_version = send(&t.guest, "GET", &format!("/api/pocket/{code}/state"), None, &guest_req(&code, &a))
+        .await
+        .body["version"]
+        .as_i64()
+        .expect("a guest's state has a version");
+    for v in 0..=guest_version + 3 {
+        let r = host_page(&t, &code, &host_key, &format!("?since={v}")).await;
+        assert_eq!(r.status, StatusCode::OK, "since={v} answered the host {}", r.status);
+    }
     let text = after.to_string();
     for secret in [
         TA,

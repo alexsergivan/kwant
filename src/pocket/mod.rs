@@ -809,14 +809,26 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     if let (Some(app), Some(o)) = (s.app, view.as_object_mut()) {
         o.insert("app".into(), app_json(app, &s.spec));
     }
-    with_seen(json!({
+    let mut out = json!({
         "api": API_VERSION,
         "version": s.row.version,
         "viewer": role,
         "pocket": pocket_json(s),
         "me": me,
         "view": view,
-    }))
+    });
+    if hides_version_from(s, viewer) {
+        if let Some(o) = out.as_object_mut() {
+            o.remove("version");
+        }
+    }
+    with_seen(out)
+}
+
+/// S11: the host (and its big screen) of a kit that [hides guests' activity from the
+/// host](kits::Kit::hides_activity_from_host) gets no `version`, and its `since` is ignored.
+pub fn hides_version_from(s: &Snapshot, viewer: &Viewer) -> bool {
+    !matches!(viewer, Viewer::Guest(_)) && s.kit().is_some_and(|k| k.hides_activity_from_host())
 }
 
 /// Keys a view may carry that change with the clock alone, not with anything anyone did: the
@@ -912,7 +924,9 @@ pub fn host_detail_json(s: &Snapshot, key: &str, now: DateTime<Utc>) -> PResult<
         .ok_or_else(|| PocketError::new(StatusCode::NOT_FOUND, "no_such_player", "That player isn't in this pocket."))?;
     if let Some(o) = part.as_object_mut() {
         o.insert("api".into(), json!(API_VERSION));
-        o.insert("version".into(), json!(s.row.version));
+        if !hides_version_from(s, &Viewer::Host) {
+            o.insert("version".into(), json!(s.row.version));
+        }
     }
     Ok(part)
 }
