@@ -120,6 +120,8 @@ export class WishBox {
       seen.push(`${init.method ?? 'GET'} ${path}${u.search}`);
       box.log.push({ seat, path, search: u.search, body });
       if (path === 'join') {
+        // box.refuse = { status, error, message } makes a new phone's join fail, as the real kit does when full.
+        if (!seat && box.refuse) return json(box.refuse.status, { error: box.refuse.error, message: box.refuse.message });
         if (!seat) {
           seat = `p${box.players.length + 1}`;
           box.players.push(seat);
