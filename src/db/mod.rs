@@ -80,6 +80,7 @@ pub mod frameworks;
 pub mod bot_email;
 pub mod memory_tidy;
 pub mod channel_reads;
+pub mod life_geo;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -389,6 +390,8 @@ impl Database {
         // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
         // After every step that can rebuild `channels`, which would drop its triggers
         db.migrate_channel_reads().await?;
+        // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
+        db.migrate_life_geo().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
