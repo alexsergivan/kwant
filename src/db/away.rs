@@ -408,7 +408,8 @@ impl Database {
 
     /// 22i: a reply of `kwant_id` finished in this chat, so its failed items there are over: a
     /// failed hand-off in this thread, a failed run of its routine that posts here (this thread, or
-    /// with no thread its channel's main chat or its direct chat). Records each
+    /// with no thread its channel's main chat or its direct chat, for a routine with no live thread
+    /// of its own: direct-chat-close-own-run). Records each
     /// in `attention_closed` and returns them as `(kind, id)`.
     pub async fn close_failed_in_chat(
         &self,
@@ -440,11 +441,14 @@ impl Database {
             .await?;
             found.extend(ids.into_iter().map(|id| ("routine_run".to_string(), id)));
         } else {
-            // A routine posts in its channel's main chat, or its bot's direct chat when it has none
+            // A routine posts in its channel's main chat, or its bot's direct chat when it has none,
+            // unless it posts in one of its bot's threads (direct-chat-close-own-run; while that
+            // thread exists, as ROUTINE_RUNS_ENDED says)
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT r.id FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id
                  WHERE rt.kwant_id = ?1 AND r.status IN ('error', 'incomplete', 'needs_you')
                    AND ((?2 IS NOT NULL AND rt.channel_id = ?2) OR (?2 IS NULL AND rt.channel_id IS NULL AND ?3 = ?1))
+                   AND NOT EXISTS (SELECT 1 FROM threads th WHERE th.id = rt.thread_id)
                    AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'routine_run' AND x.ref_id = r.id)",
             )
             .bind(kwant_id)
@@ -1027,6 +1031,57 @@ mod tests {
         let closed = db.close_failed_in_chat("k2", None, None, Some(&t)).await.unwrap();
         assert_eq!(closed, vec![("routine_run".to_string(), "r2".to_string())]);
         assert_eq!(failed_ids(&db).await, vec!["r3"]);
+    }
+
+    /// direct-chat-close-own-run (22i): a reply in the direct chat or a channel's main chat closes
+    /// only the failed runs of routines that post there. A routine that posts in one of its bot's
+    /// threads stays until its bot replies in that thread, or until the thread is gone (then it
+    /// posts in its channel or direct chat again, as ROUTINE_RUNS_ENDED says).
+    #[tokio::test]
+    async fn a_reply_in_the_direct_chat_leaves_a_thread_routines_failed_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        bot(&db, "k1").await;
+        let t = db.create_thread("k1", "Shop digest", "chat", None, "user").await.unwrap().id;
+        let t2 = db.create_thread("k1", "Team digest", "chat", None, "user").await.unwrap().id;
+        // Away hides a routine's runs once its channel is gone, so c1 has to exist
+        sqlx::query("INSERT INTO channels (id, name, description, lead_kwant_id, member_kwants, routing_mode, space_id) VALUES ('c1', 'ops', '', 'k1', '[\"k1\"]', 'auto', 'spc_default')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        // rt1 posts in thread t; rt2 in k1's direct chat; rt3 in thread t2 of channel c1; rt4 in c1's main chat
+        for (id, channel, thread) in
+            [("rt1", None, Some(t.as_str())), ("rt2", None, None), ("rt3", Some("c1"), Some(t2.as_str())), ("rt4", Some("c1"), None)]
+        {
+            sqlx::query("INSERT INTO routines (id, kwant_id, name, instructions, schedule, space_id, channel_id, thread_id) VALUES (?, 'k1', ?, 'do it', '0 9 * * *', 'spc_default', ?, ?)")
+                .bind(id)
+                .bind(format!("routine {id}"))
+                .bind(channel)
+                .bind(thread)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        run(&db, "r1", "rt1", "error", 60).await;
+        run(&db, "r2", "rt2", "error", 60).await;
+        run(&db, "r3", "rt3", "error", 60).await;
+        run(&db, "r4", "rt4", "error", 60).await;
+        assert_eq!(failed_ids(&db).await, vec!["r1", "r2", "r3", "r4"]);
+        // k1's reply in its direct chat closes only the direct-chat routine's run
+        let closed = db.close_failed_in_chat("k1", None, Some("k1"), None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r2".to_string())]);
+        assert_eq!(failed_ids(&db).await, vec!["r1", "r3", "r4"]);
+        // k1's reply in c1's main chat closes only the main-chat routine's run
+        let closed = db.close_failed_in_chat("k1", Some("c1"), None, None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r4".to_string())]);
+        assert_eq!(failed_ids(&db).await, vec!["r1", "r3"]);
+        // Once their threads are deleted, those routines post in the direct chat / c1 again
+        sqlx::query("DELETE FROM threads WHERE id IN (?, ?)").bind(&t).bind(&t2).execute(&db.pool).await.unwrap();
+        let closed = db.close_failed_in_chat("k1", None, Some("k1"), None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r1".to_string())]);
+        let closed = db.close_failed_in_chat("k1", Some("c1"), None, None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r3".to_string())]);
+        assert!(failed_ids(&db).await.is_empty());
     }
 
     /// routine-inbox-tidy (Minor g): a routine that posts in one of its bot's threads links its

@@ -559,7 +559,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
             {url && <LinkField url={url} />}
           </>
         )}
-        <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} />
+        <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} kit="split" />
       </div>
     </div>
   );
@@ -581,7 +581,7 @@ const SplitCompactJoin: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }
           <LinkField url={url} />
         </div>
       </div>
-      <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} />
+      <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} kit="split" />
     </div>
   );
 };

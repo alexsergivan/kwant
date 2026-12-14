@@ -373,7 +373,8 @@ pub async fn run_now(State(state): State<AppState>, Scope(space): Scope, Path(id
 
 /// `POST /api/kwants/:id/memory-tidy/:run_id/undo` (person-only): puts the notes back as they were
 /// before the run, byte for byte. 409 with a plain reason naming the note when Undo would
-/// overwrite a later change; nothing changes then.
+/// overwrite a later change (`{error, note_id}` when the refusal is about one note); nothing
+/// changes then.
 pub async fn undo(State(state): State<AppState>, Scope(space): Scope, Path((id, run_id)): Path<(String, String)>) -> Response {
     let bot = match bot_in(&state, &space, &id).await {
         Ok(b) => b,
@@ -392,7 +393,10 @@ pub async fn undo(State(state): State<AppState>, Scope(space): Scope, Path((id, 
             tracing::warn!(kwant = %bot.id, run = %run_id, error = %e, "memory tidy undo failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
-        Err(e) => err(StatusCode::CONFLICT, e.to_string()),
+        Err(e) => match e.note_id() {
+            Some(note_id) => (StatusCode::CONFLICT, Json(json!({ "error": e.to_string(), "note_id": note_id }))).into_response(),
+            None => err(StatusCode::CONFLICT, e.to_string()),
+        },
     }
 }
 

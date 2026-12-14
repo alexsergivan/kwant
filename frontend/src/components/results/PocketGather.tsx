@@ -701,8 +701,8 @@ const AnswerChip: React.FC<{ p: GatherPerson }> = ({ p }) => {
 
 type JoinMode = 'anywhere' | 'wifi';
 
-/** The words Telegram sends above a Gather link (it puts the link itself under them). */
-export const gatherTelegramText = (name: string): string => `${name}: open it on your phone and answer. No app, no account.`;
+/** The words a Gather card hands WhatsApp (Telegram's come from pocketShare telegramInvite('gather', …)). */
+const gatherWhatsAppText = (name: string): string => `${name}: open it on your phone and answer. No app, no account.`;
 
 const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) => {
   const join = g.join;
@@ -790,7 +790,7 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
             {url && <LinkField url={url} />}
           </>
         )}
-        <KitSend join={join} title={name} invite={() => gatherTelegramText(name)} />
+        <KitSend join={join} title={name} invite={() => gatherWhatsAppText(name)} kit="gather" />
       </div>
     </div>
   );
@@ -810,7 +810,7 @@ const GatherCompactJoin: React.FC<{ g: GatherInfo; name: string }> = ({ g, name 
           Same link until it closes. Members open it on their phone: no app, no account.
         </p>
         <LinkField url={url} />
-        <KitSend join={g.join} title={name} invite={() => gatherTelegramText(name)} />
+        <KitSend join={g.join} title={name} invite={() => gatherWhatsAppText(name)} kit="gather" />
       </div>
     </div>
   );

@@ -7,7 +7,7 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, AlertTriangle, Check, Copy, ExternalLink, Eye, Globe, Loader2, LoaderCircle, MessageCircle, Send, Share2, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Check, Copy, ExternalLink, Eye, Forward, Globe, Loader2, LoaderCircle, MessageCircle, Send, Share2, X } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { useEscapeLayer } from '../escape';
 import { usePhoneLayout } from '../usePhoneLayout';
@@ -36,11 +36,14 @@ import {
   TELEGRAM_STAYS_WHY_CARD,
   TELEGRAM_WIFI_WHY,
   telegramLink,
+  telegramOpenLine,
   telegramOwnBot,
   telegramPlace,
   telegramRowLine,
   telegramSettingOn,
+  telegramInvite,
   telegramShareHref,
+  telegramText,
   timerShown,
   WHATSAPP_ROW_LINE,
   whatsappHref,
@@ -208,13 +211,32 @@ const CloseX: React.FC<{ onClose: () => void; label?: string }> = ({ onClose, la
 );
 
 // ---------------------------------------------------------------------------------------------------------------
-// pocket-telegram (design.md item 1, mocks 01-06): Send in Telegram, a described row under Copy link (not a third
-// button: Copy invite message stays the one primary). Violet accent and lucide Send, never Telegram's blue or logo.
+// pocket-telegram (design.md item 1, mocks 01-06): the Telegram actions sit under Copy link (not more buttons: Copy
+// invite message stays the one primary). telegram-open-direct (design.md "Layout"): one bordered Telegram group, Open
+// in Telegram first in the violet accent (the app in your own Telegram), then Send in Telegram in the quiet tone (the
+// chat picker with the invite). Violet accent and lucide icons, never Telegram's blue or logo.
 
-/** Set when the person turned on join from anywhere from the box, so the row that replaces it takes the focus. */
+/** Set when the person turned on join from anywhere from the box, so Open in Telegram takes the focus. */
 let focusRowNext = false;
 
-export const TelegramRow: React.FC<{ href: string; ownBot: string | null; phone: boolean }> = ({ href, ownBot, phone }) => {
+// The ring sits inside the row: the group's overflow-hidden would clip an outside one.
+const rowBase =
+  'group flex w-full items-center gap-3 py-2 pl-2 pr-3 text-ink no-underline transition-colors duration-[120ms] hover:bg-surface-overlay active:translate-y-px motion-reduce:transition-none motion-reduce:active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus';
+
+const RowText: React.FC<{ title: string; line: string; phone: boolean }> = ({ title, line, phone }) => (
+  <span className="min-w-0 flex-1">
+    <span className={`block font-semibold ${phone ? 'text-body leading-[22px]' : 'text-ui leading-5'}`}>{title}</span>
+    <span className={`block text-zinc-300 ${phone ? 'text-ui leading-[18px]' : 'text-meta leading-4'}`}>{line}</span>
+  </span>
+);
+
+/**
+ * Both Telegram actions for one Telegram link, in one group. Open in Telegram goes to the t.me Mini App link itself, so
+ * the app opens inside the person's own Telegram. Send in Telegram opens the chat picker with `text` (the invite
+ * sentence, no link) first and the Telegram link last.
+ */
+export const TelegramActions: React.FC<{ link: string; text: string; phone: boolean }> = ({ link, text, phone }) => {
+  const ownBot = telegramOwnBot(link);
   const ref = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     if (!focusRowNext) return;
@@ -222,27 +244,33 @@ export const TelegramRow: React.FC<{ href: string; ownBot: string | null; phone:
     const a = document.activeElement;
     if (!a || a === document.body) ref.current?.focus();
   }, []);
+  const h = phone ? 'min-h-[60px]' : 'min-h-[52px]';
+  const tile = `grid shrink-0 place-items-center rounded-[10px] ${phone ? 'h-10 w-10' : 'h-9 w-9'}`;
   return (
-    <a
-      ref={ref}
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      data-telegram-row={ownBot ? 'own' : 'shared'}
-      className={`group flex w-full items-center gap-3 rounded-[14px] border border-sky-700 bg-accent-soft py-2 pl-2 pr-3 text-ink no-underline transition-colors duration-[120ms] hover:border-sky-500 hover:bg-surface-overlay hover:bg-none active:translate-y-px motion-reduce:transition-none motion-reduce:active:translate-y-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
-        phone ? 'min-h-[60px]' : 'min-h-[52px]'
-      }`}
-    >
-      <span className={`grid shrink-0 place-items-center rounded-[10px] bg-sky-600 ${phone ? 'h-10 w-10' : 'h-9 w-9'}`} aria-hidden="true">
-        <Send size={20} className="text-ink" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className={`block font-semibold ${phone ? 'text-body leading-[22px]' : 'text-ui leading-5'}`}>Send in Telegram</span>
-        <span className={`block text-zinc-300 ${phone ? 'text-ui leading-[18px]' : 'text-meta leading-4'}`}>{telegramRowLine(ownBot)}</span>
-      </span>
-      <ExternalLink size={16} className="shrink-0 text-sky-300" aria-hidden="true" />
-      <span className="sr-only">(opens Telegram)</span>
-    </a>
+    <div className="flex flex-col overflow-hidden rounded-[14px] border border-sky-700" data-telegram-group>
+      <a ref={ref} href={link} target="_blank" rel="noopener noreferrer" data-telegram-open={ownBot ? 'own' : 'shared'} className={`${rowBase} bg-accent-soft hover:bg-none ${h}`}>
+        <span className={`${tile} bg-sky-600`} aria-hidden="true">
+          <Send size={20} className="text-ink" />
+        </span>
+        <RowText title="Open in Telegram" line={telegramOpenLine(ownBot)} phone={phone} />
+        <ExternalLink size={16} className="shrink-0 text-sky-300" aria-hidden="true" />
+        <span className="sr-only">(opens Telegram)</span>
+      </a>
+      <a
+        href={telegramShareHref(link, text)}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-telegram-row={ownBot ? 'own' : 'shared'}
+        className={`${rowBase} border-t border-hairline-strong bg-transparent ${h}`}
+      >
+        <span className={`${tile} bg-surface-overlay`} aria-hidden="true">
+          <Forward size={20} className="text-sky-200" />
+        </span>
+        <RowText title="Send in Telegram" line={telegramRowLine(ownBot)} phone={phone} />
+        <ExternalLink size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />
+        <span className="sr-only">(opens Telegram)</span>
+      </a>
+    </div>
   );
 };
 
@@ -290,7 +318,7 @@ const TelegramBox: React.FC<{ stays: boolean; join: ShareJoin | null; error: str
       </span>
       <div className="min-w-0 flex-1 space-y-2">
         <div>
-          <p className={`font-semibold text-zinc-200 ${phone ? 'text-body leading-[22px]' : 'text-ui leading-5'}`}>Send in Telegram</p>
+          <p className={`font-semibold text-zinc-200 ${phone ? 'text-body leading-[22px]' : 'text-ui leading-5'}`}>Open in Telegram</p>
           {starting ? (
             <p role="status" className={`text-zinc-300 ${phone ? 'text-ui leading-5' : 'text-meta leading-4'}`} data-telegram-status>
               {TELEGRAM_STARTING}
@@ -356,20 +384,26 @@ export interface PocketShareSheetProps {
  * pocket-telegram on the kit cards (trip split, Santa, Gather; spec.md "Any pocket app (kits and bot-made apps)"):
  * the same row as the Share sheet when the box sends a Telegram link, the stays sentence when the pocket is Wi-Fi
  * only (these kits never take a quick tunnel, so there is no button), and nothing when Open in Telegram is off or
- * the box is older than 0.12.5 (no `telegram_url` field). `invite` is the card's own invite text for a link.
+ * the box is older than 0.12.5 (no `telegram_url` field). `invite` is the card's own invite text for a link (WhatsApp);
+ * `kit` picks the Telegram invite (telegram-open-direct: Telegram words, its own link last).
  * pocket-whatsapp: Send in WhatsApp sits under it whenever there is a from-anywhere https link (`title` and `when`
  * make the default invite when the card's own text doesn't carry the link, as Gather's doesn't).
  */
-export const KitSend: React.FC<{ join: ShareJoin | null | undefined; title: string; when?: string | null; invite: (url: string) => string }> = ({ join, title, when, invite }) => {
+export const KitSend: React.FC<{ join: ShareJoin | null | undefined; title: string; when?: string | null; invite: (url: string) => string; kit: string }> = ({
+  join,
+  title,
+  when,
+  invite,
+  kit,
+}) => {
   const phone = usePhoneLayout();
   const link = telegramLink(join);
   const on = useTelegramOn(!link && !!join && 'telegram_url' in join);
   const place = telegramPlace(join, on === true);
-  const url = shareUrl(join);
   const wa = whatsappUrl(join);
   const tg =
     place === 'row' && link ? (
-      <TelegramRow href={telegramShareHref(link, url ? invite(url) : '', url)} ownBot={telegramOwnBot(link)} phone={phone} />
+      <TelegramActions link={link} text={telegramInvite(kit, title, when, link)} phone={phone} />
     ) : place === 'stays' ? (
       <TelegramBox stays join={join ?? null} error={null} onTurnOn={() => undefined} phone={phone} why={TELEGRAM_STAYS_WHY_CARD} />
     ) : null;
@@ -408,7 +442,11 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
     lastUrl.current = url;
     if (was && url && was !== url) setText((t) => (t === null ? t : t.split(was).join(url)));
   }, [url]);
-  const message = text ?? (url ? inviteMessage(pocket.title, url, pocket.when ?? inviteWhen(pocket.opens_at)) : '');
+  const when = pocket.when ?? inviteWhen(pocket.opens_at);
+  const defaultMessage = url ? inviteMessage(pocket.title, url, when) : '';
+  const message = text ?? defaultMessage;
+  // telegram-open-direct: the kit's Telegram words while the invite is the default; the person's own words once edited.
+  const tgText = tgLink ? (message !== defaultMessage && telegramText(message, url)) || telegramInvite(pocket.kit, pocket.title, when, tgLink) : '';
   const [copied, setCopied] = useState<'yes' | 'failed' | null>(null);
   useEffect(() => {
     if (!copied) return;
@@ -460,7 +498,7 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
             </div>
             <LinkField url={url} />
             {tgPlace === 'row' && tgLink ? (
-              <TelegramRow href={telegramShareHref(tgLink, message, url)} ownBot={telegramOwnBot(tgLink)} phone={phone} />
+              <TelegramActions link={tgLink} text={tgText} phone={phone} />
             ) : tgPlace === 'wifi' || tgPlace === 'stays' ? (
               <TelegramBox stays={tgPlace === 'stays'} join={join ?? null} error={tunnelError} onTurnOn={() => void turnOn()} phone={phone} />
             ) : null}

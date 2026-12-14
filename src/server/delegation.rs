@@ -1263,7 +1263,11 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Err(_) => return,
         };
         let mark = thread_mark(&state, &d.thread_id).await;
-        let outcome = try_kwant_turn(&scope, &specialist, prompt, TurnOpts::default()).await;
+        let mut opts = TurnOpts::default();
+        // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
+        // turn, so it's posted as "Couldn't finish … after your reply", never as the result
+        opts.error_result_fails = true;
+        let outcome = try_kwant_turn(&scope, &specialist, prompt, opts).await;
         let outcome = continue_once_if_capped(&scope, &specialist, outcome, None).await;
         let stopped = job.token.is_cancelled();
         // Busy until the result is posted and the lead's own job took over, as in `run`

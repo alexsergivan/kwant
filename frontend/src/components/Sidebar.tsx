@@ -16,6 +16,8 @@ import { claudeNeedsSignIn } from '../claudeLogin';
 import { Space } from '../spaces';
 import { teamNamed } from '../botHome';
 import { SpaceSwitcher, SpaceTile } from './Spaces';
+import { PlaceLine, useMoveServers } from './SpaceMoveBits';
+import { inDesktopApp } from '../externalLinks';
 import { isMac } from './LayaStatus';
 import { ApprovalsOffBadge } from './ApprovalsSetting';
 import { approvalsOff } from '../approvalMode';
@@ -304,7 +306,7 @@ const RowCount: React.FC<{ n: number; what: string; kind: string }> = ({ n, what
     <span className="sr-only">, {n} {what}</span>
   </span>
 );
-/** 32 px ghost icon button for the sidebar header (Hide sidebar, Space settings). */
+/** 32 px ghost icon button for the sidebar header (space menu, Hide sidebar, Space settings). */
 const headerGhost =
   'shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
 
@@ -454,6 +456,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [collapsedTeams, setCollapsedTeams] = useState<Set<string>>(new Set());
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  // away-p1b: the Mac app opens the space menu on desktop too (its "Keep running while this Mac is off" item).
+  const macApp = !phone && inDesktopApp();
+  const moveServers = useMoveServers(!!space?.moved);
   /** Phones: the member whose actions sheet is open, and whether "Remove" is waiting for a confirm. */
   const [memberMenu, setMemberMenu] = useState<{ team?: Team; kwant: Kwant; confirmRemove?: boolean } | null>(null);
   // Cancel, Escape or Remove: focus goes back to the member's ✕ (or ⋯ on phones), or to the bot's
@@ -1265,8 +1270,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <h1 className="text-ui font-semibold text-zinc-50 truncate" title={space.name}>{space.name}</h1>
               <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
-            {/* design-check-3 fix 1: the two header buttons share one gap-1 group, so the sub-line keeps its width */}
+            {/* design-check-3 fix 1: the header buttons share one gap-1 group, so the sub-line keeps its width */}
             <span className="shrink-0 flex items-center gap-1" data-space-header-actions>
+            {/* away-p1b (#1728): the Mac app opens the space menu on desktop too (Move space lives there) */}
+            {macApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  playSfx('click');
+                  setSwitcherOpen((v) => !v);
+                }}
+                data-space-toggle
+                aria-label={`${space.name}: space menu`}
+                title="Space menu"
+                aria-haspopup="menu"
+                aria-expanded={switcherOpen}
+                className={headerGhost}
+              >
+                <ChevronDown size={16} className={`transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+            )}
             {/* new-look-layers 3: Hide sidebar. As the drawer it is the visible close in the corner Show sidebar sits under (design-check-1b). */}
             {onHideSidebar && (
               <button type="button" onClick={onHideSidebar} data-hide-sidebar aria-label="Hide sidebar" title="Hide sidebar" className={headerGhost}>
@@ -1289,7 +1312,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </div>
         )}
-        {phone && switcherOpen && (
+        {(phone || macApp) && switcherOpen && (
           <SpaceSwitcher
             spaces={spaces}
             currentId={space.id}
@@ -1299,6 +1322,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onOpenArchived={onOpenArchived}
             onClose={closeSwitcher}
             sheet={phone}
+            currentCounts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))}
           />
         )}
       </div>
@@ -1579,7 +1603,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Footer: what this space's bots run on, from the real checks */}
       {/* On the phone's Chats tab only while nothing can run, so setup is never hidden there */}
-      {!(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
+      {!(phone && phoneBody) && space.moved ? (
+        /* away-p1b: a space moved to the person's server says where it runs instead (Mira's 07) */
+        <div className="px-2 py-2 border-t border-hairline bg-surface-rail/60 flex" data-place-footer>
+          <PlaceLine space={space} servers={moveServers} />
+        </div>
+      ) : !(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
         <div className="p-3 border-t border-hairline bg-surface-rail/60 text-meta text-zinc-400">
           <button
             type="button"
