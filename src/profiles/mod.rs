@@ -4,6 +4,7 @@
 pub mod classify;
 pub mod key_check;
 pub mod login;
+pub mod no_tools;
 pub mod status;
 pub mod usage;
 

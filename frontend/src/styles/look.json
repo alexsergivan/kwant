@@ -96,6 +96,8 @@
     "gap": 8,
     "radius": 20,
     "railRadius": 20,
+    "sheetPad": [32, 40, 0],
+    "phoneSheetPad": [20, 20, 0],
     "mid": {
       "gap": 6,
       "radius": 16,
@@ -107,13 +109,15 @@
       "panel": "0 1px 2px rgb(28 24 56 / 0.04), 0 8px 24px -12px rgb(28 24 56 / 0.10)",
       "float": "0 2px 6px rgb(28 24 56 / 0.06), 0 18px 48px -16px rgb(40 30 110 / 0.22)",
       "focus": "0 0 0 2px #ffffff, 0 0 0 4px #5b44d4",
-      "shell": "0 1px 2px rgb(28 24 56 / 0.05), 0 12px 32px -16px rgb(40 30 110 / 0.20)"
+      "shell": "0 1px 2px rgb(28 24 56 / 0.05), 0 12px 32px -16px rgb(40 30 110 / 0.20)",
+      "row": "0 1px 2px rgb(28 24 56 / 0.06), 0 4px 12px -4px rgb(40 30 110 / 0.18)"
     },
     "dark": {
       "panel": "0 1px 0 rgb(255 255 255 / 0.04) inset, 0 12px 32px -16px rgb(0 0 0 / 0.55)",
       "float": "0 1px 0 rgb(255 255 255 / 0.06) inset, 0 24px 56px -20px rgb(0 0 0 / 0.70)",
       "focus": "0 0 0 2px #141029, 0 0 0 4px #b3a5ff",
-      "shell": "inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 40px -18px rgb(0 0 0 / 0.80)"
+      "shell": "inset 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 1px rgb(255 255 255 / 0.06), 0 16px 40px -18px rgb(0 0 0 / 0.80)",
+      "row": "0 1px 2px rgb(0 0 0 / 0.40), 0 6px 14px -6px rgb(0 0 0 / 0.60)"
     }
   },
   "blur": {
@@ -136,7 +140,8 @@
       "quick": 140,
       "base": 220,
       "panel": 320,
-      "ambient": 2400
+      "ambient": 2400,
+      "select": 140
     },
     "easing": {
       "out": "cubic-bezier(0.2, 0.7, 0.2, 1)",
@@ -186,7 +191,8 @@
       "railRing": "#a593ff",
       "railFocus": "#ffffff",
       "railDot": "#f6c860",
-      "railDotInk": "#0c0a1c"
+      "railDotInk": "#0c0a1c",
+      "rowRaised": "#ffffff"
     },
     "dark": {
       "canvas": "#0c0a1c",
@@ -221,7 +227,8 @@
       "railRing": "#b9adff",
       "railFocus": "#ffffff",
       "railDot": "#f6c860",
-      "railDotInk": "#0c0a1c"
+      "railDotInk": "#0c0a1c",
+      "rowRaised": "#262049"
     },
     "bot": {
       "_rule": "Each bot keeps its kwant palette colour. The avatar tile is the body colour; the face is faceInk. The name next to it always carries the identity, so the tile edge is not a contrast pair; the face on the body is.",
@@ -493,7 +500,8 @@
       "surfaceRaised": "raised",
       "surfaceOverlay": "overlay",
       "control": "#1f6fbf",
-      "controlInk": "#ffffff"
+      "controlInk": "#ffffff",
+      "raisedHighlight": "inset 0 1px 0 rgb(255 255 255 / 1), inset 0 0 0 1px rgb(30 24 64 / 0.08)"
     },
     "dark": {
       "hairlineStrong": "rgba(255,255,255,0.14)",
@@ -505,7 +513,8 @@
       "surfaceRaised": "raised",
       "surfaceOverlay": "overlay",
       "control": "#7cc4ff",
-      "controlInk": "#071629"
+      "controlInk": "#071629",
+      "raisedHighlight": "inset 0 1px 0 rgb(255 255 255 / 0.09), inset 0 0 0 1px rgb(255 255 255 / 0.05)"
     }
   }
 }

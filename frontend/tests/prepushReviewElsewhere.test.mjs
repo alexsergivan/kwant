@@ -154,6 +154,25 @@ test('a review that ran on another bot: the normal verdict plus a quiet "Reviewe
   assert.equal(m.rowWords(two.checks[4], two).quiet, "Reviewed by Iris (Builder's and Rex's engines couldn't)");
 });
 
+test('no-tools-unblocks: a review that ran on another engine is a normal result plus one quiet line, no red box', async () => {
+  const c = card(fx.PP_REVIEW_RAN_ON);
+  assert.equal(m.phaseOf(c), 'P2');
+  assert.equal(m.reviewCouldntRun(c), false);
+  assert.deepEqual(m.rowWords(c.checks[4], c), { text: 'Nothing to fix, 1 note', quiet: "Builder's review ran on Codex (its own engine can't turn tools off)" });
+  const host = await mount({ ...props(c), live: true });
+  const q = host.querySelector('[data-check="review"] [data-review-quiet]');
+  assert.equal(text(q), "· Builder's review ran on Codex (its own engine can't turn tools off)");
+  assert.match(q.className, /text-zinc-400/, 'quiet, not a warning');
+  assert.doesNotMatch(text(host), /couldn.t run/i);
+  assertClean(host, 'ran on another engine');
+
+  const held = card({ ...fx.PP_REVIEW_RAN_ON, card: { ...fx.PP_REVIEW_RAN_ON.card, review_ran_on: { engine: 'Claude', held: true, line: "Builder's review ran on Claude with every tool blocked." } } });
+  assert.equal(m.rowWords(held.checks[4], held).quiet, "Builder's review ran on Claude with every tool blocked");
+  // Driver text never reaches the row
+  const raw = card({ ...fx.PP_REVIEW_RAN_ON, card: { ...fx.PP_REVIEW_RAN_ON.card, review_ran_on: { engine: 'Codex', line: 'execution failed: stderr' } } });
+  assert.equal(raw.review_ran_on, null);
+});
+
 test('B4: while kwant tries another reviewer the card stays calm', async () => {
   const c = card(fx.PP_REVIEW_TRYING);
   assert.equal(m.phaseOf(c), 'P1');

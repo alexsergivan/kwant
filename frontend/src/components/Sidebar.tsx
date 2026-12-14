@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { countsWithoutGuide, withoutGuide } from '../guide';
-import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid, Sun } from 'lucide-react';
+import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid, PanelLeft, Sun } from 'lucide-react';
+import { channelUnread, countText, useSidebarCounts } from '../sidebarCounts';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
 import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
@@ -81,6 +82,8 @@ export interface Kwant {
   browser_allowed_sites?: string[];
   browser_blocked_sites?: string[];
   browser_block_private_network?: boolean;
+  /** lean-bot-prompt: "lean" sends only its own instructions and kwant's safety rules; absent on older servers (standard). */
+  prompt_mode?: 'standard' | 'lean';
 }
 
 export interface Channel {
@@ -92,6 +95,8 @@ export interface Channel {
   routing_mode: string;
   /** Pinned for every turn in this channel; null when unset. */
   instructions?: string | null;
+  /** new-look-layers 3 (#2064): bot messages after the person's read marker; absent on older servers, null on a read error. */
+  unread?: number | null;
 }
 
 export interface Team {
@@ -184,6 +189,8 @@ export interface SidebarProps {
   phone?: boolean;
   /** new-look-layers 1b: shown as the floating drawer over main (768 to 1279 with the sidebar folded): 248 wide, solid, no resize. */
   drawer?: boolean;
+  /** new-look-layers 3: the header's Hide sidebar. Docked it folds the sidebar; as the drawer it closes it (focus back to Show sidebar). */
+  onHideSidebar?: () => void;
   /** The drawer's id, for Show sidebar's aria-controls. */
   drawerId?: string;
   kwants: Kwant[];
@@ -259,6 +266,8 @@ export interface SidebarProps {
   missionsActive?: boolean;
   /** kg1: the Pocket apps page. Without the opener the row isn't drawn. */
   pocketAppsActive?: boolean;
+  /** new-look 4b: the Routines page is open. */
+  routinesActive?: boolean;
   onOpenPocketApps?: () => void;
   onOpenMissions?: () => void;
   /** Routines setup A (0.9.9): opens Space settings › Routines. Without it the row isn't drawn. */
@@ -293,9 +302,20 @@ export const approvalsDiffers = (k: { approvals_effective?: string | null }, spa
 const NAME_WRAP = 'line-clamp-2 [overflow-wrap:normal] [word-break:normal] text-ellipsis';
 
 const navRow = (active: boolean) =>
-  `w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-ui font-medium transition-colors text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-    active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
+  `kw-raise w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-ui font-medium text-left border border-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+    active ? 'kw-raise-on' : 'text-zinc-300 hover:text-zinc-50'
   }`;
+
+/** new-look-layers 3: a row's right-aligned count (meta, muted, tabular). The number is read once, in words. */
+const RowCount: React.FC<{ n: number; what: string; kind: string }> = ({ n, what, kind }) => (
+  <span data-row-count={kind} className="ml-auto shrink-0 pl-2 text-meta text-zinc-400 tabular-nums">
+    <span aria-hidden="true">{countText(n)}</span>
+    <span className="sr-only">, {n} {what}</span>
+  </span>
+);
+/** 32 px ghost icon button for the sidebar header (Hide sidebar, Space settings). */
+const headerGhost =
+  'shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
 
 export const memberIdsOf = (t: Team): string[] =>
   Array.isArray(t.member_kwants)
@@ -365,6 +385,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   section = 'all',
   phone = false,
   drawer = false,
+  onHideSidebar,
   drawerId,
   guideId = null,
   pipPad = false,
@@ -415,6 +436,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   missionBoard = false,
   missionsActive = false,
   pocketAppsActive = false,
+  routinesActive = false,
   onOpenPocketApps,
   devDeskActive = false,
   onOpenDevDesk,
@@ -561,6 +583,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [space.id, openedRow]);
   const hasMissions = !!(missionBoard && onOpenMissions);
   const hasJar = !!(onOpenIdeaJar && onDropIdea && !phone);
+  // new-look-layers 3 (decision 3): Routines and Mission board counts only from real data; none while it loads or is missing.
+  const pageCounts = useSidebarCounts(space.id, { routines: !!onOpenRoutines && !phone, missions: hasMissions }, missionsActive);
   const rowPlace = placeRows({
     present: { parallel: !!onOpenParallel },
     used: usedRows,
@@ -586,14 +610,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const moreRow = (k: MoreRowKey) =>
     k === 'missions' ? (
       <button key={k} type="button" onClick={fromMore('missions', onOpenMissions)} aria-current={missionsActive ? 'page' : undefined} className={navRow(missionsActive)} data-missions-row>
-        <KanbanSquare size={15} className={missionsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+        <KanbanSquare size={15} className={missionsActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
         <span className="truncate flex-1">Mission board</span>
+        {pageCounts.missions !== null && <RowCount n={pageCounts.missions} what="open" kind="missions" />}
       </button>
     ) : k === 'jar' ? (
       <IdeaJarRow key={k} active={ideaJarActive} count={ideaJarCount} onOpen={fromMore('jar', onOpenIdeaJar)} onDrop={onDropIdea!} className={navRow(ideaJarActive)} />
     ) : (
       <button key={k} type="button" onClick={fromMore('parallel', onOpenParallel)} aria-current={parallelActive ? 'page' : undefined} className={navRow(parallelActive)} data-parallel-row>
-        <Split size={15} className={parallelActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+        <Split size={15} className={parallelActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
         <span className="truncate flex-1">Parallel Universe</span>
       </button>
     );
@@ -756,8 +781,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         data-chat-row={chat ? (asked ? 'needs' : 'bot') : undefined}
         // Living avatars: blinks only in the list; hovering the row makes its avatar glance
         data-life-row=""
-        className={`group/fleet relative w-full flex items-center gap-2.5 px-2 ${chat ? 'min-h-14 py-2' : 'py-1.5'} rounded-xl text-left transition-colors ${
-          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
+        className={`group/fleet relative w-full flex items-center gap-2.5 px-2 ${chat ? 'min-h-14 py-2' : 'py-1.5'} rounded-[10px] text-left border border-transparent kw-raise ${
+          active ? 'kw-raise-on' : 'text-zinc-300 hover:text-zinc-50'
         }`}
       >
         <button
@@ -1002,8 +1027,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div
         data-team-row={t.id}
         title={`Open the @${teamNamed(t.name)} chat`}
-        className={`relative w-full flex flex-wrap items-center justify-between px-1.5 py-1.5 rounded-lg text-ui font-medium transition-colors text-left group ${
-          active ? 'bg-accent-soft text-zinc-50 shadow-card border border-sky-300/25' : 'text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.05] border border-transparent'
+        className={`relative w-full flex flex-wrap items-center justify-between px-1.5 py-1.5 rounded-[10px] text-ui font-medium text-left group border border-transparent kw-raise ${
+          active ? 'kw-raise-on' : 'text-zinc-300 hover:text-zinc-50'
         }`}
       >
         {/* One real button opens the row; the expand toggle, Team settings and the globe are its
@@ -1066,6 +1091,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <GlobeSlot browsing={!browserNeedsYou?.has(t.id) ? browsingOwners[t.id] : undefined} name={`@${t.name}`} phone={phone} className="mr-px" onWatch={onWatchBrowser} />
           )}
         </div>
+        {/* new-look-layers 3: the member count closes the row, right of the gear (desktop; the row's name says it too) */}
+        {withMembers && !phone && count > 0 && (
+          <span data-row-count="members" aria-hidden="true" className="relative shrink-0 min-w-[14px] ml-1 text-right text-meta text-zinc-400 tabular-nums pointer-events-none">
+            {count}
+          </span>
+        )}
         {withMembers && !phone && teamRollup(t, () => onSelectTeam(t))}
       </div>
     );
@@ -1243,27 +1274,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {phoneTop}
           </div>
         ) : (
-          <div className="flex items-center gap-2.5 px-1.5 py-1.5" data-space-header>
+          <div className="flex items-center gap-2 pl-1.5 py-1.5" data-space-header>
             <SpaceTile space={space} size={32} dev={false} />
             <span className="flex-1 min-w-0">
-              <h1 className="text-ui font-semibold text-zinc-50 truncate" title={space.name}>{space.name}</h1>
+              {/* design-check-3 round 3: in the Mac app the name is the space menu toggle (Move space lives there),
+                  so the header group stays 2 buttons and the sub-line keeps its width */}
+              <h1 className="text-ui font-semibold text-zinc-50 min-w-0" title={space.name}>
+                {macApp ? (
+                  <button
+                    type="button"
+                    data-space-toggle
+                    onClick={() => {
+                      playSfx('click');
+                      setSwitcherOpen((v) => !v);
+                    }}
+                    aria-label={`${space.name}: space menu`}
+                    aria-haspopup="menu"
+                    aria-expanded={switcherOpen}
+                    className="max-w-full inline-flex items-center gap-1 rounded-md hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+                  >
+                    <span className="truncate">{space.name}</span>
+                    <ChevronDown
+                      size={14}
+                      aria-hidden="true"
+                      className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                ) : (
+                  <span className="block truncate">{space.name}</span>
+                )}
+              </h1>
               <SpaceSubline counts={countsWithoutGuide(space.counts, guideId, kwants.map((k) => k.id))} devOn={devOn} approvals={space.approvals} />
             </span>
-            {macApp && (
-              <button
-                type="button"
-                onClick={() => {
-                  playSfx('click');
-                  setSwitcherOpen((v) => !v);
-                }}
-                data-space-toggle
-                aria-label={`${space.name}: space menu`}
-                title="Space menu"
-                aria-haspopup="menu"
-                aria-expanded={switcherOpen}
-                className="shrink-0 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
-              >
-                <ChevronDown size={15} className={`transition-transform motion-reduce:transition-none ${switcherOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+            {/* design-check-3 fix 1: the two header buttons share one gap-1 group, so the sub-line keeps its width */}
+            <span className="shrink-0 flex items-center gap-1" data-space-header-actions>
+            {/* new-look-layers 3: Hide sidebar. As the drawer it is the visible close in the corner Show sidebar sits under (design-check-1b). */}
+            {onHideSidebar && (
+              <button type="button" onClick={onHideSidebar} data-hide-sidebar aria-label="Hide sidebar" title="Hide sidebar" className={headerGhost}>
+                <PanelLeft size={16} aria-hidden="true" />
               </button>
             )}
             <button
@@ -1275,10 +1323,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               data-space-settings-open
               aria-label={`Settings for ${space.name}`}
               title={`Settings for ${space.name}`}
-              className="shrink-0 p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+              className={headerGhost}
             >
-              <Settings size={15} aria-hidden="true" />
+              <Settings size={16} aria-hidden="true" />
             </button>
+            </span>
           </div>
         )}
         {(phone || macApp) && switcherOpen && (
@@ -1355,7 +1404,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {showChats && !(phone && phoneTop) && (
         <section data-pinned-section aria-labelledby="kw-pinned-head">
-          <h2 id="kw-pinned-head" className={sectionHead}>Pinned</h2>
+          <div className={sectionHead}>
+            <h2 id="kw-pinned-head" className="whitespace-nowrap shrink-0">Pinned</h2>
+            {/* new-look-layers 3: Pin a page opens All pages, where the unpinned pages wait; nothing to pin, no + */}
+            {rowPlace.more.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMoreOpen(true)}
+                aria-label="Pin a page"
+                title="Pin a page"
+                aria-controls="kw-sidebar-more"
+                data-pin-page
+                className="shrink-0 w-6 h-6 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+              >
+                <Plus size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
           <div ref={utilityRows} className="mt-1 space-y-0.5">
             {hasMissions && moreRow('missions')}
             {hasJar && moreRow('jar')}
@@ -1370,16 +1435,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={navRow(pocketAppsActive)}
               data-pocket-apps-row
             >
-              <Boxes size={15} className={pocketAppsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+              <Boxes size={15} className={pocketAppsActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
               <span className="truncate flex-1">Pocket apps</span>
               <NewTag id="pocket-apps" />
             </button>
             )}
-            {/* Routines setup A: no count or badge; Settings covers the sidebar while open, so never aria-current. */}
+            {/* new-look 4b: Routines is a page, current like the other Pinned rows. new-look-layers 3: the active count, when known. */}
             {onOpenRoutines && (
-            <button type="button" onClick={onOpenRoutines} className={navRow(false)} data-routines-row>
-              <CalendarClock size={15} className="text-zinc-500" aria-hidden="true" />
+            <button type="button" onClick={onOpenRoutines} aria-current={routinesActive ? 'page' : undefined} className={navRow(routinesActive)} data-routines-row>
+              <CalendarClock size={15} className={routinesActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
               <span className="truncate flex-1">Routines</span>
+              {pageCounts.routines !== null && <RowCount n={pageCounts.routines} what="active" kind="routines" />}
             </button>
             )}
             {devOn && onOpenDevDesk && (
@@ -1445,7 +1511,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </section>
         )}
 
-        {/* Every bot once, grouped by team; bots in no team last. Above Channels (IA order, Mira M4) */}
+        {/* Channels Section */}
+        {showChats && !phone && <div aria-hidden="true" className="kw-ghr" data-group-rule />}
+        {showChats && (
+        <div data-chats-section="channels">
+          <div className={sectionHead}>
+            <h2 className="whitespace-nowrap shrink-0">Channels</h2>
+            {newMenu('Channels')}
+          </div>
+          <div className="mt-1 space-y-0.5">
+            {displayChannels.map((c) => {
+              const active = isChannelActive(c);
+              const watching = onWatchBrowser && browsingOwners[c.id] && !browserNeedsYou?.has(c.id) ? browsingOwners[c.id] : null;
+              return (
+                <ChannelRowGlobe key={c.id} channelId={c.id} watching={watching} phone={phone} name={`#${c.name}`} onWatch={onWatchBrowser}>
+                  {(pad) => (
+                <button
+                  key={c.id}
+                  onClick={() => onSelectChannel(c)}
+                  aria-current={active ? 'page' : undefined}
+                  // The channel's header says it too; no pill on every row
+                  title={layaRoutes(c, kwants.length) ? 'The best fit answers here' : undefined}
+                  className={`kw-raise w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-ui font-medium text-left border border-transparent ${
+                    active ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'
+                  }${pad ? (phone ? ' pr-12' : ' pr-8') : ''}`}
+                >
+                  <Hash size={15} className={active ? undefined : 'text-zinc-500'} />
+                  <span className="truncate flex-1">{c.name}</span>
+                  {!active && channelUnread(c) !== null && <RowCount n={channelUnread(c)!} what="unread" kind="unread" />}
+                </button>
+                  )}
+                </ChannelRowGlobe>
+              );
+            })}
+            {displayChannels.length === 0 && (
+              <div className="px-2.5 py-1.5 text-meta text-zinc-500">#general opens once {space.name} has a bot.</div>
+            )}
+          </div>
+        </div>
+        )}
+
+        {/* Every bot once, grouped by team; bots in no team last. new-look-layers 3: below Channels (Pinned / Channels / Bots, home-1440) */}
+        {showBots && !phone && <div aria-hidden="true" className="kw-ghr" data-group-rule />}
         {showBots && (
         <div data-bot-list>
           <div className={sectionHead}>
@@ -1483,46 +1590,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 )
               ),
-            )}
-          </div>
-        </div>
-        )}
-
-        {/* Channels Section */}
-        {showChats && (
-        <div data-chats-section="channels">
-          <div className={sectionHead}>
-            <h2 className="whitespace-nowrap shrink-0">Channels</h2>
-            {newMenu('Channels')}
-          </div>
-          <div className="mt-1 space-y-0.5">
-            {displayChannels.map((c) => {
-              const active = isChannelActive(c);
-              const watching = onWatchBrowser && browsingOwners[c.id] && !browserNeedsYou?.has(c.id) ? browsingOwners[c.id] : null;
-              return (
-                <ChannelRowGlobe key={c.id} channelId={c.id} watching={watching} phone={phone} name={`#${c.name}`} onWatch={onWatchBrowser}>
-                  {(pad) => (
-                <button
-                  key={c.id}
-                  onClick={() => onSelectChannel(c)}
-                  aria-current={active ? 'page' : undefined}
-                  // The channel's header says it too; no pill on every row
-                  title={layaRoutes(c, kwants.length) ? 'The best fit answers here' : undefined}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-ui font-medium transition-colors text-left ${
-                    active
-                      ? 'bg-zinc-800 text-zinc-100 shadow-sm border border-zinc-700/50'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50 border border-transparent'
-                  }${pad ? (phone ? ' pr-12' : ' pr-8') : ''}`}
-                >
-                  <Hash size={15} className={active ? 'text-sky-400' : 'text-zinc-500'} />
-                  <span className="truncate flex-1">{c.name}</span>
-                </button>
-                  )}
-                </ChannelRowGlobe>
-              );
-            })}
-            {displayChannels.length === 0 && (
-              <div className="px-2.5 py-1.5 text-meta text-zinc-500">#general opens once {space.name} has a bot.</div>
             )}
           </div>
         </div>

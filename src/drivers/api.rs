@@ -726,6 +726,22 @@ pub(crate) const CORE_SELF_TOOLS: [&str; 19] = [
     // kwant-help (kg2): the prompt names it for every "how do I" about kwant
     "kwant_help",
 ];
+/// kwnt's own tools a lean bot's turn sends in full (lean-bot-prompt, #2055); all its other tools
+/// stay a [`FIND_TOOLS`] lookup away, so lean changes what is listed, never what it may call.
+pub(crate) const LEAN_CORE_TOOLS: [&str; 2] = ["ask_user", "search_history"];
+/// Added to [`LEAN_CORE_TOOLS`] when the bot has teammates.
+pub(crate) const LEAN_TEAM_TOOLS: [&str; 2] = ["delegate", "delegation_status"];
+
+/// The kwnt tools sent in full for a lean turn: [`LEAN_CORE_TOOLS`], plus [`LEAN_TEAM_TOOLS`] with
+/// teammates.
+pub(crate) fn lean_core_tools(teammates: bool) -> Vec<&'static str> {
+    let mut core = LEAN_CORE_TOOLS.to_vec();
+    if teammates {
+        core.extend(LEAN_TEAM_TOOLS);
+    }
+    core
+}
+
 const FIND_TOOLS: &str = "kwnt_find_tools";
 const CALL_TOOL: &str = "kwnt_call_tool";
 /// Most schemas one `FIND_TOOLS` call returns.
@@ -797,16 +813,27 @@ fn wrapped_arguments(given: &Value) -> String {
 /// turn's own, not the system text) names come in full, then the person's own servers' tools while
 /// they fit `UPFRONT_TOOLS_CHARS`. kwnt's others are a lookup away: a mission's turn names
 /// `task_update`, a "hi" doesn't need it. The chat's earlier messages don't count, so the split is
-/// the same from turn to turn and stays cached.
+/// the same from turn to turn and stays cached. (Turns call [`tool_menu_for`]; tests use this.)
+#[cfg(test)]
 fn tool_menu(all: Vec<Value>, prompt: &str) -> ToolMenu {
+    tool_menu_for(all, prompt, None)
+}
+
+/// [`tool_menu`], or for a lean bot (`lean_core` is [`lean_core_tools`]) exactly those kwnt tools in
+/// full, however small the schemas are and whatever the prompt names; the person's own servers'
+/// tools are split as usual.
+fn tool_menu_for(all: Vec<Value>, prompt: &str, lean_core: Option<&[&'static str]>) -> ToolMenu {
     let size = |t: &Value| t.to_string().len();
-    if all.iter().map(size).sum::<usize>() <= DEFER_TOOLS_ABOVE_CHARS {
+    if lean_core.is_none() && all.iter().map(size).sum::<usize>() <= DEFER_TOOLS_ABOVE_CHARS {
         return ToolMenu { upfront: all, deferred: Vec::new() };
     }
     let self_prefix = format!("mcp__{}__", crate::mcp::SELF_SERVER_NAME);
     let words: std::collections::HashSet<&str> = prompt.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect();
     let is_core = |t: &Value| {
-        tool_name(t).strip_prefix(&self_prefix).is_some_and(|n| CORE_SELF_TOOLS.contains(&n) || (n.contains('_') && words.contains(n)))
+        tool_name(t).strip_prefix(&self_prefix).is_some_and(|n| match lean_core {
+            Some(core) => core.contains(&n),
+            None => CORE_SELF_TOOLS.contains(&n) || (n.contains('_') && words.contains(n)),
+        })
     };
     let (core, rest): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|t| is_core(t));
     let (theirs, ours): (Vec<Value>, Vec<Value>) = rest.into_iter().partition(|t| !tool_name(t).starts_with(&self_prefix));
@@ -1353,6 +1380,8 @@ struct ChatRequest<'a> {
     max_calls: usize,
     /// The turn's own prompt: tools it names are sent in full (see [`tool_menu`]).
     prompt: &'a str,
+    /// A lean bot's kwnt tools sent in full ([`lean_core_tools`]); `None` for a standard bot.
+    lean_core: Option<Vec<&'static str>>,
     /// Stream the reply as it is written (rounds without tools only).
     stream: bool,
     /// Where each call is recorded; `None` records nothing.
@@ -1745,7 +1774,7 @@ impl ApiDriver {
         caller: &Caller,
         event_tx: &mpsc::Sender<RuntimeEvent>,
     ) -> Result<(String, usize, bool), ApiError> {
-        let menu = tool_menu(session.map(|s| s.openai_tools()).unwrap_or_default(), request.prompt);
+        let menu = tool_menu_for(session.map(|s| s.openai_tools()).unwrap_or_default(), request.prompt, request.lean_core.as_deref());
         if !menu.deferred.is_empty() {
             say_where_the_rest_is(&mut messages);
         }
@@ -2076,6 +2105,11 @@ impl Driver for ApiDriver {
                 effort: effort_field,
                 max_calls: mcp.map(|c| c.max_tool_iterations).unwrap_or(1),
                 prompt: &input.prompt,
+                lean_core: input
+                    .kwant
+                    .prompt_mode
+                    .is_lean()
+                    .then(|| lean_core_tools(!input.teammates.is_empty() || input.team_context.is_some())),
                 stream: custom,
                 record: input.store.as_ref().filter(|_| !input.thread_id.is_empty()).map(|db| UsageSink {
                     db,
@@ -2433,6 +2467,7 @@ mod tests {
             effort: None,
             max_calls: 1,
             prompt: "",
+            lean_core: None,
             stream: false,
             record: None,
             turn_usage: Default::default(),
@@ -3072,6 +3107,7 @@ mod tests {
             browser_api_url: None,
             thread_id: "t1".into(),
             kwant: crate::db::models::Kwant {
+                prompt_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "k1".into(),
                 name: "Lin".into(),
@@ -3803,6 +3839,48 @@ mod tests {
         let tools = vec![fake_tool("mcp__echo__echo", "Echo", 10), fake_tool("mcp__kwnt_tools__routine_list", "List routines", 10)];
         let menu = tool_menu(tools.clone(), "hi");
         assert_eq!((menu.upfront, menu.deferred.len()), (tools, 0));
+    }
+
+    #[test]
+    fn a_lean_turn_lists_only_its_lean_core_and_finds_the_rest() {
+        // Small schemas: a standard turn would send everything in full, a lean one still defers
+        let names = [
+            "ask_user", "search_history", "memory_add", "memory_update", "delegate", "delegation_status", "browser_open",
+            "routine_create", "kwant_help", "share_file",
+        ];
+        let mut tools: Vec<Value> = names.iter().map(|n| fake_tool(&format!("mcp__kwnt_tools__{n}"), n, 0)).collect();
+        tools.push(fake_tool("mcp__github__create_issue", "Open a GitHub issue", 0));
+        assert!(tool_menu(tools.clone(), "hi").deferred.is_empty(), "standard: small enough to send whole");
+        let up = |menu: &ToolMenu| menu.upfront.iter().map(|t| tool_name(t).to_string()).collect::<Vec<_>>();
+        for (teammates, core) in [
+            (false, vec!["mcp__kwnt_tools__ask_user", "mcp__kwnt_tools__search_history"]),
+            (
+                true,
+                vec![
+                    "mcp__kwnt_tools__ask_user",
+                    "mcp__kwnt_tools__search_history",
+                    "mcp__kwnt_tools__delegate",
+                    "mcp__kwnt_tools__delegation_status",
+                ],
+            ),
+        ] {
+            let lean = lean_core_tools(teammates);
+            // A prompt naming a tool doesn't pull it up front in lean
+            let menu = tool_menu_for(tools.clone(), "hi, use `routine_create` and memory_add", Some(&lean));
+            let mut want: Vec<String> = core.iter().map(|s| s.to_string()).collect();
+            want.extend(["mcp__github__create_issue".to_string(), FIND_TOOLS.to_string(), CALL_TOOL.to_string()]);
+            assert_eq!(up(&menu), want, "teammates: {teammates}");
+            // Nothing is lost: every tool is either listed or a lookup away, and still callable by name
+            assert_eq!(menu.upfront.len() - 2 + menu.deferred.len(), tools.len());
+            assert_eq!(full_tool_name(&menu.deferred, "routine_create"), "mcp__kwnt_tools__routine_create");
+            assert!(find_tools(&menu.deferred, r#"{"query": "memory_add"}"#).contains("mcp__kwnt_tools__memory_add"));
+        }
+        assert_eq!(lean_core_tools(false), LEAN_CORE_TOOLS);
+        // No kwnt tools at all: nothing to defer, no lookup tools
+        let theirs = vec![fake_tool("mcp__github__create_issue", "Open a GitHub issue", 0)];
+        let menu = tool_menu_for(theirs, "hi", Some(&lean_core_tools(false)));
+        assert_eq!(up(&menu), ["mcp__github__create_issue"]);
+        assert!(menu.deferred.is_empty());
     }
 
     #[test]

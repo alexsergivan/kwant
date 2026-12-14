@@ -118,7 +118,8 @@ test('phones: no resize handle and no fixed width (the sheet is full width)', ()
 test('one "+" per section heading, each named for its section, no counts on the headings', () => {
   const d = doc();
   const openers = [...d.querySelectorAll('[data-new-menu-opener]')];
-  assert.deepEqual(openers.map((b) => b.getAttribute('data-new-menu-opener')), ['Bots', 'Channels']);
+  // new-look-layers 3: Pinned / Channels / Bots (home-1440), so Channels' + comes first
+  assert.deepEqual(openers.map((b) => b.getAttribute('data-new-menu-opener')), ['Channels', 'Bots']);
   for (const b of openers) {
     assert.equal(b.getAttribute('aria-haspopup'), 'menu');
     assert.equal(b.getAttribute('aria-expanded'), 'false');
@@ -186,16 +187,17 @@ test('a long space name keeps its full name in the tooltip and the accessible na
 
 // ---- design check (Mira M1, M3, M4, N1) ----
 
-test('Bots sit above Channels (IA order), both headings are h2', () => {
+test('new-look-layers 3: Channels sit above Bots (Pinned / Channels / Bots), both headings are h2, a rule before each', () => {
   const d = doc();
   const bots = d.querySelector('[data-bot-list]');
   const chans = d.querySelector('[data-chats-section="channels"]');
   assert.ok(bots && chans);
-  assert.ok(bots.compareDocumentPosition(chans) & 4, 'Channels come after Bots');
+  assert.ok(chans.compareDocumentPosition(bots) & 4, 'Bots come after Channels');
   assert.equal(chans.querySelector('h2')?.textContent, 'Channels');
+  assert.equal(bots.querySelector('h2')?.textContent, 'Bots');
+  assert.equal(d.querySelectorAll('[data-group-rule]').length, 2);
   const sheet = doc({ phone: true });
-  const b2 = sheet.querySelector('[data-bot-list]'); const c2 = sheet.querySelector('[data-chats-section="channels"]');
-  if (b2 && c2) assert.ok(b2.compareDocumentPosition(c2) & 4, 'phone sheet too');
+  assert.equal(sheet.querySelectorAll('[data-group-rule]').length, 0, 'no rules on the phone');
 });
 
 test('a team lead is named in plain words after the name, hidden from screen readers (the row name says it)', () => {

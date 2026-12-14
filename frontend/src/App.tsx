@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useFocusAfterRender } from './focusAfterRender';
 import { flushSync } from 'react-dom';
 import { recordRunWait } from './routineRow';
 import { askOrder } from './askOrder';
@@ -231,6 +232,8 @@ import { NeedsYouPill } from './components/NeedsYouPill';
 import { DevModeError, devApi, devStore, devTeamRefs } from './devMode';
 import { GitHubConnectHost, connectedToast, openGitHubConnect } from './components/GitHubConnect';
 import { HomeAssistantHost, openHomeAssistant } from './components/HomeAssistantSheet';
+import { SideToggleContext } from './components/PageHeader';
+import { RoutinesPage } from './components/RoutinesPage';
 import { PocketAppsPage, PocketGallerySheet, loadPocketSettings, usePocketSettings } from './components/PocketGallery';
 import { galleryKits, kitsTeaser } from './pocketGallery';
 import { JiraSetupHost } from './components/JiraSetup';
@@ -320,7 +323,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 
 // new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
 type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'today';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -500,10 +503,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // A connection card's button: the Connect <App> sheet to open in Apps & accounts (cleared by any other way in).
   const [connectApp, setConnectApp] = useState<{ slug: string; name?: string; initial: { picked: string[] }; seq: number } | null>(null);
   const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection, account?: string) => {
+    // new-look 4b: Routines is a page now; every "open Routines" (cards, notifications, Show me) lands there.
+    if (tab === 'routines') {
+      showPageRef.current('routines');
+      playSfx('click');
+      return;
+    }
     setAppsSection(section ? { section, seq: Date.now(), ...(account ? { account } : {}) } : null);
     setConnectApp(null);
     setClaudeSignInFocus(0);
-    if (tab !== 'routines') setRoutineFocus(null);
+    setRoutineFocus(null);
     setSettingsScope('space');
     setSpaceSettingsTab(tab);
     playSfx('click');
@@ -629,6 +638,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const changeSpaceSettingsTab = (tab: SpaceSettingsTab) => {
     setConnectApp(null);
     setSpaceSettingsTab(tab);
+    // new-look 4b: Settings › Routines closes Settings and opens the Routines page (the sidebar row's view).
+    if (tab === 'routines') showPageRef.current('routines');
   };
   const closeSpaceSettings = () => {
     setToolNoteFocus(null);
@@ -680,8 +691,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const switchLogRef = useRef(createOutageLog());
   // What fills the main pane instead of a chat: the Inbox (New or Loose ends), the Mission board
   // or Parallel Universe. The Inbox's unseen count is the sidebar badge.
-  const [page, setPage] = useState<'chat' | 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'today'>(() =>
-    initialView?.kind === 'inbox' || initialView?.kind === 'board' || initialView?.kind === 'parallel' || initialView?.kind === 'dev' || initialView?.kind === 'jar' || initialView?.kind === 'pocket'
+  const [page, setPage] = useState<'chat' | MainPage>(() =>
+    initialView && initialView.kind !== 'settings'
       ? initialView.kind
       : 'chat',
   );
@@ -694,6 +705,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (next === 'jar' && isPhoneRef.current) setPhoneTab('pinned');
     setPhoneView(isPhoneRef.current ? phoneViewForPage(next) : 'chat');
   };
+  const showPageRef = useRef(showPage);
+  showPageRef.current = showPage;
   const isPhoneRef = useRef(isPhone);
   isPhoneRef.current = isPhone;
   // kg1 pocket-gallery: the gallery sheet (from the composer's "+" or the Pocket apps page) and the page's list.
@@ -721,6 +734,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (page === 'inbox') return { id: 'inbox', path: ['Needs you'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
+    // The guide's screen id for Routines stays settings/routines (its manual pages use it).
+    if (page === 'routines') return { id: 'settings/routines', path: ['Routines'] };
     if (isChannel) {
       const ch = channels.find((c) => c.id === selectedId);
       return { id: selectedId === space.general_channel_id ? 'chat/general' : 'chat/channel', path: [ch ? `#${ch.name}` : 'Chats'] };
@@ -1462,9 +1477,29 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // over it. While folded, Show sidebar (the header's first button) opens it as a drawer over main. Picking a row, Esc
   // or a click outside closes the drawer; unfolding (closing the Panel) closes it and the sidebar docks again.
   const shellBand = useShellBand();
-  const sideFolded = !isPhone && (shellBand === 'narrow' || (shellBand === 'mid' && isVmPaneOpen && page === 'chat'));
+  const bandFolded = shellBand === 'narrow' || (shellBand === 'mid' && isVmPaneOpen && page === 'chat');
+  // new-look-layers 3: the sidebar header's Hide sidebar folds it at any width too, remembered on this device.
+  // Show sidebar then docks it again where the width allows it, and opens the drawer where it doesn't.
+  const [sideHidden, setSideHidden] = useState(() => {
+    try {
+      return localStorage.getItem('kwant:sidebar-hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const saveSideHidden = (v: boolean) => {
+    setSideHidden(v);
+    try {
+      if (v) localStorage.setItem('kwant:sidebar-hidden', '1');
+      else localStorage.removeItem('kwant:sidebar-hidden');
+    } catch {
+      /* private mode: this session only */
+    }
+  };
+  const sideFolded = !isPhone && (bandFolded || sideHidden);
   const [sideDrawer, setSideDrawer] = useState(false);
   const sideToggleRef = useRef<HTMLButtonElement>(null);
+  const focusSideToggle = useFocusAfterRender();
   const sideDrawerId = 'kw-side-drawer';
   useEffect(() => {
     if (!sideFolded) setSideDrawer(false);
@@ -1511,12 +1546,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       title="Show sidebar"
       aria-expanded={sideDrawer}
       aria-controls={sideDrawer ? sideDrawerId : undefined}
-      onClick={() => setSideDrawer((v) => !v)}
+      onClick={() => (sideHidden && !bandFolded ? saveSideHidden(false) : setSideDrawer((v) => !v))}
       className="shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06] aria-expanded:text-zinc-100 aria-expanded:bg-ink/[0.06] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
     >
       <PanelLeft size={16} aria-hidden="true" />
     </button>
   ) : null;
+  /** new-look-layers 3: Hide sidebar. The drawer closes and focus goes back to Show sidebar; docked, it folds. */
+  const hideSidebar = () => {
+    if (sideDrawer) {
+      setSideDrawer(false);
+      sideToggleRef.current?.focus();
+      return;
+    }
+    saveSideHidden(true);
+    // Show sidebar appears in the header once the fold renders; focus follows so the keyboard isn't left on <body>.
+    focusSideToggle(() => sideToggleRef.current);
+  };
   const [paneClosing, setPaneClosing] = useState(false);
   const markPaneTouched = useCallback(() => setPaneTouched(true), []);
   // Set by autoOpenPane just before it opens the panel; the open effect below reads it to mark `bot`
@@ -3810,6 +3856,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           avatar_sprite: k.avatar_sprite,
           preferred_model: value,
           ...(profile_id !== undefined ? { profile_id } : {}),
+          // Back as it is, so a model change never turns Short prompt off.
+          ...(k.prompt_mode ? { prompt_mode: k.prompt_mode } : {}),
         }),
       });
       if (!res.ok) {
@@ -3841,6 +3889,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           ...(agentData.profile_failover !== undefined ? { profile_failover: agentData.profile_failover } : {}),
           ...(agentData.covers?.length ? { covers: agentData.covers } : {}),
           ...(agentData.avoids?.length ? { avoids: agentData.avoids } : {}),
+          ...(agentData.prompt_mode ? { prompt_mode: agentData.prompt_mode } : {}),
         }),
       });
 
@@ -4210,6 +4259,35 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const currentChannel = isChannel ? channels.find((c) => c.id === selectedId) : null;
   const currentKwant = !isChannel ? kwants.find((k) => k.id === selectedId) : null;
+  // new-look-layers 3 (#2064): an open channel is read. POST /api/channels/:id/read up to the newest message on screen
+  // (so a reply landing meanwhile stays unread), again as messages arrive; the sidebar count takes the answer's `unread`.
+  // Only on a server that sends `unread` (older ones have no route), and never on a phone's list view.
+  const readChannelId = page === 'chat' && currentChannel && currentChannel.unread !== undefined ? currentChannel.id : null;
+  const newestMessageId = messages.length ? messages[messages.length - 1]?.id ?? null : null;
+  // qa-3 F2: only once this channel's own list has landed (never the last chat's, never on a failed load), so the
+  // first POST already carries message_id; `{}` is left for a channel that loaded empty.
+  const readReady = readChannelId !== null && messagesLoadedFor === readChannelId && !messagesError;
+  useEffect(() => {
+    if (!readChannelId || !readReady) return;
+    let live = true;
+    const post = (body: object) =>
+      fetch(`/api/channels/${encodeURIComponent(readChannelId)}/read`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    void (async () => {
+      try {
+        let res = await post(newestMessageId ? { message_id: newestMessageId } : {});
+        // The list on screen is still the last chat's, or the newest is a reply not saved yet: read up to the latest.
+        if (res.status === 404 && newestMessageId) res = await post({});
+        if (!res.ok || !live) return;
+        const d = (await res.json()) as { unread?: unknown };
+        if (typeof d.unread === 'number') setChannels((prev) => prev.map((c) => (c.id === readChannelId ? { ...c, unread: d.unread as number } : c)));
+      } catch {
+        /* offline: the next open tries again */
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [readChannelId, readReady, newestMessageId]);
   // Approvals belong in the asking bot's chat, or a channel it's in.
   const openChat: OpenChat | null = isChannel
     ? currentChannel
@@ -5224,6 +5302,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const sidebar = (section: 'all' | 'chats' | 'bots', tab?: { top?: React.ReactNode; body?: React.ReactNode }, drawer = false) => (
     <Sidebar
       drawer={drawer}
+      onHideSidebar={isPhone ? undefined : hideSidebar}
       drawerId={drawer ? sideDrawerId : undefined}
       phoneTop={isPhone ? tab?.top : undefined}
       phoneBody={isPhone ? tab?.body : undefined}
@@ -5328,6 +5407,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           : undefined
       }
       pocketAppsActive={page === 'pocket'}
+      routinesActive={page === 'routines' && !spaceSettingsTab}
       onOpenPocketApps={() => {
         showPage('pocket');
         playSfx('click');
@@ -5490,6 +5570,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   const away = (
     <InboxNew
+      titled
       onOpen={openAwayItem}
       onCounts={setAwayCount}
       extraNeeds={stripsWaiting}
@@ -5930,7 +6011,24 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings(lifeApi.ready ? 'life' : 'general')} />;
-  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const routinesPage = (
+    <RoutinesPage
+      key={space.id}
+      kwants={kwants}
+      channels={channels}
+      focus={routineFocus}
+      space={space}
+      phone={isPhone}
+      onBack={backToList}
+      onOpenSettings={() => {
+        setSettingsFocusRow('automation-discovery');
+        openAppSettings(appSettingsPageForRow('automation-discovery'));
+      }}
+      onOpenRunResult={openRunResult}
+      onOpenRunCard={openRunCard}
+    />
+  );
+  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'routines' ? routinesPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
@@ -5949,6 +6047,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // new-look-layers 1a: a chat brings its own sheet (ChatView); any other view gets the page sheet below.
   const chatShown = mainPane === chat;
+  // new-look-layers 5: the pages whose PageHeader holds Show sidebar in its lead slot.
+  const titledPage = mainPane === routinesPage || mainPane === missionsPage || mainPane === devDeskPage || mainPane === jarPage || mainPane === inbox;
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
     { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
@@ -6107,9 +6207,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               ) : (
                 <>
                   <div className="relative flex-1 min-h-0 flex">
-                    {/* 1b: a page's Show sidebar sits in its own 40 px strip, so it never covers the page's title */}
-                    {sideToggle && <div className="shrink-0 w-10 flex justify-end pt-3">{sideToggle}</div>}
-                    {mainPane}
+                    {/* new-look-layers 5: a page with a PageHeader puts Show sidebar first in its title row; only the
+                        pages without one (Pocket apps, Parallel, setup) keep 1b's 40 px strip. */}
+                    {sideToggle && !titledPage && <div className="shrink-0 w-10 flex justify-end pt-3">{sideToggle}</div>}
+                    <SideToggleContext.Provider value={titledPage ? sideToggle : null}>{mainPane}</SideToggleContext.Provider>
                   </div>
                   {pageStatusBar}
                 </>

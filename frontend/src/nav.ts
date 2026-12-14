@@ -79,6 +79,7 @@ export type SpaceView =
   | { kind: 'dev' }
   | { kind: 'jar' }
   | { kind: 'pocket' }
+  | { kind: 'routines' }
   | { kind: 'settings'; scope: 'space'; tab: SpaceSettingsTab; section?: AppsSection }
   | { kind: 'settings'; scope: 'app'; page?: AppSettingsPage };
 
@@ -97,6 +98,8 @@ export function viewSegment(v: SpaceView): string {
       return 'jar';
     case 'pocket':
       return 'pocket';
+    case 'routines':
+      return 'routines';
     case 'settings':
       if (v.scope === 'space') return `settings/${v.tab}`;
       return v.page && v.page !== 'general' ? `settings/app/${v.page}` : 'settings/app';
@@ -109,7 +112,6 @@ const LEGACY: Record<string, SpaceView> = {
   'while-you-were-away': { kind: 'inbox', tab: 'new' },
   'loose-ends': { kind: 'inbox', tab: 'loose' },
   connections: { kind: 'settings', scope: 'space', tab: 'apps', section: 'advanced' },
-  routines: { kind: 'settings', scope: 'space', tab: 'routines' },
   'mission-board': { kind: 'board' },
   missions: { kind: 'board' },
   'parallel-universe': { kind: 'parallel' },
@@ -145,6 +147,9 @@ export function parseView(segment: string): { view: SpaceView; legacy: boolean }
   if (head === 'dev' && !sub) return { view: { kind: 'dev' }, legacy: false };
   if (head === 'jar' && !sub) return { view: { kind: 'jar' }, legacy: false };
   if (head === 'pocket' && !sub) return { view: { kind: 'pocket' }, legacy: false };
+  // new-look 4b: Routines is a page; Settings › Routines (settings/routines) lands on it and the address follows.
+  if (head === 'routines' && !sub) return { view: { kind: 'routines' }, legacy: false };
+  if (head === 'settings' && sub === 'routines') return { view: { kind: 'routines' }, legacy: true };
   if (head === 'settings') {
     if (!sub) return { view: { kind: 'settings', scope: 'space', tab: 'general' }, legacy: true };
     if (sub === 'app' || sub === 'all') return { view: { kind: 'settings', scope: 'app', page: 'general' }, legacy: sub !== 'app' };
