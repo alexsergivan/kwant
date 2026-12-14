@@ -408,7 +408,8 @@ impl Database {
 
     /// 22i: a reply of `kwant_id` finished in this chat, so its failed items there are over: a
     /// failed hand-off in this thread, a failed run of its routine that posts here (this thread, or
-    /// with no thread its channel's main chat or its direct chat). Records each
+    /// with no thread its channel's main chat or its direct chat, for a routine with no live thread
+    /// of its own: direct-chat-close-own-run). Records each
     /// in `attention_closed` and returns them as `(kind, id)`.
     pub async fn close_failed_in_chat(
         &self,
@@ -440,11 +441,14 @@ impl Database {
             .await?;
             found.extend(ids.into_iter().map(|id| ("routine_run".to_string(), id)));
         } else {
-            // A routine posts in its channel's main chat, or its bot's direct chat when it has none
+            // A routine posts in its channel's main chat, or its bot's direct chat when it has none,
+            // unless it posts in one of its bot's threads (direct-chat-close-own-run; while that
+            // thread exists, as ROUTINE_RUNS_ENDED says)
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT r.id FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id
                  WHERE rt.kwant_id = ?1 AND r.status IN ('error', 'incomplete', 'needs_you')
                    AND ((?2 IS NOT NULL AND rt.channel_id = ?2) OR (?2 IS NULL AND rt.channel_id IS NULL AND ?3 = ?1))
+                   AND NOT EXISTS (SELECT 1 FROM threads th WHERE th.id = rt.thread_id)
                    AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'routine_run' AND x.ref_id = r.id)",
             )
             .bind(kwant_id)
