@@ -376,3 +376,9 @@ test('css: the page root is .wsh, never guest.css .wl (Santa\'s wish list: margi
   for (const f of ['app.ts', 'host.ts']) assert.doesNotMatch(readFileSync(new URL(`../guest/src/wishlist/${f}`, import.meta.url), 'utf8'), /class: 'g wl\b/, f);
   assert.doesNotMatch(readFileSync(new URL('../guest/src/wishlist/wish.css', import.meta.url), 'utf8'), /\.wl[ ,{]/);
 });
+
+test('css: the guest item title is 16/22/600 and beats guest.css .g h2 (22/29/700) by specificity', () => {
+  const css = readFileSync(new URL('../guest/src/wishlist/wish.css', import.meta.url), 'utf8');
+  assert.match(css, /\n\.wsh \.wl-title \{ font-size: 16px; line-height: 22px; font-weight: 600;/);
+  assert.doesNotMatch(css, /\n\.wl-title \{/, 'a bare .wl-title loses to .g h2 on the guest page');
+});

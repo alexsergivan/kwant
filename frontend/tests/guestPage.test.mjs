@@ -1074,7 +1074,8 @@ test('built: phone files at most 81 KB gzipped (JS + CSS + HTML + font); the big
   console.log(`guest bundle: phone ${phone} B gzipped (all phone files ${all}; kit chunks with their own CSS ${lazy.map((f, i) => `${f} ${kitGz[i]}`).join(', ')}), big screen ${screen} B gzipped, host remote ${remote} B gzipped, total ${all + screen + remote}\n  ${rows.join('\n  ')}`);
   assert.ok(lazy.length >= 1, 'the entry lazily imports the kit chunks');
   // F4 (wishlist): 80 KB -> 81 KB. The base had 28 B left and each kit's lazy route costs ~50 B in the entry (its chunk and
-  // CSS names in the preload map); the wishlist chunk itself (~9 KB with its CSS) is well under the largest kit. Ada decides.
+  // CSS names in the preload map); the wishlist chunk itself (~9 KB with its CSS) is well under the largest kit.
+  // Ada, Dec 14: raised to 81 KB. The next overshoot shrinks the entry's preload map instead of raising this again.
   assert.ok(phone <= 81 * 1024, `guest page is ${phone} B gzipped, budget 82944`);
   assert.ok(screen > 0 && screen <= 40 * 1024, `big screen chunk is ${screen} B gzipped, budget 40960`);
   assert.ok(remote > 0 && remote <= 40 * 1024, `host remote chunk is ${remote} B gzipped, budget 40960`);

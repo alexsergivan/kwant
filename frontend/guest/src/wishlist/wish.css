@@ -75,8 +75,8 @@
 .wl-tile .wl-gift { width: 26px; height: 26px; }
 .wl-item.taken .wl-tile { opacity: 0.5; }
 .wl-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.wl-title { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--zinc-50); overflow-wrap: break-word; }
-.wl-item.taken .wl-title { color: var(--zinc-300); }
+.wsh .wl-title { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--zinc-50); overflow-wrap: break-word; }
+.wsh .wl-item.taken .wl-title { color: var(--zinc-300); }
 .wl-price, .wl-sub2 { font-size: 14px; line-height: 20px; color: var(--zinc-300); overflow-wrap: break-word; }
 .wl-item.taken .wl-price { color: var(--zinc-400); }
 .wl-link { font-size: 14px; line-height: 20px; color: var(--sky-200); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; align-self: flex-start; padding: 12px 0; margin: -12px 0; }
