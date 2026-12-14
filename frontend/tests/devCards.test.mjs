@@ -295,11 +295,11 @@ test('backup case 5: destructive or migration with no fresh backup replaces Allo
   for (const [ap, text] of [[fx.FLOOR_DESTRUCTIVE, ' The last one is 3 h old.'], [fx.FLOOR_MIGRATION, ' The last one is 41 min old.']]) {
     const v = viewOf(ap);
     assert.equal(v.case, 'blocked');
-    assert.equal(v.tone, 'bad');
+    assert.equal(v.tone, 'warn', 'amber: nothing blocks any more (Mira, #2150)');
     assert.equal(v.main, 'backup');
     assert.equal(v.lead, 'No fresh backup.');
     assert.equal(v.text, text);
-    assert.equal(v.note, 'A backup is suggested, not required.');
+    assert.equal(v.note, '', 'the subline says it already');
     assert.equal(v.skip, true, '0.12.14: a backup never blocks Allow');
   }
   const never = m.floorView({ ...floorOf(fx.FLOOR_DESTRUCTIVE), backup: { state: 'none', age_s: null, bytes: null, path: null, error: null } }, { phase: 'idle', taken: null, error: null, armedAt: null }, NOW);
@@ -390,7 +390,8 @@ test('style v2 §8: hazard tape frame, PRODUCTION FLOOR eyebrow with an LED, $ c
   const led = (ap) => html(m.ModernApprovalCard, { approval: ap, onResolve() {} }).match(/data-s="(\w+)" data-backup-led/)?.[1];
   assert.equal(led(fx.FLOOR_DEPLOY_FRESH), 'ok');
   assert.equal(led(fx.FLOOR_DEPLOY_OLD), 'warn');
-  assert.equal(led(fx.FLOOR_MIGRATION), 'bad');
+  assert.equal(led(fx.FLOOR_MIGRATION), 'warn', 'no fresh backup is amber now: it never blocks (#2150)');
+  assert.equal(led(fx.FLOOR_FAILED), 'bad', 'a failed backup stays red');
   assert.equal(m.floorLed('info', 'taking'), 'run');
   assert.equal(m.floorLed('neutral', 'no_data'), 'off');
 });
@@ -772,7 +773,8 @@ test('0.12.14: Allow without a backup on every card that asks for one, in no_com
   assert.equal(g.case, 'no_command');
   assert.equal(g.main, 'set_command');
   assert.equal(g.skip, true);
-  assert.equal(g.note, 'A backup is suggested, not required.');
+  assert.equal(g.note, '');
+  assert.equal(g.tone, 'warn');
   const old = viewOf(fx.FLOOR_GUESS_OLD);
   assert.equal(old.case, 'blocked');
   assert.equal(old.main, 'backup');
@@ -1008,7 +1010,7 @@ test('0.12.14: Always allow names the bot, the kind and the space, and only show
   const out = html(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive'), onResolve() {} });
   assert.match(out, /data-floor-always=/);
   assert.match(out, /aria-label="Always allow Lin to delete data in song-studio"/);
-  assert.match(out, /Always allow Lin to delete data in song-studio, also without a backup\. You can take it back in the bot’s settings\./);
+  assert.match(out, /Always allow Lin to delete data in song-studio, even without a backup\. You can take it back in the bot’s settings\./);
   const fresh = html(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DEPLOY_FRESH, 'deploy'), onResolve() {} });
   assert.match(fresh, /Always allow Pixel to deploy in song-studio\. You can take it back/, 'a fresh backup: no "without a backup"');
   assert.equal(m.floorAlwaysLine({ ...floorOf(fx.FLOOR_MIGRATION), space_name: null }, 'Vega'), 'Always allow Vega to deploy database changes in this space');
@@ -1016,16 +1018,43 @@ test('0.12.14: Always allow names the bot, the kind and the space, and only show
   assert.equal(m.parseProdFloor(withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive').details).space_name, 'song-studio');
 });
 
-test('0.12.14: Always allow answers always_allow, with without_backup only while no backup is fresh', async () => {
+test('0.12.14: Always allow with no fresh backup goes through one confirm; with a fresh one it is one tap', async () => {
   const calls = [];
   const host = await mount(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive'), onResolve: (...a) => calls.push(a), onLoadBackup: async () => null });
+  const opener = host.querySelector('[data-floor-always]');
+  await click(opener);
+  assert.deepEqual(calls, [], 'never one tap without a backup (Mira, #2150 fix 1)');
+  const box = host.querySelector('[data-floor-skip]');
+  assert.match(box.textContent, /Always allow Lin to delete data in song-studio, even without a backup\?/);
+  assert.match(box.textContent, /if one of these goes wrong\. You can take it back in the bot’s settings\./);
+  assert.ok(document.activeElement === host.querySelector('[data-floor-skip-cancel]'), 'focus on Cancel');
+  assert.ok(!host.querySelector('[data-floor-always]'), 'the button hides while the confirm is open');
+  assert.ok(!host.querySelector('[data-floor-always-line]'), 'and so does its line (fix 3)');
+  host.querySelector('[data-floor-skip-cancel]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle();
+  assert.ok(document.activeElement === host.querySelector('[data-floor-always]'), 'Escape gives focus back to Always allow');
   await click(host.querySelector('[data-floor-always]'));
+  const go = host.querySelector('[data-floor-skip-allow]');
+  assert.equal(go.dataset.floorSkipAllow, 'always');
+  assert.equal(go.textContent.trim(), 'Always allow');
+  await click(go);
   assert.deepEqual(calls, [[fx.FLOOR_DESTRUCTIVE.id, 'always_allow', { withoutBackup: true }]]);
+  // Allow without a backup's own confirm still answers Allow once.
+  const once = [];
+  const host3 = await mount(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive'), onResolve: (...a) => once.push(a), onLoadBackup: async () => null });
+  await click(host3.querySelector('[data-floor-skip-open]'));
+  assert.ok(!host3.querySelector('[data-floor-always]'));
+  await click(host3.querySelector('[data-floor-skip-allow]'));
+  assert.deepEqual(once, [[fx.FLOOR_DESTRUCTIVE.id, 'allow_once', { withoutBackup: true }]]);
   const calls2 = [];
   const host2 = await mount(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DEPLOY_FRESH, 'deploy'), onResolve: (...a) => calls2.push(a), onLoadBackup: async () => null });
   await click(host2.querySelector('[data-floor-always]'));
   assert.deepEqual(calls2, [[fx.FLOOR_DEPLOY_FRESH.id, 'always_allow', undefined]]);
-  // The confirm for Allow without a backup hides Always allow, so one action is on offer at a time.
-  await click(host.querySelector('[data-floor-skip-open]'));
-  assert.ok(!host.querySelector('[data-floor-always]'));
+});
+
+test('0.12.14: no empty note on a floor card (Mira, #2150 fix 4)', () => {
+  for (const ap of [fx.FLOOR_DESTRUCTIVE, fx.FLOOR_NO_COMMAND, fx.FLOOR_DEPLOY_FRESH]) {
+    const out = html(m.ModernApprovalCard, { approval: ap, onResolve() {} });
+    assert.doesNotMatch(out, /<p class="text-meta text-zinc-400[^"]*"><\/p>/, ap.id);
+  }
 });

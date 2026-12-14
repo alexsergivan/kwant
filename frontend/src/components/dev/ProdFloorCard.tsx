@@ -119,10 +119,12 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   const cmdRef = useRef<HTMLInputElement>(null);
   const skipRef = useRef<HTMLButtonElement>(null);
   const skipOpenerRef = useRef<HTMLButtonElement>(null);
+  const alwaysOpenerRef = useRef<HTMLButtonElement>(null);
 
   // 22f: the inline backup command (no_command) and the one-step confirm for Allow without a backup.
   const [cmd, setCmd] = useState<{ open: boolean; value: string; saving: boolean; error: string | null }>({ open: false, value: '', saving: false, error: null });
-  const [skip, setSkip] = useState<{ open: boolean }>({ open: false });
+  // `for`: which answer the confirm leads to, Allow once or (no fresh backup) Always allow (Mira, #2150 fix 1).
+  const [skip, setSkip] = useState<{ open: boolean; for: 'once' | 'always' }>({ open: false, for: 'once' });
   /** The command was just saved from this card: the row says so until the backup starts. */
   const [justSaved, setJustSaved] = useState(false);
 
@@ -200,7 +202,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
 
   const openCommand = () => {
     if (off) return;
-    setSkip({ open: false });
+    setSkip({ open: false, for: 'once' });
     setCmd((c) => ({ ...c, open: true, error: null }));
     focusAfterRender(() => cmdRef.current);
   };
@@ -234,27 +236,32 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
     focusAfterRender(() => mainRef.current);
   };
 
-  const openSkip = () => {
+  const openSkip = (kind: 'once' | 'always' = 'once') => {
     if (off) return;
     setCmd((c) => ({ ...c, open: false, error: null }));
-    setSkip({ open: true });
+    setSkip({ open: true, for: kind });
     focusAfterRender(() => skipRef.current);
   };
   const closeSkip = () => {
-    setSkip({ open: false });
-    focusAfterRender(() => skipOpenerRef.current ?? mainRef.current);
+    const back = skip.for === 'always' ? alwaysOpenerRef : skipOpenerRef;
+    setSkip({ open: false, for: 'once' });
+    focusAfterRender(() => back.current ?? mainRef.current);
   };
   const allowWithoutBackup = () => {
     if (off || !view.skip) return;
-    onResolve(id, 'allow_once', { withoutBackup: true });
+    if (skip.for === 'always') onResolve(id, 'always_allow', { withoutBackup: true });
+    else onResolve(id, 'allow_once', { withoutBackup: true });
   };
   // Always allow: this bot, this space, this kind of step, from now on. While no backup is fresh it also says
   // "without a backup" (the server refuses it otherwise), since later steps of this kind won't wait for one either.
   const alwaysLine = floorAlwaysLine(floor, bot ?? 'this bot');
   const offerAlways = always && !(view.main === 'set_command' && cmd.open);
+  // With no fresh backup it goes through the same confirm as Allow without a backup (two taps, never one);
+  // with a fresh backup it is one tap, as on the other cards.
   const alwaysAllow = () => {
     if (off || !allowReady(ui, Date.now())) return;
-    onResolve(id, 'always_allow', view.skip ? { withoutBackup: true } : undefined);
+    if (view.skip) openSkip('always');
+    else onResolve(id, 'always_allow');
   };
   const showSkip = view.skip && skip.open;
   const showCmd = view.main === 'set_command' && cmd.open;
@@ -390,34 +397,38 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
           }}
           className="mb-3 rounded-lg border border-warn/35 bg-warn/[.07] p-3"
         >
-          <p id={`${skipId}-h`} className="text-meta font-semibold text-zinc-100">
-            Allow without a backup?
+          <p id={`${skipId}-h`} className="text-meta font-semibold text-zinc-100 [overflow-wrap:anywhere]">
+            {skip.for === 'always' ? `${alwaysLine}, even without a backup?` : 'Allow without a backup?'}
           </p>
-          <p className="mt-0.5 text-meta leading-snug text-zinc-300">A backup is suggested, not required. Without one there is no copy to go back to if this goes wrong.</p>
+          <p className="mt-0.5 text-meta leading-snug text-zinc-300">
+            {skip.for === 'always'
+              ? 'Without a backup there is no copy to go back to if one of these goes wrong. You can take it back in the bot’s settings.'
+              : 'A backup is suggested, not required. Without one there is no copy to go back to if this goes wrong.'}
+          </p>
           <div className="mt-2 flex flex-wrap justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
             {/* Focus lands on Cancel, so a second Enter on the opener never allows by accident. */}
             <button ref={skipRef} type="button" data-floor-skip-cancel onClick={closeSkip} className={QUIET}>
               Cancel
             </button>
-            <button type="button" data-floor-skip-allow aria-disabled={off || undefined} onClick={allowWithoutBackup} className={AMBER}>
+            <button type="button" data-floor-skip-allow={skip.for} aria-disabled={off || undefined} onClick={allowWithoutBackup} className={AMBER}>
               <Check size={14} aria-hidden="true" />
-              Allow without a backup
+              {skip.for === 'always' ? 'Always allow' : 'Allow without a backup'}
             </button>
           </div>
         </div>
       )}
 
-      {offerAlways && (
+      {offerAlways && !skip.open && (
         // What Always allow covers, said out loud (a phone has no hover for the title), as on the other cards.
         <p data-floor-always-line className="mb-2 text-meta leading-snug text-zinc-400 [overflow-wrap:anywhere]">
           {alwaysLine}
-          {view.skip ? ', also without a backup.' : '.'} You can take it back in the bot’s settings.
+          {view.skip ? ', even without a backup.' : '.'} You can take it back in the bot’s settings.
         </p>
       )}
 
       {/* With Allow without a backup there are three buttons: the note gets its own line so Deny never wraps alone. */}
       <div data-approval-actions className={`flex flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-stretch ${view.skip ? 'justify-end' : ''}`}>
-        {!showSkip && <p className={`text-meta text-zinc-400 ${view.skip ? 'basis-full' : 'sm:mr-auto'}`}>{view.note}</p>}
+        {!showSkip && view.note && <p className={`text-meta text-zinc-400 ${view.skip ? 'basis-full' : 'sm:mr-auto'}`}>{view.note}</p>}
         {main && !showCmd && (
           // One element for Back up first, Allow and Try again, so the button changes in place and keeps focus.
           // aria-disabled, never disabled: disabling the focused button sends focus to <body> (B2). The handlers
@@ -451,13 +462,14 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
           </button>
         )}
         {view.skip && !skip.open && (
-          <button ref={skipOpenerRef} type="button" data-floor-skip-open aria-disabled={off || undefined} onClick={openSkip} className={PLAIN}>
+          <button ref={skipOpenerRef} type="button" data-floor-skip-open aria-disabled={off || undefined} onClick={() => openSkip('once')} className={PLAIN}>
             Allow without a backup
           </button>
         )}
         {offerAlways && !skip.open && (
           <button
             type="button"
+            ref={alwaysOpenerRef}
             data-floor-always
             aria-disabled={off || undefined}
             aria-label={alwaysLine}

@@ -231,7 +231,8 @@ export const canSkipBackup = (floor: ProdFloor) => floor.needs_backup;
 function floorViewOf(floor: ProdFloor, ui: FloorUi, now: number, mountedAt: number): FloorView {
   const b: FloorBackup = ui.live?.backup ?? floor.backup;
   if (ui.live) mountedAt = ui.live.at;
-  const blockedNote = 'A backup is suggested, not required.';
+  // The subline already says a backup is suggested (Mira, #2150 fix 4): no note to repeat it.
+  const blockedNote = '';
   const plainNote = '';
   const note = floor.needs_backup ? blockedNote : plainNote;
   const skip = false;
@@ -255,7 +256,7 @@ function floorViewOf(floor: ProdFloor, ui: FloorUi, now: number, mountedAt: numb
     return { case: 'no_data', tone: 'neutral', lead: '', text: 'Nothing to back up: this site has no database or uploads.', file: null, main: 'allow', secondaryBackup: false, skip, busy: false, note: plainNote };
   }
   if (b.state === 'no_command' && floor.needs_backup) {
-    return { case: 'no_command', tone: 'bad', lead: 'No backup command.', text: ' Set one here to back up first, or allow it without one.', file: null, main: 'set_command', secondaryBackup: false, skip, busy: false, note: blockedNote };
+    return { case: 'no_command', tone: 'warn', lead: 'No backup command.', text: ' Set one here to back up first, or allow it without one.', file: null, main: 'set_command', secondaryBackup: false, skip, busy: false, note: blockedNote };
   }
   const liveAge = b.age_s === null ? null : b.age_s + Math.max(0, now - mountedAt) / 1000;
   const fresh = (b.state === 'fresh' || b.state === 'old') && liveAge !== null && liveAge <= FRESH_S;
@@ -264,7 +265,7 @@ function floorViewOf(floor: ProdFloor, ui: FloorUi, now: number, mountedAt: numb
   }
   const never = liveAge === null || b.state === 'none' || b.state === 'no_command';
   if (floor.needs_backup) {
-    return { case: 'blocked', tone: 'bad', lead: never ? 'No backup yet.' : 'No fresh backup.', text: never ? '' : ` The last one is ${age(liveAge!)} old.`, file: null, main: 'backup', secondaryBackup: false, skip, busy: false, note: blockedNote };
+    return { case: 'blocked', tone: 'warn', lead: never ? 'No backup yet.' : 'No fresh backup.', text: never ? '' : ` The last one is ${age(liveAge!)} old.`, file: null, main: 'backup', secondaryBackup: false, skip, busy: false, note: blockedNote };
   }
   return {
     case: 'old_plain',
