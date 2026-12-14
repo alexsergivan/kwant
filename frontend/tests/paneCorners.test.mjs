@@ -19,6 +19,7 @@ test('pane-corners: the sidebar and the Panel mask their corner wedges with the 
   assert.match(r, /box-shadow: 0 0 0 calc\(var\(--kw-shell-radius\) \+ 2px\) var\(--kw-shell-canvas\);/);
   assert.match(r, /clip-path: inset\(0\);/, 'the mask never reaches the gap, so the resize handles still show');
   assert.match(r, /pointer-events: none;/);
+  assert.match(css, /\[data-theme="dark"\] \.kw-pane-side::after,\n\[data-theme="dark"\] \.kw-pane::after \{\n  box-shadow: 0 0 0 1px rgb\(var\(--kw-hairline-rgb\) \/ 0\.06\), 0 0 0 calc\(var\(--kw-shell-radius\) \+ 2px\) var\(--kw-shell-canvas\);/, 'dark keeps the 1 px shell ring under the mask');
   // the handles sit out in the gap and menus open inside the panes, so the panes themselves must not clip
   assert.doesNotMatch(rule(css, '.kw-pane-side'), /overflow/);
   assert.doesNotMatch(css, /\.kw-pane(-side)?\s*\{[^}]*overflow\s*:/);
