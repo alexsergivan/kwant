@@ -7,7 +7,9 @@
 /* style-v2 §4: the row itself is .dv-statusline (tokens). Phone: px-3, 44 px action. The LED's ping is
    .dv-led[data-ping] (one 200 ms ring when a check lands), static under reduced motion. */
 @media (max-width: 639px) {
-  .kw-dv-statusline { padding-left: 4px; padding-right: 12px; } /* new-look-layers 5 (design-5): words on the 20 px edge */
+  /* new-look-layers 5 (design-5 R2-1): words, and whatever wraps, on the 20 px edge; the dot hangs in the gutter. */
+  .kw-dv-statusline { padding-left: 20px; padding-right: 12px; }
+  .kw-dv-statusline .txt > .dv-led { margin-left: -16px; }
   .kw-dv-statusline .act { min-height: 44px; padding: 0 12px; }
   .kw-dv-statusline .checked { margin-left: 0; }
   /* new-look-devdesk M1b: with nothing to act on, the row is one line: the repo ellipsizes, Checked

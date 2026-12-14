@@ -93,3 +93,10 @@ test('design-5 fixes: phone Back on its own row, Needs you line on the sheet edg
     assert.match(read(f), /max-sm:!px-0 \$\{buttonClass\(\{ variant: 'quiet', edge: true \}\)\}/, f);
   }
 });
+
+test('design-5 R2-1: phone Dev desk status line keeps words and wraps on the 20 px edge, dot in the gutter', () => {
+  const css = read('src/styles/devStatus.css');
+  const phone = css.slice(css.indexOf('@media (max-width: 639px)'));
+  assert.match(phone, /\.kw-dv-statusline \{ padding-left: 20px; padding-right: 12px; \}/);
+  assert.match(phone, /\.kw-dv-statusline \.txt > \.dv-led \{ margin-left: -16px; \}/);
+});
