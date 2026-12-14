@@ -91,7 +91,9 @@ const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwa
 const RULED_OUTAGE = /\bkwant is starting it again by itself\b|\bkwant restarted it\b/g;
 // kwant Life Today (Mira's autonomy/kwant-life/design/design.md, Dec 14, calls 17 and 20): the composer and the empty
 // state name kwant as the place things stay, true for self-hosted and kwant Cloud alike.
-const RULED_LIFE = /\bTell kwant what’s coming\b|\bTell kwant\b|\bEverything stays in your kwant\b/g;
+// kwant Life Settings (F3): Mira's 09-settings-life mockups and Lumi's kwant-cloud 06-calendar-help mockups name kwant as
+// the program that looks, prepares and keeps the calendar link, in these headings and sentences.
+const RULED_LIFE = /\bTell kwant what’s coming\b|\bTell kwant\b|\bEverything stays in your kwant\b|\bRuns in your kwant\b|\bWhere kwant looks\b|\bWhat kwant prepares\b|\bWhat kwant may do alone\b|\bWhat you tell kwant\b|\bkwant looks ahead and prepares things\b|\bTell kwant the date\b|\blets kwant read it\b|\bpaste it (?:only )?into kwant\b|\bkwant keeps it locked away\b|\bkwant only reads it\b/g;
 
 export function findBareWording() {
   const hits = [];
