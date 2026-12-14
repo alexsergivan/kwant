@@ -204,8 +204,8 @@ export interface FloorView {
   main: 'allow' | 'backup' | 'retry' | 'set_command';
   /** A secondary Back up first beside Allow (plain deploy, old backup). */
   secondaryBackup: boolean;
-  /** 22f: a secondary "Allow without a backup" (behind one confirm): only when kwant guessed the database
-   * change, never for a known one or a destructive command. */
+  /** A secondary "Allow without a backup" (behind one confirm): on every card while a backup is missing, failed or
+   * has no command (0.12.14: a backup is suggested, never required). */
   skip: boolean;
   /** Every button waits (taking). */
   busy: boolean;
@@ -219,20 +219,20 @@ export interface FloorView {
  */
 export function floorView(floor: ProdFloor, ui: FloorUi, now: number, mountedAt: number = now): FloorView {
   const view = floorViewOf(floor, ui, now, mountedAt);
-  // Allow without a backup: a person's override of kwant's guess, offered wherever a backup is still missing.
+  // Allow without a backup: offered wherever a backup is still missing, failed or has no command to run.
   const skip = canSkipBackup(floor) && (view.case === 'no_command' || view.case === 'blocked' || view.case === 'failed');
-  return skip ? { ...view, skip, note: 'Or allow it if this deploy doesn’t touch the database.' } : view;
+  return skip ? { ...view, skip } : view;
 }
 
-/** True when this floor card may be allowed without a backup (22f): a deploy kwant only guessed changes the
- * database. The server checks the same rule at answer time. */
-export const canSkipBackup = (floor: ProdFloor) => floor.kind === 'deploy_migration' && floor.migration === 'guess';
+/** True when this floor card may be allowed without a backup: every card that asks for one (0.12.14, Oleks: "backup
+ * should not block it"). The server takes `without_backup` on every floor card and records it. */
+export const canSkipBackup = (floor: ProdFloor) => floor.needs_backup;
 
 function floorViewOf(floor: ProdFloor, ui: FloorUi, now: number, mountedAt: number): FloorView {
   const b: FloorBackup = ui.live?.backup ?? floor.backup;
   if (ui.live) mountedAt = ui.live.at;
-  const blockedNote = 'Nothing runs without a fresh backup.';
-  const plainNote = 'No “always allow” on the production floor.';
+  const blockedNote = 'A backup is suggested, not required.';
+  const plainNote = '';
   const note = floor.needs_backup ? blockedNote : plainNote;
   const skip = false;
   const sz = (bytes: number | null) => (size(bytes) ? ` · ${size(bytes)}` : '');
@@ -255,7 +255,7 @@ function floorViewOf(floor: ProdFloor, ui: FloorUi, now: number, mountedAt: numb
     return { case: 'no_data', tone: 'neutral', lead: '', text: 'Nothing to back up: this site has no database or uploads.', file: null, main: 'allow', secondaryBackup: false, skip, busy: false, note: plainNote };
   }
   if (b.state === 'no_command' && floor.needs_backup) {
-    return { case: 'no_command', tone: 'bad', lead: 'No backup command.', text: ' Set one here, then back up before this runs.', file: null, main: 'set_command', secondaryBackup: false, skip, busy: false, note: blockedNote };
+    return { case: 'no_command', tone: 'bad', lead: 'No backup command.', text: ' Set one here to back up first, or allow it without one.', file: null, main: 'set_command', secondaryBackup: false, skip, busy: false, note: blockedNote };
   }
   const liveAge = b.age_s === null ? null : b.age_s + Math.max(0, now - mountedAt) / 1000;
   const fresh = (b.state === 'fresh' || b.state === 'old') && liveAge !== null && liveAge <= FRESH_S;
@@ -302,6 +302,24 @@ export function floorWho(floor: ProdFloor, bot: string): string {
   return `${bot} wants to ${what[floor.kind]}`;
 }
 
+/**
+ * The floor card's Always allow (0.12.14), in words: "Always allow AudioBackend to delete data in song-studio". The grant
+ * is that bot, that space and that kind of step, so the words name all three.
+ */
+export function floorAlwaysLine(floor: ProdFloor, bot: string): string {
+  const what: Record<ProdFloor['kind'], string> = {
+    deploy: 'deploy',
+    deploy_migration: 'deploy database changes',
+    push_main: 'push to main',
+    force_push: 'force push',
+    delete_ref: 'delete protected branches',
+    destructive: 'delete data',
+    prod_key: 'use production keys',
+  };
+  const space = floor.space_name?.trim() || 'this space';
+  return `Always allow ${bot} to ${what[floor.kind]} in ${space}`;
+}
+
 /** The LED on the backup line (style v2 §8): warn old/none, run taking, ok fresh, bad failed/blocked. */
 export function floorLed(tone: RowTone, kase: string): 'ok' | 'run' | 'warn' | 'bad' | 'off' {
   if (kase === 'taking') return 'run';
@@ -323,12 +341,12 @@ export function floorSentence(why: string): string {
 }
 
 export function floorSubline(floor: ProdFloor): string {
-  if (floor.kind === 'deploy_migration' && floor.migration === 'guess') return 'The app can’t tell if this deploy changes the database, so it asks for a backup from the last 10 minutes first.';
-  if (floor.kind === 'deploy_migration') return 'This deploy changes the database, so it counts as destructive: it needs a backup from the last 10 minutes first.';
-  if (floor.kind === 'destructive') return 'Destructive commands need a backup from the last 10 minutes first.';
-  if (floor.kind === 'deploy') return 'Dev mode is on, so deploys always ask you, even with approvals off.';
-  if (floor.kind === 'prod_key') return 'Dev mode is on, so a production key always asks you, even with approvals off.';
-  return 'Dev mode is on, so this always asks you, even with approvals off.';
+  if (floor.kind === 'deploy_migration' && floor.migration === 'guess') return 'The app can’t tell if this deploy changes the database, so it suggests a backup first.';
+  if (floor.kind === 'deploy_migration') return 'This deploy changes the database, so it suggests a backup first.';
+  if (floor.kind === 'destructive') return 'Destructive commands suggest a backup first.';
+  if (floor.kind === 'deploy') return 'Dev mode is on, so deploys ask you, even with approvals off.';
+  if (floor.kind === 'prod_key') return 'Dev mode is on, so a production key asks you, even with approvals off.';
+  return 'Dev mode is on, so this asks you, even with approvals off.';
 }
 
 // ---------------------------------------------------------------------------------------------------

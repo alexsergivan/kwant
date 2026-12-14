@@ -3,11 +3,11 @@ import { Database, Folder, X, Check, Terminal } from 'lucide-react';
 import { BlastRadius, FLOOR_AMBER, FLOOR_PLAIN, FLOOR_QUIET } from './floorParts';
 import type { BackupResult, FloorBackup, FloorResolveOpts, ProdFloor } from '../../dev/types';
 import { parseBackupResult, parseBackupState } from '../../dev/types';
-import { allowReady, floorLed, floorReducer, floorSentence, floorSubline, floorView, floorWho, initialFloorUi, type RowTone } from '../../dev/logic';
+import { allowReady, floorAlwaysLine, floorLed, floorReducer, floorSentence, floorSubline, floorView, floorWho, initialFloorUi, type RowTone } from '../../dev/logic';
 import { devApi, devStore } from '../../devMode';
 import { personFetch } from '../../auth';
 
-export type FloorDecision = 'allow_once' | 'deny';
+export type FloorDecision = 'allow_once' | 'always_allow' | 'deny';
 
 export interface ProdFloorCardProps {
   id: string;
@@ -15,9 +15,12 @@ export interface ProdFloorCardProps {
   bot: string | null;
   command: string;
   cwd: string | null;
-  /** `opts.withoutBackup`: the person confirmed "Allow without a backup" on a deploy kwant only guessed (22f). */
+  /** `opts.withoutBackup`: the person chose "Allow without a backup", or Always allow while no backup is fresh. */
   onResolve: (id: string, decision: FloorDecision, opts?: FloorResolveOpts) => void;
   disabled?: boolean;
+  /** 0.12.14: the server offered this card's Always allow (`details.grant`, kind `prod_floor`): that bot, that space,
+   * that kind of step. Without it (an older server, a strict or customer turn) the card has no Always allow. */
+  always?: boolean;
   /** Takes the backup; defaults to `POST /api/spaces/:space_id/dev/backup`. */
   onBackup?: (spaceId: string) => Promise<BackupResult>;
   /** Saves the space's backup command; defaults to the Dev mode settings' own PUT. */
@@ -80,7 +83,7 @@ const BlastValue: React.FC<{ label: string; value: string }> = ({ label, value }
   );
 };
 
-/** The production-floor variant of the approval card (design §6). Never offers "always allow". */
+/** The production-floor variant of the approval card (design §6). Always allow (0.12.14) only when the server offers it. */
 export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   id,
   floor,
@@ -89,6 +92,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   cwd,
   onResolve,
   disabled = false,
+  always = false,
   onBackup = postBackup,
   onSetCommand = putBackupCommand,
   onLoadBackup = getBackupState,
@@ -113,12 +117,12 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   const mainRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const cmdRef = useRef<HTMLInputElement>(null);
-  const skipRef = useRef<HTMLInputElement>(null);
+  const skipRef = useRef<HTMLButtonElement>(null);
   const skipOpenerRef = useRef<HTMLButtonElement>(null);
 
   // 22f: the inline backup command (no_command) and the one-step confirm for Allow without a backup.
   const [cmd, setCmd] = useState<{ open: boolean; value: string; saving: boolean; error: string | null }>({ open: false, value: '', saving: false, error: null });
-  const [skip, setSkip] = useState<{ open: boolean; sure: boolean }>({ open: false, sure: false });
+  const [skip, setSkip] = useState<{ open: boolean }>({ open: false });
   /** The command was just saved from this card: the row says so until the backup starts. */
   const [justSaved, setJustSaved] = useState(false);
 
@@ -196,7 +200,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
 
   const openCommand = () => {
     if (off) return;
-    setSkip({ open: false, sure: false });
+    setSkip({ open: false });
     setCmd((c) => ({ ...c, open: true, error: null }));
     focusAfterRender(() => cmdRef.current);
   };
@@ -233,16 +237,24 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   const openSkip = () => {
     if (off) return;
     setCmd((c) => ({ ...c, open: false, error: null }));
-    setSkip({ open: true, sure: false });
+    setSkip({ open: true });
     focusAfterRender(() => skipRef.current);
   };
   const closeSkip = () => {
-    setSkip({ open: false, sure: false });
+    setSkip({ open: false });
     focusAfterRender(() => skipOpenerRef.current ?? mainRef.current);
   };
   const allowWithoutBackup = () => {
-    if (off || !skip.sure || !view.skip) return;
+    if (off || !view.skip) return;
     onResolve(id, 'allow_once', { withoutBackup: true });
+  };
+  // Always allow: this bot, this space, this kind of step, from now on. While no backup is fresh it also says
+  // "without a backup" (the server refuses it otherwise), since later steps of this kind won't wait for one either.
+  const alwaysLine = floorAlwaysLine(floor, bot ?? 'this bot');
+  const offerAlways = always && !(view.main === 'set_command' && cmd.open);
+  const alwaysAllow = () => {
+    if (off || !allowReady(ui, Date.now())) return;
+    onResolve(id, 'always_allow', view.skip ? { withoutBackup: true } : undefined);
   };
   const showSkip = view.skip && skip.open;
   const showCmd = view.main === 'set_command' && cmd.open;
@@ -366,38 +378,41 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
       )}
 
       {showSkip && (
-        <div data-floor-skip role="group" aria-labelledby={`${skipId}-h`} className="mb-3 rounded-lg border border-warn/35 bg-warn/[.07] p-3">
+        <div
+          data-floor-skip
+          role="group"
+          aria-labelledby={`${skipId}-h`}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              closeSkip();
+            }
+          }}
+          className="mb-3 rounded-lg border border-warn/35 bg-warn/[.07] p-3"
+        >
           <p id={`${skipId}-h`} className="text-meta font-semibold text-zinc-100">
             Allow without a backup?
           </p>
-          <p className="mt-0.5 text-meta leading-snug text-zinc-300">If this deploy does change the database, there will be no copy to go back to.</p>
-          <label htmlFor={skipId} className="mt-2 flex min-h-[44px] cursor-pointer items-center gap-2 text-meta text-zinc-100 sm:min-h-0">
-            <input
-              ref={skipRef}
-              id={skipId}
-              type="checkbox"
-              checked={skip.sure}
-              onChange={(e) => setSkip((k) => ({ ...k, sure: e.target.checked }))}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  closeSkip();
-                }
-              }}
-              className="h-4 w-4 shrink-0 accent-warn"
-            />
-            This deploy doesn’t change the database
-          </label>
+          <p className="mt-0.5 text-meta leading-snug text-zinc-300">A backup is suggested, not required. Without one there is no copy to go back to if this goes wrong.</p>
           <div className="mt-2 flex flex-wrap justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">
-            <button type="button" onClick={closeSkip} className={QUIET}>
+            {/* Focus lands on Cancel, so a second Enter on the opener never allows by accident. */}
+            <button ref={skipRef} type="button" data-floor-skip-cancel onClick={closeSkip} className={QUIET}>
               Cancel
             </button>
-            <button type="button" data-floor-skip-allow aria-disabled={!skip.sure || off || undefined} onClick={allowWithoutBackup} className={`${AMBER} aria-disabled:hover:bg-warn`}>
+            <button type="button" data-floor-skip-allow aria-disabled={off || undefined} onClick={allowWithoutBackup} className={AMBER}>
               <Check size={14} aria-hidden="true" />
               Allow without a backup
             </button>
           </div>
         </div>
+      )}
+
+      {offerAlways && (
+        // What Always allow covers, said out loud (a phone has no hover for the title), as on the other cards.
+        <p data-floor-always-line className="mb-2 text-meta leading-snug text-zinc-400 [overflow-wrap:anywhere]">
+          {alwaysLine}
+          {view.skip ? ', also without a backup.' : '.'} You can take it back in the bot’s settings.
+        </p>
       )}
 
       {/* With Allow without a backup there are three buttons: the note gets its own line so Deny never wraps alone. */}
@@ -438,6 +453,20 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         {view.skip && !skip.open && (
           <button ref={skipOpenerRef} type="button" data-floor-skip-open aria-disabled={off || undefined} onClick={openSkip} className={PLAIN}>
             Allow without a backup
+          </button>
+        )}
+        {offerAlways && !skip.open && (
+          <button
+            type="button"
+            data-floor-always
+            aria-disabled={off || undefined}
+            aria-label={alwaysLine}
+            title={alwaysLine}
+            onClick={alwaysAllow}
+            className={PLAIN}
+          >
+            <Check size={14} aria-hidden="true" />
+            Always allow
           </button>
         )}
         <button type="button" disabled={off} onClick={() => !off && onResolve(id, 'deny')} className={PLAIN}>

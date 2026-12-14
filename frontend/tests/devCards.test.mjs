@@ -299,14 +299,15 @@ test('backup case 5: destructive or migration with no fresh backup replaces Allo
     assert.equal(v.main, 'backup');
     assert.equal(v.lead, 'No fresh backup.');
     assert.equal(v.text, text);
-    assert.equal(v.note, 'Nothing runs without a fresh backup.');
+    assert.equal(v.note, 'A backup is suggested, not required.');
+    assert.equal(v.skip, true, '0.12.14: a backup never blocks Allow');
   }
   const never = m.floorView({ ...floorOf(fx.FLOOR_DESTRUCTIVE), backup: { state: 'none', age_s: null, bytes: null, path: null, error: null } }, { phase: 'idle', taken: null, error: null, armedAt: null }, NOW);
   assert.equal(never.lead, 'No backup yet.');
   const nc = viewOf(fx.FLOOR_NO_COMMAND);
   assert.equal(nc.case, 'no_command');
   assert.equal(nc.main, 'set_command', 'no command yet: set one in the card (22f)');
-  assert.equal(nc.skip, false, 'a destructive command is never allowed without a backup');
+  assert.equal(nc.skip, true, '0.12.14: no command: Allow without a backup, Set backup command and Deny');
 });
 
 test('backup case 6: taking disables every button and shows a percent only when the server sends one', () => {
@@ -465,7 +466,8 @@ test('a failed backup from the card shows the error and Try the backup again', a
   assert.equal(host.querySelector('[data-backup-row]').dataset.backupRow, 'failed');
   assert.match(host.querySelector('[data-backup-row]').textContent, /Backup failed: Set a backup command in Dev mode settings\./);
   assert.equal(host.querySelector('[data-floor-main]').textContent.trim(), 'Try the backup again');
-  assert.ok(!button(host, 'Allow'), 'Allow never appears after a failure');
+  assert.ok(!host.querySelector('[data-floor-main="allow"]'), 'a plain Allow never appears after a failure');
+  assert.ok(host.querySelector('[data-floor-skip-open]'), '0.12.14: Allow without a backup is still there');
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -765,12 +767,12 @@ test('22f: the parser keeps migration "yes" | "guess" and drops anything else', 
   assert.equal(m.parseBackupState(null), null);
 });
 
-test('22f: Allow without a backup only for a guessed deploy, in no_command, blocked and failed', () => {
+test('0.12.14: Allow without a backup on every card that asks for one, in no_command, blocked and failed', () => {
   const g = viewOf(fx.FLOOR_GUESS_NO_COMMAND);
   assert.equal(g.case, 'no_command');
   assert.equal(g.main, 'set_command');
   assert.equal(g.skip, true);
-  assert.equal(g.note, 'Or allow it if this deploy doesn’t touch the database.');
+  assert.equal(g.note, 'A backup is suggested, not required.');
   const old = viewOf(fx.FLOOR_GUESS_OLD);
   assert.equal(old.case, 'blocked');
   assert.equal(old.main, 'backup');
@@ -783,10 +785,14 @@ test('22f: Allow without a backup only for a guessed deploy, in no_command, bloc
   assert.equal(m.floorView(f, ui, NOW, NOW).skip, true, 'a failed backup still leaves a way forward');
   ui = m.floorReducer(m.floorReducer(m.initialFloorUi(f), { type: 'backup_start' }), { type: 'backup_done', result: { id: 'b', ok: true, path: null, bytes: 1, taken_at: null, error: null }, now: NOW });
   assert.equal(m.floorView(f, ui, NOW, NOW).skip, false, 'backed up: plain Allow, no override');
-  for (const ap of [fx.FLOOR_MIGRATION, fx.FLOOR_DESTRUCTIVE, fx.FLOOR_NO_COMMAND, fx.FLOOR_FAILED, fx.FLOOR_DEPLOY_OLD, fx.FLOOR_DEPLOY_FRESH, fx.FLOOR_PAGES]) {
-    assert.equal(viewOf(ap).skip, false, `${ap.id}: never for a known migration, a destructive command or a plain deploy`);
+  for (const ap of [fx.FLOOR_MIGRATION, fx.FLOOR_DESTRUCTIVE, fx.FLOOR_NO_COMMAND, fx.FLOOR_FAILED]) {
+    assert.equal(viewOf(ap).skip, true, `${ap.id}: a known migration and a destructive command too (Oleks, Dec 14)`);
   }
-  assert.equal(m.canSkipBackup({ ...floorOf(fx.FLOOR_DESTRUCTIVE), migration: 'guess' }), false, 'destructive never, even if a payload says guess');
+  for (const ap of [fx.FLOOR_DEPLOY_OLD, fx.FLOOR_DEPLOY_FRESH, fx.FLOOR_PAGES]) {
+    assert.equal(viewOf(ap).skip, false, `${ap.id}: nothing to skip, Allow is already there`);
+  }
+  assert.equal(m.canSkipBackup(floorOf(fx.FLOOR_DESTRUCTIVE)), true);
+  assert.equal(m.canSkipBackup(floorOf(fx.FLOOR_DEPLOY_OLD)), false, 'a plain deploy never needs one');
 });
 
 test('22f: a guessed deploy says the app can’t tell, not that it changes the database', () => {
@@ -816,33 +822,32 @@ test('22f: the live backup state replaces the snapshot; a fresh one elsewhere ar
   assert.equal(taking.phase, 'taking');
 });
 
-test('22f (a): a guessed deploy with no backup command is allowed without a backup after one confirm', async () => {
+test('0.12.14 (a): a destructive card with no backup command is allowed without a backup after one confirm', async () => {
   const calls = [];
-  const host = await mount(m.ModernApprovalCard, { approval: fx.FLOOR_GUESS_NO_COMMAND, onResolve: (...a) => calls.push(a), onLoadBackup: async () => null });
+  const host = await mount(m.ModernApprovalCard, { approval: fx.FLOOR_NO_COMMAND, onResolve: (...a) => calls.push(a), onLoadBackup: async () => null });
   assert.ok(!host.querySelector('[data-floor-skip]'), 'the confirm is closed at first');
+  assert.equal(host.querySelector('[data-floor-main]').textContent.trim(), 'Set backup command');
+  assert.ok(button(host, 'Deny'));
   await click(host.querySelector('[data-floor-skip-open]'));
-  const box = host.querySelector('[data-floor-skip] input[type=checkbox]');
-  assert.equal(document.activeElement, box, 'focus goes to the checkbox');
-  assert.match(host.querySelector('[data-floor-skip]').textContent, /This deploy doesn’t change the database/);
+  assert.ok(document.activeElement === host.querySelector('[data-floor-skip-cancel]'), 'focus goes to Cancel, so a second Enter never allows');
+  assert.match(host.querySelector('[data-floor-skip]').textContent, /A backup is suggested, not required/);
+  assert.ok(!host.querySelector('[data-floor-skip] input'), 'no checkbox any more');
   const go = host.querySelector('[data-floor-skip-allow]');
-  assert.equal(go.getAttribute('aria-disabled'), 'true');
-  await click(go);
-  assert.deepEqual(calls, [], 'nothing until the box is ticked');
-  await click(box);
-  assert.equal(box.checked, true);
   assert.equal(go.hasAttribute('aria-disabled'), false);
   await click(go);
-  assert.deepEqual(calls, [['ap_8', 'allow_once', { withoutBackup: true }]]);
+  assert.deepEqual(calls, [[fx.FLOOR_NO_COMMAND.id, 'allow_once', { withoutBackup: true }]]);
 });
 
 test('22f: Cancel and Escape close the confirm and give focus back to its button', async () => {
   const host = await mount(m.ModernApprovalCard, { approval: fx.FLOOR_GUESS_OLD, onResolve() {}, onLoadBackup: async () => null });
   await click(host.querySelector('[data-floor-skip-open]'));
-  const box = host.querySelector('[data-floor-skip] input');
-  box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  host.querySelector('[data-floor-skip-cancel]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await settle();
   assert.ok(!host.querySelector('[data-floor-skip]'));
-  assert.equal(document.activeElement, host.querySelector('[data-floor-skip-open]'));
+  assert.ok(document.activeElement === host.querySelector('[data-floor-skip-open]'), 'focus is back on Allow without a backup');
+  await click(host.querySelector('[data-floor-skip-open]'));
+  await click(host.querySelector('[data-floor-skip-cancel]'));
+  assert.ok(!host.querySelector('[data-floor-skip]'));
 });
 
 test('22f (b): set a command inline, back up and allow, without leaving the card', async () => {
@@ -952,7 +957,7 @@ test('22f: a refused save keeps the field open with the server’s reason; an ol
   await click(host.querySelector('[data-floor-command-save]'));
   assert.match(host.querySelector('[data-floor-command] [role=alert]').textContent, /at most 2000 characters/);
   assert.equal(host.querySelector('[data-floor-command] input').getAttribute('aria-invalid'), 'true');
-  assert.ok(!host.querySelector('[data-floor-skip-open]'), 'destructive: no Allow without a backup, ever');
+  assert.ok(host.querySelector('[data-floor-skip-open]'), '0.12.14: destructive too can be allowed without a backup');
 
   const host2 = await mount(m.ModernApprovalCard, { approval: fx.FLOOR_NO_COMMAND, onResolve() {}, onSetCommand: async () => {}, onLoadBackup: async () => null });
   await click(host2.querySelector('[data-floor-main]'));
@@ -978,9 +983,49 @@ test('22f: the card re-reads the backup state when the window gets focus', async
   assert.equal(host.querySelector('[data-floor-main]').dataset.floorMain, 'allow', 'a backup taken elsewhere counts');
 });
 
-test('22f: a Destructive card renders no Allow of any kind without a fresh backup', () => {
+test('0.12.14: a Destructive card without a fresh backup has no plain Allow, only Allow without a backup', () => {
   for (const ap of [fx.FLOOR_DESTRUCTIVE, fx.FLOOR_NO_COMMAND, fx.FLOOR_FAILED]) {
     const out = html(m.ModernApprovalCard, { approval: ap, onResolve() {} });
-    assert.doesNotMatch(out, /Allow/, `${ap.id}`);
+    assert.doesNotMatch(out, /data-floor-main="allow"/, `${ap.id}`);
+    assert.match(out, /data-floor-skip-open/, `${ap.id}`);
+    assert.doesNotMatch(out, /Nothing runs without/, `${ap.id}`);
   }
+});
+
+/** A floor card the server offered Always allow on (details.grant, kind prod_floor). */
+const withGrant = (ap, kind, spaceName = 'song-studio') => ({
+  ...ap,
+  details: {
+    ...ap.details,
+    prod_floor: { ...ap.details.prod_floor, space_name: spaceName },
+    grant: { kind: 'prod_floor', target: `${ap.details.prod_floor.space_id}:${kind}`, label: 'deleting data' },
+  },
+});
+
+test('0.12.14: Always allow names the bot, the kind and the space, and only shows when the server offers it', () => {
+  const plain = html(m.ModernApprovalCard, { approval: fx.FLOOR_DESTRUCTIVE, onResolve() {} });
+  assert.doesNotMatch(plain, /data-floor-always/, 'no grant on the card: no Always allow (an older server, a strict turn)');
+  const out = html(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive'), onResolve() {} });
+  assert.match(out, /data-floor-always=/);
+  assert.match(out, /aria-label="Always allow Lin to delete data in song-studio"/);
+  assert.match(out, /Always allow Lin to delete data in song-studio, also without a backup\. You can take it back in the bot’s settings\./);
+  const fresh = html(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DEPLOY_FRESH, 'deploy'), onResolve() {} });
+  assert.match(fresh, /Always allow Pixel to deploy in song-studio\. You can take it back/, 'a fresh backup: no "without a backup"');
+  assert.equal(m.floorAlwaysLine({ ...floorOf(fx.FLOOR_MIGRATION), space_name: null }, 'Vega'), 'Always allow Vega to deploy database changes in this space');
+  assert.equal(m.floorAlwaysLine({ ...floorOf(fx.FLOOR_DESTRUCTIVE), space_name: 'song-studio' }, 'AudioBackend'), 'Always allow AudioBackend to delete data in song-studio');
+  assert.equal(m.parseProdFloor(withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive').details).space_name, 'song-studio');
+});
+
+test('0.12.14: Always allow answers always_allow, with without_backup only while no backup is fresh', async () => {
+  const calls = [];
+  const host = await mount(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive'), onResolve: (...a) => calls.push(a), onLoadBackup: async () => null });
+  await click(host.querySelector('[data-floor-always]'));
+  assert.deepEqual(calls, [[fx.FLOOR_DESTRUCTIVE.id, 'always_allow', { withoutBackup: true }]]);
+  const calls2 = [];
+  const host2 = await mount(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DEPLOY_FRESH, 'deploy'), onResolve: (...a) => calls2.push(a), onLoadBackup: async () => null });
+  await click(host2.querySelector('[data-floor-always]'));
+  assert.deepEqual(calls2, [[fx.FLOOR_DEPLOY_FRESH.id, 'always_allow', undefined]]);
+  // The confirm for Allow without a backup hides Always allow, so one action is on offer at a time.
+  await click(host.querySelector('[data-floor-skip-open]'));
+  assert.ok(!host.querySelector('[data-floor-always]'));
 });

@@ -6139,8 +6139,10 @@ pub async fn retry_expired_approval(State(state): State<AppState>, Path(ticket_i
 /// is recorded as the card's `answered_via`). Same checks either way: the production floor, and
 /// only a card still waiting (or one kwant kept over a restart) can be answered.
 ///
-/// `without_backup` is the person's "Allow without a backup" (22f): only the app's route, which is
-/// person-only, ever passes `true`; see [`super::dev::floor::allow_check`] for which cards take it.
+/// `without_backup` is the person's "Allow without a backup": only the app's route, which is
+/// person-only, ever passes `true`; every production floor card takes it (0.12.14, see
+/// [`super::dev::floor::allow_check`]). So does a floor card's Always allow (`always_allow`), which
+/// saves that card's floor grant (this bot, this space, this kind of step).
 ///
 /// `reason` is the person's reason on a Deny (29o, the app's route only): the waiting call
 /// hears it; a late answer drops it.
@@ -6158,9 +6160,10 @@ pub(crate) async fn resolve_approval_inner(
         ApprovalDecision::Deny => "denied",
     };
 
-    // The production floor (plan §3.5): Allow on a step that needs a backup is refused here,
-    // not only greyed out on the card, until the space has an ok backup at most 10 minutes old
-    // (or the person allows a guessed migration without one, 22f)
+    // The production floor (plan §3.5): a plain Allow on a step that suggests a backup is refused
+    // here while the space has no ok backup at most 10 minutes old, so going without one is the
+    // person's explicit "Allow without a backup", which every floor card offers and which is
+    // recorded (0.12.14)
     let mut skipped_backup: Option<serde_json::Value> = None;
     if decision != ApprovalDecision::Deny {
         let details = state

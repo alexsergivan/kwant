@@ -279,3 +279,28 @@ test('the answer-until time says "tomorrow" on the next local day', () => {
   assert.equal(m.untilClock(new Date(2026, 11, 7, 9, 5), now, 'en-GB'), '7 Dec, 09:05');
   assert.equal(m.untilClock(null, now), null);
 });
+
+// 0.12.14: a production floor card's Always allow is a bot-wide row of kind prod_floor (target `<space_id>:<kind>`),
+// named only by the server's label, listed and taken back with the other grants.
+test('0.12.14: a prod_floor grant is listed by the server’s words and taken back by {kind, value}', async () => {
+  const floorRow = { id: 'bot:prod_floor:spc_1:destructive', scope: 'bot', kind: 'prod_floor', target: 'spc_1:destructive', value: 'spc_1:destructive', label: 'deleting data in song-studio', tool_name: 'execute_shell', conversation: null, conversation_kind: 'bot', conversation_label: 'every chat and routine', created_at: '2026-12-14T20:00:00Z' };
+  const rows = m.parseAlwaysAllowed([floorRow]);
+  assert.equal(rows.length, 1, 'kept, not dropped as an unknown kind');
+  assert.equal(rows[0].kind, 'prod_floor');
+  assert.equal(rows[0].value, 'spc_1:destructive');
+  assert.equal(m.grantName(rows[0]), 'Deleting data in song-studio', 'never the ids in the target');
+  const t = text(m.list(rows));
+  assert.match(t, /Deleting data in song-studio/);
+  assert.doesNotMatch(t, /spc_1/);
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ revoked: 1, always_allowed: [] }), { status: 200 }); };
+  try {
+    assert.deepEqual(await m.alwaysAllowedApi.revoke('k1', rows[0]), []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(sent, [{ kind: 'prod_floor', value: 'spc_1:destructive' }]);
+  const g = m.grantOf({ id: 'a', tool_name: 'execute_shell', details: { grant: { kind: 'prod_floor', target: 'spc_1:destructive', label: 'deleting data' } } });
+  assert.deepEqual(g, { kind: 'prod_floor', value: 'spc_1:destructive', label: 'deleting data' });
+});

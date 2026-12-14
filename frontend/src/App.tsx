@@ -2728,19 +2728,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const res = await fetch(`/api/approvals/${ticketId}/resolve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // 22f: the person's own "Allow without a backup" on a deploy kwant only guessed changes the database.
+        // The person's own "Allow without a backup" (any floor card since 0.12.14), or Always allow without one.
         // 29p: a Deny with words from "Say why" carries them as `reason`.
         body: JSON.stringify(resolveBody(decision, opts)),
       });
-      // Production floor (Dev mode): Allow without a fresh backup is refused and the card stays waiting.
+      // Production floor (Dev mode): a plain Allow with no fresh backup is sent back, so skipping one is always the
+      // person's explicit "Allow without a backup". The card stays waiting with that button on it.
       if (res.status === 409) {
         const body = await res.clone().json().catch(() => null);
         if (body && typeof body === 'object' && (body as { status?: unknown }).status === 'needs_backup') {
           haptic('warning');
-          const b = body as { code?: unknown; error?: unknown };
-          // 22f: `without_backup` refused (a destructive step, a known database change, or a card from before 22f).
-          if (b.code === 'backup_required' && typeof b.error === 'string' && b.error) pushToast('Needs a fresh backup', b.error, 'warn', 'backup-required');
-          else pushToast('Needs a fresh backup', 'This step needs a backup from the last 10 minutes. Take one on the card, then Allow.', 'warn', 'backup-required');
+          pushToast('No fresh backup', 'A backup is suggested, not required. On the card, back up first or press Allow without a backup.', 'warn', 'backup-required');
           return;
         }
       }
