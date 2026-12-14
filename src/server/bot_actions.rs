@@ -2261,6 +2261,8 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                         gone.extend(created.channel_id.as_deref());
                     }
                     super::passwords::forget_deleted_owners(state, &gone).await;
+                    // pocket-orphan-bot: the removed bots' open pocket apps end with them
+                    crate::pocket::end_orphans(state).await;
                     state.scheduler_wake.notify_one();
                     super::dev::repo::reconcile_soon(state, &space);
                 }

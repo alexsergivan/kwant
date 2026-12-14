@@ -1081,6 +1081,31 @@ pub async fn end(state: &AppState, code: &str) -> PResult<Arc<Snapshot>> {
     snapshot(state, code).await?.ok_or_else(PocketError::not_found)
 }
 
+/// pocket-orphan-bot: ends every open pocket whose owner bot no longer exists, the way its host's
+/// End does (the kit's retention sets when its data goes; guests get the ended page). Run after a
+/// bot is deleted, and by each sweep for any other way a bot went. The person's own pockets (no
+/// owner) are never touched. Returns how many it ended.
+pub async fn end_orphans(state: &AppState) -> usize {
+    let codes = match state.db.pocket_codes_orphaned().await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("pocket apps: couldn't list pockets whose bot is gone: {e}");
+            return 0;
+        }
+    };
+    let mut ended = 0;
+    for code in codes {
+        match end(state, &code).await {
+            Ok(_) => ended += 1,
+            Err(e) => tracing::warn!(code = %code, "pocket apps: couldn't end a pocket whose bot is gone: {}", e.code),
+        }
+    }
+    if ended > 0 {
+        tracing::info!(count = ended, "pocket apps: ended pockets whose bot was deleted");
+    }
+    ended
+}
+
 /// Join from anywhere on or off for one pocket (pa6). On: joins the box's quick tunnel or starts
 /// it in the background; refused (409) for a long-lived kit, an ended pocket or a closed guest
 /// port. Off: this pocket stops using it, and the last user stops it.
@@ -2000,8 +2025,8 @@ pub struct Swept {
     pub deleted: usize,
 }
 
-/// Runs unwatched kit timers, ends pockets past their closing time and deletes pockets whose
-/// data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
+/// Runs unwatched kit timers, ends pockets past their closing time or whose bot was deleted
+/// (pocket-orphan-bot) and deletes pockets whose data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
 /// off.
 pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
     let mut out = Swept::default();
@@ -2023,6 +2048,7 @@ pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
         }
     }
     crate::server::desk_turns::resume(state).await;
+    out.ended += end_orphans(state).await;
     for code in state.db.pocket_past_closing(now).await.unwrap_or_default() {
         if end(state, &code).await.is_ok() {
             out.ended += 1;
