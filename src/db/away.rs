@@ -1044,6 +1044,11 @@ mod tests {
         bot(&db, "k1").await;
         let t = db.create_thread("k1", "Shop digest", "chat", None, "user").await.unwrap().id;
         let t2 = db.create_thread("k1", "Team digest", "chat", None, "user").await.unwrap().id;
+        // Away hides a routine's runs once its channel is gone, so c1 has to exist
+        sqlx::query("INSERT INTO channels (id, name, description, lead_kwant_id, member_kwants, routing_mode, space_id) VALUES ('c1', 'ops', '', 'k1', '[\"k1\"]', 'auto', 'spc_default')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
         // rt1 posts in thread t; rt2 in k1's direct chat; rt3 in thread t2 of channel c1; rt4 in c1's main chat
         for (id, channel, thread) in
             [("rt1", None, Some(t.as_str())), ("rt2", None, None), ("rt3", Some("c1"), Some(t2.as_str())), ("rt4", Some("c1"), None)]
