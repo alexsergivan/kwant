@@ -343,8 +343,13 @@ mod tests {
         let d = NaiveDate::from_ymd_opt(2027, 5, 3).unwrap();
         assert_eq!(trip_key("Lisbon", d), "trip:lisbon:2027-05-03");
         let t = Utc.with_ymd_and_hms(2027, 1, 12, 14, 52, 0).unwrap();
-        assert_eq!(appointment_key(None, t, "Main St 1"), "appt:2027-01-12T15:00:main-st-1");
+        // 14:52 is 7 min past 14:45 and 8 min before 15:00: nearest quarter is 14:45
+        assert_eq!(appointment_key(None, t, "Main St 1"), "appt:2027-01-12T14:45:main-st-1");
         assert_eq!(appointment_key(Some("u1"), t, "x"), "appt:uid:u1");
+        let t = Utc.with_ymd_and_hms(2027, 1, 12, 14, 53, 0).unwrap();
+        assert_eq!(appointment_key(None, t, "Main St 1"), "appt:2027-01-12T15:00:main-st-1");
+        let t = Utc.with_ymd_and_hms(2027, 1, 12, 23, 53, 0).unwrap();
+        assert_eq!(appointment_key(None, t, "x"), "appt:2027-01-13T00:00:x");
         let t = Utc.with_ymd_and_hms(2027, 1, 12, 14, 7, 0).unwrap();
         assert_eq!(appointment_key(None, t, "x"), "appt:2027-01-12T14:00:x");
     }
