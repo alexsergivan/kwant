@@ -13,7 +13,8 @@ export type StepMode = 'auto' | 'ask';
 export interface PrepFact {
   key: string;
   value: string;
-  signal_id: string;
+  /** Optional on purpose: the card must drop a fact that arrives without one (F2 test), so the type can't promise it. */
+  signal_id?: string | null;
   uncertain: boolean;
 }
 
@@ -26,7 +27,8 @@ export interface PrepBlock {
 /** One line of a Prep card: a playbook step and what it found. */
 export interface PrepLine {
   step: string;
-  state: 'ready' | 'preparing' | 'failed' | 'waiting';
+  /** life_steps.state (spec §4 CHECK). left_out = the person tapped it away in Change. */
+  state: StepState;
   block?: PrepBlock | null;
   facts: PrepFact[];
   /** A draft the person sends themselves (out-of-office, running late). */
@@ -34,6 +36,40 @@ export interface PrepLine {
   mode: StepMode;
   /** F1 addition: the line's words as the card shows them, until F2 renders blocks ("Leave home 05:05. I'll nudge you at 04:45"). */
   text?: string;
+  /** F2 addition: how the line reads; without it the card shows `text`, then the facts' values. */
+  parts?: LinePart[];
+  /** F2 addition: a pixel-kit icon name; unknown names fall back to a dot. Never an emoji. */
+  line_icon?: string;
+  /** F2 addition: muted second line ("from OpenStreetMap"). */
+  note?: string;
+}
+
+/** life_steps.state values (spec §4). */
+export type StepState = 'pending' | 'running' | 'ready' | 'failed' | 'left_out' | 'doing' | 'done' | 'undone';
+
+/** F2 addition: one piece of a line. A string is kwant's words; `fact` draws that fact's value by key. */
+export type LinePart =
+  | string
+  | { fact: string; strong?: boolean }
+  | { ok: string }
+  | { pill: string; tone?: 'draft' | 'ask' | 'auto' | 'need' | 'work' | 'later' | 'ready' }
+  | { link: string; href: string };
+
+/** F2 addition: a quote shown in the Why sheet or an uncertain picker. */
+export interface PrepQuote {
+  text: string;
+  /** Words inside `text` to highlight (the unsure date). */
+  mark?: string;
+  source: string;
+  signal_id?: string | null;
+}
+
+/** F2 addition: a receipt on a doing/done card (life_receipts, spec §4). */
+export interface PrepReceipt {
+  receipt_id: string;
+  summary: string;
+  undo: 'undoable' | 'not_undoable' | 'undone';
+  action?: { label: 'Open' | 'See' | 'Share' | 'Copy'; href?: string; text?: string };
 }
 
 /** Where a card came from; the source chip opens the Why sheet with the quote. */
@@ -41,6 +77,9 @@ export interface PrepWhy {
   source: string;
   quote: string;
   rule: string;
+  /** F2 addition: extra quotes and "It read these 2 emails only." lines for the Why sheet. */
+  quotes?: PrepQuote[];
+  notes?: string[];
 }
 
 /** What happens after Looks good. sends and spends are always 0 in v1 (nothing is sent or bought). */
@@ -61,7 +100,7 @@ export interface PrepCard {
   title: string;
   why: PrepWhy;
   lines: PrepLine[];
-  uncertain: { key: string; options: string[] }[];
+  uncertain: { key: string; options: string[]; /** F2 additions */ question?: string; quotes?: PrepQuote[]; held?: string }[];
   /** What changed since the person last saw it (rain moved leave-by), or null. */
   changed: string | null;
   after_yes: AfterYes;
@@ -69,6 +108,20 @@ export interface PrepCard {
   act_by: string;
   /** F1 addition: the card's state, so a preparing or snoozed card can share the list. Default 'ready'. */
   state?: MomentState;
+  /** F2 addition: receipt to Undo the change in `changed` (spec §5.2 receipts/:id/undo). */
+  changed_receipt_id?: string | null;
+  /** F2 additions, all optional; the card hides what is missing. */
+  summary?: string;
+  progress?: { done: number; total: number };
+  eta?: string;
+  snooze_until?: string;
+  needs?: { primary: string; secondary?: string };
+  receipts?: PrepReceipt[];
+  done_at?: string;
+  /** True only when every step's check passed; earns the card's one holo sticker. */
+  checked?: boolean;
+  /** Bot that prepared it, for ModernAvatar. */
+  helper?: { name: string; role?: string; kwant_id?: string };
 }
 
 /** The Moment state machine (spec §1.3), as the client sees it. */
