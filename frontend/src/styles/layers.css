@@ -145,3 +145,68 @@
 .kw-rail-rule { width: 24px; height: 1px; border: 0; margin: 0; flex: none; background: rgb(var(--kw-rail-icon-rgb) / 0.22); }
 .kw-rail .kw-dev-badge { right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px rgb(var(--kw-accent-ink-rgb) / 0.6); }
 @media (prefers-reduced-motion: reduce) { .kw-rail-tile { transition: none; } }
+
+/* new-look-layers 3: the rule between the sidebar's groups (Pinned / Channels / Bots), home-1440 `.ghr`. */
+.kw-ghr {
+  height: 1px;
+  margin: 0 10px;
+  background: var(--kw-hairline);
+}
+
+/* design-check-3 fix 2: the selected row's count reads ink2, not the muted grey */
+[aria-current='page'] [data-row-count] {
+  color: rgb(var(--kw-ink2-rgb));
+}
+
+/* new-look-layers 4 (direction.md rule 5, build-list row 4): the raised selection, one recipe for the sidebar rows, the
+   segmented switches (Panel tabs, Board / How tasks connect, Group, the phone board columns), the phone tab bar and the
+   Needs you tabs. Fill, highlight and --kw-sh-row live on ::before; only its opacity fades, over --kw-dur-select.
+   Nothing transitions background-color or box-shadow; hover is instant; reduce motion = no transition. No tinted fill.
+   Weight 600 + the accent-ink icon carry selection with shadows off and in forced colours. */
+.kw-raise {
+  position: relative;
+  isolation: isolate;
+}
+.kw-raise::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--kw-row-raised);
+  box-shadow: var(--kw-raised-highlight), var(--kw-sh-row);
+  opacity: 0;
+  transition: opacity var(--kw-dur-select) var(--kw-ease-out);
+}
+.kw-raise.kw-raise-on::before {
+  opacity: 1;
+}
+.kw-raise.kw-raise-on {
+  color: rgb(var(--kw-ink-rgb));
+  font-weight: 600;
+}
+.kw-raise.kw-raise-on .lucide {
+  color: rgb(var(--kw-accent-ink-rgb));
+}
+.kw-raise:not(.kw-raise-on):hover {
+  background-color: rgb(var(--kw-ink-rgb) / 0.05);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kw-raise::before {
+    transition: none;
+  }
+}
+:root[data-motion='reduce'] .kw-raise::before {
+  transition: none;
+}
+@media (forced-colors: active) {
+  /* the focus ring wins on a focused selected row (Rigel F1) */
+  .kw-raise.kw-raise-on:not(:focus-visible) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* new-look-layers 4: the segmented well the raised segment sits in (kit .seg: sunken, radius 12, padding 3, gap 2) */
+.kw-seg{padding:3px;gap:2px;border-radius:12px;background:rgb(var(--kw-sunken-rgb))}

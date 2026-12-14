@@ -26,10 +26,12 @@ import { AvatarsContext, UndoToast } from '../MissionBoardView';
 import { Sticker } from '../Sticker';
 import { usePhoneLayout } from '../../usePhoneLayout';
 import { JarArt, JarIcon } from './JarArt';
+import { PageHeader } from '../PageHeader';
 import { IdeaQuickAdd, type IdeaQuickAddHandle } from './IdeaQuickAdd';
 import { IdeaSlip, type SlipBusy } from './IdeaSlip';
 import { type PickState, TakeCard, TakeRow } from './TakeCard';
 import { InfoLine, btn, focusRing } from './parts';
+import { buttonClass } from '../Button';
 
 /** A bot in the space, for names ("Lin is peeking") and the "Who should do it" card. */
 export interface IdeaJarBot {
@@ -645,32 +647,37 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
 
   return (
     <AvatarsContext.Provider value={avatars ?? {}}>
-      {/* Its own scroller: App mounts it in a flex-1 min-h-0 pane that doesn't scroll. */}
-      <div className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto" data-jar-scroll>
-      <div ref={root} className="flex flex-col gap-5 min-h-full w-full max-w-[920px] mx-auto px-3 sm:px-6 py-4 sm:py-6 text-ink min-w-0" data-idea-jar>
-        {/* Below sm: line 1 is the title and an icon-only Settings in the corner, line 2 the chips (ruling 3). */}
-        <header className="flex flex-wrap items-center gap-2" data-jar-header>
-          <h2 className="flex items-center gap-2 text-body font-semibold text-ink m-0">
-            <JarIcon size={18} className="text-accent-ink" />
-            Idea jar
-          </h2>
-          {(spaceName || (left !== null && list)) && (
-            <div className="flex flex-wrap items-center gap-2 min-w-0 basis-full order-last sm:basis-auto sm:order-none" data-jar-chips>
-              {spaceName && <span className="kw-chip !text-meta">{spaceName}</span>}
+      {/* new-look-layers 5: the shared sheet title stays put above the jar's own scroller (App mounts it in a flex-1
+          min-h-0 pane that doesn't scroll). The space and peeks left are its one subtitle line. */}
+      <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col" data-jar-page>
+      <PageHeader
+        title="Idea jar"
+        subtitle={
+          spaceName || (left !== null && list) ? (
+            <span data-jar-chips>
+              {spaceName && <span>{spaceName}</span>}
+              {spaceName && left !== null && list && ' · '}
               {left !== null && list && (
-                <span className="kw-chip !text-meta" data-peeks-left>
+                <span data-peeks-left>
                   {left} of {list.daily_cap} peeks left today
                 </span>
               )}
-            </div>
-          )}
-          {onOpenSettings && (
-            <button type="button" onClick={onOpenSettings} aria-label="Settings" className={`${btn.quiet} ml-auto max-sm:w-11 max-sm:h-11 max-sm:!px-0`} data-action="settings">
+            </span>
+          ) : (
+            'Ideas your bots drop in, and what you picked.'
+          )
+        }
+        actions={
+          onOpenSettings && (
+            <button type="button" onClick={onOpenSettings} aria-label="Settings" className={`max-sm:w-11 max-sm:h-11 max-sm:!px-0 ${buttonClass({ variant: 'quiet', edge: true })}`} data-action="settings">
               <Settings size={16} aria-hidden="true" />
               <span className="hidden sm:inline">Settings</span>
             </button>
-          )}
-        </header>
+          )
+        }
+      />
+      <div className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto" data-jar-scroll>
+      <div ref={root} className="flex flex-col gap-5 min-h-full w-full max-w-[920px] px-5 md:px-10 pt-6 pb-5 md:pb-6 text-ink min-w-0" data-idea-jar>
 
         {load === 'loading' && !list ? (
           <div aria-busy="true" aria-label="Loading the idea jar" className="flex flex-col gap-3" data-loading>
@@ -779,6 +786,7 @@ export const IdeaJarView: React.FC<IdeaJarViewProps> = ({ spaceId, onOpenMission
           {live}
         </div>
         {toast && <UndoToast text={toast.text} onUndo={undoToast} onClose={closeToast} />}
+      </div>
       </div>
       </div>
     </AvatarsContext.Provider>

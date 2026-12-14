@@ -120,7 +120,8 @@ test('tabs: Needs you and Loose ends as a segmented control', () => {
   const tabs = [...d.querySelectorAll('[role="tab"]')];
   assert.deepEqual(tabs.map((t) => t.textContent.trim()), ['Needs you', 'Loose ends']);
   assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
-  assert.match(tabs[0].className, /bg-surface-raised/);
+  assert.match(tabs[0].className, /\bkw-raise-on\b/);
+  assert.doesNotMatch(tabs[1].className, /\bkw-raise-on\b/);
   assert.match(tabs[0].className, /kw-focus/);
   assert.match(tabs[1].className, /max-sm:min-h-11/, '44 px on a phone');
 });

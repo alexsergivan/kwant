@@ -38,6 +38,8 @@ function themeBlock(t, theme) {
   out.push(`--kw-glass:${t.blur.glass[`fill${g}`]};`, `--kw-scrim:${t.blur.scrim[`fill${g}`]};`);
   for (const [k, v] of Object.entries(t.shadow[theme])) out.push(`--kw-sh-${kebab(k)}:${v};`);
   out.push(`--kw-sh-card:${x.shadowCard};`, `--kw-sh-raised:${x.shadowRaised};`);
+  // new-look-layers 4: the raised selection's 1 px top highlight + inner edge (direction.md rule 5).
+  out.push(`--kw-raised-highlight:${x.raisedHighlight};`);
   const holo = t.holo;
   out.push(
     `--kw-holo-plate:${holo.plate[theme]};`,
@@ -66,7 +68,7 @@ function shared(t) {
     else out.push(`--kw-size-${kebab(k)}:${v}px;`);
   }
   // new-look-layers 1a: the canvas gap and the floating panels' radius (1280 and up; build() adds the narrower ones).
-  out.push(`--kw-shell-gap:${t.shell.gap}px;`, `--kw-shell-radius:${t.shell.radius}px;`, `--kw-rail-radius:${t.shell.railRadius}px;`);
+  out.push(`--kw-shell-gap:${t.shell.gap}px;`, `--kw-shell-radius:${t.shell.radius}px;`, `--kw-rail-radius:${t.shell.railRadius}px;`, `--kw-sheet-pad:${t.shell.sheetPad.map((n) => `${n}${n ? 'px' : ''}`).join(' ')};`);
   for (const [k, v] of Object.entries(t.color.bot)) if (!k.startsWith('_')) out.push(`--kw-bot-${kebab(k)}:${v};`);
   out.push(`--kw-glass-backdrop:${t.blur.glass.backdrop};`, `--kw-scrim-backdrop:${t.blur.scrim.backdrop};`);
   for (const [k, v] of Object.entries(t.motion.duration)) out.push(`--kw-dur-${k}:${v}ms;`);
@@ -104,7 +106,7 @@ export function build(t = JSON.parse(readFileSync(SRC, 'utf8'))) {
     block('[data-theme="light"]', themeBlock(t, 'light')),
     '/* new-look-layers 1a: 768 to 1279 floats tighter; under 768 the sheet is full bleed (no canvas, no radius). */\n',
     `@media (max-width:1279.98px){:root{--kw-shell-gap:${t.shell.mid.gap}px;--kw-shell-radius:${t.shell.mid.radius}px;--kw-rail-radius:${t.shell.mid.railRadius}px}}\n`,
-    '@media (max-width:767.98px){:root{--kw-shell-gap:0px;--kw-shell-radius:0px}}\n',
+    `@media (max-width:767.98px){:root{--kw-shell-gap:0px;--kw-shell-radius:0px;--kw-sheet-pad:${t.shell.phoneSheetPad.map((n) => `${n}${n ? 'px' : ''}`).join(' ')}}}\n`,
     '/* Text size: the root scale. rem sizes follow; px sizes follow once the calm pass (A2) moves them to the scale. */\n',
     'html[data-text-size="90"]{font-size:90%}\nhtml[data-text-size="115"]{font-size:115%}\n',
     '/* Reduce motion (setting, or the system asks): every duration 0 except fades, living avatars keep their face. */\n',
