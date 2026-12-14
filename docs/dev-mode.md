@@ -559,7 +559,7 @@ An optional row on the card. It compares the code before and after the push and 
 structure problems the push introduces:
 
 - a new import cycle between files,
-- a new dependency loop between folders,
+- a new dependency cycle between folders,
 - a new hub (a folder that many others import and that imports many),
 - a file the push made too big to review easily,
 - a function whose branching or nesting got worse on lines the push changed.

@@ -247,7 +247,7 @@ export const PP_DESIGN = {
 const STRUCTURE_FINDINGS = [
   {
     id: 'st1', source: 'structure', severity: 'low', title: 'A new import cycle between files', file: 'frontend/src/inbox/store.ts', line: null,
-    detail: 'Files in the loop: frontend/src/inbox/store.ts and frontend/src/inbox/filters.ts. Move what both sides need into a new file that both import, or pass it in as a parameter. (Archify coupling/import-cycle)',
+    detail: 'Imports: frontend/src/inbox/store.ts → frontend/src/inbox/filters.ts → frontend/src/inbox/store.ts. Move what both sides need into a new file that both import, or pass it in as a parameter. (Archify coupling/import-cycle)',
     fix: 'Move what both sides need into a new file that both import, or pass it in as a parameter.',
     names: ['frontend/src/inbox/store.ts', 'frontend/src/inbox/filters.ts'], state: 'open',
   },

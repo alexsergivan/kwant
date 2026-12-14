@@ -2408,6 +2408,15 @@ mod tests {
             assert_eq!((r["state"].as_str(), r["required"].as_bool()), (Some(state), Some(false)), "{reason}");
             assert!(r["text"].as_str().unwrap().len() > 10);
         }
+        // The checksum row says "didn't run" once
+        let mut sec = pass();
+        sec["structure"] = json!({"state": "not_run", "reason": st::BAD_SHA});
+        let c = card(json!([]), sec);
+        let rows = checks(CLEAR, Some(&c));
+        assert_eq!(
+            rows.iter().find(|r| r["key"] == "structure").unwrap()["text"],
+            "Didn't run: the structure checker's download didn't match its pinned checksum. Optional, never blocks a push."
+        );
     }
 
     /// The structure tile and findings land on a judged card without touching its blockers.
@@ -2436,7 +2445,7 @@ mod tests {
         r.id = format!("pp_note_{}", uuid::Uuid::new_v4().simple());
         let note = note_for(&r).expect("a note");
         assert!(note.text.contains("design check found 1"), "{}", note.text);
-        assert!(note.text.contains("structure check found 1 new structure problem that this push introduces"), "{}", note.text);
+        assert!(note.text.contains("structure check found 1 structure problem this push introduces"), "{}", note.text);
         assert!(!note.text.contains("b`x"), "a name can't close the backticks: {}", note.text);
         assert_eq!(deliver_note(&note).as_deref(), Some(note.text.as_str()));
         assert_eq!(note_for(&r), None);

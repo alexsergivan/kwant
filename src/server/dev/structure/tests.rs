@@ -39,23 +39,23 @@ fn plan_with(changed: &[(&str, Option<BTreeSet<u64>>)]) -> Plan {
 }
 
 fn cycle(files: &[&str]) -> Diag {
-    Diag { rule: Rule::ImportCycle, grade: 3, files: s(files), modules: vec![], function: None, line: 0, end_line: 0, numbers: (0, 0), limits: (0, 0) }
+    Diag { rule: Rule::ImportCycle, grade: 3, files: s(files), modules: vec![], chain: files.len(), function: None, line: 0, end_line: 0, numbers: (0, 0), limits: (0, 0) }
 }
 
 fn loop_of(modules: &[&str]) -> Diag {
-    Diag { rule: Rule::Cycle, grade: 3, files: vec![], modules: s(modules), function: None, line: 0, end_line: 0, numbers: (0, 0), limits: (0, 0) }
+    Diag { rule: Rule::Cycle, grade: 3, files: vec![], modules: s(modules), chain: modules.len(), function: None, line: 0, end_line: 0, numbers: (0, 0), limits: (0, 0) }
 }
 
 fn hub(module: &str) -> Diag {
-    Diag { rule: Rule::Hub, grade: 2, files: vec![], modules: s(&[module]), function: None, line: 0, end_line: 0, numbers: (17, 203), limits: (0, 0) }
+    Diag { rule: Rule::Hub, grade: 2, files: vec![], modules: s(&[module]), chain: 0, function: None, line: 0, end_line: 0, numbers: (17, 203), limits: (0, 0) }
 }
 
 fn big(file: &str) -> Diag {
-    Diag { rule: Rule::Concentration, grade: 2, files: s(&[file]), modules: vec![], function: None, line: 0, end_line: 0, numbers: (1600, 0), limits: (1500, 0) }
+    Diag { rule: Rule::Concentration, grade: 2, files: s(&[file]), modules: vec![], chain: 0, function: None, line: 0, end_line: 0, numbers: (1600, 0), limits: (1500, 0) }
 }
 
 fn tangled(file: &str, function: &str, grade: u8, from: u64, to: u64) -> Diag {
-    Diag { rule: Rule::Complexity, grade, files: s(&[file]), modules: vec![], function: Some(function.into()), line: from, end_line: to, numbers: (30, 4), limits: (25, 6) }
+    Diag { rule: Rule::Complexity, grade, files: s(&[file]), modules: vec![], chain: 0, function: Some(function.into()), line: from, end_line: to, numbers: (30, 4), limits: (25, 6) }
 }
 
 /// node 22 or newer on the PATH and its permission flag; else the test skips (fails in CI).
@@ -463,14 +463,59 @@ fn findings_are_low_optional_and_in_kwants_words() {
     // The file shown is the changed file of the loop, and the loop is named in order
     assert_eq!(found[0].finding.file, "web/src/b.ts");
     assert_eq!(found[0].names, s(&["web/src/a.ts", "web/src/b.ts"]));
-    assert!(found[0].finding.detail.starts_with("Files in the loop: web/src/a.ts and web/src/b.ts. "));
+    assert!(found[0].finding.detail.starts_with("Imports: web/src/a.ts → web/src/b.ts → web/src/a.ts. Move what"), "{}", found[0].finding.detail);
     // A folder loop has no file; a function has its line
     assert_eq!((found[1].finding.file.as_str(), found[1].finding.line), ("", None));
+    assert!(found[1].finding.detail.starts_with("Folder imports: spaces → auth → spaces. Pick"), "{}", found[1].finding.detail);
+    assert_eq!(found[1].finding.title, "A new dependency cycle between folders");
+    assert!(found[2].finding.detail.starts_with("components is imported by 17 folders and imports from 203. "), "{}", found[2].finding.detail);
+    // Archify flags at or over its thresholds
+    assert!(found[3].finding.detail.starts_with("6406 lines; the check flags files of 1500 lines or more. "), "{}", found[3].finding.detail);
     assert_eq!(found[4].finding.line, Some(325));
-    assert!(found[2].finding.detail.starts_with("components is imported by 17 folders and imports 203."));
-    // Long loops are cut
+    assert!(
+        found[4].finding.detail.starts_with("SpaceApp.<locals>.go scores 30 for branches and 4 for nesting; the check flags 25 or more branches or nesting of 6 or more. "),
+        "{}",
+        found[4].finding.detail
+    );
+    // Long lists are cut
     let long: Vec<String> = (0..12).map(|i| format!("m{i}")).collect();
     assert_eq!(listed(&long), "m0, m1, m2, m3, m4, m5, m6, m7 and 4 more");
+}
+
+#[test]
+fn a_loop_is_an_arrow_chain_that_closes_and_is_cut_after_eight() {
+    assert_eq!(chain(&["a.ts", "b.ts"]), "a.ts → b.ts → a.ts");
+    assert_eq!(chain::<&str>(&[]), "");
+    let long: Vec<String> = (0..12).map(|i| format!("m{i}.ts")).collect();
+    assert_eq!(chain(&long), "m0.ts → m1.ts → m2.ts → m3.ts → m4.ts → m5.ts → m6.ts → m7.ts → … 4 more → m0.ts");
+    // Exactly MAX_CHAIN is shown whole
+    assert_eq!(chain(&long[..8]), "m0.ts → m1.ts → m2.ts → m3.ts → m4.ts → m5.ts → m6.ts → m7.ts → m0.ts");
+    let p = plan_with(&[("src/a.ts", None)]);
+    let found = findings(&[cycle(&long.iter().map(String::as_str).collect::<Vec<_>>())], &p);
+    assert!(found[0].finding.detail.starts_with("Imports: m0.ts → m1.ts → m2.ts → m3.ts → m4.ts → m5.ts → m6.ts → m7.ts → … 4 more → m0.ts. "), "{}", found[0].finding.detail);
+}
+
+#[test]
+fn files_in_the_loop_but_off_its_path_stay_off_the_chain() {
+    // Archify's path is a → c; b is in the loop's set but not on that path
+    let json = json!({"diagnostics": [
+        {"code": "coupling/import-cycle", "severity": "error", "subject": {"files": ["src/b.ts", "src/a.ts", "src/c.ts"]}, "evidence": {"path": ["src/c.ts", "src/a.ts"]}},
+        {"code": "coupling/cycle", "severity": "error", "subject": {"modules": ["auth", "billing", "spaces"]}, "evidence": {"path": ["auth", "spaces"]}}
+    ]})
+    .to_string();
+    let got = parse(&json, "").unwrap();
+    assert_eq!((got[0].files.clone(), got[0].chain), (s(&["src/c.ts", "src/a.ts", "src/b.ts"]), 2));
+    assert_eq!((got[1].modules.clone(), got[1].chain), (s(&["auth", "spaces", "billing"]), 2));
+    let found = findings(&got, &plan_with(&[("src/a.ts", None)]));
+    assert!(found[0].finding.detail.starts_with("Imports: src/c.ts → src/a.ts → src/c.ts. Also in the loop: src/b.ts. Move"), "{}", found[0].finding.detail);
+    assert!(found[1].finding.detail.starts_with("Folder imports: auth → spaces → auth. Also in the loop: billing. Pick"), "{}", found[1].finding.detail);
+    // The pass note's chain is the path only
+    assert_eq!(found[0].names, s(&["src/c.ts", "src/a.ts"]));
+    // Without a path, the subject's files are the chain
+    let bare = json!({"diagnostics": [{"code": "coupling/import-cycle", "severity": "error", "subject": {"files": ["src/a.ts", "src/b.ts"]}, "evidence": {}}]}).to_string();
+    let got = parse(&bare, "").unwrap();
+    assert_eq!(got[0].chain, 2);
+    assert!(findings(&got, &plan_with(&[]))[0].finding.detail.starts_with("Imports: src/a.ts → src/b.ts → src/a.ts. Move"));
 }
 
 #[test]
@@ -479,8 +524,10 @@ fn the_pass_note_quotes_names_as_data_and_counts_what_isnt_on_the_card() {
     let found = findings(&[cycle(&["src/a.ts", "src/b`x.ts"])], &p);
     let mut card = json!({"findings": found.iter().map(Found::card_json).collect::<Vec<_>>(), "security": {"structure": {"state": "hit", "count": 3}}});
     let note = pass_note(&card).unwrap();
-    assert!(note.starts_with("The push went. kwant's structure check found 3 new structure problems"), "{note}");
+    assert!(note.starts_with("The push went. kwant's structure check found 3 structure problems this push introduces. "), "{note}");
     assert!(note.contains("A new import cycle between files") && note.contains("- and 2 more on the card"), "{note}");
+    // The loop is a closed chain, each name quoted as data
+    assert!(note.contains("A new import cycle between files (`src/a.ts` → `src/b\\u{60}x.ts` → `src/a.ts`). Move"), "{note}");
     assert!(note.contains("`src/b\\u{60}x.ts`") && !note.contains("src/b`x.ts"), "a backtick in a path is quoted, never raw: {note}");
     card["findings"][0]["state"] = json!("dismissed");
     card["security"]["structure"]["count"] = json!(1);
