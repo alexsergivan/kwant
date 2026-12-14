@@ -47,6 +47,7 @@ fn source_err(e: SourceError) -> Response {
     err(status, e.code(), e.message())
 }
 
+#[allow(clippy::result_large_err)]
 async fn space_of(state: &AppState, body_space: Option<&str>, query: Option<&str>) -> Result<SpaceId, Response> {
     match body_space.map(str::to_string).or_else(|| super::spaces::space_param(query)) {
         Some(id) => super::spaces::active_space(state, &id).await,
