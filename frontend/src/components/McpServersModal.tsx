@@ -588,6 +588,13 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
 
   const [serverSheet, setServerSheet] = useState<{ serverId: string; name: string; reload?: () => Promise<void> } | null>(null);
   const [botsNotice, setBotsNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  // A "GitHub is on for …" line belongs to this visit to Tools; drop it once Tools closes.
+  useEffect(() => {
+    if (!isOpen) {
+      setBotsNotice(null);
+      setServerSheet(null);
+    }
+  }, [isOpen]);
   if (!isOpen) return null;
 
   const connect = async (server: McpServer) => {

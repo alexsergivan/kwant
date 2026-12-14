@@ -36,7 +36,7 @@ export const BotChips: React.FC<{ kwants: ChipBot[]; picked: string[]; onToggle:
           <label
             key={k.id}
             data-sheet-bot={k.id}
-            className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[32px] px-3 rounded-full bg-raised text-meta cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-sky-500 ${
+            className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[32px] px-3 rounded-full border text-meta cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-sky-500 ${
               on ? 'border-sky-500/60 bg-sky-500/15 text-zinc-100' : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-zinc-600'
             }`}
           >
