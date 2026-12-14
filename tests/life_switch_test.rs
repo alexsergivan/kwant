@@ -46,6 +46,14 @@ async fn new_space(env: &Env, name: &str) -> String {
     v["id"].as_str().unwrap().to_string()
 }
 
+/// Every Moment kind (spec §13.3) set to `on`, as `kinds` reads.
+fn all_kinds(on: bool) -> Value {
+    json!({
+        "trip": on, "birthday_mine": on, "birthday_theirs": on, "appointment": on,
+        "renewal": on, "return_by": on, "parked": on,
+    })
+}
+
 /// The `life` events on the stream so far, as they go over the wire.
 fn life_events(rx: &mut tokio::sync::broadcast::Receiver<kwnt::drivers::events::RuntimeEvent>) -> Vec<Value> {
     let mut out = vec![];
@@ -65,7 +73,10 @@ async fn life_is_off_by_default() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(
         v,
-        json!({"on": false, "quiet_max": 3, "quiet_from": "22:00", "quiet_to": "07:00", "geo_on": true, "prep_bot": null, "updated_at": null}),
+        json!({
+            "on": false, "quiet_max": 3, "quiet_from": "22:00", "quiet_to": "07:00", "geo_on": true, "prep_bot": null,
+            "updated_at": null, "my_birthday": null, "kinds": all_kinds(true),
+        }),
         "a space that never touched Life reads as the defaults"
     );
     let (s, v) = call(&env.app, "GET", "/api/life/today", None).await;
@@ -159,6 +170,13 @@ async fn settings_are_checked_before_anything_is_saved() {
         json!({"on": true, "quiet_to": "07:00; DROP TABLE life_spaces"}),
         json!({"on": true, "prep_bot": "no-such-bot"}),
         json!({"on": true, "prep_bot": env.a}),
+        json!({"on": true, "kinds": {"holidays": false}}),
+        json!({"on": true, "kinds": {"trip": false, "TRIP": false}}),
+        json!({"on": true, "my_birthday": "1990-02-29"}),
+        json!({"on": true, "my_birthday": "02-30"}),
+        json!({"on": true, "my_birthday": "13-01"}),
+        json!({"on": true, "my_birthday": "next friday"}),
+        json!({"on": true, "my_birthday": "0000-01-02"}),
     ] {
         let space = if body["prep_bot"] == json!(env.a) { other.as_str() } else { "spc_default" };
         let (s, v) = call(&env.app, "PUT", &life(space), Some(body.clone())).await;
@@ -167,10 +185,49 @@ async fn settings_are_checked_before_anything_is_saved() {
     }
     let (s, _) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"on": true, "surprise": 1}))).await;
     assert!(s.is_client_error(), "an unknown field is refused, not ignored: {s}");
+    let (s, _) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"on": true, "kinds": {"trip": "no"}}))).await;
+    assert!(s.is_client_error(), "a kind is on or off, nothing else: {s}");
     for space in ["spc_default", other.as_str()] {
         let (_, v) = call(&env.app, "GET", &life(space), None).await;
-        assert_eq!(v["on"], false, "nothing was saved: {v}");
+        assert_eq!((&v["on"], &v["kinds"], &v["my_birthday"]), (&json!(false), &all_kinds(true), &Value::Null), "nothing was saved: {v}");
     }
+}
+
+#[tokio::test]
+async fn what_kwant_prepares_and_my_birthday() {
+    let env = setup().await;
+    let mut rx = env.state.event_sender.subscribe();
+    let (s, v) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"kinds": {"parked": false, "trip": false}, "my_birthday": "1990-01-02"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut want = all_kinds(true);
+    want["parked"] = json!(false);
+    want["trip"] = json!(false);
+    assert_eq!(v["kinds"], want, "{v}");
+    assert_eq!(v["my_birthday"], "01-02", "the year is not kept: {v}");
+    assert_eq!(v["on"], false, "kinds and a birthday don't switch Life on: {v}");
+    assert!(life_events(&mut rx).is_empty(), "only the switch sends an event");
+
+    // Only the kinds named change; the birthday stays
+    let (s, v) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"kinds": {"trip": true}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    want["trip"] = json!(true);
+    assert_eq!((&v["kinds"], &v["my_birthday"]), (&want, &json!("01-02")), "{v}");
+    let (_, v) = call(&env.app, "GET", &life("spc_default"), None).await;
+    assert_eq!((&v["kinds"], &v["my_birthday"]), (&want, &json!("01-02")), "{v}");
+
+    // A card's "Never prepare …" and the toggle are the same flag
+    let pool = raw(&env).await;
+    let rows: Vec<(String, bool)> = sqlx::query_as("SELECT kind, never FROM life_kind_prefs WHERE space_id = 'spc_default' ORDER BY kind").fetch_all(&pool).await.unwrap();
+    assert_eq!(rows, [("parked".to_string(), true), ("trip".to_string(), false)], "a row only for each kind the person touched");
+
+    for (day, saved) in [("02-29", json!("02-29")), ("2000-02-29", json!("02-29")), ("", Value::Null)] {
+        let (s, v) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"my_birthday": day}))).await;
+        assert_eq!((s, &v["my_birthday"]), (StatusCode::OK, &saved), "{day}: {v}");
+    }
+    let (_, v) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"my_birthday": "12-31"}))).await;
+    assert_eq!(v["my_birthday"], "12-31", "{v}");
+    let (_, v) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"my_birthday": null}))).await;
+    assert_eq!(v["my_birthday"], Value::Null, "null clears it: {v}");
 }
 
 #[tokio::test]
@@ -255,9 +312,10 @@ async fn forget_deletes_the_spaces_life_rows_and_secrets_only() {
     assert!(left.contains(&format!("{work}-src")) && left.contains(&"not-a-source-of-this-space".to_string()), "{left:?}");
 
     let (_, v) = call(&env.app, "GET", &life("spc_default"), None).await;
-    assert_eq!(v["on"], false, "{v}");
+    assert_eq!((&v["on"], &v["kinds"]), (&json!(false), &all_kinds(true)), "forgotten: off, every kind back on: {v}");
     let (_, v) = call(&env.app, "GET", "/api/life/today", None).await;
     assert_eq!(v, json!({"on": false}));
     let (_, v) = call(&env.app, "GET", &life(&work), None).await;
     assert_eq!(v["on"], true, "the other space is still on: {v}");
+    assert_eq!(v["kinds"]["trip"], false, "the other space keeps its never for trips: {v}");
 }
