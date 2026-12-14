@@ -166,7 +166,8 @@
   transition: none;
 }
 @media (forced-colors: active) {
-  .kw-raise.kw-raise-on {
+  /* the focus ring wins on a focused selected row (Rigel F1) */
+  .kw-raise.kw-raise-on:not(:focus-visible) {
     outline: 1px solid CanvasText;
     outline-offset: -1px;
   }

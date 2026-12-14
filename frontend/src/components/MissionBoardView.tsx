@@ -1214,7 +1214,7 @@ export const BoardToolbar: React.FC<{
             type="button"
             aria-pressed={groupBy === g}
             onClick={() => onGroupBy(g)}
-            className={`kw-raise min-h-[40px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${groupBy === g ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
+            className={`kw-raise min-h-[44px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${groupBy === g ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
           >
             {g === 'none' ? 'None' : g === 'team' ? 'Team' : 'Bot'}
           </button>
@@ -2994,7 +2994,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                       type="button"
                       aria-pressed={view === v}
                       onClick={() => onView(v)}
-                      className={`kw-raise min-h-[40px] sm:min-h-[32px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${view === v ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
+                      className={`kw-raise min-h-[44px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${view === v ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
                     >
                       {v === 'board' ? 'Board' : 'How tasks connect'}
                     </button>

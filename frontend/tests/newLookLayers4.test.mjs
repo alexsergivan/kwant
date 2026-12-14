@@ -35,7 +35,7 @@ test('recipe: ::before carries fill + highlight + shadow; only opacity transitio
 });
 
 test('every selected row / tab / segment uses the raised recipe and no tinted fill', () => {
-  const files = ['Sidebar.tsx', 'Panel.tsx', 'MissionBoardView.tsx', 'InboxPage.tsx', 'PhoneTabBar.tsx'];
+  const files = ['Sidebar.tsx', 'Panel.tsx', 'MissionBoardView.tsx', 'InboxPage.tsx', 'PhoneTabBar.tsx', 'PerformancePanel.tsx'];
   for (const f of files) {
     const src = read(`src/components/${f}`);
     assert.match(src, /kw-raise-on/, `${f} raises its selection`);
@@ -50,4 +50,14 @@ test('segmented wells: sunken, radius 12, padding 3', () => {
   assert.match(read('src/components/InboxPage.tsx'), /kw-seg/);
   assert.match(read('src/components/Panel.tsx'), /role="tablist" aria-label="Panel" className="kw-seg /, 'Panel tabs sit in the well (mockup .seg.ptabs)');
   assert.equal((read('src/components/MissionBoardView.tsx').match(/"kw-seg /g) || []).length, 3);
+});
+
+test('round 2: focus beats the forced-colors outline; Pip clears the 65 px bar; jar icon is accent-ink; 44 px phone segments', () => {
+  assert.match(css, /forced-colors: active\)[\s\S]*?\.kw-raise\.kw-raise-on:not\(:focus-visible\)/);
+  assert.match(read('src/components/PipHome.tsx'), /bottom-\[calc\(58px\+env\(safe-area-inset-bottom\)\)\]/);
+  assert.match(read('src/components/IdeaJarRow.tsx'), /active \? 'text-accent-ink'/);
+  const board = read('src/components/MissionBoardView.tsx');
+  assert.equal((board.match(/kw-raise min-h-\[44px\] sm:min-h-\[30px\]/g) || []).length, 2, 'Group by + Show as');
+  assert.match(read('src/components/PerformancePanel.tsx'), /kw-raise min-h-\[44px\] sm:min-h-\[30px\]/);
+  assert.doesNotMatch(read('src/styles/ideaShell.css'), /57px/);
 });

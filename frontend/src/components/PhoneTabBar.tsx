@@ -12,8 +12,8 @@ export interface PhoneTabItem<T extends string> {
   badgeNoun?: string;
 }
 
-/** The phone's bottom tab bar (spec A6): 56px plus the home-indicator inset, the app's own violet
- *  palette, a 24×3 bar over the active tab and an 18px count (amber only for a real ask) on the icon's top-right. */
+/** The phone's bottom tab bar (spec A6, new-look-layers 4): 65px (52px raised tabs, 6px above and
+ *  below, a 1px top border) plus the home-indicator inset, the app's own violet palette, the raised active tab and an 18px count (amber only for a real ask) on the icon's top-right. */
 export function PhoneTabBar<T extends string>({
   label,
   tabs,

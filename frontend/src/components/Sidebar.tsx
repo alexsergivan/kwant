@@ -595,7 +595,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const moreRow = (k: MoreRowKey) =>
     k === 'missions' ? (
       <button key={k} type="button" onClick={fromMore('missions', onOpenMissions)} aria-current={missionsActive ? 'page' : undefined} className={navRow(missionsActive)} data-missions-row>
-        <KanbanSquare size={15} className={missionsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+        <KanbanSquare size={15} className={missionsActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
         <span className="truncate flex-1">Mission board</span>
         {pageCounts.missions !== null && <RowCount n={pageCounts.missions} what="open" kind="missions" />}
       </button>
@@ -603,7 +603,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <IdeaJarRow key={k} active={ideaJarActive} count={ideaJarCount} onOpen={fromMore('jar', onOpenIdeaJar)} onDrop={onDropIdea!} className={navRow(ideaJarActive)} />
     ) : (
       <button key={k} type="button" onClick={fromMore('parallel', onOpenParallel)} aria-current={parallelActive ? 'page' : undefined} className={navRow(parallelActive)} data-parallel-row>
-        <Split size={15} className={parallelActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+        <Split size={15} className={parallelActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
         <span className="truncate flex-1">Parallel Universe</span>
       </button>
     );
@@ -1386,7 +1386,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={navRow(pocketAppsActive)}
               data-pocket-apps-row
             >
-              <Boxes size={15} className={pocketAppsActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+              <Boxes size={15} className={pocketAppsActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
               <span className="truncate flex-1">Pocket apps</span>
               <NewTag id="pocket-apps" />
             </button>
