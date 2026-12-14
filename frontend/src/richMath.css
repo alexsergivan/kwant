@@ -7,6 +7,16 @@
   overflow-x: auto;
   overflow-y: hidden;
 }
+/* display-math-has-a-name: the formula is a Tab stop (richMath.ts rehypeMathRegion), so it gets the code block's ring
+   (sky-400 from the theme tokens), for the keyboard only. */
+.markdown-content .katex-display:focus-visible {
+  outline: 2px solid rgb(var(--kw-sky-400));
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.markdown-content .katex-display:focus:not(:focus-visible) {
+  outline: none;
+}
 .markdown-content .katex-error {
   color: inherit;
 }

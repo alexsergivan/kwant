@@ -202,6 +202,7 @@ import { cardLines } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
+import { MovedComposer, SpaceMoveHost, useMoveServers } from './components/SpaceMoveBits';
 import { canRunNow, isUsable } from './engines';
 import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
@@ -1107,6 +1108,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Bots, teams and the space's counts again after a bot was hired, made, undone or deleted elsewhere, so the sidebar
   // matches the server without a reload. Bursts of events share one load; a late reply never
   // overwrites a newer one.
+  const moveServers = useMoveServers(!!space.moved);
   const onSpacesChangedRef = useRef(onSpacesChanged);
   onSpacesChangedRef.current = onSpacesChanged;
   const rosterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -5639,6 +5641,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const inbox = <InboxPage tab={inboxTab} onTab={setInboxTab} count={inboxUnread} onBack={backToList} newPage={away} loosePage={loose} />;
+  // away-p1b-move-ui: a moved space's chat can't send from here (P1b); the composer says where it runs.
+  const movedComposer = space.moved ? <MovedComposer space={space} servers={moveServers} /> : undefined;
   // new-look-layers 1a: the desktop status bar sits at the bottom of the main sheet: a chat's own line (ChatView draws it
   // under the chat column), or only the update chip on a page view (plan.md L4). The phone has none (0.12.9).
   // new-look-layers 1a: one status bar, at the bottom of the main sheet. In a chat it is the bot's line; on a page view it
@@ -5652,6 +5656,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         <ChatView
           spaceId={space.id}
           cardLines={teamCardLines}
+          movedComposer={movedComposer}
           sheetTail={chatStatusBar}
           sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
           onDismissSendFail={() => setSendFail(null)}
@@ -6288,6 +6293,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onDeleteTeam={handleDeleteTeam}
         focusWorkspace={editingTeamFocusWs}
       />
+
+      {/* away-p1b-move-ui: the move dialog (Mac app only), from the space menu or History's tip. */}
+      <SpaceMoveHost space={space} kwants={kwants} onMoved={onSpacesChanged} />
 
       {spaceSettingsTab && (
         <SpaceSettings

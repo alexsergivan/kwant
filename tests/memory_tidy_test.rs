@@ -768,3 +768,76 @@ async fn the_routes_tidy_now_list_and_undo_for_the_person_only() {
     let (s, _) = send(&e.app, "GET", "/api/kwants/kw_nope/memory-tidy", None, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+/// `POST …/undo` through the route, as the person's card calls it; the run stays `applied`.
+async fn undo_route(e: &Env, bot: &Kwant, run_id: &str) -> (StatusCode, Value) {
+    send(&e.app, "POST", &format!("/api/kwants/{}/memory-tidy/{run_id}/undo", bot.id), None, None).await
+}
+
+/// The sentence the 409 has always carried, word for word: a refused Undo changes nothing, so
+/// asking the database again gives the same refusal.
+async fn refusal(e: &Env, bot: &Kwant, run_id: &str) -> String {
+    e.state.db.undo_memory_tidy(&bot.id, run_id, e.state.spend.now()).await.unwrap_err().to_string()
+}
+
+#[tokio::test]
+async fn a_refused_undo_names_the_note_by_id_so_the_card_can_point_at_it() {
+    let e = setup().await;
+    let db = &e.state.db;
+    let bot = cli_bot(&e, "Pointed").await;
+    let p = plant_hundred(&e, &bot).await;
+    let applied = |a: Applied| match a {
+        Applied::Done(run) => run,
+        Applied::Rejected(_, err) => panic!("rejected: {err}"),
+    };
+
+    // The bot edited a note the tidy wrote
+    let run = applied(apply(&e, &bot, &Plan { merge: vec![Merge { ids: p.dupes[1].to_vec(), text: fact(1) }], ..Default::default() }, false).await);
+    let edited = &p.dupes[1][0];
+    db.agent_update_memory(&bot.id, edited, "fact-01: the deploy window for service 1 moved to 7 UTC").await.unwrap();
+    let rows = raw_rows(&e, &bot.id).await;
+    let (s, v) = undo_route(&e, &bot, &run.id).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["note_id"], edited.as_str(), "{v}");
+    assert_eq!(v["error"], refusal(&e, &bot, &run.id).await, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("changed after the tidy"), "{v}");
+    unchanged(&e, &bot, &rows, &run.id).await;
+
+    // The bot removed a note the tidy kept
+    let run = applied(apply(&e, &bot, &Plan { merge: vec![Merge { ids: p.dupes[2].to_vec(), text: fact(2) }], ..Default::default() }, false).await);
+    db.agent_delete_memory(&bot.id, &p.dupes[2][0]).await.unwrap();
+    let rows = raw_rows(&e, &bot.id).await;
+    let (s, v) = undo_route(&e, &bot, &run.id).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["note_id"], p.dupes[2][0].as_str(), "{v}");
+    assert_eq!(v["error"], refusal(&e, &bot, &run.id).await, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("was removed after the tidy"), "{v}");
+    unchanged(&e, &bot, &rows, &run.id).await;
+
+    // A removed note's id is in use again
+    let run = applied(apply(&e, &bot, &Plan { drop: vec![Drop { id: p.stale[0].clone(), why: "done".into() }], ..Default::default() }, false).await);
+    let other = cli_bot(&e, "Squatter").await;
+    sqlx::query("INSERT INTO kwant_memories (id, kwant_id, text, source, created_at, updated_at) VALUES (?, ?, 'squatting', 'agent', datetime('now'), datetime('now'))")
+        .bind(&p.stale[0])
+        .bind(&other.id)
+        .execute(&e.raw)
+        .await
+        .unwrap();
+    let rows = raw_rows(&e, &bot.id).await;
+    let (s, v) = undo_route(&e, &bot, &run.id).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["note_id"], p.stale[0].as_str(), "{v}");
+    assert_eq!(v["error"], refusal(&e, &bot, &run.id).await, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("exists again"), "{v}");
+    unchanged(&e, &bot, &rows, &run.id).await;
+
+    // A refusal about no one note keeps the body as it was: no `note_id`
+    let run = applied(apply(&e, &bot, &Plan { drop: vec![Drop { id: p.stale[1].clone(), why: "done".into() }], ..Default::default() }, false).await);
+    let (s, v) = undo_route(&e, &bot, &run.id).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = undo_route(&e, &bot, &run.id).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("can't be undone"), "{v}");
+    // (the error-shape layer adds `code` to every refusal, so check only that `note_id` is absent)
+    assert!(v.get("note_id").is_none(), "{v}");
+}

@@ -23,6 +23,8 @@
 //!   slow reply, or a stall when it waits past the stall limit).
 //! - `FAILTURN`: die with no output. `APIERROR:<tag>` / `APIERRORPLAIN:<tag>`: end with "API Error:
 //!   500 test stub" as claude's error result / as plain text, once per tag.
+//! - `ERRRESULT:<tag>`: end like a provider's 400 mid-turn: claude's result flagged `is_error`
+//!   after a model call (`num_turns` 2, so it is no refusal), "API Error: 400 …", exit 0; once per tag.
 //! - `FAILSTEP:<tag>` / `BLOCKSTEP:<tag>` / `WAITSTEP:<tag>` in the current request (not the
 //!   history): run a Bash tool step that fails, then end on a plan ("I'll retry the render…") / on a
 //!   `Blocked:` line / waiting on the person in prose ("If you approve the command, …").
@@ -100,6 +102,15 @@ if ae and not os.path.exists(ae_flag):
     print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "num_turns": 1,
         "result": "API Error: 500 test stub"}))
     sys.exit(1)
+# ERRRESULT:<tag>: a provider's 400 after a model call: claude flags its result is_error and
+# exits 0 (num_turns 2, so kwnt reads it as the turn's error, not a refusal). Once per tag.
+er = re.findall(r"ERRRESULT:([A-Za-z0-9_]+)", prompt)
+er_flag = er and os.path.join(flags, "errresult-" + er[-1])
+if er and not os.path.exists(er_flag):
+    open(er_flag, "w").close()
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "num_turns": 2,
+        "result": "API Error: 400 invalid_request_error: messages.1: tool_use ids must be unique"}))
+    sys.exit(0)
 # SLEEPONCE:<tag>:<ms>: wait silently that long first, once per tag
 so = re.findall(r"SLEEPONCE:([A-Za-z0-9_]+):([0-9]+)", prompt)
 so_flag = so and os.path.join(flags, "slept-" + so[-1][0])

@@ -95,6 +95,7 @@ function gatherCard(join) {
   return f;
 }
 const row = (v) => v.host.querySelector('[data-telegram-row]');
+const openRow = (v) => v.host.querySelector('[data-telegram-open]');
 const tgBox = (v) => v.host.querySelector('[data-telegram-box]');
 const shareParams = (a) => new URL(a.getAttribute('href')).searchParams;
 
@@ -134,9 +135,17 @@ test('trip split: a Telegram link shows Send in Telegram under Copy link, with t
   assert.match(a.textContent, /Send in Telegram/);
   assert.match(a.textContent, /Pick a chat\. Friends join right in Telegram, name filled in\./);
   const q = shareParams(a);
-  assert.equal(q.get('url'), TG);
-  assert.equal(q.get('text'), "You're invited to split costs for Lisbon trip. Open this on your phone, pick your name and a 4-digit PIN, then add what you paid");
-  assert.ok(!q.get('text').includes('http'), 'the guest link is not repeated in the text');
+  assert.equal(q.get('text'), null, 'the whole draft rides in url, so Telegram keeps the link last');
+  assert.equal(
+    q.get('url'),
+    `You're invited to split costs for Lisbon trip. Tap the link to open it right in Telegram, pick your name and a 4-digit PIN, then add what you paid:\n${TG}`,
+  );
+  assert.doesNotMatch(q.get('url'), /on your phone/, 'Telegram words');
+  assert.ok(!q.get('url').includes(FUN('lisbon')), 'the guest link is not repeated');
+  const open = openRow(v);
+  assert.equal(open?.getAttribute('href'), TG, 'Open in Telegram opens the Mini App link itself');
+  assert.match(open.textContent, /^Open in Telegram/);
+  assert.ok(open.compareDocumentPosition(a) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'Open first, Send second');
   const join = v.host.querySelector('[data-join="full"]');
   const copy = join.querySelector('[data-copy-link]');
   assert.ok(copy.compareDocumentPosition(a) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'the row comes after Copy link');
@@ -151,7 +160,10 @@ test('trip split: an own bot names it on the row', async () => {
   box({ read });
   const v = await render('Your Lisbon trip is open.', results, 'm-split-own');
   assert.equal(row(v).dataset.telegramRow, 'own');
-  assert.match(row(v).textContent, /Opens in @lisbontrips_bot\./);
+  assert.equal(openRow(v).dataset.telegramOpen, 'own');
+  assert.equal(openRow(v).getAttribute('href'), OWN);
+  assert.match(openRow(v).textContent, /Opens in @lisbontrips_bot in your Telegram\./);
+  assert.match(row(v).textContent, /Friends join in @lisbontrips_bot, name filled in\./);
 });
 
 test('trip split: Wi-Fi only says what Telegram needs, with no button, and never "this Mac"', async () => {
@@ -161,7 +173,7 @@ test('trip split: Wi-Fi only says what Telegram needs, with no button, and never
   assert.equal(row(v), null);
   const b = tgBox(v);
   assert.equal(b?.dataset.telegramBox, 'stays');
-  assert.match(b.textContent, /Send in Telegram/);
+  assert.match(b.textContent, /Open in Telegram/);
   assert.ok(b.textContent.includes(m.TELEGRAM_STAYS_WHY_CARD));
   assert.equal(b.querySelector('button'), null, 'no Turn on join from anywhere: these kits take no quick tunnel');
   const t = v.host.textContent;
@@ -192,8 +204,10 @@ test('Santa: the row carries the Santa invite; Wi-Fi only gets the stays sentenc
   const f = santaCard(tgJoin('sn4tq9'));
   const v = await render(f.reply, f.results, 'm-santa-tg');
   const q = shareParams(row(v));
-  assert.equal(q.get('url'), TG);
-  assert.match(q.get('text'), /^You're invited to Family Secret Santa \(.+\)\. Open this on your phone, pick a creature and a 4-digit PIN$/);
+  assert.equal(q.get('text'), null);
+  assert.match(q.get('url'), /^You're invited to Family Secret Santa \(.+\)\. Tap the link to open it right in Telegram, then pick a creature and a 4-digit PIN:\n/);
+  assert.ok(q.get('url').endsWith(`\n${TG}`), 'the Telegram link last');
+  assert.equal(openRow(v)?.getAttribute('href'), TG);
   assert.doesNotMatch(v.host.textContent, /\bMac\b/);
   const w = santaCard(wifiJoin('sn4tq9'));
   const v2 = await render(w.reply, w.results, 'm-santa-stays');
@@ -207,8 +221,9 @@ test('Gather: the row and the stays sentence, and "this computer" in the Wi-Fi l
   const f = gatherCard(tgJoin('runclub'));
   const v = await render(f.reply, f.results, 'm-gather-tg');
   const q = shareParams(row(v));
-  assert.equal(q.get('url'), TG);
-  assert.equal(q.get('text'), 'Dinner RSVP: open it on your phone and answer. No app, no account.');
+  assert.equal(q.get('text'), null);
+  assert.equal(q.get('url'), `Dinner RSVP: tap the link to answer right in Telegram. No sign-up.\n${TG}`);
+  assert.equal(openRow(v)?.getAttribute('href'), TG);
   const w = gatherCard(wifiJoin('runclub'));
   const v2 = await render(w.reply, w.results, 'm-gather-stays');
   assert.equal(tgBox(v2)?.dataset.telegramBox, 'stays');
@@ -231,6 +246,7 @@ test('kit cards: Send in WhatsApp under the Telegram row with the card invite an
   assert.ok(new URL(a.getAttribute('href')).href.startsWith('https://wa.me/?text='));
   const t = waText(a);
   assert.ok(t.endsWith(FUN('lisbon')), 'the from-anywhere link, whole');
+  assert.equal(t, `You're invited to split costs for Lisbon trip. Open this on your phone, pick your name and a 4-digit PIN, then add what you paid: ${FUN('lisbon')}`, 'WhatsApp words unchanged');
   assert.ok(!t.includes('172.18.0.3'), 'never the Wi-Fi link');
   assert.ok(t.length <= 300);
   assert.ok(row(v).compareDocumentPosition(a) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, 'under Send in Telegram');
