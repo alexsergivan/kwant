@@ -1781,9 +1781,16 @@ pub async fn permission_endpoint(
                             held();
                             decision = json!({"behavior": "deny", "message": why});
                         } else {
-                            if let (Some(pinned), Some(input)) = (pass.pinned, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
+                            // git-push-connection: kwant sends the checked commit with the bot's GitHub
+                            // connection, and the bot's command only prints how it went
+                            let sent = match &pass.push {
+                                Some(push) => super::dev::connected_push::send(&state, &session.kwant_id, push).await,
+                                None => None,
+                            };
+                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(pass.pinned);
+                            if let (Some(command), Some(input)) = (command, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
                                 // What goes is the commit kwant checked, even if a parallel call commits
-                                input.insert("command".into(), Value::String(pinned));
+                                input.insert("command".into(), Value::String(command));
                             }
                             // 0.11: the card's design findings reach the bot once the push has run
                             if let (Some(note), Some(call)) = (pass.note, call) {

@@ -249,6 +249,10 @@ pub async fn prompt_block_memories(
         }
     }
     out.push_str(&super::decide::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
+    // git-push-connection: in Dev mode, `git push` goes with the connected GitHub account
+    if let Some(note) = super::dev::connected_push::prompt_note(state, &kwant.id).await {
+        out.push_str(note);
+    }
     out
 }
 

@@ -8577,9 +8577,25 @@ pub async fn execute_tool(
         if let Some(why) = super::dev::prepush::use_up(state, &pass).await {
             return Err(crate::tools::ToolError::Execution(why));
         }
-        let mut args = args.clone();
-        args["command"] = serde_json::Value::String(command);
-        let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+        // git-push-connection: kwant sends the checked commit with the bot's GitHub connection
+        let sent = match &pass.push {
+            Some(push) => super::dev::connected_push::send(state, team_id.unwrap_or("default"), push).await,
+            None => None,
+        };
+        let mut out = match sent {
+            Some(sent) => serde_json::json!({
+                "command": command,
+                "stdout": if sent.ok { format!("{}\n", sent.text) } else { String::new() },
+                "stderr": if sent.ok { String::new() } else { format!("{}\n", sent.text) },
+                "exit_code": if sent.ok { 0 } else { 1 },
+                "success": sent.ok,
+            }),
+            None => {
+                let mut args = args.clone();
+                args["command"] = serde_json::Value::String(command);
+                crate::tools::shell::execute_shell(&workspace, &args).await?
+            }
+        };
         // 0.11: the push went with design findings on its card: the bot hears about them once
         if let Some(note) = pass.note.as_ref().filter(|_| out["success"] == serde_json::json!(true)).and_then(super::dev::prepush::deliver_note) {
             out["kwant_note"] = serde_json::Value::String(note);
