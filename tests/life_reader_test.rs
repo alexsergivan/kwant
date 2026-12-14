@@ -129,7 +129,6 @@ fn signals_answer() -> String {
 
 struct Env {
     state: AppState,
-    bot: String,
     _tmp: TempDir,
 }
 
@@ -147,7 +146,8 @@ async fn env(hosted: Option<&str>, with_kwant_ai: bool) -> Env {
     let state = AppState::new(config.clone(), db, ToolRunner::new(data.join("workspace")), PermissionBroker::new(), LayaRouter::new(config.laya_url.clone()));
     state.spend.set(Some(now()));
     let space = SpaceId::default_space();
-    let bot = state
+    // A bot of the person's own next to the seeded starters
+    state
         .db
         .create_kwant(
             &space,
@@ -180,7 +180,7 @@ async fn env(hosted: Option<&str>, with_kwant_ai: bool) -> Env {
             .await
             .unwrap();
     }
-    Env { state, bot: bot.id, _tmp: tmp }
+    Env { state, _tmp: tmp }
 }
 
 async fn hosted() -> (Env, Gateway) {
@@ -320,8 +320,11 @@ async fn hosted_reader_goes_to_gateway() {
     assert_eq!(first.body["model"], "kwant-ai/everyday");
     assert_eq!(first.body["max_tokens"], 1500);
     assert!(first.body.get("tools").is_none());
-    // One usage row for the space's bot, with the gateway's cost
-    let rows = e.state.db.recent_usage(&e.bot, 5).await.unwrap();
+    // One usage row for the space's reading bot (a fresh database seeds the starter team, so that's
+    // the oldest starter, not the bot made here), with the gateway's cost
+    let space = SpaceId::default_space();
+    let reading_bot = e.state.db.life_reader_bot(space.as_str()).await.unwrap().expect("a reading bot");
+    let rows = e.state.db.recent_usage(&reading_bot, 5).await.unwrap();
     assert_eq!(rows.len(), 1);
     let row = serde_json::to_value(&rows[0]).unwrap();
     assert_eq!(row["purpose"], "life_read");
