@@ -544,3 +544,89 @@ async fn different_counts_pause_nothing_and_the_half_copy_can_be_deleted() {
     let (st, body) = call(&server, "DELETE", &format!("/api/spaces/{}/move", new_space.as_str()), Value::Null).await;
     assert_eq!((st, body["code"].as_str()), (StatusCode::CONFLICT, Some("in_use")), "{body}");
 }
+
+// --- moved-space-keeps-approvals-choice ------------------------------------------------------
+
+/// `bytes` with its `move.json` replaced by `header`, as a streamed deflated zip like the one
+/// the archive route writes, `move.json` first.
+fn with_header(bytes: &[u8], header: &Value) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new_stream(Vec::new());
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    z.start_file("move.json", opts).unwrap();
+    z.write_all(header.to_string().as_bytes()).unwrap();
+    for (name, b) in entries(bytes).into_iter().filter(|(n, _)| n != "move.json") {
+        z.start_file(name.as_str(), opts).unwrap();
+        z.write_all(&b).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+async fn chosen_after_import(server: &Env, bytes: &[u8]) -> (String, bool) {
+    let (st, got) = import(server, bytes, "").await;
+    assert_eq!(st, StatusCode::CREATED, "import: {got}");
+    let new_space = SpaceId::new(got["space_id"].as_str().unwrap());
+    let db = &server.state.db;
+    (db.space_approvals(&new_space).await.unwrap(), db.space_approvals_chosen(&new_space).await.unwrap())
+}
+
+#[tokio::test]
+async fn h_a_moved_space_keeps_the_persons_approvals_choice() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    mac.state.db.set_space_approvals(&s.space, "ask").await.unwrap();
+    assert!(mac.state.db.space_approvals_chosen(&s.space).await.unwrap());
+
+    let bytes = archive(&mac, &s.space).await;
+    assert_eq!(header(&bytes)["source"]["approvals_chosen"], true, "the archive carries the choice");
+    let (mode, chosen) = chosen_after_import(&server, &bytes).await;
+    assert_eq!(mode, "ask");
+    assert!(chosen, "the person already chose this space's approvals, so the one-time tip stays gone");
+}
+
+#[tokio::test]
+async fn i_a_space_nobody_chose_for_arrives_unchosen() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    assert!(!mac.state.db.space_approvals_chosen(&s.space).await.unwrap());
+
+    let bytes = archive(&mac, &s.space).await;
+    assert_eq!(header(&bytes)["source"]["approvals_chosen"], false);
+    let (_, chosen) = chosen_after_import(&server, &bytes).await;
+    assert!(!chosen, "never chosen on the old kwant, so not chosen here: the tip is for this space");
+}
+
+#[tokio::test]
+async fn j_an_archive_from_before_the_field_imports_unchosen() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    mac.state.db.set_space_approvals(&s.space, "ask").await.unwrap();
+
+    let bytes = archive(&mac, &s.space).await;
+    let mut h = header(&bytes);
+    h["source"].as_object_mut().unwrap().remove("approvals_chosen");
+    let (mode, chosen) = chosen_after_import(&server, &with_header(&bytes, &h)).await;
+    assert_eq!(mode, "ask");
+    assert!(!chosen, "an older archive says nothing about a choice, so none is guessed");
+}
+
+#[tokio::test]
+async fn k_a_mode_the_new_server_picks_is_not_the_persons_choice() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    mac.state.db.set_space_approvals(&s.space, "off").await.unwrap();
+    let bytes = archive(&mac, &s.space).await;
+
+    // Saved passwords on the new server force Ask: the person never chose that here
+    server.state.credentials.local().save("some-team", "https://old.test", "u", "DUMMY-LOCAL-PW").await.unwrap();
+    let (mode, chosen) = chosen_after_import(&server, &bytes).await;
+    assert_eq!(mode, "ask");
+    assert!(!chosen, "a forced Ask isn't the person's choice");
+
+    // A mode the new server can't read falls back to the new-space default, also not chosen
+    let other = setup().await;
+    let mut h = header(&bytes);
+    h["source"]["approvals"] = json!("sometimes");
+    let (_, chosen) = chosen_after_import(&other, &with_header(&bytes, &h)).await;
+    assert!(!chosen, "a fallback mode isn't the person's choice");
+}

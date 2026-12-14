@@ -250,6 +250,10 @@ pub struct Source {
     pub icon: String,
     pub color: Option<String>,
     pub approvals: String,
+    /// Whether the person chose `approvals` themselves (`approval_modes.chosen`). Absent in
+    /// archives from before it, which read as false: nothing is guessed.
+    #[serde(default)]
+    pub approvals_chosen: bool,
 }
 
 /// `move.json`, the archive's first entry.
@@ -527,7 +531,14 @@ async fn gather(
     let header = Header {
         format: MOVE_FORMAT.into(),
         kwant_version: env!("CARGO_PKG_VERSION").into(),
-        source: Source { space_id: space.as_str().into(), name, icon, color, approvals: state.db.space_approvals(space).await.map_err(internal)? },
+        source: Source {
+            space_id: space.as_str().into(),
+            name,
+            icon,
+            color,
+            approvals: state.db.space_approvals(space).await.map_err(internal)?,
+            approvals_chosen: state.db.space_approvals_chosen(space).await.map_err(internal)?,
+        },
         exported_at: chrono::Utc::now().to_rfc3339(),
         counts: counts_of(&rows, &walk),
         left_behind: left,
@@ -837,18 +848,21 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         }
     }
     let icon = Some(header.source.icon.trim()).filter(|i| !i.is_empty() && i.chars().count() <= 16).unwrap_or("box").to_string();
-    let approvals = if super::passwords::local_count(&state).await > 0 {
-        crate::db::approval_modes::ASK.to_string()
+    // The person's choice comes along only with the mode they chose: a mode this server picks
+    // (Ask for its saved passwords, or the new-space default) isn't theirs
+    let (approvals, approvals_chosen) = if super::passwords::local_count(&state).await > 0 {
+        (crate::db::approval_modes::ASK.to_string(), false)
     } else if matches!(header.source.approvals.as_str(), "ask" | "smart" | "off") {
-        header.source.approvals.clone()
+        (header.source.approvals.clone(), header.source.approvals_chosen)
     } else {
-        crate::db::approval_modes::NEW_SPACE.to_string()
+        (crate::db::approval_modes::NEW_SPACE.to_string(), false)
     };
     let new = NewMovedSpace {
         name: name.clone(),
         icon,
         color: header.source.color.clone().filter(|c| !c.trim().is_empty() && c.len() <= 32),
         approvals,
+        approvals_chosen,
         source_space_id: header.source.space_id.clone(),
         source_version: header.kwant_version.clone(),
         exported_at: header.exported_at.clone(),
