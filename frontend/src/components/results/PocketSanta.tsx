@@ -585,7 +585,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
             {url && <LinkField url={url} />}
           </>
         )}
-        <KitSend join={join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} />
+        <KitSend join={join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} kit="santa" />
       </div>
     </div>
   );
@@ -631,7 +631,7 @@ const SantaCompactJoin: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ bloc
           <LinkField url={url} />
         </div>
       </div>
-      <KitSend join={s.join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} />
+      <KitSend join={s.join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} kit="santa" />
     </div>
   );
 };

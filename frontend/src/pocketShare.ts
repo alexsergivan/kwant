@@ -139,8 +139,9 @@ export const GUEST_BAR_TITLE = 'Guest preview';
 export const GUEST_BAR_LINE = 'Only you see this. Nothing you do here counts.';
 
 // ---------------------------------------------------------------------------------------------------------------
-// pocket-telegram (spec.md "Pixel"; design.md item 1): Send in Telegram in the Share sheet. The box gives
-// `join.telegram_url` (its own bot, or kwant's shared @kwantAppsBot); the row opens Telegram's chat picker with it.
+// pocket-telegram (spec.md "Pixel"; design.md item 1): Open in Telegram and Send in Telegram in the Share sheet and
+// on kit cards. The box gives `join.telegram_url` (its own bot, or kwant's shared @kwantAppsBot); Open goes to it
+// directly, Send opens Telegram's chat picker with the invite and it.
 
 /** kwant's one shared bot (src/pocket/address.rs SHARED_TELEGRAM_BOT). */
 export const SHARED_TELEGRAM_BOT = 'kwantAppsBot';
@@ -159,13 +160,52 @@ export function telegramOwnBot(link: string | null | undefined): string | null {
   return m && m[1].toLowerCase() !== SHARED_TELEGRAM_BOT.toLowerCase() ? m[1] : null;
 }
 
-/** The row's sub-line (design.md Copy). */
+/**
+ * telegram-open-direct: Open in Telegram, the first Telegram action. It opens the join's own t.me Mini App link, so
+ * the app opens inside the person's own Telegram (no chat picker, no draft).
+ */
+export const telegramOpenLine = (ownBot: string | null): string =>
+  ownBot ? `Opens in @${ownBot} in your Telegram.` : 'Opens in your Telegram, the way friends see it.';
+
+/** Send in Telegram's sub-line (telegram-open-direct design.md Copy). */
 export const telegramRowLine = (ownBot: string | null): string =>
-  ownBot ? `Opens in @${ownBot}. Friends join right in Telegram, name filled in.` : 'Pick a chat. Friends join right in Telegram, name filled in.';
+  ownBot ? `Pick a chat. Friends join in @${ownBot}, name filled in.` : 'Pick a chat. Friends join right in Telegram, name filled in.';
 
 /**
- * The invite for Telegram's picker: the sheet's message with its own link taken out, because Telegram puts the
- * Telegram link in the message itself. The default "Scan the QR or open:" line goes with it (it would point at nothing).
+ * The Telegram invite sentence per kit (telegram-open-direct design.md "Telegram invite"). Telegram words: no "on your
+ * phone", no QR, no web link; Telegram's own link follows on its own line. `{when}` only when there is one.
+ */
+const TG_INVITE: Record<string, (name: string | null, when: string | null) => string> = {
+  split: (n) => `You're invited to split costs${n ? ` for ${n}` : ''}. Tap the link to open it right in Telegram, pick your name and a 4-digit PIN, then add what you paid:`,
+  santa: (n, w) => `You're invited to ${n ?? 'my pocket app'}${w ? ` (${w})` : ''}. Tap the link to open it right in Telegram, then pick a creature and a 4-digit PIN:`,
+  gather: (n) => `${n ?? 'my pocket app'}: tap the link to answer right in Telegram. No sign-up.`,
+  quiz: (n, w) => `Join ${n ?? 'my pocket app'}${w ? `, ${w}` : ''}! Tap the link to play right in Telegram, no sign-up.`,
+  wall: (n, w) => `Join ${n ?? 'my pocket app'}${w ? `, ${w}` : ''}! Tap the link to add your photos right in Telegram, no sign-up.`,
+  queue: (n, w) => `Join ${n ?? 'my pocket app'}${w ? `, ${w}` : ''}! Tap the link to take a number right in Telegram, no sign-up.`,
+  desk: (n) => `Questions about ${n ?? 'my pocket app'}? Tap the link to ask right in Telegram, no sign-up.`,
+  made: (n, w) => `Join ${n ?? 'my pocket app'}${w ? `, ${w}` : ''}! Tap the link to open it right in Telegram, no sign-up.`,
+};
+
+/**
+ * The kit's Telegram sentence for `link`, so that sentence, a new line and the link stay within INVITE_MAX. A long
+ * name is shortened with "…" (as inviteMessage does); the link is never cut, and with no room at all it goes alone ("").
+ */
+export function telegramInvite(kit: string, title: string, when: string | null | undefined, link: string): string {
+  const make = TG_INVITE[kit] ?? TG_INVITE.made;
+  const w = when?.trim() || null;
+  const name = title.trim() || null;
+  const room = INVITE_MAX - link.length - 1;
+  const full = make(name, w);
+  if (full.length <= room) return full;
+  const bare = make('\u0000', w).length - 1; // everything but the name (a stand-in, so Split keeps its " for ")
+  const left = room - bare;
+  if (!name || left < 2) return '';
+  return make(`${name.slice(0, left - 1).trimEnd()}…`, w);
+}
+
+/**
+ * The invite for Telegram's picker: the sheet's message with its own link taken out, because Telegram gets its own
+ * Telegram link at the end. The default "Scan the QR or open:" line goes with it (it would point at nothing).
  */
 export function telegramText(message: string, url: string | null): string {
   let t = url ? message.split(url).join('') : message;
@@ -174,11 +214,19 @@ export function telegramText(message: string, url: string | null): string {
   return t.trim().replace(/\s*:$/, '').trim();
 }
 
-/** https://t.me/share/url?url=<telegram link>&text=<invite without its link> */
-export const telegramShareHref = (link: string, message: string, url: string | null): string => {
-  const text = telegramText(message, url);
-  return `https://t.me/share/url?url=${encodeURIComponent(link)}${text ? `&text=${encodeURIComponent(text)}` : ''}`;
-};
+/**
+ * The whole Telegram draft: the sentence first, the Telegram link last on its own line. A sentence that ends in a
+ * colon ("…add what you paid:") keeps it, since the link follows.
+ */
+export const telegramMessage = (link: string, text: string): string => (text.trim() ? `${text.trim()}\n${link}` : link);
+
+/**
+ * https://t.me/share/url?url=<whole draft>. Telegram builds the draft as `url`, a new line, then `text` (Android
+ * LaunchActivity, Web K processShareLink, Web A formatShareText, Desktop MainWidget::shareUrl), and none of them
+ * checks that `url` is a link. So the whole message goes in `url` with no `text`, and the link really comes last.
+ */
+export const telegramShareHref = (link: string, text: string): string =>
+  `https://t.me/share/url?url=${encodeURIComponent(telegramMessage(link, text))}`;
 
 /**
  * What the sheet shows for Telegram (design.md item 1, "When it shows"):
@@ -264,7 +312,7 @@ export function cleanBotName(raw: string): string | null {
 }
 
 export const TELEGRAM_HINT_ON =
-  'Pocket apps with a from-anywhere link get Send in Telegram. Friends open them inside Telegram with their name filled in, no sign-up.';
+  'Pocket apps with a from-anywhere link get Open in Telegram. Friends open them inside Telegram with their name filled in, no sign-up.';
 export const TELEGRAM_HINT_OFF = 'Off: no Telegram links. Pocket apps still open in any browser.';
 export const OWN_BOT_HELP =
   'For a business that wants its own name in Telegram. Make a bot with @BotFather and set its Main Mini App to the address below. Leave it empty to use kwant’s shared bot, @kwantAppsBot.';
