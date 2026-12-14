@@ -79,6 +79,8 @@ export interface Kwant {
   browser_allowed_sites?: string[];
   browser_blocked_sites?: string[];
   browser_block_private_network?: boolean;
+  /** lean-bot-prompt: "lean" sends only its own instructions and kwant's safety rules; absent on older servers (standard). */
+  prompt_mode?: 'standard' | 'lean';
 }
 
 export interface Channel {
