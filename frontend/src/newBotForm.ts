@@ -2,6 +2,7 @@
 // avatar from the job until the person picks one, and say when editing a bot should open "More options".
 import type { AgentFormData } from './components/NewAgentModal';
 import { jobTitle } from './names';
+import { parsePick } from './engines';
 
 /**
  * Words in a job that point at one of AVATAR_STYLES, from ModernAvatar's own name rules plus a few plain
@@ -68,6 +69,21 @@ export function hasCustomMoreOptions(bot: AgentFormData | null | undefined): boo
     !!bot.avoids?.length ||
     !!bot.browser_allowed_sites?.length ||
     !!bot.browser_blocked_sites?.length ||
-    !!bot.browser_block_private_network
+    !!bot.browser_block_private_network ||
+    readPromptMode(bot) === 'lean'
   );
+}
+
+/** lean-bot-prompt: how much kwant puts in the bot's system prompt. */
+export type PromptMode = 'standard' | 'lean';
+
+/** The bot's prompt mode; a missing or unknown value reads as standard, like the server. */
+export function readPromptMode(bot: { prompt_mode?: string | null } | null | undefined): PromptMode {
+  return bot?.prompt_mode === 'lean' ? 'lean' : 'standard';
+}
+
+/** Whether the model runs on Ollama or a Custom API (llama.cpp, LM Studio, vLLM and other OpenAI-compatible servers). */
+export function runsOnLocalModel(model: string | null | undefined): boolean {
+  const family = parsePick(model).family;
+  return family === 'ollama' || family === 'custom';
 }

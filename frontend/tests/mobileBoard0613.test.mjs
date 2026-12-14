@@ -68,7 +68,7 @@ test('the lane tabs are a segmented row of 44 px, 13/16 tabs with counts that ma
   const tasks = seed();
   const d = parse(ui.board({ tasks, names, column: 'working', now: NOW, onColumn: noop, onOpen: noop }));
   const list = d.querySelector('[role="tablist"]');
-  assert.match(list.className, /rounded-xl border/, 'one segmented row');
+  assert.match(list.className, /\bkw-seg\b/, 'one segmented well (new-look-layers 4)');
   const tabs = [...list.querySelectorAll('[role="tab"]')];
   assert.equal(tabs.length, 5);
   for (const t of tabs) {

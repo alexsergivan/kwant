@@ -7,7 +7,7 @@ import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, type RunTone, 
 import type { NotifiedChat } from '../chatTarget';
 import { useUndoableDelete } from '../undoDelete';
 import { UndoNotice } from './UndoNotice';
-import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Clock, History, Loader2, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Clock, CornerDownLeft, History, Loader2, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import {
   Routine,
   RoutineInput,
@@ -148,7 +148,9 @@ export const RoutineForm: React.FC<{
   hideEnabled?: boolean;
   /** Shown above the error and buttons. */
   children?: React.ReactNode;
-}> = ({ initial, seed, fixedKwantId, kwants, channels, onCancel, onSaved, onSubmit, submitLabel, label, hideEnabled = false, children }) => {
+  /** new-look 4b: the Routines page's add row typed this; it starts the Instructions box (ignored with `initial` or `seed`). */
+  startInstructions?: string;
+}> = ({ initial, seed, fixedKwantId, kwants, channels, onCancel, onSaved, onSubmit, submitLabel, label, hideEnabled = false, children, startInstructions }) => {
   const uid = useId();
   const base = initial ?? seed;
   const initialChannel = base?.thread_id ? IN_THREAD : base?.channel_id ?? '';
@@ -157,7 +159,7 @@ export const RoutineForm: React.FC<{
     kwantId: base?.kwant_id ?? fixedKwantId ?? kwants[0]?.id ?? '',
     channelId: initialChannel,
     name: base?.name ?? '',
-    instructions: base?.instructions ?? '',
+    instructions: base?.instructions ?? startInstructions ?? '',
     enabled: initial?.enabled ?? true,
     schedule: initialSchedule ? formFromSchedule(initialSchedule) : emptyScheduleForm(),
   }));
@@ -841,12 +843,26 @@ export const RoutinesPanel: React.FC<{
   onOpenRunResult?: (t: MessageTarget) => void;
   /** 26d: a waiting run's "Open the card": the routine's chat at its approval card. */
   onOpenRunCard?: (t: NotifiedChat) => void;
+  /** new-look 4b: the Routines page shows the add row ("Add a routine, like …, press Enter"); 'short' on the phone. */
+  addRow?: boolean | 'short';
   /** away-p1b-move-ui: the open space, for History's one-time move tip. */
   space?: Space | null;
-}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, space }) => {
+}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, addRow = false, space }) => {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Routine | 'new' | null>(null);
+  // new-look 4b: the add row's words. Until a sentence can become a draft (PR 6c), Enter opens New routine with them
+  // in Instructions; `addSeed` changes per Enter so the form starts fresh with the new words.
+  const [addText, setAddText] = useState('');
+  const [addSeed, setAddSeed] = useState<{ text: string; n: number } | null>(null);
+  // Which control opened New routine, so a closing form gives focus back to it (the add row or the New routine button).
+  const newFrom = useRef<'add' | 'button'>('button');
+  const openNew = (text?: string, from: 'add' | 'button' = 'button') => {
+    // Every New routine starts from these words or none: a button press never reuses an earlier add-row seed.
+    setAddSeed(text ? { text, n: Date.now() } : null);
+    newFrom.current = from;
+    setEditing('new');
+  };
   const [tick, setTick] = useState(0);
   // 26d: which runs wait on an approval card right now, by run id. App records the live `routine_run` events even
   // while this panel is closed (routineRow.recordRunWait), so a wait that began earlier still shows.
@@ -890,6 +906,8 @@ export const RoutinesPanel: React.FC<{
   };
   const saved = () => {
     setEditing(null);
+    if (addSeed) setAddText('');
+    setAddSeed(null);
     reload();
   };
   // A form that closes (Escape, Cancel, Save) gives focus back to New routine or the routine's Edit.
@@ -900,7 +918,7 @@ export const RoutinesPanel: React.FC<{
     wasEditing.current = editing;
     const a = document.activeElement;
     if (editing || !was || (a && a !== document.body && a.isConnected)) return;
-    wrapRef.current?.querySelector<HTMLElement>(was === 'new' ? '[data-routine-new]' : `[data-routine-edit="${was.id}"]`)?.focus();
+    wrapRef.current?.querySelector<HTMLElement>(was === 'new' ? (newFrom.current === 'add' ? '[data-routine-add-row] input' : '[data-routine-new]') : `[data-routine-edit="${was.id}"]`)?.focus();
   }, [editing]);
 
   // The empty card only once routines loaded; a load error keeps today's rose box instead.
@@ -917,7 +935,7 @@ export const RoutinesPanel: React.FC<{
           {editing !== 'new' && (
             <button
               type="button"
-              onClick={() => setEditing('new')}
+              onClick={() => openNew()}
               disabled={kwants.length === 0}
               data-routine-new
               className={`${smallBtn} shrink-0 justify-center min-h-11 sm:min-h-0 border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700`}
@@ -928,8 +946,49 @@ export const RoutinesPanel: React.FC<{
         </div>
       )}
 
+      {addRow && editing !== 'new' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (kwants.length === 0) return;
+            openNew(addText.trim() || undefined, 'add');
+          }}
+          className="flex min-h-11 items-center gap-2 rounded-xl border border-ink/[0.12] bg-panel px-3 focus-within:border-sky-500 transition-colors has-[input:focus-visible]:outline has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-1 has-[input:focus-visible]:outline-sky-500"
+          data-routine-add-row
+        >
+          <Plus size={15} className="shrink-0 text-zinc-500" aria-hidden="true" />
+          <input
+            value={addText}
+            onChange={(e) => setAddText(e.target.value)}
+            disabled={kwants.length === 0}
+            aria-label="Add a routine"
+            placeholder={addRow === 'short' ? 'Add a routine, press Enter' : 'Add a routine, like "every Monday at 9 sum up the week", press Enter'}
+            className="min-w-0 flex-1 bg-transparent py-2 text-ui text-zinc-100 placeholder-zinc-500 focus:outline-none disabled:opacity-50"
+          />
+          {/* The keycap is the tap target on a phone: 44 px tall, the chip drawn inside. */}
+          <button
+            type="submit"
+            disabled={kwants.length === 0}
+            className="group -mr-1.5 flex min-h-11 shrink-0 items-center px-1.5 focus-visible:outline-none disabled:opacity-50"
+            aria-label="Open New routine with these words"
+          >
+            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-1.5 py-0.5 text-meta font-medium text-zinc-400 group-hover:text-zinc-200 group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-sky-500">
+              <CornerDownLeft size={12} aria-hidden="true" /> Enter
+            </span>
+          </button>
+        </form>
+      )}
+
       {editing === 'new' && (
-        <RoutineForm fixedKwantId={kwantId} kwants={kwants} channels={channels} onCancel={() => setEditing(null)} onSaved={saved} />
+        <RoutineForm
+          key={addSeed?.n ?? 0}
+          fixedKwantId={kwantId}
+          kwants={kwants}
+          channels={channels}
+          startInstructions={addSeed?.text}
+          onCancel={() => setEditing(null)}
+          onSaved={saved}
+        />
       )}
 
       {loadError && (
@@ -960,7 +1019,7 @@ export const RoutinesPanel: React.FC<{
           </p>
           <button
             type="button"
-            onClick={() => setEditing('new')}
+            onClick={() => openNew()}
             disabled={kwants.length === 0}
             data-routine-new
             className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-accent-gradient kw-hover-deepen px-4 text-ui font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-panel sm:h-9 sm:w-auto"
