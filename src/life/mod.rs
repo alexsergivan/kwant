@@ -5,3 +5,5 @@
 //! The tables and their guards live in [`crate::db::life`].
 
 pub mod moments;
+
+pub mod reader;

@@ -98,6 +98,15 @@ pub struct Config {
     /// and serves HTTPS on 443 (and the redirect on 80). Env: `KWNT_DOMAIN`. Unset: plain HTTP only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
+
+    /// kwant Cloud: this server is a hosted space (Cloud spec §7.2). Server reads (letters, loose
+    /// ends, kwant Life) then go to [`Config::ai_url`] with the "kwant AI" key. Env: `KWNT_HOSTED`.
+    #[serde(default)]
+    pub hosted: bool,
+
+    /// kwant Cloud's AI gateway (`https://ai.kwant.si/v1`). Env: `KWNT_AI_URL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_url: Option<String>,
 }
 
 /// Server limits for isolated Claude replies. Env overrides: `KWNT_AGENT_REQUEST_LIMIT`,
@@ -144,6 +153,8 @@ impl Default for Config {
             agents_in_vm: AgentsInVmConfig::default(),
             pocket_port: None,
             domain: None,
+            hosted: false,
+            ai_url: None,
         }
     }
 }
@@ -247,6 +258,13 @@ impl Config {
         }
         if let Some(v) = num("KWNT_AGENT_MAX_TURNS") {
             self.agents_in_vm.max_turns = v.min(1024) as usize;
+        }
+        if let Ok(v) = std::env::var("KWNT_HOSTED") {
+            self.hosted = matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on");
+        }
+        if let Ok(url) = std::env::var("KWNT_AI_URL") {
+            let url = url.trim();
+            self.ai_url = (!url.is_empty()).then(|| url.to_string());
         }
         if let Ok(model) = std::env::var("KWNT_DEFAULT_FALLBACK_MODEL")
             .or_else(|_| std::env::var("DEFAULT_FALLBACK_MODEL"))

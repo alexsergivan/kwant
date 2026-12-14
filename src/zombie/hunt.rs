@@ -169,12 +169,13 @@ pub async fn classifier_for(state: &AppState, settings: &Settings) -> Result<Opt
     if crate::profiles::Engine::from_model(model) != Some(crate::profiles::Engine::Claude) {
         return Err("the model check runs on Claude only: pick a Claude model or leave it empty".into());
     }
-    let key = state.db.get_setting(crate::profiles::Engine::Claude.key_setting()).await.ok().flatten();
-    use crate::drivers::engines::SystemRoute;
-    match crate::drivers::engines::system_route(&state.engines, model, key, crate::drivers::find_cli_binary)? {
-        SystemRoute::Api { key, .. } => Ok(Some(Box::new(classify::ApiClassifier::new("https://api.anthropic.com", key, model)))),
-        SystemRoute::Cli { bin, .. } => Ok(Some(Box::new(classify::CliClassifier::new(&bin, model)))),
-        SystemRoute::Ollama => Err("the model check runs on Claude only".into()),
+    // On kwant Cloud this is the gateway (Life spec R3), never the host's Claude
+    use crate::drivers::engines::ServerReaderRoute;
+    match crate::drivers::engines::server_reader_route(state, model).await? {
+        ServerReaderRoute::Gateway { base, key, model } => Ok(Some(Box::new(classify::ApiClassifier::new(&base, key, &model)))),
+        ServerReaderRoute::Api { key, .. } => Ok(Some(Box::new(classify::ApiClassifier::new("https://api.anthropic.com", key, model)))),
+        ServerReaderRoute::Cli { bin, .. } => Ok(Some(Box::new(classify::CliClassifier::new(&bin, model)))),
+        ServerReaderRoute::Ollama => Err("the model check runs on Claude only".into()),
     }
 }
 

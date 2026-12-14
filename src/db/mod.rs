@@ -79,6 +79,7 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod life;
+pub mod life_reads;
 pub mod memory_tidy;
 pub mod channel_reads;
 
@@ -392,6 +393,8 @@ impl Database {
         db.migrate_channel_reads().await?;
         // kwant Life tables and the person-only yes (off by default)
         db.migrate_life().await?;
+        // kwant Life's read log (the 10 background reads a day cap), add-only
+        db.migrate_life_reads().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
