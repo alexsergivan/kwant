@@ -38,7 +38,7 @@
   --kw-r-xl:28px;
   --kw-r-full:999px;
   --kw-r-avatar:32%;
-  --kw-size-rail:64px;
+  --kw-size-rail:56px;
   --kw-size-sidebar:280px;
   --kw-size-right-panel:360px;
   --kw-size-chat-max:896px;
@@ -52,6 +52,7 @@
   --kw-size-avatar-96:96px;
   --kw-shell-gap:8px;
   --kw-shell-radius:20px;
+  --kw-rail-radius:20px;
   --kw-bot-face-ink:#1b1033;
   --kw-bot-yellow:#fdc934;
   --kw-bot-green:#3ccf6e;
@@ -142,6 +143,20 @@
   --kw-shell-canvas-rgb:8 6 26;
   --kw-shell-side:#141029;
   --kw-shell-side-rgb:20 16 41;
+  --kw-rail-capsule:#272152;
+  --kw-rail-capsule-rgb:39 33 82;
+  --kw-rail-icon:#d9d5f2;
+  --kw-rail-icon-rgb:217 213 242;
+  --kw-rail-tile:#3d3578;
+  --kw-rail-tile-rgb:61 53 120;
+  --kw-rail-ring:#b9adff;
+  --kw-rail-ring-rgb:185 173 255;
+  --kw-rail-focus:#ffffff;
+  --kw-rail-focus-rgb:255 255 255;
+  --kw-rail-dot:#f6c860;
+  --kw-rail-dot-rgb:246 200 96;
+  --kw-rail-dot-ink:#0c0a1c;
+  --kw-rail-dot-ink-rgb:12 10 28;
   --kw-hairline-strong:rgba(255,255,255,0.14);
   --kw-control:#7cc4ff;
   --kw-control-rgb:124 196 255;
@@ -275,6 +290,20 @@
   --kw-shell-canvas-rgb:233 230 242;
   --kw-shell-side:#f8f7fc;
   --kw-shell-side-rgb:248 247 252;
+  --kw-rail-capsule:#1f1a3d;
+  --kw-rail-capsule-rgb:31 26 61;
+  --kw-rail-icon:#d9d5f2;
+  --kw-rail-icon-rgb:217 213 242;
+  --kw-rail-tile:#3b3569;
+  --kw-rail-tile-rgb:59 53 105;
+  --kw-rail-ring:#a593ff;
+  --kw-rail-ring-rgb:165 147 255;
+  --kw-rail-focus:#ffffff;
+  --kw-rail-focus-rgb:255 255 255;
+  --kw-rail-dot:#f6c860;
+  --kw-rail-dot-rgb:246 200 96;
+  --kw-rail-dot-ink:#0c0a1c;
+  --kw-rail-dot-ink-rgb:12 10 28;
   --kw-hairline-strong:rgba(30,24,64,0.16);
   --kw-control:#1f6fbf;
   --kw-control-rgb:31 111 191;
@@ -356,7 +385,7 @@
   color-scheme:light;
 }
 /* new-look-layers 1a: 768 to 1279 floats tighter; under 768 the sheet is full bleed (no canvas, no radius). */
-@media (max-width:1279.98px){:root{--kw-shell-gap:6px;--kw-shell-radius:16px}}
+@media (max-width:1279.98px){:root{--kw-shell-gap:6px;--kw-shell-radius:16px;--kw-rail-radius:16px}}
 @media (max-width:767.98px){:root{--kw-shell-gap:0px;--kw-shell-radius:0px}}
 /* Text size: the root scale. rem sizes follow; px sizes follow once the calm pass (A2) moves them to the scale. */
 html[data-text-size="90"]{font-size:90%}

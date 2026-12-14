@@ -76,7 +76,7 @@
     "avatar": "32%"
   },
   "size": {
-    "rail": 64,
+    "rail": 56,
     "sidebar": 280,
     "rightPanel": 360,
     "chatMax": 896,
@@ -95,9 +95,11 @@
     "_rule": "new-look-layers (Lumi, Dec 13, tokens-diff.json): the canvas gap and panel radius. Wide = 1280 and up; mid = 768 to 1279; under 768 the sheet is full bleed (0 / 0).",
     "gap": 8,
     "radius": 20,
+    "railRadius": 20,
     "mid": {
       "gap": 6,
-      "radius": 16
+      "radius": 16,
+      "railRadius": 16
     }
   },
   "shadow": {
@@ -177,7 +179,14 @@
       "badSoft": "#fde7eb",
       "focus": "#5b44d4",
       "shellCanvas": "#e9e6f2",
-      "shellSide": "#f8f7fc"
+      "shellSide": "#f8f7fc",
+      "railCapsule": "#1f1a3d",
+      "railIcon": "#d9d5f2",
+      "railTile": "#3b3569",
+      "railRing": "#a593ff",
+      "railFocus": "#ffffff",
+      "railDot": "#f6c860",
+      "railDotInk": "#0c0a1c"
     },
     "dark": {
       "canvas": "#0c0a1c",
@@ -205,7 +214,14 @@
       "badSoft": "#3a1726",
       "focus": "#b3a5ff",
       "shellCanvas": "#08061a",
-      "shellSide": "#141029"
+      "shellSide": "#141029",
+      "railCapsule": "#272152",
+      "railIcon": "#d9d5f2",
+      "railTile": "#3d3578",
+      "railRing": "#b9adff",
+      "railFocus": "#ffffff",
+      "railDot": "#f6c860",
+      "railDotInk": "#0c0a1c"
     },
     "bot": {
       "_rule": "Each bot keeps its kwant palette colour. The avatar tile is the body colour; the face is faceInk. The name next to it always carries the identity, so the tile edge is not a contrast pair; the face on the body is.",

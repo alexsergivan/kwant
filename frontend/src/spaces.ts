@@ -10,6 +10,8 @@ export interface SpaceCounts {
   bots: number;
   ready_accounts: number;
   unread: number;
+  /** Approvals, questions and held pushes waiting on the person (the rail's needs-you count). Older servers leave it out. */
+  needs_you?: number;
 }
 
 export interface Space {
