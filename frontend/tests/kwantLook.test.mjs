@@ -299,15 +299,25 @@ for (const theme of ['dark', 'light']) {
       for (const t of ['borderControl', 'focus']) need(c[t], c[s], 3, `${t} on ${s}`);
     }
     need(c.onAccent, c.accent, 4.5, 'onAccent on accent');
-    // new-look-layers 2: the rail capsule is dark in both themes. Icons and the dot's number are text; the ring, the
-    // focus ring and the dot itself are 3:1 edges against the capsule, and the capsule against the canvas.
+    // new-look-layers 2 + light-rail (light-rail/design.md): icons and the dot's number are text; the ring, the focus
+    // ring and the count's outer edge are 3:1 edges against the capsule. railFocus is also the lit Help/Settings
+    // icon on railTile, so it is text there.
     need(c.railIcon, c.railCapsule, 4.5, 'railIcon on railCapsule');
     need(c.railIcon, c.railTile, 4.5, 'railIcon on railTile');
+    need(c.railFocus, c.railTile, 4.5, 'railFocus on railTile');
     need(c.railDotInk, c.railDot, 4.5, 'railDotInk on railDot');
-    for (const t of ['railRing', 'railFocus', 'railDot']) need(c[t], c.railCapsule, 3, `${t} on railCapsule`);
-    // Light: the capsule is the strongest object on screen (13.4:1). Dark: it is the lightest surface instead, so
-    // it stands out by lightness, not a 3:1 edge (direction.md rule 6).
-    if (theme === 'light') need(c.railCapsule, c.shellCanvas, 3, 'railCapsule on shellCanvas');
+    for (const t of ['railRing', 'railFocus']) need(c[t], c.railCapsule, 3, `${t} on railCapsule`);
+    if (theme === 'light') {
+      // Light: the capsule is the sidebar's own sheet (= shellSide), edged by --kw-sh-shell like the sidebar, so it
+      // has no 3:1 rule against the canvas. The yellow count is 1.48:1 on it, so its 1 px railDotEdge carries the edge.
+      assert.equal(c.railCapsule, c.shellSide, 'light capsule = shell side');
+      need(c.railDotEdge, c.railCapsule, 3, 'railDotEdge on railCapsule');
+      need(c.railDotEdge, c.railDot, 3, 'railDotEdge on railDot');
+    } else {
+      // Dark: the capsule is the lightest surface and the yellow count clears 3:1 on it; the edge is the dot itself.
+      need(c.railDot, c.railCapsule, 3, 'railDot on railCapsule');
+      assert.equal(c.railDotEdge, c.railDot, 'dark dot edge = the dot, so it draws nothing');
+    }
     need(c.onAccent, c.accentHover, 4.5, 'onAccent on accentHover');
     for (const [t, s] of [['ok', 'okSoft'], ['working', 'workingSoft'], ['warn', 'warnSoft'], ['bad', 'badSoft'], ['accentInk', 'accentSoft']]) need(c[t], c[s], 4.5, `${t} on ${s}`);
     // The ramp shades most text sits in today (A2 moves the rest onto ink/ink2/muted).

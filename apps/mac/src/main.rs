@@ -2048,7 +2048,7 @@ mod tests {
         let ask: Url = "kwant-app://places?at=76,44".parse().unwrap();
         assert_eq!(
             picker::on_app_url(handle, &label, &ask),
-            Some(switcher::AppAsk::Places { at: Some((76.0, 44.0)) }),
+            Some(switcher::AppAsk::Places { at: Some((76.0, 44.0)), theme: None }),
             "the first ask opens it"
         );
         for _ in 0..50 {

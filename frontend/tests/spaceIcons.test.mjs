@@ -80,7 +80,7 @@ test('SpaceTile with 💼 draws an svg glyph and no emoji text', () => {
   assert.match(html, /<svg[^>]*viewBox="0 0 9 9"[^>]*width="18"[^>]*height="18"/);
   assert.match(html, /shape-rendering="crispEdges"/);
   assert.ok(!html.includes('💼'));
-  assert.match(html, /color-mix\(in srgb, #f59e0b 65%, white\)/);
+  assert.match(html, /color-mix\(in srgb, #f59e0b var\(--kw-space-glyph-keep, 65%\), var\(--kw-space-glyph-mix, white\)\)/);
   assert.match(html, /var\(--kw-wa-screen\)/);
   // Tile itself unchanged: tint and inset ring in the space colour; no font size on the glyph branch.
   assert.match(html, /background:#f59e0b33/);
@@ -114,7 +114,7 @@ test('New space picker: glyphs in the picked colour, named "Icon: <name>"', () =
   assert.match(html, /<svg[^>]*width="27"/);
   assert.match(html, /<svg[^>]*width="18"/);
   // A new space takes the first unused colour; the picker previews it.
-  assert.match(html, /color-mix\(in srgb, #f59e0b 65%, white\)/);
+  assert.match(html, /color-mix\(in srgb, #f59e0b var\(--kw-space-glyph-keep, 65%\), var\(--kw-space-glyph-mix, white\)\)/);
 });
 
 test('Space settings uses the same picker, in the tile colour, 6 columns below md', async () => {

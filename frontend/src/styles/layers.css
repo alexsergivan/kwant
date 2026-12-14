@@ -73,8 +73,11 @@
 }
 
 /* new-look-layers 2 (direction.md rule 6, mockup-kit v2 layers.css "rail capsule"): the rail is two capsules on the
-   canvas, --kw-size-rail wide. Dark in both themes; the current space is lifted on --kw-rail-tile with a plain
-   2 px --kw-rail-ring after a 2 px capsule gap (D6). Focus inside a capsule is a white 2 px ring. */
+   canvas, --kw-size-rail wide. light-rail (Oleks, Dec 14; light-rail/design.md): a light sheet in light (= shell side,
+   the sidebar's own surface and --kw-sh-shell), Lantern indigo in dark. The current space is lifted on --kw-rail-tile
+   with a plain 2 px --kw-rail-ring after a 2 px capsule gap (D6). Focus is a 2 px --kw-rail-focus ring (ink in light,
+   white in dark); the same token is the lit Help/Settings icon colour on --kw-rail-tile. The yellow count carries a
+   1 px --kw-rail-dot-edge (amber in light; the dot's own colour in dark, so dark draws what it always drew). */
 .kw-rail { width: var(--kw-size-rail); gap: var(--kw-shell-gap); min-height: 0; }
 .kw-rail-cap {
   display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px;
@@ -101,7 +104,7 @@
   position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
   background: var(--kw-rail-dot); color: var(--kw-rail-dot-ink);
   font-size: var(--kw-fs-meta); line-height: 16px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
-  box-shadow: 0 0 0 2px var(--kw-rail-capsule);
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px var(--kw-rail-dot-edge);
 }
 .kw-rail-dot-quiet {
   position: absolute; top: -2px; right: -2px; width: 10px; height: 10px; border-radius: 999px;
@@ -110,3 +113,6 @@
 .kw-rail-rule { width: 24px; height: 1px; border: 0; margin: 0; flex: none; background: rgb(var(--kw-rail-icon-rgb) / 0.22); }
 .kw-rail .kw-dev-badge { right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px rgb(var(--kw-accent-ink-rgb) / 0.6); }
 @media (prefers-reduced-motion: reduce) { .kw-rail-tile { transition: none; } }
+/* light-rail: on a light surface a space glyph lifted toward white fails (1.2 to 1.8:1), so in light a SpaceTile's
+   glyph is its colour mixed 60 % with ink instead (3.3 to 5.5:1). Dark keeps 65 % + white (SpaceGlyph's fallbacks). */
+[data-theme="light"] [data-space-tile] { --kw-space-glyph-keep: 60%; --kw-space-glyph-mix: var(--kw-ink); }
