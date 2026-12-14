@@ -148,6 +148,47 @@ test('telegramInvite: Telegram words per kit, the link fits after it within 300,
   assert.equal(m.telegramInvite('split', 'Lisbon trip', null, huge), '', 'no room: the link alone');
 });
 
+test('emoji names: no cut ends on half an emoji, so the Telegram and WhatsApp links always build (Rigel QA F1)', () => {
+  const titles = ['🌴'.repeat(80), [...`a${'🌴'.repeat(79)}`].slice(0, 80).join(''), '👨‍👩‍👧‍👦'.repeat(20), [...`${'é'.repeat(3)}${'😀'.repeat(77)}`].slice(0, 80).join('')];
+  for (const kit of ['split', 'santa', 'gather', 'quiz', 'wall', 'queue', 'desk', 'made']) {
+    for (const title of titles) {
+      for (const when of [null, 'Fri, Dec 18', 'Fri 7:30 PM']) {
+        // Every link length moves the cut by one unit, so some land inside an emoji.
+        for (let pad = 0; pad < 4; pad++) {
+          const link = `${TG}${'x'.repeat(pad)}`;
+          const t = m.telegramInvite(kit, title, when, link);
+          assert.doesNotMatch(t, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, `${kit}: no lone surrogate`);
+          let href;
+          assert.doesNotThrow(() => (href = m.telegramShareHref(link, t)), `${kit} ${pad}: no URIError`);
+          const msg = m.telegramMessage(link, t);
+          assert.ok(msg.length <= 300, `${kit}: within 300`);
+          assert.ok(msg.endsWith(`\n${link}`), `${kit}: link whole and last`);
+          assert.equal(new URL(href).searchParams.get('url'), msg);
+        }
+      }
+    }
+  }
+  for (let n = 280; n < 300; n++) {
+    const url = `https://a.trycloudflare.com/${'p'.repeat(300 - n)}`;
+    const inv = m.inviteMessage('🌴'.repeat(80), url, 'Fri');
+    assert.doesNotThrow(() => m.whatsappHref(inv), 'WhatsApp invite builds');
+    assert.ok(inv.endsWith(url) && inv.length <= 300);
+  }
+  // A pasted message over 300 is cut by the textarea's clamp, never mid-emoji.
+  for (const pre of ['', 'a']) {
+    const c = m.clampInvite(`${pre}${'🌴'.repeat(200)}`);
+    assert.ok(c.length <= 300);
+    assert.doesNotThrow(() => encodeURIComponent(c));
+  }
+  assert.equal(m.cutUnits('a🌴', 2), 'a', 'never half an emoji');
+  assert.equal(m.cutUnits('a🌴', 3), 'a🌴');
+  assert.equal(m.cutUnits('abc', 0), '');
+  // Even a name that already ends on half an emoji never throws: the half becomes U+FFFD.
+  assert.equal(m.encodeSafe('a\uD83C'), 'a%EF%BF%BD');
+  assert.equal(m.encodeSafe('🌴'), encodeURIComponent('🌴'));
+  assert.doesNotThrow(() => m.whatsappHref('x\uDF34y'));
+});
+
 test('telegramPlace: row, wifi, stays, or nothing (old box, off, from-anywhere without a link, no link)', () => {
   assert.equal(m.telegramPlace(J_ANY, true), 'row');
   assert.equal(m.telegramPlace(J_ANY, false), 'row', 'an own bot link wins even when off (the box decides)');
@@ -212,6 +253,23 @@ test('from anywhere: Open in Telegram, then Send in Telegram, between the link a
   assert.ok($('[data-invite]').value.includes(ANY), 'the invite box keeps its link');
   assert.equal(calls.filter((c) => c.url === '/api/settings').length, 0, 'no settings read when the box gave a link');
   assert.equal(row.className.includes('min-h-[52px]'), true, 'desktop height');
+});
+
+test('the sheet renders for every kit with an 80-character emoji title (Rigel QA F1: no URIError, link last, ≤300)', async () => {
+  server();
+  for (const kit of ['split', 'santa', 'gather', 'quiz', 'wall', 'queue', 'desk', 'made']) {
+    for (const title of ['🌴'.repeat(80), `a${'🌴'.repeat(39)}`]) {
+      const v = await mount(h(m.PocketShareSheet, { pocket: { code: CODE, kit, title, join: J_ANY }, onClose: () => {}, phone: false }));
+      const row = $('[data-telegram-row]');
+      assert.ok(row && $('[data-telegram-open]'), `${kit}: the Telegram group rendered`);
+      const draft = new URL(row.getAttribute('href')).searchParams.get('url');
+      assert.ok(draft.length <= 300, `${kit}: within 300`);
+      assert.ok(draft.endsWith(`\n${TG}`), `${kit}: link whole and last`);
+      if (title.length === 160) assert.ok(draft.includes('…'), `${kit}: name shortened`);
+      v.done();
+      mounted.delete(v);
+    }
+  }
 });
 
 test('an own bot names itself; a phone gets the 60 high row', async () => {

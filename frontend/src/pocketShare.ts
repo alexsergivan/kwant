@@ -54,6 +54,21 @@ export function cardWhen(line: string | null | undefined): string | null {
 }
 
 /**
+ * The first `n` UTF-16 units of `s`, never ending on half of an emoji (a lone high surrogate), so the result always
+ * goes through encodeURIComponent. Counts stay in UTF-16 units, as the 300 cap and the textarea count them.
+ */
+export function cutUnits(s: string, n: number): string {
+  if (n <= 0) return '';
+  if (s.length <= n) return s;
+  const c = s.charCodeAt(n - 1);
+  return s.slice(0, c >= 0xd800 && c <= 0xdbff ? n - 1 : n);
+}
+
+/** encodeURIComponent that never throws: a lone half of an emoji becomes U+FFFD instead of a URIError mid-render. */
+export const encodeSafe = (s: string): string =>
+  encodeURIComponent(s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD'));
+
+/**
  * The prefilled invite: one plain line and the link (b08). The link is never cut: a long name is shortened instead,
  * so the whole message fits in 300 characters.
  */
@@ -63,12 +78,12 @@ export function inviteMessage(title: string, url: string, when?: string | null):
   const room = INVITE_MAX - tail.length - 'Join !'.length - whenPart.length;
   let name = title.trim() || 'my pocket app';
   if (room <= 1) return clampInvite(`Join!${tail}`);
-  if (name.length > room) name = `${name.slice(0, Math.max(1, room - 1)).trimEnd()}…`;
+  if (name.length > room) name = `${cutUnits(name, Math.max(1, room - 1)).trimEnd()}…`;
   return clampInvite(`Join ${name}${whenPart}!${tail}`);
 }
 
 /** The cap, counted the way the counter shows it (UTF-16 units, as the textarea's maxLength counts). */
-export const clampInvite = (text: string): string => (text.length > INVITE_MAX ? text.slice(0, INVITE_MAX) : text);
+export const clampInvite = (text: string): string => (text.length > INVITE_MAX ? cutUnits(text, INVITE_MAX) : text);
 
 /** "123 / 300 characters" */
 export const inviteCount = (text: string): string => `${text.length} / ${INVITE_MAX} characters`;
@@ -200,7 +215,7 @@ export function telegramInvite(kit: string, title: string, when: string | null |
   const bare = make('\u0000', w).length - 1; // everything but the name (a stand-in, so Split keeps its " for ")
   const left = room - bare;
   if (!name || left < 2) return '';
-  return make(`${name.slice(0, left - 1).trimEnd()}…`, w);
+  return make(`${cutUnits(name, left - 1).trimEnd()}…`, w);
 }
 
 /**
@@ -226,7 +241,7 @@ export const telegramMessage = (link: string, text: string): string => (text.tri
  * checks that `url` is a link. So the whole message goes in `url` with no `text`, and the link really comes last.
  */
 export const telegramShareHref = (link: string, text: string): string =>
-  `https://t.me/share/url?url=${encodeURIComponent(telegramMessage(link, text))}`;
+  `https://t.me/share/url?url=${encodeSafe(telegramMessage(link, text))}`;
 
 /**
  * What the sheet shows for Telegram (design.md item 1, "When it shows"):
@@ -284,7 +299,7 @@ export function whatsappText(message: string, url: string, title: string, when?:
 const dropQrLine = (text: string): string => text.replace(/\n*[ \t]*Scan the QR or open:[ \t]*\n/, '\n');
 
 /** https://wa.me/?text=<invite>: WhatsApp's own share link (phone, WhatsApp Web and Desktop); the person picks the chat. */
-export const whatsappHref = (text: string): string => `https://wa.me/?text=${encodeURIComponent(text)}`;
+export const whatsappHref = (text: string): string => `https://wa.me/?text=${encodeSafe(text)}`;
 
 export const WHATSAPP_ROW_LINE = 'Pick a chat. Friends open it in their phone’s browser.';
 
