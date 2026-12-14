@@ -319,3 +319,47 @@ async fn forget_deletes_the_spaces_life_rows_and_secrets_only() {
     assert_eq!(v["on"], true, "the other space is still on: {v}");
     assert_eq!(v["kinds"]["trip"], false, "the other space keeps its never for trips: {v}");
 }
+
+#[tokio::test]
+async fn a_locked_vault_stops_forget_before_anything_is_deleted() {
+    // Bitwarden set up and not unlocked: the vault answers Locked
+    let env = setup_with(|state| {
+        use kwnt::sandbox::bitwarden::{BitwardenConfig, CONFIG_FILE};
+        let data = state.config.data_dir.clone();
+        let dir = data.join(kwnt::sandbox::credentials::VAULT_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let cfg = BitwardenConfig {
+            server_url: "https://vault.bitwarden.test".into(),
+            email: "dummy@example.test".into(),
+            client_id: None,
+            device_id: "d".into(),
+        };
+        std::fs::write(dir.join(CONFIG_FILE), serde_json::to_vec(&cfg).unwrap()).unwrap();
+        state.credentials = std::sync::Arc::new(kwnt::sandbox::vault::PasswordVault::open(&data));
+    })
+    .await;
+    assert!(env.state.credentials.is_locked().await, "the test needs a locked vault");
+    let (s, v) = call(&env.app, "PUT", &life("spc_default"), Some(json!({"on": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let pool = raw(&env).await;
+    sqlx::query("INSERT INTO life_sources (id, space_id, kind, label, config, created_at) VALUES ('src-1', 'spc_default', 'ics', 'Calendar', '{}', CURRENT_TIMESTAMP)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut rx = env.state.event_sender.subscribe();
+    let (s, v) = call(&env.app, "DELETE", &format!("{}/data", life("spc_default")), None).await;
+    assert_eq!(s, StatusCode::LOCKED, "{v}");
+    assert_eq!((&v["code"], &v["locked"]), (&json!("vault_locked"), &json!(true)), "{v}");
+    let sources: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM life_sources WHERE space_id = 'spc_default'").fetch_one(&pool).await.unwrap();
+    assert_eq!(sources, 1, "nothing is deleted while the secrets can't be");
+    let (_, v) = call(&env.app, "GET", &life("spc_default"), None).await;
+    assert_eq!(v["on"], true, "Life stays on: {v}");
+    assert!(life_events(&mut rx).is_empty(), "nothing changed, so nothing is sent");
+}
