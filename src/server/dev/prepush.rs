@@ -309,10 +309,8 @@ struct Answered {
     title: String,
     answer: String,
     answerable: bool,
-    /// The blocker's `source` ("review", "tamper", "packages", …): only a "review" finding is the
-    /// fresh-eyes reviewer's to re-raise or not on the next try. Everything else is a scanner's own
-    /// programmatic check, run again on every try whether or not it was answered, so nothing else
-    /// ever judges it; [`apply_answers`] clears an answerable one on the author's word alone.
+    /// The blocker's `source` ("review", "tamper", "packages", …): see [`apply_answers`] for which
+    /// ones a `Prepush-Answer:` trailer can actually clear on the author's word alone.
     source: String,
 }
 
@@ -385,16 +383,19 @@ async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) ->
 }
 
 /// Sets `card["answers"]`, one row per [`Answered`], and drops a cleared one from `card["blockers"]`
-/// so the push can actually go (Dec 14 QA, D3: a scanner finding re-runs on every try whether or
-/// not it was answered, so a trailer could never clear it otherwise). A "review" finding clears
-/// when the new card no longer has an open blocker of the same title — the fresh-eyes reviewer
-/// judged it, in spirit, by not re-raising it — and stays `still_open` when it does. Everything
-/// else (packages, tamper, risk, …) is a scanner's own programmatic check: nothing but this
-/// trailer ever judges it, so an answerable one clears on the author's word alone, whatever the
-/// rescan still finds. [`NOT_ANSWERABLE`] regardless, for one a trailer can't clear at all (a
-/// possible secret, a missing package). Each row also carries `why` (one line on what decided it,
-/// for the hand-off lines Iris's card shows) and, when this try had a reviewer, `reviewer` (its
-/// name).
+/// so the push can actually go. A "review" finding clears when the new card no longer has an open
+/// blocker of the same title — the fresh-eyes reviewer judged it, in spirit, by not re-raising it —
+/// and stays `still_open` when it does. A "packages" finding the registry doesn't say is missing (a
+/// name one letter off a popular one, odd characters, …) reruns on every try whether or not it was
+/// answered, so nothing else would ever clear it (Dec 14 QA, D3): trusted on the author's word alone
+/// once answered, whatever the rescan still finds — the brief names only this case as self-clearing.
+/// Every other scanner source (`tamper`, `risk`, …) is answered but stays the check's own call, never
+/// the author's: a disabled test or a risky pattern a bot "answers away" on its own word is exactly
+/// the bypass this gate exists to stop (Dec 14 re-QA, D5), so it stays `still_open` for as long as the
+/// scanner still finds it, same as a review finding the reviewer raises again. [`NOT_ANSWERABLE`]
+/// regardless, for one a trailer can't clear at all (a possible secret, a missing package). Each row
+/// also carries `why` (one line on what decided it, for the hand-off lines Iris's card shows) and,
+/// when this try had a reviewer, `reviewer` (its name).
 fn apply_answers(card: &mut Value, answered: &[Answered]) {
     if answered.is_empty() {
         return;
@@ -413,28 +414,34 @@ fn apply_answers(card: &mut Value, answered: &[Answered]) {
         .iter()
         .map(|a| {
             let norm = a.title.trim().to_ascii_lowercase();
-            // Not "review": a scanner's own check, run again every try whether or not it was
-            // answered, so nothing re-judges it — the trailer alone clears an answerable one.
-            let scanner = a.answerable && a.source != "review";
-            let still_open = !scanner && open_titles.contains(&norm);
+            // Only "packages" (and only when answerable, i.e. never "doesn't exist") is trusted on
+            // the author's word alone; every other source, review included, must stop showing up.
+            let trusted = a.answerable && a.source == "packages";
+            let still_open = !trusted && open_titles.contains(&norm);
             let verdict = if !a.answerable { NOT_ANSWERABLE } else if still_open { "still_open" } else { "cleared" };
             if verdict == "cleared" {
                 cleared.insert(norm);
             }
             let why = if !a.answerable {
                 "A possible secret or a missing package only clears when it's gone from the diff, whatever the answer says.".to_string()
-            } else if scanner {
+            } else if trusted {
                 "Not the fresh-eyes reviewer's to raise again: your answer clears it.".to_string()
+            } else if a.source == "review" {
+                if still_open {
+                    match reviewer {
+                        Some(name) => format!("{name} raised it again on this diff."),
+                        None => "Raised again on this diff.".to_string(),
+                    }
+                } else {
+                    match reviewer {
+                        Some(name) => format!("{name} didn't raise it again."),
+                        None => "Not raised again.".to_string(),
+                    }
+                }
             } else if still_open {
-                match reviewer {
-                    Some(name) => format!("{name} raised it again on this diff."),
-                    None => "Raised again on this diff.".to_string(),
-                }
+                "The check still finds it; an answer alone doesn't clear it.".to_string()
             } else {
-                match reviewer {
-                    Some(name) => format!("{name} didn't raise it again."),
-                    None => "Not raised again.".to_string(),
-                }
+                "The check didn't find it again.".to_string()
             };
             let mut row = json!({
                 "finding": a.title,
@@ -1967,6 +1974,53 @@ mod tests {
         assert_eq!(blockers[0]["title"], "Still a real problem");
     }
 
+    // Dec 14 re-QA, D5: only "packages" (one letter off, never "doesn't exist") is trusted on the
+    // author's word alone. A disabled test or a risk-rule hit is answered but stays the scanner's
+    // own call: it stays `still_open`, and blocked, for as long as the scanner still finds it.
+    #[test]
+    fn answers_do_not_clear_tamper_or_risk_on_the_authors_word() {
+        let answered = [
+            Answered { title: "A test was switched off".into(), answer: "it's fine, tracked in #99".into(), answerable: true, source: "tamper".into() },
+            Answered { title: "Shells out to a downloaded script".into(), answer: "it's our own installer".into(), answerable: true, source: "risk".into() },
+        ];
+        let mut card = json!({
+            "blockers": [
+                {"source": "tamper", "title": "A test was switched off", "severity": "high"},
+                {"source": "risk", "title": "Shells out to a downloaded script", "severity": "high"},
+            ],
+        });
+        apply_answers(&mut card, &answered);
+        let rows = card["answers"].as_array().unwrap();
+        assert_eq!(rows[0]["verdict"], "still_open", "{rows:?}");
+        assert_eq!(rows[0]["why"], "The check still finds it; an answer alone doesn't clear it.");
+        assert_eq!(rows[1]["verdict"], "still_open", "{rows:?}");
+        let blockers = card["blockers"].as_array().unwrap();
+        assert_eq!(blockers.len(), 2, "tamper and risk stay blocked even though answered: {blockers:?}");
+    }
+
+    // Dec 14 re-QA: proven with no network — `answerable()` parses only the blocker's own text, and
+    // apply_answers ends an answered gitleaks or really-missing-package finding up `not_answerable`
+    // and still blocking, whatever the trailer says.
+    #[test]
+    fn a_secret_or_a_missing_package_ends_up_not_answerable() {
+        let secret = json!({"source": "gitleaks", "title": "Possible secret", "severity": "critical"});
+        let missing = json!({"source": "packages", "title": "left-pad-but-not-quite", "detail": "the package doesn't exist on the registry", "severity": "high"});
+        assert!(!answerable(&secret));
+        assert!(!answerable(&missing));
+
+        let answered = [
+            Answered { title: "Possible secret".into(), answer: "it's a test fixture".into(), answerable: answerable(&secret), source: "gitleaks".into() },
+            Answered { title: "left-pad-but-not-quite".into(), answer: "we'll publish it ourselves".into(), answerable: answerable(&missing), source: "packages".into() },
+        ];
+        let mut card = json!({"blockers": [secret, missing]});
+        apply_answers(&mut card, &answered);
+        let rows = card["answers"].as_array().unwrap();
+        assert_eq!(rows[0]["verdict"], NOT_ANSWERABLE, "{rows:?}");
+        assert_eq!(rows[1]["verdict"], NOT_ANSWERABLE, "{rows:?}");
+        let blockers = card["blockers"].as_array().unwrap();
+        assert_eq!(blockers.len(), 2, "neither clears: {blockers:?}");
+    }
+
     #[test]
     fn answers_have_no_reviewer_field_when_nobody_reviewed() {
         let answered = [Answered { title: "A finding".into(), answer: "doesn't apply".into(), answerable: true, source: "review".into() }];
@@ -2649,6 +2703,20 @@ mod tests {
     fn card_json_names_the_folder_for_needs_you_dedupe() {
         let v = card_json(&row(BLOCKED, None), None);
         assert_eq!((v["kwant_id"].as_str(), v["folder"].as_str(), v["branch"].as_str()), (Some("k"), Some("/f"), Some("juno-x")));
+    }
+
+    // An old card stored before "answers", "try" and "fixing" existed (none of the three is a key
+    // of the stored JSON itself — "try"/"fixing" are always computed fresh from the row, and
+    // "answers" falls back to an empty list) still renders through card_json without panicking.
+    #[test]
+    fn an_old_card_with_no_answers_try_or_fixing_still_renders() {
+        let old_card = json!({"blockers": [{"source": "review", "title": "Still a real problem", "severity": "high"}]});
+        let r = row(BLOCKED, Some(old_card));
+        let v = card_json(&r, None);
+        assert_eq!(v["answers"], json!([]), "{v}");
+        assert_eq!(v["try"], json!(r.tries), "{v}");
+        assert_eq!(v["fixing"], json!(true), "{v}");
+        assert_eq!(v["blockers"][0]["title"], "Still a real problem", "{v}");
     }
 
     // Dec 14 (Oleks, angry, at a bot's card asking him to "push anyway"): the pre-hand-off text may

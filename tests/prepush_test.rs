@@ -1123,24 +1123,27 @@ async fn the_migration_collapses_old_cards_to_the_newest_per_branch() {
     assert_eq!(db.collapse_prepush_cards().await.unwrap(), 0, "once");
 }
 
-/// prepush-bots-fix D3 (Rigel's QA of #2154): a scanner finding (test tampering, here) runs again
-/// on every try whether or not it was answered, so nothing but the author's own `Prepush-Answer:`
-/// trailer ever judges it. An unrelated second commit leaves the tampering untouched — this isn't
-/// actually fixed — and answers it instead; the push must still clear.
+/// prepush-bots-fix D5 (Rigel's re-QA of #2154, option (a)): test tampering is a scanner's own
+/// check, not "packages" one-letter-off, so a `Prepush-Answer:` trailer must not clear it on the
+/// author's word alone — a bot answering away its own disabled test is exactly the bypass this
+/// gate exists to stop. An unrelated second commit leaves the tampering untouched and answers it
+/// instead; the push must stay blocked, with the answer recorded as `still_open`. The two tries
+/// also happen to share the same one open finding, so this doubles as the missing coverage for
+/// "the same open findings twice sets `repeated_findings` and hands off".
 #[tokio::test]
-async fn an_answered_scanner_finding_clears_even_though_the_tampering_stays() {
+async fn an_answered_tamper_finding_stays_blocked() {
     let env = setup().await;
     let space = space_of_a(&env).await;
-    let folder = repo(&env, "scanner-answer");
-    git(&folder, &["checkout", "-q", "-b", "juno-answer-scanner"]);
+    let folder = repo(&env, "tamper-answer");
+    git(&folder, &["checkout", "-q", "-b", "juno-answer-tamper"]);
     env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
     let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
-    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("SCANNERANSWERMARK")), "Count widgets");
+    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("TAMPERANSWERMARK")), "Count widgets");
     commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
-    let push = "git push -u origin juno-answer-scanner";
+    let push = "git push -u origin juno-answer-tamper";
 
     prepush::gate(&env.state, &env.a, push, &folder).await.expect("the push waits");
-    let first = settled(&env, &space, "juno-answer-scanner").await;
+    let first = settled(&env, &space, "juno-answer-tamper").await;
     assert_eq!(first.status, BLOCKED, "{first:?}");
     let card: Value = serde_json::from_str(first.card.as_deref().unwrap()).unwrap();
     let blockers = card["blockers"].as_array().unwrap();
@@ -1157,14 +1160,20 @@ async fn an_answered_scanner_finding_clears_even_though_the_tampering_stays() {
     );
     assert!(prepush::gate(&env.state, &env.a, push, &folder).await.is_some(), "a new commit waits for its own card");
     let second = settled_sha(&env, &space, &sha2).await;
-    assert_eq!(second.status, CLEAR, "the answer clears the scanner finding even though it recurs: {second:?}");
+    assert_eq!(second.status, BLOCKED, "an answer alone doesn't clear a scanner's own check: {second:?}");
     let card2: Value = serde_json::from_str(second.card.as_deref().unwrap()).unwrap();
-    assert_eq!(card2["blockers"], json!([]), "{card2}");
+    let blockers2 = card2["blockers"].as_array().unwrap();
+    assert_eq!(blockers2.len(), 1, "the tampering is still open: {card2}");
+    assert_eq!(blockers2[0]["title"], "A test was switched off");
     let answers = card2["answers"].as_array().unwrap();
     assert_eq!(answers.len(), 1, "{card2}");
     assert_eq!(answers[0]["finding"], "A test was switched off");
-    assert_eq!(answers[0]["verdict"], "cleared");
-    assert_eq!(prepush::gate(&env.state, &env.a, push, &folder).await, None, "a clear card lets the push go");
+    assert_eq!(answers[0]["verdict"], "still_open", "{card2}");
+
+    // The same one open finding, two tries in a row: handed to the person early, not left to wait
+    // out the full NEEDS_YOU_TRIES.
+    assert!(prepush::repeated_findings(&second), "{card2}");
+    assert!(prepush::needs_you(&second), "{card2}");
 }
 
 /// prepush-bots-fix D2 (Rigel's QA of #2154): a finding whose own title has a colon in it (as a
