@@ -633,7 +633,11 @@ async fn round_for(state: &AppState, task_id: &str, check_id: &str) -> i64 {
 /// Returns whether kwant is checking it again now (one already running counts). Never for a task
 /// that isn't in review, with the verifier or checkpoints off, for kwant's own Dev ticket task,
 /// or past [`MAX_RECHECKS`] re-checks since the run's `before_run`: it's bounded, never a loop.
-pub async fn recheck(state: &AppState, task_id: &str, why: &'static str) -> bool {
+///
+/// `stale_verdict` is the verdict the caller found stale. When it is no longer the latest by the
+/// time this holds the lock, another re-check already finished with a newer verdict (Check again,
+/// then Approve while it ran), so nothing new starts (recheck-race-one-recheck).
+pub async fn recheck(state: &AppState, task_id: &str, stale_verdict: &str, why: &'static str) -> bool {
     let _one = RECHECK.lock().await;
     let Ok(Some(task)) = state.db.get_task(task_id).await else { return false };
     if task.state != "review" || task.owner_kwant_id.is_none() || !enabled(state).await || !super::checkpoints::enabled(state).await {
@@ -648,6 +652,10 @@ pub async fn recheck(state: &AppState, task_id: &str, why: &'static str) -> bool
         if !settled {
             return true;
         }
+    }
+    // Checked after the running one, so a verdict that lands in between is seen here
+    if !matches!(state.db.latest_verdict(task_id).await, Ok(Some(v)) if v.id == stale_verdict) {
+        return false;
     }
     let run_since = state.db.checkpoints_of(task_id).await.unwrap_or_default().iter().rev().find(|c| c.kind == "before_run").map(|c| c.created_at);
     let checks = state.db.list_checks(task_id).await.unwrap_or_default();
