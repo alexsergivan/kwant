@@ -57,8 +57,10 @@ export interface PanelProps {
  */
 export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, toggleRef, focusRequest = 0, onTouch, closing = false, chatHidden, onChatHidden, bottomRoom = 0, children }) => {
   const winW = useWindowWidth();
-  const [saved, setSaved] = useState(() => savedPanelWidth(space));
-  useEffect(() => setSaved(savedPanelWidth(space)), [space]);
+  const [saved, setSaved] = useState(() => savedPanelWidth(space, typeof window !== 'undefined' ? window.innerWidth : undefined));
+  useEffect(() => setSaved(savedPanelWidth(space, window.innerWidth)), [space]);
+  // new-look-layers 1b: from 640 to 1023 the Panel is a floating sheet over main, 360 wide, with no resize handle.
+  const sheet = winW < 1024;
   const width = clampPanelWidth(saved, winW);
   const max = panelMax(winW);
   const [drag, setDrag] = useState<{ x0: number; w0: number } | null>(null);
@@ -157,12 +159,14 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
       data-pane-closing={closing || undefined}
       aria-label="Panel"
       onKeyDown={onKeyDown}
-      style={enlarged ? undefined : { width }}
+      data-panel-sheet={sheet && !enlarged ? '' : undefined}
+      style={enlarged || sheet ? undefined : { width }}
       className={`${
-        enlarged ? 'absolute inset-0 z-30' : 'relative shrink-0'
-      } h-full flex flex-col bg-surface-main border-l border-hairline animate-in slide-in-from-right duration-200 transition-[transform,opacity] ease-out motion-reduce:transition-none motion-reduce:animate-none ${closing ? 'translate-x-4 opacity-0' : ''}`}
+        // new-look-layers 1a: Hide chat covers the main sheet but stops above its status bar (--kw-tail-h, ChatView).
+        enlarged ? 'absolute inset-0 bottom-[var(--kw-tail-h,0px)] z-30 kw-pane' : sheet ? 'pnl-sheet absolute z-[45] overflow-hidden' : 'relative shrink-0 h-full kw-pane'
+      } flex flex-col animate-in slide-in-from-right duration-200 transition-[transform,opacity] ease-out motion-reduce:transition-none motion-reduce:animate-none ${closing ? 'translate-x-4 opacity-0' : ''}`}
     >
-      {!enlarged && (
+      {!enlarged && !sheet && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -192,13 +196,13 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
             if (dragMoved.current) savePanelWidth(space, width);
           }}
           onPointerCancel={() => setDrag(null)}
-          className="group absolute -left-1.5 top-0 bottom-0 w-3 z-10 cursor-col-resize touch-none focus:outline-none"
+          className="kw-gap-handle group absolute top-0 bottom-0 w-3 z-10 cursor-col-resize touch-none focus:outline-none"
         >
+          {/* new-look-layers 1a: 12 px hit area centred in the gap, a 4 x 32 grip */}
           <span
             aria-hidden="true"
-            className={`absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-0.5 rounded-full transition-colors motion-reduce:transition-none ${
-              drag ? 'bg-sky-400' : 'bg-transparent group-hover:bg-hairline-strong group-focus-visible:bg-sky-400'
-            }`}
+            data-drag={drag ? '' : undefined}
+            className="kw-gap-grip absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-8 w-1 rounded-full"
           />
           {drag && (
             <span
@@ -211,7 +215,7 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
         </div>
       )}
 
-      <div className="h-12 shrink-0 flex items-center gap-1 px-2 border-b border-hairline">
+      <div className="h-12 shrink-0 flex items-center gap-1 px-2 border-b border-hairline rounded-t-[var(--kw-shell-radius)]">
         <div role="tablist" aria-label="Panel" className="flex min-w-0 flex-1 items-center gap-1" onKeyDown={onTabKey}>
           {tabs.map((t) => {
             const { label, Icon } = PANEL_TABS[t];
@@ -273,7 +277,7 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
         id={bodyId}
         role="tabpanel"
         aria-labelledby={tabId(tab)}
-        className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden rounded-b-[var(--kw-shell-radius)]"
         style={enlarged && bottomRoom > 0 ? { paddingBottom: bottomRoom } : undefined}
         data-panel-body={tab}
       >

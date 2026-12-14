@@ -180,6 +180,10 @@ export interface SidebarProps {
   /** Phones show one tab at a time, full width. */
   section?: SidebarSection;
   phone?: boolean;
+  /** new-look-layers 1b: shown as the floating drawer over main (768 to 1279 with the sidebar folded): 248 wide, solid, no resize. */
+  drawer?: boolean;
+  /** The drawer's id, for Show sidebar's aria-controls. */
+  drawerId?: string;
   kwants: Kwant[];
   channels: Channel[];
   teams: Team[];
@@ -355,6 +359,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   phoneBody,
   section = 'all',
   phone = false,
+  drawer = false,
+  drawerId,
   guideId = null,
   pipPad = false,
   nook,
@@ -1166,10 +1172,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ref={asideRef}
       aria-label={`${space.name} chats and bots`}
       data-kw-sidebar
-      style={phone ? undefined : { width }}
-      className={`${phone ? 'w-full flex-1 min-h-0' : 'relative h-full border-r border-hairline'} bg-surface-side flex flex-col select-none flex-shrink-0`}
+      id={drawer ? drawerId : undefined}
+      data-sidebar-drawer={drawer ? '' : undefined}
+      style={phone || drawer ? undefined : { width }}
+      className={`${
+        phone ? 'w-full flex-1 min-h-0 bg-surface-side' : drawer ? 'drawer-float absolute z-50 w-[248px]' : 'kw-pane-side relative h-full'
+      } flex flex-col select-none flex-shrink-0`}
     >
-      {!phone && (
+      {!phone && !drawer && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -1187,8 +1197,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onPointerCancel={onResizeUp}
           onDoubleClick={() => setAndSave(SIDEBAR_DEFAULT)}
           onKeyDown={onResizeKey}
-          className="absolute -right-1 top-0 bottom-0 z-20 w-2 cursor-col-resize touch-none after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:rounded-full after:bg-transparent hover:after:bg-sky-400/50 focus-visible:outline-none focus-visible:after:bg-sky-400 after:transition-colors motion-reduce:after:transition-none"
-        />
+          // new-look-layers 1a: the handle lives in the gap between the panes, a 4 x 32 grip (direction.md rule 6)
+          className="kw-gap-handle-end group absolute top-0 bottom-0 z-20 w-3 cursor-col-resize touch-none focus-visible:outline-none"
+        >
+          <span aria-hidden className="kw-gap-grip absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-8 w-1 rounded-full" />
+        </div>
       )}
       {/* Which place this window is (This Mac or a server) and the way to the place picker; desktop app only. */}
       <PlaceChipRow phone={phone} />
