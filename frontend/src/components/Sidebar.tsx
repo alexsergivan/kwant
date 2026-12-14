@@ -259,6 +259,8 @@ export interface SidebarProps {
   missionsActive?: boolean;
   /** kg1: the Pocket apps page. Without the opener the row isn't drawn. */
   pocketAppsActive?: boolean;
+  /** new-look 4b: the Routines page is open. */
+  routinesActive?: boolean;
   onOpenPocketApps?: () => void;
   onOpenMissions?: () => void;
   /** Routines setup A (0.9.9): opens Space settings › Routines. Without it the row isn't drawn. */
@@ -425,6 +427,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   missionBoard = false,
   missionsActive = false,
   pocketAppsActive = false,
+  routinesActive = false,
   onOpenPocketApps,
   devDeskActive = false,
   onOpenDevDesk,
@@ -1391,10 +1394,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <NewTag id="pocket-apps" />
             </button>
             )}
-            {/* Settings covers the sidebar while open, so never aria-current. new-look-layers 3: the active count, when known. */}
+            {/* new-look 4b: Routines is a page, current like the other Pinned rows. new-look-layers 3: the active count, when known. */}
             {onOpenRoutines && (
-            <button type="button" onClick={onOpenRoutines} className={navRow(false)} data-routines-row>
-              <CalendarClock size={15} className="text-zinc-500" aria-hidden="true" />
+            <button type="button" onClick={onOpenRoutines} aria-current={routinesActive ? 'page' : undefined} className={navRow(routinesActive)} data-routines-row>
+              <CalendarClock size={15} className={routinesActive ? 'text-accent-ink' : 'text-zinc-500'} aria-hidden="true" />
               <span className="truncate flex-1">Routines</span>
               {pageCounts.routines !== null && <RowCount n={pageCounts.routines} what="active" kind="routines" />}
             </button>

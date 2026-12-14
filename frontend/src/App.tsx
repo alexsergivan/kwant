@@ -228,6 +228,7 @@ import { NeedsYouPill } from './components/NeedsYouPill';
 import { DevModeError, devApi, devStore, devTeamRefs } from './devMode';
 import { GitHubConnectHost, connectedToast, openGitHubConnect } from './components/GitHubConnect';
 import { HomeAssistantHost, openHomeAssistant } from './components/HomeAssistantSheet';
+import { RoutinesPage } from './components/RoutinesPage';
 import { PocketAppsPage, PocketGallerySheet, loadPocketSettings, usePocketSettings } from './components/PocketGallery';
 import { galleryKits, kitsTeaser } from './pocketGallery';
 import { JiraSetupHost } from './components/JiraSetup';
@@ -317,7 +318,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 
 // new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
 type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -497,10 +498,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // A connection card's button: the Connect <App> sheet to open in Apps & accounts (cleared by any other way in).
   const [connectApp, setConnectApp] = useState<{ slug: string; name?: string; initial: { picked: string[] }; seq: number } | null>(null);
   const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection, account?: string) => {
+    // new-look 4b: Routines is a page now; every "open Routines" (cards, notifications, Show me) lands there.
+    if (tab === 'routines') {
+      showPageRef.current('routines');
+      playSfx('click');
+      return;
+    }
     setAppsSection(section ? { section, seq: Date.now(), ...(account ? { account } : {}) } : null);
     setConnectApp(null);
     setClaudeSignInFocus(0);
-    if (tab !== 'routines') setRoutineFocus(null);
+    setRoutineFocus(null);
     setSettingsScope('space');
     setSpaceSettingsTab(tab);
     playSfx('click');
@@ -626,6 +633,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const changeSpaceSettingsTab = (tab: SpaceSettingsTab) => {
     setConnectApp(null);
     setSpaceSettingsTab(tab);
+    // new-look 4b: Settings › Routines closes Settings and opens the Routines page (the sidebar row's view).
+    if (tab === 'routines') showPageRef.current('routines');
   };
   const closeSpaceSettings = () => {
     setToolNoteFocus(null);
@@ -677,8 +686,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const switchLogRef = useRef(createOutageLog());
   // What fills the main pane instead of a chat: the Inbox (New or Loose ends), the Mission board
   // or Parallel Universe. The Inbox's unseen count is the sidebar badge.
-  const [page, setPage] = useState<'chat' | 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket'>(() =>
-    initialView?.kind === 'inbox' || initialView?.kind === 'board' || initialView?.kind === 'parallel' || initialView?.kind === 'dev' || initialView?.kind === 'jar' || initialView?.kind === 'pocket'
+  const [page, setPage] = useState<'chat' | MainPage>(() =>
+    initialView && initialView.kind !== 'settings'
       ? initialView.kind
       : 'chat',
   );
@@ -691,6 +700,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (next === 'jar' && isPhoneRef.current) setPhoneTab('pinned');
     setPhoneView(isPhoneRef.current ? phoneViewForPage(next) : 'chat');
   };
+  const showPageRef = useRef(showPage);
+  showPageRef.current = showPage;
   const isPhoneRef = useRef(isPhone);
   isPhoneRef.current = isPhone;
   // kg1 pocket-gallery: the gallery sheet (from the composer's "+" or the Pocket apps page) and the page's list.
@@ -718,6 +729,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (page === 'inbox') return { id: 'inbox', path: ['Needs you'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
+    // The guide's screen id for Routines stays settings/routines (its manual pages use it).
+    if (page === 'routines') return { id: 'settings/routines', path: ['Routines'] };
     if (isChannel) {
       const ch = channels.find((c) => c.id === selectedId);
       return { id: selectedId === space.general_channel_id ? 'chat/general' : 'chat/channel', path: [ch ? `#${ch.name}` : 'Chats'] };
@@ -5367,6 +5380,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         playSfx('click');
       }}
       pocketAppsActive={page === 'pocket'}
+      routinesActive={page === 'routines' && !spaceSettingsTab}
       onOpenPocketApps={() => {
         showPage('pocket');
         playSfx('click');
@@ -5965,7 +5979,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
     />
   );
-  const mainPane = needsSetup ? setupChecklist : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const routinesPage = (
+    <RoutinesPage
+      key={space.id}
+      kwants={kwants}
+      channels={channels}
+      focus={routineFocus}
+      phone={isPhone}
+      onBack={backToList}
+      onOpenSettings={() => {
+        setSettingsFocusRow('automation-discovery');
+        openAppSettings(appSettingsPageForRow('automation-discovery'));
+      }}
+      onOpenRunResult={openRunResult}
+      onOpenRunCard={openRunCard}
+    />
+  );
+  const mainPane = needsSetup ? setupChecklist : page === 'routines' ? routinesPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
