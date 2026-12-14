@@ -21,10 +21,7 @@ export type WishEnv = Env & {
 /** The kit's limit on a claim's note (wishlist.rs GUEST_NOTE_MAX). */
 export const NOTE_MAX = 120;
 
-type Screen = 'loading' | 'live' | 'gone' | 'slow';
-
-/** "Climbing shoes, size 42" -> "the climbing shoes, size 42": the sheet's title reads as a sentence. */
-const the = (t: string) => (/^(a|an|the|my|some)\s/i.test(t) ? t : `the ${t.charAt(0).toLowerCase()}${t.slice(1)}`);
+type Screen = 'loading' | 'live' | 'gone' | 'slow' | 'cant';
 
 export function linkEl(l: Link, title: string, cls = 'wl-link'): HTMLElement | null {
   if (!l) return null;
@@ -79,7 +76,7 @@ export class WishlistApp {
         this.live.start();
         return;
       }
-      if (r.status !== 0 && r.status < 500) return void this.gone(r.status, r.error);
+      if (r.status !== 0 && r.status < 500) return void this.gone(r.status, r.error, r.message);
       this.away = true;
       this.paint();
       await new Promise<void>((res) => this.env.setTimeout(res, backoff(tries++) * 1000));
@@ -90,7 +87,10 @@ export class WishlistApp {
     if (this.screen === 'live') this.live.now();
   }
 
-  private async gone(status: number, error?: string): Promise<void> {
+  /** The server's own words for a refusal ("It's full."), shown as text on the "can't open" screen. */
+  private why = '';
+
+  private async gone(status: number, error?: string, message?: string): Promise<void> {
     this.live.stop();
     // The seat cookie went (cleared, or a new browser profile): take a nameless seat again, once.
     if ((status === 401 || error === 'signed_out') && !this.rejoined) {
@@ -99,7 +99,9 @@ export class WishlistApp {
     }
     if (status === 429 || error === 'slow_down') this.screen = 'slow';
     else if ((status === 410 || error === 'ended') && this.view) this.view = { ...this.view, closed: true };
-    else this.screen = 'gone';
+    else if (status === 404 || status === 410 || error === 'ended' || error === 'not_found') this.screen = 'gone';
+    // Any other refusal (409 full, 409 not_open_yet, 403...) is not the list ending: say what the server said.
+    else ((this.screen = 'cant'), (this.why = message || ''));
     this.paint();
   }
 
@@ -147,7 +149,7 @@ export class WishlistApp {
       this.sheet = null;
       if (r.view) this.show(r.view);
       else this.paint();
-      this.say(`You're getting ${the(it.title)}. Nobody sees it's you.`);
+      this.say(`You're getting this: ${it.title}. Nobody sees it's you.`);
       this.page.querySelector<HTMLElement>(`[data-k="undo-${CSS.escape(it.id)}"]`)?.focus();
       return;
     }
@@ -220,6 +222,7 @@ export class WishlistApp {
 
   private body(): HTMLElement[] {
     if (this.screen === 'gone') return this.mid('finished', 'This wishlist is gone', 'It ended and was deleted, as promised. Thanks for looking.');
+    if (this.screen === 'cant') return this.mid('thinking', "Can't open this wishlist right now", `${this.why ? `${this.why} ` : ''}Try the link again later.`);
     if (this.screen === 'slow') return this.mid('thinking', 'Too many tries', 'Wait a minute, then open the link again.');
     const v = this.view;
     if (!v) return [h('main', { class: 'body mid wl-mid', 'aria-busy': this.away ? null : 'true' }, wishBot(64, 'thinking'), h('p', { class: 'lead' }, this.away ? "Can't reach kwant right now. Trying again..." : 'Opening the wishlist...'))];
@@ -302,9 +305,10 @@ export class WishlistApp {
     });
     const sheet = h(
       'div',
-      { class: 'wl-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'wl-sh-t', 'aria-describedby': 'wl-sh-d' },
+      { class: 'wl-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'wl-sh-k wl-sh-t', 'aria-describedby': 'wl-sh-d' },
       h('div', { class: 'wl-grab', 'aria-hidden': 'true' }),
-      h('h2', { id: 'wl-sh-t' }, `You're getting ${the(it.title)}`),
+      h('p', { id: 'wl-sh-k', class: 'wl-kick' }, "You're getting"),
+      h('h2', { id: 'wl-sh-t' }, it.title),
       h('p', { id: 'wl-sh-d', class: 'soft' }, `Others will see "Someone's got this". ${who} won't see it's you.`),
       h('label', { class: 'lbl', for: 'wl-note' }, 'Note for other guests (optional)'),
       input,

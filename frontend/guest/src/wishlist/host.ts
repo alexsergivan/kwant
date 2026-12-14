@@ -311,8 +311,9 @@ export class WishlistHost {
     const f = h(
       'form',
       { class: 'wl-form', 'aria-label': d.id ? 'Edit wish' : 'New wish', novalidate: true },
+      d.id ? null : h('h3', { class: 'wl-fh' }, 'Add a wish'),
       field('title', 'What is it?', null),
-      field('price', 'About how much (optional)', 'For example About 60 euros'),
+      field('price', 'About how much (optional)', 'For example "About €60"'),
       field('url', 'Link (optional)', 'An https link to the shop page', 'url'),
       field('note', 'Note (optional)', 'Size, colour, any brand'),
       d.err ? h('p', { class: 'wl-err', role: 'alert', tabindex: '-1', 'data-err': '' }, d.err) : null,

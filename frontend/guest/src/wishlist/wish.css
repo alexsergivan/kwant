@@ -53,7 +53,7 @@
 .wl-head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 22px 16px 4px; min-width: 0; }
 .wl-from { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--zinc-300); }
 .wl-lock { color: var(--kw-ok); }
-.wl-head h1 { font-size: 30px; line-height: 36px; letter-spacing: -0.02em; overflow-wrap: anywhere; margin-top: 6px; }
+.wl-head h1 { font-size: 30px; line-height: 36px; letter-spacing: -0.02em; overflow-wrap: break-word; margin-top: 6px; }
 .wl-sub { color: var(--zinc-300); max-width: 34ch; }
 .wl-until { color: var(--zinc-400); }
 .wl-body { gap: 12px; }
@@ -75,13 +75,13 @@
 .wl-tile .wl-gift { width: 26px; height: 26px; }
 .wl-item.taken .wl-tile { opacity: 0.5; }
 .wl-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.wl-title { font-size: 17px; line-height: 22px; font-weight: 700; color: var(--zinc-50); overflow-wrap: anywhere; }
+.wl-title { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--zinc-50); overflow-wrap: break-word; }
 .wl-item.taken .wl-title { color: var(--zinc-300); }
-.wl-price, .wl-sub2 { font-size: 14px; line-height: 20px; color: var(--zinc-300); overflow-wrap: anywhere; }
+.wl-price, .wl-sub2 { font-size: 14px; line-height: 20px; color: var(--zinc-300); overflow-wrap: break-word; }
 .wl-item.taken .wl-price { color: var(--zinc-400); }
-.wl-link { font-size: 14px; line-height: 20px; color: var(--sky-200); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; align-self: flex-start; padding: 6px 0; margin: -6px 0; }
+.wl-link { font-size: 14px; line-height: 20px; color: var(--sky-200); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; align-self: flex-start; padding: 12px 0; margin: -12px 0; }
 .wl-link.plain { color: var(--zinc-400); text-decoration: none; }
-.wl-gnote { font-size: 13px; line-height: 18px; color: var(--zinc-400); overflow-wrap: anywhere; }
+.wl-gnote { font-size: 13px; line-height: 18px; color: var(--zinc-400); overflow-wrap: break-word; }
 .wl-act { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .wl-mine { display: inline-flex; align-items: center; gap: 6px; color: var(--kw-ok); font-size: 15px; font-weight: 600; text-align: right; }
 .wl-taken { display: inline-flex; align-items: center; gap: 6px; color: var(--zinc-300); font-size: 14px; font-weight: 600; white-space: nowrap; }
@@ -95,9 +95,10 @@
 /* ---- claim sheet ---- */
 .wl-layer { position: fixed; inset: 0; z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
 .wl-scrim { position: absolute; inset: 0; background: color-mix(in srgb, var(--kw-surface-rail) 70%, transparent); }
-.wl-sheet { position: relative; width: 100%; max-width: 480px; max-height: 92dvh; overflow-y: auto; background: var(--kw-surface-overlay); border: 1px solid var(--kw-hairline-strong); border-bottom: 0; border-radius: 24px 24px 0 0; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; animation: wl-up 0.22s var(--kw-ease); }
+.wl-sheet { position: relative; width: 100%; max-width: 480px; max-height: 92dvh; overflow-y: auto; background: var(--kw-surface-overlay); border: 1px solid var(--kw-hairline-strong); border-bottom: 0; border-radius: 24px 24px 0 0; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; animation: wl-up 0.14s var(--kw-ease); }
 .wl-grab { width: 40px; height: 4px; border-radius: 4px; background: var(--kw-hairline-strong); margin: 0 auto 6px; }
-.wl-sheet h2 { font-size: 22px; line-height: 28px; overflow-wrap: anywhere; }
+.wl-kick { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--zinc-300); margin-bottom: -8px; }
+.wl-sheet h2 { font-size: 22px; line-height: 28px; overflow-wrap: break-word; }
 .wl-sheet .lbl { margin: 6px 0 0; }
 .wsh .wl-yes { background: var(--sky-400); color: var(--kw-surface-rail); border: 0; box-shadow: none; min-height: 52px; margin-top: 6px; }
 .wsh .wl-no { border: 0; }
@@ -117,6 +118,7 @@
 .wl-row > * { flex: 1; min-width: 0; }
 .wl-flag { font-size: 13px; color: var(--zinc-400); }
 .wl-flag.on { color: var(--kw-ok); font-weight: 600; }
+.wl-fh { font-size: 17px; line-height: 24px; font-weight: 700; color: var(--zinc-50); }
 .wl-form { display: flex; flex-direction: column; gap: 10px; }
 .wl-field .lbl { margin-bottom: 6px; }
 .wl-field .small { margin-top: 4px; }
@@ -125,8 +127,15 @@
 .wl-end { display: flex; justify-content: center; padding: 4px 0 8px; }
 .wsh .wl-bad { background: transparent; border-color: var(--kw-bad); color: var(--kw-bad); box-shadow: none; }
 
+/* Wider guest column on desktop, this kit only (the other pocket pages keep 480). */
+@media (min-width: 720px) {
+  .g.wsh:not(.wl-host) { max-width: 600px; }
+}
 @media (max-width: 420px) {
   .wl-item { gap: 4px 12px; }
+  /* On a phone the status (and Undo) gets its own row under the text, so the title keeps its width. */
+  .wl-item.taken .wl-act, .wl-item.mine .wl-act, .wl-item.taken > .wl-taken { grid-column: 2 / -1; }
+  .wl-item.taken .wl-act, .wl-item.mine .wl-act { flex-direction: row; align-items: center; justify-content: space-between; }
   .wl-head h1 { font-size: 26px; line-height: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -171,6 +171,15 @@ test('host: with show_claimed_to_owner the owner sees taken or not, still never 
   assert.doesNotMatch(host.root.textContent, /Anna/);
 });
 
+test('host: with show_claimed_to_owner off, no wish row carries a Taken or Not taken flag', async () => {
+  const box = new WishBox();
+  const anna = await guestPage(box);
+  await claim(anna, 'grinder');
+  const host = await hostPage(box);
+  assert.equal(host.root.querySelectorAll('.wl-flag').length, 0);
+  assert.doesNotMatch(host.root.textContent, /Not taken yet|Taken/);
+});
+
 test('host view: built only from what the owner may see; guest fields in a reply are never read', () => {
   const env = { pocket: { kit: 'wishlist' }, view: { kind: 'wishlist', title: 'T', owner_name: 'O', closed: false, guests: 2, show_claimed_to_owner: false, items: [{ id: 'a', title: 'A', claimed: true, status: 'claimed', guest_note: 'Anna', claimer: 'Anna', by: 'Anna' }], claims_left: 3, removed: [{ id: 'x', title: 'X', by: 'Anna' }] } };
   const v = m.wishHostFrom(env).view;
@@ -281,13 +290,27 @@ test('guest: the claim sheet is a labelled dialog; Escape closes it and focus go
   await click(btn);
   const d = p.root.querySelector('[role="dialog"]');
   assert.equal(d.getAttribute('aria-modal'), 'true');
-  assert.match(p.root.querySelector(`#${d.getAttribute('aria-labelledby')}`).textContent, /You're getting the hand coffee grinder/);
+  const label = d.getAttribute('aria-labelledby').split(' ').map((id) => p.root.querySelector(`#${id}`).textContent).join(' ');
+  assert.equal(label, "You're getting Hand coffee grinder", 'the title exactly as the owner wrote it');
+  assert.equal(d.querySelector('h2').textContent, 'Hand coffee grinder');
   assert.match(d.textContent, /Oleks won't see it's you/);
   assert.ok(p.root.querySelector('main').hasAttribute('inert'));
   d.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await flush();
   assert.equal(p.root.querySelector('[role="dialog"]'), null);
   assert.equal(document.activeElement?.getAttribute('data-k'), 'claim-grinder');
+});
+
+test('guest: a refused join (409 full or not_open_yet) says so in the server\'s words, never "gone"', async () => {
+  for (const r of [{ status: 409, error: 'full', message: "It's full." }, { status: 409, error: 'not_open_yet', message: "It isn't open yet." }, { status: 403, error: 'nope' }]) {
+    const box = new WishBox();
+    box.refuse = r;
+    const p = await guestPage(box);
+    const t = p.root.textContent;
+    assert.match(t, /Can't open this wishlist right now/);
+    if (r.message) assert.ok(t.includes(r.message));
+    assert.doesNotMatch(t, /gone|deleted/i);
+  }
 });
 
 test('guest: a closed list shows no claim buttons; the page opens with no name', async () => {
