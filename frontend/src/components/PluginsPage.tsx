@@ -1018,7 +1018,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
                 )}
 
                 <OtherRow id="vault" name="Where logins are kept">
-                  {hosted ? 'In your own kwant on kwant Cloud, unless a row says otherwise. Secrets never show here.' : 'In your own kwant on this computer, unless a row says otherwise. Secrets never show here.'}
+                  {hosted ? 'Kept on kwant Cloud, unless a row says otherwise. Secrets never show here.' : 'In your own kwant on this computer, unless a row says otherwise. Secrets never show here.'}
                 </OtherRow>
               </ul>
             </section>

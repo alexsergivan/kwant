@@ -405,7 +405,7 @@ test('kwant Cloud never says "this computer"', () => {
   assert.match(text(rowOf(root, 'mcp:gh')), /Its login is kept on kwant Cloud\./);
   assert.match(text(rowOf(root, 'mcp:py')), /MCP server on kwant Cloud\./);
   assert.equal(text(root.querySelector('[data-own-server] p')), 'Paste its address.', 'a command server can’t start on Cloud: no Node or Python there');
-  assert.match(text(root.querySelector('[data-other="vault"]')), /In your own kwant on kwant Cloud/);
+  assert.match(text(root.querySelector('[data-other="vault"]')), /kept\s*Kept on kwant Cloud, unless a row says otherwise\. Secrets never show here\.$/);
   assert.doesNotMatch(text(root), /this computer|vault on kwant Cloud/);
 });
 
