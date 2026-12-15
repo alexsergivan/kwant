@@ -206,12 +206,44 @@ test('App: every ask kind is closed in an archived channel, and the read-only pr
   for (const fn of ['renderQuestion', 'renderHumanStep', 'renderMcpSuggestion', 'renderConnectionSuggestion', 'renderBotAction', 'renderBotPlan', 'renderHire', 'renderRouteChoice']) {
     const at = app.indexOf(`const ${fn} = (`);
     assert.ok(at > 0, fn);
-    assert.match(app.slice(at, at + 420), /readOnlyChat[^\n]*closedAsk\(/, fn);
+    assert.match(app.slice(at, at + 520), /readOnlyChat[\s\S]{0,360}?closedAsk\(/, fn);
   }
   const off = app.slice(app.indexOf('const readOnlyProps'), app.indexOf('const chat = (\n'));
   for (const p of ['pendingApprovals: []', 'onReact: undefined', 'suggestions: []', 'needsYouStrip: undefined', 'home: undefined']) assert.ok(off.includes(p), p);
   assert.match(app, /\{\.\.\.readOnlyProps\}\s*\/>/, 'spread last');
   assert.match(app, /\/api\/channels\/\$\{encodeURIComponent\(channel\.id\)\}\/restore`, \{ method: 'POST' \}/);
+});
+
+test('D1: a question the archive cancelled reads as closed by it; one skipped before, or on a live channel, does not', () => {
+  const chan = { archived_at: '2026-12-15T09:00:00Z' };
+  assert.equal(m.ch.closedByArchive(chan, 'cancelled', '2026-12-15T09:00:00.400Z'), true);
+  assert.equal(m.ch.closedByArchive(chan, 'cancelled', '2026-12-15T08:59:59.000Z'), true, 'same second, other clock');
+  assert.equal(m.ch.closedByArchive(chan, 'cancelled', '2026-12-14T10:00:00Z'), false, 'skipped the day before');
+  assert.equal(m.ch.closedByArchive(chan, 'answered', '2026-12-15T09:00:01Z'), false);
+  assert.equal(m.ch.closedByArchive({ archived_at: null }, 'cancelled', '2026-12-15T09:00:01Z'), false);
+  assert.equal(m.ch.closedByArchive(undefined, 'cancelled', '2026-12-15T09:00:01Z'), false, 'older server');
+  assert.equal(m.ch.closedByArchive(chan, 'cancelled', null), false);
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const at = app.indexOf('const renderQuestion = (');
+  assert.match(app.slice(at, at + 520), /closedByArchive\(openChannel, q\.status, questions\[meta\.question_id\]\?\.answered_at\)\) return closedAsk\(/);
+});
+
+test('D2: a team deleted elsewhere turns its open chat read-only (list catch-up, refused send, back to the tab)', () => {
+  assert.equal(m.ch.sendFoundChannelArchived({ status: 409, code: 'channel_archived' }), true);
+  assert.equal(m.ch.sendFoundChannelArchived({ status: 409, code: 'space_archived' }), false);
+  assert.equal(m.ch.sendFoundChannelArchived({ status: 404, code: 'channel_archived' }), false);
+  assert.equal(m.ch.sendFoundChannelArchived(new Error('HTTP 409')), false);
+  assert.equal(m.ch.sendFoundChannelArchived(null), false);
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const fresh = app.slice(app.indexOf('const applyFreshChannels = ('), app.indexOf('applyFreshChannelsRef.current = applyFreshChannels'));
+  assert.match(fresh, /nowArchived = channelsRef\.current\.filter\(\(c\) => !isArchivedChannel\(c\) && isArchivedChannel\(/);
+  assert.match(fresh, /setTeams\(\(prev\) => prev\.filter\(\(t\) => !nowArchived\.some\(\(c\) => isTeamChannel\(c, t\)\)\)\)/);
+  assert.match(fresh, /nowArchived\.some\(\(c\) => c\.id === selectedIdRef\.current\)\) setSelectedTeamId\(null\)/);
+  assert.match(app, /isTargetChannel && sendFoundChannelArchived\(err\)\) liveListsRef\.current\?\.channels\.schedule\(\)/);
+  const back = app.slice(app.indexOf('const onBack = () => {'), app.indexOf("window.addEventListener('focus', onBack)"));
+  assert.match(back, /liveListsRef\.current\?\.channels\.schedule\(\)/);
+  // the read-only view hangs on the open channel only, never on a team still being selected
+  assert.match(app, /const readOnlyChat = isArchivedChannel\(openChannel\);/);
 });
 
 // ------------------------------------------------------------------------------------- 3. the picker

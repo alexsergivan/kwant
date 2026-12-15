@@ -171,6 +171,23 @@ export const liveChannels = <C extends Archivable>(channels: C[]): C[] => channe
 export const pickableChannels = <C extends Archivable & { id: string }>(channels: C[], savedId?: string | null): C[] =>
   channels.filter((c) => !isArchivedChannel(c) || c.id === savedId);
 
+/**
+ * D1: whether a question closed at `closedAt` was closed by the archive of `channel`, not skipped by the person.
+ * The archive cancels the channel's open questions as it happens, so the close lands at (or just after) `archived_at`.
+ */
+export const closedByArchive = (channel: Archivable | null | undefined, status: string, closedAt: string | null | undefined): boolean => {
+  if (status !== 'cancelled' || !closedAt || !channel?.archived_at) return false;
+  const closed = Date.parse(closedAt);
+  const archived = Date.parse(channel.archived_at);
+  return Number.isFinite(closed) && Number.isFinite(archived) && closed >= archived - 2000;
+};
+
+/** D2: a send the server refused because the channel was archived meanwhile (another tab or device deleted its team). */
+export const sendFoundChannelArchived = (err: unknown): boolean => {
+  const e = err && typeof err === 'object' ? (err as { status?: unknown; code?: unknown }) : null;
+  return e?.status === 409 && e?.code === 'channel_archived';
+};
+
 /** The archived channel's header subtitle. */
 export const archivedSubtitle = (bots: number) => `Archived · ${bots} ${bots === 1 ? 'bot' : 'bots'}`;
 

@@ -108,7 +108,7 @@ import { SpaceReadyCard } from './components/SpaceReadyCard';
 import { afterNewBot, generalOf, phoneFirstView } from './firstBot';
 import { NewChannelModal } from './components/NewChannelModal';
 import type { NewChannelBody } from './channels';
-import { archivedSubtitle, archivesChats, channelBotIds, channelSubtitle, isArchivedChannel, liveChannels } from './channels';
+import { archivedSubtitle, archivesChats, channelBotIds, channelSubtitle, closedByArchive, isArchivedChannel, liveChannels, sendFoundChannelArchived } from './channels';
 import { ArchivedAsk, ArchivedBar } from './components/ArchivedChannel';
 import { ManageTeamModal } from './components/ManageTeamModal';
 import { playSfx } from './audio/chiptune';
@@ -217,7 +217,7 @@ import { PersonCancelledError, personFetch } from './auth';
 import { ContinueError, continueChatApi, continueErrorLine, continuedLine, forkOf } from './continueChat';
 import { OPEN_ADD_TOOL_EVENT, type OpenAddTool, signInToServer } from './mcp';
 import type { McpServerFocus } from './components/McpServersModal';
-import { teamChannelOf, teamOfChannel } from './teamChannel';
+import { isTeamChannel, teamChannelOf, teamOfChannel } from './teamChannel';
 import { PromptContext, suggestedPrompts } from './suggestedPrompts';
 import { isNotificationOpen, placeOfNotification, showDeviceNotification } from './push';
 import { requestSpendStopFocus } from './spendStop';
@@ -1405,6 +1405,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       rereadTurnsRef.current(true).catch(() => undefined);
       // #1814: a bot deleted in another tab while this one slept.
       refreshRoster();
+      // D2: and a team deleted elsewhere: its chat is archived now.
+      liveListsRef.current?.channels.schedule();
     };
     window.addEventListener('focus', onBack);
     document.addEventListener('visibilitychange', onBack);
@@ -2675,6 +2677,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       } else {
         if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');
       }
+      // D2: archived meanwhile: the channel list catches up and the chat turns read-only, with Restore.
+      if (isTargetChannel && sendFoundChannelArchived(err)) liveListsRef.current?.channels.schedule();
       if (turnsIn(turnsRef.current, targetId).length === 0) clearLive(targetId);
       if (streamingContextIdRef.current === targetId) {
         setRoutingState(null);
@@ -3315,12 +3319,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
   // archived-channel-quiet: an ask still open in an archived channel reads as closed, with nothing to press.
-  const readOnlyChat = isChannel && isArchivedChannel(channels.find((c) => c.id === selectedId));
+  const openChannel = isChannel ? channels.find((c) => c.id === selectedId) : undefined;
+  const readOnlyChat = isArchivedChannel(openChannel);
   const closedAsk = (msg: ChatMessage, flash: boolean, text: string) => (
     <ArchivedAsk messageId={msg.id} from={kwantName(msg.sender_id) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : 'kwant')} text={text} flash={flash} />
   );
   const renderQuestion = (msg: ChatMessage, meta: QuestionMeta, flash: boolean) => {
-    if (readOnlyChat && questionView(meta, questions[meta.question_id]).status === 'open') return closedAsk(msg, flash, meta.question);
+    if (readOnlyChat) {
+      // D1: open, or cancelled by the archive itself, it reads "Closed when the channel was archived", never "skipped".
+      const q = questionView(meta, questions[meta.question_id]);
+      if (q.status === 'open' || closedByArchive(openChannel, q.status, questions[meta.question_id]?.answered_at)) return closedAsk(msg, flash, meta.question);
+    }
     const live = questions[meta.question_id];
     const turnId = live?.turn_id;
     const name = live ? kwantName(live.kwant_id) : undefined;
@@ -4125,10 +4134,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const applyFreshChannels = (fresh: Channel[]) => {
     const ids = new Set(fresh.map((c) => c.id));
     const gone = new Set(channelsRef.current.filter((c) => !ids.has(c.id)).map((c) => c.id));
+    // D2: a team deleted elsewhere (another tab, device or a bot): its chat comes back archived. Its team is gone, so
+    // the open team view becomes the archived chat's read-only view with Restore, and the team leaves the list.
+    const nowArchived = channelsRef.current.filter((c) => !isArchivedChannel(c) && isArchivedChannel(fresh.find((f) => f.id === c.id)));
     setChannels(fresh);
     channelsRef.current = fresh;
     for (const id of gone) delete messagesCacheRef.current[id];
     if (gone.size) leaveRemovedChat(gone);
+    if (nowArchived.length) {
+      setTeams((prev) => prev.filter((t) => !nowArchived.some((c) => isTeamChannel(c, t))));
+      if (isChannelRef.current && nowArchived.some((c) => c.id === selectedIdRef.current)) setSelectedTeamId(null);
+    }
   };
   applyFreshChannelsRef.current = applyFreshChannels;
   const syncChannelsAfterUndo = async () => {
