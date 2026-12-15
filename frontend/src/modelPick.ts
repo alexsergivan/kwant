@@ -1,8 +1,8 @@
 // new-look-pickers (F): the part of the picker's rows the composer needs up front: the Model chip's label (from
 // /api/engines, no catalog), the row a bot's model points at, and the account pin a pick keeps or drops (App).
 // The catalog, its formatting and the picker itself load on first open (modelCatalog.ts, BigModelPicker.tsx).
-import type { Engine, Profile } from './profiles';
-import { encodePick, familyOptions, parsePick, type CustomSource, type EngineInfo, type EngineModel, type Family } from './engines';
+import { readyCustomAccounts, type Engine, type Profile } from './profiles';
+import { encodePick, familyLabel, familyOptions, parsePick, type CustomSource, type EngineInfo, type EngineModel, type Family } from './engines';
 
 export interface CatalogAbilities {
   vision: boolean | null;
@@ -106,3 +106,31 @@ export const customModels = (p: Profile): EngineModel[] => {
   const own = p.custom?.model;
   return own && !listed.some((m) => m.id === own) ? [{ id: own, label: own, default: true }, ...listed] : listed;
 };
+
+// ---- The chip's words, shared with the status bar (statusbar-picked-model) ----
+
+/** The catalog's rows per space, once the picker has read them: the Model chip and the status bar name a model from the same list. */
+const catalogBySpace = new Map<string, PickerRow[]>();
+const catalogListeners = new Set<() => void>();
+export const catalogRowsOf = (spaceId: string | null | undefined): PickerRow[] | null => catalogBySpace.get(spaceId ?? '') ?? null;
+export function setCatalogRows(spaceId: string | null | undefined, rows: PickerRow[]): void {
+  catalogBySpace.set(spaceId ?? '', rows);
+  catalogListeners.forEach((l) => l());
+}
+export function subscribeCatalogRows(l: () => void): () => void {
+  catalogListeners.add(l);
+  return () => void catalogListeners.delete(l);
+}
+
+/** The rows /api/engines and the ready Custom API accounts offer; null while the engines aren't known. */
+export const engineRows = (engines: EngineInfo[] | null | undefined, profiles: Profile[] | null | undefined): PickerRow[] | null =>
+  engines ? rowsFromEngines(engines, readyCustomAccounts(profiles).map((p) => ({ id: p.id, name: p.name, models: customModels(p) }))) : null;
+
+/** What a bot is set to, as the Model chip writes it: "Auto", "Claude Opus 5.5", or the AI's name when it picks the model. */
+export function modelChipLabel(bot: { preferred_model?: string | null; profile_id?: string | null } | null | undefined, catalog: PickerRow[] | null, fallback: PickerRow[] | null): string {
+  const value = bot?.preferred_model || 'auto';
+  const pick = parsePick(value);
+  if (pick.family === 'auto') return 'Auto';
+  const row = rowFor(catalog ?? [], value, bot?.profile_id) ?? rowFor(fallback ?? [], value, bot?.profile_id);
+  return row?.name ?? pick.model ?? (pick.family ? familyLabel(pick.family) : value);
+}

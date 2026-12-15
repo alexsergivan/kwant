@@ -161,9 +161,9 @@ import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
-import { customModels, rowFor, rowsFromEngines, type PickerRow } from '../modelPick';
-import { familyLabel, type EngineInfo } from '../engines';
-import { readyCustomAccounts, type Profile } from '../profiles';
+import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, setCatalogRows, subscribeCatalogRows } from '../modelPick';
+import { type EngineInfo } from '../engines';
+import { type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
 
 // new-look-pickers (F, ui-perf budget): the big model picker (with the catalog) and the Skills sheet load on first
@@ -971,7 +971,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Once opened, each stays mounted (closed), so it keeps its state and the catalog is read once.
   const [modelSeen, setModelSeen] = useState(false);
   const [skillsSeen, setSkillsSeen] = useState(false);
-  const [catalogRows, setCatalogRows] = useState<PickerRow[] | null>(null);
+  // Kept per space outside this view: the status bar names the bot's model from the same rows.
+  const catalogRows = useSyncExternalStore(subscribeCatalogRows, () => catalogRowsOf(spaceId), () => null);
   const focusAfterRender = useFocusAfterRender();
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
   // rows while in use. Desktop never changes.
@@ -3453,14 +3454,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
   // new-look-pickers (F): the Model and Skills chips, when one bot is who answers (its own chat, or an @mention).
   const chipBot = mentionedBot ?? (home?.kind === 'bot' && home.bot ? activeKwants.find((k) => k.id === home.bot?.id) : undefined);
-  const customAccounts = readyCustomAccounts(profilesProp);
-  const fallbackRows = enginesProp ? rowsFromEngines(enginesProp, customAccounts.map((p) => ({ id: p.id, name: p.name, models: customModels(p) }))) : null;
+  const fallbackRows = engineRows(enginesProp, profilesProp);
   const botModel = chipBot?.preferred_model || 'auto';
-  const botModelPick = parsePick(botModel);
-  const modelChipLabel =
-    botModel === 'auto'
-      ? 'Auto'
-      : rowFor(catalogRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
+  const modelChipLabel = chipLabelOf(chipBot, catalogRows, fallbackRows);
   const showModelChip = !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
   const showSkillsChip = !!chipBot && !ideaMode;
   const openModelPicker = () => {
@@ -4156,7 +4152,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={botModel}
             profileId={chipBot.profile_id}
             fallbackRows={fallbackRows}
-            onCatalogRows={setCatalogRows}
+            onCatalogRows={(rows) => setCatalogRows(spaceId, rows)}
             phone={phone}
             onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
             onClose={() => setModelOpen(false)}

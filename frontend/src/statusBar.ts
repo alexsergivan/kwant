@@ -6,6 +6,7 @@
 import { compactTokens, formatCost } from './modelUsage';
 import { formatClock } from './activity';
 import type { BannerView } from './appUpdate';
+import { FAMILY_OF, parsePick, runsOnLabel, type EngineId, type EngineInfo, type RunsOn } from './engines';
 
 /** One `turn_usage` payload: the newest numbers of a running turn, per attempt. */
 export interface LiveUsage {
@@ -83,6 +84,9 @@ const keyOf = (u: LiveUsage) => u.context_id ?? u.thread_id ?? u.kwant_id;
 
 /** Per chat: the newest turn seen in it and the run (attempt) it is on, kept for every chat, open or not (Rigel F5). */
 const runOf = new Map<string, { turn: string; key: string }>();
+/** What each chat's newest turn ran on and for which bot: the bot list's `last_ran_on` is the bot's newest reply in any chat. */
+const chatRun = new Map<string, { bot: string | null; run: RunsOn }>();
+export const chatRunOf = (contextId: string | null | undefined): { bot: string | null; run: RunsOn } | null => (contextId ? (chatRun.get(contextId) ?? null) : null);
 /** Turns a newer turn has replaced in their chat: their late numbers are ignored. Only ids, kept to the last 500. */
 const replaced = new Set<string>();
 /** The chat's newest turn is now `turn`: the one before it is replaced. True when it changed. */
@@ -94,6 +98,7 @@ function moveTo(ctx: string, turn: string): boolean {
     if (replaced.size > 500) replaced.delete(replaced.values().next().value as string);
   }
   runOf.set(ctx, { turn, key: '' });
+  chatRun.delete(ctx);
   return true;
 }
 const ctxOfEvent = (o: Record<string, unknown>): string | null => text(o.context_id) ?? text(o.thread_id) ?? text(o.kwant_id);
@@ -140,12 +145,15 @@ export function noteRunsOnUsage(data: unknown): void {
   const key = attemptKey({ engine, model: text(o.model), picked_by: text(o.picked_by) });
   const prev = moveTo(ctx, turn) ? undefined : runOf.get(ctx);
   runOf.set(ctx, { turn, key });
+  chatRun.set(ctx, { bot: text(o.kwant_id), run: { engine, family: text(o.family), model: text(o.model), model_label: text(o.model_label), picked_by: text(o.picked_by) } });
   dropUnless(ctx, turn, !prev || !prev.key || prev.key === key);
 }
 
 /** GET /api/turns after a (re)connect: each running turn's newest numbers (`turns[].live`), when it sent any. */
 export function seedTurnUsage(list: ReadonlyArray<{ live?: unknown; context_id?: string | null }> | undefined): void {
   let changed = false;
+  // Turns may have run unseen: until the next one starts, the bot list's `last_ran_on` knows better.
+  chatRun.clear();
   for (const t of list ?? []) {
     const u = parseLiveUsage(t?.live);
     if (!u) continue;
@@ -171,6 +179,7 @@ export function subscribeUsage(l: Listener): () => void {
 export function resetUsage(): void {
   byContext.clear();
   runOf.clear();
+  chatRun.clear();
   replaced.clear();
   notify();
 }
@@ -179,7 +188,7 @@ export function resetUsage(): void {
 
 export interface BarInput {
   bot: string;
-  /** The model in plain words: `model_name` from the numbers, else what the turn or the bot last ran on. */
+  /** The model in plain words. Running: what the turn runs on. Resting: what the bot is set to (restingModel). */
   model: string | null;
   /** Lowercase words after "<Bot> is" (workingLabel), or null when the bot isn't working. */
   action: string | null;
@@ -279,6 +288,66 @@ export const barLabelTail = (cells: readonly Cell[], open: boolean, resting = fa
  * The button has no aria-label; this is the same string, for tests.
  */
 export const barLabel = (cells: readonly Cell[], open: boolean, resting = false): string => `${cells.map((c) => c.text).join(', ')}${barLabelTail(cells, open, resting)}`;
+
+// ---------------------------------------------------------------- what the bot is set to (statusbar-picked-model)
+
+/** Claude Code's aliases and dated ids name the same model: "opus" is "claude-opus-5-5", "x-20260901" is "x". */
+function sameModel(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((s) => s.toLowerCase().replace(/-\d{8}$/, ''));
+  if (x === y) return true;
+  const alias = (short: string, long: string) => /^(opus|sonnet|haiku|fable)$/.test(short) && long.split('-').includes(short);
+  return alias(x, y) || alias(y, x);
+}
+
+/** Whether a reply ran on what the bot is set to. Auto is never "something else": whatever ran is what kwant picked. */
+export function ranOnPick(preferred: string | null | undefined, run: RunsOn | null): boolean {
+  const pick = parsePick(preferred);
+  if (!run || pick.family === 'auto') return true;
+  if (pick.family && (run.family || FAMILY_OF[run.engine as EngineId]) !== pick.family) return false;
+  return !pick.model || !run.model || sameModel(pick.model, run.model);
+}
+
+/** A reply's model inside a sentence: "Claude Haiku", "Codex · GPT-5.5", and "grok-4.7" without a second "Grok". */
+export function replyModelName(run: RunsOn, engines: EngineInfo[] | null): string {
+  const full = runsOnLabel(run, engines);
+  const at = full.indexOf(' · ');
+  if (at < 0) return full;
+  const [family, model] = [full.slice(0, at), full.slice(at + 3)];
+  if (model.toLowerCase().startsWith(family.toLowerCase())) return model;
+  return family === 'Claude' || family === 'Mistral' ? `${family} ${model}` : full;
+}
+
+export interface Resting {
+  /** The model cell. */
+  model: string;
+  /** The last reply here ran on something else than the bot's choice, or was another bot's: its numbers aren't this model's. */
+  other: boolean;
+  /** Then: what it ran on, for the drawer's "Last reply". */
+  ranOn: string | null;
+}
+
+/**
+ * The bar at rest names the bot's choice, in the Model chip's words (`chip`), never the AI of its last reply: after
+ * a switch that reads as the wrong AI. Auto names the last reply's model too, and says that it is the last reply's.
+ * `last` is the bot's newest reply anywhere; `here` is this chat's newest turn, when this window saw it.
+ */
+export function restingModel(i: {
+  bot: { id: string; preferred_model?: string | null };
+  chip: string;
+  last: RunsOn | null;
+  here: { bot: string | null; run: RunsOn } | null;
+  usage: LiveUsage | null;
+  engines: EngineInfo[] | null;
+}): Resting {
+  const others = i.here?.bot ? i.here.bot !== i.bot.id : !!i.usage && i.usage.kwant_id !== i.bot.id;
+  // Another bot's reply this window didn't see start: only its numbers say what it ran on.
+  const run = i.here?.run ?? (others ? null : i.last);
+  const other = others || !ranOnPick(i.bot.preferred_model, run);
+  const ranOn = !other ? null : run ? runsOnLabel(run, i.engines) : (i.usage?.model_name ?? null);
+  if (parsePick(i.bot.preferred_model).family !== 'auto') return { model: i.chip, other, ranOn };
+  const mine = others ? i.last : run;
+  return { model: mine ? `${i.chip} · last reply: ${replyModelName(mine, i.engines)}` : i.chip, other, ranOn };
+}
 
 // ---------------------------------------------------------------- which attempt the numbers belong to
 

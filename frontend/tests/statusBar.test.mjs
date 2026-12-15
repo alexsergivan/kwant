@@ -469,3 +469,127 @@ test('F6: a live turn_usage whose turn_started was missed (no re-read) still sho
   assert.equal(sb.usageForContext('c1')?.turn_id, 't2');
   sb.resetUsage();
 });
+
+// ---- statusbar-picked-model: at rest the bar names the AI the bot is set to, not the one it used last time (Oleks, Dec 15) ----
+
+// The whole bar asks whether it is in the Mac app; here it is a plain browser.
+globalThis.window ??= { addEventListener: () => {}, removeEventListener: () => {} };
+const bar = await loadBundled(`
+  import React from 'react';
+  import { renderToStaticMarkup } from 'react-dom/server.browser';
+  import { StatusBar } from './src/components/StatusBar';
+  export { turnRunsOn, turnStarted, turnEnded, forgetLastRuns } from './src/kwantActivity';
+  export { noteRunsOnUsage, noteTurnStartedUsage, noteTurnUsage, resetUsage } from './src/statusBar';
+  export { setCatalogRows, engineRows } from './src/modelPick';
+  export const html = (p) => renderToStaticMarkup(React.createElement(StatusBar, { contextId: 'c1', turn: null, action: null, steps: null, profiles: [], ...p }));
+`);
+/** The closed line's words, cell by cell ("Backtester, Claude Opus (latest), Standing by"). */
+const line = (p) => bar.html(p).match(/<button[^>]*kw-sb-line[\s\S]*?<\/button>/)[0].replace(/<[^>]+>/g, '');
+const ENGINES = [
+  { id: 'claude', name: 'Claude Code CLI', kind: 'cli', status: 'ready', ready: true, enabled: true, models: [{ id: 'opus', label: 'Claude Opus (latest)', default: true }, { id: 'haiku', label: 'Claude Haiku (latest)', default: false }] },
+  { id: 'grok', name: 'Grok CLI', kind: 'cli', status: 'ready', ready: true, enabled: true, models: [{ id: 'grok-4.7-build-fast', label: 'grok-4.7-build-fast', default: true }] },
+  { id: 'codex', name: 'Codex CLI', kind: 'cli', status: 'ready', ready: true, enabled: true, models: [{ id: 'gpt-5.5', label: 'GPT-5.5', default: true }] },
+];
+const ranGrok = { engine: 'grok', family: 'grok', model: 'grok-4.7-build-fast', model_label: 'grok-4.7-build-fast', picked_by: 'pinned' };
+const ranHaiku = { engine: 'claude', family: 'claude', model: 'haiku', model_label: 'Claude Haiku (latest)', picked_by: 'laya' };
+const switched = { id: 'sw1', name: 'Backtester', preferred_model: 'claude/opus', last_ran_on: ranGrok };
+
+test('picked model: a bot switched from Grok to Claude says Claude at rest, in the chip’s words', () => {
+  const t = line({ bot: switched, engines: ENGINES });
+  assert.match(t, /Backtester, Claude Opus \(latest\), Standing by/);
+  assert.doesNotMatch(t, /grok/i);
+});
+
+test('picked model: a turn that just started, before turn_runs_on, names the choice and never the old run', () => {
+  const turn = { turn_id: 'sw-t1' };
+  const t = line({ bot: switched, engines: ENGINES, turn, action: 'thinking' });
+  assert.match(t, /Claude Opus \(latest\), Thinking/);
+  assert.doesNotMatch(t, /grok/i);
+  const auto = line({ bot: { ...switched, id: 'sw2', preferred_model: 'auto' }, engines: ENGINES, turn, action: 'thinking' });
+  assert.match(auto, /Backtester, Auto, Thinking/);
+});
+
+test('picked model: Auto at rest says Auto, and names the last reply’s model as the last reply’s', () => {
+  const bot = { id: 'sw3', name: 'Fay', preferred_model: 'auto', last_ran_on: ranHaiku };
+  assert.match(line({ bot, engines: ENGINES }), /Fay, Auto · last reply: Claude Haiku, Standing by/);
+  assert.match(line({ bot: { ...bot, last_ran_on: null }, engines: ENGINES }), /Fay, Auto, Standing by/);
+});
+
+test('picked model: a running turn still names what it really runs on, a move to another AI included', () => {
+  const turn = { turn_id: 'sw-t4' };
+  const bot = { ...switched, id: 'sw4' };
+  bar.turnStarted('sw4', 'sw-t4');
+  bar.turnRunsOn('sw4', { engine: 'claude', family: 'claude', model: 'opus', model_label: 'Claude Opus (latest)', picked_by: 'pinned' });
+  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Claude · Opus, Thinking/);
+  bar.turnRunsOn('sw4', { engine: 'codex', family: 'codex', model: 'gpt-5.5', model_label: 'GPT-5.5', picked_by: 'fallback' });
+  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Codex · GPT-5\.5, Thinking/);
+  // Done: the choice again, not where that one reply moved to.
+  bar.turnEnded('sw4', 'sw-t4');
+  const rest = line({ bot, engines: ENGINES });
+  assert.match(rest, /Claude Opus \(latest\), Standing by/);
+  assert.doesNotMatch(rest, /Codex/);
+});
+
+/** A chat whose last reply ran on `run` and left numbers. */
+const replied = (bot, run, over = {}) => {
+  bar.resetUsage();
+  const on = { kwant_id: bot.id, turn_id: 'pm-t', context_id: 'c1' };
+  bar.noteTurnStartedUsage(on);
+  bar.noteRunsOnUsage({ ...on, ...run });
+  bar.noteTurnUsage({ ...on, model: run.model, model_name: run.model_label, input_tokens: 18200, fresh_input_tokens: 2000, cache_read_tokens: 16200, cache_write_tokens: 0, output_tokens: 1400, model_calls: 3, tool_calls: 4, context_tokens: 240000, context_window: 1000000, context_pct: 24, cost_usd: 0.08, cost_basis: 'provider', output_tps: 62.4, elapsed_ms: 42000, ...over });
+  return { ...bot, last_ran_on: run };
+};
+/** The open bar's drawer, as words. */
+const openDrawer = (p) => {
+  const was = globalThis.localStorage;
+  globalThis.localStorage = { getItem: () => '1', setItem: () => {}, removeItem: () => {} };
+  try {
+    const html = bar.html(p);
+    assert.match(html, /Last reply/, 'the drawer is open');
+    return html.slice(html.indexOf('Last reply')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  } finally {
+    globalThis.localStorage = was;
+  }
+};
+
+test('picked model: after a switch the old AI’s numbers leave the line and stay under Last reply', () => {
+  const bot = replied({ id: 'sw5', name: 'Backtester', preferred_model: 'grok/grok-4.7-build-fast' }, ranGrok);
+  assert.match(line({ bot, engines: ENGINES }), /in 18\.2k · out 1\.4k/, 'same AI: its numbers stay');
+  const now = { ...bot, preferred_model: 'claude/opus' };
+  const t = line({ bot: now, engines: ENGINES });
+  assert.match(t, /Backtester, Claude Opus \(latest\), Standing by/);
+  assert.doesNotMatch(t, /18\.2k|24%|\$0\.08|grok/i);
+  const d = openDrawer({ bot: now, engines: ENGINES });
+  assert.match(d, /Ran on Grok · grok-4\.7-build-fast/);
+  assert.match(d, /18\.2k/);
+  assert.match(d, /context 24% \(240k of 1M\)/);
+  assert.match(d, /Tools show here while a reply runs\./);
+  assert.match(d, /Shows once the engine reports its numbers\./);
+  bar.resetUsage();
+});
+
+test('picked model: after a switch from a silent AI, Tools and Context do not speak for it', () => {
+  bar.resetUsage();
+  const d = openDrawer({ bot: { ...switched, id: 'sw6' }, engines: ENGINES });
+  assert.match(d, /Ran on Grok · grok-4\.7-build-fast/);
+  assert.doesNotMatch(d, /Grok doesn’t/);
+  const still = openDrawer({ bot: { ...switched, id: 'sw7', preferred_model: 'grok/grok-4.7-build-fast' }, engines: ENGINES });
+  assert.match(still, /Grok doesn’t list its tools here/, 'not switched: it still explains the gap');
+  assert.doesNotMatch(still, /Ran on/);
+});
+
+test('picked model: an alias and its full id are one model, so the numbers stay', () => {
+  const run = { engine: 'anthropic', family: 'claude', model: 'claude-opus-5-5', model_label: 'Claude Opus 5.5', picked_by: 'pinned' };
+  const bot = replied({ id: 'sw8', name: 'Fay', preferred_model: 'claude/opus' }, run);
+  assert.match(line({ bot, engines: ENGINES }), /18\.2k/);
+  assert.doesNotMatch(line({ bot: { ...bot, preferred_model: 'claude/haiku' }, engines: ENGINES }), /18\.2k/);
+  bar.resetUsage();
+});
+
+test('picked model: once the picker has read the catalog, the bar takes the chip’s new words', () => {
+  bar.setCatalogRows('s-cat', [{ ...bar.engineRows(ENGINES, [])[0], name: 'Claude Opus 5.5' }]);
+  const bot = { ...switched, id: 'sw9' };
+  assert.match(line({ bot, engines: ENGINES, spaceId: 's-cat' }), /Backtester, Claude Opus 5\.5, Standing by/);
+  assert.match(line({ bot, engines: ENGINES, spaceId: 's-other' }), /Claude Opus \(latest\)/, 'another space keeps its own list');
+  assert.match(src('components/ChatView.tsx'), /chipLabelOf\(chipBot, catalogRows, fallbackRows\)/, 'one helper writes both');
+});
