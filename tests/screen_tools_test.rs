@@ -264,7 +264,7 @@ async fn acts_ask_with_approvals_off_and_always_allow_is_one_app_until_stop() {
     // That no covers the app until the person writes again
     let (text, failed) = mac.tool(&t.token, "click", save.clone()).await;
     assert!(failed && mac.cards().await.is_empty() && mac.acts().is_empty(), "{text}");
-    mac.env.state.broker.declined.clear(&mac.env.b, &t.id);
+    mac.env.state.broker.declined.clear(&mac.env.b, &format!("turn:{}", t.id));
 
     let (_, _, (text, failed)) = mac.asked(&t.token, "click", save.clone(), "always_allow", || ()).await;
     assert!(!failed, "{text}");
@@ -282,7 +282,7 @@ async fn acts_ask_with_approvals_off_and_always_allow_is_one_app_until_stop() {
     let open = json!({"name": "TextEdit", "urls": ["file:///etc/hosts"]});
     let (card, _, _) = mac.asked(&t.token, "launch_app", open, "deny", || ()).await;
     assert_eq!((&card["can_always_allow"], &card["urls"]), (&json!(false), &json!(["file:///etc/hosts"])));
-    mac.env.state.broker.declined.clear(&mac.env.b, &t.id);
+    mac.env.state.broker.declined.clear(&mac.env.b, &format!("turn:{}", t.id));
 
     // Stop forgets it, and this turn is done with the screen
     let (s, v) = call(&mac.env.app, "POST", "/api/screen/stop", Some(json!({"agent_id": mac.env.b}))).await;
