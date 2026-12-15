@@ -6,7 +6,7 @@
 import { compactTokens, formatCost } from './modelUsage';
 import { formatClock } from './activity';
 import type { BannerView } from './appUpdate';
-import { FAMILY_OF, parsePick, runsOnLabel, type EngineId, type EngineInfo, type RunsOn } from './engines';
+import { FAMILY_OF, parsePick, type EngineId, type RunsOn } from './engines';
 
 /** One `turn_usage` payload: the newest numbers of a running turn, per attempt. */
 export interface LiveUsage {
@@ -307,16 +307,6 @@ export function ranOnPick(preferred: string | null | undefined, run: RunsOn | nu
   return !pick.model || !run.model || sameModel(pick.model, run.model);
 }
 
-/** A reply's model inside a sentence: "Claude Haiku", "Codex · GPT-5.5", and "grok-4.7" without a second "Grok". */
-export function replyModelName(run: RunsOn, engines: EngineInfo[] | null): string {
-  const full = runsOnLabel(run, engines);
-  const at = full.indexOf(' · ');
-  if (at < 0) return full;
-  const [family, model] = [full.slice(0, at), full.slice(at + 3)];
-  if (model.toLowerCase().startsWith(family.toLowerCase())) return model;
-  return family === 'Claude' || family === 'Mistral' ? `${family} ${model}` : full;
-}
-
 export interface Resting {
   /** The model cell. */
   model: string;
@@ -337,16 +327,17 @@ export function restingModel(i: {
   last: RunsOn | null;
   here: { bot: string | null; run: RunsOn } | null;
   usage: LiveUsage | null;
-  engines: EngineInfo[] | null;
+  /** A run's model in the chip's words (modelPick.ts runModelName): one name everywhere (settings-model-name-match). */
+  name: (run: RunsOn) => string;
 }): Resting {
   const others = i.here?.bot ? i.here.bot !== i.bot.id : !!i.usage && i.usage.kwant_id !== i.bot.id;
   // Another bot's reply this window didn't see start: only its numbers say what it ran on.
   const run = i.here?.run ?? (others ? null : i.last);
   const other = others || !ranOnPick(i.bot.preferred_model, run);
-  const ranOn = !other ? null : run ? runsOnLabel(run, i.engines) : (i.usage?.model_name ?? null);
+  const ranOn = !other ? null : run ? i.name(run) : (i.usage?.model_name ?? null);
   if (parsePick(i.bot.preferred_model).family !== 'auto') return { model: i.chip, other, ranOn };
   const mine = others ? i.last : run;
-  return { model: mine ? `${i.chip} · last reply: ${replyModelName(mine, i.engines)}` : i.chip, other, ranOn };
+  return { model: mine ? `${i.chip} · last reply: ${i.name(mine)}` : i.chip, other, ranOn };
 }
 
 // ---------------------------------------------------------------- which attempt the numbers belong to

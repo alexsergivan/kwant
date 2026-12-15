@@ -161,7 +161,7 @@ import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
-import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, setCatalogRows, subscribeCatalogRows } from '../modelPick';
+import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, subscribeCatalogRows, whenIdle } from '../modelPick';
 import { type EngineInfo } from '../engines';
 import { type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
@@ -973,6 +973,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [skillsSeen, setSkillsSeen] = useState(false);
   // Kept per space outside this view: the status bar names the bot's model from the same rows.
   const catalogRows = useSyncExternalStore(subscribeCatalogRows, () => catalogRowsOf(spaceId), () => null);
+  // settings-model-name-match: the catalog's names reach the chip and the bar before the big picker is opened.
+  // Read once per space, after first paint (ui-perf budget); without it the engines' names stay.
+  useEffect(() => whenIdle(() => void preloadCatalog(spaceId)), [spaceId]);
   const focusAfterRender = useFocusAfterRender();
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
   // rows while in use. Desktop never changes.
@@ -4152,7 +4155,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={botModel}
             profileId={chipBot.profile_id}
             fallbackRows={fallbackRows}
-            onCatalogRows={(rows) => setCatalogRows(spaceId, rows)}
+            spaceId={spaceId}
             phone={phone}
             onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
             onClose={() => setModelOpen(false)}

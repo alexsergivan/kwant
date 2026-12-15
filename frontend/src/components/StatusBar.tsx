@@ -9,8 +9,8 @@ import { AppUpdateBannerView, ViewProps as UpdateViewProps, useUpdateView } from
 import { compactTokens, formatCost, modelUsageApi } from '../modelUsage';
 import { budgetStore } from '../botBudget';
 import { lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
-import { RunsOn, runsOnLabel, EngineInfo } from '../engines';
-import { catalogRowsOf, engineRows, modelChipLabel, subscribeCatalogRows } from '../modelPick';
+import { RunsOn, EngineInfo } from '../engines';
+import { catalogRowsOf, engineRows, modelChipLabel, runModelName, subscribeCatalogRows } from '../modelPick';
 import type { Profile } from '../profiles';
 import { ActivityStep } from '../activity';
 import {
@@ -141,10 +141,12 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   const elapsedMs = running ? (Number.isFinite(since) ? Math.max(0, now - since) : (usage?.elapsed_ms ?? null)) : null;
   // Running: what the turn really runs on, or the bot's choice until the server says (never the run before it).
   // Resting: the bot's choice; a last reply that ran on something else keeps its numbers for the drawer.
-  const liveLabel = live ? runsOnLabel(live, engines) : null;
+  // One name per model (settings-model-name-match): the chip's words for the choice, the run and the drawer.
+  const nameOf = (r: RunsOn) => runModelName(r, catalog, fallbackRows);
+  const liveLabel = live ? nameOf(live) : null;
   const chip = modelChipLabel(bot, catalog, fallbackRows);
-  const rest = bot && !running ? restingModel({ bot, chip, last: last ?? bot.last_ran_on ?? null, here: chatRunOf(contextId), usage, engines }) : null;
-  const model = rest ? rest.model : (usage?.model_name ?? liveLabel ?? chip);
+  const rest = bot && !running ? restingModel({ bot, chip, last: last ?? bot.last_ran_on ?? null, here: chatRunOf(contextId), usage, name: nameOf }) : null;
+  const model = rest ? rest.model : (liveLabel ?? usage?.model_name ?? chip);
 
   const setAndSave = (next: boolean) => {
     setOpen(next);

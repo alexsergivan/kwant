@@ -483,7 +483,7 @@ const bar = await loadBundled(`
   export { setCatalogRows, engineRows } from './src/modelPick';
   export const html = (p) => renderToStaticMarkup(React.createElement(StatusBar, { contextId: 'c1', turn: null, action: null, steps: null, profiles: [], ...p }));
 `);
-/** The closed line's words, cell by cell ("Backtester, Claude Opus (latest), Standing by"). */
+/** The closed line's words, cell by cell ("Backtester, Claude Opus, Standing by"). */
 const line = (p) => bar.html(p).match(/<button[^>]*kw-sb-line[\s\S]*?<\/button>/)[0].replace(/<[^>]+>/g, '');
 const ENGINES = [
   { id: 'claude', name: 'Claude Code CLI', kind: 'cli', status: 'ready', ready: true, enabled: true, models: [{ id: 'opus', label: 'Claude Opus (latest)', default: true }, { id: 'haiku', label: 'Claude Haiku (latest)', default: false }] },
@@ -496,14 +496,14 @@ const switched = { id: 'sw1', name: 'Backtester', preferred_model: 'claude/opus'
 
 test('picked model: a bot switched from Grok to Claude says Claude at rest, in the chip’s words', () => {
   const t = line({ bot: switched, engines: ENGINES });
-  assert.match(t, /Backtester, Claude Opus \(latest\), Standing by/);
+  assert.match(t, /Backtester, Claude Opus, Standing by/);
   assert.doesNotMatch(t, /grok/i);
 });
 
 test('picked model: a turn that just started, before turn_runs_on, names the choice and never the old run', () => {
   const turn = { turn_id: 'sw-t1' };
   const t = line({ bot: switched, engines: ENGINES, turn, action: 'thinking' });
-  assert.match(t, /Claude Opus \(latest\), Thinking/);
+  assert.match(t, /Claude Opus, Thinking/);
   assert.doesNotMatch(t, /grok/i);
   const auto = line({ bot: { ...switched, id: 'sw2', preferred_model: 'auto' }, engines: ENGINES, turn, action: 'thinking' });
   assert.match(auto, /Backtester, Auto, Thinking/);
@@ -520,13 +520,13 @@ test('picked model: a running turn still names what it really runs on, a move to
   const bot = { ...switched, id: 'sw4' };
   bar.turnStarted('sw4', 'sw-t4');
   bar.turnRunsOn('sw4', { engine: 'claude', family: 'claude', model: 'opus', model_label: 'Claude Opus (latest)', picked_by: 'pinned' });
-  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Claude · Opus, Thinking/);
+  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Backtester, Claude Opus, Thinking/);
   bar.turnRunsOn('sw4', { engine: 'codex', family: 'codex', model: 'gpt-5.5', model_label: 'GPT-5.5', picked_by: 'fallback' });
-  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Codex · GPT-5\.5, Thinking/);
+  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Backtester, GPT-5\.5, Thinking/);
   // Done: the choice again, not where that one reply moved to.
   bar.turnEnded('sw4', 'sw-t4');
   const rest = line({ bot, engines: ENGINES });
-  assert.match(rest, /Claude Opus \(latest\), Standing by/);
+  assert.match(rest, /Claude Opus, Standing by/);
   assert.doesNotMatch(rest, /Codex/);
 });
 
@@ -557,7 +557,7 @@ test('picked model: after a switch the old AI’s numbers leave the line and sta
   assert.match(line({ bot, engines: ENGINES }), /in 18\.2k · out 1\.4k/, 'same AI: its numbers stay');
   const now = { ...bot, preferred_model: 'claude/opus' };
   const t = line({ bot: now, engines: ENGINES });
-  assert.match(t, /Backtester, Claude Opus \(latest\), Standing by/);
+  assert.match(t, /Backtester, Claude Opus, Standing by/);
   assert.doesNotMatch(t, /18\.2k|24%|\$0\.08|grok/i);
   const d = openDrawer({ bot: now, engines: ENGINES });
   assert.match(d, /Ran on Grok · grok-4\.7-build-fast/);
@@ -590,6 +590,6 @@ test('picked model: once the picker has read the catalog, the bar takes the chip
   bar.setCatalogRows('s-cat', [{ ...bar.engineRows(ENGINES, [])[0], name: 'Claude Opus 5.5' }]);
   const bot = { ...switched, id: 'sw9' };
   assert.match(line({ bot, engines: ENGINES, spaceId: 's-cat' }), /Backtester, Claude Opus 5\.5, Standing by/);
-  assert.match(line({ bot, engines: ENGINES, spaceId: 's-other' }), /Claude Opus \(latest\)/, 'another space keeps its own list');
+  assert.match(line({ bot, engines: ENGINES, spaceId: 's-other' }), /Backtester, Claude Opus, Standing by/, 'another space keeps its own list');
   assert.match(src('components/ChatView.tsx'), /chipLabelOf\(chipBot, catalogRows, fallbackRows\)/, 'one helper writes both');
 });
