@@ -31,6 +31,7 @@ pub mod model_usage;
 pub mod budget;
 pub mod spend_stop;
 pub mod bot_budget;
+pub mod run_cost;
 pub mod scheduler;
 pub mod scheduler_heartbeat;
 /// kwant Cloud O2: `GET /api/ready`
