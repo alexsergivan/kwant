@@ -69,6 +69,15 @@ pub fn safe_href(href: &str) -> Option<String> {
     ok.then(|| u.to_string()).filter(|s| s.len() <= HREF_MAX)
 }
 
+/// One of kwant's own Life links with the space it belongs to: without it the link opens the
+/// default space, where this Moment isn't.
+fn in_space(href: &str, space: &str) -> String {
+    if !href.starts_with("/api/life/") || href.contains('?') {
+        return href.to_string();
+    }
+    format!("{href}?space={}", url::form_urlencoded::byte_serialize(space.as_bytes()).collect::<String>())
+}
+
 /// `icon` when the list above has it.
 pub fn line_icon(icon: &str) -> Option<&'static str> {
     LINE_ICONS.into_iter().find(|i| *i == icon)
@@ -544,7 +553,7 @@ fn line(step: &Step, row: &LifeStep, facts: &[Sourced<'_>], m: &LifeMoment, tz: 
                         _ => pill("asks you first", "ask"),
                     });
                 }
-                Verb::CalendarAdd => parts.extend(link(label, str_of(&result, "href"))),
+                Verb::CalendarAdd => parts.extend(link(label, &in_space(str_of(&result, "href"), &m.space_id))),
                 Verb::ReminderArm { .. } => {
                     let n = result.get("items").and_then(Value::as_array).map_or(0, Vec::len);
                     if n > 0 {
@@ -656,7 +665,7 @@ fn receipt(r: &LifeReceipt) -> Receipt {
     let detail: Value = serde_json::from_str(&r.detail).unwrap_or(Value::Null);
     let action = match r.action.as_str() {
         _ if r.undo == "undone" => None,
-        "calendar.add" => safe_href(str_of(&detail, "href")).map(|h| json!({"label": "Open", "href": h})),
+        "calendar.add" => safe_href(&in_space(str_of(&detail, "href"), &r.space_id)).map(|h| json!({"label": "Open", "href": h})),
         "pocket.create" => safe_href(str_of(&detail, "link")).map(|h| json!({"label": "Open", "href": h})),
         "draft.text" => Some(block_text(str_of(&detail, "text"), DRAFT_MAX)).filter(|t| !t.is_empty()).map(|t| json!({"label": "Copy", "text": t})),
         "reminder.arm" => Some(json!({"label": "See"})),
@@ -728,13 +737,14 @@ pub fn card(rows: &CardRows, tz: &str, full: bool) -> PrepCard {
         && !check_fails
         && uncertain.is_empty();
 
-    // "After your yes": the ask steps that will really run
+    // "After your yes": the ask steps that will really run. One that ran for an earlier yes doesn't
+    // run again; once the yes is given, the counts say what it covered
     let out: Vec<&str> = p
         .map(|p| {
             p.ask_steps()
                 .map(|s| s.key.as_str())
                 .filter(|k| match rows.steps.iter().find(|r| r.step_key == *k) {
-                    Some(r) => matches!(r.state.as_str(), "left_out" | "failed"),
+                    Some(r) => matches!(r.state.as_str(), "left_out" | "failed") || (state == State::Ready && matches!(r.state.as_str(), "done" | "undone")),
                     None => !rows.steps.is_empty(),
                 })
                 .collect()
@@ -897,6 +907,14 @@ mod tests {
             assert_eq!(safe_href(bad), None, "{bad}");
         }
         assert_eq!(safe_href(&format!("https://a.example/{}", "x".repeat(HREF_MAX))), None);
+    }
+
+    #[test]
+    fn our_own_link_names_its_space() {
+        assert_eq!(in_space("/api/life/moments/m/event.ics", "spc_a"), "/api/life/moments/m/event.ics?space=spc_a");
+        assert_eq!(in_space("/api/life/moments/m/event.ics", "a&b=c"), "/api/life/moments/m/event.ics?space=a%26b%3Dc");
+        assert_eq!(in_space("/api/life/moments/m/event.ics?space=s", "spc_a"), "/api/life/moments/m/event.ics?space=s");
+        assert_eq!(in_space("https://kwant.si/p/abc", "spc_a"), "https://kwant.si/p/abc");
     }
 
     #[test]
