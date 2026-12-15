@@ -24,7 +24,7 @@ use kwnt::{
     drivers::{ApiDriver, Driver, TurnInput},
     router::LayaRouter,
     server::{
-        continuity::{prompt_block, SelfScope},
+        continuity::{prompt_block, SelfScope, TurnOrigin},
         create_router, mcp_runtime, AppState,
     },
     tools::ToolRunner,
@@ -450,4 +450,48 @@ async fn an_unknown_stored_value_and_a_row_from_before_the_column_read_as_on() {
     let reopened = Database::init(e.tmp.path()).await.unwrap();
     let k = reopened.get_kwant(&id).await.unwrap().unwrap();
     assert_eq!(serde_json::to_value(&k).unwrap()["memory_mode"], "on");
+}
+
+/// The bot tools set it with their Undo card, and refuse a bad value.
+#[tokio::test]
+async fn bot_tools_set_the_setting_and_the_person_undoes_it() {
+    let e = setup().await;
+    let me = e.state.db.list_kwants(&SpaceId::default_space()).await.unwrap()[0].clone();
+    let origin = TurnOrigin { direct_kwant_id: Some(me.id.clone()), ..Default::default() };
+    let scope = SelfScope { kwant_id: me.id.clone(), kwant_name: me.name.clone(), origin: Some(origin), turn_id: Some("t-notes".into()), ..Default::default() };
+    let token = mcp_runtime::prepare_turn_with_self(&e.state, &me, Some("t-notes".into()), None, Some(scope)).await.unwrap().1;
+    let as_bot = |name: &'static str, args: Value| {
+        let (e, token) = (&e, token.clone());
+        async move {
+            let (_, v) = rpc(e, &token, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})).await;
+            (v["result"]["content"][0]["text"].as_str().unwrap_or("").to_string(), v["result"]["isError"].as_bool().unwrap_or(false))
+        }
+    };
+    let find = |name: &'static str| {
+        let e = &e;
+        async move { e.state.db.list_kwants(&SpaceId::default_space()).await.unwrap().into_iter().find(|k| k.name == name) }
+    };
+
+    let (text, err) = as_bot("bot_create", json!({"requested_by_person": true, "name": "Odd", "title": "x", "instructions": "x", "memory_mode": "sometimes"})).await;
+    assert!(err && text.contains("memory_mode must be"), "{text}");
+    assert!(find("Odd").await.is_none(), "nothing was created");
+
+    let (text, err) = as_bot("bot_create", json!({"requested_by_person": true, "name": "Quiet", "title": "Helper", "instructions": "You help.", "memory_mode": "off"})).await;
+    assert!(!err, "{text}");
+    let quiet = find("Quiet").await.expect("Quiet");
+    assert_eq!(mode_of(&e, &quiet.id).await, "off");
+
+    let (text, err) = as_bot("bot_update", json!({"bot": "Quiet", "memory_mode": true})).await;
+    assert!(err && text.contains("memory_mode must be"), "{text}");
+    let (text, err) = as_bot("bot_update", json!({"bot": "Quiet", "memory_mode": "on"})).await;
+    assert!(!err && text.contains("memory_mode"), "{text}");
+    assert_eq!(mode_of(&e, &quiet.id).await, "on");
+
+    let (status, list) = call(&e, "GET", "/api/bot-actions", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let update = list.as_array().unwrap()[0].clone();
+    assert_eq!(update["action"], "bot_update", "{update}");
+    let (status, v) = call(&e, "POST", &format!("/api/bot-actions/{}/undo", update["id"].as_str().unwrap()), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(mode_of(&e, &quiet.id).await, "off", "Undo puts the setting back");
 }
