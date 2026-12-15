@@ -399,10 +399,16 @@ impl Database {
             }
         }
         for last in rows {
-            if last.overridden_by.is_none() && last.status == PREPUSH_FAILED && not_a_try(&last) {
+            // By the time this card's own check runs, `supersede_beside` has already flipped its
+            // true immediate predecessor from blocked/failed to superseded (it runs right after
+            // insert, before this card's own `check()` ever starts) — so the status to compare
+            // against is what it was before that, not `superseded` itself.
+            let effective_status =
+                if last.status == SUPERSEDED { last.superseded_status.as_deref().unwrap_or("") } else { last.status.as_str() };
+            if last.overridden_by.is_none() && effective_status == PREPUSH_FAILED && not_a_try(&last) {
                 continue;
             }
-            let counts = last.overridden_by.is_none() && (last.status == BLOCKED || last.status == PREPUSH_FAILED);
+            let counts = last.overridden_by.is_none() && (effective_status == BLOCKED || effective_status == PREPUSH_FAILED);
             return Ok(if counts { Some(last) } else { None });
         }
         Ok(None)

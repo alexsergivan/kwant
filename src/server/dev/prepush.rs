@@ -2874,9 +2874,19 @@ mod tests {
     // for one. Strip the known prohibition sentences, then the remainder must not read as an ask.
     fn assert_never_asks_for_override_or_push_anyway(t: &str) {
         let lower = t.to_lowercase();
-        let stripped = lower
+        let mut stripped = lower
             .replace("don't ask the person to override the card or push anyway.", "")
             .replace("don't ask the person to push anyway or to override the card.", "");
+        // A plain status sentence about an override already used up ("the person's override on
+        // pre-push card pp_1 was for one push of ..., and that push went. Nothing was pushed: the
+        // card is blocked again until the person overrides it again.") says "override" twice but
+        // asks for nothing: strip it too (id/branch vary in the middle, so match its fixed ends).
+        if let Some(start) = stripped.find("the person's override on pre-push card ") {
+            if let Some(rel_end) = stripped[start..].find("overrides it again") {
+                let end = start + rel_end + "overrides it again".len();
+                stripped.replace_range(start..end, "");
+            }
+        }
         assert!(!stripped.contains("override"), "no ask to override: {t}");
         assert!(!stripped.contains("push anyway"), "no ask to push anyway: {t}");
         assert!(!stripped.contains("ask the person"), "no other ask of the person left over: {t}");
