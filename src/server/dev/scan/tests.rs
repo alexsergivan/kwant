@@ -579,6 +579,44 @@ fn j_p_one_letter_off_a_popular_name() {
     }
     let own = BTreeSet::from(["tokii".to_string()]);
     assert_eq!(packages::near_popular(Eco::Crates, "tokii", &own), None, "the repo's own crate");
+    // A scoped name whose bare name is itself popular, or the repo's own, is never "one letter
+    // off" some other popular name just because that bare name also happens to be close to it.
+    for (eco, n) in [(Eco::Npm, "@types/react"), (Eco::Npm, "@types/node"), (Eco::Npm, "@types/express")] {
+        assert_eq!(packages::near_popular(eco, n, &none), None, "{n}");
+    }
+    let own_bare = BTreeSet::from(["expres".to_string()]);
+    assert_eq!(packages::near_popular(Eco::Npm, "@scope/expres", &BTreeSet::new()), Some("express"), "would flag without the exemption");
+    assert_eq!(packages::near_popular(Eco::Npm, "@scope/expres", &own_bare), None, "the repo's own bare name is exempt");
+    // Real typosquats inside a scope still flag
+    assert_eq!(packages::near_popular(Eco::Npm, "@evil/lodahs", &none), Some("lodash"), "typosquat in a scope");
+    assert_eq!(packages::near_popular(Eco::Npm, "lodahs", &none), Some("lodash"), "unscoped typosquat");
+    assert_eq!(packages::near_popular(Eco::PyPi, "reqeusts", &none), Some("requests"), "a swap, unscoped");
+}
+
+#[tokio::test]
+async fn j_p_a_name_the_registry_shows_as_popular_is_never_one_letter_off() {
+    let _l = port_lock().await;
+    let now = Utc.with_ymd_and_hms(2026, 11, 5, 12, 0, 0).unwrap();
+    let old = now - Days::days(900);
+    let mock = registry(vec![
+        ("/npm/reqeusts".into(), 200, npm_doc(old), 0),
+        ("/npm-downloads/downloads/point/last-week/reqeusts".into(), 200, json!({"downloads": 1_000_000}), 0),
+        ("/npm/lodahs".into(), 200, npm_doc(old), 0),
+        ("/npm-downloads/downloads/point/last-week/lodahs".into(), 200, json!({"downloads": 999_999}), 0),
+        ("/crates/api/v1/crates/tokoi".into(), 200, json!({"crate": {"created_at": old.to_rfc3339(), "recent_downloads": 10_000_000}}), 0),
+    ])
+    .await;
+    let r = regs(&mock.base, now);
+    // Popular enough on npm (>= 1,000,000 weekly): the "one letter off requests" finding drops
+    let (t, f) = check_one(Eco::Npm, "reqeusts", &r).await;
+    assert_eq!((t.state, f.len()), (State::Pass, 0), "{f:?}");
+    // One short of the npm bar: still flagged
+    let (t, f) = check_one(Eco::Npm, "lodahs", &r).await;
+    assert!(f.iter().any(|x| x.detail.contains("one letter off the popular lodash")), "{f:?}");
+    assert_eq!(t.state, State::Hit);
+    // Popular enough on crates (>= the 90-day bar): the "one letter off tokio" finding drops
+    let (t, f) = check_one(Eco::Crates, "tokoi", &r).await;
+    assert_eq!((t.state, f.len()), (State::Pass, 0), "{f:?}");
 }
 
 #[tokio::test]
