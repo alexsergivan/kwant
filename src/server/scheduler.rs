@@ -25,6 +25,21 @@ use serde_json::json;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// `KWNT_SCHEDULER=off` (kwant Cloud O1): this kwant is a copy to look at, such as a restored
+/// snapshot, so it never acts for the person by itself: no routines, notifications, mail or
+/// Telegram polling, and nothing a restart would pick up again. The person's own chats and Run now
+/// still work. Any other value, or none, is the usual kwant.
+pub const SCHEDULER_ENV: &str = "KWNT_SCHEDULER";
+
+/// What a routine's history says when something other than the person would have started it.
+const OFF_REASON: &str = "this kwant was started with its scheduler off";
+
+/// Whether [`SCHEDULER_ENV`] is `off`. Read once: it can't change while kwant runs.
+pub fn off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var(SCHEDULER_ENV).is_ok_and(|v| v == "off"))
+}
+
 /// Longest the scheduler sleeps between checks.
 pub const MAX_SLEEP: Duration = Duration::from_secs(30);
 const MAX_NAME_CHARS: usize = 100;
@@ -553,6 +568,12 @@ pub async fn start_run_with_event(
     note: Option<&str>,
     event: Option<String>,
 ) -> Option<RoutineRun> {
+    // A webhook call or a retry is no press of the person's; Run now is
+    if trigger != "manual" && off() {
+        let run = state.db.start_routine_run(&routine.id, trigger, "skipped", Some(OFF_REASON)).await.ok()?;
+        send_run_event(state, &run);
+        return Some(run);
+    }
     // Today's spending stop holds new turns: the run is skipped, not failed (no AutoFix retry)
     if let Some(why) = super::spend_stop::held(state, &routine.space_id).await {
         let run = state.db.start_routine_run(&routine.id, trigger, "skipped", Some(&why)).await.ok()?;
@@ -1597,8 +1618,16 @@ fn spawn_heartbeat_watch(state: AppState, shutdown: CancellationToken) {
     });
 }
 
-/// Starts the scheduler and the notifier.
+/// Starts the scheduler and the notifier. With the scheduler [`off`], only what serves the person's
+/// own screen and chats.
 pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
+    if off() {
+        super::bot_status::spawn_watcher(state.clone());
+        state.mcp_directory.arm(state.mcp_registry.clone(), shutdown);
+        // The one startup step of the loop that the person's own chats need
+        tokio::spawn(async move { super::routes::load_turn_limits(&state).await });
+        return;
+    }
     super::continuity::spawn_notifier(state.clone());
     super::bot_status::spawn_watcher(state.clone());
     super::lost_turns::spawn(state.clone(), shutdown.clone());
