@@ -1,0 +1,424 @@
+//! The prep runner's rows (spec §4, S7): step results, receipts with their Undo, and the
+//! reminders a `reminder.arm` step arms, and when a failed model step may try again. `life_steps` and `life_receipts` are S1's tables
+//! ([`super::life`]); this slice adds `life_reminders` and `life_step_retries`, additive like every Life table.
+//!
+//! The yes is still guarded by S1's triggers: an `ask` step can't reach `doing` or `done` unless
+//! its Moment has the person's yes, whoever writes the row.
+
+use super::spaces::SpaceId;
+use super::{Database, DbError};
+use chrono::{DateTime, Utc};
+use sqlx::FromRow;
+
+const TABLES: [&str; 2] = [
+    // Armed by a reminder.arm step after the yes; the life loop (S10) fires them. Undo deletes the
+    // ones that haven't fired.
+    "CREATE TABLE IF NOT EXISTS life_reminders ( \
+       id TEXT PRIMARY KEY, space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, \
+       receipt_id TEXT NOT NULL, at_key TEXT NOT NULL, fire_at TIMESTAMP NOT NULL, fired_at TIMESTAMP, \
+       created_at TIMESTAMP NOT NULL)",
+    // A `gen.*` step whose reader call failed: when it may run again, at this Moment version. No
+    // row = run when due. `retry_at` NULL = not again until a fact changes (the version moves).
+    "CREATE TABLE IF NOT EXISTS life_step_retries ( \
+       space_id TEXT NOT NULL, moment_id TEXT NOT NULL, step_key TEXT NOT NULL, version INTEGER NOT NULL, \
+       attempts INTEGER NOT NULL, retry_at TIMESTAMP, updated_at TIMESTAMP NOT NULL, \
+       PRIMARY KEY (space_id, moment_id, step_key))",
+];
+
+const INDEXES: [&str; 2] = [
+    "CREATE INDEX IF NOT EXISTS idx_life_reminders_due ON life_reminders(fired_at, fire_at)",
+    "CREATE INDEX IF NOT EXISTS idx_life_reminders_moment ON life_reminders(space_id, moment_id)",
+];
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LifeStep {
+    pub id: String,
+    pub moment_id: String,
+    pub step_key: String,
+    pub mode: String,
+    pub state: String,
+    /// JSON shown on the card.
+    pub result: Option<String>,
+    /// The card's "I couldn't …" line when the step failed.
+    pub error: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LifeReceipt {
+    pub id: String,
+    pub space_id: String,
+    pub moment_id: String,
+    pub step_key: String,
+    pub action: String,
+    pub summary: String,
+    /// JSON: what Undo needs (the pocket id, the reminder ids, the draft).
+    pub detail: String,
+    /// `undoable`, `undone` or `not_undoable`.
+    pub undo: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LifeReminder {
+    pub id: String,
+    pub moment_id: String,
+    pub step_key: String,
+    pub receipt_id: String,
+    pub at_key: String,
+    pub fire_at: DateTime<Utc>,
+    pub fired_at: Option<DateTime<Utc>>,
+}
+
+fn new_id(prefix: &str) -> String {
+    format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
+}
+
+const STEP_COLS: &str = "id, moment_id, step_key, mode, state, result, error, updated_at";
+const RECEIPT_COLS: &str = "id, space_id, moment_id, step_key, action, summary, detail, undo, created_at";
+
+impl Database {
+    pub(super) async fn migrate_life_runner(&self) -> Result<(), DbError> {
+        for stmt in TABLES.iter().chain(INDEXES.iter()) {
+            sqlx::query(stmt).execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    /// A Moment's step rows (any order; the runner orders them by the playbook).
+    pub async fn life_steps(&self, space: &SpaceId, moment_id: &str) -> Result<Vec<LifeStep>, DbError> {
+        Ok(sqlx::query_as::<_, LifeStep>(&format!(
+            "SELECT {STEP_COLS} FROM life_steps WHERE space_id = ? AND moment_id = ? ORDER BY rowid"
+        ))
+        .bind(space.as_str())
+        .bind(moment_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Writes one step's state and result. A `left_out` step is never touched (the person left it
+    /// out), and an `ask` step reaches `doing`/`done` only after the yes (S1's trigger refuses it
+    /// otherwise, and this returns that error). Returns whether the row was written.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn life_step_put(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        key: &str,
+        mode: &str,
+        state: &str,
+        result: Option<&str>,
+        error: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, result, error, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(moment_id, step_key) DO UPDATE SET state = excluded.state, result = excluded.result, \
+             error = excluded.error, updated_at = excluded.updated_at \
+             WHERE life_steps.space_id = excluded.space_id AND life_steps.state != 'left_out'",
+        )
+        .bind(new_id("lstep"))
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(key)
+        .bind(mode)
+        .bind(state)
+        .bind(result)
+        .bind(error)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    /// A step whose `when`/`if` no longer holds goes away, unless it already ran after the yes or
+    /// the person left it out.
+    pub async fn life_step_drop(&self, space: &SpaceId, moment_id: &str, key: &str) -> Result<(), DbError> {
+        sqlx::query(
+            "DELETE FROM life_steps WHERE space_id = ? AND moment_id = ? AND step_key = ? \
+             AND state IN ('pending', 'running', 'ready', 'failed')",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The person's Change: the steps they tapped out (`(key, mode)`) stay out for good.
+    pub async fn life_leave_out(&self, space: &SpaceId, moment_id: &str, steps: &[(&str, &str)], now: DateTime<Utc>) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        for (key, mode) in steps {
+            sqlx::query(
+                "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, 'left_out', ?) \
+                 ON CONFLICT(moment_id, step_key) DO UPDATE SET state = 'left_out', updated_at = excluded.updated_at \
+                 WHERE life_steps.space_id = excluded.space_id AND life_steps.state NOT IN ('doing', 'done', 'undone')",
+            )
+            .bind(new_id("lstep"))
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(key)
+            .bind(mode)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn life_receipt_add(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        step_key: &str,
+        action: &str,
+        summary: &str,
+        detail: &str,
+        undo: &str,
+        now: DateTime<Utc>,
+    ) -> Result<String, DbError> {
+        let id = new_id("lrcpt");
+        sqlx::query(
+            "INSERT INTO life_receipts (id, space_id, moment_id, step_key, action, summary, detail, undo, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(step_key)
+        .bind(action)
+        .bind(summary)
+        .bind(detail)
+        .bind(undo)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// A Moment's receipts, newest first (the order Undo all goes in).
+    pub async fn life_receipts(&self, space: &SpaceId, moment_id: &str) -> Result<Vec<LifeReceipt>, DbError> {
+        Ok(sqlx::query_as::<_, LifeReceipt>(&format!(
+            "SELECT {RECEIPT_COLS} FROM life_receipts WHERE space_id = ? AND moment_id = ? ORDER BY created_at DESC, rowid DESC"
+        ))
+        .bind(space.as_str())
+        .bind(moment_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn life_receipt(&self, space: &SpaceId, id: &str) -> Result<Option<LifeReceipt>, DbError> {
+        Ok(sqlx::query_as::<_, LifeReceipt>(&format!("SELECT {RECEIPT_COLS} FROM life_receipts WHERE space_id = ? AND id = ?"))
+            .bind(space.as_str())
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// A receipt written after this one for the same step, not undone: Undo of the older one would
+    /// undo something the newer one relies on (409).
+    pub async fn life_receipt_newer(&self, space: &SpaceId, r: &LifeReceipt) -> Result<bool, DbError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM life_receipts WHERE space_id = ? AND moment_id = ? AND step_key = ? AND id != ? \
+             AND undo != 'undone' AND (created_at > ? OR (created_at = ? AND rowid > (SELECT rowid FROM life_receipts WHERE id = ?)))",
+        )
+        .bind(space.as_str())
+        .bind(&r.moment_id)
+        .bind(&r.step_key)
+        .bind(&r.id)
+        .bind(r.created_at)
+        .bind(r.created_at)
+        .bind(&r.id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
+    }
+
+    /// Marks an undoable receipt undone, once. Returns whether this call did it.
+    pub async fn life_receipt_mark(&self, space: &SpaceId, id: &str, undo: &str) -> Result<bool, DbError> {
+        let res = sqlx::query("UPDATE life_receipts SET undo = ? WHERE space_id = ? AND id = ? AND undo = 'undoable'")
+            .bind(undo)
+            .bind(space.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    /// An after-yes step that was undone: the card stops showing it as done.
+    pub async fn life_step_undone(&self, space: &SpaceId, moment_id: &str, key: &str, now: DateTime<Utc>) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE life_steps SET state = 'undone', updated_at = ? WHERE space_id = ? AND moment_id = ? AND step_key = ? \
+             AND state = 'done'",
+        )
+        .bind(now)
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn life_reminders_add(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        step_key: &str,
+        receipt_id: &str,
+        items: &[(String, DateTime<Utc>)],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let mut ids = Vec::new();
+        for (at_key, fire_at) in items {
+            let id = new_id("lrem");
+            sqlx::query(
+                "INSERT INTO life_reminders (id, space_id, moment_id, step_key, receipt_id, at_key, fire_at, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(step_key)
+            .bind(receipt_id)
+            .bind(at_key)
+            .bind(fire_at)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            ids.push(id);
+        }
+        tx.commit().await?;
+        Ok(ids)
+    }
+
+    pub async fn life_reminders(&self, space: &SpaceId, moment_id: &str) -> Result<Vec<LifeReminder>, DbError> {
+        Ok(sqlx::query_as::<_, LifeReminder>(
+            "SELECT id, moment_id, step_key, receipt_id, at_key, fire_at, fired_at FROM life_reminders \
+             WHERE space_id = ? AND moment_id = ? ORDER BY fire_at, rowid",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Undo of a reminder.arm receipt: the reminders it armed that haven't fired yet.
+    pub async fn life_reminders_drop(&self, space: &SpaceId, receipt_id: &str) -> Result<u64, DbError> {
+        Ok(sqlx::query("DELETE FROM life_reminders WHERE space_id = ? AND receipt_id = ? AND fired_at IS NULL")
+            .bind(space.as_str())
+            .bind(receipt_id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
+    /// A failed `gen.*` step's retry row: `(version, attempts, retry_at)`.
+    pub async fn life_step_retry(&self, space: &SpaceId, moment_id: &str, step_key: &str) -> Result<Option<(i64, i64, Option<DateTime<Utc>>)>, DbError> {
+        Ok(sqlx::query_as("SELECT version, attempts, retry_at FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(step_key)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn life_step_retry_set(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        step_key: &str,
+        version: i64,
+        attempts: i64,
+        retry_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "INSERT INTO life_step_retries (space_id, moment_id, step_key, version, attempts, retry_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(space_id, moment_id, step_key) DO UPDATE SET version = excluded.version, attempts = excluded.attempts, \
+             retry_at = excluded.retry_at, updated_at = excluded.updated_at",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(step_key)
+        .bind(version)
+        .bind(attempts)
+        .bind(retry_at)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The earliest timed retry at this Moment version.
+    pub async fn life_step_retry_next(&self, space: &SpaceId, moment_id: &str, version: i64) -> Result<Option<DateTime<Utc>>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT retry_at FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND version = ? AND retry_at IS NOT NULL \
+             ORDER BY retry_at LIMIT 1",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn life_step_retry_clear(&self, space: &SpaceId, moment_id: &str, step_key: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM life_step_retries WHERE space_id = ? AND moment_id = ? AND step_key = ?")
+            .bind(space.as_str())
+            .bind(moment_id)
+            .bind(step_key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// §9: whether the space turned Life on (`life_spaces.on_`). Off by default.
+    pub async fn life_space_on(&self, space: &SpaceId) -> Result<bool, DbError> {
+        let on: Option<i64> = sqlx::query_scalar("SELECT on_ FROM life_spaces WHERE space_id = ?")
+            .bind(space.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(on.unwrap_or(0) != 0)
+    }
+
+    /// §7: `life_spaces.geo_on`. A space with no row yet has the default, on.
+    pub async fn life_geo_on(&self, space: &SpaceId) -> Result<bool, DbError> {
+        let on: Option<i64> = sqlx::query_scalar("SELECT geo_on FROM life_spaces WHERE space_id = ?")
+            .bind(space.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(on.unwrap_or(1) != 0)
+    }
+
+    /// Other live Moments in the space that overlap `[from, to)` (the appointment conflict check).
+    pub async fn life_overlapping(
+        &self,
+        space: &SpaceId,
+        moment_id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<(String, DateTime<Utc>)>, DbError> {
+        let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT title, starts_at, ends_at FROM life_moments WHERE space_id = ? AND id != ? \
+             AND state NOT IN ('gone', 'never') AND starts_at < ?",
+        )
+        .bind(space.as_str())
+        .bind(moment_id)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, s, e)| e.unwrap_or(*s + chrono::Duration::hours(1)) > from)
+            .map(|(t, s, _)| (t, s))
+            .collect())
+    }
+}

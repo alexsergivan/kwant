@@ -390,6 +390,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,
+        // kwant Life (S7): Undo, Undo all and the calendar file act on what the person said yes
+        // to; a bot never undoes or downloads them
+        ["", "api", "life", ..] => true,
         // cb2a: a routine's webhook secret starts it from outside; only the person turns it on,
         // rotates it (the one time it is shown) or turns it off
         ["", "api", "routines", _, "webhook"] => true,
@@ -487,7 +490,6 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // actions and forgetting the data are the person's. A bot never turns Life on, reads what
         // it noticed or says yes for the person
         ["", "api", "spaces", _, "life", ..] => true,
-        ["", "api", "life", ..] => true,
         // A space's documents are what its bots quote as fact (10c): only the person adds or
         // removes them, so a bot can't write the words it then cites; the list, cite and page
         // reads stay open
@@ -1090,6 +1092,9 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
+        assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
+        assert!(person_only(&get, "/api/life/moments/lmom_a/event.ics"));
         assert!(person_only(&post, "/api/spaces/move/import"));
         assert!(person_only(&Method::GET, "/api/spaces/move/key"));
         assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
