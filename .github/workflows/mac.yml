@@ -31,6 +31,7 @@ on:
       - "apps/mac/**"
       - ".github/workflows/mac.yml"
       - "packaging/ffmpeg/**"
+      - "packaging/cua-driver/**"
       - "scripts/ffmpeg_watch_smoke.sh"
       - "scripts/mac_latest_json.py"
       - "scripts/minisign_verify.py"
@@ -143,6 +144,13 @@ jobs:
           start=$(date +%s)
           packaging/ffmpeg/mac.sh apps/mac/binaries
           echo "::notice::ffmpeg for the app built in $(( $(date +%s) - start )) s"
+      # The screen helper ships inside the app (tauri.macos.conf.json bundle.macOS.files), so switching screen
+      # control on downloads nothing. mac.sh checks the pinned sha256 before it unpacks, and stops the build if it
+      # differs. Never cached: every build, a tag's too, checks the release archive itself. kwant runs the app's own
+      # copy without checking it again, so this is the check.
+      - name: Fetch the screen helper for the app (cua-driver, pinned sha256)
+        timeout-minutes: 15
+        run: packaging/cua-driver/mac.sh apps/mac/binaries-cua
       - name: Unit tests (PATH merge, port choice)
         working-directory: apps/mac
         run: cargo test --locked
@@ -246,6 +254,21 @@ jobs:
             lipo -archs "$app/Contents/MacOS/$tool" | grep -q x86_64
           done
           grep -q "GNU LESSER GENERAL PUBLIC LICENSE" "$app/Contents/Resources/LICENSE-ffmpeg.txt"
+          # the screen helper: byte for byte the pinned release's, so still signed by Cua (Developer ID, with the
+          # entitlements Tauri's own signing would drop), runs on both halves, with its licences
+          helper="$app/Contents/MacOS/cua-driver"
+          cmp "$helper" "$GITHUB_WORKSPACE/apps/mac/binaries-cua/cua-driver"
+          test -x "$helper"
+          codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "YCK386LBJ7"' "$helper"
+          codesign -d --entitlements - --xml "$helper" 2>/dev/null | grep -q "com.apple.security.automation.apple-events"
+          . "$GITHUB_WORKSPACE/packaging/cua-driver/pin"
+          for a in arm64 x86_64; do
+            version=$(CUA_TELEMETRY=0 DO_NOT_TRACK=1 arch -$a "$helper" --version)
+            echo "cua-driver $a: $version"
+            grep -qF "$CUA_DRIVER_VERSION" <<< "$version"
+          done
+          cmp "$app/Contents/Resources/LICENSE-cua-driver.txt" "$GITHUB_WORKSPACE/packaging/cua-driver/LICENSE"
+          cmp "$app/Contents/Resources/THIRD_PARTY_NOTICES-cua-driver.md" "$GITHUB_WORKSPACE/packaging/cua-driver/THIRD_PARTY_NOTICES.md"
           ls -l "$app/Contents/MacOS"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier|Format"
@@ -350,12 +373,17 @@ jobs:
           done
           echo "health: ${body:-none}"
           ps -p $pid > /dev/null
+          # the app found its own screen helper: ready, with nothing downloaded
+          screen=$(curl -sS --max-time 60 http://127.0.0.1:8799/api/screen || true)
+          echo "screen: ${screen:-none}"
           kill $pid || true
           wait $pid 2>/dev/null || true
           hdiutil detach /tmp/kwant-dmg || true
           cat "$KWNT_DATA_DIR/mac-app.log" || true
           test -n "$ok"
           echo "$body" | grep -q '"app":"kwnt"'
+          python3 -c 'import json, sys; assert json.loads(sys.argv[1])["helper"]["state"] == "ready", "the app did not find its screen helper"' "$screen"
+          if ls -d "$KWNT_DATA_DIR"/screen/cua-driver-* 2> /dev/null; then echo "::error::the app downloaded a screen helper it already has"; exit 1; fi
       # This Mac and a server, each in its own window, at once, from the real app in the .dmg; then
       # quit and reopen, and both come back from desktop-places.json. The server is a second kwant
       # (the same binary, --serve-headless) behind a proxy that logs the window's page loads.
