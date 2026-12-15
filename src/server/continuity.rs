@@ -152,6 +152,17 @@ pub async fn prompt_block_memories(
         }
     }
     out.push_str(lessons);
+    // lean-bot-prompt (#2055): the bot's own notes and lessons stay; the tool bullets become one
+    // line (the marker stays, so a turn whose tools fail still swaps it for NO_APP_TOOLS_NOTE),
+    // and the advisory blocks below ([How to work], [Choices you made], hires, pocket apps,
+    // decisions) are left out
+    if kwant.prompt_mode.is_lean() {
+        if with_tools {
+            out.push_str(crate::drivers::APP_TOOLS_MARKER);
+            out.push_str(&lean_tools_line());
+        }
+        return out;
+    }
     if with_tools {
         out.push_str(crate::drivers::APP_TOOLS_MARKER);
         let sign_in = if browser_sign_in {
@@ -239,6 +250,11 @@ pub async fn prompt_block_memories(
     }
     out.push_str(&super::decide::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
     out
+}
+
+/// What a lean bot's prompt says about kwnt's tools instead of the long bullets.
+pub fn lean_tools_line() -> String {
+    format!("\nYour `{SELF_SERVER_NAME}` tools and their descriptions are attached; use them when the request needs one.")
 }
 
 /// Whether `scope`'s turns get the bot browser and `request_human_step` together (see

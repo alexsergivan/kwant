@@ -65,6 +65,18 @@ pub async fn plan(state: &AppState, engine: Option<Engine>, kwant_id: &str) -> V
 /// What a turn of a bot on `engine` may try across all the space's accounts, in order (see
 /// [`crate::profiles::global_order`]). A bot on a model without accounts (Ollama) just runs.
 pub async fn plan_global(state: &AppState, engine: Option<Engine>, kwant_id: &str) -> GlobalPlan {
+    plan_global_with(state, engine, kwant_id, false).await
+}
+
+/// Every account of the space that could run a no-tools turn of a bot on `engine` now, in the
+/// Accounts list order, whatever the bot's binding and failover setting: the other rungs of that
+/// turn's ladder (see [`crate::profiles::no_tools`]). These are kwant's own turns (a review, a
+/// card), never the person's chat, so a bot kept on one account still gets its checks run.
+pub async fn plan_no_tools(state: &AppState, engine: Option<Engine>, kwant_id: &str) -> Vec<Option<LlmProfile>> {
+    plan_global_with(state, engine, kwant_id, true).await.attempts
+}
+
+async fn plan_global_with(state: &AppState, engine: Option<Engine>, kwant_id: &str, every_account: bool) -> GlobalPlan {
     let Some(engine) = engine else {
         return GlobalPlan { attempts: vec![None], ..Default::default() };
     };
@@ -77,7 +89,7 @@ pub async fn plan_global(state: &AppState, engine: Option<Engine>, kwant_id: &st
     else {
         return GlobalPlan { attempts: if host_off { Vec::new() } else { vec![None] }, ..Default::default() };
     };
-    let (bound, failover) = binding.unwrap_or((None, true));
+    let (bound, failover) = if every_account { (None, true) } else { binding.unwrap_or((None, true)) };
     let reports = state.engines.snapshot();
     // Another engine's own login (This machine) only counts when that CLI is ready here
     let host_ready = |family: Engine| {

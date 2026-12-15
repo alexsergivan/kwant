@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.13] - 2026-12-14
+
+kwant 0.12.13: a new look for the sidebar, panes rounded at every corner and a short prompt for small models.
+
+### Added
+- Short prompt for a bot: turn it on under More options and kwant sends only the bot's own instructions, notes and teammates plus kwant's safety rules, so small and local models answer faster. It is off by default, and it never changes what a bot may do (#2106, #2103)
+
+### Changed
+- A new look for the sidebar: it reads Pinned, Channels and Bots, with counts on the right for open missions, active routines, unread channel messages and team size. Hide sidebar sits next to the space's settings, and kwant remembers it (#2080)
+- The page you're on shows as a raised row in the sidebar, and the Panel tabs, Mission board's view switches and the Needs you tabs show the chosen one raised in a sunken bar; on a phone the tab bar's tabs are raised too (#2082)
+- Routines is a page of its own: open it from the sidebar or Settings › Routines. Type what a routine should do in its add row, like "every Monday at 9 sum up the week", and press Enter to start a new routine with those words (#2085)
+- Routines, Mission board, Dev desk, Idea jar and Needs you open under a large title with one line on what the page is for, and their contents start on one left edge (#2094)
+
+### Fixed
+- The sidebar, the chat and the Panel are rounded at all four corners again, with Dev mode on or off; in Dev mode the blueprint grid stays inside the chat (#2099)
+- A webhook call to a routine in a space that moved to another server is now refused like one in an archived space, instead of recording a run that can't start, and the bot mailbox no longer reads mail for that space's routines (#2111)
+- A long code line's right-edge fade no longer covers the horizontal scrollbar when scroll bars are always shown, so the scrollbar stays solid to its end (#2113)
+- The fresh-eyes review and other checks that must run with tools off now run on another engine you're signed in to, instead of stopping with "its engine can't review with tools off" (#2102)
+
 ## [Mac 0.12.12] - 2026-12-14
 
 kwant 0.12.12: spaces that keep running on your own server while your Mac is off and a slimmer space rail.

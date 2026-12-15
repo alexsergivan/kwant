@@ -186,6 +186,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.10.** Smaller changes and fixes.
 - **New in 0.12.11.** Smaller changes and fixes.
 - **New in 0.12.12.** **Keep a space running while your Mac is off**: move it to your own kwant server from the space menu, and its bots and routines carry on there. **A new look for the space rail**: your spaces sit in a slim floating capsule, and Help in the rail opens the guide for the view you're on.
+- **New in 0.12.13.** **A new look: the sidebar**: Pinned, Channels and Bots with counts for open missions, routines and unread messages, a raised row for the page you're on, Routines as a page of its own, and titled pages. **Panes rounded at every corner**: the sidebar, the chat and the Panel are rounded at the top too, and in Dev mode the blueprint grid stays inside the chat. **Short prompt**: turn it on in a bot's More options and kwant sends only the bot's own instructions and its safety rules, so small and local models answer faster.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 

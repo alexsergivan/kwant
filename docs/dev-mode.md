@@ -553,6 +553,42 @@ asks about (a protected branch, a force-push, a deploy remote) gets the floor ca
 - **Pushed anyway.** When the person overrode a card on a branch, the review kwant posts for that
   branch's PR (when the person presses Post) says so, with the person's reason.
 
+### Structure check
+
+An optional row on the card. It compares the code before and after the push and lists only the
+structure problems the push introduces:
+
+- a new import cycle between files,
+- a new dependency cycle between folders,
+- a new hub (a folder that many others import and that imports many),
+- a file the push made too big to review easily,
+- a function whose branching or nesting got worse on lines the push changed.
+
+A loop that was already there doesn't appear, even when the push touches one of its files. Each
+finding is in kwant's own words with a one-line fix. The bot gets them once, after its push goes:
+fix them in the next commit, or say in the PR why one stays. The row **never blocks a push**.
+When the check can't run, the row says why ("Didn't run: …") and the push goes as usual.
+
+- **Languages:** JS/TS, Python and Java, whichever the push changes most. Anything else shows
+  "Structure check covers JS/TS, Python and Java for now". Tests, dependencies, build output and
+  dot-folders are left out, and so is a push that changes only those.
+- **What is read:** the nearest folder above the changed files that has a project file
+  (`package.json`, `pyproject.toml`, `pom.xml` …), only its top folders that the push touches. kwant
+  writes both versions itself with its own git into a private folder; nothing else is read. More
+  than 1000 files or 16 MB in one version shows "Didn't run" with the count.
+- **What it needs:** Node 22 or newer on the server. On first use kwant downloads the analyzer once
+  (5.8 MB, unpacked to 17 MB in kwant's data folder), checks it against a pinned checksum, and
+  checks it again before every run. If the download fails, the row says "couldn't fetch the
+  structure checker (offline?)" and kwant tries again on the next push.
+- **How it runs:** under Node's permission model, reading only the analyzer and the two versions
+  and writing only its own output folder: no programs, no workers, no add-ons, no network, an empty
+  environment and 90 seconds per version. It adds about 10 to 60 seconds to a card, run alongside
+  the review.
+- **On the card:** at most 20 findings; the row counts them all. A GitHub tool's write isn't
+  checked (it sends whole files).
+
+Structure checks use Archify's Code Analysis (MIT), github.com/tt-a1i/archify; kwant is not affiliated with Archify.
+
 ### Known limits
 
 The card sees only what kwant runs or is asked about, so these pushes skip it:

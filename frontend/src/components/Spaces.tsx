@@ -30,14 +30,16 @@ import { useRailJust, onRailJustEnd } from '../railJust';
 const badge = (n: number) => (n > 99 ? '99+' : String(n));
 
 /** 36j: a space icon as a 9x9 pixel glyph. Main tone is the space colour lifted 35% toward white; the detail is
- * the creatures' eye ink (--kw-wa-screen), so a space tile and a bot face read as one sprite sheet. */
+ * the creatures' eye ink (--kw-wa-screen), so a space tile and a bot face read as one sprite sheet.
+ * light-rail: inside a SpaceTile in light, layers.css sets --kw-space-glyph-keep/-mix (60 % + ink) so the glyph
+ * reads on a light surface. The mix goes through style (fill), since var() in an SVG fill attribute isn't reliable in WebKit. */
 export const SpaceGlyph: React.FC<{ rows: readonly string[]; px: number; colour: string; className?: string }> = ({ rows, px, colour, className }) => {
-  const main = `color-mix(in srgb, ${colour} 65%, white)`;
+  const main = `color-mix(in srgb, ${colour} var(--kw-space-glyph-keep, 65%), var(--kw-space-glyph-mix, white))`;
   const cells: React.ReactNode[] = [];
   rows.forEach((row, y) => {
     for (let x = 0; x < row.length; x++) {
       const ch = row[x];
-      if (ch === '#' || ch === 'o') cells.push(<rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill={ch === 'o' ? 'var(--kw-wa-screen)' : main} />);
+      if (ch === '#' || ch === 'o') cells.push(<rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} {...(ch === 'o' ? { fill: 'var(--kw-wa-screen)' } : { style: { fill: main } })} />);
     }
   });
   return (
@@ -70,6 +72,7 @@ export const SpaceTile: React.FC<{
   const tile = (
     <span
       aria-hidden="true"
+      data-space-tile
       data-space-tile-foil={foil ? '' : undefined}
       onAnimationEnd={foil ? onJustEnd : undefined}
       className={`inline-flex items-center justify-center shrink-0 rounded-xl ${foil ? `relative isolate kw-tile-foiled${just ? ' kw-just' : ''}` : ''} ${dev ? '' : className}`}

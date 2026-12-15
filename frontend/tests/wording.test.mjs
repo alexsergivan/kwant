@@ -40,8 +40,9 @@ const MAESTRO = /\bAgent Maestro\b|\bHermes Agent\b/g;
 // status and inline-error copy.
 // Done-check card (0.9.8): Mira's done-check/design.md keeps kwant as the subject of the server's `how` 'kwant compared the reply with what you asked for'.
 // Allowed without asking (0.9.22 25e): Mira's design-check-768 fix 4 says whose restart, in the docs' words ("also after kwant restarts").
+// lean-bot-prompt-switch (#2055, Ada's brief copy): the Short prompt line keeps "kwant’s safety rules", the rules every bot gets.
 // one-ask-one-reply (#1818): Mira's ux-polish-1818/design.md D1 heads a folded continuation "Continued after kwant’s check".
-const RULED = /\bafter kwant restarts\b|\bkwant compared the reply with what you asked for\b|\bkwant (?:can remove it|won’t delete it|won’t write into it|suggests one from the task|cleans build output)\b|\bmade outside kwant\b|\bso kwant can read\b|\bmanifests kwant knows\b|\bnames kwant knows\b|\bkwant’s (?:browser|log|own data|tools|check)\b|\bkwant (?:adds it|couldn’t|won’t share|keeps|is running as root|can’t pass|can’t fetch|can’t download|only downloads)\b|\b[Rr]estart kwant\b|\bStart kwant as\b|\bkwant (?:looked|never follows|downloads it|found nothing|doesn’t fetch)\b|\bNothing kwant can bring\b|\bwhere kwant looked\b|\bsent kwant somewhere\b|\bkwant check(?:s|ed) it like new code\b/g; // pa12 P3: style-guide.md 6, the Imported line (Mira's design check must-fix 2)
+const RULED = /\bafter kwant restarts\b|\bkwant compared the reply with what you asked for\b|\bkwant (?:can remove it|won’t delete it|won’t write into it|suggests one from the task|cleans build output)\b|\bmade outside kwant\b|\bso kwant can read\b|\bmanifests kwant knows\b|\bnames kwant knows\b|\bkwant’s (?:browser|log|own data|tools|check|safety rules)\b|\bkwant (?:adds it|couldn’t|won’t share|keeps|is running as root|can’t pass|can’t fetch|can’t download|only downloads)\b|\b[Rr]estart kwant\b|\bStart kwant as\b|\bkwant (?:looked|never follows|downloads it|found nothing|doesn’t fetch)\b|\bNothing kwant can bring\b|\bwhere kwant looked\b|\bsent kwant somewhere\b|\bkwant check(?:s|ed) it like new code\b/g; // pa12 P3: style-guide.md 6, the Imported line (Mira's design check must-fix 2)
 
 // Plain words (0.9.52 36h-b): Mira's plain-words/word-list.md makes "kwant" the product's name in these Settings,
 // AI and usage sentences (rows 3-5, 35, 37, 38): kwant picks the AI, and nothing is sent from kwant.
@@ -89,6 +90,9 @@ const looksVisible = (text, node) => {
 const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwant hit an error\b|\bkwant didn’t answer\b|\bkwant needs your access token\b|\bthe disk kwant runs on\b|\bkwant hasn’t come back\b/g;
 // browser-outage-self-heals (Mira's design.md, Copy table, Dec 7): kwant's browser self-heals, said in kwant's name.
 const RULED_OUTAGE = /\bkwant is starting it again by itself\b|\bkwant restarted it\b/g;
+// kwant Life Today (Mira's autonomy/kwant-life/design/design.md, Dec 14, calls 17 and 20): the composer and the empty
+// state name kwant as the place things stay, true for self-hosted and kwant Cloud alike.
+const RULED_LIFE = /\bTell kwant what’s coming\b|\bTell kwant\b|\bEverything stays in your kwant\b/g;
 
 export function findBareWording() {
   const hits = [];
@@ -101,7 +105,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

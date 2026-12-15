@@ -246,8 +246,9 @@ test('PX-2 (style-v2 §3/§4): header chip and subtitle, LED per status, Checked
     root.unmount();
   }
   const { root } = await desk({ status: 'watching', repo: 'demo-org/demo-web', branch: 'trunk', sources: [SOURCES[0]] });
-  const glyph = document.querySelector('.kw-dv-glyph');
-  assert.equal(glyph.textContent.trim(), '</>');
+  // new-look-layers 5: the shared PageHeader, a display-size "Dev desk" title with no </> glyph in front.
+  assert.equal(document.querySelector('[data-page-header] h1').textContent.trim(), 'Dev desk');
+  assert.equal(document.querySelector('.kw-dv-glyph'), null);
   // new-look-devdesk M1a: with a status line below, the header carries no subtitle at all.
   assert.equal(document.querySelector('[data-dev-desk-sub]'), null, 'no subtitle over the status line');
   const refresh = document.querySelector('[data-dev-refresh]');
