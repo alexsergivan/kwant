@@ -23,7 +23,7 @@ export interface DevModeSetupProps {
 const ROWS = [
   { icon: GitMerge, title: 'What landed', line: 'Each merge to main becomes a short card in plain words. Checked every 5 minutes.' },
   { icon: Eye, title: 'Second pair of eyes', line: 'Each open PR is reviewed by a bot that didn’t write it, on a different engine.' },
-  { icon: ShieldAlert, title: 'Production floor', line: 'Deploys, pushes to main and destructive commands always ask you, even with approvals off.' },
+  { icon: ShieldAlert, title: 'Production floor', line: 'Deploys, pushes to main and destructive commands ask you, even with approvals off. A backup is suggested, not required, and you can choose Always allow.' },
 ];
 
 const chipTone: Record<string, string> = { ok: 'kw-chip-ok', warn: 'kw-chip-warn', bad: 'kw-chip-bad', info: 'kw-chip-info' };

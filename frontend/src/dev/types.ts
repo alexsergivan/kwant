@@ -214,13 +214,16 @@ export interface ProdFloor {
   blast: [string, string][];
   needs_backup: boolean;
   space_id: string | null;
+  /** 0.12.14: the space's name, for the card's Always allow ("… in song-studio"); missing from an older server. */
+  space_name?: string | null;
   backup: FloorBackup;
   /** 22f: "yes" when the deploy is known to change the database, "guess" when kwant can't tell (it then
    * counts as one, but the person may allow it without a backup); null when there's no migration. */
   migration: 'yes' | 'guess' | null;
 }
 
-/** How the card answers: `without_backup` only from the person's own confirm on a "guess" deploy (22f). */
+/** How the card answers: `without_backup` from the person's own "Allow without a backup" or an Always allow while no
+ * backup is fresh (0.12.14: any floor card). */
 export interface FloorResolveOpts {
   withoutBackup?: boolean;
   /** 29p: Deny only, from the card's "Say why" field: what the person told the bot (sent trimmed, at most 500 chars). */
@@ -583,6 +586,7 @@ export function parseProdFloor(details: unknown): ProdFloor | null {
     // Destructive and migration deploys always need one, whatever the payload says (§3.5).
     needs_backup: p.needs_backup === true || p.kind === 'destructive' || p.kind === 'deploy_migration',
     space_id: str(p.space_id, 80),
+    space_name: str(p.space_name, 80),
     backup: parseBackup(p.backup),
     migration: p.migration === 'yes' || p.migration === 'guess' ? p.migration : null,
   };
