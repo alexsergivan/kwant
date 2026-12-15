@@ -149,7 +149,7 @@ test('a check that could not run never reads as passed', () => {
   }
   const out = html(m.PrepushCard, { card: card(fx.PP_FAILED), bot: 'Pixel' });
   assert.doesNotMatch(out, /data-state="pass"/);
-  assert.equal((out.match(/could not run:/g) || []).length, 7);
+  assert.equal((out.match(/could not run:/g) || []).length, 8);
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -166,7 +166,7 @@ test('P0 nothing to push: one grey status line, no checks', () => {
 test('P1 running: every row runs with a static LED, the chip alone is live', () => {
   const out = html(m.PrepushCard, { card: card(fx.PP_CHECKING), bot: 'Pixel' });
   assert.match(out, /Before Pixel pushes/);
-  assert.equal((out.match(/data-state="running"/g) || []).length, 7);
+  assert.equal((out.match(/data-state="running"/g) || []).length, 8);
   assert.equal((out.match(/aria-live="polite"/g) || []).length, 1, 'only the status chip is live');
   assert.match(out, /data-prepush-chip[^>]*aria-live="polite"/);
   assert.match(out, /dv-led dv-led-still/);
@@ -188,7 +188,7 @@ test('P2 clear: a card seen live shows Clear, then folds to P2b after about 2 s;
   assert.match(text(hist.host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed · 2:02\u00a0PM/);
   await click(button(hist.host, 'Show checks'));
   assert.equal(hist.host.querySelector('[data-prepush-phase]').dataset.prepushPhase, 'P2');
-  assert.equal(hist.host.querySelectorAll('[data-check]').length, 7);
+  assert.equal(hist.host.querySelectorAll('[data-check]').length, 8);
 });
 
 test('P3 blocked: rose chip, the bot is fixing, a plain Push anyway, no amber', () => {
@@ -1031,4 +1031,47 @@ test('design row: no screen files or no node is dim and hidden on phone; an old 
   const old = card({ ...fx.PP_CLEAR, checks: fx.PP_CLEAR.checks.filter((k) => k.key !== 'design') });
   assert.ok(old, 'a card from before 0.11 has no design row and still parses');
   assert.equal(old.checks.some((k) => k.key === 'design'), false);
+});
+
+// prepush-structure-check (Juno): the optional structure row, from Archify's Code Analysis on the base and head trees.
+test('structure row: optional, says it never blocks, Show lists the new cycle with its fix, the card stays clear', async () => {
+  const c = card(fx.PP_STRUCTURE);
+  assert.equal(c.status, 'clear');
+  const row = c.checks.find((k) => k.key === 'structure');
+  assert.equal(row.required, false, 'structure never counts as required');
+  assert.equal(card({ ...fx.PP_STRUCTURE, checks: fx.PP_STRUCTURE.checks.map((k) => (k.key === 'structure' ? { ...k, required: true } : k)) }).checks.find((k) => k.key === 'structure').required, false, 'even when a server says so');
+  assert.equal(m.requiredPassed(c), 5, 'the structure row is never one of the passed checks');
+  assert.equal(m.rowBlocks(c, 'structure'), false);
+  assert.deepEqual(m.rowFindings(c, 'structure').map((f) => [f.source, f.file]), [['structure', 'frontend/src/inbox/store.ts']]);
+  const g = m.rowFindingGroups(c, 'structure');
+  assert.equal(g.holds.length, 0, 'a structure finding never holds the push');
+  assert.equal(m.findingHolds(c, 'structure', { ...g.noted[0], severity: 'high' }), false, 'not even one sent as high');
+  assert.equal(m.CHECK_NAME.structure, 'Code structure');
+  assert.equal(m.toolLine('structure', c), 'Archify code analysis · optional');
+  assert.equal(m.FOLD_TOOL.structure, 'structure');
+  assert.deepEqual(m.rowFindings(c, 'review').map((f) => f.source), ['review'], 'the review row keeps only its own note');
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Pixel' });
+  assert.match(text(host), /Cleared to push pixel\/inbox-empty-state after 5 checks passed/, 'a clear card folds as before');
+  await click(button(host, 'Show checks'));
+  const el = host.querySelector('[data-check="structure"]');
+  assert.equal(el.dataset.state, 'hit');
+  assert.match(text(el), /Code structure.*Archify code analysis · optional.*1 new structure problem to look at · doesn't block/);
+  await click(el.querySelector('button'));
+  assert.match(text(el), /A new import cycle between files/);
+  assert.match(text(el), /Move what both sides need into a new file/);
+  assert.match(text(el), /store\.ts/);
+  assert.doesNotMatch(text(el), /Holds the push/);
+});
+
+test('structure row: not run (no node, other languages) is dim and hidden on phone; an old card without it still reads', async () => {
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_STRUCTURE_NO_NODE), bot: 'Pixel' });
+  await click(button(host, 'Show checks'));
+  const el = host.querySelector('[data-check="structure"]');
+  assert.equal(el.dataset.state, 'not_installed');
+  assert.match(el.className, /max-sm:hidden/);
+  assert.match(text(el), /Needs Node 22 or newer/);
+  assert.equal(m.requiredPassed(card(fx.PP_STRUCTURE_NO_NODE)), 5);
+  const old = card({ ...fx.PP_CLEAR, checks: fx.PP_CLEAR.checks.filter((k) => k.key !== 'structure') });
+  assert.ok(old, 'a card from before the structure check has no structure row and still parses');
+  assert.equal(old.checks.some((k) => k.key === 'structure'), false);
 });
