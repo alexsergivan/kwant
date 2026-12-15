@@ -169,6 +169,11 @@ pub struct PocketCounts {
     pub removed: i64,
 }
 
+/// pocket-orphan-bot: an open pocket that a bot owns and that bot no longer exists (a SQL
+/// condition on `pocket_apps`). `owner_kwant_id` has no foreign key, so a bot's delete leaves it.
+pub(crate) const ORPHANED: &str = "pocket_apps.state = 'open' AND pocket_apps.owner_kwant_id IS NOT NULL \
+    AND NOT EXISTS (SELECT 1 FROM kwants k WHERE k.id = pocket_apps.owner_kwant_id)";
+
 pub(crate) const POCKET_COLS: &str = "code, kit, title, spec, kit_state, state, version, owner_kwant_id, opens_at, closes_at, \
     ended_at, expires_at, host_key_hash, created_at";
 const PLAYER_COLS: &str = "pocket_code, id, name, name_key, avatar, team, pin_hash, pin_salt, wrong_tries, \
@@ -382,9 +387,19 @@ impl Database {
             .await?)
     }
 
-    /// Newest first.
+    /// Newest first. pocket-orphan-bot: an open pocket whose bot was deleted ([`ORPHANED`]) is
+    /// left out, so it never shows as running; the sweep ends it.
     pub async fn pocket_list(&self) -> Result<Vec<PocketRow>, DbError> {
-        Ok(sqlx::query_as(&format!("SELECT {POCKET_COLS} FROM pocket_apps ORDER BY created_at DESC, code")).fetch_all(&self.pool).await?)
+        Ok(sqlx::query_as(&format!("SELECT {POCKET_COLS} FROM pocket_apps WHERE NOT ({ORPHANED}) ORDER BY created_at DESC, code"))
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// pocket-orphan-bot: codes of open pockets whose owner bot no longer exists. A pocket with
+    /// no owner (the person's own) is never one.
+    pub async fn pocket_codes_orphaned(&self) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as(&format!("SELECT code FROM pocket_apps WHERE {ORPHANED}")).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
     }
 
     pub async fn pocket_codes_open(&self) -> Result<Vec<String>, DbError> {
