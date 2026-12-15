@@ -7,7 +7,7 @@ use super::life::{LifeMoment, MOMENT_COLS};
 use super::spaces::SpaceId;
 use super::{Database, DbError};
 use chrono::{DateTime, NaiveDate, Utc};
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 /// An armed reminder the life loop may fire. `created_at` says which yes armed it: one armed
 /// before the Moment's current yes belongs to a yes that a source change cleared.
@@ -33,6 +33,31 @@ const NUDGE_ONCE: &str = "CREATE UNIQUE INDEX IF NOT EXISTS idx_life_nudges_once
 
 fn day_text(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
+}
+
+/// The reason of a Moment version's "Ready in Today" nudge.
+pub fn ready_reason(version: i64) -> String {
+    format!("ready:v{version}")
+}
+
+/// Counts this version's "Ready in Today" as already said. The row names no day, so it takes
+/// nothing from the budget.
+pub(super) async fn skip_ready_nudge(conn: &mut SqliteConnection, space: &SpaceId, moment_id: &str, version: i64) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO life_nudges (id, space_id, moment_id, reason, critical, local_day, sent_at) SELECT ?, ?, ?, ?, 0, '', ? \
+         WHERE NOT EXISTS (SELECT 1 FROM life_nudges WHERE space_id = ? AND moment_id = ? AND reason = ?)",
+    )
+    .bind(format!("lnudge_{}", uuid::Uuid::new_v4().simple()))
+    .bind(space.as_str())
+    .bind(moment_id)
+    .bind(ready_reason(version))
+    .bind(crate::clock::now())
+    .bind(space.as_str())
+    .bind(moment_id)
+    .bind(ready_reason(version))
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 impl Database {

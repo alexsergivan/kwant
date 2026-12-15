@@ -18,12 +18,12 @@
 //! Telegram apply. A push holds a short title and line, no source quote, secrets masked.
 
 use crate::db::life::{LifeFact, LifeMoment};
-use crate::db::life_nudge::DueReminder;
+use crate::db::life_nudge::{ready_reason, DueReminder};
 use crate::db::spaces::SpaceId;
 use crate::db::{Database, DbError};
 use crate::life::deps::{DataAsk, Deps};
 use crate::life::playbook::{Kind, Verb};
-use crate::life::runner::{playbook_for, ARRIVE_BUFFER_MIN};
+use crate::life::runner::{known_fact, playbook_for, route_start, ARRIVE_BUFFER_MIN};
 use crate::life::today;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
@@ -139,7 +139,7 @@ async fn tick_space(db: &Database, deps: &Deps, out: &dyn Push, space: &SpaceId,
     if !s.on {
         return Ok(());
     }
-    let moments = db.life_live_moments(space, now - Duration::days(1)).await?;
+    let mut moments = db.life_live_moments(space, now - Duration::days(1)).await?;
 
     if s.geo_on {
         let mut left = LOOKUPS_PER_TICK;
@@ -151,12 +151,21 @@ async fn tick_space(db: &Database, deps: &Deps, out: &dyn Push, space: &SpaceId,
                 left -= 1;
             }
         }
+        // A lookup can take a while, and a source or the person may have changed a Moment meanwhile
+        if left < LOOKUPS_PER_TICK {
+            moments = db.life_live_moments(space, now - Duration::days(1)).await?;
+        }
     }
 
     let mut cands = Vec::new();
     reminders(db, space, &moments, tz, now, &mut cands).await?;
     for m in &moments {
         let facts = db.life_facts(space, &m.id).await?;
+        // Facts from a newer version than `m` would be noted as seen under the old one, and that
+        // change never announced: the next tick reads both again
+        if !db.life_moment(space, &m.id).await?.is_some_and(|x| x.version == m.version && x.state == m.state) {
+            continue;
+        }
         // One push per change: "Changed today" already says to look at the card again
         if !changed_today(db, space, m, &facts, tz, now, &mut cands).await? {
             ready(db, space, m, now, &mut cands).await?;
@@ -238,6 +247,12 @@ fn in_quiet_hours(tz: &str, now: DateTime<Utc>, from: &str, to: &str) -> bool {
 
 // ---------------------------------------------------------------- leave-by (§6.3)
 
+/// Whether a leave time was worked out for the start the Moment has now. After a source change
+/// the step still holds the time for the old start, and that one must never be pushed.
+fn same_start(arrive_by: DateTime<Utc>, before_min: i64, start: DateTime<Utc>) -> bool {
+    (arrive_by + Duration::minutes(before_min) - start).num_seconds().abs() < 60
+}
+
 /// Looks the drive up again when a checkpoint is due. True when it asked the map.
 async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMoment, tz: &str, now: DateTime<Utc>, report: &mut TickReport) -> Result<bool, DbError> {
     let Some((key, to, before)) = route_step(m) else { return Ok(false) };
@@ -264,7 +279,10 @@ async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMome
         return Ok(false);
     }
     let facts = db.life_facts(space, &m.id).await?;
-    let Some(place) = fact(&facts, to) else { return Ok(false) };
+    if !same_start(arrive_by, before, route_start(m, &facts, to)) {
+        return Ok(false);
+    }
+    let Some(place) = known_fact(&facts, to) else { return Ok(false) };
     let ask = DataAsk::Route { to: place.to_string(), arrive_by, travel: "driving".into() };
     let answer = deps.data.fetch(space, &ask).await;
     report.looked_up += 1;
@@ -316,8 +334,16 @@ async fn reminders(db: &Database, space: &SpaceId, moments: &[LifeMoment], tz: &
             db.life_reminder_fired(space, &r.id, now).await?;
             continue;
         };
-        if route_step(m).is_some_and(|(key, _, _)| key == r.at_key) {
-            leave_by(db, space, m, &r, tz, now, cands).await?;
+        if let Some((key, to, before)) = route_step(m).filter(|(key, _, _)| *key == r.at_key) {
+            let start = route_start(m, &db.life_facts(space, &m.id).await?, to);
+            let step = db.life_steps(space, &m.id).await?.into_iter().find(|s| s.step_key == key).and_then(|s| s.result);
+            let arrive_by = step.and_then(|r| serde_json::from_str::<Value>(&r).ok()).and_then(|r| r.get("arrive_by").and_then(Value::as_str).and_then(instant));
+            if arrive_by.is_some_and(|a| same_start(a, before, start)) {
+                leave_by(db, space, m, &r, start, tz, now, cands).await?;
+            } else {
+                // Worked out for another start: a wrong "leave by" is worse than none
+                db.life_reminder_fired(space, &r.id, now).await?;
+            }
             continue;
         }
         if now < r.fire_at {
@@ -347,13 +373,15 @@ async fn reminders(db: &Database, space: &SpaceId, moments: &[LifeMoment], tz: &
 }
 
 /// Leave-by goes out 10 minutes before the leave time. A recheck can move the leave time into
-/// the past (the drive got much longer): then it says "leave now", until the Moment starts.
-async fn leave_by(db: &Database, space: &SpaceId, m: &LifeMoment, r: &DueReminder, tz: &str, now: DateTime<Utc>, cands: &mut Vec<Candidate>) -> Result<(), DbError> {
+/// the past (the drive got much longer): then it says "leave now", until `start` (the flight, or
+/// the appointment).
+#[allow(clippy::too_many_arguments)]
+async fn leave_by(db: &Database, space: &SpaceId, m: &LifeMoment, r: &DueReminder, start: DateTime<Utc>, tz: &str, now: DateTime<Utc>, cands: &mut Vec<Candidate>) -> Result<(), DbError> {
     let send_at = r.fire_at - Duration::minutes(LEAVE_LEAD_MIN);
     if now < send_at {
         return Ok(());
     }
-    if now >= m.starts_at {
+    if now >= start {
         // It has started: too late to be useful
         db.life_reminder_fired(space, &r.id, now).await?;
         return Ok(());
@@ -365,7 +393,7 @@ async fn leave_by(db: &Database, space: &SpaceId, m: &LifeMoment, r: &DueReminde
         critical: Some(Critical::LeaveBy),
         kind: KIND_NOW,
         title: "Time to leave".into(),
-        body: format!("{} {} · {when}", title_of(m), today::hm(tz, m.starts_at)),
+        body: format!("{} {} · {when}", title_of(m), today::hm(tz, start)),
         due: send_at,
         reminder: Some(r.id.clone()),
         watch: None,
@@ -382,7 +410,7 @@ async fn ready(db: &Database, space: &SpaceId, m: &LifeMoment, now: DateTime<Utc
     }
     cands.push(Candidate {
         moment_id: m.id.clone(),
-        reason: format!("ready:v{}", m.version),
+        reason: ready_reason(m.version),
         critical: None,
         kind: KIND_READY,
         title: title_of(m),
@@ -410,10 +438,42 @@ fn when_seen(m: &LifeMoment, facts: &[LifeFact]) -> String {
     parts.join("\n")
 }
 
-/// Whether `seen` says something `before` didn't. A fact that only went away is one the person
-/// settled themselves (`when_seen` leaves those out), not a change at the source.
-fn says_new(before: &str, seen: &str) -> bool {
-    seen.lines().any(|l| !before.lines().any(|b| b == l))
+/// One change that matters today.
+struct Change {
+    /// When it matters: the new time, or the old one when the new time is on another day.
+    due: DateTime<Utc>,
+    /// The new time, as the push says it.
+    text: String,
+    gate: String,
+}
+
+/// The change to announce: of the lines `seen` has and `before` didn't, the one that matters
+/// first today. Each takes the time and gate of its own leg, so a trip's return flight never
+/// speaks for today's outbound one. A line that only went away is a detail the person settled
+/// themselves (`when_seen` leaves those out), not a change at the source.
+fn change_today(m: &LifeMoment, facts: &[LifeFact], before: &str, seen: &str, tz: &str, now: DateTime<Utc>) -> Option<Change> {
+    let today = today::day(tz, now);
+    let ahead_today = |t: &DateTime<Utc>| *t > now && today::day(tz, *t) == today;
+    let start = m.starts_at.to_rfc3339();
+    let changes = seen.lines().filter(|l| !before.lines().any(|b| b == *l)).filter_map(|l| {
+        let (key, value) = l.split_once('=')?;
+        let leg = key.rsplit_once('.').map(|(leg, _)| leg);
+        let of_leg = |what: &str| leg.and_then(|leg| fact(facts, &format!("{leg}.{what}")));
+        let new = [Some(value), of_leg("departure")].into_iter().flatten().find(|v| instant(v).is_some()).unwrap_or(&start);
+        let at = instant(new)?;
+        let old = before.lines().filter_map(|b| b.split_once('=')).find(|(k, _)| *k == key).and_then(|(_, v)| instant(v));
+        let due = [Some(at), old].into_iter().flatten().find(ahead_today)?;
+        // As the card says it, on the clock of the place it names; the day only when it isn't today
+        let text = today::show_value(new, tz);
+        let text = match text.rsplit_once(", ") {
+            Some((_, clock)) if today::day(tz, at) == today => clock.to_string(),
+            _ => text,
+        };
+        let gate = of_leg("gate").map(|g| format!(" · gate {}", line(g, 12))).unwrap_or_default();
+        Some((leg.is_none(), Change { due, text, gate }))
+    });
+    // A leg's own line before the Moment's start, which moves with it
+    changes.min_by_key(|(whole, c)| (c.due, *whole)).map(|(_, c)| c)
 }
 
 /// A Moment's time or gate changed at the source, for later today. Critical only when acting is
@@ -436,26 +496,20 @@ async fn changed_today(db: &Database, space: &SpaceId, m: &LifeMoment, facts: &[
     if before == seen {
         return Ok(m.changed && db.life_nudge_sent(space, &m.id, &reason).await?);
     }
-    // Their yes to this version covered it, or they settled the detail themselves: only note it
-    if m.state == "done" || !says_new(&before, &seen) {
+    // Their yes to this version covered it, they settled the detail themselves, or it isn't about
+    // later today: only note it
+    let Some(change) = change_today(m, facts, &before, &seen, tz, now).filter(|_| m.state != "done") else {
         db.life_watch_put(space, &m.id, &seen, now).await?;
         return Ok(false);
-    }
-    let when = facts.iter().filter(|f| !f.confirmed && f.key.ends_with(".departure")).find_map(|f| instant(&f.value)).unwrap_or(m.starts_at);
-    // Not later today: nothing to announce, only note it
-    if when <= now || today::day(tz, when) != today::day(tz, now) {
-        db.life_watch_put(space, &m.id, &seen, now).await?;
-        return Ok(false);
-    }
-    let critical = (when - now <= Duration::minutes(CRITICAL_WITHIN_MIN)).then_some(Critical::ChangedToday);
-    let gate = facts.iter().find(|f| !f.confirmed && f.key.ends_with(".gate")).map(|f| format!(" · gate {}", line(&f.value, 12))).unwrap_or_default();
+    };
+    let critical = (change.due - now <= Duration::minutes(CRITICAL_WITHIN_MIN)).then_some(Critical::ChangedToday);
     cands.push(Candidate {
         moment_id: m.id.clone(),
         reason,
         critical,
         kind: KIND_NOW,
         title: "Changed today".into(),
-        body: format!("{} · now {}{gate}", title_of(m), today::hm(tz, when)),
+        body: format!("{} · now {}{}", title_of(m), change.text, change.gate),
         due: now,
         reminder: None,
         watch: Some(seen),

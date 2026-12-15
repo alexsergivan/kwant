@@ -11,6 +11,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use kwnt::db::life::AcceptOutcome;
+use kwnt::db::life_today::FactPick;
 use kwnt::db::life_switch::LifeSettings;
 use kwnt::db::{spaces::SpaceId, Database};
 use kwnt::life::deps::{DataAnswer, DataAsk, Deps, LifeData};
@@ -126,7 +127,8 @@ async fn route_step(pool: &Pool<Sqlite>, moment_id: &str, arrive_by: DateTime<Ut
     });
     sqlx::query(
         "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, result, updated_at) \
-         VALUES (?, ?, ?, 'leave', 'auto', 'ready', ?, ?)",
+         VALUES (?, ?, ?, 'leave', 'auto', 'ready', ?, ?) \
+         ON CONFLICT(moment_id, step_key) DO UPDATE SET result = excluded.result",
     )
     .bind(format!("lstep_{}", uuid::Uuid::new_v4().simple()))
     .bind(space().as_str())
@@ -555,7 +557,8 @@ async fn a_reminder_from_a_yes_the_source_cleared_never_fires() {
     let old = db.life_reminders(&space(), &id).await.unwrap();
     assert!(old.iter().all(|r| r.fired_at.is_some()), "{old:?}");
 
-    // 14:50: the person says yes again, and a reminder is armed at the new time
+    // 14:50: the person says yes again, and a reminder is armed at the time for the new start
+    route_step(&pool, &id, at(15, 50), 25, at(14, 50)).await;
     sqlx::query("UPDATE life_moments SET state = 'accepted', accepted_by = 'person', accepted_at = ?, state_at = ?, changed = 0 WHERE id = ?")
         .bind(at(14, 50))
         .bind(at(14, 50))
@@ -651,6 +654,185 @@ async fn a_detail_the_person_settled_isnt_announced_as_changed() {
     sqlx::query("UPDATE life_facts SET confirmed = 1 WHERE moment_id = ?").bind(&id).execute(&pool).await.unwrap();
     nudge::tick(&db, &Deps::not_yet(), &phone, at(9, 1)).await.unwrap();
     assert_eq!(phone.count(), 0, "{:?}", phone.got.lock().unwrap());
+}
+
+#[tokio::test]
+async fn a_leave_time_worked_out_for_the_old_start_is_never_pushed() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 0, true).await;
+    // The real path again, so from the real now: prepared for `starts`, not accepted yet
+    let starts = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap() + Duration::hours(3);
+    let id = moment(&pool, "appointment", "Dentist", "noticed", starts, Utc::now()).await;
+    fact(&pool, &id, "event.title", "Dentist").await;
+    fact(&pool, &id, "start", &starts.to_rfc3339()).await;
+    fact(&pool, &id, "place.address", "Hauptstr. 1, Berlin").await;
+    let (deps, map) = drive(25);
+    let out = runner::prepare(&db, &deps, &space(), &id, Utc::now()).await.unwrap();
+    assert!(matches!(out, Prepared::Ready { .. }), "{out:?}");
+    // The practice moves it half an hour back, and then the person says yes for the first time
+    source_moves(&pool, &id, starts + Duration::minutes(30), Utc::now()).await;
+    let v = db.life_moment(&space(), &id).await.unwrap().unwrap().version;
+    assert_eq!(db.life_accept(&space(), &id, v).await.unwrap(), AcceptOutcome::Accepted);
+    runner::after_yes(&db, &deps, &space(), &id, Utc::now()).await.unwrap();
+
+    let phone = Phone::default();
+    let asked = map.calls.load(Ordering::SeqCst);
+    // The old T−90 and the old send time (35 + 10 minutes before the old start)
+    for before in [90, 45, 40] {
+        nudge::tick(&db, &deps, &phone, starts - Duration::minutes(before)).await.unwrap();
+    }
+    let old = today_hm(starts - Duration::minutes(35));
+    assert!(phone.got.lock().unwrap().iter().all(|s| !s.body.contains(&old)), "{:?}", phone.got.lock().unwrap());
+    assert_eq!(map.calls.load(Ordering::SeqCst), asked, "no lookup for a start that no longer stands");
+}
+
+/// The time as a push shows it to the person.
+fn today_hm(t: DateTime<Utc>) -> String {
+    kwnt::life::today::hm(BERLIN, t)
+}
+
+#[tokio::test]
+async fn a_trip_with_an_earlier_booking_still_gets_its_leave_by_for_the_flight() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 0, false).await;
+    // The trip starts with a 15:00 booking; the flight is at 18:00, 2 h early, 40 min to drive
+    let id = moment(&pool, "trip", "Lisbon", "accepted", at(15, 0), at(8, 0)).await;
+    fact(&pool, &id, "flight.out.departure", &at(18, 0).to_rfc3339()).await;
+    fact(&pool, &id, "flight.out.departure_airport", "BER").await;
+    route_step(&pool, &id, at(16, 0), 40, at(8, 0)).await;
+    arm(&db, &id, "leave", at(15, 20)).await;
+    yes_ran(&pool, &id).await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(15, 10)).await.unwrap();
+    let got = phone.got.lock().unwrap().clone();
+    assert_eq!(got.iter().map(|s| s.body.as_str()).collect::<Vec<_>>(), vec!["Lisbon 18:00 · leave by 15:20"]);
+    assert_eq!(got[0].critical, Some(nudge::Critical::LeaveBy));
+}
+
+// ---------------------------------------------------------------- what changed, on a trip with two legs
+
+#[tokio::test]
+async fn a_change_to_todays_outbound_flight_is_announced_with_its_own_time_and_gate() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 0, false).await;
+    let id = moment(&pool, "trip", "Athens", "accepted", at(14, 0), at(8, 0)).await;
+    fact(&pool, &id, "flight.out.departure", &at(14, 0).to_rfc3339()).await;
+    fact(&pool, &id, "flight.out.gate", "A1").await;
+    fact(&pool, &id, "flight.back.departure", "2026-12-23T19:05:00+02:00").await;
+    fact(&pool, &id, "flight.back.gate", "C3").await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(13, 0)).await.unwrap();
+    assert_eq!(phone.count(), 0);
+    // Delayed: the trip's own start stays where it was
+    fact(&pool, &id, "flight.out.departure", &at(14, 30).to_rfc3339()).await;
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(13, 1)).await.unwrap();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(13, 2)).await.unwrap();
+    let got = phone.got.lock().unwrap().clone();
+    assert_eq!(got.iter().map(|s| s.body.as_str()).collect::<Vec<_>>(), vec!["Athens · now 14:30 · gate A1"]);
+    assert_eq!(got[0].critical, Some(nudge::Critical::ChangedToday));
+}
+
+#[tokio::test]
+async fn a_new_gate_on_the_return_day_is_announced_with_the_return_time_and_gate() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 0, false).await;
+    let out = at(14, 0) - Duration::days(6);
+    let id = moment(&pool, "trip", "Athens", "accepted", out, out - Duration::days(1)).await;
+    sqlx::query("UPDATE life_moments SET ends_at = ? WHERE id = ?").bind(at(20, 0)).bind(&id).execute(&pool).await.unwrap();
+    fact(&pool, &id, "flight.out.departure", &out.to_rfc3339()).await;
+    fact(&pool, &id, "flight.out.gate", "A1").await;
+    // 19:05 in Athens is 18:05 in Berlin: the push says what the ticket and the airport say
+    fact(&pool, &id, "flight.back.departure", "2026-12-16T19:05:00+02:00").await;
+    fact(&pool, &id, "flight.back.gate", "C3").await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(16, 30)).await.unwrap();
+    fact(&pool, &id, "flight.back.gate", "B7").await;
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(16, 31)).await.unwrap();
+    let got = phone.got.lock().unwrap().clone();
+    assert_eq!(got.iter().map(|s| s.body.as_str()).collect::<Vec<_>>(), vec!["Athens · now 19:05 · gate B7"]);
+    assert_eq!(got[0].critical, Some(nudge::Critical::ChangedToday));
+}
+
+#[tokio::test]
+async fn something_due_soon_that_moves_to_another_day_is_announced() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 0, false).await;
+    let id = dentist(&db, &pool).await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(14, 0)).await.unwrap();
+    source_moves(&pool, &id, at(15, 30) + Duration::days(1), at(14, 5)).await;
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(14, 6)).await.unwrap();
+    let got = phone.got.lock().unwrap().clone();
+    assert_eq!(got.iter().map(|s| s.body.as_str()).collect::<Vec<_>>(), vec!["Dentist · now Dec 17, 15:30"]);
+    assert_eq!(got[0].critical, Some(nudge::Critical::ChangedToday), "they may be about to leave");
+}
+
+/// A map lookup during which the source changes the gate.
+struct GateMovesMeanwhile {
+    pool: Pool<Sqlite>,
+    id: String,
+    starts_at: DateTime<Utc>,
+}
+
+#[async_trait]
+impl LifeData for GateMovesMeanwhile {
+    async fn fetch(&self, _: &SpaceId, _: &DataAsk) -> Result<DataAnswer, String> {
+        fact(&self.pool, &self.id, "flight.out.gate", "B7").await;
+        source_moves(&self.pool, &self.id, self.starts_at, at(12, 40)).await;
+        Ok(DataAnswer { value: json!({"minutes": 25}), fetched_at: Utc::now(), ttl_secs: 600, credit: None })
+    }
+}
+
+#[tokio::test]
+async fn a_gate_that_changes_during_a_map_lookup_isnt_lost() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 3, true).await;
+    let id = moment(&pool, "trip", "Lisbon", "accepted", at(15, 30), at(8, 0)).await;
+    fact(&pool, &id, "flight.out.departure", &at(15, 30).to_rfc3339()).await;
+    fact(&pool, &id, "flight.out.departure_airport", "BER").await;
+    fact(&pool, &id, "flight.out.gate", "A1").await;
+    // At the airport 13:30, 25 min to drive: leave 13:05, the last look is at 12:40
+    route_step(&pool, &id, at(13, 30), 25, at(8, 0)).await;
+    arm(&db, &id, "leave", at(13, 5)).await;
+    yes_ran(&pool, &id).await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(10, 0)).await.unwrap();
+    assert_eq!(phone.count(), 0);
+    let mut deps = Deps::not_yet();
+    deps.data = Arc::new(GateMovesMeanwhile { pool: pool.clone(), id: id.clone(), starts_at: at(15, 30) });
+    nudge::tick(&db, &deps, &phone, at(12, 40)).await.unwrap();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(12, 41)).await.unwrap();
+    let bodies: Vec<_> = phone.got.lock().unwrap().iter().map(|s| s.body.clone()).collect();
+    assert_eq!(bodies, vec!["Lisbon · now 15:30 · gate B7".to_string()]);
+}
+
+#[tokio::test]
+async fn the_persons_own_edit_isnt_announced_as_ready_again() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 3, false).await;
+    let now = at(10, 0);
+    let id = moment(&pool, "appointment", "Dentist", "ready", now + Duration::days(3), now).await;
+    fact(&pool, &id, "place.address", "Hauptstr. 1, Berlin").await;
+    sqlx::query(
+        "INSERT INTO life_signals (id, space_id, source_id, source_ref, kind, fields, source_label, parsed_by, observed_at, moment_id, created_at) \
+         VALUES ('lsig_test', ?, 'test', 'test', 'mention', '{}', 'a test', 'person', ?, ?, ?)",
+    )
+    .bind(space().as_str())
+    .bind(now)
+    .bind(&id)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, now).await.unwrap();
+    assert_eq!(phone.kinds(), vec!["life_ready"]);
+    let pick = db.life_fact_confirm(&space(), &id, "place.address", "Hauptstr. 2, Berlin").await.unwrap();
+    assert_eq!(pick, FactPick::Changed(State::Ready));
+    nudge::tick(&db, &Deps::not_yet(), &phone, now + Duration::minutes(1)).await.unwrap();
+    assert_eq!(phone.count(), 1, "{:?}", phone.got.lock().unwrap());
+    // And it took nothing from the day's budget
+    assert_eq!(db.life_nudges_used(&space(), NaiveDate::from_ymd_opt(2026, 12, 16).unwrap()).await.unwrap(), 1);
 }
 
 #[tokio::test]
