@@ -23,7 +23,7 @@ pub const CHANNEL_ARCHIVED: &str = "This channel is archived, so nothing new is 
 pub const ROUTINE_CHANNEL_ARCHIVED: &str =
     "This routine delivers to an archived channel. Restore the channel, or pick another one for the routine.";
 
-/// Why an archived space's channel can't be restored on its own (409 `space_archived`).
+/// Why an archived space's channel can't be restored on its own (409 `archived`, as the space guard answers).
 pub const SPACE_ARCHIVED: &str = "This channel's space is archived: restore the space first.";
 
 const PREFIX: &str = "archived-team-";

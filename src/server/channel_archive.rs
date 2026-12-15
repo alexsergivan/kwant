@@ -100,10 +100,10 @@ pub async fn restore(State(state): State<AppState>, Path(id): Path<String>) -> R
             Json(c).into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(DbError::Conflict(m)) => {
-            let code = if m == SPACE_ARCHIVED { "space_archived" } else { "name_taken" };
-            (StatusCode::CONFLICT, Json(json!({ "error": m, "code": code }))).into_response()
-        }
+        // The space guard normally refuses first (its space is archived); this covers a space
+        // archived between the guard and here, with the same answer.
+        Err(DbError::Conflict(m)) if m == SPACE_ARCHIVED => super::spaces::archived(),
+        Err(DbError::Conflict(m)) => (StatusCode::CONFLICT, Json(json!({ "error": m, "code": "name_taken" }))).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, channel = %id, "could not restore a channel");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

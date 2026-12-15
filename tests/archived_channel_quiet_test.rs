@@ -368,7 +368,7 @@ async fn restoring_a_space_leaves_an_archived_channels_routine_asleep() {
     ok(&app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
     ok(&app, "PATCH", &format!("/api/spaces/{side}"), Some(json!({"archived": true}))).await;
     let (s, v) = call(&app, "POST", &format!("/api/channels/{chat}/restore"), None).await;
-    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("space_archived")), "its space comes first: {v}");
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("archived")), "its space comes first: {v}");
     drop((state, app));
     let pool = raw(&dir).await;
     sqlx::query("UPDATE channels SET archived_at = ? WHERE id = ?").bind(Utc::now()).bind(&old).execute(&pool).await.unwrap();
@@ -411,7 +411,7 @@ async fn a_run_cut_short_by_the_archive_is_a_skip_not_a_failure() {
     let runs = db.list_routine_runs(&r, 10).await.unwrap();
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].status, "skipped", "stopped by the archive, not failed: {runs:?}");
-    assert_eq!(runs[0].error.as_deref(), Some(scheduler::CHANNEL_ARCHIVED_RUN));
+    assert_eq!(runs[0].error.as_deref(), Some("the channel was archived"));
     // Nothing for Needs you or AutoFix: a skip is neither a failure nor a retry
     let since = Utc::now() - Duration::hours(1);
     let failed = db.away_failed(&kwnt::db::spaces::SpaceId::new(space.clone()), since, Utc::now(), 50).await.unwrap();

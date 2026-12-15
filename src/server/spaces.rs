@@ -214,7 +214,9 @@ pub async fn ids_guard(state: &AppState, query: Option<&str>, rows: &[(RowKind, 
     Ok(())
 }
 
-fn archived() -> Response {
+/// The one 409 for a change to something in an archived space (code `archived`). The channel
+/// restore handler answers with it too, so the screens read a single code whichever side refuses.
+pub(crate) fn archived() -> Response {
     (StatusCode::CONFLICT, Json(json!({ "error": "this space is archived; restore it first", "code": "archived" }))).into_response()
 }
 
