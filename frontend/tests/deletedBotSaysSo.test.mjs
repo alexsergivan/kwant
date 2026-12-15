@@ -82,6 +82,9 @@ test('the removed chat: one calm info line, the composer read-only with "Ava was
   assert.doesNotMatch(html, /Not sent to/);
   assert.match(html, /<textarea[^>]*readOnly=""|<textarea[^>]*readonly=""/);
   assert.match(html, /placeholder="Ava was deleted"/);
+  // composer-label-and-move-wrap: a screen reader hears the same thing, not "Message Ava" (the form keeps its own name).
+  assert.match(html, /<textarea[^>]*aria-label="Ava was deleted"/);
+  assert.doesNotMatch(html, /<textarea[^>]*aria-label="Message Ava"/);
   assert.match(html, /aria-label="Send"[^>]*disabled=""|disabled=""[^>]*aria-label="Send"/);
   // Nothing in the composer offers to do more: attach and @ are off, no mic, no "Answers:" pill, no "New" tag.
   assert.match(html, /<button[^>]*disabled=""[^>]*aria-label="Attach files"|<button[^>]*aria-label="Attach files"[^>]*disabled=""/);
