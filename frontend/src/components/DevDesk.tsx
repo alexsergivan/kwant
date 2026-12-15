@@ -4,6 +4,7 @@
 
 import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronLeft, Code, RefreshCw } from 'lucide-react';
+import { PageHeader } from './PageHeader';
 import { DEV_FEATURES, DEV_OFF, DevModeState, checkedLabel, DevTeamRef, cardRepoLabel, cardsOfRepo, gitOnlyRepo, devApi, devStore, deskStatus, firstRun, freshReviewsLine, repoFilters, reposSummary } from '../devMode';
 import { FindingAction, LandedPage, ShellCard, asCard, parseCards, parseLandedPage } from '../dev/shellTypes';
 import { LandedList, ReleaseNotesSheet, ReviewCard, Rollup } from './DevDeskSlots';
@@ -577,58 +578,67 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden" data-dev-desk>
-      {/* new-look-devdesk: one quiet header line, "Watching <repo> · <branch> · checked <when>". A server with a
-          status line says Watching and Checked there (with its Connect / Link / Remove), so the header keeps to
-          the page's purpose then and never repeats it. */}
-      <div className={`h-14 shrink-0 border-b border-hairline ${onBack ? 'px-2' : 'px-4'} sm:px-6 flex items-center justify-between gap-3 bg-surface-main select-none`}>
-        {onBack && (
-          <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 -ml-0.5 -mr-1 ${buttonClass({ variant: 'quiet', icon: true })}`}>
-            <ChevronLeft size={18} />
-          </button>
-        )}
-        <span className="kw-dv-glyph" aria-hidden="true">
-          &lt;/&gt;
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-body leading-6 font-semibold text-zinc-50 truncate">Dev desk</h2>
-          {dev && !dev.on ? (
-            <p className="text-meta text-zinc-400 truncate" data-dev-desk-sub>
-              {DEV_OFF}
-            </p>
-          ) : dev?.repo && !dev.status ? (
-            <p className="text-meta text-zinc-400 truncate" data-dev-desk-sub data-dev-desk-line>
-              <span data-dev-repo-chip>
-                Watching <span className="font-mono text-zinc-300">{dev.repo}</span> · {dev.branch || 'main'}
+      {/* new-look-layers 5: the shared sheet title. The quiet "Watching <repo> · <branch> · checked <when>" line is its
+          subtitle; a server with a status line says that there, so the subtitle keeps to the page's purpose. */}
+      <PageHeader
+        title="Dev desk"
+        // new-look-devdesk M1a: with the status line below, no subtitle repeats it
+        subtitle={
+          dev?.on && dev.status ? undefined : (
+          <>
+            {dev && !dev.on ? (
+              <span data-dev-desk-sub>
+                {DEV_OFF}
               </span>
-              {/* An older server has no status line, so "Checked" stays up here for it. */}
-              {desk.checkedAt != null && (
-                <>
-                  {' · '}
-                  <span className="tabular-nums" data-dev-checked>
-                    Checked {checkedLabel(desk.checkedAt)}
-                  </span>
-                </>
-              )}
-            </p>
-          ) : null}
-        </div>
-        {/* Mira M1: while the desk's load block shows with its own Try again, or says kwant is restarting (it tries again by
-            itself), the header has no Refresh. When the block offers no way forward ("This one is gone.", "Already
-            answered."), the header keeps Refresh so the page is never a dead end (devdesk-gone-keeps-refresh). */}
-        {!(loadWords && (loadWords.retry || loadWords.kind === 'restarting') && tab !== 'worktrees' && tab !== 'building' && tab !== 'map') && (
-          <button
-            type="button"
-            onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : tab === 'map' ? mapStore.load(spaceId, mapRepo) : deskStore.load(spaceId, repo))}
-            disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading}
-            aria-label="Refresh"
-            data-dev-refresh
-            className={`shrink-0 max-sm:w-11 max-sm:h-11 max-sm:px-0 ${buttonClass({ variant: 'quiet' })}`}
-          >
-            <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
-            <span className="hidden sm:inline">Refresh</span>
-          </button>
-        )}
-      </div>
+            ) : dev?.repo && !dev.status ? (
+              <span data-dev-desk-sub data-dev-desk-line>
+                <span data-dev-repo-chip>
+                  Watching <span className="font-mono text-zinc-300">{dev.repo}</span> · {dev.branch || 'main'}
+                </span>
+                {/* An older server has no status line, so "Checked" stays up here for it. */}
+                {desk.checkedAt != null && (
+                  <>
+                    {' · '}
+                    <span className="tabular-nums" data-dev-checked>
+                        Checked {checkedLabel(desk.checkedAt)}
+                    </span>
+                  </>
+                )}
+              </span>
+            ) : (
+              'What your bots are building, and what landed.'
+            )}
+          </>
+          )
+        }
+        lead={
+          onBack && (
+            <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 ${buttonClass({ variant: 'quiet', icon: true })} max-sm:w-11 max-sm:h-11`}>
+              <ChevronLeft size={18} />
+            </button>
+          )
+        }
+        actions={
+          <>
+            {/* Mira M1: while the desk's load block shows with its own Try again, or says kwant is restarting (it tries again by
+                itself), the header has no Refresh. When the block offers no way forward ("This one is gone.", "Already
+                answered."), the header keeps Refresh so the page is never a dead end (devdesk-gone-keeps-refresh). */}
+            {!(loadWords && (loadWords.retry || loadWords.kind === 'restarting') && tab !== 'worktrees' && tab !== 'building' && tab !== 'map') && (
+              <button
+                type="button"
+                onClick={() => void (tab === 'worktrees' ? worktreeStore.load(spaceId) : tab === 'building' ? reloadBuilding() : tab === 'map' ? mapStore.load(spaceId, mapRepo) : deskStore.load(spaceId, repo))}
+                disabled={tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading}
+                aria-label="Refresh"
+                data-dev-refresh
+                className={`shrink-0 max-sm:w-11 max-sm:h-11 max-sm:!px-0 ${buttonClass({ variant: 'quiet', edge: true })}`}
+              >
+                <RefreshCw size={14} className={(tab === 'worktrees' ? wt.loading : tab === 'building' ? building.loading : tab === 'map' ? mapData.loading : desk.loading) ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+            )}
+          </>
+        }
+      />
       <DevStatusLine
         spaceId={spaceId}
         state={dev}
@@ -638,8 +648,8 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
         checkedAt={desk.checkedAt ?? null}
       />
 
-      <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6" aria-busy={desk.loading}>
-        <div className={`${tab === 'map' ? 'max-w-[1392px]' : 'max-w-[760px]'} mx-auto space-y-4`}>
+      <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 pb-5 pt-6 md:px-10 md:pb-6" aria-busy={desk.loading}>
+        <div className={`${tab === 'map' ? 'max-w-[1392px]' : 'max-w-[760px]'} space-y-4`}>
           {intro && dev?.on && (
             <DevIntro cmd="kwant dev --on" repo={(dev.status ?? (dev.repo ? 'watching' : 'no_repo')) !== 'watching' ? null : dev.repos.length > 1 ? reposSummary(dev).replace(/^Watching /, '') : dev.repos[0]?.repo ?? dev.repo} onClose={() => setIntro(false)} />
           )}

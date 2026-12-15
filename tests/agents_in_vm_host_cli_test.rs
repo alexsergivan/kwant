@@ -25,6 +25,7 @@ fn turn(store: &Database, engine: &str, folder: &Path) -> TurnInput {
         browser_api_url: None,
         thread_id: "t1".into(),
         kwant: Kwant {
+            prompt_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Ada".into(),
