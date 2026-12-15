@@ -1,0 +1,92 @@
+name: screen-mac
+
+# screen-control S3b: kwant's screen tools with the real, pinned cua-driver on a real Mac
+# (tests/screen_mac_test.rs, through scripts/screen_mac_ci.sh). ci.yml's rust job drives the same code
+# on Linux with a fake helper, so it can't see a helper that answers differently, macOS's permissions,
+# or a step that moves the person's pointer or takes the front window. This job:
+#   - runs the test as an app that macOS has granted nothing: nothing happens, and kwant says so;
+#   - gives that app Accessibility and Screen Recording, and has a bot read, type and use a menu in
+#     TextEdit in the background, ask about a real password field, and stop.
+# Not in scripts/release_required_checks.txt: it runs only when these paths change.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/screen/**"
+      - "src/server/screen.rs"
+      - "src/server/screen_tools.rs"
+      - "src/mcp/screen_floor.rs"
+      - "src/mcp/client.rs"
+      - "packaging/cua-driver/**"
+      - "tests/screen_mac_test.rs"
+      - "scripts/screen_mac_ci.sh"
+      - ".github/workflows/screen-mac.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screen-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  # A red-proof branch skips it, as in mac-local.yml. Not named plain "frontend": that is ci.yml's
+  # required check, and a skipped job of the same name here could stand in for it.
+  frontend:
+    name: frontend (screen-mac build)
+    runs-on: ubuntu-latest
+    if: ${{ !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof')) }}
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screen-mac-frontend-dist
+          path: frontend/dist
+          retention-days: 1
+
+  screen-mac:
+    name: screen-mac
+    runs-on: macos-15
+    needs: frontend
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # The binary embeds frontend/dist, so the Rust build needs it
+      - uses: actions/download-artifact@v8
+        with:
+          name: screen-mac-frontend-dist
+          path: frontend/dist
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the test
+        run: |
+          set -o pipefail
+          cargo test --locked --test screen_mac_test --no-run --message-format=json-render-diagnostics > build.json
+          bin=$(python3 -c 'import json,sys; [print(m["executable"]) for m in map(json.loads, sys.stdin) if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "screen_mac_test" and m.get("executable")]' < build.json | tail -1)
+          test -x "$bin" || { echo "::error::no test binary"; exit 1; }
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+      - name: A bot in TextEdit, before and after macOS allows it
+        timeout-minutes: 20
+        run: scripts/screen_mac_ci.sh "$BIN" "$RUNNER_TEMP/screen-mac"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen-mac
+          path: ${{ runner.temp }}/screen-mac
+          retention-days: 7
