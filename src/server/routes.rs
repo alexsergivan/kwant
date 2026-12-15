@@ -515,6 +515,9 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     }
     state.broker.forget_kwant(&id).await;
     super::passwords::forget_deleted_owners(&state, &[&id]).await;
+    // pocket-orphan-bot: its open pocket apps end now (guests get the ended page), so none stays
+    // under Running now pointing at a bot that is gone
+    crate::pocket::end_orphans(&state).await;
     state.scheduler_wake.notify_one();
     // #1814: every open tab of the space drops it, and one with its chat open says it was deleted.
     // The space rides on the event: the bot can no longer be looked up to place it.

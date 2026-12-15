@@ -1,0 +1,63 @@
+From: Tejo Air <bookings@tejoair.example>
+To: Ana Example <ana@mail.example>
+Subject: Your booking QX7RTP is confirmed
+Date: Sun, 12 Dec 2026 10:00:00 +0000
+Message-ID: <booking-qx7rtp@tejoair.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Hello Ana, your booking QX7RTP is confirmed.
+TJ573 Berlin (BER) 07:10 -> Lisbon (LIS) 09:25, 3 May 2027
+
+--b1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><head>
+<script type=3D"application/ld+json">
+[
+ {
+  "@context": "http://schema.org",
+  "@type": "FlightReservation",
+  "reservationNumber": "QX7RTP",
+  "reservationStatus": "http://schema.org/ReservationConfirmed",
+  "underName": {
+   "@type": "Person",
+   "name": "Ana Example"
+  },
+  "reservationFor": {
+   "@type": "Flight",
+   "flightNumber": "573",
+   "airline": {
+    "@type": "Airline",
+    "name": "Tejo Air",
+    "iataCode": "TJ"
+   },
+   "departureAirport": {
+    "@type": "Airport",
+    "name": "Berlin Brandenburg",
+    "iataCode": "BER"
+   },
+   "departureTime": "2027-05-03T07:10:00+02:00",
+   "arrivalAirport": {
+    "@type": "Airport",
+    "name": "Lisbon Humberto Delgado",
+    "iataCode": "LIS"
+   },
+   "arrivalTime": "2027-05-03T09:25:00+01:00"
+  }
+ }
+]
+</script>
+<SCRIPT TYPE=3D'application/ld+json'>{"@context": "https://schema.org", "@t=
+ype": "Organization", "name": "Tejo Air", "url": "https://tejoair.example"}=
+</SCRIPT>
+<script>var tracking =3D "not json-ld";</script>
+</head><body><p>Ol&aacute; Ana, your booking QX7RTP is confirmed.</p>
+<p>TJ573 Berlin (BER) 07:10 &rarr; Lisbon (LIS) 09:25, 3 May 2027</p></body=
+></html>
+
+--b1--

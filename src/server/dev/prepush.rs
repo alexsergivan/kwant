@@ -15,6 +15,9 @@
 //!   Semgrep runs only when it is installed *and* the repo carries its own `.semgrep.yml`; kwant
 //!   bundles no rule packs. The design check ([`super::design`], 0.11) runs Hallmark's sloplint on
 //!   the screen files the push changes, when node 22+ is installed; it is optional and never blocks.
+//!   The structure check ([`super::structure`]) runs Archify's Code Analysis on the code before and
+//!   after the push and shows only what the push introduces (a new import cycle, a new hub …); it
+//!   runs beside the reviewer turn, is optional and never blocks.
 //! - **What blocks:** a possible secret, a package that doesn't exist, any open finding rated
 //!   critical or high (a test switched off counts), and a reviewer turn that failed. A space with
 //!   no other bot to review isn't blocked for that alone; the card says so.
@@ -499,7 +502,8 @@ fn note_for(row: &PrepushRow) -> Option<PassNote> {
         return None;
     }
     let card: Value = serde_json::from_str(row.card.as_deref()?).ok()?;
-    super::design::pass_note(&card).map(|text| PassNote { card_id: row.id.clone(), text })
+    let notes: Vec<String> = [super::design::pass_note(&card), super::structure::pass_note(&card)].into_iter().flatten().collect();
+    (!notes.is_empty()).then(|| PassNote { card_id: row.id.clone(), text: notes.join("\n\n") })
 }
 
 /// Whether `command` may run now (`Ok`: no push, Dev mode off, the production floor asks
@@ -992,13 +996,35 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     // The design check, on the screen files' changed lines (optional, never blocks)
     let design = super::design::check(&repo, &row.head_sha, &files).await;
     security.findings.extend(design.1.iter().cloned());
+    // The structure check: both trees are written now, while the repo is open; Archify runs on
+    // them beside the reviewer turn (optional, never blocks)
+    let structure = super::structure::prepare(&repo, &merge_base, &row.head_sha, &files).await;
     drop(repo);
-    let mut card = judge(state, row, base, title, files, security).await;
+    let tools = scan::Config::new(&state.config.data_dir).tools_dir;
+    let structure = async {
+        match structure {
+            Ok(p) => super::structure::finish(p, &tools, &super::structure::Source::pinned()).await,
+            Err(tile) => (tile, Vec::new()),
+        }
+    };
+    let (mut card, structure) = tokio::join!(judge(state, row, base, title, files, security), structure);
     card["base_sha"] = json!(merge_base);
     card["diffstat"] = diffstat;
     card["security"]["semgrep"] = serde_json::to_value(&semgrep.0).unwrap_or(Value::Null);
     card["security"]["design"] = serde_json::to_value(&design.0).unwrap_or(Value::Null);
+    add_structure(&mut card, structure);
     Ok(card)
+}
+
+/// Puts the structure tile and its findings on a judged card. Its findings are `low` and
+/// optional, so the card's blockers (worked out by [`judge`]) don't change.
+fn add_structure(card: &mut Value, (tile, found): (Tile, Vec<super::structure::Found>)) {
+    card["security"]["structure"] = serde_json::to_value(&tile).unwrap_or(Value::Null);
+    let more = found.iter().map(super::structure::Found::card_json);
+    match card["findings"].as_array_mut() {
+        Some(list) => list.extend(more),
+        None => card["findings"] = Value::Array(more.collect()),
+    }
 }
 
 /// The checks every card gets once its files are read: the review card's rules over `files`
@@ -1254,6 +1280,7 @@ async fn build_mcp(state: &AppState, row: &PrepushRow, write: &McpWrite, base: &
     card["mcp"] = json!({"owner": write.owner, "repo": write.repo});
     card["security"]["semgrep"] = serde_json::to_value(Tile::not_run("a GitHub tool's write has no checkout to run semgrep in")).unwrap_or(Value::Null);
     card["security"]["design"] = serde_json::to_value(Tile::not_run(super::design::MCP_WRITE)).unwrap_or(Value::Null);
+    card["security"]["structure"] = serde_json::to_value(Tile::not_run(super::structure::MCP_WRITE)).unwrap_or(Value::Null);
     Ok(card)
 }
 
@@ -1454,10 +1481,10 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
 
 /// The check rows of Mira's card, in its order: `{key, state, text, required}` with `state` one of
 /// `running`, `pass`, `hit`, `error` (couldn't run; never counts as passed) and `not_installed`
-/// (semgrep and design only, never blocks). Empty when there was nothing to push. `semgrep` and
-/// `design` are `required: false`.
+/// (the optional checks only, never blocks). Empty when there was nothing to push. `semgrep`,
+/// `design` and `structure` are `required: false`.
 pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
-    const KEYS: [&str; 7] = ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design"];
+    const KEYS: [&str; 8] = ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design", "structure"];
     let row = |key: &str, state: &str, text: String| json!({"key": key, "state": state, "text": text, "required": !OPTIONAL_CHECKS.contains(&key)});
     let Some(card) = card.filter(|_| status != CHECKING) else {
         return KEYS.iter().map(|k| row(k, "running", "Checking…".into())).collect();
@@ -1525,11 +1552,12 @@ pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
         _ => row("semgrep", "error", sg["reason"].as_str().map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}"))),
     });
     out.push(design_row(&sec["design"], open("design"), findings.iter().filter(|f| f["source"] == "design").count()));
+    out.push(structure_row(&sec["structure"], open("structure"), findings.iter().filter(|f| f["source"] == "structure").count()));
     out
 }
 
 /// The checks that never block a push.
-pub const OPTIONAL_CHECKS: [&str; 2] = ["semgrep", "design"];
+pub const OPTIONAL_CHECKS: [&str; 3] = ["semgrep", "design", "structure"];
 
 /// The `design` row: `open` of its `on_card` findings are open, and the tile counts the ones past
 /// the card's cap too. A card from before 0.11 has no design tile, so its row says it didn't run.
@@ -1546,6 +1574,27 @@ fn design_row(tile: &Value, open: usize, on_card: usize) -> Value {
         }
         _ if reason == Some(super::design::NO_SCREENS) => row("not_installed", "No screen files in this push.".into()),
         _ if reason == Some(super::design::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't see which lines changed.".into()),
+        _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
+    }
+}
+
+/// The `structure` row, counted like [`design_row`]. A card from before the structure check has
+/// no tile, so its row says it didn't run.
+fn structure_row(tile: &Value, open: usize, on_card: usize) -> Value {
+    use super::structure as st;
+    let row = |state: &str, text: String| json!({"key": "structure", "state": state, "text": text, "required": false});
+    let count = open as u64 + tile["count"].as_u64().unwrap_or(0).saturating_sub(on_card as u64);
+    let reason = tile["reason"].as_str();
+    match tile["state"].as_str() {
+        Some("pass" | "hit") if count == 0 => row("pass", "No new cycles, hubs or tangled functions".into()),
+        Some("pass" | "hit") => row("hit", format!("{count} new structure problem{} to look at", if count == 1 { "" } else { "s" })),
+        None => row("not_installed", "Not checked: this card is older than the structure check.".into()),
+        _ if reason == Some(super::design::NO_NODE) || reason.is_some_and(|r| r.contains("too old")) => {
+            row("not_installed", "Needs Node 22 or newer on the server. Optional, never blocks a push.".into())
+        }
+        _ if reason == Some(st::OTHER_LANGS) => row("not_installed", format!("{}. Optional, never blocks a push.", st::OTHER_LANGS)),
+        _ if reason == Some(st::ONLY_TESTS) => row("not_installed", "Only tests or generated code in this push.".into()),
+        _ if reason == Some(st::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't compare before and after.".into()),
         _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
     }
 }
@@ -1719,10 +1768,11 @@ mod tests {
     #[test]
     fn check_rows_never_show_a_check_that_didnt_run_as_passed() {
         let running = checks(CHECKING, None);
-        assert_eq!(running.len(), 7);
+        assert_eq!(running.len(), 8);
         assert!(running.iter().all(|c| c["state"] == "running"));
         assert_eq!(running[5]["required"], false, "semgrep never counts towards the required checks");
         assert_eq!((running[6]["key"].as_str(), running[6]["required"].as_bool()), (Some("design"), Some(false)), "nor does the design check");
+        assert_eq!((running[7]["key"].as_str(), running[7]["required"].as_bool()), (Some("structure"), Some(false)), "nor does the structure check");
         let row = PrepushRow {
             id: "pp_1".into(),
             space_id: "s".into(),
@@ -1760,7 +1810,7 @@ mod tests {
         });
         let rows = checks(BLOCKED, Some(&card));
         let st: Vec<&str> = rows.iter().map(|c| c["state"].as_str().unwrap()).collect();
-        assert_eq!(st, ["hit", "pass", "hit", "hit", "pass", "not_installed", "not_installed"], "a card from before the design check says it wasn't checked");
+        assert_eq!(st, ["hit", "pass", "hit", "hit", "pass", "not_installed", "not_installed", "not_installed"], "a card from before the design and structure checks says it wasn't checked");
         assert_eq!(rows[0]["text"], "2 possible secrets in the diff");
         assert_eq!(rows[4]["text"], "Nothing to fix, 1 note");
         let mut no_rev = card.clone();
@@ -2328,6 +2378,106 @@ mod tests {
         gone["state"] = json!("dismissed");
         quiet.card = Some(card(json!([gone]), pass()).to_string());
         assert_eq!(note_for(&quiet), None);
+    }
+
+    fn structure_finding(n: u64) -> Value {
+        json!({"id": format!("st{n}"), "source": "structure", "severity": "low", "file": "web/a.ts", "line": null,
+               "title": "A new import cycle between files", "fix": "Move what both sides need into a new file.", "state": "open",
+               "names": ["web/a.ts", "web/b`x.ts"]})
+    }
+
+    /// prepush-structure-check at card level: structure findings never block, whatever their
+    /// severity says, the row is optional and counts the ones past the card's cap.
+    #[test]
+    fn structure_findings_never_block_and_the_row_is_optional() {
+        let mut loud = structure_finding(2);
+        loud["severity"] = json!("critical");
+        let mut sec = pass();
+        sec["structure"] = json!({"state": "hit", "count": 3});
+        let c = card(json!([structure_finding(1), loud]), sec);
+        assert!(blockers(&c, false).is_empty(), "{c}");
+        assert_eq!(status_of(&json!({"blockers": blockers(&c, false)})), CLEAR);
+        let rows = checks(CLEAR, Some(&c));
+        let r = rows.iter().find(|r| r["key"] == "structure").unwrap();
+        assert_eq!((r["state"].as_str(), r["required"].as_bool()), (Some("hit"), Some(false)));
+        assert_eq!(r["text"], "3 new structure problems to look at");
+        let mut c2 = c.clone();
+        c2["findings"][0]["state"] = json!("dismissed");
+        c2["security"]["structure"]["count"] = json!(2);
+        assert_eq!(checks(CLEAR, Some(&c2)).iter().find(|r| r["key"] == "structure").unwrap()["text"], "1 new structure problem to look at");
+        let mut quiet = pass();
+        quiet["structure"] = json!({"state": "pass", "count": 0});
+        assert_eq!(checks(CLEAR, Some(&card(json!([]), quiet))).iter().find(|r| r["key"] == "structure").unwrap()["state"], "pass");
+    }
+
+    /// Every way the structure check can't run is a row that never blocks: not installed for no
+    /// node, an old node, another language, only tests or a GitHub write; an error for the rest
+    /// (download, checksum, timeout, an answer kwant can't read).
+    #[test]
+    fn a_structure_check_that_cant_run_never_blocks() {
+        use super::super::structure as st;
+        let cases: Vec<(String, &str)> = vec![
+            (super::super::design::NO_NODE.into(), "not_installed"),
+            ("node 20 is too old: the check needs node 22 or newer".into(), "not_installed"),
+            (st::OTHER_LANGS.into(), "not_installed"),
+            (st::ONLY_TESTS.into(), "not_installed"),
+            (st::MCP_WRITE.into(), "not_installed"),
+            (st::NO_FETCH.into(), "error"),
+            (st::BAD_SHA.into(), "error"),
+            ("the structure check took longer than 90 seconds".into(), "error"),
+            ("the structure check's answer couldn't be read".into(), "error"),
+        ];
+        for (reason, state) in cases {
+            let mut sec = pass();
+            sec["structure"] = json!({"state": "not_run", "reason": reason});
+            let c = card(json!([]), sec);
+            assert!(blockers(&c, false).is_empty(), "{reason}");
+            let rows = checks(CLEAR, Some(&c));
+            let r = rows.iter().find(|r| r["key"] == "structure").unwrap();
+            assert_eq!((r["state"].as_str(), r["required"].as_bool()), (Some(state), Some(false)), "{reason}");
+            assert!(r["text"].as_str().unwrap().len() > 10);
+        }
+        // The checksum row says "didn't run" once
+        let mut sec = pass();
+        sec["structure"] = json!({"state": "not_run", "reason": st::BAD_SHA});
+        let c = card(json!([]), sec);
+        let rows = checks(CLEAR, Some(&c));
+        assert_eq!(
+            rows.iter().find(|r| r["key"] == "structure").unwrap()["text"],
+            "Didn't run: the structure checker's download didn't match its pinned checksum. Optional, never blocks a push."
+        );
+    }
+
+    /// The structure tile and findings land on a judged card without touching its blockers.
+    #[test]
+    fn add_structure_appends_findings_and_the_tile() {
+        use super::super::structure::Found;
+        let f = Finding { id: "st1".into(), severity: "low".into(), title: "t".into(), file: "a.ts".into(), line: None, detail: "d".into(), fix: "f.".into(), source: "structure".into() };
+        let mut c = json!({"security": {}, "findings": [{"id": "f1", "source": "review"}], "blockers": []});
+        add_structure(&mut c, (Tile { state: State::Hit, count: 1, missing: 0, reason: None }, vec![Found { finding: f.clone(), names: vec!["a.ts".into()] }]));
+        assert_eq!(c["security"]["structure"]["state"], "hit");
+        assert_eq!(c["findings"].as_array().unwrap().len(), 2);
+        assert_eq!((c["findings"][1]["source"].as_str(), c["findings"][1]["names"][0].as_str()), (Some("structure"), Some("a.ts")));
+        assert!(c["blockers"].as_array().unwrap().is_empty());
+        let mut bare = json!({"security": {}});
+        add_structure(&mut bare, (Tile::not_run("x"), Vec::new()));
+        assert_eq!((bare["security"]["structure"]["state"].as_str(), bare["findings"].as_array().map(Vec::len)), (Some("not_run"), Some(0)));
+    }
+
+    /// The pass note carries both checks' notes, once per card; structure paths are data.
+    #[test]
+    fn the_structure_note_goes_once_per_card_with_the_design_note() {
+        let mut sec = pass();
+        sec["design"] = json!({"state": "hit", "count": 1});
+        sec["structure"] = json!({"state": "hit", "count": 1});
+        let mut r = row(CLEAR, Some(card(json!([design_finding(4, "54"), structure_finding(1)]), sec)));
+        r.id = format!("pp_note_{}", uuid::Uuid::new_v4().simple());
+        let note = note_for(&r).expect("a note");
+        assert!(note.text.contains("design check found 1"), "{}", note.text);
+        assert!(note.text.contains("structure check found 1 structure problem this push introduces"), "{}", note.text);
+        assert!(!note.text.contains("b`x"), "a name can't close the backticks: {}", note.text);
+        assert_eq!(deliver_note(&note).as_deref(), Some(note.text.as_str()));
+        assert_eq!(note_for(&r), None);
     }
 
     #[test]

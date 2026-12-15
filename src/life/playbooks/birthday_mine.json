@@ -1,0 +1,13 @@
+{
+  "format": "life-playbook/1",
+  "kind": "birthday_mine",
+  "version": 1,
+  "title": "Your birthday, {dates}",
+  "notice": { "lead_days": 30, "ready_by_days": 21, "requires": ["start"] },
+  "steps": [
+    { "key": "wishlist", "mode": "auto", "do": "gen.list",      "template": "wishlist", "uses": ["me.name"] },
+    { "key": "share",    "mode": "ask",  "do": "pocket.create", "kit": "wishlist", "uses": ["wishlist"] },
+    { "key": "party",    "mode": "ask",  "do": "pocket.create", "kit": "gather" }
+  ],
+  "card": { "icon": "🎁", "lines": ["wishlist", "share", "party"] }
+}

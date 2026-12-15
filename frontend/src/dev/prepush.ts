@@ -24,14 +24,16 @@ export const PREPUSH_STATUSES = ['checking', 'clear', 'blocked', 'failed', 'over
 /** `unknown`: a status this build can't read yet. Shown as a read-only grey line,
  * never dropped, so a card doesn't vanish from the thread when the server learns a new state. */
 export type PrepushStatus = (typeof PREPUSH_STATUSES)[number] | 'unknown';
-export const CHECK_KEYS = ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'] as const;
+export const CHECK_KEYS = ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'] as const;
 export type CheckKey = (typeof CHECK_KEYS)[number];
 /** Rows that never count as required, whatever the server sends (prepush.rs `OPTIONAL_CHECKS`). */
-export const OPTIONAL_CHECKS: readonly CheckKey[] = ['semgrep', 'design'];
+export const OPTIONAL_CHECKS: readonly CheckKey[] = ['semgrep', 'design', 'structure'];
 export const CHECK_STATES = ['running', 'pass', 'hit', 'error', 'not_installed'] as const;
 export type CheckState = (typeof CHECK_STATES)[number];
-/** `design`: 0.11 prepush-design-check, AI-design tells on the changed lines (Hallmark sloplint). Never holds a push. */
-export type FindingSource = 'review' | 'gitleaks' | 'packages' | 'tamper' | 'semgrep' | 'design' | 'kwant';
+/** `design`: 0.11 prepush-design-check, AI-design tells on the changed lines (Hallmark sloplint). Never holds a push.
+ * `structure`: prepush-structure-check, new import cycles, folder loops, hubs and tangled functions the push
+ * introduces (Archify's Code Analysis). Never holds a push. */
+export type FindingSource = 'review' | 'gitleaks' | 'packages' | 'tamper' | 'semgrep' | 'design' | 'structure' | 'kwant';
 
 export interface PrepushCheck {
   key: CheckKey;
@@ -113,7 +115,7 @@ export interface PrepushCard {
   updated_at: number | null;
 }
 
-const SOURCES = ['review', 'gitleaks', 'packages', 'tamper', 'semgrep', 'design', 'kwant'] as const;
+const SOURCES = ['review', 'gitleaks', 'packages', 'tamper', 'semgrep', 'design', 'structure', 'kwant'] as const;
 
 function pfinding(v: unknown): PrepushFinding | null {
   if (!isObj(v)) return null;
@@ -339,6 +341,7 @@ export const CHECK_NAME: Record<CheckKey, string> = {
   review: 'Fresh-eyes review',
   semgrep: 'Code patterns',
   design: 'Screen design',
+  structure: 'Code structure',
 };
 
 /** Mira's tool line. The review row names the reviewer when the card has one. */
@@ -358,6 +361,8 @@ export function toolLine(key: CheckKey, c: PrepushCard): string {
       return 'semgrep · optional';
     case 'design':
       return 'Hallmark sloplint · optional';
+    case 'structure':
+      return 'Archify code analysis · optional';
   }
 }
 
@@ -370,6 +375,7 @@ export const FOLD_TOOL: Record<CheckKey, string> = {
   review: 'review',
   semgrep: 'semgrep',
   design: 'design',
+  structure: 'structure',
 };
 
 /** The visually hidden word next to each LED (colour is never the only signal). */
@@ -397,12 +403,13 @@ const ROW_SOURCES: Record<CheckKey, FindingSource[]> = {
   review: ['review'],
   semgrep: ['semgrep'],
   design: ['design'],
+  structure: ['structure'],
 };
 
 /**
  * Whether a row that found something holds the push. The server's `blockers` list decides (contract
  * §4.3 "blocks?"): risk never blocks on its own, and a tamper or review hit blocks only when a finding
- * behind it is in `blockers`. Semgrep and design are optional and never are, so their rows stay soft.
+ * behind it is in `blockers`. Semgrep, design and structure are optional and never are, so their rows stay soft.
  */
 export function rowBlocks(c: PrepushCard, key: CheckKey): boolean {
   const src = ROW_SOURCES[key];
@@ -426,7 +433,7 @@ const sameFinding = (a: PrepushFinding, b: PrepushFinding): boolean =>
  * prepush-last-try F: whether one finding behind a row holds the push. It does when the server lists it
  * in `blockers` (same source, title, file and line), or when it is open and critical or high, which is
  * what the review row's "N findings to fix" counts (prepush.rs). Risk never holds a push, and neither does
- * an optional check: a semgrep finding (even an ERROR, sent as high) or a design tell is only ever noted.
+ * an optional check: a semgrep finding (even an ERROR, sent as high), a design tell or a structure finding is only ever noted.
  */
 export function findingHolds(c: PrepushCard, key: CheckKey, f: PrepushFinding): boolean {
   // Risk never holds a push, and an optional check's finding is only ever noted (prepush.rs `blockers`)

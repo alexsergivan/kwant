@@ -34,6 +34,7 @@ pub mod risk;
 pub mod routes;
 pub mod scan;
 pub mod source;
+pub mod structure;
 pub mod tamper;
 pub mod tickets;
 pub mod web_guidance;
@@ -127,6 +128,13 @@ pub fn scan_gitleaks_base() -> Option<&'static str> {
 pub fn scan_registries_base() -> Option<&'static str> {
     static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     URL.get_or_init(|| env_url("KWANT_DEV_REGISTRIES_URL")).as_deref()
+}
+
+/// Where the structure check downloads Archify from: `KWANT_DEV_ARCHIFY_URL` (an http(s) base that
+/// serves `/<commit>/archify.zip`; the pinned checksums still apply), else GitHub.
+pub fn archify_base() -> Option<&'static str> {
+    static URL: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    URL.get_or_init(|| env_url("KWANT_DEV_ARCHIFY_URL")).as_deref()
 }
 
 fn env_url(name: &str) -> Option<String> {
