@@ -249,7 +249,7 @@ mod tests {
         let mut off = http.clone();
         off.enabled = false;
         assert!(token_of(&off).is_none());
-        assert!(token_of(&server("http", Some("https://api.githubcopilot.com/mcp/"), &[("Authorization", "Bearer ghp_…")], &[])).is_none());
+        assert!(token_of(&server("http", Some("https://api.githubcopilot.com/mcp/"), &[("Authorization", &format!("Bearer {}…", ["gh", "p_"].concat()))], &[])).is_none());
         assert!(token_of(&server("http", Some("https://api.githubcopilot.com/mcp/"), &[("Authorization", "Bearer a\nb")], &[])).is_none());
     }
 

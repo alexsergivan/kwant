@@ -2050,7 +2050,9 @@ async fn has_login_with(bin: &str, url: &str) -> bool {
     };
     let path = u.path().trim_start_matches('/');
     let ask = format!("protocol={}\nhost={host}\npath={path}\n\n", u.scheme());
-    if ask.matches('\n').count() != 5 {
+    // Three lines and the blank one that ends the ask: four newlines, so nothing in the host or
+    // path can add a line of its own (#2153: this said 5, so no login was ever found)
+    if ask.matches('\n').count() != 4 {
         return false;
     }
     let mut cmd = host_git_command(bin);
