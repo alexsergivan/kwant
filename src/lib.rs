@@ -14,6 +14,7 @@ pub(crate) mod helper_process;
 pub mod import;
 pub mod kits;
 pub mod kwant_manual;
+pub mod life;
 pub mod mail;
 pub mod mcp;
 pub mod parallel;

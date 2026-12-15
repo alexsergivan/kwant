@@ -458,8 +458,7 @@ fn act<R: Runtime>(app: &AppHandle<R>, ask: PerchAsk) -> Option<Outcome> {
         }
         PerchAsk::Places => {
             collapse(app);
-            let from = crate::picker::last_place_window(app);
-            crate::picker::open(app, from, None);
+            crate::picker::open_from_menu(app);
         }
         PerchAsk::Allow { .. } | PerchAsk::Deny { .. } | PerchAsk::Answer { .. } | PerchAsk::Ask { .. } => {
             return Some(call(app, &ask));
