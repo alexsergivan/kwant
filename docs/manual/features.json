@@ -1322,11 +1322,12 @@
     "id": "dictate",
     "kind": "howto",
     "title": "Dictate a message",
-    "summary": "Press the mic (Dictate) in the message box and speak: kwant types what you say, and you send it. It needs an OpenAI API key in Apps & accounts. Bots answer in text.",
+    "summary": "Press the mic (Dictate) in the message box and speak: kwant types what you say, and you send it. It uses your OpenAI API key, or Whisper, a small speech model on kwant's own computer. Set up either in Apps & accounts. Bots answer in text.",
     "path": [],
     "url": "https://kwant.si/changelog#dictation",
     "keywords": [
       "dictate",
+      "what does dictation use",
       "voice",
       "talk by voice",
       "speak to my bots",
