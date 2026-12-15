@@ -52,7 +52,7 @@ const m = await loadBundled(`
   export * from './src/frameworks';
   export { FrameworkSettings, FrameworkSheet } from './src/components/FrameworkSettings';
   export { devStore, devTeamRefs } from './src/devMode';
-`);
+`, { liveStickers: ['0.10.3'] });
 const { React, createRoot } = m;
 const h = React.createElement;
 const settle = async (n = 12) => {
