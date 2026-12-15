@@ -286,8 +286,8 @@ async fn restore_gives_a_plain_free_name_and_turns_on_only_what_the_archive_paus
     let hand = id(&ok(app, "POST", "/api/routines", Some(daily(&env.a, Some(&chat), "RESTOREHAND"))).await);
     ok(app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
     assert_eq!(routine(app, &on).await["enabled"], false);
-    // Paused by the person while archived: they want it off
-    ok(app, "PATCH", &format!("/api/routines/{hand}"), Some(json!({"enabled": false}))).await;
+    // Edited while archived: the form sends `enabled: false` with the save, and it stays the archive's
+    ok(app, "PATCH", &format!("/api/routines/{hand}"), Some(json!({"name": "RESTOREHAND2", "enabled": false}))).await;
 
     let uri = format!("/api/channels/{chat}/restore");
     let start = Utc::now();
@@ -301,7 +301,8 @@ async fn restore_gives_a_plain_free_name_and_turns_on_only_what_the_archive_paus
     let next = r["next_run_at"].as_str().and_then(|t| t.parse::<DateTime<Utc>>().ok()).expect("a next run");
     assert!(next > start, "from now on, not a missed slot: {r}");
     assert_eq!(routine(app, &off).await["enabled"], false, "what the person turned off stays off");
-    assert_eq!(routine(app, &hand).await["enabled"], false, "paused by hand after the archive: stays off");
+    let h = routine(app, &hand).await;
+    assert_eq!((h["name"].as_str(), h["enabled"].as_bool()), (Some("RESTOREHAND2"), Some(true)), "edited while archived, back on: {h}");
     assert_eq!(scheduler::tick(&env.state, Utc::now()).await, 0, "no run is made up for the time away");
     env.state.db.insert_message(&said(&chat, "back again")).await.expect("it takes messages again");
 
@@ -388,4 +389,31 @@ async fn restoring_a_space_leaves_an_archived_channels_routine_asleep() {
         assert_eq!(routine(&app, r).await["enabled"], true);
     }
     assert_eq!(scheduler::tick(&state, Utc::now()).await, 0);
+}
+
+#[tokio::test]
+async fn a_run_cut_short_by_the_archive_is_a_skip_not_a_failure() {
+    let env = setup().await;
+    let app = &env.app;
+    let (space, _) = home(app).await;
+    let (team_id, chat) = team(app, &space, &env.a, "slowrun").await;
+    let body = daily(&env.a, Some(&chat), "Long video SLEEPONCE:archmidrun:60000 REPLYTAG:archmidrun");
+    let r = id(&ok(app, "POST", "/api/routines", Some(body)).await);
+    ok(app, "POST", &format!("/api/routines/{r}/run"), None).await;
+    wait_for("the run's turn to start", || async { !invocations_with("archmidrun").is_empty() }).await;
+
+    ok(app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
+    let db = &env.state.db;
+    wait_for("the run to end", || async {
+        db.list_routine_runs(&r, 10).await.unwrap().iter().all(|run| run.status != "running")
+    })
+    .await;
+    let runs = db.list_routine_runs(&r, 10).await.unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].status, "skipped", "stopped by the archive, not failed: {runs:?}");
+    assert_eq!(runs[0].error.as_deref(), Some(scheduler::CHANNEL_ARCHIVED_RUN));
+    // Nothing for Needs you or AutoFix: a skip is neither a failure nor a retry
+    let since = Utc::now() - Duration::hours(1);
+    let failed = db.away_failed(&kwnt::db::spaces::SpaceId::new(space.clone()), since, Utc::now(), 50).await.unwrap();
+    assert!(failed.iter().all(|f| f.id != runs[0].id), "{failed:?}");
 }
