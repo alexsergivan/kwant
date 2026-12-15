@@ -172,6 +172,8 @@ test('a finished sequence diagram uses 13 px text, matching the flowchart (actor
     assert.deepEqual(calls.render, [src], 'the sequence diagram was drawn');
     const cfg = calls.init.at(-1);
     assert.equal(cfg.themeVariables.fontSize, '13px', "the flowchart's 13 px");
+    // mermaid's sequence renderer copies the top-level fontSize (default 16) over the three keys below
+    assert.equal(cfg.fontSize, 13, 'top-level size, or the sequence sizes are overwritten with 16');
     assert.equal(cfg.sequence.actorFontSize, 13, 'actor names');
     assert.equal(cfg.sequence.messageFontSize, 13, 'messages');
     assert.equal(cfg.sequence.noteFontSize, 13, 'notes');
