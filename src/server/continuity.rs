@@ -144,7 +144,11 @@ pub async fn prompt_block_memories(
             text.trim()
         ));
     }
-    if memories {
+    // memory-off-per-bot (#2055): a bot with notes off sees none of them (they stay saved), only
+    // what the person accepted for its team and space
+    if memories && kwant.memory_mode.is_off() {
+        out.push_str(&super::missions::truth_ledger::team_prompt(state, kwant).await);
+    } else if memories {
         let memories = db.list_memories(&kwant.id).await.unwrap_or_default();
         match super::missions::truth_ledger::memory_prompt(state, kwant, &memories, with_tools).await {
             Some(block) => out.push_str(&block),
@@ -171,14 +175,28 @@ pub async fn prompt_block_memories(
         } else {
             String::new()
         };
+        // memory-off-per-bot (#2055): no notes bullet and no rule to save notes for a bot with notes off
+        let notes_on = !kwant.memory_mode.is_off();
+        let notes = if notes_on {
+            "- `memory_add`, `memory_update` and `memory_remove` keep your notes. Save only durable facts worth knowing in later chats \
+            (preferences, decisions, names), one short fact per note, never secrets or passwords. When a fact changes, \
+            update its note instead of adding another. Pin (`pinned`) only the few notes that must never drop out of view. \
+            `memory_search` finds any saved note, including ones not shown above. They never need the user's approval.\n"
+        } else {
+            ""
+        };
+        let save_notes = if notes_on {
+            "- When the person reveals a lasting preference or fact (diet, goals, schedule), or corrects how you did something in \
+            a way that would apply again (\"use a table\", \"always cc Sam\"), save it with `memory_add` without asking, and apply \
+            your notes unasked later.\n"
+        } else {
+            ""
+        };
         out.push_str(&format!(
             "\n\
             If you have the `{SELF_SERVER_NAME}` tools:\n\
             - `search_history` finds earlier messages in chats you can see; use it when the user refers to something said before that isn't in this conversation.\n\
-            - `memory_add`, `memory_update` and `memory_remove` keep your notes. Save only durable facts worth knowing in later chats \
-            (preferences, decisions, names), one short fact per note, never secrets or passwords. When a fact changes, \
-            update its note instead of adding another. Pin (`pinned`) only the few notes that must never drop out of view. \
-            `memory_search` finds any saved note, including ones not shown above. They never need the user's approval.\n\
+            {notes}\
             - When a request needs a capability you don't have (a service, an app, live data), `mcp_search` looks for an MCP server \
             that adds it and `mcp_suggest` offers one to the user as a one-click install card. You can't install anything yourself: \
             suggest at most one or two good matches, then carry on with your reply as best you can without them. \
@@ -220,9 +238,7 @@ pub async fn prompt_block_memories(
             [How to work]\n\
             - Never tell the person to do what your tools can do; do it now. Hand over only the rest.\n\
             - Check with the list or search tools before stating what exists or was done. Never claim an action you didn't take.\n\
-            - When the person reveals a lasting preference or fact (diet, goals, schedule), or corrects how you did something in \
-            a way that would apply again (\"use a table\", \"always cc Sam\"), save it with `memory_add` without asking, and apply \
-            your notes unasked later.\n\
+            {save_notes}\
             - Be proactive: after the asked work, do the obvious next step. Add one concrete extra the person would \
             clearly want: a shopping list with a meal plan; with a new routine, a sample of what it will send (a \
             motivation, the reminder's checklist); a monthly routine that sends a report you wrote. When a plan has \
@@ -249,6 +265,10 @@ pub async fn prompt_block_memories(
         }
     }
     out.push_str(&super::decide::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
+    // git-push-connection: in Dev mode, `git push` goes with the connected GitHub account
+    if let Some(note) = super::dev::connected_push::prompt_note(state, &kwant.id).await {
+        out.push_str(note);
+    }
     out
 }
 
@@ -951,7 +971,27 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::missions::foundry::tool());
         }
     }
+    if notes_off(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.retain(|t| !NOTE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+            super::missions::truth_ledger::without_notes(list);
+        }
+    }
     tools
+}
+
+/// kwnt's tools that read or write a bot's notes: none of them is offered to, or runs for, a bot
+/// with notes off (memory-off-per-bot, #2055).
+pub const NOTE_TOOLS: [&str; 4] = ["memory_add", "memory_update", "memory_remove", "memory_search"];
+
+/// What a bot with notes off is told when a note call still reaches kwnt (an old transcript, a
+/// raw MCP client).
+pub const NOTES_OFF_TEXT: &str = "Notes are off for this bot.";
+
+/// Whether the bot's notes are off (memory-off-per-bot, #2055). A bot that can't be read counts as
+/// on, as before: this only ever takes tools away.
+pub async fn notes_off(state: &AppState, kwant_id: &str) -> bool {
+    matches!(state.db.get_kwant(kwant_id).await, Ok(Some(k)) if k.memory_mode.is_off())
 }
 
 /// The names of the kwant tools `scope`'s turns are offered (without `skill_draft`).
@@ -1033,6 +1073,11 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
             list.extend(super::bot_actions::guide_tools());
+        }
+    }
+    if notes_off(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.retain(|t| !NOTE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -1728,6 +1773,11 @@ pub async fn self_endpoint(
             // B1: a fresh-eyes review reads nothing besides its prompt
             if super::fresh_eyes::refuses(scope.turn_id.as_deref(), name) {
                 return tool_text(id, super::fresh_eyes::REFUSED_TEXT, true);
+            }
+            // memory-off-per-bot (#2055): a bot with notes off neither reads nor writes them. The
+            // ledger's `fact_*` tools also serve shared facts, so they keep notes out themselves
+            if NOTE_TOOLS.contains(&name) && notes_off(&state, &scope.kwant_id).await {
+                return tool_text(id, NOTES_OFF_TEXT, true);
             }
             // santa-public: a Santa desk's guest turn runs santa_create for that guest and nothing
             // else, whatever the guest talked the bot into (its approver allows that one call with
@@ -2565,6 +2615,10 @@ pub async fn notify_goal(state: &AppState, n: Notification, goal_id: &str) {
 }
 
 async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, goal_id: Option<String>) {
+    // A copy of a running kwant would tell the person everything twice
+    if super::scheduler::off() {
+        return;
+    }
     if !notify_on(state).await.iter().any(|k| k == n.kind) {
         return;
     }

@@ -90,6 +90,11 @@ const looksVisible = (text, node) => {
 const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwant hit an error\b|\bkwant didn’t answer\b|\bkwant needs your access token\b|\bthe disk kwant runs on\b|\bkwant hasn’t come back\b/g;
 // browser-outage-self-heals (Mira's design.md, Copy table, Dec 7): kwant's browser self-heals, said in kwant's name.
 const RULED_OUTAGE = /\bkwant is starting it again by itself\b|\bkwant restarted it\b/g;
+// kwant Life Today (Mira's autonomy/kwant-life/design/design.md, Dec 14, calls 17 and 20): the composer and the empty
+// state name kwant as the place things stay, true for self-hosted and kwant Cloud alike.
+// kwant Life Settings (F3): Mira's 09-settings-life mockups and Lumi's kwant-cloud 06-calendar-help mockups name kwant as
+// the program that looks, prepares and keeps the calendar link, in these headings and sentences.
+const RULED_LIFE = /\bTell kwant what’s coming\b|^Tell kwant$|\bTell kwant instead\b|\bEverything stays in your kwant\b|\bRuns in your kwant\b|\bWhere kwant looks\b|\bWhat kwant prepares\b|\bWhat kwant may do alone\b|\bWhat you tell kwant\b|\bkwant looks ahead and prepares things\b|\bTell kwant the date\b|\blets kwant read it\b|\bpaste it (?:only )?into kwant\b|\bkwant keeps it locked away\b|\bkwant only reads it\b/g;
 
 export function findBareWording() {
   const hits = [];
@@ -102,7 +107,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

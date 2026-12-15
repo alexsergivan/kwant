@@ -98,7 +98,7 @@ test('grant and superseded parse; pushed is a known status now; a junk grant is 
   assert.equal(s.status, 'superseded');
   assert.equal(m.phaseOf(s), 'SS');
   assert.equal(card({ ...fx.PP_SUPERSEDED, needs_you: true }).needs_you, false, 'a superseded card never needs you');
-  assert.equal(m.canRetry(s), false);
+  assert.equal(m.canRetry, undefined, 'prepush-bots-fix: the page never retries');
   assert.equal(m.statusChip(s), null);
   assert.equal(s.superseded_by, null);
   assert.equal(card({ ...fx.PP_SUPERSEDED, superseded_by: 'pp_new' }).superseded_by, 'pp_new');
@@ -344,10 +344,7 @@ test('PrepushThread wires the story: the retried card follows the new card from 
 
 test('the chat messages to the bot say its next push needs no second OK (Mira FIX 8)', () => {
   const c = card(fx.PP_NEEDS_YOU);
-  assert.equal(
-    m.retryMessage(c),
-    `Fix what the pre-push check found on ${c.branch}, commit, and push again. I've given my OK for that push, so once the checks pass it goes without asking me.`,
-  );
+  assert.equal(m.retryMessage, undefined, 'prepush-bots-fix: kwant resumes the bot itself, the person sends no fix message');
   assert.equal(
     m.overrideMessage(c),
     `I let your push of ${c.branch} go anyway, for this commit only. That was my OK, so run the same push again without asking me.`,

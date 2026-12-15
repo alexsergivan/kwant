@@ -3846,7 +3846,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {showHome && home?.channel && (
           // #1805 / D2: a channel opens on its own home (its bots, what it's for, two starters), never a blank stream
           <div className="flex min-h-full items-center justify-center">
-            <ChannelHome channel={home.channel} onPick={handlePromptSuggestion} canRun={canRun} />
+            {/* bothome-starters-after-move (Mira, away-p1b-move-ui/design-check.md:242): a moved space has no message box to fill, so no starters */}
+            <ChannelHome channel={home.channel} onPick={handlePromptSuggestion} canRun={canRun} starters={!movedComposer} />
           </div>
         )}
         {showHome && home && !home.channel && (
@@ -3855,7 +3856,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               home={home}
               spaceName={spaceName}
               team={home.kind === 'team' ? home.team?.members : activeKwants}
-              prompts={suggestions}
+              prompts={movedComposer ? [] : suggestions}
               answerLine={home.kind === 'team' ? teamAnswerLine(teamName) : undefined}
               canRun={canRun}
               onPick={handlePromptSuggestion}
@@ -4317,7 +4318,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             // a11y-pass (#1817): a textarea can't be a combobox (axe aria-allowed-role) and a title alone isn't a
             // name (label-title-only). It is a named textbox; ARIA 1.2 lets a textbox keep aria-autocomplete,
             // aria-controls and aria-activedescendant for the @ and / lists.
-            aria-label={`Message ${title}`}
+            // composer-label-and-move-wrap: a deleted bot's read-only box says so (deleted-bot-says-so/design-check.md:109).
+            aria-label={removed ? `${removed.name} was deleted` : `Message ${title}`}
             aria-controls={isMentionOpen ? 'kw-mention-list' : slashOpen ? 'kw-slash-list' : undefined}
             aria-activedescendant={isMentionOpen ? `kw-mention-${safeSelectedIndex}` : slashOpen ? 'kw-slash-idea' : undefined}
             aria-invalid={ideaLine ? true : undefined}

@@ -32,6 +32,8 @@ pub mod spend_stop;
 pub mod bot_budget;
 pub mod scheduler;
 pub mod scheduler_heartbeat;
+/// kwant Cloud O2: `GET /api/ready`
+pub mod ready;
 pub mod turns;
 pub mod lost_turns;
 pub mod delegation;
@@ -234,6 +236,8 @@ pub struct AppState {
     pub pocket: Arc<crate::pocket::Hub>,
     /// Away P1b: move jobs, and the servers this Mac signed in to
     pub moves: Arc<space_move_relay::Moves>,
+    /// kwant Cloud O2: `/api/ready`'s reused database and vault results
+    pub ready: Arc<ready::ReadyCache>,
 }
 
 impl AppState {
@@ -303,6 +307,7 @@ impl AppState {
             dictation: Arc::default(),
             pocket,
             moves: Arc::default(),
+            ready: Arc::default(),
         }
     }
 
@@ -316,6 +321,7 @@ impl AppState {
 pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(routes::health))
+        .route("/api/ready", get(ready::ready))
         .route("/api/auth/status", get(auth::status))
         .route("/api/spaces", get(spaces::list).post(spaces::create))
         .route("/api/spaces/:id", get(spaces::get).patch(spaces::update))

@@ -8,6 +8,10 @@ use super::credentials::{open_store, stored_owners, Credential, CredentialMeta, 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The owner [`PasswordVault::key_opens`] reads when no saved-password file exists: never a real
+/// owner (those are uuids), so the read finds no file and writes nothing.
+const READY_PROBE_OWNER: &str = "kwnt-ready-probe";
+
 pub struct PasswordVault {
     local: Arc<dyn CredentialStore>,
     bitwarden: BitwardenStore,
@@ -112,6 +116,28 @@ impl PasswordVault {
         n
     }
 
+    /// kwant Cloud O2 (`/api/ready`): whether the built-in store opens with its key. Reads the
+    /// saved-password files named after their owner, which need the key to decrypt, until one
+    /// opens. It fails only when there are some and none opens: one unreadable file (a deleted
+    /// bot's, or from before the key was replaced) says nothing about the key. With no such file
+    /// it reads an owner that has none, which only a store that opened answers. Bitwarden being
+    /// set up and locked is not a failure: after every restart it waits for the person to unlock
+    /// it, and a readiness check that failed on that would roll back every update.
+    pub async fn key_opens(&self) -> Result<(), StoreError> {
+        // A hashed file name (`h-…`) can't be opened by its stem (the owner is the sealed data)
+        let mut failed = None;
+        for owner in stored_owners(&self.dir).into_iter().filter(|o| !o.starts_with("h-")) {
+            match self.local.list(&owner).await {
+                Ok(_) => return Ok(()),
+                Err(e) => failed = Some(e),
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => self.local.list(READY_PROBE_OWNER).await.map(|_| ()),
+        }
+    }
+
     /// Deletes the built-in store's file for a team, channel or bot that was deleted. Bitwarden
     /// items are the person's own and stay.
     pub async fn forget_local_owner(&self, owner: &str) -> Result<(), StoreError> {
@@ -142,6 +168,48 @@ impl CredentialStore for PasswordVault {
 mod tests {
     use super::*;
     use crate::sandbox::bitwarden::{BitwardenConfig, CONFIG_FILE};
+
+    #[tokio::test]
+    async fn key_opens_reads_a_saved_file_and_ignores_a_locked_bitwarden() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = PasswordVault::open(dir.path());
+        assert!(vault.key_opens().await.is_ok(), "an empty store that opened");
+        vault.save("team-1", "https://example.com", "alice", "DUMMY-PW").await.unwrap();
+        assert!(vault.key_opens().await.is_ok());
+        assert!(!dir.path().join(VAULT_DIR).join(format!("{READY_PROBE_OWNER}.bin")).exists(), "the probe writes nothing");
+
+        // A file sealed under another owner's name doesn't open with this key and owner. One such
+        // leftover (a deleted bot's, or from before the key was replaced) beside a good file is fine
+        let files = dir.path().join(VAULT_DIR);
+        std::fs::copy(files.join("team-1.bin"), files.join("team-0.bin")).unwrap();
+        assert!(vault.key_opens().await.is_ok(), "the key opens team-1");
+        // None opens: the key is the wrong one
+        std::fs::rename(files.join("team-1.bin"), dir.path().join("team-1.aside")).unwrap();
+        assert!(matches!(vault.key_opens().await, Err(StoreError::Crypto)));
+        std::fs::rename(dir.path().join("team-1.aside"), files.join("team-1.bin")).unwrap();
+        std::fs::remove_file(files.join("team-0.bin")).unwrap();
+
+        // Bitwarden set up and locked (every restart): the built-in store still answers
+        std::fs::write(
+            dir.path().join(VAULT_DIR).join(CONFIG_FILE),
+            serde_json::to_vec(&BitwardenConfig {
+                server_url: "https://vault.bitwarden.com".into(),
+                email: "a@b.c".into(),
+                client_id: None,
+                device_id: "d".into(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let vault = PasswordVault::open(dir.path());
+        assert!(vault.is_locked().await);
+        assert!(vault.key_opens().await.is_ok());
+
+        // A key file of the wrong size: the store never opened
+        let bad = tempfile::tempdir().unwrap();
+        std::fs::write(bad.path().join(super::super::credentials::KEY_FILE), b"short").unwrap();
+        assert!(PasswordVault::open(bad.path()).key_opens().await.is_err());
+    }
 
     #[tokio::test]
     async fn local_by_default_and_locked_once_bitwarden_is_set_up() {

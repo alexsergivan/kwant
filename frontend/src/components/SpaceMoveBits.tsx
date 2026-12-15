@@ -170,7 +170,8 @@ export const MovedComposer: React.FC<{ space: Space; servers: MoveServer[] | nul
   return (
     <div data-moved-composer className="px-3 pb-3 sm:px-4 sm:pb-4">
       <div className="kw-composer mx-auto flex max-w-4xl items-center gap-2 rounded-2xl border border-hairline bg-surface-raised px-3.5 py-2.5">
-        <span className="min-w-0 flex-1 truncate text-ui text-ink2" aria-hidden="true">
+        {/* composer-label-and-move-wrap: two lines on phones, one from sm up (away-p1b-move-ui/design-check.md:267). */}
+        <span className="min-w-0 flex-1 max-sm:line-clamp-2 sm:truncate text-ui text-ink2" aria-hidden="true">
           {placeholder}
         </span>
         <textarea className="sr-only" aria-label="Message" aria-disabled="true" readOnly placeholder={placeholder} value="" tabIndex={-1} />

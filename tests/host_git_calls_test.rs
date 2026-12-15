@@ -17,8 +17,8 @@
 //!    outright. A list entry nothing matches fails too, so the lists stay the exact inventory.
 //! 2. **The word git goes only where it's safe.** Every string literal that names git (any case,
 //!    any folder, with or without `.exe`) must be a match pattern, a comparison, an item in a word
-//!    list, an argument to a listed call (the helper, or `run`/`run_with`/`version` in
-//!    `server/dev/git.rs`, which have no spawn of their own besides the helper), or the value of a
+//!    list, an argument to a listed call (the helper, or `run`/`run_with`/`version`/`push_with`/
+//!    `has_login_with` in `server/dev/git.rs`, which have no spawn of their own besides the helper), or the value of a
 //!    listed label binding (`const GIT: &str = "git"`, `let provider = match … { … => "git" }`).
 //!    `let bin = "git"` fails, so a git name can't travel to a listed dynamic spawn either.
 //!
@@ -46,6 +46,7 @@ const DYNAMIC_OK: &[(&str, &str, &str)] = &[
     ("server/dev/scan/gitleaks.rs", "bin", "gitleaks (reads files; never runs git)"),
     ("server/dev/prepush.rs", "bin", "semgrep, found on PATH by which(\"semgrep\"); scans a temp copy of the pushed files, never runs git (0.8.0 B2)"),
     ("server/dev/design.rs", "node", "node 22+, found on PATH by design::pick_node, running the embedded, sha256-pinned Hallmark sloplint under --permission with reads of its temp folder only (no child processes); never git (0.11 prepush-design-check)"),
+    ("server/dev/structure.rs", "node", "node 22+, found on PATH by design::pick_node, running the sha256-pinned Archify Code Analysis build (zip and unpacked subset both checked) under --permission with reads of the pinned build, the preload, the exported tree and its out folder only, writes to that out folder only, and kwant's NO_SPAWN preload refusing child processes and network; never git (0.12 prepush-structure-check)"),
     ("sandbox/computer.rs", "chrome", "the local Chrome binary"),
     ("sandbox/computer.rs", "&chrome", "the local Chrome binary"),
     ("sandbox/chrome_download.rs", "bin", "the downloaded Chrome, checked with --version"),
@@ -89,6 +90,11 @@ const CALLS_OK: &[(&str, &str)] = &[
     ("server/dev/git.rs", "run"),
     ("server/dev/git.rs", "run_with"),
     ("server/dev/git.rs", "version"),
+    // #2153: the connected-account push (`push_with`, which starts git only through `run`) and
+    // the server-login check (`has_login_with`, only through `host_git_command`); both take the
+    // program as a parameter so their tests can run a fake git
+    ("server/dev/git.rs", "push_with"),
+    ("server/dev/git.rs", "has_login_with"),
     // kv reads a manifest key named git (Cargo/pyproject), never starts git
     ("server/dev/map/deps.rs", "kv"),
 ];

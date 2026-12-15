@@ -15,7 +15,7 @@ const KEY_FINDING = {
 };
 const NIT = { id: 'r1', source: 'review', severity: 'low', title: 'The empty state copy says "No items" twice', file: 'frontend/src/components/InboxPage.tsx', line: 88, detail: null, state: 'open' };
 
-const optional = (key: string) => key === 'semgrep' || key === 'design';
+const optional = (key: string) => key === 'semgrep' || key === 'design' || key === 'structure';
 const pass = (key: string, text: string) => ({ key, state: 'pass', text, required: !optional(key) });
 const row = (key: string, state: string, text: string) => ({ key, state, text, required: !optional(key) });
 
@@ -27,6 +27,7 @@ const ALL_PASS = [
   pass('review', 'Nothing to fix, 1 note'),
   row('semgrep', 'not_installed', 'Not installed. Optional, never blocks a push.'),
   row('design', 'not_installed', 'No screen files in this push.'),
+  row('structure', 'not_installed', 'Not checked: this card is older than the structure check.'),
 ];
 
 const KEY_HIT = [row('secrets', 'hit', '1 possible secret in the diff'), ...ALL_PASS.slice(1)];
@@ -62,7 +63,7 @@ const base = {
 
 export const PP_CHECKING = {
   ...base, id: 'pp_check', status: 'checking', diffstat: null, card: null, updated_at: PP_T0,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'running', 'Checking…')),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'].map((k) => row(k, 'running', 'Checking…')),
 };
 
 export const PP_NO_CHANGE = {
@@ -172,7 +173,7 @@ export const PP_NEEDS_YOU_SECRETS = {
 const why = 'Didn\'t run: the checks took longer than 12 minutes';
 export const PP_FAILED = {
   ...base, id: 'pp_failed', status: 'failed', diffstat: null,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'error', why)),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'].map((k) => row(k, 'error', why)),
   blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }],
   card: { kind: 'prepush', error: 'the checks took longer than 12 minutes', blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }] },
 };
@@ -230,7 +231,7 @@ const DESIGN_TELLS = [
 ];
 export const PP_DESIGN = {
   ...base, id: 'pp_design', status: 'clear',
-  checks: [...ALL_PASS.slice(0, 6), row('design', 'hit', '2 AI-design tells to look at')],
+  checks: [...ALL_PASS.slice(0, 6), row('design', 'hit', '2 AI-design tells to look at'), ALL_PASS[7]],
   card: inner([NIT, ...DESIGN_TELLS], {
     security: {
       secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 },
@@ -239,7 +240,36 @@ export const PP_DESIGN = {
   }),
 };
 
-export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_DESIGN, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
+/**
+ * prepush-structure-check: a clear push that adds an import cycle between two files. The structure row found
+ * it, says it never blocks, and the card stays clear. Copy as structure.rs `RULES` and `findings` write it.
+ */
+const STRUCTURE_FINDINGS = [
+  {
+    id: 'st1', source: 'structure', severity: 'low', title: 'A new import cycle between files', file: 'frontend/src/inbox/store.ts', line: null,
+    detail: 'Imports: frontend/src/inbox/store.ts → frontend/src/inbox/filters.ts → frontend/src/inbox/store.ts. Move what both sides need into a new file that both import, or pass it in as a parameter. (Archify coupling/import-cycle)',
+    fix: 'Move what both sides need into a new file that both import, or pass it in as a parameter.',
+    names: ['frontend/src/inbox/store.ts', 'frontend/src/inbox/filters.ts'], state: 'open',
+  },
+];
+export const PP_STRUCTURE = {
+  ...base, id: 'pp_structure', status: 'clear',
+  checks: [...ALL_PASS.slice(0, 7), row('structure', 'hit', '1 new structure problem to look at')],
+  card: inner([NIT, ...STRUCTURE_FINDINGS], {
+    security: {
+      secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 },
+      semgrep: { state: 'not_run', count: 0, reason: "semgrep isn't installed on the server" }, design: { state: 'not_run', count: 0 }, structure: { state: 'hit', count: 1 },
+    },
+  }),
+};
+
+/** The structure check couldn't run (no node 22 here): dim, optional, the card still clears. */
+export const PP_STRUCTURE_NO_NODE = {
+  ...PP_CLEAR, id: 'pp_structure_off',
+  checks: [...ALL_PASS.slice(0, 7), row('structure', 'not_installed', 'Needs Node 22 or newer on the server. Optional, never blocks a push.')],
+};
+
+export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_DESIGN, PP_STRUCTURE, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
 
 // Fresh-eyes labels (contract §3.2)
 export const FE_TICKET = { checked: true, saw: ['spec', 'diff'], spec_source: 'ticket', reviewer_kwant_id: 'k_iris' };
@@ -311,3 +341,66 @@ export const PP_REVIEW_FAILED_RETRIED = {
   ...PP_REVIEW_FAILED_OLD, id: 'pp_review_retried', status: 'retried', updated_at: PP_T0 + 4 * min,
   grant: { kind: 'retry', at: PP_T0 + 4 * min, expires_at: PP_T0 + 124 * min, used_at: null, card_id: 'pp_review_retried', next_card_id: null },
 };
+
+// ---------------------------------------------------------------------------------------------
+// prepush-bots-fix (Oleks, Dec 14): the bot fixes every blocker itself. Kit's PR B fields: `fixing`, `try`,
+// `max_tries`, `answers` (finding, answer, verdict, why, reviewer). The two findings are the ones on his screenshot.
+
+const PKG_FINDING = {
+  id: 'p1', source: 'packages', severity: 'high', title: 'New npm package `@types/react` is one letter off the popular preact',
+  file: 'web/package.json', line: 18, detail: null, state: 'open',
+};
+const AUTH_FINDING = {
+  id: 'r9', source: 'review', severity: 'high', title: 'Band DELETE has no auth', file: 'web/src/app/api/bands/[id]/route.ts', line: 14,
+  detail: 'Anyone with a band id can delete it.', state: 'open',
+};
+const pkgBlocker = { source: 'packages', severity: 'high', title: PKG_FINDING.title, file: PKG_FINDING.file, line: PKG_FINDING.line };
+const authBlocker = { source: 'review', severity: 'high', title: AUTH_FINDING.title, file: AUTH_FINDING.file, line: AUTH_FINDING.line };
+const FIX_ROWS = [
+  pass('secrets', 'No keys or tokens in the diff'),
+  row('pkgs', 'hit', '1 new package to look at'),
+  pass('tests', 'No tests removed, skipped or weakened'),
+  pass('risk', 'Low risk'),
+  row('review', 'hit', '1 finding to fix'),
+  row('semgrep', 'not_installed', 'Not installed. Optional, never blocks a push.'),
+];
+const PKG_ANSWER = '@types/react is the type package for react itself, not a copy of preact.';
+
+/** Check 1 of 5: two findings, the bot is fixing them. No answers yet. */
+export const PP_FIXING = {
+  ...base, id: 'pp_fixing', status: 'blocked', checks: FIX_ROWS, blockers: [pkgBlocker, authBlocker],
+  fixing: true, try: 1, max_tries: 5, answers: [],
+  card: inner([PKG_FINDING, AUTH_FINDING]),
+};
+
+/** Check 2 of 5: the auth finding is still open after a fix; the package finding was answered and the next check reviews it. */
+export const PP_FIXING_ANSWERED = {
+  ...PP_FIXING, id: 'pp_fixing2', tries: 2, try: 2, created_at: PP_T0 + 4 * min, updated_at: PP_T0 + 6 * min,
+  answers: [{ finding: PKG_FINDING.title, answer: PKG_ANSWER, verdict: null, why: null }],
+};
+
+/** Check 3 of 5: the reviewer cleared the answer, so only the auth finding still holds the push. */
+export const PP_FIXING_CLEARED = {
+  ...PP_FIXING, id: 'pp_fixing3', tries: 3, try: 3, created_at: PP_T0 + 8 * min, updated_at: PP_T0 + 10 * min,
+  checks: [FIX_ROWS[0], pass('pkgs', "No new package that doesn't exist"), ...FIX_ROWS.slice(2)],
+  blockers: [authBlocker],
+  card: inner([AUTH_FINDING]),
+  answers: [{ finding: PKG_FINDING.title, answer: PKG_ANSWER, verdict: 'cleared', why: 'It is the official react types package.', reviewer: { name: 'Iris' } }],
+};
+
+/** kwant handed it off: the same finding open two checks in a row. One line per stuck finding, no try-again. */
+export const PP_HANDED_OFF = {
+  ...PP_FIXING_CLEARED, id: 'pp_handed', status: 'blocked', tries: 4, try: 4, needs_you: true, fixing: false,
+  created_at: PP_T0 + 12 * min, updated_at: PP_T0 + 14 * min,
+  answers: [
+    ...PP_FIXING_CLEARED.answers,
+    { finding: AUTH_FINDING.title, answer: 'The route sits behind the admin middleware.', verdict: 'open', why: 'The middleware matcher skips /api/bands, so the route is public.', reviewer: { name: 'Iris' } },
+  ],
+};
+
+/** A check couldn't run and kwant runs it again by itself (PR B step 4): calm, nothing to press. */
+export const PP_RECHECKING = { ...PP_FAILED, id: 'pp_recheck', fixing: true, try: 1, max_tries: 5 };
+/** The review couldn't run and kwant re-runs it with another reviewer. */
+export const PP_REVIEW_RECHECKING = { ...PP_REVIEW_COULDNT_RUN, id: 'pp_review_recheck', fixing: true, try: 1, max_tries: 5 };
+/** A server that says fixing but also needs_you: the bot still owns it, so no Needs you. */
+export const PP_FIXING_SAYS_NEEDS = { ...PP_FIXING, id: 'pp_fixing_needs', needs_you: true };
