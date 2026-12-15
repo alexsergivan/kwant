@@ -42,15 +42,15 @@ const strip = (asks) => {
 };
 
 test("Oleks's case: the box points at the card and doesn't repeat the hold", () => {
-  // With #1822 the card shows this as P7: a check couldn't run (failed), with Run the checks again and Push anyway…
+  // With #1822 the card shows this as P7: a check couldn't run (failed). prepush-bots-fix: kwant re-runs it by itself.
   const [a] = m.markHolds([ask()], [card({ status: 'failed' })]);
-  assert.deepEqual(a.prepush_hold, { card: CARD, branch: BRANCH, choices: 'recheck' });
+  assert.deepEqual(a.prepush_hold, { card: CARD, branch: BRANCH, choices: 'fixing' });
   const d = strip([a]);
   const box = d.querySelector('[data-needs-you-strip]');
   const text = box.textContent;
   assert.equal(d.querySelector('[data-strip-line]').textContent, `Quant’s push of ${BRANCH} is waiting on its checks.`);
   assert.match(d.querySelector('[data-strip-kind]').textContent, /^Push on hold/);
-  assert.equal(d.querySelector('[data-strip-hint]').textContent, 'Choose on its check card: run the checks again, or push anyway.');
+  assert.equal(d.querySelector('[data-strip-hint]').textContent, 'Quant is fixing it, and the checks run again by themselves. Nothing to do here.');
   // Nothing of the bot's copy: no card id, no "override", no engine to fix, no "Answer Quant".
   for (const bad of [/pp_/, /override/i, /engine/i, /Answer Quant/, /Waiting for your answer/, /Done, clear it/]) assert.doesNotMatch(text, bad);
   // One button to the card, and an unambiguous clear.
@@ -74,7 +74,7 @@ test('a failed card (P7, a check that couldn’t run) is a hold too; a clear, pu
 
 test('only the same bot’s card, named by id or branch; a bare "pre-push" only when there is one held card', () => {
   assert.equal(m.prepushHoldFor(ask(), [card({ kwant_id: 'lin' })]), null);
-  assert.deepEqual(m.prepushHoldFor(ask({ title: `Blocked: ${BRANCH} won't push.`, summary: '' }), [card({ id: 'pp_other' })]), { card: 'pp_other', branch: BRANCH, choices: null });
+  assert.deepEqual(m.prepushHoldFor(ask({ title: `Blocked: ${BRANCH} won't push.`, summary: '' }), [card({ id: 'pp_other' })]), { card: 'pp_other', branch: BRANCH, choices: 'fixing' });
   const bare = ask({ title: 'Blocked: the pre-push check holds my push.', summary: '' });
   assert.ok(m.prepushHoldFor(bare, [card()]));
   assert.equal(m.prepushHoldFor(bare, [card(), card({ id: 'pp_2', branch: 'feat/other' })]), null);
@@ -124,18 +124,28 @@ test('Rigel F1: a branch counts only as a whole name in a line about a push', ()
   assert.ok(m.prepushHoldFor(ask({ title: `held by ${CARD}`, summary: '' }), [card()]));
 });
 
-test('Mira fix 3: the hint names only the buttons the held card shows', () => {
+test('prepush-bots-fix: the hint never asks the person to try again or push anyway', () => {
   const hint = (c) => {
     const [a] = m.markHolds([ask()], [c]);
     return m.askHint(a, m.askAction(a), 'Quant');
   };
-  assert.equal(hint(card({ status: 'blocked', needs_you: false })), 'Choose on its check card.'); // P3: Push anyway… only
-  assert.equal(hint(card({ status: 'failed', needs_you: false })), 'Choose on its check card: run the checks again, or push anyway.'); // P7
-  assert.equal(hint(card({ status: 'failed', needs_you: true })), 'Choose on its check card: run the checks again, or push anyway.'); // P4 failed
-  assert.equal(hint(card({ status: 'blocked', needs_you: true })), 'Choose on its check card: ask Quant to try again, or push anyway.'); // P4 blocked
+  const FIXING = 'Quant is fixing it, and the checks run again by themselves. Nothing to do here.';
+  const STUCK = 'The bots couldn’t clear it. Its check card says what is stuck.';
+  assert.equal(hint(card({ status: 'blocked', needs_you: false })), FIXING); // P3
+  assert.equal(hint(card({ status: 'failed', needs_you: false })), FIXING); // P7
+  assert.equal(hint(card({ status: 'failed', needs_you: true })), STUCK); // P4 failed
+  assert.equal(hint(card({ status: 'blocked', needs_you: true })), STUCK); // P4 blocked
+  for (const choices of ['fixing', 'stuck', null]) assert.doesNotMatch(m.holdHint(choices, 'Quant'), /try again|push anyway|run the checks/i, String(choices));
   const doc = strip(m.markHolds([ask()], [card({ status: 'blocked', needs_you: false })]));
-  assert.match(doc.body.textContent, /Choose on its check card\./);
-  assert.doesNotMatch(doc.body.textContent, /run the checks again/);
+  assert.doesNotMatch(doc.body.textContent, /run the checks again|try again|push anyway/i);
+  // A card the server says the bot owns never reaches the strip: no Needs you while the bot fixes it.
+  assert.deepEqual(m.markHolds([ask()], [card({ fixing: true })]), []);
+  assert.deepEqual(m.markHolds([ask()], [card({ fixing: true, status: 'failed' })]), []);
+  const other = ask({ id: 'w9', kwant_id: 'lin', title: 'Blocked: which colour?', summary: '' });
+  assert.deepEqual(m.markHolds([ask(), other], [card({ fixing: true })]), [other]);
+  // After the hand-off (fixing false, needs_you) it is back, saying what is stuck.
+  const [back] = m.markHolds([ask()], [card({ fixing: false, needs_you: true })]);
+  assert.equal(back.prepush_hold.choices, 'stuck');
 });
 
 test('Mira fix 1: the strip steps aside while the held card’s buttons are on screen or followed, only for a lone hold', () => {

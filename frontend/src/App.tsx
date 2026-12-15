@@ -245,7 +245,7 @@ import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/Ti
 import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
-import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
+import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
 import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
@@ -3180,7 +3180,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     if (sent !== true) throw new DevModeError(prepushMessageNotSent(kwantNames[c.kwant_id] || 'the bot'), 0, 'message_not_sent', message);
   };
-  const prepushRetry = (c: PrepushCardData) => prepushAct(c, () => prepushApi.retry(c.id), retryMessage(c));
   const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage(c));
 
   const openDirectChat = () => {
@@ -5724,7 +5723,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 all={prepush.cards}
                 bot={currentKwant.name}
                 live={prepush.live}
-                onRetry={prepushRetry}
                 onOverride={prepushOverride}
                 onSendAgain={(text) => handleSendMessage(text, [], { quiet: true }).then((r) => r === true, () => false)}
                 approvals={approvalsHere}

@@ -503,28 +503,28 @@ export const markHandledHint = (bot: string, push = false): string => `Hides thi
  */
 export const stripOwnsRetry = (asks: readonly AwayItem[]): boolean => asks.some((a) => askAction(a) === 'run_again');
 
-type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'>;
+type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'> & Partial<Pick<PrepushCard, 'fixing'>>;
 
 /**
- * Which two buttons the held card shows next to Push anyway…, from its phase (Mira's B3 check, fix 3): P7 and a failed
- * P4 have "Run the checks again", a blocked P4 has "Ask <bot> to try again". P3 shows only Push anyway…, so the hint
- * names no buttons there.
+ * What the held card is doing, from its phase. prepush-bots-fix (Oleks, Dec 14): the card has no "try again" or "run the
+ * checks again" any more. `fixing`: the bot owns it (P3, or P7 while kwant re-runs a check); `stuck`: kwant handed it
+ * to the person (P4). The hint never asks the person to push anyway or to have the bot try again.
  */
-export type HoldChoices = 'recheck' | 'ask_bot' | null;
+export type HoldChoices = 'fixing' | 'stuck' | null;
 export const holdChoices = (c: HoldCard): HoldChoices => {
   const p = phaseOf(c as PrepushCard);
-  if (p === 'P7') return 'recheck';
-  if (p === 'P4') return c.status === 'failed' ? 'recheck' : 'ask_bot';
+  if (p === 'P4') return 'stuck';
+  if (p === 'P3' || p === 'P7') return 'fixing';
   return null;
 };
 
-/** The strip's hint for a held push: names only buttons its card really shows. */
+/** The strip's hint for a held push: says what is happening, never names a button the person has to press. */
 export const holdHint = (choices: HoldChoices, bot: string): string =>
-  choices === 'recheck'
-    ? 'Choose on its check card: run the checks again, or push anyway.'
-    : choices === 'ask_bot'
-      ? `Choose on its check card: ask ${bot.trim() || 'the bot'} to try again, or push anyway.`
-      : 'Choose on its check card.';
+  choices === 'fixing'
+    ? `${bot.trim() || 'The bot'} is fixing it, and the checks run again by themselves. Nothing to do here.`
+    : choices === 'stuck'
+      ? 'The bots couldn’t clear it. Its check card says what is stuck.'
+      : 'See it on its check card.';
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -559,9 +559,21 @@ export function prepushHoldFor(item: Pick<AwayItem, 'kind' | 'kwant_id' | 'title
 /** The one ask on the strip is a held push: its card's buttons can stand in for the strip (fix 1). */
 export const onlyHeldPush = (asks: Pick<AwayItem, 'prepush_hold'>[]): string | null => (asks.length === 1 ? asks[0].prepush_hold?.card ?? null : null);
 
-/** The asks with their held pre-push card marked; the same objects when none is about one. */
-export const markHolds = (asks: AwayItem[], cards: readonly HoldCard[]): AwayItem[] =>
-  asks.map((a) => {
+/**
+ * The asks with their held pre-push card marked; the same objects when none is about one.
+ * prepush-bots-fix: an ask about a card the server says the bot still owns (`fixing: true`) is dropped. The bot is
+ * fixing it and kwant resumes it by itself, so it is not the person's to handle: no strip row, no Needs you.
+ */
+export const markHolds = (asks: AwayItem[], cards: readonly HoldCard[]): AwayItem[] => {
+  let dropped = false;
+  const out: AwayItem[] = [];
+  for (const a of asks) {
     const hold = prepushHoldFor(a, cards);
-    return hold ? { ...a, prepush_hold: hold } : a;
-  });
+    if (hold && cards.find((c) => c.id === hold.card)?.fixing === true) {
+      dropped = true;
+      continue;
+    }
+    out.push(hold ? { ...a, prepush_hold: hold } : a);
+  }
+  return dropped || out.some((a, i) => a !== asks[i]) ? out : asks;
+};
