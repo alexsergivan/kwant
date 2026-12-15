@@ -1247,6 +1247,9 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
         Some((s, t)) => (Some(s), t),
         None => (None, name),
     };
+    if server == Some(crate::mcp::SCREEN_SERVER_NAME) {
+        return (screen_title(tool, args), None);
+    }
     let lower = tool.to_ascii_lowercase();
     let path = arg(args, &["file_path", "path", "filePath", "notebook_path", "target_file"]);
     let url = arg(args, &["url", "href", "uri"]);
@@ -1284,6 +1287,25 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
             (shown, home_target(tool, args).or_else(|| url.map(str::to_string)))
         }
     }
+}
+
+/// A step of the Mac's screen control. Never what is typed: it can be a password.
+fn screen_title(tool: &str, args: &Value) -> String {
+    let title = match tool {
+        "click" | "double_click" | "right_click" => "Clicking",
+        "type_text" | "set_value" => "Typing",
+        "press_key" | "hotkey" => "Pressing keys",
+        "scroll" => "Scrolling",
+        "drag" => "Dragging",
+        "invoke_menu" => "Using a menu",
+        "set_window_frame" => "Moving a window",
+        "launch_app" => match arg(args, &["name"]) {
+            Some(app) => return format!("Opening {}", cut(app, 40)),
+            None => "Opening an app",
+        },
+        _ => "Looking at the screen",
+    };
+    title.to_string()
 }
 
 /// 26f: what a Home Assistant intent tool (`intent__Hass*`, or `homeassistant__*` other than
@@ -1698,6 +1720,13 @@ mod tests {
         assert!(detail.ends_with('…'));
         let s = log.observe(&pending("2", "Read", json!({"file_path": unix})));
         assert_eq!(s[0].detail.as_deref(), Some(unix));
+    }
+
+    #[test]
+    fn a_screen_steps_title_never_says_what_is_typed() {
+        let t = summarize("mcp__kwnt_screen__type_text", &json!({"text": "hunter2", "pid": 1}));
+        assert_eq!(t, ("Typing".to_string(), None));
+        assert_eq!(summarize("mcp__kwnt_screen__launch_app", &json!({"name": "Notes"})).0, "Opening Notes");
     }
 
     #[test]

@@ -69,7 +69,8 @@ pub fn kind(tool: &str) -> Option<Kind> {
     }
 }
 
-/// The arguments a bot may give `tool`, of those the pinned helper takes. Empty: none.
+/// The arguments a bot may give `tool`, of those the pinned helper takes. Empty: none. A click has no
+/// `modifier`: the helper takes one only in the foreground, which kwant doesn't offer.
 pub fn args_of(tool: &str) -> &'static [&'static str] {
     match tool {
         "list_windows" => &["pid", "app", "on_screen_only"],
@@ -78,10 +79,10 @@ pub fn args_of(tool: &str) -> &'static [&'static str] {
         "verify_state" => &["pid", "window_id", "expect", "timeout_ms", "stable_samples", "include_screenshot"],
         "launch_app" => &["bundle_id", "name", "urls"],
         "click" => &[
-            "pid", "window_id", "element_token", "capture_id", "x", "y", "action", "button", "count", "modifier", "from_zoom",
+            "pid", "window_id", "element_token", "capture_id", "x", "y", "action", "button", "count", "from_zoom",
         ],
         "double_click" => &["pid", "window_id", "element_token", "x", "y"],
-        "right_click" => &["pid", "window_id", "element_token", "x", "y", "modifier"],
+        "right_click" => &["pid", "window_id", "element_token", "x", "y"],
         "type_text" => &["pid", "window_id", "element_token", "x", "y", "text", "literal", "delay_ms"],
         "press_key" => &["pid", "window_id", "element_token", "x", "y", "key", "modifiers"],
         "hotkey" => &["pid", "window_id", "element_token", "x", "y", "keys"],
@@ -340,8 +341,7 @@ pub enum Decision {
 }
 
 /// This session's "Always allow in <App>": bot id → app key → the app's name. In memory only (one per
-/// kwant run,
-/// in `AppState`), so quitting kwant forgets them all.
+/// kwant run, in `AppState`), so quitting kwant forgets them all.
 #[derive(Default)]
 pub struct Grants(Mutex<HashMap<String, BTreeMap<String, String>>>);
 

@@ -366,6 +366,7 @@ fn exempt(path: &str) -> bool {
         || path.starts_with("/api/mcp/permission/")
         || path.starts_with("/api/mcp/gateway")
         || path == "/api/mcp/self"
+        || path == "/api/mcp/screen"
         // Connected coding agents: the handler checks its own `kag_` bearer on every call
         || path == super::agents_connect::ENDPOINT
         // cb2a: another app starting a routine; the handler checks the routine's own secret
@@ -1098,7 +1099,7 @@ mod tests {
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
         // screen-control S3a: every screen route, any method, and one bot's screen switch
-        for path in ["/api/screen", "/api/screen/", "/api/screen/check", "/api/screen/open-settings", "/api/kwants/k1/screen"] {
+        for path in ["/api/screen", "/api/screen/", "/api/screen/check", "/api/screen/open-settings", "/api/screen/stop", "/api/kwants/k1/screen"] {
             for m in [&get, &post, &put, &del] {
                 assert!(person_only(m, path), "{m} {path}");
             }

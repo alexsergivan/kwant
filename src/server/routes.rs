@@ -3838,7 +3838,7 @@ async fn run_kwant_turn_inner(
         if with_tools && !opts.fresh_eyes && super::tool_notes::wants(opts.purpose.as_deref()) {
             let servers: Vec<String> = mcp_ctx
                 .as_ref()
-                .map(|c| c.servers.iter().filter(|s| s.name != crate::mcp::SELF_SERVER_NAME).map(|s| s.name.clone()).collect())
+                .map(|c| c.servers.iter().filter(|s| !crate::mcp::is_own_server(&s.name)).map(|s| s.name.clone()).collect())
                 .unwrap_or_default();
             lessons.push_str(&super::tool_notes::for_turn(state, &target_kwant.id, &servers).await);
         }

@@ -877,6 +877,19 @@ impl McpClient {
             }
         }
     }
+
+    /// [`shutdown`](Self::shutdown) without the wait: a stdio server is killed where it stands,
+    /// for a Stop that has to end what it is doing now.
+    pub async fn kill(&mut self) {
+        if let Transport::Stdio(conn) = &mut self.transport {
+            conn.live.store(false, Ordering::SeqCst);
+            let transport = conn.current();
+            if let Some(child) = transport.child.lock().await.as_mut() {
+                let _ = child.start_kill();
+            }
+        }
+        self.shutdown().await;
+    }
 }
 
 impl StdioTransport {

@@ -65,6 +65,7 @@ pub mod glance;
 pub mod computer;
 /// screen-control S3a: screen control's settings (person-only)
 pub mod screen;
+pub mod screen_tools;
 pub mod mcp_directory;
 pub mod mcp_suggest;
 pub mod idea_drop;
@@ -241,6 +242,8 @@ pub struct AppState {
     pub ready: Arc<ready::ReadyCache>,
     /// screen-control S3a: the screen helper's download and what macOS granted kwant
     pub screen: Arc<crate::screen::Screen>,
+    /// screen-control S3b: the turns that may use the screen and this session's "Always allow in <App>".
+    pub screen_turns: Arc<screen_tools::ScreenTurns>,
 }
 
 impl AppState {
@@ -312,6 +315,7 @@ impl AppState {
             moves: Arc::default(),
             ready: Arc::default(),
             screen: Arc::new(crate::screen::Screen::system(&config_data_dir)),
+            screen_turns: Default::default(),
         }
     }
 
@@ -474,6 +478,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/screen", get(screen::get_screen).post(screen::post_screen))
         .route("/api/screen/check", post(screen::check))
         .route("/api/screen/open-settings", post(screen::open_settings))
+        .route("/api/screen/stop", post(screen::stop))
         .route("/api/settings", get(routes::get_settings).post(routes::save_settings))
         .route("/api/settings/computer", get(computer::get_computer).put(computer::put_computer))
         .route("/api/isolated-folders", get(isolated_folders_routes::list))
@@ -597,6 +602,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/mcp/gateway", post(mcp_runtime::gateway_endpoint))
         .route("/api/mcp/gateway/grok", post(mcp_runtime::gateway_grok_endpoint))
         .route("/api/mcp/self", post(continuity::self_endpoint))
+        .route("/api/mcp/screen", post(screen_tools::endpoint))
         // 0.7.4: connected coding agents (the endpoint checks its own `kag_` token)
         .route(agents_connect::ENDPOINT, post(agents_connect::endpoint))
         .route("/api/agent-connections", get(agents_connect::list_connections).post(agents_connect::create_connection))
