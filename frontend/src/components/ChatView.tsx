@@ -3846,7 +3846,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {showHome && home?.channel && (
           // #1805 / D2: a channel opens on its own home (its bots, what it's for, two starters), never a blank stream
           <div className="flex min-h-full items-center justify-center">
-            <ChannelHome channel={home.channel} onPick={handlePromptSuggestion} canRun={canRun} />
+            {/* bothome-starters-after-move (Mira, away-p1b-move-ui/design-check.md:242): a moved space has no message box to fill, so no starters */}
+            <ChannelHome channel={home.channel} onPick={handlePromptSuggestion} canRun={canRun} starters={!movedComposer} />
           </div>
         )}
         {showHome && home && !home.channel && (
@@ -3855,7 +3856,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               home={home}
               spaceName={spaceName}
               team={home.kind === 'team' ? home.team?.members : activeKwants}
-              prompts={suggestions}
+              prompts={movedComposer ? [] : suggestions}
               answerLine={home.kind === 'team' ? teamAnswerLine(teamName) : undefined}
               canRun={canRun}
               onPick={handlePromptSuggestion}

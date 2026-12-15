@@ -120,16 +120,20 @@ async function main(): Promise<void> {
   } else if (remote !== undefined && kitOf(b) === 'made') {
     // pa12 P2: a made pocket's remote draws the spec's blocks with the host's buttons (the boot names the kit; no extra fetch).
     app = new (await import('./made/made')).MadeApp(root, { ...env, tg }, code, 'remote', remote || undefined);
-  } else if (remote !== undefined && (await kit(b)) === 'santa') {
-    // santa-public v2: a Secret Santa's host remote link is the organizer page, not the quiz remote.
-    const { SantaHost } = await import('./santa-remote/remote');
-    app = new SantaHost(root, { ...env, tg }, code, remote || undefined, 'token');
-  } else if (remote !== undefined) {
-    const { RemoteApp } = await import('./remote/remote');
-    app = new RemoteApp(root, { ...env, tg }, code, remote || undefined);
   } else {
+    // F4: the kit is asked once (with no boot, one `info` fetch), then the remote links and the kit pages follow from it.
     const k = await kit(b);
-    if (k === 'santa' && host !== undefined) {
+    if (remote !== undefined && k === 'santa') {
+      // santa-public v2: a Secret Santa's host remote link is the organizer page, not the quiz remote.
+      const { SantaHost } = await import('./santa-remote/remote');
+      app = new SantaHost(root, { ...env, tg }, code, remote || undefined, 'token');
+    } else if (k === 'wishlist') {
+      // F4: the wishlist's guest page, or with #host= (or a one-time #remote=) the owner's page; claim tokens live in this phone's storage.
+      app = (await import('./wishlist/wishlist')).wishlist(root, { ...env, store: store(), tg }, code, host, remote);
+    } else if (remote !== undefined) {
+      const { RemoteApp } = await import('./remote/remote');
+      app = new RemoteApp(root, { ...env, tg }, code, remote || undefined);
+    } else if (k === 'santa' && host !== undefined) {
       const { SantaHost } = await import('./santa-remote/remote');
       app = new SantaHost(root, { ...env, tg }, code, host || undefined);
     } else if (k === 'santa') {

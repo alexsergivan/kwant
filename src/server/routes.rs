@@ -515,6 +515,9 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     }
     state.broker.forget_kwant(&id).await;
     super::passwords::forget_deleted_owners(&state, &[&id]).await;
+    // pocket-orphan-bot: its open pocket apps end now (guests get the ended page), so none stays
+    // under Running now pointing at a bot that is gone
+    crate::pocket::end_orphans(&state).await;
     state.scheduler_wake.notify_one();
     // #1814: every open tab of the space drops it, and one with its chat open says it was deleted.
     // The space rides on the event: the bot can no longer be looked up to place it.
@@ -6139,8 +6142,10 @@ pub async fn retry_expired_approval(State(state): State<AppState>, Path(ticket_i
 /// is recorded as the card's `answered_via`). Same checks either way: the production floor, and
 /// only a card still waiting (or one kwant kept over a restart) can be answered.
 ///
-/// `without_backup` is the person's "Allow without a backup" (22f): only the app's route, which is
-/// person-only, ever passes `true`; see [`super::dev::floor::allow_check`] for which cards take it.
+/// `without_backup` is the person's "Allow without a backup": only the app's route, which is
+/// person-only, ever passes `true`; every production floor card takes it (0.12.14, see
+/// [`super::dev::floor::allow_check`]). So does a floor card's Always allow (`always_allow`), which
+/// saves that card's floor grant (this bot, this space, this kind of step).
 ///
 /// `reason` is the person's reason on a Deny (29o, the app's route only): the waiting call
 /// hears it; a late answer drops it.
@@ -6158,9 +6163,10 @@ pub(crate) async fn resolve_approval_inner(
         ApprovalDecision::Deny => "denied",
     };
 
-    // The production floor (plan §3.5): Allow on a step that needs a backup is refused here,
-    // not only greyed out on the card, until the space has an ok backup at most 10 minutes old
-    // (or the person allows a guessed migration without one, 22f)
+    // The production floor (plan §3.5): a plain Allow on a step that suggests a backup is refused
+    // here while the space has no ok backup at most 10 minutes old, so going without one is the
+    // person's explicit "Allow without a backup", which every floor card offers and which is
+    // recorded (0.12.14)
     let mut skipped_backup: Option<serde_json::Value> = None;
     if decision != ApprovalDecision::Deny {
         let details = state
@@ -8577,9 +8583,25 @@ pub async fn execute_tool(
         if let Some(why) = super::dev::prepush::use_up(state, &pass).await {
             return Err(crate::tools::ToolError::Execution(why));
         }
-        let mut args = args.clone();
-        args["command"] = serde_json::Value::String(command);
-        let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+        // git-push-connection: kwant sends the checked commit with the bot's GitHub connection
+        let sent = match &pass.push {
+            Some(push) => super::dev::connected_push::send(state, team_id.unwrap_or("default"), push).await,
+            None => None,
+        };
+        let mut out = match sent {
+            Some(sent) => serde_json::json!({
+                "command": command,
+                "stdout": if sent.ok { format!("{}\n", sent.text) } else { String::new() },
+                "stderr": if sent.ok { String::new() } else { format!("{}\n", sent.text) },
+                "exit_code": if sent.ok { 0 } else { 1 },
+                "success": sent.ok,
+            }),
+            None => {
+                let mut args = args.clone();
+                args["command"] = serde_json::Value::String(command);
+                crate::tools::shell::execute_shell(&workspace, &args).await?
+            }
+        };
         // 0.11: the push went with design findings on its card: the bot hears about them once
         if let Some(note) = pass.note.as_ref().filter(|_| out["success"] == serde_json::json!(true)).and_then(super::dev::prepush::deliver_note) {
             out["kwant_note"] = serde_json::Value::String(note);

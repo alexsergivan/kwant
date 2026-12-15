@@ -95,6 +95,9 @@ import { JAR_DROPPED, JAR_SEND_FAILED, ideaSendOutcome, useJarWobble, wobbleJar 
 import { Hand, HelpCircle, ListChecks, Loader2, MessageSquare, MoreHorizontal, PanelLeft, Pin, Search, Users } from 'lucide-react';
 import { NewMenu } from './components/NewMenu';
 import { PhoneMore, PhonePinned } from './components/PhoneTabs';
+import { TodayPage } from './components/life/TodayPage';
+import { lifeEventOf, lifeStore, useLifeOn } from './life/lifeStore';
+import { lifeApi } from './life/settings';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction, grantOf } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
@@ -320,7 +323,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 
 // new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
 type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -844,6 +847,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Dev mode (0.7): the open space's state, read by the switch, the hats and the grid.
   useEffect(() => devStore.setCurrent(space.id), [space.id]);
   const devOn = useDevModeOn(space.id);
+  // kwant Life (F1): Today shows only while Life is on in this space. Until the S2 switch exists it reads off.
+  const lifeOn = useLifeOn(space.id);
   // Dev mode visibility: the "this space has code" suggestion in #general reads the same cached state.
   const devState = useDevMode(space.id);
   useEffect(() => ensureDevState(space.id), [space.id]);
@@ -2065,6 +2070,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             if (event.data?.dispute?.id) emitMission({ type: 'fact_dispute', data: { dispute: event.data.dispute } });
             break;
           // Dev mode (0.7): the switch, tiles, hats and grid follow `dev_mode`; the desk refetches on `dev_card`.
+          // kwant Life (F1, spec §5.3): a Moment changed or the switch flipped; Today refetches in place.
+          case 'life':
+          case 'Life': {
+            const e = lifeEventOf(event.data);
+            if (e) lifeStore.event(e);
+            break;
+          }
           case 'dev_mode':
           case 'DevMode': {
             const d = event.data ?? {};
@@ -2728,19 +2740,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const res = await fetch(`/api/approvals/${ticketId}/resolve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // 22f: the person's own "Allow without a backup" on a deploy kwant only guessed changes the database.
+        // The person's own "Allow without a backup" (any floor card since 0.12.14), or Always allow without one.
         // 29p: a Deny with words from "Say why" carries them as `reason`.
         body: JSON.stringify(resolveBody(decision, opts)),
       });
-      // Production floor (Dev mode): Allow without a fresh backup is refused and the card stays waiting.
+      // Production floor (Dev mode): a plain Allow with no fresh backup is sent back, so skipping one is always the
+      // person's explicit "Allow without a backup". The card stays waiting with that button on it.
       if (res.status === 409) {
         const body = await res.clone().json().catch(() => null);
         if (body && typeof body === 'object' && (body as { status?: unknown }).status === 'needs_backup') {
           haptic('warning');
-          const b = body as { code?: unknown; error?: unknown };
-          // 22f: `without_backup` refused (a destructive step, a known database change, or a card from before 22f).
-          if (b.code === 'backup_required' && typeof b.error === 'string' && b.error) pushToast('Needs a fresh backup', b.error, 'warn', 'backup-required');
-          else pushToast('Needs a fresh backup', 'This step needs a backup from the last 10 minutes. Take one on the card, then Allow.', 'warn', 'backup-required');
+          pushToast('No fresh backup', 'A backup is suggested, not required. On the card, back up first or press Allow without a backup.', 'warn', 'backup-required');
           return;
         }
       }
@@ -5385,6 +5395,15 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         showPage('board');
         playSfx('click');
       }}
+      todayActive={page === 'today'}
+      onOpenToday={
+        lifeOn
+          ? () => {
+              showPage('today');
+              playSfx('click');
+            }
+          : undefined
+      }
       pocketAppsActive={page === 'pocket'}
       routinesActive={page === 'routines' && !spaceSettingsTab}
       onOpenPocketApps={() => {
@@ -5931,7 +5950,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       : { kind: 'settings', scope: 'space', tab: spaceSettingsTab }
     : page === 'inbox'
       ? { kind: 'inbox', tab: inboxTab }
-      : page === 'chat'
+      : page === 'chat' || page === 'today' // kwant Life F1: Today has no address until Life ships.
         ? null
         : { kind: page };
   const viewKey = currentView ? viewSegment(currentView) : '';
@@ -5989,6 +6008,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
     />
   );
+  const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings(lifeApi.ready ? 'life' : 'general')} />;
   const routinesPage = (
     <RoutinesPage
       key={space.id}
@@ -6006,7 +6026,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenRunCard={openRunCard}
     />
   );
-  const mainPane = needsSetup ? setupChecklist : page === 'routines' ? routinesPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'routines' ? routinesPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
@@ -6078,6 +6098,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenDevDesk={() => showPage('dev')}
       devTeams={devTeamRefs(teams, kwants)}
       onOpenPocketApps={() => showPage('pocket')}
+      onOpenToday={lifeOn ? () => showPage('today') : undefined}
       onOpenRoutines={() => {
         setRoutineFocus(null);
         openSpaceSettings('routines');

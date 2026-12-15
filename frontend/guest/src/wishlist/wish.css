@@ -1,0 +1,143 @@
+/* F4: the wishlist guest and owner pages (Mira's design/08-guest-*, life.css .wish). Every colour is a --kw-* token or
+   the retinted zinc/sky scale: no hex outside the light token block. Scoped under .wsh so other kits are untouched.
+   The pocket CSP allows no style attribute: sizes are classes. */
+
+/* ---- light theme (the first guest page with one): Lantern light from frontend/src/styles/look.json, mirrored like
+   guest.css's dark block and checked by tests/wishlistGuest.test.mjs. The ramps are inverted in light, so the same
+   var(--zinc-50) is ink on a light page. ---- */
+@media (prefers-color-scheme: light) {
+  body.kw-wish {
+    --kw-surface-rail: #f3f1f9;
+    --kw-surface-side: #f3f1f9;
+    --kw-surface-main: #ffffff;
+    --kw-surface-raised: #f8f7fc;
+    --kw-surface-overlay: #ffffff;
+    --kw-hairline: rgba(30,24,64,0.09);
+    --kw-hairline-strong: rgba(30,24,64,0.16);
+    --kw-ok: #1b7a4c;
+    --kw-warn: #985000;
+    --kw-bad: #c22f4b;
+    --kw-info: #5340c9;
+    --zinc-50: #0f0c24;
+    --zinc-100: #1c1838;
+    --zinc-200: #3a3460;
+    --zinc-300: #4a4472;
+    --zinc-400: #5f5886;
+    --zinc-500: #6b6494;
+    --zinc-600: #857eab;
+    --zinc-700: #c8c3e0;
+    --zinc-800: #e4e1f1;
+    --sky-200: #3a2ca6;
+    --sky-300: #4a38bd;
+    --sky-400: #5340c9;
+    --sky-500: #6a55dc;
+    --sky-600: #5b44d4;
+    --sky-700: #4d37c0;
+    --sky-800: #d3ccff;
+    --sky-950: #eeeaff;
+    color-scheme: light;
+  }
+}
+
+.wsh ul { list-style: none; margin: 0; padding: 0; }
+.wsh h1, .wsh h2, .wsh h3 { margin: 0; }
+.wl-mid h1 { font-size: 26px; line-height: 32px; }
+
+/* ---- the bot with its heart ---- */
+.wb { position: relative; display: inline-flex; flex-shrink: 0; }
+.wb .qm { border-radius: 18px; }
+.wb-heart { position: absolute; width: 40%; height: auto; right: -22%; top: -14%; }
+.wb48 .wb-heart { right: -18%; }
+
+/* ---- guest header (08-guest) ---- */
+.wl-head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 22px 16px 4px; min-width: 0; }
+.wl-from { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--zinc-300); }
+.wl-lock { color: var(--kw-ok); }
+.wl-head h1 { font-size: 30px; line-height: 36px; letter-spacing: -0.02em; overflow-wrap: break-word; margin-top: 6px; }
+.wl-sub { color: var(--zinc-300); max-width: 34ch; }
+.wl-until { color: var(--zinc-400); }
+.wl-body { gap: 12px; }
+
+.wl-secret { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border-radius: 18px; background: var(--sky-950); color: var(--zinc-100); font-size: 15px; line-height: 22px; }
+.wl-secret .wl-eye { margin-top: 3px; color: var(--sky-200); }
+.wl-note { padding: 10px 14px; border-radius: 14px; background: var(--kw-surface-raised); border: 1px solid var(--kw-hairline); color: var(--zinc-200); font-size: 14px; line-height: 20px; }
+.wl-err { padding: 10px 14px; border-radius: 14px; border: 1px solid var(--kw-bad); color: var(--kw-bad); font-size: 14px; line-height: 20px; outline: none; }
+.wl-err:focus-visible { outline: 3px solid var(--sky-300); outline-offset: 2px; }
+.wl-gone li { padding: 10px 14px; border-radius: 14px; border: 1px dashed var(--kw-hairline-strong); color: var(--zinc-300); font-size: 14px; line-height: 20px; }
+
+/* ---- wish rows ---- */
+.wl-items { display: flex; flex-direction: column; gap: 10px; }
+.wl-item { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; padding: 12px; border-radius: 20px; background: var(--kw-surface-main); border: 1px solid var(--kw-hairline-strong); min-width: 0; }
+.wl-item.mine { border: 2px solid var(--kw-ok); padding: 11px; }
+.wl-item.edit { display: block; }
+.wl-item > .wl-err { grid-column: 1 / -1; }
+.wl-tile { width: 56px; height: 56px; border-radius: 14px; background: var(--kw-surface-raised); border: 1px solid var(--kw-hairline); display: grid; place-items: center; color: var(--sky-200); }
+.wl-tile .wl-gift { width: 26px; height: 26px; }
+.wl-item.taken .wl-tile { opacity: 0.5; }
+.wl-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wsh .wl-title { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--zinc-50); overflow-wrap: break-word; }
+.wsh .wl-item.taken .wl-title { color: var(--zinc-300); }
+.wl-price, .wl-sub2 { font-size: 14px; line-height: 20px; color: var(--zinc-300); overflow-wrap: break-word; }
+.wl-item.taken .wl-price { color: var(--zinc-400); }
+.wl-link { font-size: 14px; line-height: 20px; color: var(--sky-200); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; align-self: flex-start; padding: 12px 0; margin: -12px 0; }
+.wl-link.plain { color: var(--zinc-400); text-decoration: none; }
+.wl-gnote { font-size: 13px; line-height: 18px; color: var(--zinc-400); overflow-wrap: break-word; }
+.wl-act { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.wl-mine { display: inline-flex; align-items: center; gap: 6px; color: var(--kw-ok); font-size: 15px; font-weight: 600; text-align: right; }
+.wl-taken { display: inline-flex; align-items: center; gap: 6px; color: var(--zinc-300); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.wl-btn { min-height: 44px; padding: 0 16px; border-radius: 14px; background: transparent; border: 1.5px solid var(--kw-hairline-strong); color: var(--zinc-50); font-size: 16px; font-weight: 700; white-space: nowrap; }
+.wl-btn:hover:not(:disabled) { background: var(--kw-surface-raised); }
+.wl-btn:disabled { opacity: 0.5; }
+.wl-btn.ghost { font-weight: 600; font-size: 15px; color: var(--zinc-200); }
+.wl-btn.bad { border-color: var(--kw-bad); color: var(--kw-bad); white-space: normal; text-align: left; }
+.wl-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px 12px; color: var(--zinc-300); text-align: center; }
+
+/* ---- claim sheet ---- */
+.wl-layer { position: fixed; inset: 0; z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+.wl-scrim { position: absolute; inset: 0; background: color-mix(in srgb, var(--kw-surface-rail) 70%, transparent); }
+.wl-sheet { position: relative; width: 100%; max-width: 480px; max-height: 92dvh; overflow-y: auto; background: var(--kw-surface-overlay); border: 1px solid var(--kw-hairline-strong); border-bottom: 0; border-radius: 24px 24px 0 0; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; animation: wl-up 0.14s var(--kw-ease); }
+.wl-grab { width: 40px; height: 4px; border-radius: 4px; background: var(--kw-hairline-strong); margin: 0 auto 6px; }
+.wl-kick { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--zinc-300); margin-bottom: -8px; }
+.wl-sheet h2 { font-size: 22px; line-height: 28px; overflow-wrap: break-word; }
+.wl-sheet .lbl { margin: 6px 0 0; }
+.wsh .wl-yes { background: var(--sky-400); color: var(--kw-surface-rail); border: 0; box-shadow: none; min-height: 52px; margin-top: 6px; }
+.wsh .wl-no { border: 0; }
+@keyframes wl-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---- owner page ---- */
+.wl-hhead { display: flex; gap: 14px; align-items: center; padding: 20px 16px 4px; min-width: 0; }
+.wl-hhead > div { min-width: 0; }
+.wl-hhead h1 { font-size: 24px; line-height: 30px; overflow-wrap: anywhere; }
+.wl-k { font-size: 13px; font-weight: 600; color: var(--zinc-300); }
+.wl-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 20px; background: var(--kw-surface-main); border: 1px solid var(--kw-hairline-strong); min-width: 0; }
+.wl-card h2 { font-size: 19px; line-height: 25px; }
+.wl-card .wl-item { background: var(--kw-surface-raised); grid-template-columns: 56px minmax(0, 1fr); }
+.wl-card .wl-acts { grid-column: 2; display: flex; flex-wrap: wrap; gap: 8px; }
+.wl-url { font-size: 15px; font-weight: 600; color: var(--sky-200); overflow-wrap: anywhere; padding: 10px 12px; border-radius: 12px; background: var(--kw-surface-raised); border: 1px solid var(--kw-hairline); }
+.wl-row { display: flex; gap: 10px; }
+.wl-row > * { flex: 1; min-width: 0; }
+.wl-flag { font-size: 13px; color: var(--zinc-400); }
+.wl-flag.on { color: var(--kw-ok); font-weight: 600; }
+.wl-fh { font-size: 17px; line-height: 24px; font-weight: 700; color: var(--zinc-50); }
+.wl-form { display: flex; flex-direction: column; gap: 10px; }
+.wl-field .lbl { margin-bottom: 6px; }
+.wl-field .small { margin-top: 4px; }
+.wsh .wl-form textarea.input { height: auto; min-height: 72px; padding: 12px 16px; font-size: 16px; resize: vertical; }
+.wsh .wl-add { margin-top: 4px; }
+.wl-end { display: flex; justify-content: center; padding: 4px 0 8px; }
+.wsh .wl-bad { background: transparent; border-color: var(--kw-bad); color: var(--kw-bad); box-shadow: none; }
+
+/* Wider guest column on desktop, this kit only (the other pocket pages keep 480). */
+@media (min-width: 720px) {
+  .g.wsh:not(.wl-host) { max-width: 600px; }
+}
+@media (max-width: 420px) {
+  .wl-item { gap: 4px 12px; }
+  /* On a phone the status (and Undo) gets its own row under the text, so the title keeps its width. */
+  .wl-item.taken .wl-act, .wl-item.mine .wl-act, .wl-item.taken > .wl-taken { grid-column: 2 / -1; }
+  .wl-item.taken .wl-act, .wl-item.mine .wl-act { flex-direction: row; align-items: center; justify-content: space-between; }
+  .wl-head h1 { font-size: 26px; line-height: 32px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wl-sheet { animation: none; }
+}

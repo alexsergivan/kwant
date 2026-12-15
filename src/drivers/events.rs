@@ -421,6 +421,17 @@ pub enum RuntimeEvent {
     /// Dev mode was turned on or off in a space.
     #[serde(rename = "dev_mode", alias = "DevMode")]
     DevMode { space_id: String, on: bool },
+    /// kwant Life changed in a space (spec autonomy/kwant-life/spec.md §5.3, §9). `on` is set only
+    /// when the switch itself flipped (or "Forget my Life data" turned it off), and then
+    /// `moment_id` and `state` are null; otherwise a Moment moved to `state`: refetch Today.
+    #[serde(rename = "life", alias = "Life")]
+    Life {
+        space_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+        moment_id: Option<String>,
+        state: Option<String>,
+    },
     /// A Jira ticket picked up by Dev mode changed state (jira-tickets J4–J14); refetch
     /// `GET /api/spaces/:id/dev/tickets/:key`. Carries no ticket text, only its key.
     #[serde(rename = "dev_ticket", alias = "DevTicket")]
