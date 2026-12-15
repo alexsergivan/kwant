@@ -7,6 +7,7 @@ import React, { useId, useRef, useState } from 'react';
 import { CarFront, Check, Clock, MapPinOff, Pencil, SquareParking } from 'lucide-react';
 import { lifeApi, LifeError } from '../../life/prepCard';
 import type { ParkedBody, PrepCard } from '../../life/prepTypes';
+import { PICKER, PICKER_EMPTY } from './PrepCard';
 
 /** Over this many metres off, the phone's location is too rough to walk back to (spec §13.3). */
 export const ROUGH_M = 500;
@@ -50,7 +51,7 @@ export const ParkedBar: React.FC<{ onSaved?: (card: PrepCard | null) => void; on
   const titleId = useId();
   const announce = (t: string) => (onAnnounce ? onAnnounce(t) : setSay(t));
 
-  const post = (body: ParkedBody, then: (c: PrepCard | null) => void) => {
+  const post = (body: ParkedBody, then: (c: PrepCard | null) => void, failed?: () => void) => {
     setBusy(true);
     setError('');
     lifeApi
@@ -61,6 +62,7 @@ export const ParkedBar: React.FC<{ onSaved?: (card: PrepCard | null) => void; on
       })
       .catch((e) => {
         setBusy(false);
+        failed?.();
         setError(e instanceof LifeError && e.message ? e.message : 'That didn’t save. Try again.');
       });
   };
@@ -71,18 +73,29 @@ export const ParkedBar: React.FC<{ onSaved?: (card: PrepCard | null) => void; on
     setPhase({ at: 'locating' });
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        const acc = Math.round(pos.coords.accuracy);
-        if (!(acc <= ROUGH_M)) {
+        // A missing, negative or non-number accuracy is never sent as a pin (Rigel D5): it counts as too rough.
+        const raw = pos.coords.accuracy;
+        const acc = Math.round(raw);
+        if (!(typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && acc <= ROUGH_M)) {
           setPhase({ at: 'rough' });
           announce('Location too rough. Add a note so you can find it.');
           return;
         }
         const pin = { lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy_m: acc };
-        post(pin, () => {
-          const time = hhmm(new Date());
-          setPhase({ at: 'saved', time, pin });
-          announce(`Saved where you parked, ${time}`);
-        });
+        post(
+          pin,
+          () => {
+            const time = hhmm(new Date());
+            setPhase({ at: 'saved', time, pin });
+            announce(`Saved where you parked, ${time}`);
+          },
+          // Rigel D1: a failed save puts the bar back to a working I parked here, with the error line under it.
+          () => {
+            asked.current = false;
+            setPhase({ at: 'idle' });
+            announce('That didn’t save. Tap I parked here to try again.');
+          },
+        );
       },
       () => {
         setPhase({ at: 'nogeo', why: 'failed' });
@@ -94,7 +107,8 @@ export const ParkedBar: React.FC<{ onSaved?: (card: PrepCard | null) => void; on
 
   const save = () => {
     const body: ParkedBody = phase.at === 'saved' ? { ...phase.pin } : {};
-    const n = note.trim().slice(0, NOTE_MAX);
+    // Cut by code point, never through an emoji (Rigel D3).
+    const n = Array.from(note.trim()).slice(0, NOTE_MAX).join('');
     if (n) body.note = n;
     const t = ticket ? ticketIso(ticket, new Date()) : undefined;
     if (t) body.ticket_until = t;
@@ -137,8 +151,10 @@ export const ParkedBar: React.FC<{ onSaved?: (card: PrepCard | null) => void; on
   const noGeo = phase.at === 'nogeo';
   const head =
     phase.at === 'saved' ? (
-      <div className="flex items-start gap-2">
-        <Check size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-ok" />
+      <div className="flex items-start gap-3">
+        <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-[var(--kw-r-md)] bg-ok-soft text-ok">
+          <Check size={20} />
+        </span>
         <div className="min-w-0">
           <h3 id={titleId} className="text-ui font-semibold text-ink">
             Saved where you parked, {phase.time}
@@ -190,10 +206,16 @@ export const ParkedBar: React.FC<{ onSaved?: (card: PrepCard | null) => void; on
             className={input}
           />
         </label>
-        <label className={field}>
+        <label className={`relative ${field}`}>
           <Clock size={16} aria-hidden="true" className="shrink-0 text-muted" />
-          <span className="shrink-0 text-ui text-muted">Ticket until (optional)</span>
-          <input type="time" value={ticket} onChange={(e) => setTicket(e.target.value)} aria-label="Ticket until (optional)" className={input} />
+          <span aria-hidden="true" className="shrink-0 text-ui text-muted">Ticket until (optional)</span>
+          <input
+            type="time"
+            value={ticket}
+            onChange={(e) => setTicket(e.target.value)}
+            aria-label="Ticket until (optional)"
+            className={`${input.replace(' text-ink ', ' ')} ${PICKER} ${ticket ? 'text-ink' : `text-muted ${PICKER_EMPTY}`}`}
+          />
         </label>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">

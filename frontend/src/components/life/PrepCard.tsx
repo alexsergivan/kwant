@@ -112,6 +112,14 @@ const PILL: Record<string, string> = {
   ready: 'kw-chip kw-chip-accent',
 };
 
+/** Mira F5 fix 2/3: the native date/time picker indicator stretched invisibly over the whole field, so there is one
+ *  icon (ours, on the left) and a tap anywhere opens the picker. The label around the input carries `relative`. */
+export const PICKER =
+  '[&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0';
+/** While a date/time field is empty and not focused, its native "mm/dd/yyyy" / "--:--" hides behind our muted label;
+ *  on focus the segments show again, so typing by keyboard is never blind. */
+export const PICKER_EMPTY = '[&:not(:focus)::-webkit-datetime-edit]:opacity-0';
+
 const UNDO_MS = 10_000;
 
 export interface PrepCardProps {
@@ -139,17 +147,20 @@ const Tile: React.FC<{ card: Card; icon?: Icon; tone?: string }> = ({ card, icon
   );
 };
 
+/** "…10 December. Why am I seeing this?", with one full stop even when the quote already ends in one. */
+export const whyAria = (lead: string): string => `${String(lead ?? '').trim().replace(/[.\u3002]+$/, '')}. Why am I seeing this?`;
+
 const SourceChip: React.FC<{ card: Card; onOpen: () => void }> = ({ card, onOpen }) => {
   const chips = (card.why.chips ?? []).filter((c) => c && typeof c.label === 'string' && c.label.trim());
   if (chips.length)
     return (
       <div className="flex flex-wrap items-start gap-x-1.5">
         {chips.map((c, i) => (
-          <OneChip key={i} label={c.label} aria={`${c.label}: ${c.quote}. Why am I seeing this?`} onOpen={onOpen} />
+          <OneChip key={i} label={c.label} aria={whyAria(`${c.label}: ${c.quote}`)} onOpen={onOpen} />
         ))}
       </div>
     );
-  return <OneChip label={card.why.source} aria={`${card.why.source}. Why am I seeing this?`} onOpen={onOpen} />;
+  return <OneChip label={card.why.source} aria={whyAria(card.why.source)} onOpen={onOpen} />;
 };
 
 const OneChip: React.FC<{ label: string; aria: string; onOpen: () => void }> = ({ label, aria, onOpen }) => (
@@ -165,45 +176,58 @@ const OneChip: React.FC<{ label: string; aria: string; onOpen: () => void }> = (
   </button>
 );
 
-const Bits: React.FC<{ bits: LineBit[] }> = ({ bits }) => (
-  <>
-    {bits.map((b, i) => {
-      if (b.t === 'text') return <React.Fragment key={i}>{b.text}</React.Fragment>;
-      if (b.t === 'fact')
-        return (
-          <React.Fragment key={i}>
-            <span className={`${b.strong ? 'font-semibold text-ink' : ''} ${b.uncertain ? 'underline decoration-warn decoration-dotted underline-offset-2' : ''}`}>{b.text}</span>
-            {b.uncertain && b.sayUnsure && <span className="text-meta text-muted"> not sure</span>}
-          </React.Fragment>
-        );
-      if (b.t === 'check')
-        return (
-          <span key={i} className="block text-meta text-muted">
-            {b.text}
-          </span>
-        );
-      if (b.t === 'ok')
-        return (
-          <span key={i} className="inline-flex items-center gap-0.5 whitespace-nowrap text-meta font-medium text-ok">
-            <Check size={12} aria-hidden="true" />
-            {b.text}
-          </span>
-        );
-      if (b.t === 'pill')
-        return (
-          <span key={i} className={`${PILL[b.tone] ?? 'kw-chip'} align-middle`}>
-            {b.text}
-          </span>
-        );
-      return (
-        // 44 px hit area on a phone (design.md engineers item 9) without moving the line: an invisible taller ::before.
-        <a key={i} href={b.href} target="_blank" rel="noopener noreferrer" className="kw-focus relative whitespace-nowrap rounded-sm text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden">
-          {b.text}
-        </a>
-      );
-    })}
-  </>
-);
+// "not sure" is said once, after the line's last inline bit ("Then €9.99 a month not sure"), never inside the sentence.
+const unsureAt = (bits: LineBit[]): number => {
+  if (!bits.some((b) => b.t === 'fact' && b.uncertain && b.sayUnsure)) return -1;
+  for (let i = bits.length - 1; i >= 0; i--) if (bits[i].t !== 'check') return i;
+  return bits.length - 1;
+};
+
+const Bits: React.FC<{ bits: LineBit[] }> = ({ bits }) => {
+  const at = unsureAt(bits);
+  const unsure = <span className="text-meta text-muted"> not sure</span>;
+  return (
+    <>
+      {bits.map((b, i) => (
+        <React.Fragment key={i}>
+          {bit(b)}
+          {i === at && unsure}
+        </React.Fragment>
+      ))}
+    </>
+  );
+};
+
+const bit = (b: LineBit): React.ReactNode => {
+  if (b.t === 'text') return b.text;
+  if (b.t === 'fact')
+    return <span className={`${b.strong ? 'font-semibold text-ink' : ''} ${b.uncertain ? 'underline decoration-warn decoration-dotted underline-offset-2' : ''}`}>{b.text}</span>;
+  if (b.t === 'check')
+    return (
+      <span className="block text-meta text-muted">
+        {b.text}
+      </span>
+    );
+  if (b.t === 'ok')
+    return (
+      <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-meta font-medium text-ok">
+        <Check size={12} aria-hidden="true" />
+        {b.text}
+      </span>
+    );
+  if (b.t === 'pill')
+    return (
+      <span className={`${PILL[b.tone] ?? 'kw-chip'} align-middle`}>
+        {b.text}
+      </span>
+    );
+  return (
+    // 44 px hit area on a phone (design.md engineers item 9) without moving the line: an invisible taller ::before.
+    <a href={b.href} target="_blank" rel="noopener noreferrer" className="kw-focus relative whitespace-nowrap rounded-sm text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden">
+      {b.text}
+    </a>
+  );
+};
 
 const LineRow: React.FC<{ line: PrepLine; out?: boolean }> = ({ line, out }) => {
   const bits = lineBits(line);
@@ -830,14 +854,19 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
           <Hourglass size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
           {u?.held || 'The return-by date waits for the day it came.'}
         </p>
-        <label className="mt-3 flex min-h-11 items-center gap-2 rounded-[var(--kw-r-md)] border border-control-edge px-3 focus-within:ring-2 focus-within:ring-focus">
+        <label className="relative mt-3 flex min-h-11 items-center gap-2 rounded-[var(--kw-r-md)] border border-control-edge px-3 focus-within:ring-2 focus-within:ring-focus">
           <CalendarDays size={16} aria-hidden="true" className="shrink-0 text-muted" />
+          {!day && (
+            <span aria-hidden="true" className="shrink-0 text-ui text-muted">
+              Pick the day it arrived
+            </span>
+          )}
           <input
             type="date"
             value={day}
             onChange={(e) => setDay(e.target.value)}
             aria-label="Pick the day it arrived"
-            className="h-11 min-w-0 flex-1 bg-transparent text-ui text-ink focus:outline-none"
+            className={`h-11 min-w-0 flex-1 bg-transparent text-ui focus:outline-none ${PICKER} ${day ? 'text-ink' : `text-muted ${PICKER_EMPTY}`}`}
           />
         </label>
         {actions(

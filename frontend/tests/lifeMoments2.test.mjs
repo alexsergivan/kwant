@@ -209,3 +209,72 @@ test('every 11-moments cell renders, labelled, with no emoji, no hex and no holo
     assert.equal(el.querySelectorAll('.kw-sticker-holo').length, 0, `${cell.name}: no holo`);
   }
 });
+
+// Round 2 (Rigel qa.md D1, D3-D5; Mira design-check.md fix 1).
+test('D1: a failed save after a good location fix puts I parked here back, with the error, and a retry works', async () => {
+  const geo = geoStub({ coords: { latitude: 52.52, longitude: 13.405, accuracy: 15 } });
+  secure(true);
+  let n = 0;
+  g.fetch = window.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    n++;
+    const ok = n > 1;
+    const body = ok ? clone(fx.M2_YOUR_CAR) : { error: 'boom' };
+    return { ok, status: ok ? 200 : 500, json: async () => body, clone() { return this; } };
+  };
+  const { el } = await render(h(m.ParkedBar, {}));
+  await click(button(el, 'I parked here'));
+  const again = button(el, 'I parked here');
+  assert.ok(again, 'the bar is back on I parked here, not stuck on Finding where you are');
+  assert.equal(again.disabled, false, 'and it is usable');
+  assert.ok(!button(el, 'Finding where you are'));
+  assert.ok(el.querySelector('[role=alert]')?.textContent.trim(), 'the error is said');
+  await click(again);
+  assert.equal(geo.calls, 2, 'the retry asks for the location again');
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 2, 'and posts again');
+  assert.match(text(el), /Saved where you parked/);
+  assert.ok(!el.querySelector('[role=alert]'), 'the error is gone after the retry saves');
+});
+
+test('D5: a missing or negative accuracy is too rough; no coordinates are sent', async () => {
+  for (const acc of [null, undefined, Number.NaN, -5]) {
+    geoStub({ coords: { latitude: 52.52, longitude: 13.405, accuracy: acc } });
+    secure(true);
+    g.fetch = window.fetch = answer(200, clone(fx.M2_YOUR_CAR));
+    const { el } = await render(h(m.ParkedBar, {}));
+    await click(button(el, 'I parked here'));
+    assert.equal(calls.length, 0, `accuracy ${acc}: nothing posted`);
+    assert.match(text(el), /Location too rough/, `accuracy ${acc}: too rough`);
+  }
+});
+
+test('D3: the note is cut at 200 by code point, never through an emoji', async () => {
+  secure(false);
+  geoStub(null);
+  g.fetch = window.fetch = answer(200, clone(fx.M2_YOUR_CAR));
+  const { el, q } = await render(h(m.ParkedBar, {}));
+  await type(q('input[aria-label="Where did you park?"]'), 'a'.repeat(199) + '\u{1F697}x');
+  await click(button(el, 'Save note'));
+  const note = calls[0].body.note;
+  assert.equal(Array.from(note).length, 200);
+  assert.ok(!/[\uD800-\uDBFF]$/.test(note), 'no lone high surrogate at the end');
+});
+
+test('D4: a source chip label has one full stop before "Why am I seeing this?"', async () => {
+  const r = clone(fx.M2_RETURN);
+  for (const c of r.why.chips ?? []) c.quote = c.quote.replace(/\.?$/, '.');
+  const { qa } = await mountCard(r);
+  const labels = qa('button[aria-haspopup=dialog]').map((b) => b.getAttribute('aria-label')).filter((l) => l && l.includes('Why am I seeing'));
+  assert.ok(labels.length >= 2);
+  for (const l of labels) {
+    assert.match(l, /[^.]\. Why am I seeing this\?$/, l);
+  }
+});
+
+test('fix 1: "not sure" comes once, after the whole price line, not inside it', async () => {
+  const { qa } = await mountCard(clone(fx.M2_TRIAL_UNTRUSTED));
+  const line = qa('li').map(text).find((t) => t.includes('€9.99'));
+  assert.ok(line, 'the price line is drawn');
+  assert.match(line, /Then €9\.99 a month not sure$/);
+  assert.equal(line.split('not sure').length - 1, 1);
+});
