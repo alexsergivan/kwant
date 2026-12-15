@@ -1,4 +1,4 @@
-//! The per-space Life switch (S2, spec §9) and Today while it is off (§5.1).
+//! The per-space Life switch (S2, spec §9).
 //!
 //! - `GET /api/spaces/:id/life` → [`LifeSettings`]; the defaults (off) for a space that never saved any.
 //! - `PUT /api/spaces/:id/life` `{on?, quiet_max?, quiet_from?, quiet_to?, geo_on?, prep_bot?, kinds?,
@@ -9,13 +9,13 @@
 //! - `DELETE /api/spaces/:id/life/data` → `{forgot: {sources, signals, …, secrets}, on: false}`:
 //!   "Forget my Life data". The sources' vault secrets go first (423 while the vault is locked,
 //!   and then nothing is deleted), then every `life_*` row of the space, the switch's too.
-//! - `GET /api/life/today?space=` → `{"on":false}` while Life is off. While it is on, an empty Today
-//!   until S9 fills it.
+//!
+//! Today itself and the card actions are in [`super::today_routes`].
 
 // Handler helpers return the ready-made error `Response`
 #![allow(clippy::result_large_err)]
 
-use super::super::spaces::{active_space, Scope};
+use super::super::spaces::active_space;
 use super::super::AppState;
 use crate::db::life_switch::{Forgot, LifeSettings, QUIET_MAX_LIMIT};
 use crate::db::spaces::SpaceId;
@@ -39,7 +39,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/spaces/:id/life", get(get_settings).put(put_settings))
         .route("/api/spaces/:id/life/data", delete(forget))
-        .route("/api/life/today", get(today))
+        .merge(super::today_routes::router())
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -264,31 +264,4 @@ pub async fn forget(State(state): State<AppState>, headers: HeaderMap, Path(id):
         notify(&state, &space, false);
     }
     Json(json!({"forgot": forgot, "on": false})).into_response()
-}
-
-pub async fn today(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope) -> Response {
-    if let Err(r) = super::super::mcp_suggest::refuse_agent_tokens(&state, &headers, REFUSAL).await {
-        return r;
-    }
-    let settings = match state.db.life_settings(&space).await {
-        Ok(s) => s,
-        Err(e) => return internal(e),
-    };
-    if !settings.on {
-        return Json(json!({"on": false})).into_response();
-    }
-    let tz = state.db.get_setting(super::super::bot_actions::TIMEZONE_SETTING).await.ok().flatten().filter(|z| !z.trim().is_empty()).unwrap_or_else(|| "UTC".into());
-    // S9 fills the lists; until then an on space has an empty Today
-    Json(json!({
-        "on": true,
-        "now": crate::clock::now(),
-        "tz": tz,
-        "hello": {"ready": 0, "handled_today": 0, "first_time": true},
-        "live": [],
-        "ready": [],
-        "coming": [],
-        "done_quietly": [],
-        "budget": {"used": 0, "max": settings.quiet_max},
-    }))
-    .into_response()
 }

@@ -2,3 +2,4 @@
 //! (`auth::person_only`), and each handler refuses a bot's turn token again on its own.
 
 pub mod routes;
+pub mod today_routes;

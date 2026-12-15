@@ -81,6 +81,7 @@ pub mod bot_email;
 pub mod life;
 pub mod life_runner;
 pub mod life_switch;
+pub mod life_today;
 pub mod memory_tidy;
 pub mod channel_reads;
 pub mod life_geo;
