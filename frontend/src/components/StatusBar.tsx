@@ -79,12 +79,13 @@ const ICON: Partial<Record<CellKey, LucideIcon>> = {
   elapsed: Timer,
 };
 
-// Cells that give way first when the window is narrow; the drawer always has every number.
+// Cells that give way first when the bar is narrow. The bar is as wide as the chat sheet, not the window, so these
+// hide by container queries on .kw-sb (statusBar.css); the drawer always has every number.
 const NARROW: Partial<Record<CellKey, string>> = {
-  tools: 'hidden lg:inline-flex',
-  speed: 'hidden lg:inline-flex',
-  tokens: 'hidden xl:inline-flex',
-  context: 'hidden md:inline-flex',
+  tools: 'kw-sb-w-tools',
+  speed: 'kw-sb-w-tools',
+  tokens: 'kw-sb-w-tokens',
+  context: 'kw-sb-w-context',
 };
 
 const useNow = (on: boolean): number => {
@@ -277,10 +278,10 @@ export const BarCell: React.FC<{
     );
   const Icon = ICON[cell.key];
   return (
-    <span className={`${base} shrink-0`}>
+    <span className={`${base} ${cell.key === 'model' ? 'min-w-0 shrink' : 'shrink-0'}`}>
       {comma}
       {Icon && <Icon size={12} aria-hidden className="shrink-0" />}
-      {cell.key === 'model' ? <span className="text-ink">{cell.text}</span> : <Parts cell={cell} />}
+      {cell.key === 'model' ? <span className="truncate text-ink">{cell.text}</span> : <Parts cell={cell} />}
     </span>
   );
 };
