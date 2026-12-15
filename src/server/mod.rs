@@ -74,6 +74,7 @@ pub mod transcribe;
 pub mod connection_suggest;
 pub mod bot_actions;
 pub mod quiz_draft_api;
+pub mod life_runner_routes;
 pub mod quizmaster_tools;
 pub mod santa_tool;
 pub mod desk_tool;
@@ -125,6 +126,7 @@ pub mod stage_engine;
 pub mod plan_lock;
 pub mod kwant_help;
 pub mod dev;
+pub mod life;
 pub(crate) mod gitfile;
 pub mod show_once;
 pub mod agents_connect;
@@ -769,10 +771,14 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/glance/ask", post(glance::ask))
         .route("/api/events", get(sse::sse_handler))
         .merge(show_once::routes::router())
+        // kwant Life (spec autonomy/kwant-life/spec.md): the per-space switch and Today, person only
+        .merge(life::routes::router())
         .merge(crate::pocket::host_api::router())
         .merge(crate::pocket::made::kits_api::router())
         // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
         .merge(quiz_draft_api::router())
+        // kwant Life S7: the .ics download and Undo (person only, 404 while Life is off)
+        .merge(life_runner_routes::router())
         .fallback(crate::embedded::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), spaces::row_guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
