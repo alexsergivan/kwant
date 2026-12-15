@@ -90,7 +90,7 @@ const tabBarEl = (host) => host.querySelector('[aria-label="Default sections"]')
 const tabBar = (host) => !!tabBarEl(host);
 const paneEl = (host) => host.querySelector('[data-main-pane]');
 const pane = (host) => !!paneEl(host);
-const boardEl = (host) => [...host.querySelectorAll('h2')].find((h) => h.textContent.trim() === 'Mission board');
+const boardEl = (host) => [...host.querySelectorAll('h1, h2')].find((h) => h.textContent.trim() === 'Mission board');
 const boardTitle = (host) => !!boardEl(host);
 const backButton = (host) => host.querySelector('button[aria-label="Back to chats"]');
 const click = async (el) => {

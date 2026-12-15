@@ -42,7 +42,7 @@ const doc = (props) => new DOMParser().parseFromString(`<body>${m.renderToStatic
 // new-look-shell B1: the Inbox row is the Needs you row (hand icon); its pill keeps the same tones
 const inboxRow = (d) => d.querySelector('[data-needs-you-row]');
 const pill = (d) => inboxRow(d).querySelector('span.rounded-full');
-const ACTIVE = /bg-accent-soft|bg-zinc-800 text-zinc-100/;
+const ACTIVE = /\bkw-raise-on\b/;
 
 // needs-you-one-count R1 replaces the calm pill: the count is only what waits on you, so it is amber whenever it shows.
 test('(a) Inbox pill: the count waiting on you, amber whatever the bots are doing', () => {
@@ -88,11 +88,11 @@ test('(b) one "you are here": #general, a team or a bot row is lit only while th
 
   const teamRow = (d) => d.querySelector('[data-team-row="t1"]');
   const onTeam = { teams: [team], channels: [], selectedId: 't1', selectedTeamId: 't1', isChannel: true };
-  assert.match(teamRow(doc({ ...onTeam, onChat: true })).getAttribute('class'), /bg-accent-soft/);
-  assert.doesNotMatch(teamRow(doc({ ...onTeam, onChat: false, missionsActive: true })).getAttribute('class'), /bg-accent-soft/);
+  assert.match(teamRow(doc({ ...onTeam, onChat: true })).getAttribute('class'), /\bkw-raise-on\b/);
+  assert.doesNotMatch(teamRow(doc({ ...onTeam, onChat: false, missionsActive: true })).getAttribute('class'), /\bkw-raise-on\b/);
 
   const botRow = (d) => d.querySelector('[data-bot-row="iri"]');
   const onBot = { selectedId: 'iri', isChannel: false };
-  assert.match(botRow(doc({ ...onBot, onChat: true })).getAttribute('class'), /bg-accent-soft/);
-  assert.doesNotMatch(botRow(doc({ ...onBot, onChat: false, inboxActive: true })).getAttribute('class'), /bg-accent-soft/);
+  assert.match(botRow(doc({ ...onBot, onChat: true })).getAttribute('class'), /\bkw-raise-on\b/);
+  assert.doesNotMatch(botRow(doc({ ...onBot, onChat: false, inboxActive: true })).getAttribute('class'), /\bkw-raise-on\b/);
 });

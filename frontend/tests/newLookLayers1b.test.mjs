@@ -10,7 +10,9 @@ const side = read('components/Sidebar.tsx');
 const band = read('shellBand.ts');
 
 test('1b: the sidebar folds from 768 to 1023, and from 1024 to 1279 only while a chat has the Panel open', () => {
-  assert.match(app, /const sideFolded = !isPhone && \(shellBand === 'narrow' \|\| \(shellBand === 'mid' && isVmPaneOpen && page === 'chat'\)\)/);
+  assert.match(app, /const bandFolded = shellBand === 'narrow' \|\| \(shellBand === 'mid' && isVmPaneOpen && page === 'chat'\)/);
+  // new-look-layers 3 adds the person's own Hide sidebar on top of the band rule
+  assert.match(app, /const sideFolded = !isPhone && \(bandFolded \|\| sideHidden\)/);
   assert.match(app, /\{!sideFolded && sidebar\('all'\)\}/);
   assert.match(app, /\{sideFolded && sideDrawer && sidebar\('all', undefined, true\)\}/);
   assert.match(band, /width >= 1280\) return 'wide'/);
