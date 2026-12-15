@@ -1806,7 +1806,7 @@ async fn unknown_mention(scope: &TurnScope, name: &str) -> String {
 }
 
 /// Whether `kwant` leads the team channel this turn is in (a channel turn, not a thread).
-async fn is_team_channel_lead(scope: &TurnScope, kwant: &Kwant) -> bool {
+pub(super) async fn is_team_channel_lead(scope: &TurnScope, kwant: &Kwant) -> bool {
     let (Some(cid), None, Some(_)) = (&scope.channel_id, &scope.thread_id, &scope.team_keys) else {
         return false;
     };
