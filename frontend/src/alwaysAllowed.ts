@@ -5,9 +5,10 @@
 // rows (`scope: "bot"`, no conversation, no id) keyed by what they allow (`kind` + `value`), taken back by {kind, value}.
 import { toolAction, toolLabel } from './toolLabel';
 
-/** What a bot-wide "Always allow" is keyed to (risk_key.rs): a site, a program (with its subcommand), an app's tool. */
-export type GrantKind = 'host' | 'program' | 'app_tool';
-export const GRANT_KINDS: readonly GrantKind[] = ['host', 'program', 'app_tool'];
+/** What a bot-wide "Always allow" is keyed to (risk_key.rs): a site, a program (with its subcommand), an app's tool,
+ * or (0.12.14) one production floor kind in one space (`prod_floor`, target `<space_id>:<kind>`, named by its label). */
+export type GrantKind = 'host' | 'program' | 'app_tool' | 'prod_floor';
+export const GRANT_KINDS: readonly GrantKind[] = ['host', 'program', 'app_tool', 'prod_floor'];
 
 /** A grant in words, in parts so a command can be set in mono. */
 export interface GrantPart {
@@ -35,6 +36,7 @@ export function grantParts(kind: string | null | undefined, value: string | null
     if (kind === 'program') return [{ text: 'running ' }, { text: middle(v, max), mono: true }];
     if (kind === 'app_tool') return [{ text: toolLabel(v) }];
   }
+  // A production floor grant's target is ids ("spc_1:destructive"): only the server's label names it.
   const l = typeof label === 'string' ? label.trim().replace(/\s+in every chat$/, '') : '';
   if (!l) return null;
   return l.split('`').map((text, i) => (i % 2 ? { text, mono: true } : { text })).filter((p) => p.text);

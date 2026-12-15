@@ -21,10 +21,13 @@ export interface PrepFact {
  */
 export type LinePart =
   | string
-  | { fact: string; strong?: boolean }
+  | { fact: string; strong?: boolean; /** F5: an uncertain value gets a muted "not sure" after it. */ say_unsure?: boolean }
   | { ok: string }
   | { pill: string; tone?: PillTone }
-  | { link: string; href: string };
+  | { link: string; href: string }
+  /** F5: the fact `url` names is an outside address (sub.cancel_url). A link to its host only when the fact is sure
+   *  and http(s); otherwise plain text plus "check this link yourself" (spec §13.3, the phishing cancel link). */
+  | { url: string };
 
 export type PillTone = 'draft' | 'ask' | 'auto' | 'need' | 'work' | 'later' | 'ready';
 
@@ -63,6 +66,8 @@ export interface PrepUncertain {
   quotes?: PrepQuote[];
   /** "The return trip waits until you pick. The rest is ready." */
   held?: string;
+  /** F5: the answer is a day ("When did it arrive?"), picked in a date field instead of from options. */
+  input?: 'date';
 }
 
 export interface PrepReceipt {
@@ -105,7 +110,11 @@ export interface PrepCard {
     quotes?: PrepQuote[];
     /** "Why now" lines: "It read these 2 emails only." */
     notes?: string[];
+    /** F5: more than one short source chip ("Delivery email, Dec 10"); `quote` is the full text for the chip's label. */
+    chips?: { label: string; quote: string }[];
   };
+  /** F5: a plain tag chip under the title ("Free trial"). Never holo. */
+  tag?: string;
   lines: PrepLine[];
   uncertain: PrepUncertain[];
   /** Set when kwant changed a ready plan on its own (rain): one calm line with Undo. */
@@ -133,6 +142,15 @@ export interface PrepCard {
   /** See every step (GET /api/life/moments/:id), when the card already has it. */
   steps?: PrepStepRow[];
   steps_sub?: string;
+}
+
+/** POST /api/life/parked, spec §13.3: person-only; note at most 200 characters. */
+export interface ParkedBody {
+  lat?: number;
+  lon?: number;
+  accuracy_m?: number;
+  note?: string;
+  ticket_until?: string;
 }
 
 /** POST bodies, spec §5.2. */

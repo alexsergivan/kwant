@@ -67,6 +67,8 @@ pub enum Skip {
     NothingNew,
     /// A tidy of this bot is already running.
     Running,
+    /// The bot's notes are off: they stay exactly as they are (memory-off-per-bot, #2055).
+    NotesOff,
 }
 
 impl Skip {
@@ -78,6 +80,7 @@ impl Skip {
             Skip::TooFew(_) => "too_few",
             Skip::NothingNew => "nothing_new",
             Skip::Running => "running",
+            Skip::NotesOff => "notes_off",
         }
     }
 
@@ -89,6 +92,7 @@ impl Skip {
             Skip::TooFew(n) => format!("the bot has {n} memories; a tidy needs at least {MIN_MEMORIES}"),
             Skip::NothingNew => "nothing changed in the bot's memories since its last tidy".into(),
             Skip::Running => "a tidy of this bot is already running".into(),
+            Skip::NotesOff => "the bot's notes are off, so they are left as they are".into(),
         }
     }
 }
@@ -97,6 +101,9 @@ impl Skip {
 pub async fn skip_reason(state: &AppState, kwant: &Kwant) -> Option<Skip> {
     if !enabled(state).await {
         return Some(Skip::Off);
+    }
+    if kwant.memory_mode.is_off() {
+        return Some(Skip::NotesOff);
     }
     if state.turns.active_turns().iter().any(|t| t.kwant_id == kwant.id) {
         return Some(Skip::Busy);

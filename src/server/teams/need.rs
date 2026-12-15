@@ -309,6 +309,7 @@ async fn call(state: &AppState, p: &LlmProfile, prompt: String, dir: &std::path:
         thread_id: format!("team-draft-{}", uuid::Uuid::new_v4().simple()),
         kwant: Kwant {
             prompt_mode: Default::default(),
+            memory_mode: Default::default(),
             space_id: p.space_id.clone(),
             id: "team-drafter".into(),
             name: "TeamDrafter".into(),

@@ -1195,22 +1195,25 @@ mod tests {
         assert_eq!(excluded_reason(None, true), "Approve it in kwant.");
     }
 
-    /// 22f: a deploy kwant only guesses changes the database says it can be allowed without a
-    /// backup in the app; a destructive step or a known migration doesn't.
+    /// 0.12.14: every production step that suggests a backup says it isn't required, and the
+    /// app can allow it without one.
     #[test]
-    fn a_guessed_migration_says_it_can_go_without_a_backup_in_kwant() {
+    fn a_production_step_says_a_backup_is_suggested_not_required() {
         let why = |d: Value| super::super::link_only_reason(&d);
-        let guess = json!({"source": "mcp", "prod_floor": {"kind": "deploy_migration", "migration": "guess", "needs_backup": true}});
-        assert_eq!(
-            excluded_reason(why(guess), true),
-            "This is a production deploy: it needs a fresh backup, or you can allow it without one. Approve it in kwant."
-        );
-        for f in [json!({"kind": "deploy_migration", "migration": "yes", "needs_backup": true}), json!({"kind": "destructive", "needs_backup": true})] {
-            assert_eq!(excluded_reason(why(json!({"source": "mcp", "prod_floor": f})), true), "This is a production connection. Approve it in kwant.");
+        for f in [
+            json!({"kind": "deploy_migration", "migration": "guess", "needs_backup": true}),
+            json!({"kind": "deploy_migration", "migration": "yes", "needs_backup": true}),
+            json!({"kind": "destructive", "needs_backup": true}),
+        ] {
+            assert_eq!(
+                excluded_reason(why(json!({"source": "mcp", "prod_floor": f})), true),
+                "This is a production step: a fresh backup is suggested, not required. Approve it in kwant."
+            );
         }
-        assert_eq!(copy::needs_backup(&json!({"can_allow_without_backup": true})), copy::NEEDS_BACKUP_OR_SKIP);
-        assert_eq!(copy::needs_backup(&json!({"can_allow_without_backup": false})), copy::NEEDS_BACKUP);
-        assert_eq!(copy::needs_backup(&json!({})), copy::NEEDS_BACKUP);
+        assert_eq!(excluded_reason(why(json!({"source": "mcp", "prod_floor": {"kind": "deploy", "needs_backup": false}})), true), "This is a production connection. Approve it in kwant.");
+        for refusal in [json!({"can_allow_without_backup": true}), json!({})] {
+            assert!(copy::needs_backup(&refusal).contains("suggested, not required"));
+        }
     }
 
     #[test]
