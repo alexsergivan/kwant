@@ -11,10 +11,10 @@
 //!   ([`PasswordVault::key_opens`](crate::sandbox::vault::PasswordVault::key_opens)).
 //!
 //! Public like `/api/health` (it says nothing but ok/fail, plain reasons and the version). The
-//! database and vault results are reused for [`REUSE_FOR`], one at a time, so polling it can't
-//! hammer the database; the scheduler and version checks are atomics and an env read, done every
-//! time. `/api/health` is unchanged: always 200 and `"status": "ok"`, since old monitors, the Mac
-//! app and Docker read it.
+//! database and vault results are reused for [`REUSE_FOR`], one at a time and in their own task,
+//! so neither polling it nor hanging up on it can tie up the database; the scheduler and version
+//! checks are atomics and an env read, done every time. `/api/health` is unchanged: always 200 and
+//! `"status": "ok"`, since old monitors, the Mac app and Docker read it.
 
 use super::AppState;
 use axum::{
@@ -24,6 +24,7 @@ use axum::{
     Json,
 };
 use serde::Serialize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long one database write and vault read answer for. Short enough that a rollout's check
@@ -79,7 +80,7 @@ pub struct ReadyResponse {
 /// The reused database and vault results ([`REUSE_FOR`]).
 #[derive(Default)]
 pub struct ReadyCache {
-    last: tokio::sync::Mutex<Option<(Instant, Check, Check)>>,
+    last: Arc<tokio::sync::Mutex<Option<(Instant, Check, Check)>>>,
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -112,18 +113,29 @@ async fn vault_check(state: &AppState) -> Check {
 }
 
 /// The database and vault results, reused for [`REUSE_FOR`]. Holding the lock across the checks
-/// makes concurrent callers wait for one write instead of each making their own.
+/// makes concurrent callers wait for one write instead of each making their own. The checks run in
+/// their own task, which owns the lock: a caller that hangs up drops only its wait. Run inside the
+/// request, its write would keep a pooled connection busy with the lock already free, so while
+/// another write holds the database about ten such callers would use up the whole pool.
 async fn db_and_vault(state: &AppState) -> (Check, Check) {
-    let mut last = state.ready.last.lock().await;
+    let mut last = state.ready.last.clone().lock_owned().await;
     if let Some((at, db, vault)) = last.as_ref() {
         if at.elapsed() < REUSE_FOR {
             return (db.clone(), vault.clone());
         }
     }
-    let db = db_check(state).await;
-    let vault = vault_check(state).await;
-    *last = Some((Instant::now(), db.clone(), vault.clone()));
-    (db, vault)
+    let state = state.clone();
+    let checks = tokio::spawn(async move {
+        let db = db_check(&state).await;
+        let vault = vault_check(&state).await;
+        *last = Some((Instant::now(), db.clone(), vault.clone()));
+        (db, vault)
+    });
+    checks.await.unwrap_or_else(|e| {
+        tracing::error!(error = %e, "/api/ready: the database and vault checks did not finish");
+        let unfinished = Check::of(Err("the check did not finish".to_string()));
+        (unfinished.clone(), unfinished)
+    })
 }
 
 /// Every check, now.

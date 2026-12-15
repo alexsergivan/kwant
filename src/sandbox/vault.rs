@@ -117,14 +117,25 @@ impl PasswordVault {
     }
 
     /// kwant Cloud O2 (`/api/ready`): whether the built-in store opens with its key. Reads the
-    /// first saved-password file named after its owner, which needs the key to decrypt; with none
-    /// it reads an owner that has no file, which only a store that opened answers. Bitwarden being
+    /// saved-password files named after their owner, which need the key to decrypt, until one
+    /// opens. It fails only when there are some and none opens: one unreadable file (a deleted
+    /// bot's, or from before the key was replaced) says nothing about the key. With no such file
+    /// it reads an owner that has none, which only a store that opened answers. Bitwarden being
     /// set up and locked is not a failure: after every restart it waits for the person to unlock
     /// it, and a readiness check that failed on that would roll back every update.
     pub async fn key_opens(&self) -> Result<(), StoreError> {
         // A hashed file name (`h-…`) can't be opened by its stem (the owner is the sealed data)
-        let owner = stored_owners(&self.dir).into_iter().find(|o| !o.starts_with("h-")).unwrap_or_else(|| READY_PROBE_OWNER.to_string());
-        self.local.list(&owner).await.map(|_| ())
+        let mut failed = None;
+        for owner in stored_owners(&self.dir).into_iter().filter(|o| !o.starts_with("h-")) {
+            match self.local.list(&owner).await {
+                Ok(_) => return Ok(()),
+                Err(e) => failed = Some(e),
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => self.local.list(READY_PROBE_OWNER).await.map(|_| ()),
+        }
     }
 
     /// Deletes the built-in store's file for a team, channel or bot that was deleted. Bitwarden
