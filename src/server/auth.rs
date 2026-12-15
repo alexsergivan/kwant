@@ -486,6 +486,10 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Dev mode (0.7): the watched repo, its cards, Fix it and Dismiss, release notes and the
         // backup command are the person's; bots never read the desk either (D3)
         ["", "api", "spaces", _, "dev_mode" | "dev", ..] => true,
+        // kwant Life (spec autonomy/kwant-life/spec.md §5, §9): the switch, its settings, Today, its
+        // actions and forgetting the data are the person's. A bot never turns Life on, reads what
+        // it noticed or says yes for the person
+        ["", "api", "spaces", _, "life", ..] => true,
         // A space's documents are what its bots quote as fact (10c): only the person adds or
         // removes them, so a bot can't write the words it then cites; the list, cite and page
         // reads stay open
@@ -1106,6 +1110,11 @@ mod tests {
         assert!(person_only(&post, "/api/spaces/spc_a/move/stop"));
         assert!(person_only(&get, "/api/spaces/spc_a/move/status"));
         assert!(!person_only(&get, "/api/spaces/spc_a"));
+        // kwant Life (S2): the switch, its settings, forgetting and Today are the person's
+        assert!(person_only(&get, "/api/spaces/spc_a/life"));
+        assert!(person_only(&put, "/api/spaces/spc_a/life"));
+        assert!(person_only(&del, "/api/spaces/spc_a/life/data"));
+        assert!(person_only(&get, "/api/life/today"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
