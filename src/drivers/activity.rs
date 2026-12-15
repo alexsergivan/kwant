@@ -9,6 +9,7 @@
 //! never leave this module.
 
 use super::events::{RuntimeEvent, TurnTag};
+use crate::mcp::screen_floor::hide_typed;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -496,14 +497,15 @@ impl ActivityLog {
     }
 
     /// Masks secrets in a driver event before it is broadcast: thinking text, a tool call's
-    /// arguments and a finished tool's result (every string in them). Reply text passes as is.
+    /// arguments and a finished tool's result (every string in them). What a bot types or presses on
+    /// the screen isn't sent at all ([`hide_typed`]). Reply text passes as is.
     /// A failed tool's `error` is then cut to [`LIVE_ERROR_MAX`], and a tool's `content` (the API
     /// driver's) to [`crate::mcp::RECORD_RESULT_MAX_CHARS`]: drivers send both whole.
     pub fn redact_event(&self, event: &RuntimeEvent) -> RuntimeEvent {
         match event {
             RuntimeEvent::ThinkingDelta(text) => RuntimeEvent::ThinkingDelta(self.redact(text)),
             RuntimeEvent::ToolCallPending { id, name, args } => {
-                RuntimeEvent::ToolCallPending { id: id.clone(), name: name.clone(), args: self.redact_value(args) }
+                RuntimeEvent::ToolCallPending { id: id.clone(), name: name.clone(), args: self.redact_value(&hide_typed(name, args)) }
             }
             RuntimeEvent::ToolCallCompleted { id, result } => {
                 let mut result = self.redact_value(result);
@@ -1247,6 +1249,9 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
         Some((s, t)) => (Some(s), t),
         None => (None, name),
     };
+    if server == Some(crate::mcp::SCREEN_SERVER_NAME) {
+        return (screen_title(tool, args), None);
+    }
     let lower = tool.to_ascii_lowercase();
     let path = arg(args, &["file_path", "path", "filePath", "notebook_path", "target_file"]);
     let url = arg(args, &["url", "href", "uri"]);
@@ -1284,6 +1289,25 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
             (shown, home_target(tool, args).or_else(|| url.map(str::to_string)))
         }
     }
+}
+
+/// A step of the Mac's screen control. Never what is typed: it can be a password.
+fn screen_title(tool: &str, args: &Value) -> String {
+    let title = match tool {
+        "click" | "double_click" | "right_click" => "Clicking",
+        "type_text" | "set_value" => "Typing",
+        "press_key" | "hotkey" => "Pressing keys",
+        "scroll" => "Scrolling",
+        "drag" => "Dragging",
+        "invoke_menu" => "Using a menu",
+        "set_window_frame" => "Moving a window",
+        "launch_app" => match arg(args, &["name"]) {
+            Some(app) => return format!("Opening {}", cut(app, 40)),
+            None => "Opening an app",
+        },
+        _ => "Looking at the screen",
+    };
+    title.to_string()
 }
 
 /// 26f: what a Home Assistant intent tool (`intent__Hass*`, or `homeassistant__*` other than
@@ -1698,6 +1722,38 @@ mod tests {
         assert!(detail.ends_with('…'));
         let s = log.observe(&pending("2", "Read", json!({"file_path": unix})));
         assert_eq!(s[0].detail.as_deref(), Some(unix));
+    }
+
+    #[test]
+    fn a_screen_steps_title_never_says_what_is_typed() {
+        let t = summarize("mcp__kwnt_screen__type_text", &json!({"text": "hunter2", "pid": 1}));
+        assert_eq!(t, ("Typing".to_string(), None));
+        assert_eq!(summarize("mcp__kwnt_screen__launch_app", &json!({"name": "Notes"})).0, "Opening Notes");
+    }
+
+    #[test]
+    fn a_screen_steps_event_never_says_what_is_typed() {
+        let secret = "marker-hunter2";
+        for (name, args) in [
+            ("mcp__kwnt_screen__type_text", json!({"pid": 7, "text": secret})),
+            ("mcp__kwnt_screen__set_value", json!({"pid": 7, "value": secret})),
+            ("mcp__kwnt_screen__press_key", json!({"pid": 7, "key": secret})),
+            ("mcp__kwnt_screen__hotkey", json!({"pid": 7, "keys": ["cmd", secret]})),
+            ("mcp__kwnt_screen__type_text", json!(format!("{{\"text\":\"{secret}"))),
+            ("use_tool", json!({"tool_name": "kwnt__kwnt_screen-type_text", "tool_input": {"text": secret}})),
+        ] {
+            let mut log = ActivityLog::default();
+            let event = pending("1", name, args);
+            let scoped = RuntimeEvent::Scoped { tag: TurnTag::default(), event: Box::new(event.clone()) };
+            for e in [event, scoped] {
+                let (held, _, out) = log.relay(&e);
+                let wire = serde_json::to_string(&(held, out)).unwrap();
+                assert!(wire.contains("ToolCallPending") && !wire.contains(secret), "{name}: {wire}");
+            }
+            for kept in [log.to_json(), log.to_view_json()] {
+                assert!(!kept.to_string().contains(secret), "{name}: {kept}");
+            }
+        }
     }
 
     #[test]

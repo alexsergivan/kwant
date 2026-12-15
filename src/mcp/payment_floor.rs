@@ -115,6 +115,9 @@ pub fn reason(req: &ToolApprovalRequest, page_url: Option<&str>) -> Option<Strin
     if req.server == super::SELF_SERVER_NAME {
         return self_reason(&req.tool, &req.arguments, page_url);
     }
+    if req.server == super::SCREEN_SERVER_NAME {
+        return screen_reason(&req.tool, &req.arguments);
+    }
     // Local shell commands reach the approver as execute_shell
     if req.tool == "execute_shell" {
         return req.arguments["command"].as_str().and_then(shell_reason);
@@ -156,6 +159,24 @@ fn self_reason(tool: &str, args: &Value, page_url: Option<&str>) -> Option<Strin
         }
         _ => None,
     }
+}
+
+/// The Mac's screen: a button that pays, by the label the screen helper read from it (never the
+/// bot's word), and typing a card number. Any app, even one the person always allows.
+fn screen_reason(tool: &str, args: &Value) -> Option<String> {
+    match tool {
+        "click" | "double_click" => args["target"]["label"].as_str().and_then(pay_label),
+        "type_text" | "set_value" => {
+            typed_on_screen(args["text"].as_str().or_else(|| args["value"].as_str())?)
+        }
+        _ => None,
+    }
+}
+
+/// Why typing `text` on the screen is a payment. `server::screen_tools` asks with the text itself:
+/// the arguments a card and its record get don't hold it.
+pub fn typed_on_screen(text: &str) -> Option<String> {
+    card_number(text).then(|| "typing what looks like a card number".to_string())
 }
 
 /// What kwnt's browser sees on the page before a `browser_act`, read by
@@ -1316,6 +1337,16 @@ mod tests {
         for c in free {
             assert!(shell_reason(c).is_none(), "{c}");
         }
+    }
+
+    #[test]
+    fn the_screen_pays_by_its_buttons_label_and_by_card_numbers() {
+        let why = |tool: &str, args: Value| screen_reason(tool, &args);
+        assert!(why("click", serde_json::json!({"target": {"label": "Pay $20"}})).is_some());
+        assert!(why("click", serde_json::json!({"target": {"label": "Save"}})).is_none());
+        assert!(why("type_text", serde_json::json!({"text": "4242 4242 4242 4242"})).is_some());
+        assert!(why("set_value", serde_json::json!({"value": "4242424242424242"})).is_some());
+        assert!(why("type_text", serde_json::json!({"text": "Dear Ana"})).is_none());
     }
 
     #[test]

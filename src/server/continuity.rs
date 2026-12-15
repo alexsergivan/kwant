@@ -1655,11 +1655,11 @@ pub fn hits_as_text(hits: &[SearchHit]) -> String {
     out
 }
 
-fn rpc_result(id: Value, result: Value) -> Response {
+pub(super) fn rpc_result(id: Value, result: Value) -> Response {
     Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
 }
 
-fn tool_text(id: Value, text: impl Into<String>, is_error: bool) -> Response {
+pub(super) fn tool_text(id: Value, text: impl Into<String>, is_error: bool) -> Response {
     rpc_result(
         id,
         json!({"content": [{"type": "text", "text": text.into()}], "isError": is_error}),
@@ -1675,7 +1675,7 @@ fn content_text(content: &Value) -> String {
     }
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     scheme

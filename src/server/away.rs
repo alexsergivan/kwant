@@ -358,6 +358,12 @@ pub(super) async fn approvals_by_space(state: &AppState, only: Option<&SpaceId>)
             },
             None => row.direct_kwant_id = Some(row.kwant_id.clone()),
         }
+        // What a screen step would type isn't in the row: the person sees it while the card waits
+        if let Some(mut details) = row.body.as_deref().and_then(|b| serde_json::from_str::<Value>(b).ok()) {
+            if super::screen_tools::show_typed(state, &row.id, &mut details).await {
+                row.body = Some(details.to_string());
+            }
+        }
         by_space.entry(of).or_default().push(row);
     }
     // Cards whose turn stopped waiting: still answerable, and a late Allow resumes the work

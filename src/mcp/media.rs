@@ -289,10 +289,11 @@ impl Saver<'_> {
 }
 
 /// Whether a server's files are saved in the chat ([`finish`], and the CLI's media hook): every
-/// server but kwnt's own (`kwnt`, `kwnt_tools`). Their results are kwnt's own: `read_attachment`
-/// returns a file already in the chat, and a screenshot is shared by its tool only when asked.
+/// server but kwnt's own (`kwnt`, `kwnt_tools`, `kwnt_screen`). Their results are kwnt's own:
+/// `read_attachment` returns a file already in the chat, a browser screenshot is shared by its tool
+/// only when asked, and a look at the screen is saved by `server::screen_tools` itself.
 pub fn saves_media_for(server: &str) -> bool {
-    !server.eq_ignore_ascii_case(super::RESERVED_SERVER_NAME) && !server.eq_ignore_ascii_case(super::SELF_SERVER_NAME)
+    !super::is_own_server(server)
 }
 
 /// The text the model gets for a successful call: [`ToolCallResult::text`], with every file part
