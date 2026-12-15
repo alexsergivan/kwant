@@ -15,7 +15,7 @@ const KEY_FINDING = {
 };
 const NIT = { id: 'r1', source: 'review', severity: 'low', title: 'The empty state copy says "No items" twice', file: 'frontend/src/components/InboxPage.tsx', line: 88, detail: null, state: 'open' };
 
-const optional = (key: string) => key === 'semgrep' || key === 'design';
+const optional = (key: string) => key === 'semgrep' || key === 'design' || key === 'structure';
 const pass = (key: string, text: string) => ({ key, state: 'pass', text, required: !optional(key) });
 const row = (key: string, state: string, text: string) => ({ key, state, text, required: !optional(key) });
 
@@ -27,6 +27,7 @@ const ALL_PASS = [
   pass('review', 'Nothing to fix, 1 note'),
   row('semgrep', 'not_installed', 'Not installed. Optional, never blocks a push.'),
   row('design', 'not_installed', 'No screen files in this push.'),
+  row('structure', 'not_installed', 'Not checked: this card is older than the structure check.'),
 ];
 
 const KEY_HIT = [row('secrets', 'hit', '1 possible secret in the diff'), ...ALL_PASS.slice(1)];
@@ -62,7 +63,7 @@ const base = {
 
 export const PP_CHECKING = {
   ...base, id: 'pp_check', status: 'checking', diffstat: null, card: null, updated_at: PP_T0,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'running', 'Checking…')),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'].map((k) => row(k, 'running', 'Checking…')),
 };
 
 export const PP_NO_CHANGE = {
@@ -172,7 +173,7 @@ export const PP_NEEDS_YOU_SECRETS = {
 const why = 'Didn\'t run: the checks took longer than 12 minutes';
 export const PP_FAILED = {
   ...base, id: 'pp_failed', status: 'failed', diffstat: null,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'error', why)),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'].map((k) => row(k, 'error', why)),
   blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }],
   card: { kind: 'prepush', error: 'the checks took longer than 12 minutes', blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }] },
 };
@@ -230,7 +231,7 @@ const DESIGN_TELLS = [
 ];
 export const PP_DESIGN = {
   ...base, id: 'pp_design', status: 'clear',
-  checks: [...ALL_PASS.slice(0, 6), row('design', 'hit', '2 AI-design tells to look at')],
+  checks: [...ALL_PASS.slice(0, 6), row('design', 'hit', '2 AI-design tells to look at'), ALL_PASS[7]],
   card: inner([NIT, ...DESIGN_TELLS], {
     security: {
       secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 },
@@ -239,7 +240,36 @@ export const PP_DESIGN = {
   }),
 };
 
-export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_DESIGN, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
+/**
+ * prepush-structure-check: a clear push that adds an import cycle between two files. The structure row found
+ * it, says it never blocks, and the card stays clear. Copy as structure.rs `RULES` and `findings` write it.
+ */
+const STRUCTURE_FINDINGS = [
+  {
+    id: 'st1', source: 'structure', severity: 'low', title: 'A new import cycle between files', file: 'frontend/src/inbox/store.ts', line: null,
+    detail: 'Imports: frontend/src/inbox/store.ts → frontend/src/inbox/filters.ts → frontend/src/inbox/store.ts. Move what both sides need into a new file that both import, or pass it in as a parameter. (Archify coupling/import-cycle)',
+    fix: 'Move what both sides need into a new file that both import, or pass it in as a parameter.',
+    names: ['frontend/src/inbox/store.ts', 'frontend/src/inbox/filters.ts'], state: 'open',
+  },
+];
+export const PP_STRUCTURE = {
+  ...base, id: 'pp_structure', status: 'clear',
+  checks: [...ALL_PASS.slice(0, 7), row('structure', 'hit', '1 new structure problem to look at')],
+  card: inner([NIT, ...STRUCTURE_FINDINGS], {
+    security: {
+      secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 },
+      semgrep: { state: 'not_run', count: 0, reason: "semgrep isn't installed on the server" }, design: { state: 'not_run', count: 0 }, structure: { state: 'hit', count: 1 },
+    },
+  }),
+};
+
+/** The structure check couldn't run (no node 22 here): dim, optional, the card still clears. */
+export const PP_STRUCTURE_NO_NODE = {
+  ...PP_CLEAR, id: 'pp_structure_off',
+  checks: [...ALL_PASS.slice(0, 7), row('structure', 'not_installed', 'Needs Node 22 or newer on the server. Optional, never blocks a push.')],
+};
+
+export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_DESIGN, PP_STRUCTURE, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
 
 // Fresh-eyes labels (contract §3.2)
 export const FE_TICKET = { checked: true, saw: ['spec', 'diff'], spec_source: 'ticket', reviewer_kwant_id: 'k_iris' };
