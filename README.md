@@ -1,5 +1,6 @@
-# vega-screen-spike (throwaway, never merged)
+# vega-screen-direct (throwaway, never merged)
 
-kwant screen-control S1: runs the same 3 TextEdit tasks on cua-driver and Peekaboo over MCP stdio
-on a free GitHub macOS runner. Orphan branch: it shares no history with main, so it cannot be merged.
-Results: the "screen-spike" workflow runs on this branch and their artifacts.
+kwant screen-control S3a proof. A tiny ad-hoc-signed host app (`com.kwant.screenproof`, stand-in for kwant.app)
+spawns the pinned standalone `cua-driver` 0.73.7 with `mcp --direct` and runs the S1 TextEdit tasks:
+first with nothing granted, then with Accessibility + Screen Recording granted to the host app only.
+Branch history comes from the orphan S1 spike branch, so it shares no history with main and cannot be merged.

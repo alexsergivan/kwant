@@ -1,0 +1,113 @@
+name: screen-direct (S3a --direct TCC proof, throwaway, never merged)
+
+# kwant screen-control S3a proof: with TCC granted ONLY to the host app that spawns it,
+# does `cua-driver mcp --direct` (pinned 0.73.7, standalone binary, no CuaDriver.app, no install.sh)
+# pass the 3 TextEdit tasks? And with nothing granted, does it refuse without stealing focus?
+# Brief: /home/maus/shared/ship-software-safely/autonomy/screen-control/s3-brief.md (team server).
+on:
+  push:
+    branches: [vega-screen-direct]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screen-direct
+  cancel-in-progress: true
+
+env:
+  CUA_VERSION: "0.73.7"
+  CUA_ASSET: cua-driver-rs-0.73.7-darwin-universal.tar.gz
+  CUA_SHA256: fddbfc2f633e6d9309bc75ef7fd4211368f4ca732cf0dcaccd5c4d5e49b0551c
+  CUA_TELEMETRY: "0"
+  DO_NOT_TRACK: "1"
+
+jobs:
+  direct:
+    name: cua-driver --direct under a host app (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      OUT: ${{ github.workspace }}/out
+      APP: /Users/runner/Applications/kproof.app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Environment
+        run: |
+          mkdir -p "$OUT"
+          { sw_vers; uname -m; csrutil status; id; } | tee "$OUT/env.txt"
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
+            "SELECT service,client,client_type,auth_value FROM access WHERE service IN ('kTCCServiceAccessibility','kTCCServiceScreenCapture','kTCCServicePostEvent') ORDER BY service,client;" \
+            | tee "$OUT/tcc-before.txt"
+          if [ -e /Applications/CuaDriver.app ]; then echo "CuaDriver.app present"; else echo "no CuaDriver.app installed"; fi | tee -a "$OUT/env.txt"
+
+      - name: Download the pinned tarball and check its sha256 (no install.sh)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/$CUA_ASSET" "https://github.com/trycua/cua/releases/download/cua-driver-rs-v$CUA_VERSION/$CUA_ASSET"
+          GOT="$(shasum -a 256 "$RUNNER_TEMP/$CUA_ASSET" | awk '{print $1}')"
+          echo "pinned=$CUA_SHA256 got=$GOT" | tee "$OUT/sha256.txt"
+          test "$GOT" = "$CUA_SHA256"
+          mkdir -p "$RUNNER_TEMP/cua" && tar xzf "$RUNNER_TEMP/$CUA_ASSET" -C "$RUNNER_TEMP/cua"
+          ls -la "$RUNNER_TEMP/cua"/* | tee "$OUT/tarball.txt"
+
+      - name: Build the host app (stand-in for kwant.app) with the driver inside it
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/cua/cua-driver-rs-$CUA_VERSION-darwin-universal"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers"
+          cp spike/host/Info.plist "$APP/Contents/Info.plist"
+          clang -O2 -arch arm64 -arch x86_64 -o "$APP/Contents/MacOS/kproof" spike/host/kproof.c
+          cp "$SRC/cua-driver" "$APP/Contents/Helpers/cua-driver"
+          # Sign the host ad hoc WITHOUT --deep, so the helper keeps Cua's Developer ID signature.
+          codesign --force -s - "$APP"
+          spike/inspect_binary.sh "host app" "$APP" | tee "$OUT/binary.txt"
+          spike/inspect_binary.sh "helper (standalone cua-driver)" "$APP/Contents/Helpers/cua-driver" | tee -a "$OUT/binary.txt"
+          "$APP/Contents/Helpers/cua-driver" --version | tee "$OUT/version.txt"
+          "$APP/Contents/Helpers/cua-driver" mcp --help > "$OUT/mcp-help.txt" 2>&1 || true
+          grep -n -- '--direct' "$OUT/mcp-help.txt" | tee -a "$OUT/version.txt" || echo "NO --direct in mcp --help" | tee -a "$OUT/version.txt"
+
+      - name: Launch TextEdit in the background, Finder in front
+        run: |
+          defaults write com.apple.TextEdit NSShowAppCentricOpenPanelInsteadOfUntitledFile -bool false
+          defaults write com.apple.TextEdit RichText -int 0
+          open -g -a TextEdit; sleep 4; open -a Finder; sleep 2
+          osascript -l JavaScript spike/oracle.js | tee "$OUT/oracle-start.json"
+
+      - name: Phase A - host NOT granted
+        timeout-minutes: 8
+        run: spike/host/run_phase.sh host-not-granted
+
+      - name: Grant Accessibility + Screen Recording to the HOST app only
+        run: |
+          set -o pipefail
+          spike/seed_tcc.sh com.kwant.screenproof 0 "$APP" 2>&1 | tee "$OUT/seed-tcc.log"
+
+      - name: Phase B - host granted
+        timeout-minutes: 8
+        run: spike/host/run_phase.sh host-granted
+
+      - name: Summary
+        if: always()
+        run: |
+          screencapture -x "$OUT/final-screen.png" || true
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os
+          for phase in ("host-not-granted", "host-granted"):
+              p = os.path.join(os.environ["OUT"], phase, "cua-driver-results.json")
+              if not os.path.exists(p):
+                  print(f"### {phase}: no results"); continue
+              r = json.load(open(p))
+              print(f"### {phase} (startup {r.get('startup_seconds')}s, fatal={r.get('fatal')})")
+              print("| task | pass | s | pointer moved | frontmost changed |\n|---|---|---|---|---|")
+              for t in r["results"]:
+                  print(f"| {t['task']} | {t['pass']} | {t['seconds']} | {t['pointer_moved']} | {t['frontmost_changed']} |")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-direct-macos-15
+          path: out
+          retention-days: 14
