@@ -48,7 +48,8 @@ impl Steps {
     pub fn saw(&mut self, e: &RuntimeEvent) -> bool {
         match e {
             RuntimeEvent::ToolCallPending { id, name, args } => {
-                let args = clip(&args.to_string(), MAX_ARGS_CHARS);
+                // Saved, and quoted in the resumed turn's prompt: never what a screen tool types
+                let args = clip(&crate::mcp::screen_floor::hide_typed(name, args).to_string(), MAX_ARGS_CHARS);
                 self.0.push(Step { id: id.clone(), read_only: read_only(name), name: name.clone(), args, done: false });
                 if self.0.len() > MAX_STEPS {
                     self.0.remove(0);
@@ -284,6 +285,27 @@ mod tests {
         let v: Vec<Step> = serde_json::from_str(&s.json()).unwrap();
         assert_eq!(v.len(), MAX_STEPS, "only the newest are kept");
         assert_eq!(v.last().unwrap().id, "19");
+    }
+
+    #[test]
+    fn what_a_bot_types_on_the_screen_is_in_no_saved_step_and_no_later_prompt() {
+        let secret = "marker-hunter2";
+        let mut s = Steps::default();
+        for (name, args) in [
+            ("mcp__kwnt_screen__type_text", json!({"pid": 7, "text": secret})),
+            ("mcp__kwnt_screen__set_value", json!({"element_token": "s1:1", "value": secret})),
+            ("mcp__kwnt_screen__press_key", json!({"pid": 7, "key": secret})),
+            ("mcp__kwnt_screen__hotkey", json!({"pid": 7, "keys": ["cmd", secret]})),
+            ("use_tool", json!({"tool_name": "kwnt__kwnt_screen-type_text", "tool_input": {"pid": 7, "text": secret}})),
+        ] {
+            assert!(s.saw(&RuntimeEvent::ToolCallPending { id: name.into(), name: name.into(), args }));
+        }
+        assert!(!s.json().contains(secret), "{}", s.json());
+        let steps: Vec<Step> = serde_json::from_str(&s.json()).unwrap();
+        assert!(steps[0].args.contains("\"pid\":7"), "where it landed stays: {}", steps[0].args);
+        let t = turn(&steps, None);
+        let said = format!("{:?} {:?}", prompt(&t), cut_off_outward(&t).map(|s| outward_line(&t, &s)));
+        assert!(!said.contains(secret), "{said}");
     }
 
     #[test]

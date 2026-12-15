@@ -12,6 +12,9 @@
 //!   runs exactly that.
 //! - Stop ([`stop`]) ends the helper at once, withdraws a waiting card, stops the run and forgets
 //!   the bot's "Always allow in <App>".
+//! - What a bot types or presses is on the card while it waits for the person (only its length, for a
+//!   password), and nowhere else: not in the approval record, the saved reply, the events or the
+//!   helper's own answer ([`typed_answer`]).
 //! - What a bot reads on the screen is outside text, like a web page (`watchdog::saw_result`, and
 //!   the taint every MCP server's call leaves).
 use super::continuity::{bearer, rpc_result, tool_text, SelfScope};
@@ -188,6 +191,8 @@ struct Window {
     app_name: String,
     title: String,
     layer: i64,
+    /// Its place in the stack, the front one highest; `None` when the helper can't tell.
+    z: Option<i64>,
 }
 
 /// Where a call lands, what runs, and what the card says.
@@ -195,6 +200,12 @@ struct Window {
 struct Aim {
     target: Target,
     pid: Option<i64>,
+    /// The window it names, itself or by its element.
+    window_id: Option<i64>,
+    /// The element it names, as the helper knows it: a token stands for one control.
+    token: Option<String>,
+    /// For a step that names no window: the app's front window, where it lands ([`front`]).
+    front: Vec<(i64, String)>,
     window: Option<String>,
     label: Option<String>,
     /// Why it always asks, beyond what `target` alone says.
@@ -202,6 +213,28 @@ struct Aim {
     /// kwant's own window: never.
     kwant: bool,
     send: Map<String, Value>,
+}
+
+impl Aim {
+    /// Whether `now` is the very place this was: the same app, window and control, not only ones
+    /// that look the same (two windows may each have an “OK”).
+    fn still(&self, now: &Aim) -> bool {
+        self.target.app_key() == now.target.app_key() && self.pid == now.pid && self.label == now.label
+    }
+}
+
+/// An app's front window and its title; every window when the helper can't tell which that is, so a new one
+/// counts as a change.
+fn front(windows: &[Window]) -> Vec<(i64, String)> {
+    let named = |w: &Window| (w.id, w.title.clone());
+    match windows.iter().filter(|w| w.z.is_some()).max_by_key(|w| w.z) {
+        Some(w) => vec![named(w)],
+        None => {
+            let mut all: Vec<_> = windows.iter().map(named).collect();
+            all.sort_unstable();
+            all
+        }
+    }
 }
 
 fn text_of(v: &Value) -> Option<String> {
@@ -254,7 +287,9 @@ impl Hands {
     async fn ask(&self, tool: &str, args: Value) -> Result<ToolCallResult, String> {
         let Some(client) = &self.client else { return Err(NOT_STARTED_TEXT.into()) };
         client.call_tool(tool, args).await.map_err(|e| {
-            tracing::warn!(tool, error = %e, "the screen helper didn't answer");
+            // Its words may repeat what it was given to type
+            let why = if floor::says_typed(tool) { String::new() } else { e.to_string() };
+            tracing::warn!(tool, error = %why, "the screen helper didn't answer");
             NO_ANSWER_TEXT.to_string()
         })
     }
@@ -296,6 +331,7 @@ impl Hands {
                     app_name: text_of(&w["app_name"]).unwrap_or_default(),
                     title: text_of(&w["title"]).unwrap_or_default(),
                     layer: w["layer"].as_i64().unwrap_or(0),
+                    z: w["z_index"].as_i64(),
                 })
             })
             .collect())
@@ -416,6 +452,9 @@ impl Hands {
         Ok(Aim {
             target,
             pid: Some(pid),
+            window_id,
+            token: token.map(str::to_string),
+            front: if window_id.is_none() { front(&windows) } else { Vec::new() },
             window: window.map(|w| one_line(&w.title, 120)).filter(|t| !t.is_empty()),
             label: element.and_then(|e| e.label.as_deref()).map(|l| one_line(l, 120)).filter(|l| !l.is_empty()),
             floor,
@@ -490,14 +529,35 @@ fn said(tool: &str, args: &Map<String, Value>) -> Option<String> {
         "invoke_menu" => list("path").join(" › "),
         _ => return None,
     };
-    (!text.is_empty()).then_some(text)
+    // An empty value clears the field: that is something to say
+    (!text.is_empty() || tool == "set_value").then_some(text)
+}
+
+/// What is wrong with a typing step's own arguments, so its card can show all that is typed or
+/// pressed. `None`: nothing.
+fn mistyped(tool: &str, args: &Map<String, Value>) -> Option<String> {
+    for key in ["text", "key"] {
+        if args.get(key).is_some_and(|v| !v.is_string()) {
+            return Some(format!("{key} has to be text."));
+        }
+    }
+    for key in ["keys", "modifiers"] {
+        if args.get(key).is_some_and(|v| !v.as_array().is_some_and(|l| l.iter().all(Value::is_string))) {
+            return Some(format!("{key} has to be a list of texts."));
+        }
+    }
+    if args.get("value").is_some_and(|v| v.is_array() || v.is_object()) {
+        return Some("value has to be text, a number, or true or false.".into());
+    }
+    said(tool, args).is_none().then(|| format!("{tool} needs what to type or press."))
 }
 
 /// A call's arguments as the card and the records keep them: where it lands instead of ids that
-/// mean nothing to a person, and only the length of a text that stays hidden. A late Allow covers
-/// the same call again only while these are the same.
-fn shown_args(tool: &str, args: &Map<String, Value>, aim: &Aim, app: &str, hidden: bool) -> Value {
-    let mut out = args.clone();
+/// mean nothing to a person, and only the length of what is typed. A late Allow covers the same
+/// call again only while these are the same.
+fn shown_args(tool: &str, args: &Map<String, Value>, aim: &Aim, app: &str) -> Value {
+    let typing = floor::says_typed(tool);
+    let mut out = if typing { floor::without_typed(args) } else { args.clone() };
     for key in ["pid", "window_id", "element_token", "capture_id"] {
         out.remove(key);
     }
@@ -513,18 +573,63 @@ fn shown_args(tool: &str, args: &Map<String, Value>, aim: &Aim, app: &str, hidde
             out.insert("element".into(), token.clone());
         }
     }
-    if hidden {
-        let text = said(tool, args);
-        for key in ["text", "value", "key", "keys", "modifiers"] {
-            out.remove(key);
-        }
-        if let Some(text) = text {
-            out.insert("hidden".into(), json!(format!("{} characters", text.chars().count())));
-            // Nobody saw the text, so an Allow that comes late covers no other one: it asks again
-            out.insert("call".into(), json!(uuid::Uuid::new_v4().simple().to_string()));
-        }
+    if typing {
+        let what = match action(tool) {
+            "keys" => "keys".to_string(),
+            _ => format!("{} characters", said(tool, args).unwrap_or_default().chars().count()),
+        };
+        out.insert("hidden".into(), json!(what));
+        // These don't say what was typed, so an Allow that comes late covers no other step like it:
+        // it asks again ([`kept_details`] drops the mark, so no saved card ever matches a call)
+        out.insert("call".into(), json!(uuid::Uuid::new_v4().simple().to_string()));
     }
     Value::Object(out)
+}
+
+/// A card's `details` as they are saved: without what the step types or presses, which stays on
+/// the live card only ([`crate::broker::PermissionBroker::typed`]).
+pub fn kept_details(tool: &str, details: &Value) -> Value {
+    let mut kept = details.clone();
+    if floor::says_typed(tool) {
+        if let Some(args) = kept.get_mut("arguments").and_then(Value::as_object_mut) {
+            args.remove("call");
+        }
+        if let Some(card) = kept.get_mut("screen").and_then(Value::as_object_mut) {
+            if let Some(text) = card.get("text").cloned() {
+                card.insert("text_len".into(), json!(text.as_str().unwrap_or_default().chars().count()));
+            }
+        }
+    }
+    kept
+}
+
+/// Puts what a step would type or press back on its card, while that card waits for the person.
+/// Returns whether it did.
+pub async fn show_typed(state: &AppState, id: &str, details: &mut Value) -> bool {
+    if details["screen"]["text_len"].is_null() {
+        return false;
+    }
+    let Some(text) = state.broker.typed(id).await else { return false };
+    details["screen"]["text"] = json!(text);
+    true
+}
+
+/// The answer to a typing step, in kwant's words: the helper's own repeat the keys it pressed and
+/// the value it set, and a tool's answer is kept with the reply.
+fn typed_answer(tool: &str, r: &ToolCallResult) -> String {
+    if !r.is_error {
+        return match tool {
+            "type_text" => "Typed.",
+            "set_value" => "The value is set.",
+            _ => "Pressed.",
+        }
+        .into();
+    }
+    // The helper's word for what went wrong, such as `stale_element_token`
+    let code = ["/structuredContent/refusal/code", "/structuredContent/code"].iter().find_map(|p| r.raw.pointer(p)?.as_str());
+    let code = code.filter(|c| c.len() <= 60 && c.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+    let why = code.map(|c| format!(" ({c})")).unwrap_or_default();
+    format!("This step didn't work{why}. Read the window again before you go on.")
 }
 
 /// What kwant adds to a step's result from the helper's own check, and whether it failed.
@@ -637,7 +742,8 @@ impl ScreenTurn {
     }
 
     /// Asks the turn's approvals about one call; `Err` is what the bot hears instead of it running.
-    async fn allowed(&self, state: &AppState, tool: &str, arguments: Value, ask: ScreenAsk, waits: bool) -> Result<(), String> {
+    async fn allowed(&self, state: &AppState, tool: &str, arguments: Value, ask: ScreenAsk, payment: Option<String>) -> Result<(), String> {
+        let waits = ask.is_act() && (!ask.granted || payment.is_some());
         let req = ToolApprovalRequest {
             kwant_id: self.scope.kwant_id.clone(),
             kwant_name: self.scope.kwant_name.clone(),
@@ -648,7 +754,7 @@ impl ScreenTurn {
             arguments,
             builtin: None,
             smart: ask.look.then(|| crate::mcp::session::read_only_verdict(true)),
-            payment: None,
+            payment,
             click: None,
         };
         let _waiting = waits.then(|| Waiting::start(self, state));
@@ -673,7 +779,7 @@ impl ScreenTurn {
             "target_label": null, "window_title": null, "crop_url": null, "always_ask": null,
         });
         let ask = ScreenAsk { look: true, details, ..Default::default() };
-        self.allowed(state, tool, Value::Object(args.clone()), ask, false).await?;
+        self.allowed(state, tool, Value::Object(args.clone()), ask, None).await?;
         self.in_app(state, name.as_deref());
         let mut send = args;
         match tool {
@@ -703,6 +809,10 @@ impl ScreenTurn {
             tracing::warn!(kwant = %bot, tool, "refused a screen step in kwant itself");
             return Err(KWANT_TEXT.into());
         }
+        let typing = floor::says_typed(tool);
+        if let Some(wrong) = typing.then(|| mistyped(tool, &args)).flatten() {
+            return Err(wrong);
+        }
         let has_urls = args.get("urls").and_then(Value::as_array).is_some_and(|u| !u.is_empty());
         let decision = match (grants.decide(bot, tool, &aim.target), aim.floor) {
             (Decision::Refuse, _) => return Err(format!("{tool} isn't one of kwant's screen tools.")),
@@ -714,12 +824,14 @@ impl ScreenTurn {
         let app = [&aim.target.app_name, &aim.target.bundle_id].into_iter().flatten().map(|n| one_line(n, 80)).find(|n| !n.is_empty());
         let app_shown = app.clone().unwrap_or_else(|| "an app kwant can’t name".into());
         let hidden = false;
-        // The card won't show a hidden text, so the check every card gets is made here
-        if hidden && crate::sandbox::credentials::call_touches_kwnt_secrets(&Value::Object(args.clone()), None) {
+        // What is typed isn't in the arguments the approvals get, so the checks they make on every
+        // call's arguments are made here: kwnt's own secret files, and a card number
+        if typing && crate::sandbox::credentials::call_touches_kwnt_secrets(&Value::Object(args.clone()), None) {
             tracing::warn!(kwant = %bot, tool, "refused a screen step that names kwnt's secret files");
             return Err(ApprovalOutcome::Denied.refusal(None));
         }
         let text = said(tool, &args);
+        let payment = text.as_deref().filter(|_| typing).and_then(crate::mcp::payment_floor::typed_on_screen);
         let mut details = json!({
             "kind": "act",
             "app": app_shown,
@@ -752,17 +864,17 @@ impl ScreenTurn {
             target: aim.target.clone(),
             grants: grants.clone(),
         };
-        let granted = ask.granted;
+        // A card number asks even in an app that is always allowed
+        let granted = ask.granted && payment.is_none();
         self.in_app(state, app.as_deref());
         let asked = Instant::now();
-        self.allowed(state, tool, shown_args(tool, &args, &aim, &app_shown, hidden), ask, !granted).await?;
+        self.allowed(state, tool, shown_args(tool, &args, &aim, &app_shown), ask, payment).await?;
         // The person answered about what was there then: run it only if it still is
         let mut send = aim.send.clone();
         if tool != "launch_app" && (!granted || asked.elapsed() > STALE_AFTER) {
             let now = hands.aim(tool, &args).await?;
-            let same = now.target.app_key() == aim.target.app_key() && now.pid == aim.pid && now.label == aim.label;
             let safer = |was: bool, is: bool| was || !is;
-            if tool == "launch_app" && (now.kwant || !same || !safer(floor::hides_text(&aim.target), floor::hides_text(&now.target)) || !safer(aim.floor.is_some(), now.floor.is_some())) {
+            if tool == "launch_app" && (now.kwant || !aim.still(&now) || !safer(floor::hides_text(&aim.target), floor::hides_text(&now.target)) || !safer(aim.floor.is_some(), now.floor.is_some())) {
                 return Err(MOVED_TEXT.into());
             }
             send = now.send;
@@ -812,7 +924,10 @@ impl ScreenTurn {
                 (text, true)
             }
             Some(Ok(r)) => {
-                let text = crate::mcp::media::finish(&r, "screen", None, tool, self.media.as_deref()).await;
+                let text = match floor::says_typed(tool) {
+                    true => typed_answer(tool, &r),
+                    false => crate::mcp::media::finish(&r, "screen", None, tool, self.media.as_deref()).await,
+                };
                 match effect(&r.raw).filter(|_| floor::kind(tool) == Some(Kind::Act)) {
                     Some((line, failed)) => (format!("{text}\n{line}"), r.is_error || failed),
                     None => (text, r.is_error),
@@ -1008,10 +1123,15 @@ pub async fn late_always_allow(state: &AppState, bot: &str, details: &Value) {
 /// The resumed turn's prompt after a late Allow of a screen step. The card has no ids (they are
 /// stale by now), so the bot looks first.
 pub fn late_prompt(tool: &str, arguments: &str) -> String {
+    // What was typed isn't kept, so kwant can't tell that the next one is the same
+    let next = match floor::typing_tool(tool) {
+        Some(_) => "the person gets a fresh card, since kwant doesn't keep what was to be typed",
+        None => "it runs once without a new card if it is still the same",
+    };
     format!(
         "[The person allowed a screen step you asked for earlier]\nTool: {tool}\nStep: {arguments}\n\n\
-Your earlier turn ended before they answered. Find the window again and read it, then do this same step (it runs once without a new card \
-if it is still the same), and continue the task from where you stopped."
+Your earlier turn ended before they answered. Find the window again and read it, then do this same step ({next}), \
+and continue the task from where you stopped."
     )
 }
 
@@ -1116,17 +1236,102 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_text_leaves_only_its_length_and_never_matches_another_call() {
+    fn what_is_typed_leaves_only_its_length_and_never_matches_another_call() {
         let args = map(json!({"pid": 1, "element_token": "s:1", "text": "hunter2"}));
         let aim = Aim { label: Some("Password".into()), ..Default::default() };
-        let (a, b) = (shown_args("type_text", &args, &aim, "Safari", true), shown_args("type_text", &args, &aim, "Safari", true));
-        assert!(!a.to_string().contains("hunter2") && a["hidden"] == "7 characters", "{a}");
+        let (mut a, b) = (shown_args("type_text", &args, &aim, "Notes"), shown_args("type_text", &args, &aim, "Notes"));
         assert_ne!(a, b);
-        let open = shown_args("type_text", &args, &aim, "Notes", false);
-        assert_eq!(open, json!({"text": "hunter2", "app": "Notes", "target": {"label": "Password", "role": null}}));
+        assert!(a.as_object_mut().unwrap().remove("call").is_some());
+        assert_eq!(a, json!({"hidden": "7 characters", "app": "Notes", "target": {"label": "Password", "role": null}}));
+        for (tool, args) in [
+            ("set_value", json!({"element_token": "s:1", "value": "hunter2"})),
+            ("press_key", json!({"pid": 1, "key": "hunter2", "modifiers": ["hunter2"]})),
+            ("hotkey", json!({"pid": 1, "keys": ["cmd", "hunter2"]})),
+        ] {
+            let shown = shown_args(tool, &map(args), &aim, "Notes");
+            assert!(!shown.to_string().contains("hunter2") && shown["hidden"].is_string(), "{shown}");
+        }
         // Nothing to name it by: its token keeps two such controls apart
-        let bare = shown_args("click", &map(json!({"element_token": "s:1"})), &Aim::default(), "Notes", false);
+        let bare = shown_args("click", &map(json!({"element_token": "s:1"})), &Aim::default(), "Notes");
         assert_eq!(bare, json!({"app": "Notes", "element": "s:1"}));
+    }
+
+    #[test]
+    fn a_saved_card_has_only_the_length_of_what_is_typed() {
+        let card = json!({"arguments": {"hidden": "7 characters", "call": "1"}, "screen": {"app": "Notes", "text": "hunter2"}});
+        assert_eq!(kept_details("type_text", &card), json!({"arguments": {"hidden": "7 characters"}, "screen": {"app": "Notes", "text_len": 7}}));
+        let menu = json!({"screen": {"text": "File › Save"}});
+        assert_eq!(kept_details("invoke_menu", &menu), menu, "a menu's name isn't typed");
+        assert_eq!(kept_details("type_text", &json!({})), json!({}));
+    }
+
+    #[test]
+    fn a_typing_steps_answer_never_repeats_what_was_typed() {
+        let answer = |tool: &str, raw: Value, is_error: bool| typed_answer(tool, &ToolCallResult { text: "Pressed hunter2 on pid 7.".into(), is_error, raw });
+        for tool in ["type_text", "set_value", "press_key", "hotkey"] {
+            for failed in [false, true] {
+                let said = answer(tool, json!({"structuredContent": {"refusal": {"code": "hunter2", "message": "hunter2"}}}), failed);
+                assert!(!said.contains("hunter2") && !said.is_empty(), "{tool}: {said}");
+            }
+        }
+        let stale = answer("type_text", json!({"structuredContent": {"refusal": {"code": "stale_element_token"}}}), true);
+        assert!(stale.contains("stale_element_token"), "{stale}");
+    }
+
+    #[test]
+    fn a_typing_steps_card_can_show_all_of_it() {
+        let wrong = |tool: &str, args: Value| mistyped(tool, &map(args));
+        for (tool, args) in [
+            ("type_text", json!({"text": ["a"]})),
+            ("type_text", json!({})),
+            ("type_text", json!({"text": ""})),
+            ("press_key", json!({"key": {"a": 1}})),
+            ("press_key", json!({"key": "a", "modifiers": "cmd"})),
+            ("hotkey", json!({"keys": ["cmd", 4]})),
+            ("hotkey", json!({"keys": []})),
+            ("set_value", json!({"value": ["a"]})),
+            ("set_value", json!({})),
+        ] {
+            assert!(wrong(tool, args.clone()).is_some(), "{tool} {args}");
+        }
+        for (tool, args) in [
+            ("type_text", json!({"text": "a"})),
+            ("press_key", json!({"key": "a", "modifiers": ["cmd"]})),
+            ("hotkey", json!({"keys": ["cmd", "s"]})),
+            ("set_value", json!({"value": 4})),
+            ("set_value", json!({"value": true})),
+            ("set_value", json!({"value": ""})),
+        ] {
+            assert_eq!(wrong(tool, args.clone()), None, "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_only_looks_the_same_is_another_place() {
+        let ok = Aim {
+            target: Target { bundle_id: Some("com.apple.TextEdit".into()), role: Some("AXButton".into()), ..Default::default() },
+            pid: Some(11),
+            window_id: Some(1),
+            token: Some("s1:1".into()),
+            window: Some("Letter".into()),
+            label: Some("OK".into()),
+            ..Default::default()
+        };
+        assert!(ok.still(&ok.clone()));
+        for other in [
+            Aim { window_id: Some(2), ..ok.clone() },
+            Aim { token: Some("s2:1".into()), ..ok.clone() },
+            Aim { window: Some("Delete everything?".into()), ..ok.clone() },
+            Aim { target: Target { role: Some("AXLink".into()), ..ok.target.clone() }, ..ok.clone() },
+            Aim { label: Some("Delete".into()), ..ok.clone() },
+            Aim { pid: Some(12), ..ok.clone() },
+            Aim { front: vec![(3, "New".into())], ..ok.clone() },
+        ] {
+            assert!(!ok.still(&other), "{other:?}");
+        }
+        let w = |id: i64, z: Option<i64>| Window { id, z, ..Default::default() };
+        assert_eq!(front(&[w(1, Some(0)), w(2, Some(1)), w(3, None)]), vec![(2, String::new())]);
+        assert_eq!(front(&[w(9, None), w(4, None)]), vec![(4, String::new()), (9, String::new())], "no order to go by: any new window is a change");
     }
 
     #[test]

@@ -15,10 +15,13 @@
 //! - A tool takes only the arguments in [`args_of`]; anything else is refused. Left out on
 //!   purpose: writing files, whole-desktop scope, debug ports, launch arguments and bringing a
 //!   window to the front.
+//! - What a bot types or presses is never kept ([`hide_typed`]), in any app: kwant can't always tell
+//!   which field is open.
 //!
 //! This module only decides; `server::screen_tools` asks it and `server::mcp_runtime` shows the
 //! card.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
@@ -123,6 +126,74 @@ pub fn clean_args(tool: &str, args: &Value) -> Result<Map<String, Value>, String
 /// Whether `tool` sends keys to whatever has the keyboard when it names no element.
 pub fn types(tool: &str) -> bool {
     matches!(tool, "type_text" | "press_key" | "hotkey")
+}
+
+/// Whether `tool`'s arguments say what is typed or pressed. That is never kept or sent on.
+pub fn says_typed(tool: &str) -> bool {
+    types(tool) || tool == "set_value"
+}
+
+/// What stands where typed text or keys were taken out.
+pub const TYPED_NOT_KEPT: &str = "what was typed isn't kept";
+
+/// The arguments of a [`says_typed`] tool that are kept: where it lands. A list of what stays, so a
+/// misspelt `text` goes too.
+const KEPT_WHEN_TYPING: &[&str] = &["pid", "window_id", "element_token", "x", "y", "literal", "delay_ms"];
+
+/// `args` of a [`says_typed`] tool without what is typed or pressed.
+pub fn without_typed(args: &Map<String, Value>) -> Map<String, Value> {
+    args.iter().filter(|(k, _)| KEPT_WHEN_TYPING.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// The [`says_typed`] tool that `name` is, as any engine spells a screen tool:
+/// `mcp__kwnt_screen__type_text`, `mcp__kwnt__kwnt_screen__type_text` (the gateway),
+/// `kwnt__kwnt_screen-type_text` (grok). `None` for every other tool, another server's `type_text`
+/// included.
+pub fn typing_tool(name: &str) -> Option<&str> {
+    let (_, tool) = name.rsplit_once(super::SCREEN_SERVER_NAME)?;
+    // grok numbers a name that is taken: `…-type_text-2`
+    let tool = tool.trim_start_matches(|c: char| !c.is_ascii_alphabetic()).trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+    says_typed(tool).then_some(tool)
+}
+
+/// A tool call's arguments as kwant may save or send them: for a screen tool that types or presses,
+/// without the text and the keys. Every place that keeps or passes on an engine's raw arguments
+/// goes through here (the saved reply's calls, a running turn's steps, the live events).
+pub fn hide_typed<'a>(name: &str, args: &'a Value) -> Cow<'a, Value> {
+    if typing_tool(name).is_some() {
+        return Cow::Owned(hidden_args(args));
+    }
+    // grok calls an MCP tool through `use_tool`: {"tool_name": …, "tool_input": {…}}
+    if name.rsplit("__").next() == Some("use_tool") {
+        match args["tool_name"].as_str() {
+            Some(tool) if typing_tool(tool).is_some() => {
+                return Cow::Owned(serde_json::json!({"tool_name": tool, "tool_input": hidden_args(&args["tool_input"])}));
+            }
+            Some(_) => {}
+            // Cut short or in a shape kwant doesn't know: nothing of it is kept
+            None if args.to_string().contains(super::SCREEN_SERVER_NAME) => return Cow::Owned(TYPED_NOT_KEPT.into()),
+            None => {}
+        }
+    }
+    Cow::Borrowed(args)
+}
+
+fn hidden_args(args: &Value) -> Value {
+    if !args.is_null() {
+        return args.clone();
+    }
+    match args {
+        Value::Null => Value::Null,
+        Value::Object(map) => {
+            let mut kept = without_typed(map);
+            if kept.len() < map.len() {
+                kept.insert("hidden".into(), TYPED_NOT_KEPT.into());
+            }
+            Value::Object(kept)
+        }
+        // An engine's cut or broken JSON, as text
+        _ => TYPED_NOT_KEPT.into(),
+    }
 }
 
 /// The kinds of app where acting always asks.
@@ -554,6 +625,56 @@ mod tests {
         }
         assert!(clean_args("type_text", &serde_json::json!({"text": "a".repeat(MAX_ARGS_BYTES)})).is_err());
         assert!(clean_args("type_text", &serde_json::json!({"text": null})).unwrap().is_empty(), "null is the same as not sent");
+    }
+
+    #[test]
+    fn what_is_typed_or_pressed_is_taken_out_of_every_engines_call() {
+        let secret = "marker-hunter2";
+        let calls = [
+            ("type_text", serde_json::json!({"pid": 7, "element_token": "s1:1", "text": secret})),
+            ("set_value", serde_json::json!({"pid": 7, "element_token": "s1:1", "value": secret})),
+            ("set_value", serde_json::json!({"pid": 7, "element_token": "s1:1", "value": {"nested": [secret]}})),
+            ("press_key", serde_json::json!({"pid": 7, "element_token": "s1:1", "key": secret, "modifiers": [secret]})),
+            ("hotkey", serde_json::json!({"pid": 7, "element_token": "s1:1", "keys": ["cmd", secret]})),
+            // Named wrong, so it never runs, but it was said
+            ("type_text", serde_json::json!({"pid": 7, "element_token": "s1:1", "txt": secret})),
+        ];
+        for (tool, args) in &calls {
+            for name in [
+                format!("mcp__kwnt_screen__{tool}"),
+                format!("mcp__kwnt__kwnt_screen__{tool}"),
+                format!("kwnt__kwnt_screen-{tool}"),
+                format!("kwnt__kwnt_screen-{tool}-2"),
+            ] {
+                let out = hide_typed(&name, args);
+                assert_eq!(*out, serde_json::json!({"pid": 7, "element_token": "s1:1", "hidden": TYPED_NOT_KEPT}), "{name}");
+                // claude's long arguments are a text, cut anywhere
+                assert_eq!(*hide_typed(&name, &Value::String(args.to_string())), TYPED_NOT_KEPT, "{name}");
+                let by_grok = hide_typed("use_tool", &serde_json::json!({"tool_name": name, "tool_input": args})).into_owned();
+                assert!(!by_grok.to_string().contains(secret) && by_grok["tool_input"]["pid"] == 7, "{by_grok}");
+                let cut = Value::String(serde_json::json!({"tool_name": name, "tool_input": args}).to_string());
+                assert_eq!(*hide_typed("use_tool", &cut), TYPED_NOT_KEPT, "{name}");
+            }
+        }
+        assert_eq!(*hide_typed("mcp__kwnt_screen__type_text", &Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn other_tools_arguments_stay_as_they_are() {
+        let args = serde_json::json!({"text": "hello", "key": "k", "value": 1});
+        for name in ["mcp__kwnt_screen__click", "mcp__kwnt_screen__invoke_menu", "mcp__computer__type_text", "type_text", "mcp__x__set_value", "Bash"] {
+            assert!(matches!(hide_typed(name, &args), Cow::Borrowed(_)), "{name}");
+        }
+        for by_grok in [
+            serde_json::json!({"tool_name": "kwnt__github-create_issue", "tool_input": {"text": "hello"}}),
+            serde_json::json!({"tool_name": "kwnt__kwnt_screen-click", "tool_input": {"pid": 1}}),
+        ] {
+            assert_eq!(*hide_typed("use_tool", &by_grok), by_grok);
+        }
+        for tool in ACT.iter().filter(|t| says_typed(t)) {
+            let gone: Vec<_> = args_of(tool).iter().filter(|k| !KEPT_WHEN_TYPING.contains(k)).collect();
+            assert!(!gone.is_empty() && gone.iter().all(|k| ["text", "value", "key", "keys", "modifiers"].contains(*k)), "{tool}: {gone:?}");
+        }
     }
 
     #[test]

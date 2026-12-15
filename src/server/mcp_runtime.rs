@@ -587,7 +587,11 @@ impl BrokerApprover {
             turn_id: req.turn_id.clone(),
             kwant_id: req.kwant_id.clone(),
             tool_name: req.tool_name.clone(),
-            parameters: details.clone(),
+            // What a screen step types is on the live card only, never in a record
+            parameters: match &screen {
+                Some(_) => super::screen_tools::kept_details(&req.tool, &details),
+                None => details.clone(),
+            },
         };
         // kwnt's own secrets (saved-password vault, its key, the API token) are never a bot's,
         // approvals on or off. Best effort: a same-user process can still find them another way.

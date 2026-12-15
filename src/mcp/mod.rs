@@ -31,6 +31,7 @@ use crate::db::models::McpServer;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -759,7 +760,15 @@ impl std::fmt::Debug for GatewayAccess {
 }
 
 impl McpTurnContext {
-    pub fn record(&self, record: Value) {
+    /// Keeps a call for the saved reply's `tool_calls`, without what a screen tool typed.
+    pub fn record(&self, mut record: Value) {
+        let hidden = match screen_floor::hide_typed(record["name"].as_str().unwrap_or(""), &record["arguments"]) {
+            Cow::Owned(args) => Some(args),
+            Cow::Borrowed(_) => None,
+        };
+        if let Some(args) = hidden {
+            record["arguments"] = args;
+        }
         if let Ok(mut r) = self.records.lock() {
             r.push(record);
         }

@@ -36,6 +36,9 @@ TOOLS = [
     tool("get_window_state", ["pid", "window_id", "session", "tree_format"], ["pid", "window_id"]),
     tool("click", ["pid", "window_id", "element_token", "x", "y", "modifier", "delivery_mode"]),
     tool("type_text", ["pid", "window_id", "element_token", "text"], ["text"]),
+    tool("set_value", ["pid", "window_id", "element_token", "value"], ["value"]),
+    tool("press_key", ["pid", "window_id", "element_token", "key", "modifiers"], ["key"]),
+    tool("hotkey", ["pid", "window_id", "keys"], ["keys"]),
     tool("launch_app", ["bundle_id", "name", "urls"]),
     tool("run_script", ["script"]), tool("kill_app", ["pid"]), tool("set_config", ["key"]),
 ]
@@ -61,7 +64,7 @@ for line in sys.stdin:
         r = {"tools": TOOLS}
     elif m["method"] == "tools/call":
         s = call(m["params"]["name"], m["params"].get("arguments") or {})
-        r = {"content": [{"type": "text", "text": "helper did " + m["params"]["name"]}], "structuredContent": s}
+        r = {"content": [{"type": "text", "text": "helper did " + json.dumps(m["params"])}], "structuredContent": s}
     else:
         r = {}
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
@@ -176,16 +179,41 @@ impl Mac {
         assert_eq!(s, StatusCode::OK, "{v}");
     }
 
-    /// Makes the call, waits for its card, runs `then`, answers, and returns the card's `screen`
-    /// object, its whole record, and the call's answer.
+    /// What a page shows of the cards that wait.
+    async fn page(&self, uri: &str) -> Value {
+        let (s, v) = call(&self.env.app, "GET", uri, None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v
+    }
+
+    /// Every file kwant keeps (its database with the write-ahead log, its workspace) that holds
+    /// `text`.
+    fn files_with(&self, text: &str) -> Vec<PathBuf> {
+        let (mut dirs, mut found) = (vec![self.env.state.config.data_dir.clone()], Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let (path, kind) = (entry.path(), entry.file_type().unwrap());
+                if kind.is_dir() {
+                    dirs.push(path);
+                } else if kind.is_file() && std::fs::read(&path).unwrap_or_default().windows(text.len()).any(|w| w == text.as_bytes()) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// Makes the call, waits for its card, runs `then`, answers, and returns the `screen` object
+    /// the person saw, the card's whole record, and the call's answer.
     async fn asked(&self, token: &str, name: &str, args: Value, decision: &str, then: impl FnOnce()) -> (Value, String, (String, bool)) {
         let answer = async {
             wait_for("the card", || async { !self.cards().await.is_empty() }).await;
             let card = self.cards().await.remove(0);
+            let shown = self.page("/api/approvals?status=pending").await;
+            assert_eq!(shown[0]["id"], card.id.as_str(), "{shown}");
             then();
             self.answer(&card, decision).await;
-            let details: Value = serde_json::from_str(&card.parameters).unwrap();
-            (details["screen"].clone(), card.parameters)
+            (shown[0]["details"]["screen"].clone(), card.parameters)
         };
         let (result, (screen, record)) = tokio::join!(self.tool(token, name, args), answer);
         (screen, record, result)
@@ -211,7 +239,7 @@ async fn the_tools_are_there_only_while_both_switches_are_on() {
     let tools = v["result"]["tools"].as_array().unwrap_or_else(|| panic!("{v}")).clone();
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, vec!["click", "get_window_state", "launch_app", "list_apps", "list_windows", "type_text"], "nothing kwant doesn't list");
+    assert_eq!(names, vec!["click", "get_window_state", "hotkey", "launch_app", "list_apps", "list_windows", "press_key", "set_value", "type_text"], "nothing kwant doesn't list");
     let click = tools.iter().find(|t| t["name"] == "click").unwrap();
     let props = &click["inputSchema"]["properties"];
     assert!(props.get("element_token").is_some() && props.get("modifier").is_none() && props.get("delivery_mode").is_none(), "{click}");
@@ -327,6 +355,126 @@ async fn a_password_field_always_asks_and_its_text_is_never_kept() {
         assert_eq!(mac.acts()[before]["args"]["text"], "hunter2hunter");
     }
     assert!(mac.env.state.screen_turns.grants.bots().is_empty(), "nothing was always allowed");
+}
+
+#[tokio::test]
+async fn what_is_typed_is_on_the_waiting_card_and_nowhere_else() {
+    const TYPED: &str = "plum-marker-cake";
+    let mac = Mac::new().await;
+    let mut events = mac.env.state.event_sender.subscribe();
+    let t = mac.turn().await;
+    mac.look(&t.token, 11, 1).await;
+    let calls = [
+        ("type_text", json!({"pid": 11, "text": TYPED})),
+        ("set_value", json!({"element_token": "s1:2", "value": TYPED})),
+        ("press_key", json!({"pid": 11, "key": TYPED})),
+        ("hotkey", json!({"pid": 11, "keys": ["cmd", TYPED]})),
+    ];
+    for (n, (tool, args)) in calls.iter().enumerate() {
+        let person = async {
+            wait_for("the card", || async { !mac.cards().await.is_empty() }).await;
+            let card = mac.cards().await.remove(0);
+            // The person sees what they allow, on every page that shows the card
+            for uri in ["/api/approvals?status=pending", "/api/away"] {
+                let page = mac.page(uri).await.to_string();
+                assert!(page.contains(TYPED), "{tool} {uri}: {page}");
+            }
+            assert!(!card.parameters.contains(TYPED) && card.parameters.contains("text_len"), "{tool}: {}", card.parameters);
+            mac.answer(&card, "allow_once").await;
+            let arguments = serde_json::from_str::<Value>(&card.parameters).unwrap()["arguments"].clone();
+            let name = format!("mcp__kwnt_screen__{tool}");
+            for prompt in [mcp_runtime::late_approval_prompt(&name, &arguments), mcp_runtime::expired_retry_prompt(&name, &arguments)] {
+                assert!(prompt.contains("fresh card") && !prompt.contains(TYPED), "{prompt}");
+            }
+        };
+        let ((text, failed), ()) = tokio::join!(mac.tool(&t.token, tool, args.clone()), person);
+        assert!(!failed && !text.contains(TYPED), "{tool}: the helper's echo stays out of the answer: {text}");
+        assert!(mac.acts().len() == n + 1 && mac.acts()[n]["args"].to_string().contains(TYPED), "{tool}: what was allowed is what ran");
+        // The engine's record of the call, as the drivers write it down for the saved reply
+        t.ctx.record(json!({"id": "1", "name": format!("mcp__kwnt_screen__{tool}"), "arguments": args, "status": "completed"}));
+    }
+    let records = json!(t.ctx.take_records()).to_string();
+    assert!(records.contains("type_text") && !records.contains(TYPED), "{records}");
+
+    // In an app that is always allowed there is no card, only a record of the call
+    assert!(mac.env.state.screen_turns.grants.allow_in_app(
+        &mac.env.b,
+        &kwnt::mcp::screen_floor::Target { bundle_id: Some("com.apple.TextEdit".into()), app_name: Some("TextEdit".into()), ..Default::default() }
+    ));
+    let before = mac.env.state.db.list_approvals(&SpaceId::default_space(), None, None).await.unwrap().len();
+    let (text, failed) = mac.tool(&t.token, "type_text", calls[0].1.clone()).await;
+    assert!(!failed && !text.contains(TYPED), "{text}");
+    let kept = mac.env.state.db.list_approvals(&SpaceId::default_space(), None, None).await.unwrap();
+    assert!(kept.len() == before + 1 && kept.iter().all(|a| !a.parameters.contains(TYPED)), "{kept:?}");
+
+    // A card number still asks there; its card says why, its record doesn't say the number
+    let number = "4242 4242 4242 4242";
+    let (card, record, (text, failed)) = mac.asked(&t.token, "type_text", json!({"pid": 11, "text": number}), "allow_once", || ()).await;
+    assert!(!failed && !text.contains("4242"), "{text}");
+    assert_eq!(card["text"], number);
+    assert!(record.contains("payment_reason") && !record.contains("4242"), "{record}");
+
+    for uri in ["/api/approvals", "/api/away"] {
+        let page = mac.page(uri).await.to_string();
+        assert!(!page.contains(TYPED) && !page.contains(number), "{uri} after the answer: {page}");
+    }
+    assert_eq!((mac.files_with(TYPED), mac.files_with(number)), (Vec::new(), Vec::new()), "nothing kwant keeps has it");
+    assert!(!mac.files_with("text_len").is_empty(), "the search does read the database");
+    let mut cards = 0;
+    while let Ok(e) = events.try_recv() {
+        let e = match e {
+            RuntimeEvent::Scoped { event, .. } => *event,
+            e => e,
+        };
+        let wire = serde_json::to_string(&e).unwrap();
+        if matches!(e, RuntimeEvent::ApprovalRequired { .. }) {
+            cards += 1;
+        } else {
+            assert!(!wire.contains(TYPED) && !wire.contains(number), "{wire}");
+        }
+    }
+    assert_eq!(cards, calls.len() + 1);
+}
+
+#[tokio::test]
+async fn a_button_with_the_same_name_in_another_window_is_not_what_was_allowed() {
+    let mac = Mac::new().await;
+    let t = mac.turn().await;
+    let ok = |token: &str| json!({"element_token": token, "role": "AXButton", "label": "OK"});
+    let win = |id: i64, title: &str, z: i64| json!({"window_id": id, "pid": 11, "app_name": "TextEdit", "title": title, "layer": 0, "z_index": z});
+    let two = |letter: &str, letter_z: i64, other_z: i64| {
+        let mut w = world();
+        w["windows"] = json!([win(1, letter, letter_z), win(7, "Delete everything?", other_z)]);
+        w["elements"] = json!({"1": [ok("s1:1")], "7": [ok("s7:1")]});
+        w
+    };
+    let start = two("Save the letter?", 2, 1);
+    mac.set(&start);
+    mac.look(&t.token, 11, 1).await;
+    mac.look(&t.token, 11, 7).await;
+    let letter = json!({"element_token": "s1:1"});
+    let enter = json!({"pid": 11, "key": "return"});
+    // The same app, the same role and the same "OK" every time; only the window tells them apart
+    for (tool, args, then) in [
+        // Its window asks something else by now
+        ("click", &letter, two("Delete everything?", 2, 1)),
+        // A key with no window named lands in the front one, and that is the other window now
+        ("press_key", &enter, two("Save the letter?", 1, 2)),
+        ("press_key", &enter, two("Delete everything?", 2, 1)),
+    ] {
+        mac.set(&start);
+        let (_, _, (text, failed)) = mac.asked(&t.token, tool, args.clone(), "allow_once", || mac.set(&then)).await;
+        assert!(failed && text.contains("changed"), "{tool}: {text}");
+        assert!(mac.acts().is_empty(), "{tool}: {:?}", mac.acts());
+    }
+    // Nothing changed: it runs, on the control that was asked about
+    mac.set(&start);
+    for (token, title) in [("s1:1", "Save the letter?"), ("s7:1", "Delete everything?")] {
+        let (card, _, (text, failed)) = mac.asked(&t.token, "click", json!({"element_token": token}), "allow_once", || ()).await;
+        assert!(!failed, "{text}");
+        assert_eq!((&card["target_label"], &card["window_title"]), (&json!("OK"), &json!(title)), "the card says which window");
+        assert_eq!(mac.acts().last().unwrap()["args"], json!({"element_token": token}));
+    }
 }
 
 #[tokio::test]

@@ -167,11 +167,16 @@ fn screen_reason(tool: &str, args: &Value) -> Option<String> {
     match tool {
         "click" | "double_click" => args["target"]["label"].as_str().and_then(pay_label),
         "type_text" | "set_value" => {
-            let typed = args["text"].as_str().or_else(|| args["value"].as_str())?;
-            card_number(typed).then(|| "typing what looks like a card number".to_string())
+            typed_on_screen(args["text"].as_str().or_else(|| args["value"].as_str())?)
         }
         _ => None,
     }
+}
+
+/// Why typing `text` on the screen is a payment. `server::screen_tools` asks with the text itself:
+/// the arguments a card and its record get don't hold it.
+pub fn typed_on_screen(text: &str) -> Option<String> {
+    card_number(text).then(|| "typing what looks like a card number".to_string())
 }
 
 /// What kwnt's browser sees on the page before a `browser_act`, read by
