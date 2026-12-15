@@ -320,7 +320,9 @@ export const MemoryPanel: React.FC<{
   /** cb1b memory-tidy-card: the Truth Ledger at a dispute (Mission board on), and Settings at the tidy switch. */
   onOpenDispute?: (disputeId: string) => void;
   onOpenTidySetting?: () => void;
-}> = ({ kwantId, kwantName, onOpenTask, focusNoteId: focusFromProps = null, onOpenDispute, onOpenTidySetting }) => {
+  /** memory-tab-notes-off: the bot's saved memory_mode is "off", so it neither reads, adds to nor tidies its notes. */
+  notesOff?: boolean;
+}> = ({ kwantId, kwantName, onOpenTask, focusNoteId: focusFromProps = null, onOpenDispute, onOpenTidySetting, notesOff = false }) => {
   // "Show that note" after a refused Undo scrolls the list like search does; the newest ask wins.
   const [tidyFocus, setTidyFocus] = useState<{ id: string; seq: number } | null>(null);
   const focusNoteId = tidyFocus?.id ?? focusFromProps;
@@ -435,8 +437,17 @@ export const MemoryPanel: React.FC<{
   return (
     <div className="space-y-3">
       <p className="text-meta text-zinc-500 leading-relaxed">
-        {kwantName} reads these at the start of every turn and can add to them itself. Pinned notes always load first; when the
-        list gets long, the newest of the rest are shown and {kwantName} can search the others.
+        {notesOff ? (
+          <>
+            Notes are off for {kwantName}, so it can’t see or add to these. You can still edit them. Turn Notes on in Profile,
+            under More options.
+          </>
+        ) : (
+          <>
+            {kwantName} reads these at the start of every turn and can add to them itself. Pinned notes always load first; when the
+            list gets long, the newest of the rest are shown and {kwantName} can search the others.
+          </>
+        )}
       </p>
 
       <MemoryTidyCard
@@ -449,6 +460,7 @@ export const MemoryPanel: React.FC<{
         }}
         onOpenDispute={onOpenDispute}
         onOpenSetting={onOpenTidySetting}
+        notesOff={notesOff}
       />
 
       <form onSubmit={add} {...editorProps(!!draft.trim())} className="space-y-1.5">
