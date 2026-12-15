@@ -267,6 +267,8 @@ const ChannelInstructionsModal = lazy(() =>
   import('./components/ChannelInstructionsModal').then((m) => ({ default: m.ChannelInstructionsModal })),
 );
 const SearchModal = lazy(() => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
+/** No composer starters (kwant Cloud first run: Pip's own starters are the one row). */
+const NO_SUGGESTIONS: never[] = [];
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 
 /** Where to land when a space opens: a channel or a bot's direct chat. */
@@ -5104,8 +5106,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       .catch(() => undefined);
   };
   const firstAnswerGuide = guide.id ? kwants.find((k) => k.id === guide.id) ?? null : null;
+  // Mira, design check #2194: 02f has one row of starters, so the composer's Suggested row waits while Pip's first answer shows.
+  const hostedFirstAnswer = hosted && loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && messages.length === 0;
   const getStartedCard =
-    hosted && loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && messages.length === 0 ? (
+    hostedFirstAnswer ? (
       <HostedFirstAnswer
         guide={firstAnswerGuide ?? (guide.id ? { id: guide.id, name: guide.name ?? 'Pip' } : null)}
         onStarter={(text) => askAbout(text)}
@@ -5775,7 +5779,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }
           kwants={kwants}
           teams={teams}
-          suggestions={chatSuggestions}
+          suggestions={hostedFirstAnswer ? NO_SUGGESTIONS : chatSuggestions}
           discussionState={isDiscussionActiveHere ? discussionState : { inProgress: false }}
           routingState={isCurrentContextStreaming ? routingState : null}
           onCancelDiscussion={handleCancelDiscussion}

@@ -308,7 +308,9 @@ test('App wires first run: Cloud skips Get started and the setup banner, shows t
   const src = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(src, /const getStartedEligible = !hosted && showGetStarted\(/);
   assert.match(src, /const setupBanner = !hosted && showSetupBanner\(/);
-  assert.match(src, /hosted && loaded && [^\n]*isGeneral && messages\.length === 0 \? \(\s*<HostedFirstAnswer/);
+  assert.match(src, /const hostedFirstAnswer = hosted && loaded && [^\n]*isGeneral && messages\.length === 0;/);
+  assert.match(src, /hostedFirstAnswer \? \(\s*<HostedFirstAnswer/);
+  assert.match(src, /suggestions=\{hostedFirstAnswer \? NO_SUGGESTIONS : chatSuggestions\}/, 'one row of starters (02f): the composer row waits');
   assert.match(src, /onStarter=\{\(text\) => askAbout\(text\)\}/);
 });
 
@@ -327,4 +329,11 @@ test('Cloud: the space line counts bots only and the sidebar has no "signed in" 
   assert.equal(spaceSummaryTitle(c, true), '7 bots');
   assert.equal(spaceSummary(c, false), '7 bots · 1 account');
   assert.match(readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8'), /\) : !hosted && !\(phone && phoneBody\) && engines\.engines/);
+});
+
+test('Cloud first run shows one row of starters: no composer "Suggested prompts" row while #general is empty (02f)', async () => {
+  const { suggestedShows } = await loadBundled(`export { suggestedShows } from './src/composer';`);
+  const at = (suggestions, messages) => suggestedShows({ messages, suggestions, showHome: false, canRun: true, streaming: false });
+  assert.equal(at(0, 0), false, 'App passes no suggestions while HostedFirstAnswer shows');
+  assert.equal(at(3, 0), true, 'own kwant: the row as before');
 });
