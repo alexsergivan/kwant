@@ -9,12 +9,14 @@ The Actions queue reached 62 runs, and two kinds of PR made up much of it:
 - A docs-only PR (the website, the blog, Markdown, media) can't break the Rust build, so it skips rust,
   docker-tests, fresh-machine, perf-release, ui-perf, Windows and mac-local. site and frontend still run.
 
-Reads the changed paths (`git diff --name-only`) on stdin and writes GitHub step outputs:
+Reads the changed paths (`git diff --no-renames --name-only`, so a moved file's old path counts too) on stdin and
+writes GitHub step outputs:
 red_proof=, docs_only= and full= (full=false when either one holds). Jobs test `!= 'true'` / `!= 'false'`, so if
 this job fails its outputs are empty and every job runs: it fails open. A skipped job counts as passing for a
 required check, so nothing waits as "expected".
 
-Usage: git diff --name-only HEAD^1 HEAD | python3 scripts/ci_changes.py --head-ref "$GITHUB_HEAD_REF"
+Usage: git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD |
+         python3 scripts/ci_changes.py --head-ref "$GITHUB_HEAD_REF"
 """
 import argparse
 import re

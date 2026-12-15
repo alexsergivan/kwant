@@ -46,7 +46,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             printf 'red_proof=false\ndocs_only=false\nfull=true\n' >> "$GITHUB_OUTPUT"
           else
-            git diff --name-only HEAD^1 HEAD | python3 scripts/ci_changes.py --head-ref "$HEAD_REF" | tee -a "$GITHUB_OUTPUT"
+            git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD | python3 scripts/ci_changes.py --head-ref "$HEAD_REF" | tee -a "$GITHUB_OUTPUT"
           fi
 
   frontend:

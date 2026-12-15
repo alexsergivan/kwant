@@ -1,8 +1,12 @@
 """Tests for scripts/ci_changes.py and the job conditions that read it (ci-queue-relief)."""
 import io
+import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -105,6 +109,59 @@ class Workflows(unittest.TestCase):
         cond = jobs("kwnt-linux.yml")["binary"]["if"]
         self.assertIn("github.event_name != 'pull_request'", cond)
         self.assertIn("-redproof", cond)
+
+
+class CiGateStep(unittest.TestCase):
+    """Runs ci.yml's own `changes` step in a scratch repo whose HEAD^1..HEAD is the pull request's change."""
+
+    BASE = {"src/quizmaster/skill.md": "a skill the binary includes\n", "docs/a.md": "a\n"}
+
+    @classmethod
+    def setUpClass(cls):
+        job = (WF / "ci.yml").read_text().split("\n  changes:\n", 1)[1]
+        block = job.split("      - id: c\n", 1)[1].split("        run: |\n", 1)[1]
+        lines = []
+        for line in block.split("\n"):
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        cls.script = "\n".join(lines)
+
+    def gate(self, change):
+        """The step's outputs after `change(repo)` is committed on top of BASE."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, out = pathlib.Path(tmp) / "repo", pathlib.Path(tmp) / "out"
+            for path, text in self.BASE.items():
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+            (repo / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts" / "ci_changes.py", repo / "scripts" / "ci_changes.py")
+            env = {"PATH": os.environ["PATH"], "HOME": tmp, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8",
+                   "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_COMMITTER_EMAIL": "t@t", "GITHUB_EVENT_NAME": "pull_request", "HEAD_REF": "lin-x",
+                   "GITHUB_OUTPUT": str(out)}
+
+            def run(*cmd):
+                done = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+            run("git", "init", "-q")
+            run("git", "add", "-A")
+            run("git", "commit", "-qm", "base")
+            change(repo)
+            run("git", "add", "-A")
+            run("git", "commit", "-qm", "change")
+            run("bash", "-e", "-c", self.script)
+            return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+    def test_a_docs_edit_is_docs_only(self):
+        out = self.gate(lambda repo: (repo / "docs/a.md").write_text("b\n"))
+        self.assertEqual(out, {"red_proof": "false", "docs_only": "true", "full": "false"})
+
+    def test_a_file_rust_reads_moved_into_docs_is_not_docs_only(self):
+        # With git's rename detection only docs/skill.md is listed, and the required rust check would be skipped
+        out = self.gate(lambda repo: (repo / "src/quizmaster/skill.md").rename(repo / "docs/skill.md"))
+        self.assertEqual(out, {"red_proof": "false", "docs_only": "false", "full": "true"})
 
 
 if __name__ == "__main__":
