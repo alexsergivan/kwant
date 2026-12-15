@@ -130,7 +130,7 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
             }
             None
         }
-        ApprovalKind::McpTool if details["server"].as_str().is_none_or(|s| s.eq_ignore_ascii_case(crate::mcp::SELF_SERVER_NAME)) => {
+        ApprovalKind::McpTool if details["server"].as_str().is_none_or(crate::mcp::is_own_server) => {
             Some("This is one of kwant's own tools.")
         }
         // A phone shows only the wrapper's name, not the actions or code it runs (Ada, N-T2)

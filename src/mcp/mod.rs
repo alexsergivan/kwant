@@ -20,6 +20,7 @@ pub mod directory;
 pub mod registry;
 pub mod repeat_guard;
 pub mod risk_key;
+pub mod screen_floor;
 pub mod session;
 pub mod shell_risk;
 
@@ -30,6 +31,7 @@ use crate::db::models::McpServer;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -43,6 +45,8 @@ pub const RESERVED_SERVER_NAME: &str = "kwnt";
 pub const UNAVAILABLE_PREFIX: &str = "MCP server unavailable: ";
 /// Server name of the agents' own continuity tools (`mcp__kwnt_tools__memory_add`, …).
 pub const SELF_SERVER_NAME: &str = "kwnt_tools";
+/// Server name of the Mac's screen control (`mcp__kwnt_screen__click`, …): `server::screen_tools`.
+pub const SCREEN_SERVER_NAME: &str = "kwnt_screen";
 pub const DEFAULT_TIMEOUT_SECS: i64 = 30;
 /// Longest "Give up after" an MCP server may have (30 minutes), for tools that take long to finish.
 pub const MAX_TIMEOUT_SECS: i64 = 1800;
@@ -130,7 +134,12 @@ pub struct McpServerInput {
 
 /// A name `build_server` accepts: the shape below and not one of kwnt's own names.
 pub fn usable_server_name(name: &str) -> bool {
-    valid_server_name(name) && !name.eq_ignore_ascii_case(RESERVED_SERVER_NAME) && !name.eq_ignore_ascii_case(SELF_SERVER_NAME)
+    valid_server_name(name) && !is_own_server(name)
+}
+
+/// Whether `name` (any case) is one of the servers kwant itself offers a bot.
+pub fn is_own_server(name: &str) -> bool {
+    [RESERVED_SERVER_NAME, SELF_SERVER_NAME, SCREEN_SERVER_NAME].iter().any(|own| name.eq_ignore_ascii_case(own))
 }
 
 fn valid_server_name(name: &str) -> bool {
@@ -180,7 +189,7 @@ pub fn build_server(input: McpServerInput, existing: Option<&McpServer>) -> Resu
     if !valid_server_name(&name) {
         return Err("name must be 1-48 characters of letters, digits, '_' or '-', start with a letter or digit and not contain '__'".into());
     }
-    if name.eq_ignore_ascii_case(RESERVED_SERVER_NAME) || name.eq_ignore_ascii_case(SELF_SERVER_NAME) {
+    if is_own_server(&name) {
         return Err(format!("name '{name}' is reserved"));
     }
     let timeout_secs = input.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
@@ -751,7 +760,15 @@ impl std::fmt::Debug for GatewayAccess {
 }
 
 impl McpTurnContext {
-    pub fn record(&self, record: Value) {
+    /// Keeps a call for the saved reply's `tool_calls`, without what a screen tool typed.
+    pub fn record(&self, mut record: Value) {
+        let hidden = match screen_floor::hide_typed(record["name"].as_str().unwrap_or(""), &record["arguments"]) {
+            Cow::Owned(args) => Some(args),
+            Cow::Borrowed(_) => None,
+        };
+        if let Some(args) = hidden {
+            record["arguments"] = args;
+        }
         if let Ok(mut r) = self.records.lock() {
             r.push(record);
         }

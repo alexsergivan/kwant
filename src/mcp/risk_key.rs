@@ -137,7 +137,8 @@ const WITH_SUBCOMMAND: &[&str] = &[
 /// tool on `server`. `is_kwnt`: whether a web address is kwnt itself (never granted).
 pub fn risk_key(tool_name: &str, builtin: bool, server: &str, arguments: &Value, is_kwnt: &dyn Fn(&str) -> bool) -> Option<RiskKey> {
     if !builtin {
-        if server.is_empty() || server == super::SELF_SERVER_NAME {
+        // Screen control has its own "Always allow in <App>" (`screen_floor::Grants`)
+        if server.is_empty() || server == super::SELF_SERVER_NAME || server == super::SCREEN_SERVER_NAME {
             return None;
         }
         return Some(RiskKey { kind: "app_tool", target: tool_name.to_string() });

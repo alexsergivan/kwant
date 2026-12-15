@@ -333,7 +333,7 @@ fn refused_setting(key: &str) -> Option<String> {
         ENGINES
     } else if has(&["approv", "permission", "question"]) {
         APPROVALS
-    } else if has(&["computer", "machine", "sandbox", "vm"]) {
+    } else if has(&["computer", "machine", "sandbox", "vm", "screen"]) {
         COMPUTER
     } else if has(&["mcp"]) {
         MCP
@@ -2366,6 +2366,9 @@ mod tests {
         assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwnt"));
         assert!(refused_setting("auto_approve").unwrap().contains("Approvals"));
         assert!(refused_setting("computer_mode").unwrap().contains("Computer"));
+        // screen-control S3a: screen control is the person's switch, never a bot's
+        assert!(refused_setting(crate::screen::SETTING_KEY).unwrap().contains("Computer"));
+        assert!(refused_setting("Screen_Control").unwrap().contains("Computer"));
         assert!(refused_setting("agent_tools").unwrap().contains("own tools"));
         assert!(refused_setting("mcp_servers").unwrap().contains("mcp_suggest"));
         assert!(refused_setting("colour").unwrap().contains("no setting"));

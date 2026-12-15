@@ -450,7 +450,11 @@ impl BrokerApprover {
         // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
         // always asks, in every mode, and "always allow" covers just that call
         let home = home_floor(&self.db, &req).await;
-        let forced = payment.is_some() || tier.is_some() || floor.is_some() || home;
+        // screen-control S3b: an act on the Mac's screen asks in every mode, approvals off too, unless
+        // this session's "Always allow in <App>" covers it. A look follows the bot's mode
+        let screen = super::screen_tools::asking(&req);
+        let screen_act = screen.as_ref().filter(|s| s.is_act());
+        let forced = payment.is_some() || tier.is_some() || floor.is_some() || home || (screen_act.is_some() && req.tool != "launch_app");
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
         let audit_call = req.server == mcp::SELF_SERVER_NAME
@@ -523,6 +527,22 @@ impl BrokerApprover {
             details["home_always_ask"] = json!(true);
             details["home_reason"] = json!(mcp::home_floor::REASON);
         }
+        // What the card says about a step on the screen, and whether its "Always allow in <App>"
+        // counts: never with a payment, a tier, or in a turn that asks for everything
+        let screen_always = screen_act.is_some_and(|s| s.can_always)
+            && payment.is_none()
+            && tier.is_none()
+            && floor.is_none()
+            && !home
+            && !self.always_ask
+            && !every_call(&req.turn_id);
+        if let Some(ask) = &screen {
+            details["screen"] = ask.details.clone();
+            details["screen"]["kind"] = json!(if ask.is_act() { "act" } else { "look" });
+            if ask.is_act() {
+                details["screen"]["can_always_allow"] = json!(screen_always);
+            }
+        }
         // Telegram keeps these cards link-only (Q-G6), each with its own line: a turn that read
         // outside text (an injected request is likeliest there), and a turn kwant started on its
         // own rather than from the person's message.
@@ -567,7 +587,11 @@ impl BrokerApprover {
             turn_id: req.turn_id.clone(),
             kwant_id: req.kwant_id.clone(),
             tool_name: req.tool_name.clone(),
-            parameters: details.clone(),
+            // What a screen step types is on the live card only, never in a record
+            parameters: match &screen {
+                Some(_) => super::screen_tools::kept_details(&req.tool, &details),
+                None => details.clone(),
+            },
         };
         // kwnt's own secrets (saved-password vault, its key, the API token) are never a bot's,
         // approvals on or off. Best effort: a same-user process can still find them another way.
@@ -619,6 +643,14 @@ impl BrokerApprover {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, "can reach production: asking whatever the approvals say");
         } else if home {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
+        } else if let Some(act) = screen_act {
+            if act.granted && tier.is_none() && !self.always_ask && !every_call(&req.turn_id) {
+                tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "ran without a card: always allowed in this app until Stop");
+                if let Err(e) = self.db.save_auto_allowed(&record).await {
+                    tracing::warn!(error = %e, "could not record a screen step that ran on its grant");
+                }
+                return (ApprovalOutcome::Allowed, "allowed", None);
+            }
         } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
         } else if let Some(key) = bot_wide.as_ref() {
@@ -727,6 +759,13 @@ impl BrokerApprover {
             }
             // And a lock's, a door's or an alarm's (26f)
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if home => ApprovalOutcome::Allowed,
+            // On the screen it means "in this app, until Stop", and only where the card offered it
+            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if screen_act.is_some() => {
+                if let Some(act) = screen_act.filter(|_| screen_always) {
+                    act.always_allow();
+                }
+                ApprovalOutcome::Allowed
+            }
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
                 match bot_wide.as_ref() {
                     Some(key) => self.broker.allow_bot_wide(&req.kwant_id, key, &req.tool_name).await,
@@ -1007,7 +1046,12 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let mut grant_saved: Option<Value> = None;
     // A payment's "always allow" covers the one call (the payment floor, D8). So does a production
     // step's (plan §3.5) unless its card offered the floor's own grant (0.12.14)
-    if decision == ApprovalDecision::AlwaysAllowSession && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
+    let screen_act = mcp::split_tool_name(&approval.tool_name).is_some_and(|(server, tool)| {
+        server == mcp::SCREEN_SERVER_NAME && mcp::screen_floor::kind(tool) != Some(mcp::screen_floor::Kind::Look)
+    });
+    if decision == ApprovalDecision::AlwaysAllowSession && screen_act {
+        super::screen_tools::late_always_allow(state, &kwant.id, &details).await;
+    } else if decision == ApprovalDecision::AlwaysAllowSession && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
         match card_grant(&details) {
             Some(key) => {
@@ -1182,10 +1226,16 @@ pub async fn retry_expired(state: &AppState, ticket_id: &str) -> Option<Value> {
     Some(json!({"ticket_id": ticket_id, "status": "retried", "resumed": "new_turn"}))
 }
 
+/// [`mcp::SCREEN_SERVER_NAME`]'s tools: their cards have no ids a bot could send again as they are.
+const SCREEN_TOOL_PREFIX: &str = "mcp__kwnt_screen__";
+
 /// The turn Retry starts on an expired card.
 pub fn expired_retry_prompt(tool_name: &str, arguments: &Value) -> String {
     let args = serde_json::to_string_pretty(arguments).unwrap_or_default();
     let args: String = args.chars().take(2000).collect();
+    if tool_name.starts_with(SCREEN_TOOL_PREFIX) {
+        return super::screen_tools::retry_prompt(tool_name, &args);
+    }
     format!(
         "[The person pressed Retry on a tool call that waited too long for their OK]\nTool: {tool_name}\nArguments: {args}\n\n\
 Nobody answered the approval card in time, so this call never ran. Make the same call again now; \
@@ -1197,6 +1247,9 @@ the person gets a fresh card to answer. Then continue the task from where you st
 pub fn late_approval_prompt(tool_name: &str, arguments: &Value) -> String {
     let args = serde_json::to_string_pretty(arguments).unwrap_or_default();
     let args: String = args.chars().take(2000).collect();
+    if tool_name.starts_with(SCREEN_TOOL_PREFIX) {
+        return super::screen_tools::late_prompt(tool_name, &args);
+    }
     format!(
         "[The person allowed a tool call you asked for earlier]\nTool: {tool_name}\nArguments: {args}\n\n\
 Your earlier turn ended before they answered. Make this same call again now, with the same arguments \
@@ -1393,6 +1446,25 @@ pub async fn prepare_turn_with_opts(
     if let Some(scope) = self_scope.as_mut() {
         scope.turn_id.get_or_insert_with(|| turn_id.clone());
     }
+    // screen-control S3b: the Mac's screen, while the person's switch and this bot's are on. Only in
+    // a turn that can ask and may act: never a customer's, a dry run, a strict one, or one that
+    // only reads
+    let screen = match &self_scope {
+        Some(scope)
+            if !opts.every_call
+                && opts.rehearse.is_none()
+                && !(opts.always_ask && opts.strict_ask)
+                && !super::dev::reading_purpose(opts.purpose.as_deref())
+                && !super::santa_desk::is_maker(opts.purpose.as_deref())
+                && !servers.iter().any(|s| s.name.eq_ignore_ascii_case(mcp::SCREEN_SERVER_NAME)) =>
+        {
+            super::screen_tools::offers(state, scope).await
+        }
+        _ => false,
+    };
+    if screen {
+        servers.push(super::screen_tools::server(&local_base_url(state), &token));
+    }
     if opts.every_call {
         mark_every_call(&turn_id, true);
     }
@@ -1426,6 +1498,7 @@ pub async fn prepare_turn_with_opts(
         data_dir: state.config.data_dir.clone(),
         steps: Default::default(),
     });
+    let screen_asker = screen.then(|| broker_approver.clone());
     let approver: Arc<dyn ToolApprover> = if let Some(log) = opts.rehearse.clone() {
         Arc::new(RehearseApprover { log })
     } else if opts.purpose.as_deref() == Some(super::dev::tickets::BRIEF_PURPOSE) {
@@ -1453,6 +1526,13 @@ pub async fn prepare_turn_with_opts(
             scope: scope.clone(),
         }) as Arc<dyn mcp::media::MediaSink>),
         _ => None,
+    };
+    let approver = match (screen_asker, &self_scope) {
+        (Some(asker), Some(scope)) => {
+            super::screen_tools::register(state, &token, &turn_id, scope, asker, media.clone());
+            Arc::new(super::screen_tools::ScreenPassApprover { inner: approver }) as Arc<dyn ToolApprover>
+        }
+        _ => approver,
     };
     let ctx = McpTurnContext {
         servers,
@@ -1488,6 +1568,7 @@ pub async fn prepare_turn_with_opts(
 }
 
 pub async fn finish_turn(state: &AppState, token: &str) {
+    super::screen_tools::finish(state, token).await;
     state.self_tools.lock().await.remove(token);
     let session = state.mcp_sessions.lock().await.remove(token);
     if let Some(session) = session {
@@ -1567,7 +1648,7 @@ fn rpc_result(id: Value, result: Value) -> Response {
     Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
 }
 
-fn rpc_error(id: Value, code: i64, message: &str) -> Response {
+pub(super) fn rpc_error(id: Value, code: i64, message: &str) -> Response {
     Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})).into_response()
 }
 
@@ -1601,7 +1682,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
         Some((server, tool)) if session.ctx.servers.iter().any(|s| s.name == server) => {
             // Read-only tools run under "Ask only when risky": ask the server through the
             // gateway's connections (kwnt's own tools never need a card anyway)
-            if smart && server != mcp::SELF_SERVER_NAME {
+            if smart && !mcp::is_own_server(server) {
                 let read_only = match session.tool_session().await {
                     Some(tools) => tools.read_only(tool_name),
                     None => None,

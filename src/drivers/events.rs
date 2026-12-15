@@ -373,6 +373,22 @@ pub enum RuntimeEvent {
     /// A kwant's memory changed (by the user or by the kwant's own tools); refetch it.
     #[serde(rename = "memory_changed", alias = "MemoryChanged")]
     MemoryChanged { kwant_id: String },
+    /// A bot uses the Mac's screen in this turn (screen-control S3b): the apps so far, how many
+    /// steps it took, and whether one waits for the person. Sent on the first look or act and on
+    /// every change.
+    #[serde(rename = "screen_session", alias = "ScreenSession")]
+    ScreenSession { agent_id: String, turn_id: String, apps: Vec<String>, actions: u32, waiting: bool },
+    /// It stopped using it. `reason`: `finished` (the turn ended), `stopped` (the person's Stop) or
+    /// `switched_off`; `turn_id` only for `finished`. `cleared_grants`: the apps whose "Always allow
+    /// in <App>" is gone (a finished turn clears none).
+    #[serde(rename = "screen_session_ended", alias = "ScreenSessionEnded")]
+    ScreenSessionEnded {
+        agent_id: String,
+        #[serde(default)]
+        turn_id: Option<String>,
+        reason: String,
+        cleared_grants: Vec<String>,
+    },
     /// A bot's status, its reason and since when changed (H4); `status` is the whole status
     /// object of `release-090/h4-contract.md` §1 (see `crate::server::bot_status`).
     #[serde(rename = "bot_status", alias = "BotStatus")]
