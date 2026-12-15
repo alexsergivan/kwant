@@ -67,6 +67,7 @@ pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
+pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
 pub mod tool_notes;
@@ -393,6 +394,8 @@ impl Database {
         // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
         // After every step that can rebuild `channels`, which would drop its triggers
         db.migrate_channel_reads().await?;
+        // kwant Cloud O2: the row `/api/ready` writes (add-only, no foreign key, outside exports)
+        db.migrate_ready().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

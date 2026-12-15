@@ -163,12 +163,38 @@ A bot with a shell here could call them with a bare `curl`, but it could also re
 
 `KWNT_REQUIRE_TOKEN=always` requires the token for local requests too, person-only routes included
 (the strict setup; `kwnt serve` then prints the sign-in link on loopback too); `never` turns the check
-off (only behind your own authentication). Always open: `/api/health`, `/api/auth/*`, the MCP
+off (only behind your own authentication). Always open: `/api/health`, `/api/ready`, `/api/auth/*`, the MCP
 OAuth callback and the MCP endpoints, which carry their own per-turn tokens.
 
 ## API reference
 
 Errors are `{"error": "<message>"}`. Bodies with unknown fields are refused.
+
+### Health and readiness
+
+- `GET /api/health` → always `200` with `{"status": "ok", "app": "kwnt", "version", "laya_url", "laya", "scheduler"}`. It only says kwnt answers; `scheduler.stale` is reported, never acted on.
+- `GET /api/ready` → `200` only when this kwant really works, else `503` with the same body (kwant Cloud O2). Public like `/api/health`, `Cache-Control: no-store`. Use it for a health check that should restart or roll back a kwant that answers but doesn't work:
+  - `db`: the database takes a write (one upsert of the single `ready_heartbeat` row);
+  - `scheduler`: the background loop (routines, follow-ups, missions…) is running and finished a pass in the last 90 s. It wakes at least every 30 s, so 90 s is two missed wake-ups plus a slow pass. Not ready before its first pass ends either;
+  - `version`: equals `KWNT_EXPECT_VERSION` when that is set and not empty; unset, it passes and reports the version;
+  - `vault`: the built-in password store opens with its key (`kwnt-vault.key` decrypts a saved-password file). A locked Bitwarden vault is not a failure.
+
+  The `db` and `vault` results are reused for 1 s, so polling costs at most one write a second. Reasons are plain sentences; database and vault errors go to the log, not the answer.
+
+```jsonc
+// GET /api/ready → 503
+{
+  "ready": false,
+  "version": "0.12.14",
+  "failed": ["scheduler"],               // names of failed checks; [] when ready
+  "checks": {
+    "db":        { "ok": true },
+    "scheduler": { "ok": false, "reason": "the scheduler has not finished a pass in 214 s (limit 90 s, running missions)" },
+    "version":   { "ok": true, "expected": null },   // expected: KWNT_EXPECT_VERSION, or null
+    "vault":     { "ok": true }
+  }
+}
+```
 
 ### Auth
 

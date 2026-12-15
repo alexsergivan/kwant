@@ -222,6 +222,33 @@ impl Heartbeat {
         }
     }
 
+    /// kwant Cloud O2 (`/api/ready`): `Ok` only when the scheduler is running and finished a pass
+    /// within [`STALE_AFTER`] of `now` (unix ms); else a plain reason. Stricter than `stale`, which
+    /// stays false before the scheduler starts and while its first pass runs: "ready" means work
+    /// is actually being done, so neither counts.
+    pub fn ready_at(&self, now: i64) -> Result<(), String> {
+        let spawned = self.spawned_ms.load(Ordering::Relaxed);
+        let finished = self.pass_finished_ms.load(Ordering::Relaxed);
+        let limit = STALE_AFTER.as_millis() as i64;
+        if spawned == 0 {
+            return Err("the scheduler is not running".into());
+        }
+        if finished == 0 {
+            let secs = now.saturating_sub(spawned) / 1000;
+            return Err(format!("the scheduler has not finished its first pass yet (started {secs} s ago)"));
+        }
+        let since = now.saturating_sub(finished);
+        if since > limit {
+            let step = unpack(self.step.load(Ordering::Relaxed)).map(|(s, _)| format!(", running {}", s.name())).unwrap_or_default();
+            return Err(format!(
+                "the scheduler has not finished a pass in {} s (limit {} s{step})",
+                since / 1000,
+                STALE_AFTER.as_secs()
+            ));
+        }
+        Ok(())
+    }
+
     /// The status now; logs one warning when it goes stale and one info line when it recovers,
     /// and the same for a step that runs past [`STEP_SLOW_AFTER`].
     pub fn check(&self) -> HeartbeatStatus {
@@ -340,6 +367,22 @@ mod tests {
         // A finished pass clears it
         h.set_for_tests(t0, t0 + 31_000, t0 + 1_000 + LIMIT);
         assert!(!h.status_at(t0 + 1_000 + LIMIT + 1).stale);
+    }
+
+    #[test]
+    fn ready_needs_a_running_scheduler_with_a_pass_finished_within_the_limit() {
+        let h = Heartbeat::default();
+        let t0 = 1_700_000_000_000;
+        assert_eq!(h.ready_at(t0), Err("the scheduler is not running".into()));
+        h.set_for_tests(t0, t0 + 10, 0);
+        let first = h.ready_at(t0 + 2_000).unwrap_err();
+        assert!(first.contains("first pass") && first.contains("2 s"), "{first}");
+        assert!(!h.status_at(t0 + 2_000).stale, "health doesn't call a starting scheduler stale");
+        h.set_for_tests(t0, t0 + 10, t0 + 20);
+        assert_eq!(h.ready_at(t0 + 20 + LIMIT), Ok(()), "exactly at the limit is still ready");
+        h.set_step_for_tests(Some(Step::Missions), t0 + 30);
+        let late = h.ready_at(t0 + 20 + LIMIT + 1).unwrap_err();
+        assert!(late.contains("90 s") && late.contains("running missions"), "{late}");
     }
 
     #[test]
