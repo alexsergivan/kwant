@@ -138,8 +138,9 @@ async fn post_to_origin(
     text: String,
     meta: Value,
 ) -> Option<String> {
-    // Archived since: the result stays in the hand-off's own thread
-    if super::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await {
+    // Archived since: the result stays in the hand-off's own thread. A failed read posts anyway:
+    // the insert itself refuses an archived channel
+    if super::channel_archive::read_archived(state, d.origin_channel_id.as_deref()).await == Some(true) {
         return None;
     }
     let msg = NewMessage {
@@ -1884,9 +1885,14 @@ pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: boo
 /// Runs an open delegation's task again in its thread. `after_restart`: kwnt restarted during
 /// the earlier run (see [`RESTARTED_NOTE`]); a usage-limit retry ran nothing before it parked.
 async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: bool) -> bool {
-    if super::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await {
-        Box::pin(cancel(state, &d.id)).await;
-        return false;
+    // A failed read cancels nothing: the hand-off stays open for the next restart
+    match super::channel_archive::read_archived(state, d.origin_channel_id.as_deref()).await {
+        Some(false) => {}
+        Some(true) => {
+            Box::pin(cancel(state, &d.id)).await;
+            return false;
+        }
+        None => return false,
     }
     let (Ok(Some(lead)), Ok(Some(specialist))) =
         (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)

@@ -155,6 +155,23 @@ async fn a_deleted_teams_routine_never_runs_again_and_its_chat_takes_no_message(
     assert!(history.contains(&"the history".to_string()), "the history stays readable: {history:?}");
 }
 
+/// A hand-off from `chat`, from bot A to bot B.
+fn handoff_input(env: &common::Env, chat: &str, task: &str) -> NewDelegation {
+    NewDelegation {
+        lead_kwant_id: env.a.clone(),
+        specialist_kwant_id: env.b.clone(),
+        origin_channel_id: Some(chat.into()),
+        origin_kwant_id: None,
+        origin_thread_id: None,
+        team_id: None,
+        task: task.into(),
+        title: task.into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    }
+}
+
 #[tokio::test]
 async fn archiving_ends_what_was_going_on_in_the_chat() {
     let env = setup().await;
@@ -191,20 +208,12 @@ async fn archiving_ends_what_was_going_on_in_the_chat() {
         reason: "usage_limit",
     };
     db.park_turn(&parked).await.unwrap().expect("it is parked");
-    let handoff = NewDelegation {
-        lead_kwant_id: env.a.clone(),
-        specialist_kwant_id: env.b.clone(),
-        origin_channel_id: Some(chat.clone()),
-        origin_kwant_id: None,
-        origin_thread_id: None,
-        team_id: None,
-        task: "Cut the clip".into(),
-        title: "Cut the clip".into(),
-        continue_lead: true,
-        depth: 1,
-        follow_up_at: None,
-    };
-    let (_, handoff) = db.create_delegation(&handoff).await.unwrap();
+    let (_, handoff) = db.create_delegation(&handoff_input(&env, &chat, "Cut the clip")).await.unwrap();
+    // Failed work there, in Needs you until the archive
+    let r = id(&ok(app, "POST", "/api/routines", Some(daily(&env.a, Some(&chat), "FAILEDQUIET"))).await);
+    let failed_run = db.start_routine_run(&r, "schedule", "error", Some("the CLI exited")).await.unwrap();
+    let (_, failed) = db.create_delegation(&handoff_input(&env, &chat, "Caption it")).await.unwrap();
+    assert!(db.finish_delegation(&failed.id, "failed", Some("the CLI exited"), None).await.unwrap());
     ok(app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
     let before = messages(&env, &chat).await.len();
 
@@ -212,6 +221,10 @@ async fn archiving_ends_what_was_going_on_in_the_chat() {
     let parked = db.list_parked().await.unwrap();
     assert!(parked.iter().all(|p| p.status == "dropped"), "{parked:?}");
     assert_eq!(db.get_delegation(&handoff.id).await.unwrap().unwrap().status, "cancelled");
+    for (kind, item) in [("routine_run", &failed_run.id), ("delegation", &failed.id)] {
+        let why = db.attention_closed_reason(kind, item).await.unwrap();
+        assert_eq!(why.as_deref(), Some("channel_archived"), "a failed {kind} there leaves Needs you");
+    }
     wait_for("the running turn to stop", || async { !env.state.turns.has_job(&chat) }).await;
     assert_eq!(messages(&env, &chat).await.len(), before, "nothing is posted after the archive");
 }
@@ -270,8 +283,11 @@ async fn restore_gives_a_plain_free_name_and_turns_on_only_what_the_archive_paus
     let on = id(&ok(app, "POST", "/api/routines", Some(daily(&env.a, Some(&chat), "RESTOREON"))).await);
     let off = id(&ok(app, "POST", "/api/routines", Some(daily(&env.a, Some(&chat), "RESTOREOFF"))).await);
     ok(app, "PATCH", &format!("/api/routines/{off}"), Some(json!({"enabled": false}))).await;
+    let hand = id(&ok(app, "POST", "/api/routines", Some(daily(&env.a, Some(&chat), "RESTOREHAND"))).await);
     ok(app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
     assert_eq!(routine(app, &on).await["enabled"], false);
+    // Paused by the person while archived: they want it off
+    ok(app, "PATCH", &format!("/api/routines/{hand}"), Some(json!({"enabled": false}))).await;
 
     let uri = format!("/api/channels/{chat}/restore");
     let start = Utc::now();
@@ -285,6 +301,7 @@ async fn restore_gives_a_plain_free_name_and_turns_on_only_what_the_archive_paus
     let next = r["next_run_at"].as_str().and_then(|t| t.parse::<DateTime<Utc>>().ok()).expect("a next run");
     assert!(next > start, "from now on, not a missed slot: {r}");
     assert_eq!(routine(app, &off).await["enabled"], false, "what the person turned off stays off");
+    assert_eq!(routine(app, &hand).await["enabled"], false, "paused by hand after the archive: stays off");
     assert_eq!(scheduler::tick(&env.state, Utc::now()).await, 0, "no run is made up for the time away");
     env.state.db.insert_message(&said(&chat, "back again")).await.expect("it takes messages again");
 
@@ -350,7 +367,7 @@ async fn restoring_a_space_leaves_an_archived_channels_routine_asleep() {
     ok(&app, "DELETE", &format!("/api/teams/{team_id}"), None).await;
     ok(&app, "PATCH", &format!("/api/spaces/{side}"), Some(json!({"archived": true}))).await;
     let (s, v) = call(&app, "POST", &format!("/api/channels/{chat}/restore"), None).await;
-    assert_eq!(s, StatusCode::CONFLICT, "its space comes first: {v}");
+    assert_eq!((s, v["code"].as_str()), (StatusCode::CONFLICT, Some("space_archived")), "its space comes first: {v}");
     drop((state, app));
     let pool = raw(&dir).await;
     sqlx::query("UPDATE channels SET archived_at = ? WHERE id = ?").bind(Utc::now()).bind(&old).execute(&pool).await.unwrap();

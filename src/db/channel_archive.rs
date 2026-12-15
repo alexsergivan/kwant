@@ -23,6 +23,9 @@ pub const CHANNEL_ARCHIVED: &str = "This channel is archived, so nothing new is 
 pub const ROUTINE_CHANNEL_ARCHIVED: &str =
     "This routine delivers to an archived channel. Restore the channel, or pick another one for the routine.";
 
+/// Why an archived space's channel can't be restored on its own (409 `space_archived`).
+pub const SPACE_ARCHIVED: &str = "This channel's space is archived: restore the space first.";
+
 const PREFIX: &str = "archived-team-";
 
 /// `name` without `prefix`, ignoring ASCII case.
@@ -127,6 +130,45 @@ impl Database {
         Ok(closed)
     }
 
+    /// Takes channel `id`'s failed work out of Needs you: failed runs of the routines that deliver
+    /// there and failed or interrupted hand-offs that started there. Nobody is reminded about an
+    /// archived channel, and its Retry would only be refused. Records each in `attention_closed`
+    /// (reason `channel_archived`) and returns them as `(kind, id, bot)`; one already closed isn't
+    /// returned again.
+    pub async fn close_failed_in_channel(&self, id: &str) -> Result<Vec<(String, String, String)>, DbError> {
+        let mut found: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT 'routine_run', r.id, rt.kwant_id FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id
+             WHERE rt.channel_id = ? AND r.status IN ('error', 'incomplete', 'needs_you')
+               AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'routine_run' AND x.ref_id = r.id)",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        found.extend(
+            sqlx::query_as::<_, (String, String, String)>(
+                "SELECT 'delegation', d.id, d.specialist_kwant_id FROM delegations d
+                 WHERE d.origin_channel_id = ? AND d.status IN ('failed', 'interrupted')
+                   AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'delegation' AND x.ref_id = d.id)",
+            )
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?,
+        );
+        let mut closed = Vec::new();
+        for (kind, item, bot) in found {
+            if self.close_attention(&kind, &item, Some(&bot), super::away::CLOSED_CHANNEL_ARCHIVED).await? {
+                closed.push((kind, item, bot));
+            }
+        }
+        Ok(closed)
+    }
+
+    /// The person paused routine `id` themselves: it stays off when its channel is restored.
+    pub async fn keep_routine_off(&self, id: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE routines SET paused_by_channel_archive = 0 WHERE id = ? AND enabled = 0").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Open hand-offs that came from channel `id` and would post their result there.
     pub async fn open_delegations_from(&self, id: &str) -> Result<Vec<String>, DbError> {
         Ok(sqlx::query_scalar("SELECT id FROM delegations WHERE origin_channel_id = ? AND status IN ('queued', 'running') ORDER BY created_at")
@@ -159,7 +201,7 @@ impl Database {
         }
         if space_archived {
             tx.rollback().await?;
-            return Err(DbError::Conflict("this channel's space is archived: restore the space first".into()));
+            return Err(DbError::Conflict(SPACE_ARCHIVED.into()));
         }
         let name = free_name(&mut tx, &space, id, &plain_name(&name)).await?;
         sqlx::query("UPDATE channels SET archived_at = NULL, name = ? WHERE id = ?").bind(&name).bind(id).execute(&mut *tx).await?;

@@ -25,6 +25,23 @@ pub async fn is_archived(state: &AppState, channel: Option<&str>) -> bool {
     }
 }
 
+/// Whether `channel` is archived, or `None` when the read failed. For a caller whose "archived"
+/// branch ends or drops something (closes Needs-you items, cancels a hand-off, drops a result or a
+/// parked turn): on a failed read it does neither and leaves the refusal to the guards further on
+/// (the turn's [`is_archived`] gate and the message insert itself).
+pub async fn read_archived(state: &AppState, channel: Option<&str>) -> Option<bool> {
+    match channel {
+        Some(c) => match state.db.channel_archived(c).await {
+            Ok(a) => Some(a),
+            Err(e) => {
+                tracing::warn!(error = %e, channel = %c, "could not read whether a channel is archived");
+                None
+            }
+        },
+        None => Some(false),
+    }
+}
+
 /// 409 `channel_archived` when `channel` is archived: nothing is posted or started there until
 /// the person restores it.
 #[allow(clippy::result_large_err)]
@@ -44,7 +61,7 @@ pub fn conflict(why: &str) -> Response {
 
 /// Ends what is still going on in archived channels: running turns stop, hand-offs that would
 /// report there are cancelled, parked turns are dropped, and whatever waits on the person there
-/// leaves Needs you. Runs after anything that archives a channel and once at startup (chats
+/// leaves Needs you, with its failed routine runs and hand-offs. Runs after anything that archives a channel and once at startup (chats
 /// archived by the migration, or by a kwant that stopped before it got here). Doing it again
 /// changes nothing.
 pub async fn settle(state: &AppState) {
@@ -60,6 +77,15 @@ pub async fn settle(state: &AppState) {
             Ok(rows) => waiting::closed(state, &rows, waiting::REASON_CHANNEL_ARCHIVED),
             Err(e) => tracing::warn!(error = %e, channel = %id, "could not close what waited in an archived channel"),
         }
+        match state.db.close_failed_in_channel(&id).await {
+            Ok(items) => {
+                for (kind, item, bot) in items {
+                    let place = (Some(id.as_str()), None, None);
+                    waiting::closed_failed(state, &bot, place, &[(kind, item)], waiting::REASON_CHANNEL_ARCHIVED);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, channel = %id, "could not close failed work of an archived channel"),
+        }
     }
     state.scheduler_wake.notify_one();
 }
@@ -74,7 +100,7 @@ pub async fn restore(State(state): State<AppState>, Path(id): Path<String>) -> R
             Json(c).into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(DbError::Conflict(m)) => (StatusCode::CONFLICT, Json(json!({ "error": m }))).into_response(),
+        Err(DbError::Conflict(m)) => (StatusCode::CONFLICT, Json(json!({ "error": m, "code": "space_archived" }))).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, channel = %id, "could not restore a channel");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

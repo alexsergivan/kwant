@@ -76,7 +76,8 @@ async fn snapshot(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
     .unwrap();
     let mut out = BTreeMap::new();
     for (table,) in tables {
-        let cols: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info(?) WHERE name NOT IN ('space_id', 'paused_by_archive', 'framework_id', 'stop_mode', 'archived_at', 'paused_by_channel_archive') ORDER BY cid")
+        // `archived_at` only for channels: any other table's is compared as before
+        let cols: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info(?1) WHERE name NOT IN ('space_id', 'paused_by_archive', 'framework_id', 'stop_mode', 'paused_by_channel_archive') AND NOT (?1 = 'channels' AND name = 'archived_at') ORDER BY cid")
             .bind(&table)
             .fetch_all(pool)
             .await

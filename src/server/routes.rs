@@ -5496,7 +5496,8 @@ async fn send_chat_routed(
         .db
         .insert_message_as(payload.message_id.as_deref(), &user_msg, &user_extra)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        // Archived after the check above: the insert refused it
+        .map_err(|e| if matches!(e, DbError::Conflict(_)) { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR })?;
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }

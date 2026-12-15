@@ -451,6 +451,7 @@ pub async fn update_by(state: &AppState, id: String, p: RoutinePayload, by: By) 
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return internal(),
     };
+    let paused_by_hand = p.enabled == Some(false) && by != By::Bot;
     let input = match build(state, p, Some(&existing)).await {
         Ok(i) => i,
         Err(r) => return r,
@@ -458,6 +459,12 @@ pub async fn update_by(state: &AppState, id: String, p: RoutinePayload, by: By) 
     match state.db.update_routine(&id, &input).await {
         Ok(Some(r)) => {
             state.scheduler_wake.notify_one();
+            // Paused by the person while its channel is archived: Restore leaves it off
+            if paused_by_hand {
+                if let Err(e) = state.db.keep_routine_off(&id).await {
+                    tracing::warn!(error = %e, routine = %id, "could not keep a paused routine off after its channel's restore");
+                }
+            }
             // A discovered routine's switches feed its suggestion's history (design §10)
             if let (Some(sug), true) = (existing.suggestion_id.as_deref(), existing.enabled != r.enabled) {
                 let actor = if by == By::Bot { "kwant" } else { "person" };

@@ -188,8 +188,9 @@ pub async fn no_tools_turn_for_tests(state: &AppState, kwant_id: &str, prompt: &
 }
 
 async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
-    // Parked before its channel was archived: it is over
-    if super::channel_archive::is_archived(state, p.channel_id.as_deref()).await {
+    // Parked before its channel was archived: it is over. A failed read retries: the turn's own
+    // gate refuses an archived channel without dropping anything
+    if super::channel_archive::read_archived(state, p.channel_id.as_deref()).await == Some(true) {
         return false;
     }
     if let Some(d) = &p.delegation_id {
