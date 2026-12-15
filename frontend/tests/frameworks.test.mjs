@@ -52,6 +52,7 @@ const m = await loadBundled(`
   export * from './src/frameworks';
   export { FrameworkSettings, FrameworkSheet } from './src/components/FrameworkSettings';
   export { devStore, devTeamRefs } from './src/devMode';
+  export { setNewClock, newUntil } from './src/whatsNew';
 `);
 const { React, createRoot } = m;
 const h = React.createElement;
@@ -133,7 +134,10 @@ test('card (#1786): a team made through the API is listed when the server says i
   assert.match(host.querySelector('[data-framework-state="empty"]').textContent, /No coding teams yet/, 'the empty state when no team has it');
 });
 
-test('card: one row per coding team with its Framework and stop line, the select, nothing while Dev mode is off', async () => {
+test('card: one row per coding team with its Framework and stop line, the select, nothing while Dev mode is off', async (t) => {
+  // The "New" sticker retires 14 days after 0.10.3: pin the clock to its last day so this never rots.
+  m.setNewClock(() => m.newUntil('frameworks') - 86_400_000);
+  t.after(() => m.setNewClock(null));
   reset();
   const other = { id: 't2', name: 'sales', lead_kwant_id: 'b1', created_from_template: 'sales' };
   let host = await mount(h(m.FrameworkSettings, { spaceId: 'spc_demo', teams: [team, other], bots }));

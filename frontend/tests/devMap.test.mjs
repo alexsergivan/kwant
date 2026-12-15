@@ -44,6 +44,7 @@ const m = await loadBundled(`
   export { MapPanel, useMap } from './src/components/dev/MapTab';
   export { DevDeskView, deskStore } from './src/components/DevDesk';
   export { devStore, parseDevMode } from './src/devMode';
+  export { setNewClock, newUntil } from './src/whatsNew';
 `);
 const { React, createRoot, map } = m;
 const h = React.createElement;
@@ -381,7 +382,10 @@ test('phone: two columns, no wires, each part says what it calls; the detail is 
   assert.equal(host.querySelector('[data-map-sheet]'), null);
 });
 
-test('the Dev desk shows Map between Building and Worktrees with a New tag; a server without the route shows no tab', async () => {
+test('the Dev desk shows Map between Building and Worktrees with a New tag; a server without the route shows no tab', async (t) => {
+  // The "New" tag retires 14 days after 0.10.9: pin the clock to its last day so this never rots.
+  m.setNewClock(() => m.newUntil('dev-map') - 86_400_000);
+  t.after(() => m.setNewClock(null));
   const desk = async () => {
     m.deskStore._reset();
     localStorage.setItem('kwnt.dev.intro.sp1', '1');
