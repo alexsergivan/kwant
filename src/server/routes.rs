@@ -734,6 +734,8 @@ pub async fn create_team(
         .create_team(&space, &payload)
         .await
         .map_err(|e| db_error(&e, &team_clash(&payload.name)))?;
+    // A chat an older team of this name left behind is archived with it
+    super::channel_archive::settle(&state).await;
     // Dev mode watches each team's repo (team-repos.md T3)
     super::dev::repo::reconcile_soon(&state, &space);
     super::frameworks::view(&state, team).await.map(Json)
@@ -803,6 +805,7 @@ pub async fn delete_team(
     let space = state.db.space_of_team(&id).await.ok().flatten();
     match state.db.delete_team(&id).await {
         Ok(true) => {
+            super::channel_archive::settle(&state).await;
             super::passwords::forget_deleted_owners(&state, &[&id]).await;
             if let Some(space) = &space {
                 super::dev::repo::reconcile_soon(&state, space);
@@ -2891,6 +2894,17 @@ async fn try_kwant_turn_once(
     }
 }
 
+/// No turn runs in an archived channel, whatever asked for it. Boxed: turn_once's future is part
+/// of every turn's.
+fn channel_gate(scope: &TurnScope) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    Box::pin(async move {
+        match super::channel_archive::is_archived(&scope.state, scope.channel_id.as_deref()).await {
+            true => Err(crate::db::channel_archive::CHANNEL_ARCHIVED.into()),
+            false => Ok(()),
+        }
+    })
+}
+
 /// One turn, without the decide-first gate.
 pub(super) async fn turn_once(
     scope: &TurnScope,
@@ -2915,6 +2929,7 @@ pub(super) async fn turn_once(
     if person_turn {
         super::mcp_runtime::person_wrote(&scope.state.broker, &target_kwant.id, tag.thread_id.clone(), tag.context_id.clone());
     }
+    channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     // Then the bot's own monthly budget (G2): daily stop, mission budget (checked by the mission
     // runner before it asks for a turn), bot budget; the first one hit holds the turn. A turn that
@@ -2969,6 +2984,7 @@ pub(super) async fn turn_once(
             None => return Err("stopped by the user".into()),
         },
     };
+    channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
     turns.set_turn(super::turns::ActiveTurn {
@@ -3146,7 +3162,7 @@ pub(super) async fn restart_asks(state: &AppState, t: &crate::db::continuity::Ru
 /// isn't continued: not a person's chat, already a continuation, no message recorded, or a card
 /// or browser step of that turn still waits on the person (answering it resumes the work).
 async fn continue_after_restart(state: &AppState, t: &crate::db::continuity::RunningTurn) -> bool {
-    if !restart_asks(state, t).await {
+    if !restart_asks(state, t).await || super::channel_archive::is_archived(state, t.channel_id.as_deref()).await {
         return false;
     }
     let Some(prompt) = super::restart_resume::prompt(t) else {
@@ -5086,6 +5102,12 @@ pub async fn send_chat(
         Ok(true) => return bot_gone_response(),
         Err(e) => return db_error(&e, ""),
     }
+    // An archived channel takes no message from anyone; said before anything is saved
+    if payload.thread_id.is_none() {
+        if let Err(r) = super::channel_archive::ensure_open(&state, payload.channel_id.as_deref()).await {
+            return r;
+        }
+    }
     let from_person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
     // 22q: a bot's message is saved with the name and id of the bot whose turn token sent it, so
     // its frame names that bot, not the `sender_id` it passed (often "user"). Both save paths
@@ -5108,8 +5130,15 @@ pub async fn send_chat(
         return r;
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
-    match send_chat_inner(state, payload, from_person).await {
+    let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());
+    match send_chat_inner(state.clone(), payload, from_person).await {
         Ok(json) => json.into_response(),
+        // Archived while this send was on its way: said as the check above says it
+        Err(StatusCode::CONFLICT)
+            if super::channel_archive::read_archived(&state, channel.as_deref()).await == Some(true) =>
+        {
+            super::channel_archive::conflict(crate::db::channel_archive::CHANNEL_ARCHIVED)
+        }
         // Deleted while this send was on its way (the check above passed)
         Err(StatusCode::NOT_FOUND) if direct => bot_gone_response(),
         Err(status) => status.into_response(),
@@ -5501,7 +5530,8 @@ async fn send_chat_routed(
         .db
         .insert_message_as(payload.message_id.as_deref(), &user_msg, &user_extra)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        // Archived after the check above: the insert refused it
+        .map_err(|e| if matches!(e, DbError::Conflict(_)) { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR })?;
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }

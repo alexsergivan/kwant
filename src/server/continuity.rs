@@ -2622,6 +2622,10 @@ async fn send_notification(state: &AppState, n: Notification, space: Option<&cra
     if !notify_on(state).await.iter().any(|k| k == n.kind) {
         return;
     }
+    // Nobody is told about an archived channel
+    if super::channel_archive::is_archived(state, n.channel_id.as_deref()).await {
+        return;
+    }
     let body = clip(&n.body, NOTIFY_BODY_CHARS);
     let space = match space {
         Some(id) => space_named(state, id).await,

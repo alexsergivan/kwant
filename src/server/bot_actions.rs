@@ -623,6 +623,8 @@ impl Ctx<'_> {
                 created_at: None,
                 instructions: None,
                 space_id: self.space.to_string(),
+                archived_at: None,
+                paused_routines: 0,
             });
         }
         Err(fail(format!("There is no channel \"{reference}\" in your space; channel_list shows them.")))
@@ -1752,9 +1754,10 @@ impl Ctx<'_> {
             .iter()
             .map(|c| {
                 format!(
-                    "- [{}] #{} led by {}, members: {}",
+                    "- [{}] #{}{} led by {}, members: {}",
                     c.id,
                     c.name,
+                    if c.archived_at.is_some() { " (archived, read-only)" } else { "" },
                     name_of(&c.lead_kwant_id),
                     serde_json::from_str::<Vec<String>>(&c.member_kwants).unwrap_or_default().iter().map(|m| name_of(m)).collect::<Vec<_>>().join(", ")
                 )
@@ -2314,6 +2317,7 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                         gone.extend(created.channel_id.as_deref());
                     }
                     super::passwords::forget_deleted_owners(state, &gone).await;
+                    super::channel_archive::settle(state).await;
                     // pocket-orphan-bot: the removed bots' open pocket apps end with them
                     crate::pocket::end_orphans(state).await;
                     state.scheduler_wake.notify_one();

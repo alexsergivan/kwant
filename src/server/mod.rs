@@ -39,6 +39,7 @@ pub mod turns;
 pub mod lost_turns;
 pub mod delegation;
 pub mod continue_chat;
+pub mod channel_archive;
 pub mod keep_going;
 pub mod parked;
 pub mod attachments;
@@ -630,6 +631,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/hire-policy", get(hires::get_policy).put(hires::put_policy))
         .route("/api/spaces/:id/transcribe", get(transcribe::status).post(transcribe::transcribe))
         .route("/api/channels/:id", get(continuity::get_channel).patch(continuity::patch_channel))
+        .route("/api/channels/:id/restore", post(channel_archive::restore))
         .route("/api/search", get(continuity::search))
         .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
