@@ -20,6 +20,7 @@ pub mod directory;
 pub mod registry;
 pub mod repeat_guard;
 pub mod risk_key;
+pub mod screen_floor;
 pub mod session;
 pub mod shell_risk;
 
