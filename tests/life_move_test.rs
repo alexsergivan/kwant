@@ -269,6 +269,10 @@ async fn a_life_rows_arrive_equal_ids_aside() {
     for t in LIFE_MOVED {
         let mut before = ids_aside(life_rows(&mac, t, s.space.as_str()).await);
         let after = ids_aside(life_rows(&server, t, new_space.as_str()).await);
+        // The parked rows stay behind; set them aside first so the rows pair up below
+        if t == "life_moments" || t == "life_signals" || t == "life_facts" {
+            before.retain(|r| !r.values().any(|v| v.as_str().is_some_and(|x| x.contains("parked") || x.contains("Kastanienallee"))));
+        }
         // What the import changes on purpose (checked in their own tests)
         for (r, out) in before.iter_mut().zip(&after) {
             for c in ["enabled", "last_status", "undo", "mission_id", "task_id"] {
@@ -280,9 +284,6 @@ async fn a_life_rows_arrive_equal_ids_aside() {
             if let Some(Value::String(title)) = r.get_mut("title") {
                 *title = title.replace(KEY_IN_TITLE, "");
             }
-        }
-        if t == "life_moments" || t == "life_signals" || t == "life_facts" {
-            before.retain(|r| !r.values().any(|v| v.as_str().is_some_and(|x| x.contains("parked") || x.contains("Kastanienallee"))));
         }
         let mut after_cmp = after.clone();
         for r in &mut after_cmp {
