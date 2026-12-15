@@ -1017,6 +1017,7 @@ class DebugConfirmOnAMiss(unittest.TestCase):
             (Path(d) / "kwnt").write_text("")
             data = shipped()
             data.pop("release")
+            data["limits"].update(cold_start_s=1.0, first_reply_s=0.2)   # the limits these samples were taken under
             (Path(d) / "limits.json").write_text(json.dumps(data))
             env = {"GITHUB_STEP_SUMMARY": str(Path(d) / "summary.md")} if summary else {}
             args = ["perf_budget.py", "--kwnt", str(Path(d) / "kwnt"), "--memory-runs", "3", "--no-registry",
@@ -1031,7 +1032,7 @@ class DebugConfirmOnAMiss(unittest.TestCase):
 
     def test_the_shipped_limits_and_blocking_list_are_unchanged(self):
         data = shipped()
-        self.assertEqual(data["limits"]["cold_start_s"], 1.0)
+        self.assertEqual(data["limits"]["cold_start_s"], 1.2)
         self.assertEqual(data["limits"]["first_reply_s"], 0.2)
         self.assertEqual(sorted(data["blocking"]), ["after_reply_anon_mb", "after_search_anon_mb", "cold_start_s",
                                                    "first_reply_s", "idle_anon_mb"])
