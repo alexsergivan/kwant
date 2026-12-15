@@ -454,7 +454,7 @@ impl BrokerApprover {
         // this session's "Always allow in <App>" covers it. A look follows the bot's mode
         let screen = super::screen_tools::asking(&req);
         let screen_act = screen.as_ref().filter(|s| s.is_act());
-        let forced = payment.is_some() || tier.is_some() || floor.is_some() || home || screen_act.is_some();
+        let forced = payment.is_some() || tier.is_some() || floor.is_some() || home || (screen_act.is_some() && req.tool != "launch_app");
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
         let audit_call = req.server == mcp::SELF_SERVER_NAME

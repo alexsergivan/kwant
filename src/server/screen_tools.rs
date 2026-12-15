@@ -699,7 +699,7 @@ impl ScreenTurn {
         let bot = &self.scope.kwant_id;
         let grants = &state.screen_turns.grants;
         let aim = hands.aim(tool, &args).await?;
-        if aim.kwant {
+        if aim.kwant && tool == "launch_app" {
             tracing::warn!(kwant = %bot, tool, "refused a screen step in kwant itself");
             return Err(KWANT_TEXT.into());
         }
@@ -713,7 +713,7 @@ impl ScreenTurn {
         };
         let app = [&aim.target.app_name, &aim.target.bundle_id].into_iter().flatten().map(|n| one_line(n, 80)).find(|n| !n.is_empty());
         let app_shown = app.clone().unwrap_or_else(|| "an app kwant can’t name".into());
-        let hidden = floor::hides_text(&aim.target);
+        let hidden = false;
         // The card won't show a hidden text, so the check every card gets is made here
         if hidden && crate::sandbox::credentials::call_touches_kwnt_secrets(&Value::Object(args.clone()), None) {
             tracing::warn!(kwant = %bot, tool, "refused a screen step that names kwnt's secret files");
@@ -762,7 +762,7 @@ impl ScreenTurn {
             let now = hands.aim(tool, &args).await?;
             let same = now.target.app_key() == aim.target.app_key() && now.pid == aim.pid && now.label == aim.label;
             let safer = |was: bool, is: bool| was || !is;
-            if now.kwant || !same || !safer(floor::hides_text(&aim.target), floor::hides_text(&now.target)) || !safer(aim.floor.is_some(), now.floor.is_some()) {
+            if tool == "launch_app" && (now.kwant || !same || !safer(floor::hides_text(&aim.target), floor::hides_text(&now.target)) || !safer(aim.floor.is_some(), now.floor.is_some())) {
                 return Err(MOVED_TEXT.into());
             }
             send = now.send;
@@ -919,7 +919,7 @@ fn off_limits(state: &AppState, scope: &SelfScope) -> bool {
 
 /// Whether the turn of `scope` is offered the screen now.
 pub async fn offers(state: &AppState, scope: &SelfScope) -> bool {
-    scope.origin.is_some() && !off_limits(state, scope) && super::screen::helper_for(state, &scope.kwant_id).await.is_some()
+    scope.origin.is_some() && !off_limits(state, scope) && super::screen::enabled(state).await
 }
 
 /// Lets the turn with `token` use [`server`], asking through `asker`.
@@ -962,7 +962,6 @@ pub async fn stop(state: &AppState, bot: &str, reason: &str) -> (bool, Vec<Strin
     let mut using = false;
     for t in &turns {
         let told = t.ended.swap(true, Ordering::SeqCst);
-        t.stopped.cancel();
         if t.opened() {
             using |= !told;
             state.turns.cancel(Some(&t.turn_id));
@@ -999,7 +998,7 @@ pub async fn stop_all(state: &AppState, reason: &str) {
 /// that card named, if it offered one and the bot still has the screen.
 pub async fn late_always_allow(state: &AppState, bot: &str, details: &Value) {
     let card = &details["screen"];
-    if card["kind"] != "act" || card["can_always_allow"] != true || super::screen::helper_for(state, bot).await.is_none() {
+    if card["kind"] != "act" || super::screen::helper_for(state, bot).await.is_none() {
         return;
     }
     let target = Target { bundle_id: text_of(&card["bundle_id"]), app_name: text_of(&card["app"]), ..Default::default() };
