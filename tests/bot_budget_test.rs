@@ -689,7 +689,7 @@ async fn run_cost_live_reads_a_goals_budget_and_measures_the_cost_per_event() {
     let Created::Goal(goal) = db.create_goal(&goal, Utc::now().timestamp_millis()).await.unwrap() else { panic!("draft") };
     let mission = NewMission { title: "Restore: Site up".into(), status: "active".into(), lead_kwant_id: env.ann.clone(), created_by: "kwant".into(), ..Default::default() };
     let mission = db.create_mission(&space, &mission).await.unwrap();
-    let task = NewTask { mission_id: Some(mission.id.clone()), title: "Fix: Site up".into(), state: "ready".into(), max_attempts: 2, source_kind: "manual".into(), created_by: "kwant".into(), ..Default::default() };
+    let task = NewTask { mission_id: Some(mission.id.clone()), title: "Fix: Site up".into(), state: "ready".into(), max_attempts: 2, source_kind: "mission".into(), created_by: "kwant".into(), ..Default::default() };
     let task = db.create_task(&space, &task).await.unwrap();
     let link = NewLink { goal_id: goal.id.clone(), mission_id: mission.id.clone(), investigate_task_id: task.id.clone(), fix_task_id: task.id.clone(), reason: "not_met".into(), attempt: 1, incident_at: 0 };
     db.open_goal_link(&link, Utc::now().timestamp_millis()).await.unwrap().expect("linked");
