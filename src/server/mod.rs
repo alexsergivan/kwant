@@ -32,6 +32,8 @@ pub mod spend_stop;
 pub mod bot_budget;
 pub mod scheduler;
 pub mod scheduler_heartbeat;
+/// kwant Cloud O2: `GET /api/ready`
+pub mod ready;
 pub mod turns;
 pub mod lost_turns;
 pub mod delegation;
@@ -74,6 +76,7 @@ pub mod transcribe;
 pub mod connection_suggest;
 pub mod bot_actions;
 pub mod quiz_draft_api;
+pub mod life_runner_routes;
 pub mod quizmaster_tools;
 pub mod santa_tool;
 pub mod desk_tool;
@@ -125,6 +128,7 @@ pub mod stage_engine;
 pub mod plan_lock;
 pub mod kwant_help;
 pub mod dev;
+pub mod life;
 pub(crate) mod gitfile;
 pub mod show_once;
 pub mod agents_connect;
@@ -231,6 +235,8 @@ pub struct AppState {
     pub pocket: Arc<crate::pocket::Hub>,
     /// Away P1b: move jobs, and the servers this Mac signed in to
     pub moves: Arc<space_move_relay::Moves>,
+    /// kwant Cloud O2: `/api/ready`'s reused database and vault results
+    pub ready: Arc<ready::ReadyCache>,
 }
 
 impl AppState {
@@ -300,6 +306,7 @@ impl AppState {
             dictation: Arc::default(),
             pocket,
             moves: Arc::default(),
+            ready: Arc::default(),
         }
     }
 
@@ -313,6 +320,7 @@ impl AppState {
 pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(routes::health))
+        .route("/api/ready", get(ready::ready))
         .route("/api/auth/status", get(auth::status))
         .route("/api/spaces", get(spaces::list).post(spaces::create))
         .route("/api/spaces/:id", get(spaces::get).patch(spaces::update))
@@ -769,10 +777,14 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/glance/ask", post(glance::ask))
         .route("/api/events", get(sse::sse_handler))
         .merge(show_once::routes::router())
+        // kwant Life (spec autonomy/kwant-life/spec.md): the per-space switch and Today, person only
+        .merge(life::routes::router())
         .merge(crate::pocket::host_api::router())
         .merge(crate::pocket::made::kits_api::router())
         // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
         .merge(quiz_draft_api::router())
+        // kwant Life S7: the .ics download and Undo (person only, 404 while Life is off)
+        .merge(life_runner_routes::router())
         .fallback(crate::embedded::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), spaces::row_guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))

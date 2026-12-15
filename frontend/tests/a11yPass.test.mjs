@@ -187,7 +187,7 @@ test('#1817: Add member\'s Cancel is 24×24 with the shared ring', () => {
 
 test('#1817: the composer is a named textbox, not a combobox (axe label-title-only, aria-allowed-role)', () => {
   const ta = src('components/ChatView.tsx').match(/<textarea\s+ref=\{textareaRef\}\s+data-composer[\s\S]*?\/>/)[0];
-  assert.match(ta, /aria-label=\{`Message \$\{title\}`\}/, 'named like the form: "Message #general"');
+  assert.match(ta, /aria-label=\{removed \? `\$\{removed\.name\} was deleted` : `Message \$\{title\}`\}/, 'named like the form: "Message #general"; a deleted bot\'s says so');
   assert.doesNotMatch(ta, /role="combobox"/);
   assert.doesNotMatch(ta, /aria-expanded/, 'not allowed on a textbox');
   // ARIA 1.2: a textbox can still point at its popup's options.

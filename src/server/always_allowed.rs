@@ -10,10 +10,12 @@
 //!
 //! lighter-approvals: every row has `scope`. `"conversation"` rows are the ones above. `"bot"`
 //! rows are bot-wide grants keyed to what a card said was risky: `{id, scope: "bot", kind: "host"
-//! | "program" | "app_tool", target, label, tool_name, conversation: null, conversation_kind:
+//! | "program" | "app_tool" | "prod_floor", target, label, tool_name, conversation: null, conversation_kind:
 //! "bot", conversation_label: "every chat and routine", created_at}` (`value` repeats `target` for
 //! older apps). `id` is a string (`bot:<kind>:<target>`); `label` finishes "won't ask again
-//! before …". `DELETE` with `{id}` takes back that row (also `{kind, value}`); `{}` takes back both
+//! before …". A `prod_floor` row (0.12.14) is one production floor kind in one space, target
+//! `<space_id>:<kind>`, label such as "deleting data in song-studio". `DELETE` with `{id}` takes
+//! back that row (also `{kind, value}`); `{}` takes back both
 //! kinds.
 
 use super::AppState;
@@ -27,7 +29,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-const ONE_OR_ALL: &str = "send {\"id\"} (a row's id from the list), {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} (kind is host, program or app_tool) for one, or {} for all of them";
+const ONE_OR_ALL: &str = "send {\"id\"} (a row's id from the list), {\"conversation\", \"tool_name\"} or {\"kind\", \"value\"} (kind is host, program, app_tool or prod_floor) for one, or {} for all of them";
 
 const REFUSAL: &str = "only the person sees and takes back \"always allow\" answers";
 
@@ -68,19 +70,33 @@ fn parse_bot_row_id(id: &str) -> Option<(&str, &str)> {
     (crate::mcp::risk_key::KINDS.contains(&kind) && !target.is_empty()).then_some((kind, target))
 }
 
+/// The name of the space a floor grant's target (`<space_id>:<kind>`) names, or "its space".
+async fn space_name(state: &AppState, target: &str) -> String {
+    let id = target.split_once(':').map_or(target, |(id, _)| id);
+    match state.db.get_space(&crate::db::spaces::SpaceId::new(id)).await {
+        Ok(Some(space)) if !space.name.trim().is_empty() => space.name,
+        _ => "its space".to_string(),
+    }
+}
+
 #[allow(clippy::result_large_err)]
 async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
     let rows = async {
         let mut out: Vec<Value> = Vec::new();
         for row in state.db.list_bot_wide_allowed(id).await? {
             let key = crate::mcp::risk_key::RiskKey::new(&row.kind, &row.value);
+            let mut label = key.map(|k| k.label()).unwrap_or_else(|| row.value.clone());
+            // 0.12.14: a production floor grant names its space ("deleting data in song-studio")
+            if row.kind == crate::mcp::risk_key::PROD_FLOOR {
+                label = format!("{label} in {}", space_name(state, &row.value).await);
+            }
             out.push(json!({
                 "id": bot_row_id(&row.kind, &row.value),
                 "scope": "bot",
                 "kind": row.kind,
                 "target": row.value,
                 "value": row.value,
-                "label": key.map(|k| k.label()).unwrap_or_else(|| row.value.clone()),
+                "label": label,
                 "tool_name": row.tool_name,
                 "conversation": null,
                 "conversation_kind": "bot",
@@ -181,6 +197,9 @@ mod tests {
         assert_eq!(id, "bot:program:docker ps");
         assert_eq!(parse_bot_row_id(&id), Some(("program", "docker ps")));
         assert_eq!(parse_bot_row_id("bot:app_tool:mcp__notion__search_pages"), Some(("app_tool", "mcp__notion__search_pages")));
+        // 0.12.14: a production floor grant's target has its own colon
+        let floor = bot_row_id("prod_floor", "spc_1:destructive");
+        assert_eq!(parse_bot_row_id(&floor), Some(("prod_floor", "spc_1:destructive")));
         for bad in ["", "bot:", "bot:host:", "bot:email:a@b.c", "conv:x", "program:docker ps"] {
             assert_eq!(parse_bot_row_id(bad), None, "{bad}");
         }

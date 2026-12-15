@@ -1,7 +1,7 @@
 // kwant Life F2: what the Prep card draws, worked out from a PrepCard (spec.md §5.1), and its actions (§5.2).
 // Pure helpers, so the card component stays layout only and the rules (no fact without a source) are testable.
 import { PersonCancelledError, personFetch } from '../auth';
-import type { LinePart, LifeKind, NotNowUntil, PrepCard, PrepFact, PrepLine, PrepQuote } from './prepTypes';
+import type { LinePart, LifeKind, NotNowUntil, ParkedBody, PrepCard, PrepFact, PrepLine, PrepQuote } from './prepTypes';
 
 /** A fact has a source only when its signal_id is a non-empty string (plan §9: zero facts without a source). */
 export const hasSource = (f: Pick<PrepFact, 'signal_id'> | Pick<PrepQuote, 'signal_id'> | null | undefined): boolean =>
@@ -10,7 +10,9 @@ export const hasSource = (f: Pick<PrepFact, 'signal_id'> | Pick<PrepQuote, 'sign
 /** A line's parts ready to draw, or null when the line leans on a fact with no source (then the line is left off). */
 export type LineBit =
   | { t: 'text'; text: string }
-  | { t: 'fact'; text: string; strong: boolean; uncertain: boolean }
+  | { t: 'fact'; text: string; strong: boolean; uncertain: boolean; sayUnsure?: boolean }
+  /** F5: "check this link yourself" under an address that is not a link. */
+  | { t: 'check'; text: string }
   | { t: 'ok'; text: string }
   | { t: 'pill'; text: string; tone: string }
   | { t: 'link'; text: string; href: string };
@@ -33,7 +35,13 @@ export function lineBits(line: PrepLine): LineBit[] | null {
     else if (p && typeof p === 'object' && 'fact' in p) {
       const f = byKey.get(p.fact);
       if (!f || !hasSource(f)) return null;
-      out.push({ t: 'fact', text: f.value, strong: !!p.strong, uncertain: !!f.uncertain });
+      out.push({ t: 'fact', text: f.value, strong: !!p.strong, uncertain: !!f.uncertain, sayUnsure: !!p.say_unsure });
+    } else if (p && typeof p === 'object' && 'url' in p) {
+      const f = byKey.get(p.url);
+      if (!f || !hasSource(f)) return null;
+      const u = outsideUrl(f);
+      if (u.link) out.push({ t: 'link', text: u.text, href: u.link });
+      else out.push({ t: 'text', text: u.text }, { t: 'check', text: 'check this link yourself' });
     } else if (p && typeof p === 'object' && 'ok' in p) out.push({ t: 'ok', text: String(p.ok) });
     else if (p && typeof p === 'object' && 'pill' in p) out.push({ t: 'pill', text: String(p.pill), tone: p.tone ?? 'draft' });
     else if (p && typeof p === 'object' && 'link' in p) {
@@ -44,6 +52,66 @@ export function lineBits(line: PrepLine): LineBit[] | null {
   }
   return out;
 }
+
+/**
+ * F5: an address fact (sub.cancel_url) as the card shows it. A link to its page, named by its host, only when the
+ * fact is sure (the server marks it uncertain unless the quote and the sender's DMARC pass and the host is the
+ * sender's own, spec §13.3) and it is https/http. Otherwise the address as plain text, without the scheme.
+ */
+export function outsideUrl(f: Pick<PrepFact, 'value' | 'uncertain'>): { text: string; link: string | null } {
+  const raw = String(f.value ?? '').trim();
+  const bare = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  if (f.uncertain || !/^https?:\/\//i.test(raw)) return { text: bare, link: null };
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) return { text: bare, link: null };
+    return { text: u.hostname, link: u.href };
+  } catch {
+    return { text: bare, link: null };
+  }
+}
+
+/** F5: one fact from anywhere on the card, only when sourced. */
+export function cardFact(card: PrepCard, key: string): PrepFact | null {
+  for (const l of card.lines ?? []) for (const f of Array.isArray(l.facts) ? l.facts : []) if (f.key === key && hasSource(f)) return f;
+  return null;
+}
+
+/** F5: a sure cancel page for the Cancel page button, or null (then there is no button). */
+export function cancelPage(card: PrepCard): string | null {
+  if (card.kind !== 'renewal') return null;
+  const f = cardFact(card, 'sub.cancel_url');
+  return f ? outsideUrl(f).link : null;
+}
+
+/**
+ * F5: a return card asks "When did it arrive?" instead of showing a date when the return-by date is not computed
+ * from two quoted values (spec §13.3: never guessed). Then the question and its date field are the whole card.
+ */
+export function asksArrival(card: PrepCard): boolean {
+  if (card.kind !== 'return_by') return false;
+  if ((card.uncertain ?? []).some((u) => u && u.input === 'date')) return true;
+  const facts = (card.lines ?? []).flatMap((l) => (Array.isArray(l.facts) ? l.facts : []));
+  return facts.some((f) => (f.key === 'order.return_by' || f.key === 'order.delivered_on') && (f.uncertain || !hasSource(f)));
+}
+
+/** F5: Walk there, Maps on foot (spec §13.3 maps.link walking). Only with a sourced pin in range; never from a guess. */
+export function walkUrl(card: PrepCard): string | null {
+  const a = cardFact(card, 'car.lat')?.value.trim() ?? '';
+  const o = cardFact(card, 'car.lon')?.value.trim() ?? '';
+  if (!a || !o) return null;
+  const lat = Number(a);
+  const lon = Number(o);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=walking`;
+}
+
+/** F5: the person's own Done, per kind (spec §13.3). kwant never cancels or returns anything itself. */
+export const KIND_DONE: Partial<Record<LifeKind, string>> = {
+  renewal: 'Cancelled it',
+  return_by: 'Returned it',
+  parked: 'Found my car',
+};
 
 /** The text of a line, for labels and the step list. */
 export const lineText = (line: PrepLine): string => {
@@ -100,9 +168,9 @@ export const KIND_TONE: Record<LifeKind, 'working' | 'bad' | 'ok' | 'warn' | 'ac
   birthday_mine: 'bad',
   birthday_theirs: 'bad',
   appointment: 'ok',
-  renewal: 'warn',
-  return_by: 'warn',
-  parked: 'accent',
+  renewal: 'accent',
+  return_by: 'working',
+  parked: 'ok',
 };
 
 /** A plain word for the kind, used in labels ("Trip card"). */
@@ -150,6 +218,7 @@ export interface CallOptions {
 }
 
 async function call(method: string, url: string, body?: unknown, opts: CallOptions = {}): Promise<PrepCard | null> {
+  // `body` undefined sends no body at all (POST /done takes none, spec §13.3).
   let res: Response;
   try {
     const json = body === undefined ? undefined : JSON.stringify(body);
@@ -185,6 +254,8 @@ export const lifeApi = {
   change: (id: string, text: string) => call('POST', `/api/life/moments/${idOk(id)}/change`, { text }),
   notNow: (id: string, until: NotNowUntil, opts?: CallOptions) => call('POST', `/api/life/moments/${idOk(id)}/not-now`, { until }, opts),
   fact: (id: string, key: string, value: string) => call('PATCH', `/api/life/moments/${idOk(id)}/facts`, { key, value }),
-  done: (id: string) => call('POST', `/api/life/moments/${idOk(id)}/done`, {}),
+  done: (id: string) => call('POST', `/api/life/moments/${idOk(id)}/done`),
+  /** I parked here (spec §13.3): person-only; the server makes it `accepted` at once. */
+  parked: (body: ParkedBody) => call('POST', '/api/life/parked', body),
   undo: (receiptId: string) => call('POST', `/api/life/receipts/${idOk(receiptId)}/undo`, {}),
 };

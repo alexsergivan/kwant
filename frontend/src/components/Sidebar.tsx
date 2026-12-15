@@ -84,6 +84,8 @@ export interface Kwant {
   browser_block_private_network?: boolean;
   /** lean-bot-prompt: "lean" sends only its own instructions and kwant's safety rules; absent on older servers (standard). */
   prompt_mode?: 'standard' | 'lean';
+  /** memory-off-per-bot: "off" keeps it from saving or reading its notes (they're kept); absent on older servers (on). */
+  memory_mode?: 'on' | 'off';
 }
 
 export interface Channel {
