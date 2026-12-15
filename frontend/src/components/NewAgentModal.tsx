@@ -23,7 +23,7 @@ import { useEscapeLayer } from '../escape';
 import { sheetShown } from '../pwa';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
-import { avatarForJob, hasCustomMoreOptions, readPromptMode, runsOnLocalModel, type PromptMode } from '../newBotForm';
+import { avatarForJob, hasCustomMoreOptions, readMemoryMode, readPromptMode, runsOnLocalModel, type MemoryMode, type PromptMode } from '../newBotForm';
 import { isMentionable, mentionHandle } from '../mentionHandle';
 import { MAX_NAME_CHARS, jobTitle } from '../names';
 import { NameCounter } from './NameCounter';
@@ -58,6 +58,8 @@ export interface AgentFormData {
   browser_block_private_network?: boolean;
   /** lean-bot-prompt: "lean" sends only the bot's own instructions and kwant's safety rules. Missing reads as standard. */
   prompt_mode?: PromptMode;
+  /** memory-off-per-bot: "off" keeps the bot from saving or reading its notes. Missing reads as on. Sent only when the server has it or it's turned off. */
+  memory_mode?: MemoryMode;
 }
 
 interface NewAgentModalProps {
@@ -111,7 +113,7 @@ interface NewAgentModalProps {
   browserUrl?: string;
 }
 
-type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string; promptMode: PromptMode };
+type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string; promptMode: PromptMode; memoryMode: MemoryMode };
 
 export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   isOpen,
@@ -153,6 +155,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const [prompt, setPrompt] = useState('');
   const [soul, setSoul] = useState('');
   const [promptMode, setPromptMode] = useState<PromptMode>('standard');
+  const [memoryMode, setMemoryMode] = useState<MemoryMode>('on');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -187,7 +190,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
   // The profile as it opened (or as a preset filled it in): Escape keeps the editor open while it differs.
   const [base, setBase] = useState<ProfileFields | null>(null);
-  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode };
+  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode, memoryMode };
   const unsaved = !!base && (Object.keys(base) as (keyof ProfileFields)[]).some((k) => base[k] !== current[k]);
   const rootRef = useRef<HTMLDivElement>(null);
   // The phone's install banner steps aside while this sheet is open.
@@ -217,6 +220,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       avoids: (initial?.avoids ?? []).join('\n'),
       sites: JSON.stringify(sitesOf(initial)),
       promptMode: readPromptMode(initial),
+      memoryMode: readMemoryMode(initial),
     });
     setName(initial?.name ?? '');
     setTitle(initial?.title ?? '');
@@ -227,6 +231,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
     setPrompt(initial?.persona_prompt ?? '');
     setSoul(initial?.soul ?? '');
     setPromptMode(readPromptMode(initial));
+    setMemoryMode(readMemoryMode(initial));
     setSubmitting(false);
     setError(null);
     setTab(initialTab);
@@ -329,6 +334,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       profile_failover: failover,
       // Always sent, so off saves "standard" on create and on edit.
       prompt_mode: promptMode,
+      // Left out while it's on and the server never sent it, so an older server gets nothing new.
+      ...(initial?.memory_mode || memoryMode === 'off' ? { memory_mode: memoryMode } : {}),
       // Editing: only once loaded, since older servers leave them out. Creating: always.
       ...(!isEdit || initial?.covers ? { covers, avoids } : {}),
       ...(isEdit && sitesBase && sites ? changedSites(sitesBase, sites) : {}),
@@ -715,6 +722,40 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                     Tip: small local models often answer better with a short prompt.
                   </p>
                 )}
+              </div>
+
+              <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-memory-mode>
+                <div className="flex items-start gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p id="agent-memory-mode-label" className="text-meta font-medium text-zinc-200">
+                      Notes
+                    </p>
+                    <p id="agent-memory-mode-hint" className="text-meta text-zinc-500 leading-snug">
+                      Lets this bot save notes and read them later. When it’s off, the bot can’t see its notes, but none are
+                      deleted.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    id="agent-memory-mode"
+                    aria-checked={memoryMode === 'on'}
+                    aria-labelledby="agent-memory-mode-label"
+                    aria-describedby="agent-memory-mode-hint"
+                    disabled={submitting}
+                    onClick={() => {
+                      playSfx('click');
+                      setMemoryMode((m) => (m === 'on' ? 'off' : 'on'));
+                    }}
+                    className="group shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-wait"
+                  >
+                    <span className={`relative block w-9 h-5 rounded-full transition-colors motion-reduce:transition-none ${memoryMode === 'on' ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${memoryMode === 'on' ? 'translate-x-4' : ''}`}
+                      />
+                    </span>
+                  </button>
+                </div>
               </div>
 
               {isEdit && kwantId && (
