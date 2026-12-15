@@ -431,6 +431,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               focusNoteId={focusNoteId}
               onOpenDispute={onOpenDispute}
               onOpenTidySetting={onOpenTidySetting}
+              notesOff={readMemoryMode(initial) === 'off'}
             />
           </div>
         )}
