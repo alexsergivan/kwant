@@ -79,6 +79,8 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod life;
+pub mod life_runner;
+pub mod life_switch;
 pub mod life_reads;
 pub mod life_sources;
 pub mod memory_tidy;
@@ -146,6 +148,8 @@ pub struct Database {
     data_dir: std::path::PathBuf,
     /// Whether any space has Dev mode on (see `dev_mode::DevOn`), shared by every clone.
     dev_on: std::sync::Arc<dev_mode::DevOn>,
+    /// Whether any space has kwant Life on (see `life_switch::LifeOn`), shared by every clone.
+    life_on: std::sync::Arc<life_switch::LifeOn>,
 }
 
 /// The template a fresh install's default space is seeded from: @helpers (Assistant, Researcher
@@ -239,7 +243,7 @@ impl Database {
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
-        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
+        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
         db.migrate_profiles().await?;
         db.migrate_browser_sites().await?;
         db.migrate_continuity().await?;
@@ -397,6 +401,10 @@ impl Database {
         db.migrate_life().await?;
         // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
         db.migrate_life_geo().await?;
+        // kwant Life prep runner: reminders armed after the yes (add-only)
+        db.migrate_life_runner().await?;
+        // kwant Life switch: the person's birthday on the switch row (add-only)
+        db.migrate_life_switch().await?;
         // kwant Life's read log (the 10 background reads a day cap), add-only
         db.migrate_life_reads().await?;
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
@@ -414,8 +422,9 @@ impl Database {
             .connect_with(options)
             .await?;
         sqlx::query("PRAGMA synchronous = NORMAL;").execute(&pool).await?;
-        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
+        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
         db.refresh_dev_on().await;
+        db.refresh_life_on().await;
         Ok(db)
     }
 

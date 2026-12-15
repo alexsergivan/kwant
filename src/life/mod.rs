@@ -9,10 +9,17 @@
 //! `playbook` holds the life-playbook/1 format and its checker. The tables and their guards live
 //! in [`crate::db::life`].
 
+pub mod deps;
+pub mod event_ics;
 pub mod geo;
 pub mod ics;
 pub mod moments;
 pub mod playbook;
+pub mod runner;
 pub mod reader;
 pub mod sources;
 pub mod vcard;
+
+/// The vault owner a Life source's secret (a calendar link, a mailbox password) is saved under,
+/// with the source's id as its user name. "Forget my Life data" removes them by that name.
+pub const VAULT_OWNER: &str = "kwnt-life";
