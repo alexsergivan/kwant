@@ -60,7 +60,7 @@ export const IdeaJarRow: React.FC<{
       <div className="group relative">
         <button type="button" onClick={onOpen} aria-current={active ? 'page' : undefined} className={`${className} ${open ? 'pr-10' : room}`} data-nav="jar">
           <span key={wobble} className={`inline-flex ${wobble ? 'kw-jar-wobble' : ''}`}>
-            <JarIcon size={15} className={active ? 'text-sky-400' : 'text-zinc-500'} />
+            <JarIcon size={15} className={active ? 'text-accent-ink' : 'text-zinc-500'} />
           </span>
           <span className="truncate flex-1">Idea jar</span>
           {count > 0 && (

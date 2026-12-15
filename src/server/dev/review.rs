@@ -101,7 +101,14 @@ pub const DIDNT_FINISH_WHY: &str = "its turn didn't finish";
 pub const DIDNT_FINISH: &str = "The reviewer's turn didn't finish, so the review couldn't be done.";
 /// The card's `error` when no reviewer here could run the review: kwant's own words, never a
 /// driver's (the full text is only in the log).
-pub const COULDNT_RUN: &str = "No bot in this space could run the review with no tools.";
+/// no-tools-unblocks: said only when no rung of the ladder was left (no other engine here, no
+/// CLI that can hold its tools down), with the one permanent fix. One line, no " (", so the
+/// review row's short reason is all of it.
+pub const COULDNT_RUN: &str =
+    "Nothing here could run the review with tools off. Sign in to Claude or Codex in Settings › This space › Apps & accounts, then run the checks again.";
+/// The card's `review_ran_on` when the review ran on another engine or with its tools held down:
+/// `{engine, held, line}`, `line` the one Details line (see [`crate::profiles::no_tools::ran_line`]).
+pub const RAN_ON_KEY: &str = "review_ran_on";
 
 /// The review card (as `card_for` makes it) on the first of `cands` that can run it (review-runs-elsewhere A2). A reviewer
 /// whose engine refuses a turn with no tools hands it to the next candidate, and any other one
@@ -152,6 +159,10 @@ pub(super) async fn card_on_first_that_runs_with_map<M: Model>(
         if !refused {
             tried.push(entry(p, (status == FAILED).then_some(DIDNT_FINISH_WHY)));
             card["review_tried"] = Value::Array(tried);
+            // no-tools-unblocks: a normal result, and one quiet line saying where it ran
+            if let (false, Some(ran)) = (status == FAILED, model.ran_elsewhere()) {
+                card[RAN_ON_KEY] = ran_on_value(&p.bot.name, &ran);
+            }
             return (status, card, proposal);
         }
         tracing::warn!(reviewer = %p.bot.id, "dev: the reviewer couldn't run the review with no tools: {}", card["error"].as_str().unwrap_or(""));
@@ -169,6 +180,11 @@ pub(super) async fn card_on_first_that_runs_with_map<M: Model>(
     card["review_cant_run"] = json!(true);
     card["review_tried"] = Value::Array(tried);
     (status, card, None)
+}
+
+/// The card's [`RAN_ON_KEY`] for a review by `bot` that ran elsewhere.
+pub fn ran_on_value(bot: &str, ran: &crate::profiles::no_tools::Ran) -> Value {
+    json!({"engine": ran.engine, "held": ran.held, "line": crate::profiles::no_tools::ran_line(bot, "review", ran)})
 }
 
 /// The auditor picks for a task; a PR has none, so this stands in: owned by the author's bot, in
@@ -796,6 +812,49 @@ mod tests {
         // The rules still ran
         assert!(c["risk"]["level"].is_string(), "{c}");
         assert_eq!(c["fresh_eyes"]["checked"], false);
+    }
+
+    // no-tools-unblocks (Oleks, Dec 14: "If tools are off they should make them on to unblock!"):
+    // a review whose turn ran on another engine is a normal result plus one quiet Details line.
+
+    #[tokio::test]
+    async fn a_review_that_ran_on_another_engine_is_a_normal_result_with_one_line() {
+        use crate::profiles::no_tools::Ran;
+        let f = review_facts(303);
+        let cands = candidates(vec![bot("kw_demo_iris", "Iris", "grok")], &f.author);
+        for (ran, line) in [
+            (Ran { engine: "Codex".into(), held: false }, "Iris's review ran on Codex (its own engine can't turn tools off)."),
+            (Ran { engine: "Claude".into(), held: true }, "Iris's review ran on Claude with every tool blocked."),
+        ] {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let mut inner = stubs(vec![("kw_demo_iris", vec![Ok(GOOD.into())])], &asked);
+            let held = ran.held;
+            let model_for = |p: &Picked| {
+                let mut m = inner(p);
+                m.ran = Some(ran.clone());
+                m
+            };
+            let (status, c) = card_on_first_that_runs(&f, &cands, model_for, None).await;
+            assert_eq!(status, READY, "{c}");
+            assert_eq!(c[RAN_ON_KEY], json!({"engine": ran.engine, "held": held, "line": line}), "{c}");
+            assert!(c.get("error").is_none() && c.get("review_cant_run").is_none() && c.get("review_reason").is_none(), "{c}");
+            assert_eq!(c["fresh_eyes"]["checked"], true);
+        }
+        // On its own engine: no line
+        let asked = std::cell::RefCell::new(Vec::new());
+        let (_, c) = card_on_first_that_runs(&f, &cands, stubs(vec![("kw_demo_iris", vec![Ok(GOOD.into())])], &asked), None).await;
+        assert!(c.get(RAN_ON_KEY).is_none(), "{c}");
+    }
+
+    #[test]
+    fn couldnt_run_names_the_one_permanent_fix_in_one_line() {
+        assert!(COULDNT_RUN.contains("Settings › This space › Apps & accounts") && COULDNT_RUN.contains("run the checks again"), "{COULDNT_RUN}");
+        assert!(COULDNT_RUN.chars().count() <= 160, "the client cuts review_reason at 160: {COULDNT_RUN}");
+        assert!(!COULDNT_RUN.contains(" (") && !COULDNT_RUN.contains('\n'), "{COULDNT_RUN}");
+        // Never tells the person to ask about engines or tools, and no driver words
+        for raw in ["CLI", "kwnt", "ask", "tools off\"", "can't review with tools off"] {
+            assert!(!COULDNT_RUN.contains(raw), "{raw} in {COULDNT_RUN}");
+        }
     }
 
     #[tokio::test]

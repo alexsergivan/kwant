@@ -153,6 +153,7 @@ fn tests_turn(prompt: &str) -> TurnInput {
         browser_api_url: None,
         thread_id: "t1".into(),
         kwant: crate::db::models::Kwant {
+            prompt_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Vega".into(),

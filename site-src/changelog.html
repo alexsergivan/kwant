@@ -27,15 +27,60 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01213" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.13</p>
+      <h2>A new look for the sidebar, and panes rounded at every corner</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="new-look-sidebar">A new look: the sidebar</h3>
+        <p>The sidebar reads Pinned, Channels and Bots, with counts for open missions, active routines, unread messages and team size. The page you're on is raised, Routines is a page of its own, and Mission board, Needs you, Idea jar and Dev desk open under a clear title.</p>
+      </div>
+      <div class="frame">{{shot:v01213-new-look-sidebar|kwant in the light theme with the new-look sidebar. The Trailhead sidebar card holds Search, Needs you, the pinned pages with Routines lifted as a white pill, the channels, and the bots. The Routines page beside it shows its empty state with a New routine button.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="pane-corners">Panes rounded at every corner</h3>
+        <p>The sidebar, the chat and the Panel are rounded at all four corners, in light and dark. In Dev mode the blueprint grid stays inside the chat.</p>
+      </div>
+      <div class="frame">{{shot:v01213-pane-corners|kwant in the dark theme in Dev mode. The rail, the sidebar, the chat with TechLead and the Panel each sit on their own rounded sheet, with a narrow gutter between them.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="short-prompt">Short prompt for small models</h3>
+        <p>Turn on Short prompt under a bot's More options and kwant sends only the bot's own instructions, notes and teammates plus its safety rules. Small and local models answer faster. It is off by default and never changes what the bot may do.</p>
+      </div>
+      <div class="frame">{{shot:v01213-short-prompt|The Edit TechLead form in the dark theme, with More options open. Short prompt is switched on: "Sends only this bot's instructions and kwant's safety rules. Faster on small local models; the bot gets fewer tips on how to work."}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01213" class="span3"><h3>Smaller changes in 0.12.13</h3><p>The sidebar, the chat and the Panel now have round corners at the top as well as the bottom, in light and dark. In Dev mode the blueprint grid stays inside the chat instead of showing in the gaps between panes. A webhook call to a routine in a space that moved to another server is now refused like one in an archived space, instead of recording a run that can't start, and the bot mailbox no longer reads mail for that space's routines. In a code block with a long line, the fade at the right edge now stops above the horizontal scrollbar when scroll bars are always shown (Windows, or macOS set to show them), so the scrollbar stays solid to its end. With the usual overlay scrollbars nothing changes. When a bot's own engine can't run a check with tools off, such as the fresh-eyes review before a push, kwant now runs it on another engine you're signed in to, and the review says which. If none can, it asks you to sign in to Claude or Codex in Settings › This space › Apps & accounts.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-01212" class="fgroup">
   <div class="wrap">
     <div class="section-head">
       <p class="kicker">New in 0.12.12</p>
       <h2>Keep a space running while your Mac is off, and a new look for the space rail</h2>
     </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="space-move">Keep a space running while your Mac is off</h3>
+        <p>Space menu › Keep running while this Mac is off moves the space to your own kwant server. Its bots and routines carry on there, this Mac keeps a paused copy so nothing runs twice, and Move it back to this Mac brings it home.</p>
+      </div>
+      <div class="frame">{{shot:v01212-space-move|The space menu for Trailhead Outfitters, open from the sidebar header, lists the spaces, New space and settings, and a new item, "Keep running while this Mac is off: Move it to your kwant server", marked New.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="rail-capsule">A new look: the space rail</h3>
+        <p>Your spaces sit in a slim floating capsule. Each keeps its own icon, the current one is lifted with a ring, and a small count shows when a space needs you. Help and Settings sit together at the bottom, and Help opens the guide for the view you're on.</p>
+      </div>
+      <div class="frame">{{shot:v01212-rail-capsule|kwant in the light theme with the new rail: a floating capsule on the left holds Home and one tile per space in its own colour. The open Trailhead tile is lifted with a ring, and the Trailhead Outfitters tile shows a needs-you count of 1. Help and Settings sit in a second capsule at the bottom.}}</div>
+    </div>
     <ul class="flist">
-      <li id="space-move" class="span3"><h3>Keep a space running while your Mac is off</h3><p>Space menu › Keep running while this Mac is off moves the space to your own kwant server. Its bots and routines carry on there, this Mac keeps a paused copy so nothing runs twice, and Move it back to this Mac brings it home.</p></li>
-      <li id="rail-capsule" class="span3"><h3>A new look: the space rail</h3><p>Your spaces sit in a slim floating capsule. Each keeps its own icon, the current one is lifted with a ring, and a small count shows when a space needs you. Help and Settings sit together at the bottom, and Help opens the guide for the view you're on.</p></li>
       <li id="fixes-01212" class="span3"><h3>Smaller changes in 0.12.12</h3><p>A formula shown on its own line is now a Tab stop named Formula for screen readers, with the same sky-blue focus ring as code blocks. Formulas inside a sentence stay as they were. When a teammate picks a task back up after your late answer and the AI provider fails, the chat now says “Couldn't finish … after your reply” with the reason, instead of posting the raw error as the result. A failed run of a routine that posts in one of a bot's threads now stays in Away until the bot replies in that thread (or the thread is deleted); a reply in the bot's direct chat or a channel's main chat no longer clears it. When a memory tidy's Undo is refused because a note changed, was removed or has its id in use again, the API answer now names that note by id (note_id) next to the same reason. Other refusals are unchanged. On the share sheet of Split, Santa and Gather, Open in Telegram now comes first and opens the app right inside Telegram instead of the chat picker. Send in Telegram comes second and drafts the kit's own invite, the sentence first and the link last.</p></li>
     </ul>
   </div>

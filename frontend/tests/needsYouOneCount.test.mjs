@@ -197,7 +197,7 @@ const openApp = async (initialView, initialTarget) => {
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
 const pill = (host) => host.querySelector('[data-needs-you-row] [data-inbox-pill]');
 const phoneBadge = (host) => host.querySelector('[data-tab="needs"] [data-tab-badge]');
-const waitingLine = (host) => text(host.querySelector('[data-inbox-new] h2 + p'));
+const waitingLine = (host) => text(host.querySelector('[data-inbox-new] h2 + p, [data-inbox-line]'));
 
 // ---------- R1: one number ----------
 

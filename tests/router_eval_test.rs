@@ -72,6 +72,7 @@ fn kwants(space: &Space) -> Vec<Kwant> {
         .members
         .iter()
         .map(|m| Kwant {
+            prompt_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: format!("id-{}", m.name),
             name: m.name.clone(),

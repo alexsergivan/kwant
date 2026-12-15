@@ -272,7 +272,7 @@ export const PP_REVIEW_COULDNT_RUN = {
     reviewer: { name: 'Builder', engine: 'grok', model: null },
     error: RAW_REVIEW_ERROR,
     review_failed: true,
-    review_reason: "No bot here could run the review with its tools off.",
+    review_reason: 'Nothing here could run the review with tools off. Sign in to Claude or Codex in Settings › This space › Apps & accounts, then run the checks again.',
     review_tried: [
       { name: 'Iris', engine: 'claude', ran: false, why: 'its engine was busy past the time limit' },
       { name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" },
@@ -288,6 +288,15 @@ export const PP_REVIEW_ELSEWHERE = {
       { name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" },
       { name: 'Iris', engine: 'claude', ran: true, why: null },
     ],
+  }),
+};
+
+/** no-tools-unblocks: Builder's own engine couldn't turn tools off, so its review ran on Codex. Clear, one quiet line. */
+export const PP_REVIEW_RAN_ON = {
+  ...base, id: 'pp_review_ran_on', status: 'clear', checks: ALL_PASS,
+  card: inner([NIT], {
+    review_tried: [{ name: 'Builder', engine: 'grok', ran: true, why: null }],
+    review_ran_on: { engine: 'Codex', held: false, line: "Builder's review ran on Codex (its own engine can't turn tools off)." },
   }),
 };
 
