@@ -425,13 +425,16 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
 /// retried on its own too, trying again up to 3 more times (shrunk from ~10 minutes to
 /// milliseconds under `#[cfg(test)]`), before the push is handed to the person — not just
 /// errored()'s single 5 s retry, which this case deliberately skips.
+/// The reviewer here is claude calling a tool even with its tools held down (`TOOLCALL`): since
+/// no-tools-unblocks (0.12.13) a CLI that only lists its tools (`TOOLSON`) runs held (L4) and
+/// answers, so it is no longer a review that couldn't run anywhere.
 #[tokio::test]
 async fn a_review_that_couldnt_run_anywhere_is_retried_before_its_hand_off() {
     let env = setup().await;
     let space = space_of_a(&env).await;
     let folder = repo(&env, "noreviewer");
     git(&folder, &["checkout", "-q", "-b", "juno-noreview"]);
-    commit(&folder, "src/widgets.rs", "// TOOLSON NORUNMARK\npub fn count() -> u32 { 4 }\n", "Count widgets");
+    commit(&folder, "src/widgets.rs", "// TOOLSON TOOLCALL NORUNMARK\npub fn count() -> u32 { 4 }\n", "Count widgets");
     env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
 
     assert!(prepush::gate(&env.state, &env.a, "git push origin juno-noreview", &folder).await.is_some());
@@ -442,8 +445,12 @@ async fn a_review_that_couldnt_run_anywhere_is_retried_before_its_hand_off() {
     assert_eq!(card["review_cant_run"], true, "{card}");
     assert_eq!(card["check_couldnt_run"], true, "{card}");
     assert_eq!(card["auto_retried"], true, "{card}");
-    // The one reviewer candidate here (env.b) was tried again on its own, 3 more times
-    assert_eq!(invocations_with("NORUNMARK").len(), 4, "{:?}", invocations_with("NORUNMARK"));
+    // The one reviewer candidate here (env.b) was tried again on its own, 3 more times: each try
+    // ends on its held run (L4); only the first launches it the refusing way too, as the refusal
+    // is remembered (no_tools::REMEMBER_REFUSAL)
+    let calls = invocations_with("NORUNMARK");
+    assert_eq!(calls.iter().filter(|c| c.contains("--permission-mode\ndontAsk")).count(), 4, "{calls:?}");
+    assert_eq!(calls.len(), 5, "{calls:?}");
     let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", row.id), None).await;
     assert_eq!((v["status"].as_str(), v["needs_you"].as_bool()), (Some(PREPUSH_FAILED), Some(true)), "{v}");
 }
