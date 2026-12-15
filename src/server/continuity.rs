@@ -2565,6 +2565,10 @@ pub async fn notify_goal(state: &AppState, n: Notification, goal_id: &str) {
 }
 
 async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, goal_id: Option<String>) {
+    // A copy of a running kwant would tell the person everything twice
+    if super::scheduler::off() {
+        return;
+    }
     if !notify_on(state).await.iter().any(|k| k == n.kind) {
         return;
     }
