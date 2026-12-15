@@ -25,9 +25,13 @@ const FAKE_BIN: &[u8] = b"#!/bin/sh\nexit 3\n";
 
 /// A tarball shaped like the release: the three files kwant takes, and things it must leave.
 fn release() -> Vec<u8> {
+    release_with(FAKE_BIN)
+}
+
+fn release_with(bin: &[u8]) -> Vec<u8> {
     let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
     for (name, data) in [
-        ("cua-driver", FAKE_BIN),
+        ("cua-driver", bin),
         ("LICENSE", &b"MIT License\n\nCopyright (c) 2026 Cua AI, Inc.\n"[..]),
         ("THIRD_PARTY_NOTICES.md", &b"# Third-party notices\n"[..]),
         ("install.sh", &b"#!/bin/sh\necho never run\n"[..]),
@@ -149,6 +153,35 @@ async fn an_unreachable_or_failing_download_is_a_network_failure() {
 }
 
 #[tokio::test]
+async fn a_screen_folder_that_cant_be_made_or_written_is_a_disk_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let body = release();
+    let f = fake(Ok(body.clone())).await;
+    let failed_on_disk = |h: Helper| async move {
+        assert_eq!(h.ensure().await, Err(HelperError::Disk));
+        let v = h.view();
+        assert_eq!((v.state, v.error), (HelperState::Failed, Some(HelperError::Disk)));
+        assert_eq!(serde_json::to_value(&v).unwrap()["error"], "disk");
+        assert_eq!(h.path(), None);
+    };
+    // can't be made: a file is in its place
+    let file = tmp.path().join("file");
+    std::fs::write(&file, b"x").unwrap();
+    failed_on_disk(helper(&file, &f, "/release.tar.gz", &sha(&body))).await;
+    assert_eq!(f.hits.load(Ordering::SeqCst), 0, "nothing is fetched with nowhere to put it");
+    // the download can't be written: a folder is in its place (holds for root too, unlike a mode)
+    let blocked = tmp.path().join("blocked");
+    std::fs::create_dir_all(blocked.join(format!(".download.{}.tar.gz", std::process::id()))).unwrap();
+    failed_on_disk(helper(&blocked, &f, "/release.tar.gz", &sha(&body))).await;
+    // it can't be put in place: a file is where its folder goes
+    let taken = tmp.path().join("taken");
+    let h = helper(&taken, &f, "/release.tar.gz", &sha(&body));
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(h.install_dir(), b"x").unwrap();
+    failed_on_disk(h).await;
+}
+
+#[tokio::test]
 async fn a_redirect_off_the_download_and_off_github_isnt_followed() {
     let tmp = tempfile::tempdir().unwrap();
     let body = release();
@@ -234,6 +267,54 @@ async fn off_until_the_person_turns_it_on_and_only_on_a_mac() {
         assert_eq!(s, StatusCode::OK, "{v}");
         assert_eq!(v["permissions"], json!({"accessibility": "missing", "screen_recording": "missing"}));
     }
+}
+
+/// On a Mac (as if: `on_os`), with a helper that starts, says nothing useful and stops: looking
+/// asks it once, however many look; only "Check again" starts it again; a new download is asked once.
+#[cfg(unix)]
+#[tokio::test]
+async fn looking_starts_a_helper_that_never_answers_only_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("starts");
+    let starts = || std::fs::read_to_string(&log).map(|s| s.lines().count()).unwrap_or(0);
+    let body = release_with(format!("#!/bin/sh\necho \"$*\" >> '{}'\nsleep 1\nexit 3\n", log.display()).as_bytes());
+    let f = fake(Ok(body.clone())).await;
+    let (url, sha256) = (format!("{}/release.tar.gz", f.base), sha(&body));
+    let env = setup_with(move |state| {
+        let root = state.config.data_dir.join("screen");
+        state.screen = Arc::new(Screen::new(Helper::new(root, url, &sha256, None)).on_os("macos"));
+    })
+    .await;
+    env.state.db.set_setting(kwnt::sandbox::computer::SETTING_KEY, "local").await.unwrap();
+
+    // no helper yet: nothing to ask, and that doesn't count as asking
+    let (s, v) = call(&env.app, "GET", "/api/screen", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["available"], true);
+    assert_eq!(starts(), 0);
+
+    env.state.screen.helper.ensure().await.unwrap();
+    let look = || call(&env.app, "GET", "/api/screen", None);
+    let ((a, _), (b, _)) = tokio::join!(look(), look());
+    assert_eq!((a, b), (StatusCode::OK, StatusCode::OK));
+    let (_, v) = look().await;
+    assert_eq!(v["permissions"], json!({"accessibility": "missing", "screen_recording": "missing"}));
+    assert_eq!(starts(), 1, "two looks at once and a third start the helper once");
+    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "mcp --direct");
+
+    let (s, v) = call(&env.app, "POST", "/api/screen/check", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(starts(), 2, "Check again asks again, once");
+    let again = || call(&env.app, "POST", "/api/screen/check", None);
+    let _ = tokio::join!(again(), again());
+    assert_eq!(starts(), 3, "two Check agains at once share one answer");
+
+    // downloaded again: the new helper is asked once, by the first look
+    std::fs::remove_dir_all(env.state.screen.helper.install_dir()).unwrap();
+    env.state.screen.helper.ensure().await.unwrap();
+    look().await;
+    look().await;
+    assert_eq!(starts(), 4);
 }
 
 #[tokio::test]

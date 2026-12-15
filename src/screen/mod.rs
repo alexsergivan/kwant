@@ -16,7 +16,7 @@
 pub mod helper;
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -107,19 +107,37 @@ pub fn settings_url(pane: &str) -> Option<&'static str> {
 #[derive(Default)]
 struct Seen {
     last: Option<Granted>,
+    /// [`helper::Helper::installs`] when the helper was last asked, whether or not it answered.
+    asked_at: Option<u64>,
+    /// How many times asking finished.
+    rounds: u64,
     accessibility_before: bool,
     screen_recording_before: bool,
 }
 
 /// Screen control's state for this kwnt: the helper download and the last permission answer.
 pub struct Screen {
-    pub helper: std::sync::Arc<helper::Helper>,
+    pub helper: Arc<helper::Helper>,
     seen: Mutex<Seen>,
+    /// Held while the helper is asked, so only one copy of it ever runs for this.
+    asking: tokio::sync::Mutex<()>,
+    os: &'static str,
 }
 
 impl Screen {
     pub fn new(helper: helper::Helper) -> Self {
-        Self { helper: std::sync::Arc::new(helper), seen: Mutex::default() }
+        Self { helper: Arc::new(helper), seen: Mutex::default(), asking: tokio::sync::Mutex::new(()), os: std::env::consts::OS }
+    }
+
+    /// As if on `os` (tests: CI runs the Mac's paths on Linux).
+    pub fn on_os(mut self, os: &'static str) -> Self {
+        self.os = os;
+        self
+    }
+
+    /// The OS [`availability`] is asked about.
+    pub fn os(&self) -> &'static str {
+        self.os
     }
 
     /// For this computer: the helper inside the Mac app if it has one, else the download into
@@ -151,17 +169,50 @@ impl Screen {
         })
     }
 
-    pub fn checked(&self) -> bool {
-        self.seen.lock().unwrap().last.is_some()
+    /// Whether the helper that is there now was asked, even if it gave no answer.
+    pub fn asked(&self) -> bool {
+        self.seen.lock().unwrap().asked_at == Some(self.helper.installs())
     }
 
-    /// Asks the helper what macOS has granted kwant (reads only; no prompt) and keeps the answer.
-    /// `None` when there is no helper yet or it gave no answer about kwant.
-    pub async fn check(&self) -> Option<Granted> {
-        let bin = self.helper.path()?;
-        let granted = ask_helper(&bin).await?;
-        self.note(granted);
-        Some(granted)
+    fn rounds(&self) -> u64 {
+        self.seen.lock().unwrap().rounds
+    }
+
+    /// The first look: [`Self::check`], at most once per kwant run and downloaded helper. A helper
+    /// that didn't answer isn't started again by looking; only "Check again" does that.
+    pub async fn check_once(self: &Arc<Self>) {
+        if !self.asked() {
+            self.ask(true).await;
+        }
+    }
+
+    /// Asks the helper what macOS has granted kwant (reads only; no prompt) and keeps the answer,
+    /// if it gave one about kwant. Nothing happens when there is no helper yet. A caller that
+    /// comes while the helper is being asked waits for that answer instead of starting another.
+    pub async fn check(self: &Arc<Self>) {
+        self.ask(false).await;
+    }
+
+    async fn ask(self: &Arc<Self>, only_if_unasked: bool) {
+        let before = self.rounds();
+        let me = self.clone();
+        // Its own task: a page that goes away mid-check neither stops it nor leaves it unrecorded
+        let task = tokio::spawn(async move {
+            let _one = me.asking.lock().await;
+            if me.rounds() != before || (only_if_unasked && me.asked()) {
+                return;
+            }
+            let Some(bin) = me.helper.path() else { return };
+            let installs = me.helper.installs();
+            let granted = ask_helper(&bin).await;
+            if let Some(g) = granted {
+                me.note(g);
+            }
+            let mut s = me.seen.lock().unwrap();
+            s.asked_at = Some(installs);
+            s.rounds += 1;
+        });
+        let _ = task.await;
     }
 }
 
@@ -270,13 +321,12 @@ mod tests {
     fn the_screen_remembers_a_grant_that_went_away() {
         let tmp = std::env::temp_dir();
         let screen = Screen::new(helper::Helper::new(tmp.join("unused-screen"), "http://127.0.0.1:9/x".into(), CUA_DRIVER_SHA256, None));
-        assert!(!screen.checked());
+        assert!(!screen.asked());
         assert_eq!(screen.permissions(), json!({"accessibility": "missing", "screen_recording": "missing"}));
         screen.note(Granted { accessibility: true, screen_recording: false });
         assert_eq!(screen.permissions(), json!({"accessibility": "granted", "screen_recording": "missing"}));
         screen.note(Granted { accessibility: false, screen_recording: false });
         assert_eq!(screen.permissions(), json!({"accessibility": "denied", "screen_recording": "missing"}));
-        assert!(screen.checked());
     }
 
     /// The shape cua-driver 0.73.7's `check_permissions` answers with under `mcp --direct`
