@@ -1063,7 +1063,8 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
    gutter to keep, so there the grid goes. */
 .kw-blueprint { position: relative; isolation: isolate; background-color: var(--kw-surface-main); }
 .kw-blueprint > * { background-color: transparent !important; }
-.kw-blueprint::before {
+.kw-blueprint::before,
+.kw-blueprint > .kw-chat-panes > .kw-main-sheet::before {
   content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background-image:
     linear-gradient(to right, rgb(157 143 255 / 0.085) 1px, transparent 1px),
@@ -1081,12 +1082,12 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   mask-composite: intersect;
   animation: kw-dv-grid 200ms var(--kw-ease) both;
 }
-@media (max-width: 639.98px) { .kw-blueprint::before { display: none; } }
+@media (max-width: 639.98px) { .kw-blueprint::before, .kw-blueprint > .kw-chat-panes > .kw-main-sheet::before { display: none; } }
 @keyframes kw-dv-grid { from { opacity: 0; } to { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
   .kw-dv, .kw-dv * { transition: none !important; }
-  .kw-dv-note, .kw-dev-badge, .kw-dev-hat, .kw-blueprint::before { animation: none; }
+  .kw-dv-note, .kw-dev-badge, .kw-dev-hat, .kw-blueprint::before, .kw-blueprint > .kw-chat-panes > .kw-main-sheet::before { animation: none; }
   .kw-dev-caret { animation: none; }
 }
 

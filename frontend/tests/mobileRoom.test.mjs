@@ -223,18 +223,18 @@ test("A5: a direct bot chat on a phone has no Answers chip (it only repeats the 
   }
 });
 
-test("A6: tab bar uses the app palette, 56px tabs, a 24x3 active bar and an 18px amber badge", () => {
+test("A6: tab bar uses the app palette, 52px raised tabs (new-look-layers 4) and an 18px amber badge", () => {
   const html = ui.tabBar(3);
   assert.doesNotMatch(html, /sky-/, "no sky blue left");
   assert.match(html, /bg-canvas/);
   const doc = new JSDOM(html).window.document;
   const tabs = [...doc.querySelectorAll("[data-tab]")];
   assert.equal(tabs.length, 4);
-  for (const t of tabs) assert.match(t.className, /\bh-14\b/);
+  for (const t of tabs) assert.match(t.className, /\bh-\[52px\].*rounded-\[14px\]/);
   const active = doc.querySelector('[aria-current="page"]');
-  assert.match(active.className, /text-ink/);
-  assert.ok(active.querySelector("[data-tab-active-bar]"));
-  assert.match(active.querySelector("[data-tab-active-bar]").className, /w-6 h-\[3px\].*bg-accent/);
+    assert.match(active.className, /\bkw-raise-on\b/);
+  assert.equal(doc.querySelectorAll(".kw-raise-on").length, 1, "one raised tab");
+  assert.equal(doc.querySelector("[data-tab-active-bar]"), null, "the 3px bar is gone");
   assert.match(doc.querySelector('[data-tab="bots"]').className, /text-muted/);
   const badge = doc.querySelector("[data-tab-badge]");
   assert.equal(badge.textContent, "3");

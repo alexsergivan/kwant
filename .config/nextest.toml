@@ -25,3 +25,9 @@ path = "junit.xml"
 # Tests that must run alone, one at a time, with nothing else from their group at the same time.
 [test-groups]
 serial = { max-threads = 1 }
+
+# The lean-bot-prompt tests print a blank bot's prompt sizes and the standard prompt's sha256; show
+# that output when they pass too, so the CI log has the numbers (autonomy/lean-bot-prompt/impl.md)
+[[profile.ci.overrides]]
+filter = 'binary(lean_bot_prompt_test)'
+success-output = "final"

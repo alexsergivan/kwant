@@ -35,8 +35,10 @@ test('every canonical address round-trips', () => {
     { kind: 'inbox', tab: 'loose' },
     { kind: 'board' },
     { kind: 'parallel' },
+    // new-look 4b: Routines is a page; settings/routines is an old address for it (below).
+    { kind: 'routines' },
     { kind: 'settings', scope: 'app' },
-    ...nav.SPACE_SETTINGS_TABS.map((tab) => ({ kind: 'settings', scope: 'space', tab })),
+    ...nav.SPACE_SETTINGS_TABS.filter((tab) => tab !== 'routines').map((tab) => ({ kind: 'settings', scope: 'space', tab })),
   ];
   for (const v of views) {
     const seg = nav.viewSegment(v);
@@ -55,7 +57,7 @@ test('old addresses resolve to the new place and are flagged for rewriting', () 
     'while-you-were-away': 'inbox',
     'loose-ends': 'inbox/loose-ends',
     connections: 'settings/apps',
-    routines: 'settings/routines',
+    'settings/routines': 'routines',
     'mission-board': 'board',
     missions: 'board',
     'parallel-universe': 'parallel',
@@ -313,6 +315,6 @@ test('QA d: nothing tells the person to look in Settings → Profiles any more',
 test('header (first-screen A): no Dev mode switch or controls block in the sidebar, on desktop and phone; the subtitle stays the space summary', () => {
   for (const html of [ui.sidebar(base), ui.sidebar({ ...base, phone: true, section: 'chats' })]) {
     assert.doesNotMatch(html, /data-dev-switch[ =>]|data-dev-switch-row|data-dev-meta|data-space-controls/);
-    assert.match(html, />0 bots · no account yet</, 'the subtitle stays the space summary');
+    assert.match(html, />0 bots · no account</, 'the subtitle stays the space summary');
   }
 });
