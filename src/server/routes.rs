@@ -4322,8 +4322,11 @@ async fn run_kwant_turn_inner(
                             // Lets a task handed in during the turn pay for it then (see `super::missions::spend_at_hand_in`)
                             Some(RuntimeEvent::UsageSoFar { fresh }) => state.turns.saw_usage(&tag.turn_id, fresh),
                             // The status bar's live numbers: placed like `turn_started`, kept for `GET /api/turns`
+                            // run-cost-live: with the nearest limit the bot is heading for (only shown, never a stop)
                             Some(RuntimeEvent::UsageDetail(detail)) => {
-                                if let Some(live) = state.turns.live_usage(tag, &detail) {
+                                if let Some(mut live) = state.turns.live_usage(tag, &detail) {
+                                    live.limit = super::run_cost::limit_of(state, target_kwant, &tag.turn_id, detail.so_far.fresh(), live.cost_usd).await;
+                                    state.turns.set_live_limit(&tag.turn_id, live.limit.clone());
                                     let _ = state.event_sender.send(RuntimeEvent::TurnLive(Box::new(live)));
                                 }
                             }
