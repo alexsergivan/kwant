@@ -36,6 +36,7 @@ const m = await loadBundled(`
   import { PluginsRow, PluginsLine } from './src/components/PluginsRow';
   import { PhoneMore } from './src/components/PhoneTabs';
   import { Sidebar } from './src/components/Sidebar';
+  import { SpaceSettings } from './src/components/SpaceSettings';
   import { hostedStore } from './src/hosted';
   import { usePluginCounts, pluginsStore } from './src/plugins';
   export * from './src/plugins';
@@ -44,7 +45,7 @@ const m = await loadBundled(`
     const c = usePluginCounts(space, refresh);
     return React.createElement('p', null, c ? c.on + ' on' : 'none');
   };
-  const KINDS = { page: PluginsPage, row: PluginsRow, line: PluginsLine, more: PhoneMore, sidebar: Sidebar, counter: Counter };
+  const KINDS = { page: PluginsPage, row: PluginsRow, line: PluginsLine, more: PhoneMore, sidebar: Sidebar, counter: Counter, settings: SpaceSettings };
   const el = (kind, props, hosted) => {
     hostedStore.prime({ hosted: !!hosted, accountUrl: null });
     return React.createElement(KINDS[kind], props);
@@ -187,6 +188,21 @@ test('a phone has it in More under "This space", and Settings has one line', () 
   assert.equal(doc(m.html('sidebar', sidebar({ phone: true }))).querySelector('[data-plugins-row]'), null, 'not twice on a phone');
   const line = doc(m.html('line', { spaceName: 'My space', counts: { on: 4, need: 0, off: 1 }, onOpen: noop }));
   assert.match(text(line), /Plugins & MCPs\s*Apps, MCP servers and Telegram for My space\s*4 on/);
+});
+
+test('Settings › Apps & accounts draws its line and its accounts once, also after the app draws again', async () => {
+  const space = { id: 'spc', name: 'My space', approvals: 'some' };
+  const settings = (counts) => ({
+    space, spaces: [space], kwants: [], channels: [], teams: [], archived: {}, isPhone: false, tab: 'apps', onTabChange: noop, scope: 'space', onScopeChange: noop,
+    renderApp: () => null, pluginCounts: counts, onOpenPlugins: noop, onClose: noop, onBack: noop,
+  });
+  const v = mount('settings', settings(null));
+  await settle();
+  for (const on of [3, 4]) v.render(settings({ on, need: 0, off: 0 }));
+  const lines = v.host.querySelectorAll('[data-plugins-line]');
+  assert.equal(lines.length, 1);
+  assert.match(text(lines[0]), /4 on$/);
+  v.unmount();
 });
 
 test('old addresses land on the page', () => {
