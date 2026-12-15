@@ -1,0 +1,151 @@
+//! kwant Cloud AI4: the hosted "kwant AI" engine. A hosted kwant has one Custom API account,
+//! "kwant AI", per space: the kwant AI gateway (`KWNT_AI_URL`) on the Anthropic Messages protocol,
+//! with the key the host wrote (`KWNT_AI_KEY`) kept in the vault. It is seeded, never set up: at
+//! start for every space, and again before a turn in a space that doesn't have it yet (a space
+//! made, restored or moved in later). Seeding is idempotent: one account per space, its server
+//! and key brought back to what they should be. Every bot's turns run on it ([`turn_pin`],
+//! [`keep_hosted`]); the API driver asks for [`EVERYDAY`] or [`HARD`] and shows the gateway's own
+//! sentences (`drivers::api`). A kwant run by its owner never gets any of this.
+
+use super::AppState;
+use crate::db::custom_api::ProfileEndpoint;
+use crate::db::models::{LlmProfile, NewLlmProfile, ProfileKey};
+use crate::db::spaces::SpaceId;
+use crate::drivers::custom::{normalize_base, Protocol};
+
+/// The seeded account's name.
+pub const ACCOUNT: &str = "kwant AI";
+/// The gateway's alias for ordinary turns; the account's own model.
+pub const EVERYDAY: &str = "kwant-ai/everyday";
+/// The gateway's alias for code changes and planning (see `drivers::api::hosted_alias`).
+pub const HARD: &str = "kwant-ai/hard";
+/// The gateway when `KWNT_AI_URL` isn't set (spec §8.1).
+pub const DEFAULT_AI_URL: &str = "https://ai.kwant.si/v1";
+
+/// Whether `p` is the seeded "kwant AI" account of a hosted kwant. Hosted mode refuses making or
+/// renaming accounts (H1), and seeding points any account of that name at the gateway.
+pub fn is_hosted_account(state: &AppState, p: &LlmProfile) -> bool {
+    state.config.hosted && p.kind == "custom_api" && p.name.eq_ignore_ascii_case(ACCOUNT)
+}
+
+/// The pin a turn runs with: on a hosted kwant every bot runs on Custom API, whose account there
+/// is "kwant AI"; elsewhere the bot's own pin.
+pub fn turn_pin<'a>(state: &AppState, pin: &'a str) -> &'a str {
+    if state.config.hosted {
+        crate::profiles::Engine::Custom.as_str()
+    } else {
+        pin
+    }
+}
+
+/// On a hosted kwant, a turn's accounts are "kwant AI" only (never this computer's engines or
+/// an account a moved-in space brought along); elsewhere they stay as planned.
+pub fn keep_hosted(state: &AppState, attempts: &mut Vec<Option<LlmProfile>>) {
+    if state.config.hosted {
+        attempts.retain(|a| a.as_ref().is_some_and(|p| is_hosted_account(state, p)));
+    }
+}
+
+/// Seeds "kwant AI" in every space of a hosted kwant. Called once at start.
+pub async fn seed(state: &AppState) {
+    if !state.config.hosted {
+        return;
+    }
+    let spaces = match state.db.list_spaces().await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "hosted: could not list the spaces to seed kwant AI in");
+            return;
+        }
+    };
+    for space in spaces {
+        seed_space(state, &SpaceId::new(&space.id)).await;
+    }
+}
+
+/// Makes sure `space` has exactly one "kwant AI" account on the gateway, with the key. Returns
+/// it, or `None` on a kwant run by its owner or when it can't be made.
+pub async fn seed_space(state: &AppState, space: &SpaceId) -> Option<LlmProfile> {
+    if !state.config.hosted || !state.db.custom_api_ready().await {
+        return None;
+    }
+    let url = state.config.ai_url.as_deref().unwrap_or(DEFAULT_AI_URL);
+    let base_url = match normalize_base(url, Protocol::AnthropicMessages) {
+        Ok(b) => b,
+        Err(why) => {
+            tracing::warn!(%why, "hosted: KWNT_AI_URL is not a usable URL; kwant AI is not set up");
+            return None;
+        }
+    };
+    let profile = match find(state, space).await {
+        Some(p) => p,
+        None => {
+            let new = NewLlmProfile {
+                engine: crate::profiles::Engine::Custom.as_str().into(),
+                name: ACCOUNT.into(),
+                kind: "custom_api".into(),
+                home_dir: None,
+                priority: 0,
+                enabled: true,
+                is_default: true,
+            };
+            match state.db.create_profile(space, &new).await {
+                Ok(p) => {
+                    tracing::info!(space = %space, "hosted: seeded the kwant AI account");
+                    p
+                }
+                // Another turn in this space made it a moment ago (the name is unique per space)
+                Err(e) => match find(state, space).await {
+                    Some(p) => p,
+                    None => {
+                        tracing::warn!(error = %e, "hosted: could not make the kwant AI account");
+                        return None;
+                    }
+                },
+            }
+        }
+    };
+    let want = ProfileEndpoint {
+        profile_id: profile.id.clone(),
+        protocol: Protocol::AnthropicMessages.as_str().into(),
+        base_url,
+        model: Some(EVERYDAY.into()),
+    };
+    if state.db.get_profile_endpoint(&profile.id).await.ok().flatten().as_ref() != Some(&want) {
+        if let Err(e) = state.db.set_profile_endpoint(&want).await {
+            tracing::warn!(error = %e, "hosted: could not point kwant AI at the gateway");
+        }
+    }
+    let have = state.db.get_profile_key(&profile.id).await.ok().flatten().map(|k| k.0);
+    let key = match state.config.ai_key.as_ref() {
+        Some(k) => Some(k.expose().to_string()),
+        // A start without the key (it was dropped from the env file after the first one): a new
+        // space takes the vault's key from a space that has it
+        None if have.is_none() => vaulted_key(state).await,
+        None => None,
+    };
+    if let Some(key) = key.filter(|k| have.as_deref() != Some(k.as_str())) {
+        if let Err(e) = state.db.set_profile_key(&profile.id, &ProfileKey(key)).await {
+            tracing::warn!(error = %e, "hosted: could not keep the kwant AI key in the vault");
+        }
+    }
+    Some(profile)
+}
+
+/// The space's "kwant AI" account, when it has one.
+async fn find(state: &AppState, space: &SpaceId) -> Option<LlmProfile> {
+    let profiles = state.db.list_profiles(space).await.ok()?;
+    profiles.into_iter().find(|p| is_hosted_account(state, p))
+}
+
+/// The gateway key some space's "kwant AI" account keeps in the vault.
+async fn vaulted_key(state: &AppState) -> Option<String> {
+    for space in state.db.list_spaces().await.ok()? {
+        if let Some(p) = find(state, &SpaceId::new(&space.id)).await {
+            if let Ok(Some(k)) = state.db.get_profile_key(&p.id).await {
+                return Some(k.0);
+            }
+        }
+    }
+    None
+}

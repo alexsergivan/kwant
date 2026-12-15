@@ -3386,13 +3386,17 @@ async fn run_kwant_turn_inner(
 
     {
         let space = SpaceId::new(&target_kwant.space_id);
+        // A space made or moved in since the start gets its "kwant AI" account now (hosted only)
+        if state.config.hosted {
+            super::hosted_ai::seed_space(state, &space).await;
+        }
         let profile_engines = super::profile_turn::profile_engines(state, &space).await;
         let host_off = super::profile_turn::host_off(state, &space).await;
         let mut available_models =
             crate::drivers::detect_available_models(&db, &state.engines, &profile_engines, &host_off).await;
         // A bot pinned to Custom API runs on its account even when that account's last check
         // failed, so the reply says what is wrong with it (no account, server down, key refused)
-        let pin = opts.pin.as_deref().unwrap_or(&target_kwant.preferred_model);
+        let pin = super::hosted_ai::turn_pin(state, opts.pin.as_deref().unwrap_or(&target_kwant.preferred_model));
         let pinned_family = crate::router::parse_pin(pin).family;
         let pinned_custom = pinned_family.as_deref() == Some(crate::profiles::Engine::Custom.as_str());
         let pinned_ollama = pinned_family.as_deref() == Some("local_ollama");
@@ -3759,6 +3763,7 @@ async fn run_kwant_turn_inner(
         // One order across every engine of the space: the bot's own account first, then the rest by
         // priority (known-limited ones left out up front). A skill replay stays on its own engine.
         let mut global = super::profile_turn::plan_global(state, engine, &target_kwant.id).await;
+        super::hosted_ai::keep_hosted(state, &mut global.attempts);
         if opts.rehearse.is_some() {
             global.attempts.retain(|a| a.as_ref().is_none_or(|p| crate::profiles::Engine::parse(&p.engine) == engine));
             global.all_out_until = None;

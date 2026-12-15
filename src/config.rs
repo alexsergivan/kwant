@@ -59,6 +59,9 @@ pub fn default_data_dir() -> PathBuf {
 /// The environment variable that carries [`Config::cloud_token`].
 pub const CLOUD_TOKEN_ENV: &str = "KWNT_CLOUD_TOKEN";
 
+/// The environment variable that carries [`Config::ai_key`].
+pub const AI_KEY_ENV: &str = "KWNT_AI_KEY";
+
 /// What a hosted kwant shows kwant Cloud to prove which one it is. Never prints its value, and is
 /// never written to `config.toml` or sent in an answer.
 #[derive(Clone, PartialEq, Eq)]
@@ -132,6 +135,15 @@ pub struct Config {
     /// Env only: `KWNT_CLOUD_TOKEN`.
     #[serde(skip)]
     pub cloud_token: Option<CloudToken>,
+
+    /// The kwant AI gateway a hosted kwant's "kwant AI" account sends its turns to
+    /// (`server::hosted_ai`). Env: `KWNT_AI_URL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_url: Option<String>,
+
+    /// The gateway key of this kwant, moved into the vault at start. Env only: `KWNT_AI_KEY`.
+    #[serde(skip)]
+    pub ai_key: Option<CloudToken>,
 }
 
 /// Server limits for isolated Claude replies. Env overrides: `KWNT_AGENT_REQUEST_LIMIT`,
@@ -181,6 +193,8 @@ impl Default for Config {
             hosted: false,
             cloud_url: None,
             cloud_token: None,
+            ai_url: None,
+            ai_key: None,
         }
     }
 }
@@ -295,12 +309,13 @@ impl Config {
         self.take_cloud_env();
     }
 
-    /// Reads the kwant Cloud variables, and takes the token out of this process's environment:
-    /// the CLIs, shells and git hooks kwant starts inherit it, and the token isn't theirs.
-    /// Call it at startup, before anything else runs.
+    /// Reads the kwant Cloud variables, and takes the token and the AI key out of this process's
+    /// environment: the CLIs, shells and git hooks kwant starts inherit it, and neither is
+    /// theirs. Call it at startup, before anything else runs.
     pub fn take_cloud_env(&mut self) {
         self.apply_cloud_vars(|k| std::env::var(k).ok());
         std::env::remove_var(CLOUD_TOKEN_ENV);
+        std::env::remove_var(AI_KEY_ENV);
     }
 
     fn apply_cloud_vars(&mut self, var: impl Fn(&str) -> Option<String>) {
@@ -314,6 +329,12 @@ impl Config {
         }
         if let Some(token) = text(CLOUD_TOKEN_ENV) {
             self.cloud_token = Some(CloudToken(token));
+        }
+        if let Some(url) = text("KWNT_AI_URL") {
+            self.ai_url = Some(url);
+        }
+        if let Some(key) = text(AI_KEY_ENV) {
+            self.ai_key = Some(CloudToken(key));
         }
     }
 }

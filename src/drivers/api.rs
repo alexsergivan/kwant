@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use reqwest::Client;
 use crate::mcp::repeat_guard::{Step, CIRCLES_NOTE, IN_CIRCLES, LAST_WORD};
 use crate::mcp::session::{Caller, McpToolSession};
+use crate::server::hosted_ai::{EVERYDAY, HARD};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -329,6 +330,38 @@ fn failed_reply(e: &ApiError) -> String {
             "⚠️ Couldn't reach {provider} from this computer. Check the internet connection (or proxy), then send again."
         ),
         None => format!("⚠️ The model request failed: {e}"),
+    }
+}
+
+/// The kwant AI gateway's refusals whose `message` is a plain sentence for the person (spec §7.2
+/// and §8.1): out of this month's AI, a prompt too long for one answer, the provider in trouble,
+/// a bot calling too often.
+const GATEWAY_CODES: [&str; 4] = ["kwant_ai_paused", "kwant_ai_too_long", "kwant_ai_unavailable", "kwant_ai_busy"];
+
+/// The gateway's own sentence in `e` (which [`error_message`] wrote as "code: sentence"), when it
+/// is one of [`GATEWAY_CODES`].
+fn gateway_sentence(e: &ApiError) -> Option<&str> {
+    GATEWAY_CODES
+        .iter()
+        .find_map(|code| e.message.strip_prefix(code)?.strip_prefix(':'))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// The gateway alias a hosted turn asks for (spec §7.2 step 3, §8.1): [`HARD`] for a code
+/// change (a turn whose plan is a change in a git repository, what a Dev mode bot does) and for
+/// a turn that plans its teammates' work (its plan hands parts to other bots, or its effort was
+/// raised to xhigh or max for planning); [`EVERYDAY`] for everything else. The gateway still
+/// decides: a light month routes both to its light model.
+fn hosted_alias(input: &TurnInput) -> &'static str {
+    use crate::router::delivery::Deliverable;
+    let change = input.delivery.as_ref().is_some_and(|d| d.kind == Deliverable::Change);
+    let plans = input.delivery.as_ref().is_some_and(|d| d.who.iter().any(|(id, _)| *id != input.kwant.id));
+    let deep = matches!(input.effort_level.as_deref(), Some("xhigh" | "max"));
+    if change || plans || deep {
+        HARD
+    } else {
+        EVERYDAY
     }
 }
 
@@ -1208,7 +1241,7 @@ fn stream_reasoning(event: &Value, anthropic: bool) -> Option<&str> {
 
 /// Token counts of one model call. On the Anthropic API `input_tokens` is only the part after the
 /// last cache breakpoint; the cached prefix is counted in the two cache fields.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Usage {
     input: u64,
     output: u64,
@@ -1216,6 +1249,9 @@ struct Usage {
     cache_read: u64,
     /// OpenAI's `total_tokens`, when the server sent it.
     total: Option<u64>,
+    /// What the kwant AI gateway says the call cost, in USD (`kwant_cost_usd`, or its
+    /// `x-kwant-ai-cost-usd` header; see [`with_cost_header`]). Kept only for the hosted account.
+    cost: Option<f64>,
 }
 
 impl Usage {
@@ -1232,6 +1268,7 @@ impl Usage {
             cache_creation: n("cache_creation_input_tokens").unwrap_or(0),
             cache_read: n("cache_read_input_tokens").unwrap_or(openai_cached),
             total: n("total_tokens"),
+            cost: gateway_cost(usage),
         };
         (found.total.is_some() || n("input_tokens").is_some()).then_some(found)
     }
@@ -1244,6 +1281,7 @@ impl Usage {
         self.cache_creation = n("cache_creation_input_tokens").unwrap_or(self.cache_creation);
         self.cache_read = n("cache_read_input_tokens").unwrap_or(self.cache_read);
         self.total = n("total_tokens").or(self.total);
+        self.cost = gateway_cost(later).or(self.cost);
     }
 
     /// All tokens the call processed, cached or not, so the count means the same with caching on.
@@ -1265,6 +1303,28 @@ impl Usage {
     }
 }
 
+/// The cost the kwant AI gateway put in a `usage` object (spec §7.2), when it is a real amount.
+fn gateway_cost(usage: &Value) -> Option<f64> {
+    usage["kwant_cost_usd"].as_f64().filter(|c| c.is_finite() && *c >= 0.0)
+}
+
+/// The header the kwant AI gateway puts its cost in on a reply that isn't streamed.
+const COST_HEADER: &str = "x-kwant-ai-cost-usd";
+
+/// The cost in `resp`'s [`COST_HEADER`], when it carries one.
+fn cost_header(resp: &reqwest::Response) -> Option<f64> {
+    let v = resp.headers().get(COST_HEADER)?.to_str().ok()?.trim().parse::<f64>().ok()?;
+    (v.is_finite() && v >= 0.0).then_some(v)
+}
+
+/// Puts a [`COST_HEADER`] cost into `reply.usage`, unless the body says it already, so
+/// [`Usage::parse`] reads it like a streamed reply's.
+fn with_cost_header(reply: &mut Value, cost: Option<f64>) {
+    if let (Some(cost), Some(usage)) = (cost, reply.get_mut("usage").and_then(Value::as_object_mut)) {
+        usage.entry("kwant_cost_usd").or_insert(json!(cost));
+    }
+}
+
 /// What a reply with no text says.
 const NO_CONTENT: &str = "No response content";
 
@@ -1282,8 +1342,10 @@ async fn stream_reply(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
+    let header_cost = cost_header(&resp);
     if !is_sse {
-        let reply = resp.json::<Value>().await.unwrap_or(Value::Null);
+        let mut reply = resp.json::<Value>().await.unwrap_or(Value::Null);
+        with_cost_header(&mut reply, header_cost);
         if let Some(thinking) = reply_reasoning(&reply) {
             let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
         }
@@ -1360,6 +1422,9 @@ async fn stream_reply(
         // count as output, which keeps the turn from moving to another account if that call fails
         text = NO_CONTENT.into();
     }
+    if let Some(u) = usage.as_mut() {
+        u.cost = u.cost.or(header_cost);
+    }
     (text, usage.filter(|u| u.tokens() > 0))
 }
 
@@ -1384,6 +1449,8 @@ struct ChatRequest<'a> {
     lean_core: Option<Vec<&'static str>>,
     /// Stream the reply as it is written (rounds without tools only).
     stream: bool,
+    /// The call goes to a hosted kwant's "kwant AI" gateway (see [`ApiDriver::hosted_ai`]).
+    hosted: bool,
     /// Where each call is recorded; `None` records nothing.
     record: Option<UsageSink<'a>>,
     /// The turn's calls added up, for the reply's fresh/cached split; `None` until one reports.
@@ -1482,15 +1549,17 @@ async fn record_call(request: &ChatRequest<'_>, purpose: &'static str, usage: Op
         t.calls += 1;
         t.generating_ms += duration_ms.unwrap_or(0) as u64;
     }
+    // The gateway's price is the call's for the hosted account (the catalog has no `kwant-ai/*`)
+    let gateway = usage.and_then(|u| u.cost).filter(|_| request.hosted);
     if let Some(u) = usage {
         let call = super::TurnUsage {
             fresh_input: u.input,
             cache_read: u.cache_read,
             cache_write: u.cache_creation,
             output: u.output,
-            cost_usd: None,
+            cost_usd: gateway,
         };
-        let price = request.model_facts().prices.call_cost(&call);
+        let price = gateway.or_else(|| request.model_facts().prices.call_cost(&call));
         {
             let mut t = request.tally();
             t.last_prompt = call.fresh_input + call.cache_read + call.cache_write;
@@ -1522,7 +1591,7 @@ async fn record_call(request: &ChatRequest<'_>, purpose: &'static str, usage: Op
         tools_chars: tools as i64,
         system_chars: system as i64,
         messages_chars: messages as i64,
-        cost_usd: None,
+        cost_usd: gateway,
         duration_ms,
     };
     if let Err(e) = sink.db.record_usage(&row).await {
@@ -1540,6 +1609,9 @@ pub struct ApiDriver {
     /// A Custom API account's base URL: no key needed, replies streamed, and a server that
     /// doesn't answer is named in the error.
     custom_base: Option<String>,
+    /// A hosted kwant's "kwant AI" account (`server::hosted_ai`): it asks the gateway for
+    /// [`hosted_alias`], keeps the cost the gateway reports, and shows the gateway's sentence.
+    hosted_ai: bool,
 }
 
 impl ApiDriver {
@@ -1550,6 +1622,7 @@ impl ApiDriver {
             endpoint,
             env_keys: true,
             custom_base: None,
+            hosted_ai: false,
         }
     }
 
@@ -1561,6 +1634,11 @@ impl ApiDriver {
             custom_base: Some(base),
             ..Self::new(api_key, Some(chat_url))
         }
+    }
+
+    /// Marks a Custom API driver as the hosted "kwant AI" account's, when `on`.
+    pub fn hosted_ai(self, on: bool) -> Self {
+        Self { hosted_ai: on, ..self }
     }
 
     /// An `api_key` profile's driver: only ever its own key, never the host's env key.
@@ -1657,12 +1735,15 @@ impl ApiDriver {
 
     async fn post_chat(&self, request: &ChatRequest<'_>, body: &Value) -> Result<Value, ApiError> {
         let resp = self.send_chat(request, body).await?;
-        resp.json::<Value>().await.map_err(|_| ApiError {
+        let cost = cost_header(&resp);
+        let mut reply = resp.json::<Value>().await.map_err(|_| ApiError {
             status: None,
             message: "invalid response from the model API".into(),
             retry_after: None,
             unreachable: None,
-        })
+        })?;
+        with_cost_header(&mut reply, cost);
+        Ok(reply)
     }
 
     /// `post_chat`, retrying overloads, rate limits and timeouts twice before giving up.
@@ -1873,7 +1954,8 @@ impl ApiDriver {
                 Ok(v) => v,
                 Err(e) if round == 0 => return Err(e),
                 Err(e) => {
-                    return Ok((format!("{FAILED_AFTER_TOOLS}{e}"), tokens, false))
+                    let why = gateway_sentence(&e).filter(|_| request.hosted).map_or_else(|| e.to_string(), str::to_string);
+                    return Ok((format!("{FAILED_AFTER_TOOLS}{why}"), tokens, false))
                 }
             };
             let usage = Usage::parse(&reply["usage"]);
@@ -2056,6 +2138,10 @@ impl Driver for ApiDriver {
             let anthropic = is_anthropic(&url);
             let effort_owned = input.effort_level.clone().unwrap_or_else(|| "medium".into());
             let effort = effort_owned.as_str();
+            // The hosted account's model is an alias the gateway routes (AI4)
+            if self.hosted_ai {
+                input.model = Some(hosted_alias(&input).into());
+            }
             if custom && input.model.is_none() {
                 return Err(DriverError::Execution(
                     "This Custom API account has no model to run: enter a model id for it under Settings › This space › Apps & accounts, or pin one on the bot (\"custom:<model>\").".into(),
@@ -2111,6 +2197,7 @@ impl Driver for ApiDriver {
                     .is_lean()
                     .then(|| lean_core_tools(!input.teammates.is_empty() || input.team_context.is_some())),
                 stream: custom,
+                hosted: self.hosted_ai,
                 record: input.store.as_ref().filter(|_| !input.thread_id.is_empty()).map(|db| UsageSink {
                     db,
                     kwant_id: &input.kwant.id,
@@ -2188,6 +2275,12 @@ impl Driver for ApiDriver {
                 Ok((text, tokens, streamed)) => {
                     let failed = text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT;
                     (text, tokens, streamed, failed)
+                }
+                // The hosted account is the only one: its pause, a prompt too long and an outage
+                // are the turn's answer, in the gateway's own words, never a failover
+                Err(e) if self.hosted_ai && gateway_sentence(&e).is_some() => {
+                    tracing::warn!(status = ?e.status, "kwant AI refused the turn");
+                    (gateway_sentence(&e).unwrap_or_default().to_string(), 0, false, true)
                 }
                 Err(e) => {
                     let now = chrono::Utc::now();
@@ -2469,6 +2562,7 @@ mod tests {
             prompt: "",
             lean_core: None,
             stream: false,
+            hosted: false,
             record: None,
             turn_usage: Default::default(),
             tally: Default::default(),
@@ -2607,7 +2701,7 @@ mod tests {
         r.model = "claude-sonnet-5-5";
         assert_eq!(r.usage_detail(), None, "nothing before a call reports");
         r.tally().attempt_started = Some(std::time::Instant::now() - Duration::from_millis(2_000));
-        let u = Usage { input: 1_000, output: 500, cache_creation: 0, cache_read: 9_000, total: None };
+        let u = Usage { input: 1_000, output: 500, cache_creation: 0, cache_read: 9_000, total: None, cost: None };
         record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
         let d = r.usage_detail().unwrap();
         assert_eq!((d.model_calls, d.last_prompt, d.context_window), (1, 10_000, Some(1_000_000)));
@@ -2628,7 +2722,7 @@ mod tests {
     async fn a_local_servers_unknown_model_is_free_and_a_routers_price_unknown() {
         let mut local = request("http://127.0.0.1:1234/v1/chat/completions", "k");
         local.model = "qwen3-coder-30b";
-        let u = Usage { input: 100, output: 50, cache_creation: 0, cache_read: 0, total: None };
+        let u = Usage { input: 100, output: 50, cache_creation: 0, cache_read: 0, total: None, cost: None };
         record_call(&local, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({})).await;
         let d = local.usage_detail().unwrap();
         assert_eq!((d.catalog_cost_usd, d.context_window, d.model_name), (Some(0.0), None, None));
@@ -2645,7 +2739,7 @@ mod tests {
     /// says, even on a remote server or with a model named like a catalog id.
     #[tokio::test]
     async fn the_ollama_engine_is_free_wherever_its_server_is() {
-        let u = Usage { input: 100, output: 50, cache_creation: 0, cache_read: 0, total: None };
+        let u = Usage { input: 100, output: 50, cache_creation: 0, cache_read: 0, total: None, cost: None };
         for (url, model) in [
             ("https://ollama.example.com/v1/chat/completions", "llama3.3:70b"),
             ("http://127.0.0.1:11434/v1/chat/completions", "claude-sonnet-5-5"),
@@ -2667,12 +2761,84 @@ mod tests {
         r.model = "claude-sonnet-5-5";
         r.record = Some(UsageSink { db: &db, kwant_id: "k1", context_id: "c1" });
         r.tally().attempt_started = Some(std::time::Instant::now() - Duration::from_millis(1_000));
-        let u = Usage { input: 10, output: 100, cache_creation: 0, cache_read: 0, total: None };
+        let u = Usage { input: 10, output: 100, cache_creation: 0, cache_read: 0, total: None, cost: None };
         record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({"model": "claude-sonnet-5-5"})).await;
         let speeds = db.model_speeds(super::super::model_catalog::speed_key).await.unwrap();
         assert_eq!(speeds.len(), 1);
         assert_eq!(speeds[0].model, "claude-sonnet-5-5");
         assert!(speeds[0].tokens_per_s > 0.0 && speeds[0].tokens_per_s <= 100.0, "{:?}", speeds[0]);
+    }
+
+    /// A hosted call keeps the cost the kwant AI gateway reported; any other call keeps none, even
+    /// when its usage carries one (spec §8.1: model_usage.cost_usd is the gateway's own amount).
+    #[tokio::test]
+    async fn only_a_hosted_call_keeps_the_gateways_cost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::init(tmp.path()).await.unwrap();
+        for (hosted, bot, want) in [(true, "k1", Some(0.0042)), (false, "k2", None)] {
+            let mut r = request("https://ai.kwant.si/v1/messages", "k");
+            r.model = "kwant-ai/everyday";
+            r.hosted = hosted;
+            r.record = Some(UsageSink { db: &db, kwant_id: bot, context_id: "c1" });
+            let u = Usage::parse(&json!({"input_tokens": 10, "output_tokens": 5, "kwant_cost_usd": 0.0042})).unwrap();
+            record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({"model": "kwant-ai/everyday"})).await;
+            let rows = db.recent_usage(bot, 1).await.unwrap();
+            assert_eq!(rows[0].cost_usd, want, "hosted={hosted}");
+        }
+    }
+
+    /// The gateway's cost is read from the usage object or the reply header, and only when it is
+    /// a real amount.
+    #[test]
+    fn the_gateway_cost_is_read_only_when_it_is_a_real_amount() {
+        assert_eq!(gateway_cost(&json!({"kwant_cost_usd": 0.5})), Some(0.5));
+        assert_eq!(gateway_cost(&json!({"kwant_cost_usd": -1.0})), None);
+        assert_eq!(gateway_cost(&json!({"kwant_cost_usd": "0.5"})), None);
+        assert_eq!(gateway_cost(&json!({})), None);
+        let mut reply = json!({"usage": {"input_tokens": 1}});
+        with_cost_header(&mut reply, Some(0.25));
+        assert_eq!(reply["usage"]["kwant_cost_usd"], json!(0.25));
+        with_cost_header(&mut reply, Some(9.0));
+        assert_eq!(reply["usage"]["kwant_cost_usd"], json!(0.25), "the body's own amount wins");
+        let mut later = Usage::parse(&json!({"input_tokens": 1, "output_tokens": 0})).unwrap();
+        later.update(&json!({"output_tokens": 3, "kwant_cost_usd": 0.1}));
+        assert_eq!(later.cost, Some(0.1));
+    }
+
+    /// Only the gateway's own refusals become its plain sentence; a provider's error stays as it was.
+    #[test]
+    fn only_the_gateways_refusals_read_as_its_sentence() {
+        let e = |m: &str| ApiError { status: Some(402), message: m.into(), retry_after: None, unreachable: None };
+        assert_eq!(gateway_sentence(&e("kwant_ai_paused: You have used this month's AI.")), Some("You have used this month's AI."));
+        assert_eq!(gateway_sentence(&e("kwant_ai_busy: Slow down a little.")), Some("Slow down a little."));
+        assert_eq!(gateway_sentence(&e("kwant_ai_paused:   ")), None);
+        assert_eq!(gateway_sentence(&e("overloaded_error: Overloaded")), None);
+        assert_eq!(gateway_sentence(&e("kwant_ai_pausedx: nope")), None);
+    }
+
+    /// A code change, a plan that hands work to teammates and an xhigh/max planning turn ask for
+    /// the hard model; everything else asks for the everyday one.
+    #[test]
+    fn hard_turns_ask_for_the_hard_model() {
+        use crate::router::delivery::{Deliverable, DeliveryPlan, PlanSource};
+        let mut input = turn("hi", vec![]);
+        assert_eq!(hosted_alias(&input), EVERYDAY);
+        input.delivery = Some(DeliveryPlan::for_kind(Deliverable::Explain, PlanSource::Keywords));
+        assert_eq!(hosted_alias(&input), EVERYDAY);
+        input.delivery = Some(DeliveryPlan::for_kind(Deliverable::Change, PlanSource::Keywords));
+        assert_eq!(hosted_alias(&input), HARD);
+        let mut plan = DeliveryPlan::for_kind(Deliverable::Other, PlanSource::Keywords);
+        plan.who = vec![("k1".into(), "me".into())];
+        input.delivery = Some(plan.clone());
+        assert_eq!(hosted_alias(&input), EVERYDAY, "a plan only for this bot is not planning teammates");
+        plan.who.push(("k2".into(), "Pixel".into()));
+        input.delivery = Some(plan);
+        assert_eq!(hosted_alias(&input), HARD);
+        input.delivery = None;
+        input.effort_level = Some("max".into());
+        assert_eq!(hosted_alias(&input), HARD);
+        input.effort_level = Some("high".into());
+        assert_eq!(hosted_alias(&input), EVERYDAY);
     }
 
     #[tokio::test]
