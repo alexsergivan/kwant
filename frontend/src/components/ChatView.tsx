@@ -161,7 +161,7 @@ import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
-import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, subscribeCatalogRows, whenIdle } from '../modelPick';
+import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
 import { type EngineInfo } from '../engines';
 import { type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
@@ -973,6 +973,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [skillsSeen, setSkillsSeen] = useState(false);
   // Kept per space outside this view: the status bar names the bot's model from the same rows.
   const catalogRows = useSyncExternalStore(subscribeCatalogRows, () => catalogRowsOf(spaceId), () => null);
+  // Declared up here: renderMessage (Details' Ran on) reads it as well as the Model chip.
+  const fallbackRows = engineRows(enginesProp, profilesProp);
   // settings-model-name-match: the catalog's names reach the chip and the bar before the big picker is opened.
   // Read once per space, after first paint (ui-perf budget); without it the engines' names stay.
   useEffect(() => whenIdle(() => void preloadCatalog(spaceId)), [spaceId]);
@@ -2815,6 +2817,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const savedActivity = !isUser && msg.meta ? parseActivityMeta(msg.meta) : null;
     const outcome = replyOutcome(savedActivity?.steps);
     const ranOn = isUser ? null : ranOnLabel(msg.meta);
+    // reply-details-model-name: Details names the model like the chip and the bar (per-space store, no fetch).
+    const replyModel = isUser ? null : replyModelName(msg.meta, catalogRows, fallbackRows);
     const account = isUser ? null : ranOnAccount(msg.meta);
     const tokens = isUser ? null : replyTokens(msg.tokens_used, msg.meta);
     const cost = isUser ? null : replyCostWords(msg.meta);
@@ -2930,6 +2934,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               sentToTelegram={sentToTelegram(parseMetaObject(msg.meta))}
               avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={title} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
               ranOn={ranOn}
+              model={replyModel}
               account={account}
               effort={effortWords(msg.reasoning_content)}
               tokens={tokens}
@@ -3457,7 +3462,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
   // new-look-pickers (F): the Model and Skills chips, when one bot is who answers (its own chat, or an @mention).
   const chipBot = mentionedBot ?? (home?.kind === 'bot' && home.bot ? activeKwants.find((k) => k.id === home.bot?.id) : undefined);
-  const fallbackRows = engineRows(enginesProp, profilesProp);
   const botModel = chipBot?.preferred_model || 'auto';
   const modelChipLabel = chipLabelOf(chipBot, catalogRows, fallbackRows);
   const showModelChip = !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;

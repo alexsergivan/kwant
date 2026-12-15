@@ -169,6 +169,28 @@ export function runModelName(run: RunsOn, catalog: PickerRow[] | null, fallback:
   return plainModelName(family, row?.name ?? run.model_label ?? run.model);
 }
 
+/**
+ * reply-details-model-name: a saved reply's model from its meta `ran_on`, in the chip's words ("Claude Opus 5.5").
+ * Null when there is no ran_on, or when neither the catalog nor the engines list the model (an old reply keeps today's words).
+ * It reads only the rows it is given (the per-space store and the engines): no fetch of its own.
+ */
+export function replyModelName(meta: string | null | undefined, catalog: PickerRow[] | null, fallback: PickerRow[] | null): string | null {
+  if (!meta) return null;
+  let run: RunsOn | null = null;
+  try {
+    const r = JSON.parse(meta)?.ran_on;
+    if (r && typeof r.engine === 'string') run = r as RunsOn;
+  } catch {
+    return null;
+  }
+  if (!run?.model) return null;
+  const family = familyOfRun(run);
+  if (!family) return null;
+  const value = encodePick(family, run.model);
+  if (!rowFor(catalog ?? [], value) && !rowFor(fallback ?? [], value)) return null;
+  return runModelName(run, catalog, fallback);
+}
+
 /** What a bot is set to, as the Model chip writes it: "Auto", "Claude Opus 5.5", or the AI's name when it picks the model. */
 export function modelChipLabel(bot: { preferred_model?: string | null; profile_id?: string | null } | null | undefined, catalog: PickerRow[] | null, fallback: PickerRow[] | null): string {
   const value = bot?.preferred_model || 'auto';
