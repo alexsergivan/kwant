@@ -29,6 +29,8 @@ const TICK: Duration = Duration::from_secs(2);
 const STUCK_KINDS: &[&str] = &["delegation_stalled", "routine_failed", "spend_stopped", "turn_stopped"];
 /// Notify kinds that mean work is done (G5 "done", off by default).
 const DONE_KINDS: &[&str] = &["turn_finished", "delegation_finished"];
+/// kwant Life nudges (S10): Telegram's "life" switch, on by default.
+const LIFE_KINDS: &[&str] = &["life_ready", "life_now"];
 /// Choice buttons per row (design G5: two per row).
 const PER_ROW: usize = 2;
 /// The "✓" line added to an answered message.
@@ -701,6 +703,8 @@ async fn on_notify(state: &AppState, space: &str, kind: &str, who: &str, title: 
         "stuck"
     } else if DONE_KINDS.contains(&kind) {
         "done"
+    } else if LIFE_KINDS.contains(&kind) {
+        "life"
     } else {
         return;
     };

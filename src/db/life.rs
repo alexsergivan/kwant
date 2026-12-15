@@ -828,7 +828,7 @@ impl Database {
             if ends_at.unwrap_or(starts_at) >= cutoff {
                 continue;
             }
-            for table in ["life_facts", "life_steps", "life_signals", "life_nudges"] {
+            for table in ["life_facts", "life_steps", "life_signals", "life_nudges", "life_watch"] {
                 sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ? AND moment_id = ?"))
                     .bind(space.as_str())
                     .bind(&id)

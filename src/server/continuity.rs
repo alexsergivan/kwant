@@ -34,7 +34,7 @@ const AGENT_SEARCH_LIMIT: i64 = 20;
 /// Longest notification body.
 pub const NOTIFY_BODY_CHARS: usize = 200;
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
-pub const NOTIFY_KINDS: [&str; 21] = [
+pub const NOTIFY_KINDS: [&str; 23] = [
     "turn_finished",
     "approval_needed",
     "routine_failed",
@@ -58,6 +58,9 @@ pub const NOTIFY_KINDS: [&str; 21] = [
     "turn_stopped",
     // pa7: a pocket app's reminder the evening before, and its results
     "pocket_app",
+    // kwant Life (S10): a Moment is ready in Today; a reminder, leave-by or a critical change
+    "life_ready",
+    "life_now",
 ];
 const MASK: &str = "••••••••";
 
@@ -2383,9 +2386,9 @@ pub const NOTIFY_KNOWN_SETTING: &str = "notify_known";
 /// Kinds added after `notify_on` lists were first saved but before `notify_known` existed: a list
 /// saved without `notify_known` was chosen from every kind but these.
 /// Every kind added since then belongs here too, or such a list reads it as unticked.
-const KINDS_SINCE_FIRST_LIST: [&str; 10] = [
+const KINDS_SINCE_FIRST_LIST: [&str; 12] = [
     "app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "fact_proposed", "goal_alert",
-    "idea_ready", "spend_stopped", "pocket_app",
+    "idea_ready", "spend_stopped", "pocket_app", "life_ready", "life_now",
 ];
 
 /// Kinds the user wants to hear about; all of them unless set. A kind added after the list was
@@ -2425,10 +2428,11 @@ pub fn effective_kinds(saved: &[String], known: &[String]) -> Vec<String> {
 /// them out of a save, which must not read as the person turning them off.
 /// `pocket_app` (pa7) too, until the web app's settings offer it.
 fn unavailable_kinds(state: &AppState) -> Vec<&'static str> {
+    // The settings page doesn't offer pocket_app or the Life kinds yet: a save keeps them as they were
     if state.app_update.status().can_install {
-        vec!["pocket_app"]
+        vec!["pocket_app", "life_ready", "life_now"]
     } else {
-        vec!["app_update", "pocket_app"]
+        vec!["app_update", "pocket_app", "life_ready", "life_now"]
     }
 }
 
