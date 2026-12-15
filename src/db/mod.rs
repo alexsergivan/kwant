@@ -239,6 +239,10 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN workspace_path TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN repo_url TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN soul TEXT NOT NULL DEFAULT '';").execute(&pool).await;
+        // lean-bot-prompt (#2055): how much of kwant's own prompt text a bot carries.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN prompt_mode TEXT NOT NULL DEFAULT 'standard';")
+            .execute(&pool)
+            .await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
@@ -627,6 +631,16 @@ impl Database {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row)
+    }
+
+    /// Sets a kwant's prompt mode (lean-bot-prompt, #2055). Returns whether the bot exists.
+    pub async fn set_prompt_mode(&self, id: &str, mode: crate::db::models::PromptMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET prompt_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
     }
 
     /// Sets a kwant's `persona_prompt` to `new` only while it is still `old` (pip-smarter P2: Pip

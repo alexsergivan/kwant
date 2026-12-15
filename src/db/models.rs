@@ -12,6 +12,12 @@ pub struct Kwant {
     #[serde(default)]
     #[sqlx(default)]
     pub soul: String,
+    /// How much of kwant's own prompt text this bot's turns carry: `standard` (all of it) or
+    /// `lean` (the bot's own words plus kwant's safety and honesty rules). A row from before the
+    /// column, or an unknown stored value, reads as `standard` (lean-bot-prompt, #2055).
+    #[serde(default)]
+    #[sqlx(default, try_from = "String")]
+    pub prompt_mode: PromptMode,
     pub avatar_sprite: String,
     pub driver_type: String,
     pub preferred_model: String,
@@ -23,6 +29,58 @@ pub struct Kwant {
     /// The space this row belongs to.
     #[serde(default = "crate::db::spaces::default_space_id")]
     pub space_id: String,
+}
+
+/// A bot's prompt mode (lean-bot-prompt, #2055). `Standard` is today's prompt, unchanged byte for
+/// byte; `Lean` drops kwant's advisory blocks and keeps the safety and honesty rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptMode {
+    #[default]
+    Standard,
+    Lean,
+}
+
+impl PromptMode {
+    pub const VALUES: [&'static str; 2] = ["standard", "lean"];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PromptMode::Standard => "standard",
+            PromptMode::Lean => "lean",
+        }
+    }
+
+    pub fn is_lean(self) -> bool {
+        self == PromptMode::Lean
+    }
+
+    /// Strict parse for anything a person or a bot sends: only the two names, exactly.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "standard" => Ok(PromptMode::Standard),
+            "lean" => Ok(PromptMode::Lean),
+            _ => Err("prompt_mode must be \"standard\" or \"lean\"".to_string()),
+        }
+    }
+
+    /// Strict parse of a JSON value from a request body: `None` when absent or null (no change),
+    /// an error with a plain reason for anything other than the two names.
+    pub fn from_json(value: Option<&serde_json::Value>) -> Result<Option<Self>, String> {
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Self::parse(s).map(Some),
+            Some(_) => Self::parse("").map(Some),
+        }
+    }
+}
+
+/// Lenient read of a stored value: whatever is not `lean` is `standard`, so a row can never fail
+/// to load over this column.
+impl From<String> for PromptMode {
+    fn from(value: String) -> Self {
+        if value == "lean" { PromptMode::Lean } else { PromptMode::Standard }
+    }
 }
 
 impl Kwant {
@@ -456,5 +514,34 @@ pub struct ProfileKey(pub String);
 impl std::fmt::Debug for ProfileKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ProfileKey(<redacted>)")
+    }
+}
+
+#[cfg(test)]
+mod prompt_mode_tests {
+    use super::PromptMode;
+    use serde_json::json;
+
+    /// lean-bot-prompt (#2055): requests are strict, stored values are lenient.
+    #[test]
+    fn requests_take_only_the_two_names_and_stored_values_fall_back_to_standard() {
+        assert_eq!(PromptMode::parse("lean"), Ok(PromptMode::Lean));
+        assert_eq!(PromptMode::parse("standard"), Ok(PromptMode::Standard));
+        for bad in ["Lean", " lean", "", "turbo"] {
+            assert_eq!(PromptMode::parse(bad), Err("prompt_mode must be \"standard\" or \"lean\"".to_string()), "{bad}");
+        }
+        assert_eq!(PromptMode::from_json(None), Ok(None));
+        assert_eq!(PromptMode::from_json(Some(&json!(null))), Ok(None));
+        assert_eq!(PromptMode::from_json(Some(&json!("lean"))), Ok(Some(PromptMode::Lean)));
+        for bad in [json!(1), json!(true), json!(["lean"]), json!({"mode": "lean"}), json!("LEAN")] {
+            assert!(PromptMode::from_json(Some(&bad)).is_err(), "{bad}");
+        }
+        assert_eq!(PromptMode::from("lean".to_string()), PromptMode::Lean);
+        for stored in ["standard", "", "turbo", "LEAN"] {
+            assert_eq!(PromptMode::from(stored.to_string()), PromptMode::Standard, "{stored}");
+        }
+        assert_eq!(PromptMode::default(), PromptMode::Standard);
+        assert_eq!(PromptMode::VALUES.map(|v| PromptMode::parse(v).unwrap().as_str()), PromptMode::VALUES);
+        assert_eq!(serde_json::to_value(PromptMode::Lean).unwrap(), json!("lean"));
     }
 }

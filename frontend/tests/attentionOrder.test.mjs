@@ -101,8 +101,8 @@ test('desktop: no pinned copies; each bot row carries its own attention line in 
   assert.equal(line('jun').getAttribute('data-kind'), 'stuck');
   assert.equal(line('iri').getAttribute('data-kind'), 'done');
   assert.match(line('iri').textContent, /Done · legend under the plot/);
-  assert.equal(d.querySelectorAll('.bg-accent-soft[data-bot-row]').length, 1, 'Iris is lit in one place');
-  assert.match(d.querySelector('[data-bot-row="iri"]').getAttribute('class'), /bg-accent-soft/);
+  assert.equal(d.querySelectorAll('.kw-raise-on[data-bot-row]').length, 1, 'Iris is lit in one place');
+  assert.match(d.querySelector('[data-bot-row="iri"]').getAttribute('class'), /\bkw-raise-on\b/);
 });
 
 test('desktop: many asks add no rows; calm or before the first fetch, the rows read as before', () => {

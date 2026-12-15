@@ -216,7 +216,7 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
       )}
 
       <div className="h-12 shrink-0 flex items-center gap-1 px-2 border-b border-hairline rounded-t-[var(--kw-shell-radius)]">
-        <div role="tablist" aria-label="Panel" className="flex min-w-0 flex-1 items-center gap-1" onKeyDown={onTabKey}>
+        <div role="tablist" aria-label="Panel" className="kw-seg mr-auto inline-flex min-w-0 items-center overflow-x-auto [scrollbar-width:none]" onKeyDown={onTabKey}>
           {tabs.map((t) => {
             const { label, Icon } = PANEL_TABS[t];
             const on = t === tab;
@@ -236,8 +236,8 @@ export const Panel: React.FC<PanelProps> = ({ space, tabs, tab, onTab, onClose, 
                 tabIndex={on ? 0 : -1}
                 data-panel-tabbtn={t}
                 onClick={() => pick(t)}
-                className={`h-8 shrink-0 inline-flex items-center gap-1.5 rounded-lg text-meta font-medium transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
-                  on ? 'px-2.5 text-sky-200 bg-sky-400/15' : 'w-8 justify-center text-zinc-400 hover:text-zinc-100 hover:bg-ink/[0.06]'
+                className={`kw-raise h-[30px] shrink-0 inline-flex items-center gap-1.5 rounded-[9px] text-meta font-medium cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${
+                  on ? 'kw-raise-on px-2.5' : 'w-8 justify-center text-zinc-400 hover:text-zinc-100'
                 }`}
               >
                 <Icon size={15} aria-hidden="true" />

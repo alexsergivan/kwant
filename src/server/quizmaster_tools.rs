@@ -681,22 +681,66 @@ impl DriverJudgeModel {
 #[async_trait]
 impl JudgeModel for DriverJudgeModel {
     async fn reply(&self, prompt: String) -> Result<String, String> {
+        use crate::profiles::no_tools;
         let state = &self.state;
         let target = self.kwant.preferred_model.clone();
+        let own = crate::profiles::Engine::parse(&target).or_else(|| crate::profiles::Engine::from_model(&target));
         let key = super::routes::get_configured_key(&state.db, &target).await;
         let endpoint = super::routes::get_configured_endpoint(&state.db, &target).await;
-        let (driver, engine) = profile_turn::driver_for(state, None, &target, key, endpoint).await?;
-        let model = engine.and_then(|e| choose_model(&known_models(&state.engines, e), None, Tier::Fast)).and_then(|c| c.run_id().map(str::to_string));
-        let dir = state.profiles.data_dir.join("tmp").join(format!("quiz-judge-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).map_err(|_| "no scratch folder".to_string())?;
-        // Removed when the call ends, also when the judge's time limit drops this future
-        let _scratch = Scratch(dir.clone());
-        let input = judge_turn_input(&self.kwant, prompt, model, dir.clone());
-        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
-        let out = driver.stream_turn(input, tx).await;
-        drain.abort();
-        out.map(|o| o.text).map_err(|e| e.to_string())
+        // no-tools-unblocks: the judge runs with no tools, so it climbs the same ladder as
+        // `turn_once` (this machine's login first, then another engine, then the held own CLI)
+        let wider = profile_turn::plan_no_tools(state, own, &self.kwant.id).await;
+        let ladder = no_tools::ladder(vec![None], wider, own, &no_tools::refusing_now());
+        let mut last = no_tools::nothing_left_line(&self.kwant.name);
+        let mut i = 0;
+        while i < ladder.attempts.len() {
+            let attempt = &ladder.attempts[i];
+            let held = i >= ladder.held_from;
+            let (k, e) = if attempt.is_none() { (key.clone(), endpoint.clone()) } else { (None, None) };
+            let (mut driver, engine) = match profile_turn::driver_for(state, attempt.as_ref(), &target, k, e).await {
+                Ok(d) => d,
+                Err(why) => {
+                    last = why;
+                    i += 1;
+                    continue;
+                }
+            };
+            if held && !driver.hold_tools() {
+                return Err(no_tools::nothing_left_line(&self.kwant.name));
+            }
+            let engine = engine.or_else(|| attempt.as_ref().and_then(profile_turn::profile_engine));
+            let model = match attempt.as_ref().filter(|p| p.kind == "custom_api") {
+                Some(p) => profile_turn::custom_model(state, p, None, Tier::Fast).await,
+                None => engine.and_then(|e| choose_model(&known_models(&state.engines, e), None, Tier::Fast)),
+            }
+            .and_then(|c| c.run_id().map(str::to_string));
+            let dir = state.profiles.data_dir.join("tmp").join(format!("quiz-judge-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).map_err(|_| "no scratch folder".to_string())?;
+            // Removed when the call ends, also when the judge's time limit drops this future
+            let _scratch = Scratch(dir.clone());
+            let input = judge_turn_input(&self.kwant, prompt.clone(), model, dir.clone());
+            let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+            let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let out = driver.stream_turn(input, tx).await;
+            drain.abort();
+            let err = match out {
+                Ok(o) => return Ok(o.text),
+                Err(e) => e.to_string(),
+            };
+            if !no_tools::refused(&err) {
+                return Err(err);
+            }
+            // A refusal is deterministic: never this engine again, in this call or the next hour
+            if let (Some(rung), false) = (no_tools::rung_of(attempt, own), held) {
+                no_tools::note_refusal(rung);
+            }
+            last = err;
+            match no_tools::next_after_refusal(&ladder, i + 1, own, &no_tools::refusing_now()) {
+                Some(next) => i = next,
+                None => break,
+            }
+        }
+        Err(last)
     }
 }
 
