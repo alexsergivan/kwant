@@ -451,7 +451,6 @@ pub async fn update_by(state: &AppState, id: String, p: RoutinePayload, by: By) 
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return internal(),
     };
-    let paused_by_hand = p.enabled == Some(false) && by != By::Bot;
     let input = match build(state, p, Some(&existing)).await {
         Ok(i) => i,
         Err(r) => return r,
@@ -459,12 +458,6 @@ pub async fn update_by(state: &AppState, id: String, p: RoutinePayload, by: By) 
     match state.db.update_routine(&id, &input).await {
         Ok(Some(r)) => {
             state.scheduler_wake.notify_one();
-            // Paused by the person while its channel is archived: Restore leaves it off
-            if paused_by_hand {
-                if let Err(e) = state.db.keep_routine_off(&id).await {
-                    tracing::warn!(error = %e, routine = %id, "could not keep a paused routine off after its channel's restore");
-                }
-            }
             // A discovered routine's switches feed its suggestion's history (design §10)
             if let (Some(sug), true) = (existing.suggestion_id.as_deref(), existing.enabled != r.enabled) {
                 let actor = if by == By::Bot { "kwant" } else { "person" };
@@ -557,6 +550,9 @@ pub async fn start_run(state: &AppState, routine: RoutineRow, trigger: &str) -> 
 pub async fn start_run_noted(state: &AppState, routine: RoutineRow, trigger: &str, note: Option<&str>) -> Option<RoutineRun> {
     start_run_with_event(state, routine, trigger, note, None).await
 }
+
+/// A run whose channel was archived while it ran (it is recorded as skipped).
+pub const CHANNEL_ARCHIVED_RUN: &str = "the channel was archived";
 
 /// [`start_run_noted`] with what an outside app sent (cb2a: a webhook call's body; cb2b: a new
 /// mail, with trigger [`MAIL`]). The run's turn gets it after the routine's instructions, fenced as
@@ -658,6 +654,16 @@ pub async fn start_run_with_event(
             // The stop came down while the run was starting: a skip, like one caught above
             Err(e) if super::spend_stop::is_stop_error(&e) => ("skipped", Some(e), None),
             Err(e) => ("error", Some(e), None),
+        };
+        // Its channel was archived while it ran (the archive stopped it, or `execute` refused):
+        // a skip, so no AutoFix retry, no notice and no Needs-you item for a chat that is over
+        let (status, err) = match status {
+            "error" | "incomplete"
+                if super::channel_archive::read_archived(&state, routine.channel_id.as_deref()).await == Some(true) =>
+            {
+                ("skipped", Some(CHANNEL_ARCHIVED_RUN.to_string()))
+            }
+            _ => (status, err),
         };
         let err = err.as_deref();
         // browser-outage-cause: a run that ended not-ok while its last browser call found the

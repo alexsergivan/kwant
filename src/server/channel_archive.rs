@@ -5,7 +5,7 @@
 //! work (and saying why) rather than about the post itself.
 
 use super::{waiting, AppState};
-use crate::db::channel_archive::CHANNEL_ARCHIVED;
+use crate::db::channel_archive::{CHANNEL_ARCHIVED, SPACE_ARCHIVED};
 use crate::db::DbError;
 use axum::{
     extract::{Path, State},
@@ -100,7 +100,10 @@ pub async fn restore(State(state): State<AppState>, Path(id): Path<String>) -> R
             Json(c).into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(DbError::Conflict(m)) => (StatusCode::CONFLICT, Json(json!({ "error": m, "code": "space_archived" }))).into_response(),
+        Err(DbError::Conflict(m)) => {
+            let code = if m == SPACE_ARCHIVED { "space_archived" } else { "name_taken" };
+            (StatusCode::CONFLICT, Json(json!({ "error": m, "code": code }))).into_response()
+        }
         Err(e) => {
             tracing::warn!(error = %e, channel = %id, "could not restore a channel");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()

@@ -163,12 +163,6 @@ impl Database {
         Ok(closed)
     }
 
-    /// The person paused routine `id` themselves: it stays off when its channel is restored.
-    pub async fn keep_routine_off(&self, id: &str) -> Result<(), DbError> {
-        sqlx::query("UPDATE routines SET paused_by_channel_archive = 0 WHERE id = ? AND enabled = 0").bind(id).execute(&self.pool).await?;
-        Ok(())
-    }
-
     /// Open hand-offs that came from channel `id` and would post their result there.
     pub async fn open_delegations_from(&self, id: &str) -> Result<Vec<String>, DbError> {
         Ok(sqlx::query_scalar("SELECT id FROM delegations WHERE origin_channel_id = ? AND status IN ('queued', 'running') ORDER BY created_at")

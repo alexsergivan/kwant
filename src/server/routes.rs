@@ -5103,8 +5103,15 @@ pub async fn send_chat(
         return r;
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
-    match send_chat_inner(state, payload, from_person).await {
+    let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());
+    match send_chat_inner(state.clone(), payload, from_person).await {
         Ok(json) => json.into_response(),
+        // Archived while this send was on its way: said as the check above says it
+        Err(StatusCode::CONFLICT)
+            if super::channel_archive::read_archived(&state, channel.as_deref()).await == Some(true) =>
+        {
+            super::channel_archive::conflict(crate::db::channel_archive::CHANNEL_ARCHIVED)
+        }
         // Deleted while this send was on its way (the check above passed)
         Err(StatusCode::NOT_FOUND) if direct => bot_gone_response(),
         Err(status) => status.into_response(),
