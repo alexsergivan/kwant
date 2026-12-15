@@ -54,7 +54,8 @@ async fn moment(pool: &Pool<Sqlite>, kind: &str, title: &str, state: &str, start
     let id = format!("lmom_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(
         "INSERT INTO life_moments (id, space_id, kind, dedupe_key, title, starts_at, ends_at, tz, state, state_at, \
-         playbook, playbook_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 1, ?, ?)",
+         playbook, playbook_version, accepted_by, accepted_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(space().as_str())
@@ -66,6 +67,9 @@ async fn moment(pool: &Pool<Sqlite>, kind: &str, title: &str, state: &str, start
     .bind(state)
     .bind(state_at)
     .bind(kind)
+    // Only the person's yes makes a Moment accepted (S1's trigger)
+    .bind((state == "accepted").then_some("person"))
+    .bind((state == "accepted").then_some(state_at))
     .bind(state_at)
     .bind(state_at)
     .execute(pool)
