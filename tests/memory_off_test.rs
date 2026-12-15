@@ -300,6 +300,106 @@ async fn a_memory_call_from_an_off_bot_is_refused_in_one_sentence() {
     assert!(e.state.db.list_memories(&id).await.unwrap().is_empty(), "nothing saved");
 }
 
+/// One kwnt tool call of the bot's turn: its reply and whether it was refused.
+async fn tool(e: &Env, token: &str, name: &str, args: Value) -> (String, bool) {
+    let (status, v) = rpc(e, token, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    (v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string(), v["result"]["isError"] == json!(true))
+}
+
+/// The bot's note as the Truth Ledger holds it (the setting left at its default, on): its fact id.
+async fn note_fact(e: &Env) -> String {
+    let (status, v) = call(e, "GET", "/api/facts", Value::Null).await;
+    assert_eq!((status, v["setting"].as_str()), (StatusCode::OK, Some("on")), "the ledger's default: {v}");
+    let fact = v["facts"].as_array().unwrap().iter().find(|f| f["statement"] == NOTE).unwrap_or_else(|| panic!("no fact for the note: {v}")).clone();
+    assert_eq!(fact["scope"], "bot", "{fact}");
+    fact["id"].as_str().unwrap().to_string()
+}
+
+/// Every note is also a fact of the Truth Ledger: its tools don't read an off bot's notes, by words,
+/// by note id or by fact id, and do again once notes are on. A live turn obeys the switch too.
+#[tokio::test]
+async fn the_fact_tools_do_not_read_an_off_bots_notes() {
+    let e = setup().await;
+    let id = create(&e, blank("Quiet")).await;
+    save_note(&e, &id).await;
+    let fact = note_fact(&e).await;
+    let note = e.state.db.list_memories(&id).await.unwrap()[0].id.clone();
+    let (_, _, token) = turn(&e, &id).await;
+
+    for mode in ["on", "off", "on"] {
+        set_mode(&e, &id, "Quiet", mode).await;
+        let shown = mode == "on";
+        let (found, _) = tool(&e, &token, "fact_search", json!({"q": "oat milk"})).await;
+        assert_eq!(found.contains(NOTE), shown, "{mode}: fact_search: {found}");
+        for by in [&note, &fact] {
+            let (got, err) = tool(&e, &token, "fact_get", json!({"id": by})).await;
+            assert_eq!((got.contains(NOTE), err), (shown, !shown), "{mode}: fact_get {by}: {got}");
+        }
+    }
+}
+
+/// `fact_propose` with scope `bot` saves a note, and so does one whose scope is missing, null, empty
+/// or not text: all are refused for an off bot, with nothing saved.
+#[tokio::test]
+async fn fact_propose_saves_no_note_for_an_off_bot() {
+    let e = setup().await;
+    let id = create(&e, with(blank("Quiet"), "memory_mode", json!("off"))).await;
+    let (_, _, token) = turn(&e, &id).await;
+    let said = "Likes tea in the morning";
+    let mut calls = vec![json!({"statement": said})];
+    calls.extend([Value::Null, json!(""), json!("  "), json!(7), json!("bot"), json!(" bot ")].map(|s| json!({"statement": said, "scope": s})));
+    for args in calls {
+        let (text, err) = tool(&e, &token, "fact_propose", args.clone()).await;
+        assert_eq!((text.as_str(), err), (REFUSED, true), "{args}");
+    }
+    assert!(e.state.db.list_memories(&id).await.unwrap().is_empty(), "no note saved");
+    let (_, facts) = call(&e, "GET", "/api/facts", Value::Null).await;
+    assert!(!facts.to_string().contains(said), "no fact saved: {facts}");
+
+    // Notes on again: a missing scope is a note, as before
+    set_mode(&e, &id, "Quiet", "on").await;
+    let (text, err) = tool(&e, &token, "fact_propose", json!({"statement": said})).await;
+    assert!(!err && text.starts_with("Saved as note ["), "{text}");
+}
+
+/// Only the bot's notes go: what the person accepted for the space stays in an off bot's prompt, and
+/// it can still propose a shared fact. The reply doesn't quote a note that conflicts with it.
+#[tokio::test]
+async fn an_off_bot_keeps_shared_facts_and_proposing_one_quotes_no_note() {
+    let e = setup().await;
+    let shared = "Payroll runs on Fridays";
+    let (status, v) = call(&e, "POST", "/api/facts", json!({"statement": shared, "scope": "space"})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    for prompt_mode in ["standard", "lean"] {
+        let name = format!("Shared{prompt_mode}");
+        let id = create(&e, with(with(blank(&name), "prompt_mode", json!(prompt_mode)), "memory_mode", json!("off"))).await;
+        save_note(&e, &id).await;
+        let (prompt, _) = cli_turn(&e, &id).await;
+        assert!(prompt.contains("[What your team knows]") && prompt.contains(shared), "{prompt_mode}: the space's fact stays:\n{prompt}");
+        assert_no_memory(&prompt, prompt_mode);
+    }
+
+    let id = create(&e, with(blank("Quiet"), "memory_mode", json!("off"))).await;
+    let note = "The server has 4 GB of RAM";
+    let (status, v) = call(&e, "POST", &format!("/api/kwants/{id}/memories"), json!({"text": note})).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let (_, _, token) = turn(&e, &id).await;
+    let (text, err) = tool(&e, &token, "fact_propose", json!({"statement": "The server has 12 GB of RAM", "scope": "space"})).await;
+    assert!(!err && text.starts_with("Proposed "), "{text}");
+    assert!(!text.contains(note) && !text.contains("disagree"), "the reply quotes no note: {text}");
+
+    // The tools it is offered don't speak of notes either
+    let (_, v) = rpc(&e, &token, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    let tools = v["result"]["tools"].as_array().unwrap();
+    let propose = tools.iter().find(|t| t["name"] == "fact_propose").expect("fact_propose");
+    assert_eq!(propose["inputSchema"]["properties"]["scope"]["enum"], json!(["team", "space"]), "{propose}");
+    for t in tools.iter().filter(|t| ["fact_propose", "fact_get", "fact_search"].contains(&t["name"].as_str().unwrap())) {
+        let d = t["description"].as_str().unwrap();
+        assert!(!d.contains("your notes") && !d.contains("memory_add") && !d.contains("memory block"), "{d}");
+    }
+}
+
 /// The nightly notes tidy leaves an off bot's notes exactly as they are.
 #[tokio::test]
 async fn the_notes_tidy_skips_an_off_bot() {

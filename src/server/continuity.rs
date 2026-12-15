@@ -144,8 +144,11 @@ pub async fn prompt_block_memories(
             text.trim()
         ));
     }
-    // memory-off-per-bot (#2055): a bot with notes off sees none of them; they stay saved
-    if memories && !kwant.memory_mode.is_off() {
+    // memory-off-per-bot (#2055): a bot with notes off sees none of them (they stay saved), only
+    // what the person accepted for its team and space
+    if memories && kwant.memory_mode.is_off() {
+        out.push_str(&super::missions::truth_ledger::team_prompt(state, kwant).await);
+    } else if memories {
         let memories = db.list_memories(&kwant.id).await.unwrap_or_default();
         match super::missions::truth_ledger::memory_prompt(state, kwant, &memories, with_tools).await {
             Some(block) => out.push_str(&block),
@@ -967,6 +970,7 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
     if notes_off(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
             list.retain(|t| !NOTE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+            super::missions::truth_ledger::without_notes(list);
         }
     }
     tools
@@ -984,12 +988,6 @@ pub const NOTES_OFF_TEXT: &str = "Notes are off for this bot.";
 /// on, as before: this only ever takes tools away.
 pub async fn notes_off(state: &AppState, kwant_id: &str) -> bool {
     matches!(state.db.get_kwant(kwant_id).await, Ok(Some(k)) if k.memory_mode.is_off())
-}
-
-/// Whether `name` with `args` reads or writes the bot's own notes: the memory tools, and a
-/// `fact_propose` with scope `bot` (it saves the fact as one of the bot's notes).
-fn touches_notes(name: &str, args: &Value) -> bool {
-    NOTE_TOOLS.contains(&name) || (name == "fact_propose" && args["scope"].as_str().map(str::trim) == Some("bot"))
 }
 
 /// The names of the kwant tools `scope`'s turns are offered (without `skill_draft`).
@@ -1772,8 +1770,9 @@ pub async fn self_endpoint(
             if super::fresh_eyes::refuses(scope.turn_id.as_deref(), name) {
                 return tool_text(id, super::fresh_eyes::REFUSED_TEXT, true);
             }
-            // memory-off-per-bot (#2055): a bot with notes off neither reads nor writes them
-            if touches_notes(name, args) && notes_off(&state, &scope.kwant_id).await {
+            // memory-off-per-bot (#2055): a bot with notes off neither reads nor writes them. The
+            // ledger's `fact_*` tools also serve shared facts, so they keep notes out themselves
+            if NOTE_TOOLS.contains(&name) && notes_off(&state, &scope.kwant_id).await {
                 return tool_text(id, NOTES_OFF_TEXT, true);
             }
             // santa-public: a Santa desk's guest turn runs santa_create for that guest and nothing
