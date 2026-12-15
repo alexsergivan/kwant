@@ -2196,33 +2196,47 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
             }
         }
         "bot_update" => {
-            if state.db.get_kwant(&target).await.ok().flatten().is_none() {
+            let now = bot_snapshot(state, &target).await;
+            if now.is_null() {
                 return Err(error(StatusCode::CONFLICT, "the bot no longer exists"));
             }
-            let body = json!({
-                "name": before["name"],
-                "title": before["title"],
-                "persona_prompt": before["instructions"],
-                "soul": before["soul"],
-                "avatar_sprite": before["avatar"],
-                "preferred_model": before["model"],
-                "profile_id": before["profile_id"],
-                "profile_failover": before["profile_failover"],
+            // Only what this edit changed goes back; anything the person changed since stays. A card
+            // with no readable `after` can't tell, so all of it goes back.
+            let after = a.after_json();
+            let edited = |k: &str| !after.is_object() || before[k] != after[k];
+            let put = |k: &str| if edited(k) { before[k].clone() } else { now[k].clone() };
+            // Model, account and failover go back together: an old model with a newer account for
+            // another engine would be refused
+            let engine = ["model", "profile_id", "profile_failover"].into_iter().any(edited);
+            let mut body = json!({
+                "name": put("name"),
+                "title": put("title"),
+                "persona_prompt": put("instructions"),
+                "soul": put("soul"),
+                "avatar_sprite": put("avatar"),
+                "preferred_model": if engine { &before["model"] } else { &now["model"] },
                 // Absent from a card made before prompt modes: null leaves the mode as it is
-                "prompt_mode": before["prompt_mode"],
+                "prompt_mode": put("prompt_mode"),
                 // Absent from a card made before memory_mode: null leaves it as it is
-                "memory_mode": before["memory_mode"],
+                "memory_mode": put("memory_mode"),
             });
+            // Left out, the account and failover stay as they are
+            if engine {
+                body["profile_id"] = before["profile_id"].clone();
+                body["profile_failover"] = before["profile_failover"].clone();
+            }
             let payload = serde_json::from_value(body).map_err(|_| error(StatusCode::CONFLICT, "the bot's old settings are unreadable"))?;
             ok_or_conflict(
                 super::routes::update_kwant(State(state.clone()), Path(target.clone()), Json(payload)).await.into_response(),
                 "the bot can't be put back",
             )
             .await?;
-            let ids: Vec<String> = serde_json::from_value(before["mcp_server_ids"].clone()).unwrap_or_default();
-            let installed: Vec<String> = state.db.list_mcp_servers(&space).await.unwrap_or_default().into_iter().map(|s| s.id).collect();
-            let ids: Vec<String> = ids.into_iter().filter(|i| installed.contains(i)).collect();
-            state.db.set_kwant_mcp_servers(&target, &ids).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+            if edited("mcp_server_ids") {
+                let ids: Vec<String> = serde_json::from_value(before["mcp_server_ids"].clone()).unwrap_or_default();
+                let installed: Vec<String> = state.db.list_mcp_servers(&space).await.unwrap_or_default().into_iter().map(|s| s.id).collect();
+                let ids: Vec<String> = ids.into_iter().filter(|i| installed.contains(i)).collect();
+                state.db.set_kwant_mcp_servers(&target, &ids).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+            }
         }
         "settings_update" => {
             let mut payload = before.as_object().cloned().unwrap_or_default();
