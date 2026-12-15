@@ -108,6 +108,8 @@ interface Props {
   onAppPage?: (page: AppSettingsPage) => void;
   onOpenArchived: () => void;
   kwants: Kwant[];
+  /** The bot list didn't load: an empty `kwants` is then not "no bots yet". */
+  kwantsFailed?: boolean;
   channels: Channel[];
   teams: Team[];
   /** Changes to focus "Sign in with Claude" in Apps & accounts. */
@@ -381,6 +383,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   spaceName={space.name}
                   spaceMode={space.approvals}
                   kwants={p.kwants}
+                  kwantsFailed={p.kwantsFailed}
                   section={p.appsSection?.section}
                   sectionSeq={p.appsSection?.seq}
                   focusAccount={p.appsSection?.account}
@@ -703,14 +706,20 @@ const AccountsTab: React.FC<Props & { engines: EnginesApi; accounts: ProfilesSta
   );
 };
 
-const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpenImport }) => {
+const BotsTab: React.FC<TabProps> = ({ space, kwants, kwantsFailed, onNewBot, onEditBot, onOpenImport }) => {
   const exp = useExport();
+  const notLoaded = !!kwantsFailed && kwants.length === 0;
   return (
   <div className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="text-meta text-zinc-400">
-        {kwants.length} {kwants.length === 1 ? 'bot' : 'bots'} in {space.name}. Only these can be picked to answer.
-      </p>
+      {notLoaded ? (
+        // In place of the count: "0 bots" would be as wrong as "No bots yet".
+        <p role="status" className="text-meta text-zinc-400">Couldn’t load bots.</p>
+      ) : (
+        <p className="text-meta text-zinc-400">
+          {kwants.length} {kwants.length === 1 ? 'bot' : 'bots'} in {space.name}. Only these can be picked to answer.
+        </p>
+      )}
       <div className="flex gap-2">
         <button type="button" onClick={onOpenImport} className={rowBtn}>
           <FileUp size={13} /> Import bots
@@ -739,7 +748,7 @@ const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpe
         </li>
       ))}
     </ul>
-    {kwants.length === 0 && <p className="text-meta text-zinc-500">No bots yet. New spaces start empty. Make one, or import bots from another app.</p>}
+    {kwants.length === 0 && !notLoaded && <p className="text-meta text-zinc-500">No bots yet. New spaces start empty. Make one, or import bots from another app.</p>}
     <HirePolicyPanel key={space.id} spaceId={space.id} spaceName={space.name} />
   </div>
   );
