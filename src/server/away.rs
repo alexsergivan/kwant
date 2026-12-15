@@ -640,7 +640,10 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         return internal();
     };
     let mut finished: Vec<(AwayRow, Option<LaterFinish>)> = finished.into_iter().map(|r| (r, None)).chain(worked.into_iter().map(|(r, w)| (r, Some(w)))).collect();
-    finished.sort_by(|a, b| b.0.at.cmp(&a.0.at).then_with(|| b.0.id.cmp(&a.0.id)));
+    // finished-sorts-by-fix: a failure worked later sorts by when the fix finished, not the old
+    // failure; every other row by its own time
+    let key = |x: &(AwayRow, Option<LaterFinish>)| x.1.as_ref().map_or(x.0.at, |w| w.at);
+    finished.sort_by(|a, b| key(b).cmp(&key(a)).then_with(|| b.0.id.cmp(&a.0.id)));
     finished.truncate(MAX_ITEMS as usize);
     let mut finished: Vec<Value> = finished
         .into_iter()

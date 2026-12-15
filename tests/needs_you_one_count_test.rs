@@ -466,3 +466,32 @@ async fn api_away_lists_a_failure_worked_later_as_finished() {
     assert_eq!(find(&v, &busy).unwrap()["group"], "finished");
     assert_eq!(find(&v, &login).unwrap()["group"], "failed_or_stuck");
 }
+
+/// finished-sorts-by-fix: a failure worked later sorts in Finished by when the fix finished, not by
+/// the old failure, on /api/away and in the Inbox.
+#[tokio::test]
+async fn api_away_sorts_worked_later_by_its_finish_not_the_old_failure() {
+    let (app, state, _tmp) = setup().await;
+    let kwants = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
+    let (lead, spec, other) = (kwants[0].clone(), kwants[1].clone(), kwants[2].clone());
+
+    // A failed 3 hours ago; its fix (a routine retry) finishes right now - the most recent work.
+    let (a, _) = hand_off(&state, &lead, &spec, "Upload episode A", "failed", Some(BUSY), Duration::hours(3)).await;
+    routine_ok(&state, &spec, "Episode A retry").await;
+
+    // B failed only 1 hour ago (a newer failure than A's), but its fix landed 30 minutes ago: an
+    // older piece of work than A's fix, even though B's own failure is the more recent one.
+    let (b, _) = hand_off(&state, &lead, &other, "Upload episode B", "failed", Some(BUSY), Duration::hours(1)).await;
+    let run_b = routine_ok(&state, &other, "Episode B retry").await;
+    exec(&state, "UPDATE routine_runs SET ended_at = ? WHERE id = ?", Utc::now() - Duration::minutes(30), &run_b).await;
+
+    let v = inbox(&app, "/api/away").await;
+    let finished = ids(&v["finished"]);
+    let (pos_a, pos_b) = (finished.iter().position(|&id| id == a).unwrap(), finished.iter().position(|&id| id == b).unwrap());
+    assert!(pos_a < pos_b, "A's fix is the more recent work, so it sorts first in Finished: {finished:?}");
+
+    let items = inbox(&app, "/api/inbox").await;
+    let in_finished: Vec<&str> = items["items"].as_array().unwrap().iter().filter(|i| i["group"] == "finished").map(|i| i["id"].as_str().unwrap()).collect();
+    let (ipos_a, ipos_b) = (in_finished.iter().position(|&id| id == a).unwrap(), in_finished.iter().position(|&id| id == b).unwrap());
+    assert!(ipos_a < ipos_b, "{in_finished:?}");
+}
