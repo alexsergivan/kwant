@@ -16,7 +16,30 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonEl
   if (!(k in dom.window)) continue;
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
-if (!g.window.matchMedia) g.window.matchMedia = g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+// The window's width answers min-/max-width queries, so a test can turn a tablet (jsdom starts at 1024 px, a desktop).
+let width = 1024;
+const queries = new Set();
+g.window.matchMedia = g.matchMedia = (query) => {
+  const min = /min-width:\s*([\d.]+)px/.exec(query);
+  const max = /max-width:\s*([\d.]+)px/.exec(query);
+  const list = {
+    media: query,
+    get matches() {
+      return !!(min || max) && (!min || width >= Number(min[1])) && (!max || width <= Number(max[1]));
+    },
+    on: new Set(),
+    addEventListener: (_, fn) => (list.on.add(fn), queries.add(list)),
+    removeEventListener: (_, fn) => (list.on.delete(fn), list.on.size || queries.delete(list)),
+    addListener() {},
+    removeListener() {},
+  };
+  return list;
+};
+const resize = async (px) => {
+  width = px;
+  for (const l of [...queries]) for (const fn of [...l.on]) fn({ matches: l.matches, media: l.media });
+  await settle();
+};
 g.IS_REACT_ACT_ENVIRONMENT = false;
 const fetched = [];
 g.fetch = async (url) => (fetched.push(String(url)), { ok: false, status: 404, json: async () => ({}), clone() { return this; } });
@@ -543,16 +566,78 @@ test('S2 errors: {error, code} becomes the message and reason; 423 is locked; PU
   assert.ok(!/hosted|forward_address/.test(sent[0][2]));
 });
 
-test('phone: groups read Looks → Prepares → Quiet → Alone → Data in the DOM too (Tab follows the screen); switches are 48×28; My birthday’s link is 44 px tall', async () => {
+test('phone: groups read Looks → Prepares → Quiet → Alone → Data in the DOM too (Tab follows the screen); switches are 48×28', async () => {
   const srv = stubServer();
   const v = await mount(srv, { phone: true });
   assert.deepEqual(v.qa('[data-life-group]').map((g2) => g2.dataset.lifeGroup), ['looks', 'prepares', 'quiet', 'alone', 'data']);
   assert.ok(v.sw('Life').className.includes('h-7 w-12'));
-  assert.ok(v.q('[data-birthday-edit]').className.includes('min-h-[44px]'));
   v.root.unmount();
   const d = await mount(stubServer(), { phone: false });
   assert.deepEqual(d.qa('[data-life-group]').map((g2) => g2.dataset.lifeGroup), ['looks', 'quiet', 'prepares', 'alone', 'data'], 'desktop keeps its two columns');
   d.root.unmount();
+});
+
+test('tablet (768–1023 px): one column reads Looks → Prepares → Quiet → Alone → Data, with the desktop’s control sizes', async () => {
+  for (const px of [768, 900, 1023]) {
+    await resize(px);
+    const v = await mount(stubServer(), { phone: false });
+    assert.deepEqual(v.qa('[data-life-group]').map((g2) => g2.dataset.lifeGroup), ['looks', 'prepares', 'quiet', 'alone', 'data'], `${px} px`);
+    assert.ok(v.sw('Life').className.includes('h-6 w-10'));
+    v.root.unmount();
+  }
+  await resize(1024);
+});
+
+test('turning a tablet (900 ↔ 1100 px) keeps typed text, open editors and focus', async () => {
+  try {
+    await resize(900);
+    const v = await mount(stubServer(), { phone: false });
+    const tell = v.q('[data-life-row="tell"] input');
+    type(tell, 'Mum visits Jan 10 to 14');
+    type(v.q('[data-life-row="calendar"] input'), 'webcal://p01-cal');
+    click(v.q('[data-birthday-edit]'));
+    click(v.q('[data-life-row="quiet-hours"] button'));
+    await settle();
+    type(v.q('[data-life-row="birthday_mine"] select'), '5');
+    const from = v.q('[data-life-row="quiet-hours"] input[type=time]');
+    type(from, '21:15');
+    await settle();
+    const order = () => v.qa('[data-life-group]').map((g2) => g2.dataset.lifeGroup);
+    for (const [px, want, held] of [
+      [1100, ['looks', 'quiet', 'prepares', 'alone', 'data'], tell],
+      [900, ['looks', 'prepares', 'quiet', 'alone', 'data'], from],
+    ]) {
+      held.focus();
+      await resize(px);
+      assert.deepEqual(order(), want, `${px} px`);
+      assert.equal(v.q('[data-life-row="tell"] input'), tell, 'the same box, not a new one');
+      assert.equal(tell.value, 'Mum visits Jan 10 to 14');
+      assert.equal(v.q('[data-life-row="calendar"] input').value, 'webcal://p01-cal');
+      assert.equal(v.q('[data-life-row="birthday_mine"] select')?.value, '5', 'the birthday editor stays open on May');
+      assert.equal(v.q('[data-life-row="quiet-hours"] input[type=time]')?.value, '21:15');
+      assert.equal(document.activeElement, held, `${px} px: focus stays where it was`);
+    }
+    v.root.unmount();
+  } finally {
+    await resize(1024);
+  }
+});
+
+test('each group is written once', () => {
+  const src = readFileSync(new URL('../src/components/life/LifeSettings.tsx', import.meta.url), 'utf8');
+  for (const t of ['Where kwant looks', 'What kwant prepares', 'Quiet', 'What kwant may do alone', 'Your data']) assert.equal(src.split(`<Group title="${t}"`).length - 1, 1, t);
+  assert.equal(src.split('<YourData ').length - 1, 2, 'Your data: once with Life on, once with it off');
+});
+
+test('My birthday’s link sits in the text line: the 44 px target is a hit area, not line height', async () => {
+  const v = await mount(stubServer(), { phone: true });
+  const link = v.q('[data-birthday-edit]');
+  const cls = link.className.split(/\s+/);
+  assert.ok(link.hasAttribute('data-compact'), 'the phone 44 px button rule in modern.css leaves it alone');
+  assert.ok(!cls.some((c) => /min-h|inline-flex/.test(c)), 'nothing makes the line taller');
+  // 16 px of text + 16 above + 12 below (the row's own padding, so the next row stays free) = 44.
+  for (const c of ['relative', 'after:absolute', 'after:inset-x-0', 'after:-top-4', 'after:-bottom-3', "after:content-['']"]) assert.ok(cls.includes(c), c);
+  v.root.unmount();
 });
 
 test('after Forget: the off line no longer says anything is kept, and focus lands on the Done line', async () => {
