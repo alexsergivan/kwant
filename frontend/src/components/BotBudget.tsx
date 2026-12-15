@@ -441,7 +441,7 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
             <p className="font-mono text-meta text-zinc-300">{usedLine(b)}</p>
             <p className={`text-meta ${b.state === 'paused' || b.state === 'warn' ? 'text-warn' : 'text-zinc-400'}`}>{stateLine(b)}</p>
             {b.cost_unreported && b.budget_usd > 0 && (
-              <p className="text-meta text-zinc-500">kwant doesn’t know what this bot’s AI costs, so the dollar limit can’t count its use. Set a limit in tokens too.</p>
+              <p className="text-meta text-zinc-500">There’s no price on file for this bot’s AI, so the dollar limit can’t count its use. Set a limit in tokens too.</p>
             )}
           </div>
 
