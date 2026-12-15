@@ -5,11 +5,18 @@
 //! its name as a module, so its tests are `<file>::<test>` and `cargo test <file>` still finds them;
 //! it reaches the shared helpers through `use crate::common;` instead of its own `mod common;`.
 //!
-//! Only files with no process-wide state of their own move while CI runs plain `cargo test`, which
-//! runs every test here in one process: no `set_var`/`remove_var`, no `static`/`OnceLock`, no Xvfb,
-//! no `#[ignore]`, and no script that calls them by `--test <name>`. The shared helpers' own globals
-//! (common's fake claude on PATH, the prompts folder) are set once and already shared by the tests
-//! of one file.
+//! CI runs these with cargo-nextest, each test in its own process. Plain `cargo test` runs every test
+//! here in one process, so a file moves only when that is safe too: no `set_var`/`remove_var`, no
+//! Xvfb, no `#[ignore]`, no script that calls it by `--test <name>`, and no process-wide state in
+//! kwnt that another file here needs set differently. A `static` lock that only the file's own tests
+//! take is fine. The shared helpers' own globals (common's fake claude on PATH, the prompts folder)
+//! are set once and already shared by the tests of one file.
+//!
+//! Two Dev mode files stay out for that last reason:
+//! - `dev_map_quiet_failure_test` runs a real drawing turn, and the two `dev_project_map*` files here
+//!   hold every drawing turn in the process (`draw::hold_turns_for_tests`).
+//! - `dev_backup_test` keeps a backup running in the default space, whose backup state
+//!   `dev_floor_test` reads.
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -18,7 +25,6 @@ mod mock_github;
 
 // Group 1: Dev mode
 mod dev_any_git_test;
-mod dev_backup_test;
 mod dev_card_route_test;
 mod dev_desk_seen_test;
 mod dev_fix_it_any_pr_test;
@@ -30,8 +36,8 @@ mod dev_framework_files_test;
 mod dev_framework_offers_test;
 mod dev_fresh_reviews_test;
 mod dev_line_notes_test;
-mod dev_map_quiet_failure_test;
 mod dev_post_test;
+mod dev_project_map_cards_test;
 mod dev_project_map_test;
 mod dev_stale_guard_test;
 mod dev_team_repos_test;

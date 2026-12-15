@@ -5,7 +5,7 @@
 //! The drawing's turn runs for real, through the fake claude CLI. It's its own binary: the harness
 //! changes PATH, and dev_project_map_test holds every drawing turn.
 
-use crate::common;
+mod common;
 
 use axum::http::StatusCode;
 use common::*;
