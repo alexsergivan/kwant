@@ -814,7 +814,7 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         return r;
     }
     let read_path = upload.clone();
-    let (header, rows, sealed) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
+    let (header, mut rows, sealed) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return read_error(e),
         Err(e) => return internal(e),
@@ -869,6 +869,9 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         counts: header.counts,
     };
     let mut keys = open_sealed(&state, sealed, &header);
+    if state.config.hosted {
+        super::hosted::strip_moved_space(&mut rows, keys.opened.as_mut());
+    }
     let not_written = match state.db.import_moved_space_with_keys(&new, &rows, &plan, keys.opened.as_ref()).await {
         Ok(why) => why,
         Err(MoveInError::NameClash) => return name_clash(&name),

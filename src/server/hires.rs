@@ -312,6 +312,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
     if let Err(e) = super::bot_actions::check_model(&model) {
         return fail(format!("Nothing was proposed. {e}"));
     }
+    if super::hosted::new_bot_locked(state, &model, None, None) {
+        return fail(format!("Nothing was proposed. {} Leave model out.", super::hosted::AI_INCLUDED));
+    }
     let tools = match resolve_tools(state, space, args.get("tools")).await {
         Ok(t) => t,
         Err(e) => return fail(e),
@@ -375,6 +378,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
                 let mmodel = arg(m, "model").unwrap_or("auto").to_string();
                 if let Err(e) = super::bot_actions::check_model(&mmodel) {
                     return fail(format!("Nothing was proposed ({mname}). {e}"));
+                }
+                if super::hosted::new_bot_locked(state, &mmodel, None, None) {
+                    return fail(format!("Nothing was proposed ({mname}). {} Leave model out.", super::hosted::AI_INCLUDED));
                 }
                 let mtools = match resolve_tools(state, space, m.get("tools")).await {
                     Ok(t) => t,
