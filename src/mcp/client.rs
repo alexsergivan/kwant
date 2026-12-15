@@ -884,7 +884,8 @@ impl McpClient {
         if let Transport::Stdio(conn) = &mut self.transport {
             conn.live.store(false, Ordering::SeqCst);
             let transport = conn.current();
-            if let Some(child) = transport.child.lock().await.as_mut() {
+            let mut child = transport.child.lock().await;
+            if let Some(child) = child.as_mut() {
                 let _ = child.start_kill();
             }
         }
