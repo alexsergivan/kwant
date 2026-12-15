@@ -25,6 +25,7 @@ pub mod imports;
 pub mod team_templates;
 pub mod approval_modes;
 pub mod always_allowed;
+pub mod screen_bots;
 pub mod mcp_server_facts;
 pub mod parked;
 pub mod waiting;
@@ -412,6 +413,10 @@ impl Database {
         db.migrate_life_runner().await?;
         // kwant Life switch: the person's birthday on the switch row (add-only)
         db.migrate_life_switch().await?;
+        // screen-control S3a: the bots the person turned screen control on for (add-only, no
+        // foreign key, outside exports). After every step that can rebuild `kwants`, which would
+        // drop its bot-gone trigger
+        db.migrate_screen_bots().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
