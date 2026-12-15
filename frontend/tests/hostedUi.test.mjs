@@ -328,7 +328,7 @@ test('Cloud: the space line counts bots only and the sidebar has no "signed in" 
   assert.equal(spaceSummary(c, true), '7 bots');
   assert.equal(spaceSummaryTitle(c, true), '7 bots');
   assert.equal(spaceSummary(c, false), '7 bots · 1 account');
-  assert.match(readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8'), /\) : !hosted && !\(phone && phoneBody\) && engines\.engines/);
+  assert.match(readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8'), /const accountsLine = [^;]*!hosted && engines\.engines/);
 });
 
 test('Cloud first run shows one row of starters: no composer "Suggested prompts" row while #general is empty (02f)', async () => {

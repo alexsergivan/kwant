@@ -28,7 +28,7 @@ const next = (code: SignInDeadEndCode, name: string, surface: SignInSurface) => 
   if (code === 'cimd_needs_https') return LOCALHOST;
   return surface === 'servers'
     ? `If ${name} gives you an API key, edit this server and add the key under Headers instead.`
-    : `If ${name} gives you an API key, add it under Headers in Settings › Apps & accounts › Advanced › Tool servers.`;
+    : `If ${name} gives you an API key, open it in Plugins & MCPs, then Manage tools, and add the key under Headers.`;
 };
 
 /**

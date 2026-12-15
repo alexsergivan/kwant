@@ -45,6 +45,8 @@ import { readSidebarWidth, saveSidebarWidth, clampSidebarWidth, SIDEBAR_MIN, SID
 import { BudgetMeter, useBudgets } from './BotBudget';
 import { PAUSED_ROW_LINE } from '../botBudget';
 import { PlaceChipRow } from './PlaceChip';
+import { PluginsRow } from './PluginsRow';
+import type { PluginCounts } from '../plugins';
 import { useBrowserWaits } from '../browserOutageStore';
 import { stoppedByOutage } from '../browserOutage';
 
@@ -283,6 +285,10 @@ export interface SidebarProps {
   ideaJarActive?: boolean;
   onOpenIdeaJar?: () => void;
   onDropIdea?: (text: string) => Promise<unknown>;
+  /** plugins-page: the row at the bottom of the space's own sidebar. Without the opener it isn't drawn. */
+  onOpenPlugins?: () => void;
+  pluginsActive?: boolean;
+  pluginCounts?: PluginCounts | null;
   /** Opens Space settings → Accounts from the footer. */
   onOpenAccounts?: () => void;
   /** Opens Accounts at "Sign in with Claude", when Claude being signed out is why nothing runs. */
@@ -447,6 +453,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ideaJarActive = false,
   onOpenIdeaJar,
   onDropIdea,
+  onOpenPlugins,
+  pluginsActive = false,
+  pluginCounts = null,
   onOpenAccounts,
   onSignInClaude,
   enginesRefreshKey = 0,
@@ -472,6 +481,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // away-p1b: the Mac app opens the space menu on desktop too (its "Keep running while this Mac is off" item).
   const macApp = !phone && inDesktopApp();
   const moveServers = useMoveServers(!!space?.moved);
+  // The footer's lines. On a phone's own tab pages (Pinned, More) there is no footer.
+  const footHere = !(phone && phoneBody);
+  const pluginsRow = !phone && !!onOpenPlugins;
+  const placeLine = footHere && !!space?.moved;
+  const accountsLine = footHere && !space?.moved && !hosted && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false);
   /** Phones: the member whose actions sheet is open, and whether "Remove" is waiting for a confirm. */
   const [memberMenu, setMemberMenu] = useState<{ team?: Team; kwant: Kwant; confirmRemove?: boolean } | null>(null);
   // Cancel, Escape or Remove: focus goes back to the member's ✕ (or ⋯ on phones), or to the bot's
@@ -1629,40 +1643,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {nook}
 
-      {/* Footer: what this space's bots run on, from the real checks */}
-      {/* On the phone's Chats tab only while nothing can run, so setup is never hidden there */}
-      {!(phone && phoneBody) && space.moved ? (
-        /* away-p1b: a space moved to the person's server says where it runs instead (Mira's 07) */
-        <div className="px-2 py-2 border-t border-hairline bg-surface-rail/60 flex" data-place-footer>
-          <PlaceLine space={space} servers={moveServers} />
+      {/* Footer, one group under one line: Plugins & MCPs (plugins-page), then what this space's bots run on, from the
+          real checks. The phone has the first in More, and the second on Chats only while nothing can run, so setup is
+          never hidden there. */}
+      {(pluginsRow || placeLine || accountsLine) && (
+        <div className="plg-foot bg-surface-rail/60" data-sidebar-foot>
+          {pluginsRow && <PluginsRow counts={pluginCounts} active={pluginsActive} className={navRow(pluginsActive)} onOpen={onOpenPlugins!} />}
+          {placeLine && (
+            /* away-p1b: a space moved to the person's server says where it runs instead (Mira's 07) */
+            <div className="flex" data-place-footer>
+              <PlaceLine space={space} servers={moveServers} />
+            </div>
+          )}
+          {accountsLine && (
+            <button
+              type="button"
+              onClick={offerClaude ? onSignInClaude : onOpenAccounts}
+              disabled={!onOpenAccounts && !offerClaude}
+              className="plg-acct min-w-0 text-meta text-zinc-400 transition-colors hover:text-zinc-300 disabled:hover:text-zinc-400 motion-reduce:transition-none kw-focus"
+              title={runsOn.length > 1 ? `Runs on ${runsOn.join(', ')}` : undefined}
+              data-accounts-line
+            >
+              <span className="plg-acct-icon" aria-hidden="true">
+                {readyCount === null ? (
+                  <Loader2 size={13} className="text-sky-400 animate-spin motion-reduce:animate-none" />
+                ) : readyCount > 0 ? (
+                  <CheckCircle2 size={13} className="text-ok" />
+                ) : (
+                  <KeyRound size={13} className="text-info" />
+                )}
+              </span>
+              {/* The prompt wraps, so its fix is never cut off */}
+              <span className={readyCount === 0 ? 'text-left' : 'truncate'}>
+                {readyCount === null
+                  ? 'Checking accounts…'
+                  : readyCount === 0
+                    ? 'No account yet · Getting started'
+                    : `${runsOn[0]} · signed in${runsOn.length > 1 ? ` +${runsOn.length - 1}` : ''}`}
+              </span>
+            </button>
+          )}
         </div>
-      ) : !hosted && !(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
-        <div className="p-3 border-t border-hairline bg-surface-rail/60 text-meta text-zinc-400">
-          <button
-            type="button"
-            onClick={offerClaude ? onSignInClaude : onOpenAccounts}
-            disabled={!onOpenAccounts && !offerClaude}
-            className="w-full flex items-center gap-1.5 min-w-0 hover:text-zinc-300 disabled:hover:text-zinc-500 transition-colors"
-            title={runsOn.length > 1 ? `Runs on ${runsOn.join(', ')}` : undefined}
-          >
-            {readyCount === null ? (
-              <Loader2 size={13} className="text-sky-400 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            ) : readyCount > 0 ? (
-              <CheckCircle2 size={13} className="text-ok" aria-hidden="true" />
-            ) : (
-              <KeyRound size={13} className="text-info" aria-hidden="true" />
-            )}
-            {/* The prompt wraps, so its fix is never cut off */}
-            <span className={readyCount === 0 ? 'text-left' : 'truncate'}>
-              {readyCount === null
-                ? 'Checking accounts…'
-                : readyCount === 0
-                  ? 'No account yet · Getting started'
-                  : `${runsOn[0]} · signed in${runsOn.length > 1 ? ` +${runsOn.length - 1}` : ''}`}
-            </span>
-          </button>
-        </div>
-      ) : null}
+      )}
       {memberMenu && (
         <MemberSheet
           team={memberMenu.team}

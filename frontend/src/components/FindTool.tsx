@@ -2,7 +2,7 @@
 // that finds an app wherever it comes from, from the first letter. Typed, it shows ONE list with one row per app
 // (appSearch.mergeRows): each row says where it comes from and how you sign in, its button starts the right flow,
 // and the other ways to add the same app open under it. An empty field keeps Connected and Popular.
-// Used in Add a tool (browseWhenEmpty) and on Apps & accounts. ARIA 1.2 combobox: focus stays in the field, ↑/↓ move
+// Used in Add a tool (browseWhenEmpty) and on Plugins & MCPs. ARIA 1.2 combobox: focus stays in the field, ↑/↓ move
 // one highlight across every option (other ways included when open), Enter runs the highlighted option's button.
 //
 // Text from Composio and the directory is shown as plain text, never as HTML.
@@ -108,7 +108,7 @@ export interface FindToolProps {
   api?: FindToolApi;
   /** Tests and shots: start with this text. */
   initialQuery?: string;
-  /** The field's name for screen readers (Apps & accounts: "Find any app"). */
+  /** The field's name for screen readers (Plugins & MCPs: "Search any app"). */
   label?: string;
   placeholder?: string;
   /** The browse grid. */

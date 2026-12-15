@@ -211,7 +211,7 @@ test('a sign-in Google refuses gets one line, and on the desktop one button that
   const desktop = line({ text: 'Google only allows sign-in in a normal Chrome window.', action: 'Sign in in Chrome' });
   assert.match(desktop, /Google only allows sign-in in a normal Chrome window\./);
   assert.match(desktop, /<button[^>]*>.*Sign in in Chrome<\/button>/);
-  const server = line({ text: "Google doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect Google in Apps &amp; accounts.", action: null });
+  const server = line({ text: "Google doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect Google in Plugins &amp; MCPs.", action: null });
   assert.doesNotMatch(server, /<button/);
   const realFetch = globalThis.fetch;
   try {

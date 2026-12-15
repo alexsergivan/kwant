@@ -27,6 +27,7 @@ import './styles/gettingStarted.css';
 import './styles/dropLayer.css';
 import './styles/statusBar.css';
 import './styles/messages.css';
+import './styles/plugins.css';
 
 watchAppearance();
 registerServiceWorker();

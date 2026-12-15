@@ -1,0 +1,105 @@
+/* plugins-page: the Plugins & MCPs page, its row at the bottom of the sidebar and the line in Settings
+   (components/PluginsPage.tsx, PluginsRow.tsx). Sizes and layout only; colours are Tailwind classes or --kw-* tokens.
+   Every block measures itself (.plg-c), not the window and not the page: a container on the page's body would trap
+   the sheets that some blocks open in place. */
+.plg-c { container: plg / inline-size; }
+
+.plg-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; max-width: 1024px; padding-bottom: 40px; }
+.plg-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.plg-card { border: 1px solid var(--kw-hairline); border-radius: 14px; background: rgb(var(--kw-raised-rgb)); }
+.plg-card.need { border-color: rgb(var(--kw-warn-rgb) / .45); }
+
+.plg-row { position: relative; display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; padding: 14px 16px; outline: none; }
+.plg-row + .plg-row { border-top: 1px solid var(--kw-hairline); }
+.plg-row:first-child { border-radius: 13px 13px 0 0; }
+.plg-row:last-child { border-radius: 0 0 13px 13px; }
+.plg-row:only-child { border-radius: 13px; }
+.plg-row:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: -2px; }
+.plg-mark { display: grid; place-items: center; align-self: start; width: 36px; height: 36px; border-radius: 10px; }
+.plg-main { display: grid; gap: 4px; min-width: 0; }
+.plg-line1 { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.plg-text { margin: 0; line-height: 18px; overflow-wrap: anywhere; }
+.plg-dot { width: 7px; height: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
+.plg-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; line-height: 18px; }
+.plg-checked { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
+.plg-acts { display: flex; align-items: center; gap: 8px; }
+
+.plg-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 12px; border-radius: 9px; white-space: nowrap; }
+.plg-link { position: relative; display: inline-flex; align-items: center; gap: 4px; min-height: 24px; border-radius: 4px; white-space: nowrap; }
+.plg-link.in { min-height: 18px; }
+.plg-check { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; margin-right: 6px; white-space: nowrap; cursor: pointer; }
+.plg-box { display: grid; place-items: center; width: 16px; height: 16px; border: 1.5px solid var(--kw-border-control); border-radius: 5px; }
+.plg-check input:checked + .plg-box { border-color: rgb(var(--kw-sky-600)); background: rgb(var(--kw-sky-600)); }
+.plg-check input:not(:checked) + .plg-box > svg { visibility: hidden; }
+.plg-check input:focus-visible + .plg-box { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
+
+/* Find a tool's field, in this page's size: 44 px, the page's own surface and edge. */
+.plg-find [data-find-input] { height: 44px; border-radius: 12px; border-color: var(--kw-border-control); background-color: rgb(var(--kw-panel-rgb)); }
+.plg-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.plg-tile { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; text-align: left; }
+.plg-own { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 16px; }
+
+.plg-other { display: grid; grid-template-columns: 200px minmax(0, 1fr) auto; align-items: center; column-gap: 16px; min-height: 44px; padding: 6px 0; }
+.plg-skel { height: 12px; border-radius: 6px; background: rgb(var(--kw-accent-soft-rgb)); animation: plg-pulse 1.6s ease-in-out infinite; }
+@keyframes plg-pulse { 50% { opacity: .5; } }
+[data-motion="reduce"] .plg-skel { animation: none; }
+@media (prefers-reduced-motion: reduce) { .plg-skel { animation: none; } }
+
+@container plg (max-width: 820px) {
+  .plg-row { grid-template-columns: 36px minmax(0, 1fr); }
+  .plg-row > .plg-acts { grid-column: 2; flex-wrap: wrap; margin-top: 10px; }
+  .plg-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .plg-other { grid-template-columns: 170px minmax(0, 1fr) auto; }
+}
+@container plg (max-width: 480px) {
+  .plg-row { padding: 14px; }
+  .plg-row > .plg-acts { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; margin-top: 12px; }
+  .plg-row > .plg-acts:has(.plg-check) { margin-top: 4px; }
+  .plg-acts > .plg-check, .plg-acts > .wide, .plg-acts > .plg-btn:only-child, .plg-acts > .plg-check + .plg-btn:last-child { grid-column: 1 / -1; }
+  .plg-btn { min-height: 44px; border-radius: 12px; }
+  .plg-check { min-height: 44px; margin: 0; }
+  .plg-link::after { content: ''; position: absolute; inset: -10px -8px; }
+  .plg-link.in::after { inset: -13px -8px; }
+  .plg-who { row-gap: 6px; margin-top: 2px; }
+  .plg-tiles { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .plg-own { grid-template-columns: 36px minmax(0, 1fr); padding: 14px; }
+  .plg-own > .plg-btn { grid-column: 1 / -1; }
+  .plg-other { grid-template-columns: minmax(0, 1fr) auto; min-height: 56px; padding: 4px 0; }
+  .plg-other > :first-child { padding-top: 8px; }
+  .plg-other > .plg-text { grid-column: 1; grid-row: 2; padding-bottom: 8px; }
+  .plg-other > .plg-link { grid-column: 2; grid-row: 1 / span 2; min-height: 44px; }
+  .plg-other > .plg-link::after { inset: 0 -8px; }
+}
+
+.plg-head .plg-btn { min-height: 36px; }
+@media (max-width: 767px) {
+  .plg-sec { gap: 10px; }
+  .plg-head .plg-btn { min-height: 44px; border-radius: 12px; }
+  .plg-head .plg-refresh { width: 44px; padding: 0; }
+}
+
+/* Settings: the one line that opens the page. */
+.plg-settings { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 10px 14px; text-align: left; }
+
+/* The bottom of the sidebar: one group, one hairline, icons in one column. */
+.plg-foot { container: plgfoot / inline-size; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 8px; border-top: 1px solid var(--kw-hairline); }
+.plg-foot-row { min-height: 36px; }
+.plg-foot-n { flex: none; margin-left: auto; white-space: nowrap; }
+.plg-foot-short { display: none; }
+@container plgfoot (max-width: 238px) {
+  .plg-foot-long { display: none; }
+  .plg-foot-short { display: inline-flex; align-items: center; gap: 4px; }
+}
+.plg-acct { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 28px; padding: 4px 10px; border-radius: 8px; text-align: left; }
+.plg-acct-icon { display: inline-flex; flex: none; justify-content: center; width: 15px; }
+
+/* Short windows: Pip's idle card is one line, so the list keeps the room the new row takes. */
+@media (max-height: 760px) {
+  [data-pip-nook="idle"] { padding-top: 4px; padding-bottom: 6px; }
+  [data-pip-nook="idle"] [data-pip-card] { min-height: 40px; }
+  [data-pip-nook="idle"] .kw-avatar { width: 26px !important; height: 26px !important; }
+  [data-pip-nook="idle"] [data-pip-status] { display: none; }
+  .plg-foot { gap: 0; padding: 5px 8px; }
+  .plg-foot-row { min-height: 32px; }
+  .plg-acct { min-height: 24px; padding-block: 2px; }
+}

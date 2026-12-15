@@ -691,8 +691,8 @@ mod tests {
             ("How can I make a team?", "feature-team-make", &["Team chats", "New team"]),
             ("create a new bot", "feature-bot-make", &["Direct chats", "New bot"]),
             ("How do I schedule a routine every morning?", "feature-routine-make", &["Settings", "This space", "Routines", "New routine"]),
-            ("connect Telegram", "feature-telegram-pair", &["Settings", "This space", "Apps & accounts", "Advanced", "Telegram"]),
-            ("How do I add an MCP server?", "feature-mcp-add", &["Settings", "This space", "Apps & accounts", "Advanced"]),
+            ("connect Telegram", "feature-telegram-pair", &["Plugins & MCPs", "Chat from your phone"]),
+            ("How do I add an MCP server?", "feature-mcp-add", &["Plugins & MCPs", "Your own MCP server", "Add server"]),
             ("Where do I set the daily spending stop?", "feature-spend-stop", &["Settings", "All spaces", "Usage"]),
             ("how do I install kwant on my iPhone", "feature-phone-install", &["Settings", "All spaces", "General", "Use kwant on your phone"]),
             ("Can kwant run a Secret Santa?", "feature-kit-santa", &[]),
@@ -794,7 +794,7 @@ mod tests {
         let misses: Vec<String> = lines.iter().filter(|l| !l.right).map(|l| format!("{}\t{}\t-> {} (want {})", l.group, l.question, l.got, l.expected)).collect();
         let report = misses.join("\n");
         let (chips, n) = eval::tally(&lines, "chips");
-        assert_eq!((chips, n), (39, 39), "suggested questions:\n{report}");
+        assert_eq!((chips, n), (42, 42), "suggested questions:\n{report}");
         let (everyday, n) = eval::tally(&lines, "everyday");
         assert!(n == 50 && everyday >= 45, "everyday {everyday}/{n}:\n{report}");
         let (lacks, n) = eval::tally(&lines, "not-in-kwant");

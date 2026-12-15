@@ -1,14 +1,13 @@
-// Settings › Apps & accounts (0.9.5, Mira's audit #3): one page for what bots reach outside kwant
-// (apps through Composio, tool servers) and which AI they think with. Connecting an app is a
-// three-step sheet; picking bots in step 3 turns the Composio server on for exactly those bots,
+// Connecting apps (Plugins & MCPs) and the AI accounts bots think with (Settings › Apps & accounts).
+// Connecting an app is a three-step sheet; picking bots in step 3 turns the Composio server on for exactly those bots,
 // with the same calls the Tools page and the bot editor use (PUT /api/mcp/servers/:id and
-// PUT /api/kwants/:id/mcp-servers). Pure helpers here; the page is components/AppsAccounts.tsx.
+// PUT /api/kwants/:id/mcp-servers). Pure helpers here; the sheet is in components/AppsAccounts.tsx.
 
 import type { Connection } from './connections';
 import { personFetch } from './auth';
 import { formToPayload, serverToForm, type McpServer } from './mcp';
 
-/** Where Apps & accounts opens: at the top, at AI accounts, or with Advanced open. */
+/** Where Apps & accounts opens: at the top, or at AI accounts. */
 export type { AppsSection } from './nav';
 
 export interface AppTile {
@@ -202,14 +201,4 @@ export async function setServerEnabled(serverId: string, enabled: boolean, f: Fe
 /** Removes a tool server (Composio's included): every bot loses it. */
 export async function removeServer(serverId: string, f: Fetch = (u, i) => personFetch(u, i)): Promise<void> {
   await json(f, `/api/mcp/servers/${encodeURIComponent(serverId)}`, { method: 'DELETE' });
-}
-
-/** What the page's header says: things that need the person, and what's connected. */
-export function pageCounts(connections: Connection[]): string {
-  const apps = connections.filter((c) => c.kind === 'mcp' && c.status === 'connected').length;
-  const accounts = connections.filter((c) => c.kind === 'account' && c.status === 'connected').length;
-  const needs = connections.filter((c) => (c.kind === 'account' ? accountNeedsYou(c) : BAD.has(c.status))).length;
-  const parts = [`${accounts} AI ${accounts === 1 ? 'account' : 'accounts'} ready`, `${apps} tool ${apps === 1 ? 'server' : 'servers'} on`];
-  if (needs) parts.push(`${needs} ${needs === 1 ? 'needs' : 'need'} you`);
-  return parts.join(' · ');
 }

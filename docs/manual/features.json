@@ -356,14 +356,13 @@
     "id": "mcp-add",
     "kind": "setting",
     "title": "Add an MCP tool server",
-    "summary": "Open Settings › This space › Apps & accounts › Advanced to add an MCP server and choose which bots see its tools. Secrets stay masked, and risky tool calls ask you first.",
+    "summary": "Open Plugins & MCPs at the bottom of the space's sidebar and press Add server under Your own MCP server. Then choose which bots see its tools. Secrets stay masked, and risky tool calls ask you first.",
     "path": [
-      "Settings",
-      "This space",
-      "Apps & accounts",
-      "Advanced"
+      "Plugins & MCPs",
+      "Your own MCP server",
+      "Add server"
     ],
-    "screen_id": "settings/apps",
+    "screen_id": "plugins",
     "url": "https://kwant.si/docs/mcp#add",
     "keywords": [
       "mcp",
@@ -377,15 +376,12 @@
     "id": "telegram-pair",
     "kind": "setting",
     "title": "Connect Telegram",
-    "summary": "Set it up in Settings › This space › Apps & accounts › Advanced › Telegram: make your own Telegram bot, paste its token, then pair your Telegram account. Bots' replies, questions and approvals then reach your phone.",
+    "summary": "Open Plugins & MCPs at the bottom of the space's sidebar and find Chat from your phone: make your own Telegram bot, paste its token, then pair your Telegram account. Bots' replies, questions and approvals then reach your phone.",
     "path": [
-      "Settings",
-      "This space",
-      "Apps & accounts",
-      "Advanced",
-      "Telegram"
+      "Plugins & MCPs",
+      "Chat from your phone"
     ],
-    "screen_id": "settings/apps",
+    "screen_id": "plugins",
     "url": "https://kwant.si/docs/telegram#set-up",
     "keywords": [
       "telegram",
@@ -1136,14 +1132,12 @@
     "id": "apps-connect",
     "kind": "setting",
     "title": "Connect an app: Gmail, Slack and more",
-    "summary": "Open Settings › This space › Apps & accounts. Under Apps, press Connect on Gmail (read mail, write drafts), Google Calendar, Slack, Notion, Shopify or GitHub, or Find any app under Another app. Then choose which bots use it.",
+    "summary": "Open Plugins & MCPs at the bottom of the space's sidebar (on a phone: More). Under Add an app, press Gmail, Google Calendar, Slack, Notion, Shopify or GitHub, or search any app. Then choose which bots use it.",
     "path": [
-      "Settings",
-      "This space",
-      "Apps & accounts",
-      "Apps"
+      "Plugins & MCPs",
+      "Add an app"
     ],
-    "screen_id": "settings/apps",
+    "screen_id": "plugins",
     "url": "https://kwant.si/docs/mcp#composio",
     "keywords": [
       "connect an app",

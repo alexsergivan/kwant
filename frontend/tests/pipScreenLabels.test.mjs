@@ -28,7 +28,7 @@ const space = { id: 'spc_default', name: 'Default', icon: '💼', color: '#f59e0
   created_at: '', general_channel_id: null, counts: { bots: 0, ready_accounts: 0, unread: 0 } };
 const props = (over) => ({
   space, spaces: [space], scope: 'space', onScope: noop, tab: 'general', onTab: noop, onClose: noop,
-  connections: () => null, appSettings: () => null, onOpenArchived: noop, kwants: [], channels: [], teams: [],
+  onOpenPlugins: noop, pluginCounts: null, appSettings: () => null, onOpenArchived: noop, kwants: [], channels: [], teams: [],
   onSpaceSaved: noop, onArchived: noop, onNewBot: noop, onEditBot: noop, onOpenSkills: noop, onNewTeam: noop, onManageTeam: noop, onOpenTools: noop,
   ...over,
 });

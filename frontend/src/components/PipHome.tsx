@@ -297,6 +297,7 @@ export function PipNook(props: PipHomeProps) {
       <PipPeek {...props} phone={false} />
       {menu === 'nook' && <PipMenu phone={false} onOpenChat={onOpenChat} onClose={() => setUi({ menu: null })} className="absolute bottom-[calc(100%+0px)] left-3" />}
       <div
+        data-pip-card
         className={`flex min-h-[56px] items-center gap-2.5 rounded-[14px] border pl-2.5 pr-1.5 transition-colors duration-[160ms] ease-[var(--kw-ease)] motion-reduce:transition-none ${
           on ? 'bg-sky-950 border-sky-700' : NOOK_TONE[state]
         }`}
@@ -313,7 +314,7 @@ export function PipNook(props: PipHomeProps) {
           <PipFace guide={guide} state={state} size={36} />
           <span className="min-w-0">
             <span className="block text-ui font-semibold leading-5 text-zinc-100">{name}</span>
-            <span className={`block truncate text-meta leading-4 ${LABEL_TONE[state]}`}>{pipLabel(state, progress)}</span>
+            <span data-pip-status className={`block truncate text-meta leading-4 ${LABEL_TONE[state]}`}>{pipLabel(state, progress)}</span>
           </span>
         </button>
         <button
