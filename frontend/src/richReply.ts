@@ -138,7 +138,11 @@ function mermaidConfig(theme: Theme): Record<string, unknown> {
     fontFamily: DIAGRAM_FONT,
     htmlLabels: false,
     flowchart: { htmlLabels: false },
-    sequence: { actorFontFamily: DIAGRAM_FONT, noteFontFamily: DIAGRAM_FONT, messageFontFamily: DIAGRAM_FONT },
+    // Mermaid's sequence text ignores themeVariables.fontSize (its own 14/16/14 px), so pin it to the flowchart's 13 px.
+    sequence: {
+      actorFontFamily: DIAGRAM_FONT, noteFontFamily: DIAGRAM_FONT, messageFontFamily: DIAGRAM_FONT,
+      actorFontSize: 13, messageFontSize: 13, noteFontSize: 13,
+    },
     suppressErrorRendering: true,
   };
 }

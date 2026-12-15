@@ -162,6 +162,25 @@ test('while the reply streams, a ```mermaid block stays the plain code block and
   }
 });
 
+test('a finished sequence diagram uses 13 px text, matching the flowchart (actor, message and note)', async () => {
+  calls.init.length = 0;
+  calls.render.length = 0;
+  const src = 'sequenceDiagram\n  Iris->>Rigel: QA please';
+  const { el, done } = draw(h(MarkdownRenderer, { content: reply(src) }));
+  try {
+    await settle();
+    assert.deepEqual(calls.render, [src], 'the sequence diagram was drawn');
+    const cfg = calls.init.at(-1);
+    assert.equal(cfg.themeVariables.fontSize, '13px', "the flowchart's 13 px");
+    assert.equal(cfg.sequence.actorFontSize, 13, 'actor names');
+    assert.equal(cfg.sequence.messageFontSize, 13, 'messages');
+    assert.equal(cfg.sequence.noteFontSize, 13, 'notes');
+    assert.ok(el.querySelector('img'), 'drawn as a diagram');
+  } finally {
+    done();
+  }
+});
+
 test('inline $..$ and display $$..$$ math render with KaTeX in a finished reply', async () => {
   const md = 'The area is $\\pi r^2$ for a circle.\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n\nDone.';
   const { el, done } = draw(h(MarkdownRenderer, { content: md }));
