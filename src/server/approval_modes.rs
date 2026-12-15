@@ -193,23 +193,24 @@ pub async fn list(State(state): State<AppState>, Scope(space): Scope, Query(q): 
         Ok(r) => r,
         Err(_) => return internal(),
     };
-    let out: Vec<Value> = rows
-        .into_iter()
-        .map(|a| {
-            let details = serde_json::from_str(&a.parameters).unwrap_or(Value::Null);
-            json!({
-                "id": a.id,
-                "turn_id": a.turn_id,
-                "kwant_id": a.kwant_id,
-                "tool_name": a.tool_name,
-                "status": a.status,
-                "answered_via": a.answered_via,
-                "created_at": a.created_at,
-                "details": super::away::masked_details(details),
-                "link": approval_link(a.resume.as_deref()),
-            })
-        })
-        .collect();
+    let mut out: Vec<Value> = Vec::with_capacity(rows.len());
+    for a in rows {
+        let mut details = serde_json::from_str(&a.parameters).unwrap_or(Value::Null);
+        if a.status == "pending" {
+            super::screen_tools::show_typed(&state, &a.id, &mut details).await;
+        }
+        out.push(json!({
+            "id": a.id,
+            "turn_id": a.turn_id,
+            "kwant_id": a.kwant_id,
+            "tool_name": a.tool_name,
+            "status": a.status,
+            "answered_via": a.answered_via,
+            "created_at": a.created_at,
+            "details": super::away::masked_details(details),
+            "link": approval_link(a.resume.as_deref()),
+        }));
+    }
     Json(out).into_response()
 }
 

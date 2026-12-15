@@ -9,6 +9,7 @@
 //! never leave this module.
 
 use super::events::{RuntimeEvent, TurnTag};
+use crate::mcp::screen_floor::hide_typed;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -496,14 +497,15 @@ impl ActivityLog {
     }
 
     /// Masks secrets in a driver event before it is broadcast: thinking text, a tool call's
-    /// arguments and a finished tool's result (every string in them). Reply text passes as is.
+    /// arguments and a finished tool's result (every string in them). What a bot types or presses on
+    /// the screen isn't sent at all ([`hide_typed`]). Reply text passes as is.
     /// A failed tool's `error` is then cut to [`LIVE_ERROR_MAX`], and a tool's `content` (the API
     /// driver's) to [`crate::mcp::RECORD_RESULT_MAX_CHARS`]: drivers send both whole.
     pub fn redact_event(&self, event: &RuntimeEvent) -> RuntimeEvent {
         match event {
             RuntimeEvent::ThinkingDelta(text) => RuntimeEvent::ThinkingDelta(self.redact(text)),
             RuntimeEvent::ToolCallPending { id, name, args } => {
-                RuntimeEvent::ToolCallPending { id: id.clone(), name: name.clone(), args: self.redact_value(args) }
+                RuntimeEvent::ToolCallPending { id: id.clone(), name: name.clone(), args: self.redact_value(&hide_typed(name, args)) }
             }
             RuntimeEvent::ToolCallCompleted { id, result } => {
                 let mut result = self.redact_value(result);
@@ -1727,6 +1729,31 @@ mod tests {
         let t = summarize("mcp__kwnt_screen__type_text", &json!({"text": "hunter2", "pid": 1}));
         assert_eq!(t, ("Typing".to_string(), None));
         assert_eq!(summarize("mcp__kwnt_screen__launch_app", &json!({"name": "Notes"})).0, "Opening Notes");
+    }
+
+    #[test]
+    fn a_screen_steps_event_never_says_what_is_typed() {
+        let secret = "marker-hunter2";
+        for (name, args) in [
+            ("mcp__kwnt_screen__type_text", json!({"pid": 7, "text": secret})),
+            ("mcp__kwnt_screen__set_value", json!({"pid": 7, "value": secret})),
+            ("mcp__kwnt_screen__press_key", json!({"pid": 7, "key": secret})),
+            ("mcp__kwnt_screen__hotkey", json!({"pid": 7, "keys": ["cmd", secret]})),
+            ("mcp__kwnt_screen__type_text", json!(format!("{{\"text\":\"{secret}"))),
+            ("use_tool", json!({"tool_name": "kwnt__kwnt_screen-type_text", "tool_input": {"text": secret}})),
+        ] {
+            let mut log = ActivityLog::default();
+            let event = pending("1", name, args);
+            let scoped = RuntimeEvent::Scoped { tag: TurnTag::default(), event: Box::new(event.clone()) };
+            for e in [event, scoped] {
+                let (held, _, out) = log.relay(&e);
+                let wire = serde_json::to_string(&(held, out)).unwrap();
+                assert!(wire.contains("ToolCallPending") && !wire.contains(secret), "{name}: {wire}");
+            }
+            for kept in [log.to_json(), log.to_view_json()] {
+                assert!(!kept.to_string().contains(secret), "{name}: {kept}");
+            }
+        }
     }
 
     #[test]
