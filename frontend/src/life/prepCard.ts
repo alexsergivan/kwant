@@ -141,14 +141,24 @@ export class LifeError extends Error {
   }
 }
 
-async function call(method: string, url: string, body?: unknown): Promise<PrepCard | null> {
+/** Browsers refuse a keepalive request whose body is over 64 KB; stay well under it. */
+const KEEPALIVE_MAX = 60_000;
+
+export interface CallOptions {
+  /** The page is hiding or closing: let the request outlive it (a held action sent on pagehide). */
+  keepalive?: boolean;
+}
+
+async function call(method: string, url: string, body?: unknown, opts: CallOptions = {}): Promise<PrepCard | null> {
   let res: Response;
   try {
+    const json = body === undefined ? undefined : JSON.stringify(body);
     res = await personFetch(url, {
       method,
       cache: 'no-store',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: json === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: json,
+      ...(opts.keepalive && (json?.length ?? 0) < KEEPALIVE_MAX ? { keepalive: true } : {}),
     });
   } catch (e) {
     if (e instanceof PersonCancelledError) throw new LifeError(401, e.message);
@@ -170,9 +180,10 @@ const idOk = (id: string) => {
 };
 
 export const lifeApi = {
-  accept: (id: string, version: number, leftOut: string[]) => call('POST', `/api/life/moments/${idOk(id)}/accept`, { version, left_out: leftOut }),
+  accept: (id: string, version: number, leftOut: string[], opts?: CallOptions) =>
+    call('POST', `/api/life/moments/${idOk(id)}/accept`, { version, left_out: leftOut }, opts),
   change: (id: string, text: string) => call('POST', `/api/life/moments/${idOk(id)}/change`, { text }),
-  notNow: (id: string, until: NotNowUntil) => call('POST', `/api/life/moments/${idOk(id)}/not-now`, { until }),
+  notNow: (id: string, until: NotNowUntil, opts?: CallOptions) => call('POST', `/api/life/moments/${idOk(id)}/not-now`, { until }, opts),
   fact: (id: string, key: string, value: string) => call('PATCH', `/api/life/moments/${idOk(id)}/facts`, { key, value }),
   done: (id: string) => call('POST', `/api/life/moments/${idOk(id)}/done`, {}),
   undo: (receiptId: string) => call('POST', `/api/life/receipts/${idOk(receiptId)}/undo`, {}),

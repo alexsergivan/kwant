@@ -214,8 +214,8 @@ const Progress: React.FC<{ done: number; total: number; label: string }> = ({ do
   );
 };
 
-/** Undo with the 10 s ring; under reduced motion the seconds show as text instead. */
-const UndoButton: React.FC<{ until: number; onUndo: () => void; sending?: boolean; label?: string; btnRef?: React.Ref<HTMLButtonElement> }> = ({ until, onUndo, sending, label = 'Undo', btnRef }) => {
+/** Undo with a ring over the hold's own window (`total`, ms); under reduced motion the seconds show as text instead. */
+const UndoButton: React.FC<{ until: number; total: number; onUndo: () => void; sending?: boolean; label?: string; btnRef?: React.Ref<HTMLButtonElement> }> = ({ until, total, onUndo, sending, label = 'Undo', btnRef }) => {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 250);
@@ -223,7 +223,7 @@ const UndoButton: React.FC<{ until: number; onUndo: () => void; sending?: boolea
   }, []);
   const left = Math.max(0, until - now);
   const secs = Math.ceil(left / 1000);
-  const pct = Math.round((left / UNDO_MS) * 100);
+  const pct = total > 0 ? Math.round(Math.min(1, left / total) * 100) : 0;
   const still = reduceMotion();
   return (
     // While the held action is being sent the button stays (aria-disabled, so keyboard focus stays on it) but does nothing.
@@ -394,13 +394,19 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     keepFocus(() => artRef.current?.querySelector<HTMLElement>('.kw-button-primary'));
   };
 
-  // The Undo time ran out (or the card left the page): send the held action. The card stays folded until the
-  // server answers, then shows the server's card; Not now then tells Today the card is gone.
+  // The Undo time ran out, the card left the page, or the page is hiding or closing: send the held action, once.
+  // The card stays folded until the server answers, then shows the server's card; Not now then tells Today the card
+  // is gone. `sent` remembers the one hold already sent, so the timer, the unmount and a page-hide flush never send
+  // the same hold twice, even when two of them fire before React re-renders.
+  const sent = useRef<Hold | null>(null);
   const sendHold = useCallback(
-    (h: Hold) => {
+    (h: Hold, keepalive = false) => {
+      if (sent.current === h) return;
+      sent.current = h;
       setSending(true);
       setError('');
-      const req = h.kind === 'accept' ? lifeApi.accept(card.moment_id, card.version, h.out) : lifeApi.notNow(card.moment_id, h.until);
+      const opts = keepalive ? { keepalive: true } : undefined;
+      const req = h.kind === 'accept' ? lifeApi.accept(card.moment_id, card.version, h.out, opts) : lifeApi.notNow(card.moment_id, h.until, opts);
       req
         .then((next) => {
           if (next) {
@@ -436,6 +442,24 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     },
     [],
   );
+  // A phone closes the tab, switches app or locks without unmounting React: inside the Undo, the card has already
+  // said "On it", so send the held action now with a keepalive request that outlives the page. Coming back sends
+  // nothing more; the card shows the server's answer the normal way.
+  useEffect(() => {
+    const flush = () => {
+      const { hold: h, sending: s, sendHold: send } = holdRef.current;
+      if (h && !s) send(h, true);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const undoAll = (list: PrepReceipt[] | undefined) =>
     run(async () => {
@@ -487,7 +511,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
 
   const short = card.title.replace(/ is ready$/, '');
   if (hold) {
-    const undo = <UndoButton btnRef={undoRef} until={hold.at} sending={sending} onUndo={undoHold} />;
+    const undo = <UndoButton btnRef={undoRef} until={hold.at} total={undoMs} sending={sending} onUndo={undoHold} />;
     if (hold.kind === 'accept') return folded(Check, 'ok', `On it. ${short}`, acceptedCounts(card.after_yes), undo, 'accepted');
     const never = hold.until === 'never_kind';
     const word = KIND_WORD[card.kind].toLowerCase();
