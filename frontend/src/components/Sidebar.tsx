@@ -18,6 +18,7 @@ import { teamNamed } from '../botHome';
 import { SpaceSwitcher, SpaceTile } from './Spaces';
 import { PlaceLine, useMoveServers } from './SpaceMoveBits';
 import { inDesktopApp } from '../externalLinks';
+import { useHosted } from '../hosted';
 import { isMac } from './LayaStatus';
 import { ApprovalsOffBadge } from './ApprovalsSetting';
 import { approvalsOff } from '../approvalMode';
@@ -463,6 +464,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Nothing can run and Claude only needs signing in: the footer goes straight to that.
   const offerClaude = readyCount === 0 && !!onSignInClaude && claudeNeedsSignIn(engines.engines);
   const canRun = canRunNow(engines.engines);
+  // H2: on kwant Cloud there are no AI accounts, so no "signed in" footer.
+  const { hosted } = useHosted();
   const [collapsedTeams, setCollapsedTeams] = useState<Set<string>>(new Set());
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -1633,7 +1636,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="px-2 py-2 border-t border-hairline bg-surface-rail/60 flex" data-place-footer>
           <PlaceLine space={space} servers={moveServers} />
         </div>
-      ) : !(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
+      ) : !hosted && !(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
         <div className="p-3 border-t border-hairline bg-surface-rail/60 text-meta text-zinc-400">
           <button
             type="button"

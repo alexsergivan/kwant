@@ -693,6 +693,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
               </>
               )}
 
+              {/* H2: tuning for small local models; kwant Cloud picks the model, so not on Cloud. */}
+              {!hosted && (
               <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-prompt-mode>
                 <div className="flex items-start gap-3">
                   <div className="flex-1 min-w-0">
@@ -731,6 +733,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   </p>
                 )}
               </div>
+              )}
 
               {isEdit && kwantId && (
                 <BotApprovalsSetting

@@ -239,6 +239,7 @@ test('Cloud: a bot’s Engine is read-only "kwant AI" with a muted Automatic; no
   assert.equal(q('select[id$="-engine"]', document.body), null, 'no engine picker');
   assert.equal(q('#agent-profile', document.body), null, 'no account picker');
   assert.ok(!/next account when this one runs out/.test(document.body.textContent), 'no failover');
+  assert.equal(q('[data-prompt-mode]', document.body), null, 'no short-prompt tuning for local models');
   assert.ok(![...document.body.querySelectorAll('[role="tab"], button')].some((b) => b.textContent.trim() === 'Usage'), 'no per-bot caps tab on Cloud (AI5 adds the read-only line)');
   void host;
 });
@@ -279,6 +280,7 @@ test('own kwant: the bot form still has its engine picker', async () => {
   await mount(editBot());
   assert.equal(q('[data-kwant-ai-engine]', document.body), null);
   assert.ok(q('select[id$="-engine"]', document.body), 'engine picker');
+  assert.ok(q('[data-prompt-mode]', document.body), 'short prompt');
 });
 
 // ---------------------------------------------------------------------------------------------------- first run
@@ -316,4 +318,13 @@ test('Cloud hides the composer model chip, the move-to-server menu item and the 
   assert.match(read('components/Spaces.tsx'), /const canMove = !hosted && /);
   assert.match(read('components/RoutinesPanel.tsx'), /const tipId = !hosted && /);
   assert.match(read('components/SpaceSettings.tsx'), /!hosted && <LocalDictationSetting|\{!hosted && \(\s*<LocalDictationSetting/);
+});
+
+test('Cloud: the space line counts bots only and the sidebar has no "signed in" footer', async () => {
+  const { spaceSummary, spaceSummaryTitle } = await loadBundled(`export { spaceSummary, spaceSummaryTitle } from './src/spaces';`);
+  const c = { bots: 7, ready_accounts: 1 };
+  assert.equal(spaceSummary(c, true), '7 bots');
+  assert.equal(spaceSummaryTitle(c, true), '7 bots');
+  assert.equal(spaceSummary(c, false), '7 bots · 1 account');
+  assert.match(readFileSync(new URL('../src/components/Sidebar.tsx', import.meta.url), 'utf8'), /\) : !hosted && !\(phone && phoneBody\) && engines\.engines/);
 });

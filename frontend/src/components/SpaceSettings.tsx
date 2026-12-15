@@ -71,7 +71,7 @@ export const APP_PAGES: Array<{ id: AppSettingsPage; label: string; icon: React.
 /** kwant Cloud (H2, M0c note 12): the Usage page is "kwant AI"; your own kwant keeps every page as it is. */
 export function appPagesFor(hosted: boolean): typeof APP_PAGES {
   if (!hosted) return APP_PAGES;
-  return APP_PAGES.map((x) => (x.id === 'usage' ? { ...x, label: KWANT_AI_LABEL, icon: <Sparkles size={15} /> } : x));
+  return APP_PAGES.map((x) => (x.id === 'usage' ? { ...x, label: KWANT_AI_LABEL } : x));
 }
 
 const TABS: Array<{ id: SpaceSettingsTab; label: string; icon: React.ReactNode }> = [
