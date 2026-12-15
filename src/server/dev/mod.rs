@@ -27,6 +27,7 @@ pub mod poller;
 pub mod recipient;
 pub mod post;
 pub mod prepush;
+pub mod connected_push;
 pub mod repo;
 pub mod review;
 pub mod risk;

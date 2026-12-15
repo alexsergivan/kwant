@@ -113,6 +113,11 @@ pub struct BotSpec {
     /// import with a plain reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_mode: Option<String>,
+    /// `"off"` or `"on"` (memory-off-per-bot, #2055). Exported only for a bot with notes off, so
+    /// an on bot's bundle is unchanged; missing imports as on, anything else stops the import
+    /// with a plain reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mode: Option<String>,
     #[serde(default)]
     pub avatar_hint: Option<String>,
     #[serde(default)]
@@ -640,6 +645,11 @@ pub fn normalize(mut bundle: Bundle, existing: &[String]) -> Checked {
         }
         if let Some(mode) = bot.prompt_mode.as_deref() {
             if let Err(why) = crate::db::models::PromptMode::parse(mode) {
+                problems.push(Notice::new(who, format!("{}'s {why}; it says \"{}\".", bot.name, cut(mode, 40))));
+            }
+        }
+        if let Some(mode) = bot.memory_mode.as_deref() {
+            if let Err(why) = crate::db::models::MemoryMode::parse(mode) {
                 problems.push(Notice::new(who, format!("{}'s {why}; it says \"{}\".", bot.name, cut(mode, 40))));
             }
         }

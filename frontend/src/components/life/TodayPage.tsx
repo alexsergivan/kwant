@@ -270,8 +270,9 @@ function Greeting({ today, phone, ready }: { today: LifeToday; phone: boolean; r
         </h2>
         <p className="mt-1 flex flex-wrap items-baseline gap-x-1.5 text-ui text-muted" data-date-line>
           <span className="whitespace-nowrap">{dateLine(today.now, today.tz)}</span>{' '}
-          <span aria-hidden>|</span>{' '}
+          {/* The bar rides with the count, so on a phone it leads line 2 instead of dangling at the end of line 1. */}
           <span className="whitespace-nowrap">
+            <span aria-hidden>|</span>{' '}
             <strong className="font-semibold text-ink">{r.bold}</strong>
             {r.rest}
           </span>
@@ -290,7 +291,7 @@ function Greeting({ today, phone, ready }: { today: LifeToday; phone: boolean; r
 /** Map links come from the server; only https ones become links (never javascript: or other schemes). */
 const safeHref = (u: string | undefined) => (u && /^https:\/\//i.test(u) ? u : undefined);
 
-const FIND_LINK = 'kw-focus inline-flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-full bg-surface-raised px-3 font-semibold text-ink underline ring-1 ring-hairline';
+const FIND_LINK = 'kw-focus inline-flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-full bg-surface-raised px-3 font-semibold text-ink no-underline ring-1 ring-hairline';
 
 function LiveStrip({ item, now, tz, phone, onRunningLate }: { item: LiveItem; now: string; tz: string; phone: boolean; onRunningLate: () => void }) {
   const mins = minutesToLeave(now, tz, item.leave_by);
