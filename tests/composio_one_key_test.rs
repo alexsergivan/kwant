@@ -1097,3 +1097,58 @@ async fn before_setup_an_app_beyond_the_popular_list_is_found_on_its_page() {
     assert_eq!(v["apps"], json!([]), "{v}");
     assert_eq!(v["hint"], "“Eleven Labs” isn't one of Composio's top apps, and kwant couldn't reach Composio to check the rest. Try again in a minute, or ask a bot to connect it.");
 }
+
+async fn stored(app: &Router) -> Value {
+    let (s, v) = call(app, "GET", "/api/connections?stored=1", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v
+}
+
+/// The sidebar's "Plugins & MCPs" row asks for `stored=1` on every page: it must never reach
+/// Composio, and it still knows the apps after a restart.
+#[tokio::test]
+async fn the_stored_list_never_asks_composio_and_remembers_the_apps() {
+    let (env, fake) = env_with_fake().await;
+    let (s, v) = call(&env.app, "POST", "/api/connections/composio", Some(json!({"api_key": "ak_good", "enabled": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    calls(&fake);
+
+    // Never asked yet: no call, and the entry says it doesn't know.
+    let v = stored(&env.app).await;
+    assert!(calls(&fake).is_empty(), "the stored list called Composio");
+    assert_eq!(v["catalog"][0]["added"], true);
+    assert_eq!(v["catalog"][0]["apps_known"], false, "{v}");
+    assert_eq!(v["catalog"][0]["apps_connected"], json!([]));
+
+    // Only what the row counts: no login store, no account check.
+    assert!(v.get("vault").is_none(), "{v}");
+    assert!(v["connections"].as_array().unwrap().iter().all(|c| c["kind"] == "mcp"), "{v}");
+    assert!(!v.to_string().contains("ak_good"), "{v}");
+
+    // The page asks Composio once; the stored list then has its answer.
+    let entry = composio_entry(&env).await;
+    assert_eq!(entry["apps_known"], true, "{entry}");
+    assert_eq!(calls(&fake).len(), 1);
+    let apps = json!([{"slug": "gmail", "name": "Gmail"}, {"slug": "notion", "name": "Notion"}]);
+    assert_eq!(stored(&env.app).await["catalog"][0]["apps_connected"], apps);
+
+    // A restart: a new Composio client has an empty cache, the database stays.
+    let mut state = env.state.clone();
+    state.composio_api = Arc::new(ComposioApi::new("http://127.0.0.1:9"));
+    let restarted = kwnt::server::create_router(state);
+    let v = stored(&restarted).await;
+    assert_eq!((v["catalog"][0]["apps_known"].clone(), v["catalog"][0]["apps_connected"].clone()), (json!(true), apps), "{v}");
+
+    // A new key may belong to someone else's apps: the old list is forgotten.
+    let (s, v) = call(&env.app, "PUT", "/api/connections/composio/key", Some(json!({"api_key": "ak_good2"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    calls(&fake);
+    assert_eq!(stored(&env.app).await["catalog"][0]["apps_known"], false);
+    assert!(calls(&fake).is_empty(), "the stored list called Composio");
+}
+
+#[tokio::test]
+async fn the_stored_list_is_person_only() {
+    let (env, _) = env_with_fake().await;
+    assert_eq!(call_remote(&env.app, "GET", "/api/connections?stored=1").await, StatusCode::UNAUTHORIZED);
+}
