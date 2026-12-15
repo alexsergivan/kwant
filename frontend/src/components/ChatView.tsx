@@ -1224,7 +1224,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const keepBot = home?.kind === 'bot' ? home.bot?.name ?? null : null;
   const keepTarget = useMemo<KeepTarget | undefined>(() => (spaceId ? { space: spaceId, bot: keepBot } : undefined), [spaceId, keepBot]);
   const knownBots = useMemo(() => {
-    const all: Array<{ id: string; name: string }> = [...activeKwants, ...(teamMembers ?? [])];
+    const all: Array<{ id: string; name: string; avatar_sprite?: string }> = [...activeKwants, ...(teamMembers ?? [])];
     if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
     return all;
   }, [activeKwants, teamMembers, home]);
@@ -2869,11 +2869,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const underReply = !isUser && filesOnly && (arranged.attached.has(msg.id) || liveShareIds.has(msg.id));
     const olderCopies = filesOnly ? arranged.earlier.get(msg.id) : undefined;
     const replyQuote = isUser ? replyRefOf(msg.reply_to) : null;
-    // Whose mood the reply header shows (Pixel's AvatarMood, drawn by ModernAvatar given a kwantId):
-    // Laya's pick, else this bot chat's bot, else the team member with that name. Unknown: no mood.
+    // Whose avatar, mood and thread colour the reply shows (Pixel's AvatarMood, drawn by ModernAvatar given a kwantId):
+    // Laya's pick, else the bot that sent it, else this bot chat's bot. Unknown everywhere: no mood.
+    // chat-avatar-fixes: the sender comes before the chat's bot, so QA's message in TechLead's chat wears QA's look.
     const replyKwantId = isUser
       ? undefined
-      : routed?.kwant_id ?? (home?.kind === 'bot' ? home.bot?.id : undefined) ?? botOf(msg.sender_id, knownBots)?.id;
+      : routed?.kwant_id ?? botOf(msg.sender_id, knownBots)?.id ?? (home?.kind === 'bot' ? home.bot?.id : undefined);
+    const replyBot = replyKwantId ? knownBots.find((b) => b.id === replyKwantId) : undefined;
+    // The style hint the avatar draws from: that bot's saved look or name, as the sidebar does; else the chat's title.
+    const replyRole = replyBot ? replyBot.avatar_sprite || replyBot.name : title;
     // kg6b: Pip's own replies (matched by GET /api/guide's id, or the router's "guide" pick) get the tag; their
     // kwant_help result adds the path, the source and Show me, or the not-sure block. Other bots' replies stay as they are.
     // The sender wins over the chat's home bot, so another bot's reply in Pip's own chat stays plain.
@@ -2885,7 +2889,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // A bot reply's creature thread takes its avatar's colour, resolved with the avatar's own args so the two always agree.
     // kg6b A.7: a not-sure answer keeps the quiet hairline rule instead (the thread's own fallback colour), same geometry.
     const replyThread =
-      isUser || onYourSide || workAhead || guideAnswer?.kind === 'notsure' ? undefined : replyThreadStyle(creatureFor(title, displayName, replyKwantId).body);
+      isUser || onYourSide || workAhead || guideAnswer?.kind === 'notsure' ? undefined : replyThreadStyle(creatureFor(replyRole, displayName, replyKwantId).body);
     return (
       <div
         key={msg.id}
@@ -2911,7 +2915,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <SenderLetter name={otherSender} />
             ) : wideRows ? (
               <ModernAvatar
-                role={isUser ? 'user' : title}
+                role={isUser ? 'user' : replyRole}
                 name={displayName}
                 size={REPLY_AVATAR}
                 kwantId={replyKwantId}
@@ -2943,7 +2947,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               tag={fromGuide ? <GuideTag /> : undefined}
               at={msg.created_at}
               sentToTelegram={sentToTelegram(parseMetaObject(msg.meta))}
-              avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={title} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
+              avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={replyRole} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
               ranOn={ranOn}
               account={account}
               effort={effortWords(msg.reasoning_content)}
