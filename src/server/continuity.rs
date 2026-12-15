@@ -3303,7 +3303,7 @@ mod tests {
         assert_eq!(body("mcp__kwnt_tools__browser_open", &kwnt("browser_open", json!({"url": "https://x"}))), format!("Writer wants to open a page{open}"));
         assert_eq!(body("mcp__kwnt_tools__ask_user", &kwnt("ask_user", json!({}))), format!("Writer wants to ask you a question{open}"));
         let other = body("mcp__kwnt_tools__memory_add", &kwnt("memory_add", json!({"text": "x"})));
-        assert_eq!(other, format!("Writer wants to use memory add (kwnt_tools){open}"));
+        assert_eq!(other, format!("Writer wants to use memory add{open}"));
 
         // Another server's tools: the card's words, the arguments never
         let mcp = |server: &str, tool: &str, arguments: serde_json::Value| {

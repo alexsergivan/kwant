@@ -359,6 +359,18 @@ mod tests {
         assert_eq!(doing("mcp__x__`rm -rf`", None), "using rm rf (x)");
     }
 
+    /// own-tool-approval-words: an ask for one of kwant's own tools never names kwant's server.
+    #[test]
+    fn an_ask_for_kwants_own_tool_never_names_its_server() {
+        assert_eq!(wants_to("memory_add", Some("kwnt_tools")), "use memory add");
+    }
+
+    /// own-tool-approval-words: nor does the note that says what a bot was doing.
+    #[test]
+    fn doing_kwants_own_tool_never_names_its_server() {
+        assert_eq!(doing("memory_add", Some("kwnt_tools")), "using memory add");
+    }
+
     /// 33u: the one list of names and words that `frontend/tests/toolWordsAgree.test.mjs` walks
     /// too, so the in-app card and strip (toolLabel.ts) and the push, Telegram and restart notes
     /// (here) say the same step in the same words. `ing` is toolLabel.ts form 0 and [`doing`];
