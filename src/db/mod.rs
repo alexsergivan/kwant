@@ -81,6 +81,7 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod life;
+pub mod life_nudge;
 pub mod life_runner;
 pub mod life_switch;
 pub mod life_today;
@@ -417,6 +418,7 @@ impl Database {
         db.migrate_life_runner().await?;
         // kwant Life switch: the person's birthday on the switch row (add-only)
         db.migrate_life_switch().await?;
+        db.migrate_life_nudge().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal

@@ -45,7 +45,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// The runner's helpers outside kwant. Until S5/S8 and the pocket wiring land, each fails plainly.
-pub(in crate::server) fn deps() -> Deps {
+pub(crate) fn deps() -> Deps {
     Deps::not_yet()
 }
 

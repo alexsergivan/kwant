@@ -1670,6 +1670,7 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::lost_turns::spawn(state.clone(), shutdown.clone());
     crate::zombie::hunt::spawn(state.clone(), shutdown.clone());
     crate::documents::reminders::spawn(state.clone(), shutdown.clone());
+    crate::life::spawn(state.clone(), shutdown.clone());
     super::missions::listener::spawn(state.clone(), shutdown.clone());
     super::memory_recall::spawn(state.clone(), shutdown.clone());
     super::memory_tidy::spawn(state.clone(), shutdown.clone());
