@@ -116,6 +116,14 @@ async fn stored_wide(env: &Env) -> i64 {
     n
 }
 
+/// Bot-wide grants as (kind, value), oldest first.
+async fn wide_rows(env: &Env) -> Vec<(String, String)> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT kind, value FROM always_allowed_risks ORDER BY rowid").fetch_all(&pool).await.unwrap();
+    pool.close().await;
+    rows
+}
+
 async fn ask_mode(env: &Env) {
     env.state.db.set_kwant_approvals(&env.a, "ask").await.unwrap();
 }
@@ -166,25 +174,27 @@ async fn a_grant_still_works_after_a_restart_and_another_conversation_still_asks
 }
 
 #[tokio::test]
-async fn payments_and_production_steps_are_never_stored() {
+async fn payments_are_never_stored_and_a_production_step_keeps_only_its_floor_grant() {
     let env = setup().await;
     ask_mode(&env).await;
     let t = thread(&env, "Pay").await;
     assert_eq!(answer_card(&env, &t, bash(&env, STRIPE_POST), ApprovalDecision::AlwaysAllowSession).await, ApprovalOutcome::Allowed);
     assert_eq!(stored(&env).await, 0, "a payment's always allow covers that one call");
+    assert_eq!(stored_wide(&env).await, 0, "and a payment is never kept bot-wide");
 
     let space = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().space_id;
     env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, Some("pg_dump demo > /tmp/demo.sql")).await.unwrap();
     let step = bash(&env, "sqlite3 demo.db 'DROP TABLE demo'");
     assert_eq!(answer_card(&env, &t, step, ApprovalDecision::AlwaysAllowSession).await, ApprovalOutcome::Allowed);
-    assert_eq!(stored(&env).await, 0, "a production step's always allow covers that one call");
+    assert_eq!(stored(&env).await, 0, "a production step never allows Bash in this conversation");
     assert!(!env.state.broker.is_allowed_for_session(&env.a, &t, "Bash").await);
 
-    assert_eq!(stored_wide(&env).await, 0, "and neither is kept bot-wide");
+    // floor-allow-always (#2150): what is kept is one bot-wide floor grant for that space and kind, nothing wider
+    assert_eq!(wide_rows(&env).await, vec![("prod_floor".to_string(), format!("{space}:destructive"))], "only the floor grant is kept bot-wide");
 
     // An ordinary tool is stored: bot-wide for an app's tool, in this chat for a write
     assert_eq!(answer_card(&env, &t, mcp_call(&env, TOOL), ApprovalDecision::AlwaysAllowSession).await, ApprovalOutcome::Allowed);
-    assert_eq!(stored_wide(&env).await, 1);
+    assert_eq!(stored_wide(&env).await, 2, "the app tool's grant joins the floor grant");
     assert_eq!(answer_card(&env, &t, write_call(&env), ApprovalDecision::AlwaysAllowSession).await, ApprovalOutcome::Allowed);
     assert_eq!(stored(&env).await, 1);
 }

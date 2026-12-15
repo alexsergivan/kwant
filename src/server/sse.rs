@@ -131,6 +131,7 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         E::DevCard { space_id, .. }
         | E::DevPrepush { space_id, .. }
         | E::DevMode { space_id, .. }
+        | E::Life { space_id, .. }
         | E::DevTicket { space_id, .. }
         | E::DevTicketProgress { space_id, .. }
         | E::TelegramPaired { space_id, .. }
@@ -361,6 +362,8 @@ mod tests {
             E::DevCard { space_id: s("spc_x"), id: s("dvc_1"), kind: s("landed"), status: s("ready") },
             E::DevPrepush { space_id: s("spc_x"), id: s("pp_1"), kwant_id: s("kw"), status: s("blocked") },
             E::DevMode { space_id: s("spc_x"), on: true },
+            E::Life { space_id: s("spc_x"), on: Some(true), moment_id: None, state: None },
+            E::Life { space_id: s("spc_x"), on: None, moment_id: Some(s("lfm_1")), state: Some(s("ready")) },
             E::DevTicket { space_id: s("spc_x"), key: s("TRAIL-101"), state: s("waiting") },
             E::DevTicketProgress { space_id: s("spc_x"), key: s("TRAIL-101"), step: s("comments"), state: s("done"), detail: s("2 comments") },
             E::TelegramPaired { space_id: s("spc_x"), name: s("x"), username: None },
@@ -445,6 +448,7 @@ mod tests {
                 | E::DevCard { .. }
                 | E::DevPrepush { .. }
                 | E::DevMode { .. }
+                | E::Life { .. }
                 | E::DevTicket { .. }
                 | E::DevTicketProgress { .. }
                 | E::TelegramPaired { .. }

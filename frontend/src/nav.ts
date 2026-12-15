@@ -7,7 +7,7 @@
 export type InboxTab = 'new' | 'loose';
 
 /** Settings › This space tabs. Kept here, not in the component, so routing stays pure. */
-export const SPACE_SETTINGS_TABS = ['general', 'apps', 'bots', 'teams', 'docs', 'skills', 'routines', 'import'] as const;
+export const SPACE_SETTINGS_TABS = ['general', 'life', 'apps', 'bots', 'teams', 'docs', 'skills', 'routines', 'import'] as const;
 export type SpaceSettingsTab = (typeof SPACE_SETTINGS_TABS)[number];
 
 export type SettingsScope = 'space' | 'app';
@@ -21,6 +21,7 @@ export type AppSettingsPage = (typeof APP_SETTINGS_PAGES)[number];
 export const SETTINGS_SCOPE_LABELS: Record<SettingsScope, string> = { space: 'This space', app: 'All spaces' };
 export const SPACE_SETTINGS_TAB_LABELS: Record<SpaceSettingsTab, string> = {
   general: 'General',
+  life: 'Life',
   apps: 'Apps & accounts',
   bots: 'Bots',
   teams: 'Teams',

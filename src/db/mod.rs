@@ -68,6 +68,7 @@ pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
+pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
 pub mod tool_notes;
@@ -80,6 +81,8 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod life;
+pub mod life_runner;
+pub mod life_switch;
 pub mod memory_tidy;
 pub mod channel_reads;
 pub mod life_geo;
@@ -146,6 +149,8 @@ pub struct Database {
     data_dir: std::path::PathBuf,
     /// Whether any space has Dev mode on (see `dev_mode::DevOn`), shared by every clone.
     dev_on: std::sync::Arc<dev_mode::DevOn>,
+    /// Whether any space has kwant Life on (see `life_switch::LifeOn`), shared by every clone.
+    life_on: std::sync::Arc<life_switch::LifeOn>,
 }
 
 /// The template a fresh install's default space is seeded from: @helpers (Assistant, Researcher
@@ -240,10 +245,12 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN prompt_mode TEXT NOT NULL DEFAULT 'standard';")
             .execute(&pool)
             .await;
+        // memory-off-per-bot (#2055): whether a bot keeps notes; additive, every old row is on.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'on';").execute(&pool).await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
-        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
+        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
         db.migrate_profiles().await?;
         db.migrate_browser_sites().await?;
         db.migrate_continuity().await?;
@@ -396,6 +403,8 @@ impl Database {
         // `memory_tidy::MEMORY_TIDY_DOWN`). After every step that can rebuild `kwants`, which
         // would drop its bot-gone trigger
         db.migrate_memory_tidy().await?;
+        // kwant Cloud O2: the row `/api/ready` writes (add-only, no foreign key, outside exports)
+        db.migrate_ready().await?;
         // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
         // After every step that can rebuild `channels`, which would drop its triggers
         db.migrate_channel_reads().await?;
@@ -403,6 +412,10 @@ impl Database {
         db.migrate_life().await?;
         // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
         db.migrate_life_geo().await?;
+        // kwant Life prep runner: reminders armed after the yes (add-only)
+        db.migrate_life_runner().await?;
+        // kwant Life switch: the person's birthday on the switch row (add-only)
+        db.migrate_life_switch().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -416,8 +429,9 @@ impl Database {
             .connect_with(options)
             .await?;
         sqlx::query("PRAGMA synchronous = NORMAL;").execute(&pool).await?;
-        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
+        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
         db.refresh_dev_on().await;
+        db.refresh_life_on().await;
         Ok(db)
     }
 
@@ -628,6 +642,17 @@ impl Database {
     /// Sets a kwant's prompt mode (lean-bot-prompt, #2055). Returns whether the bot exists.
     pub async fn set_prompt_mode(&self, id: &str, mode: crate::db::models::PromptMode) -> Result<bool, DbError> {
         let done = sqlx::query("UPDATE kwants SET prompt_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Sets whether a kwant keeps notes (memory-off-per-bot, #2055). Its notes are never touched.
+    /// Returns whether the bot exists.
+    pub async fn set_memory_mode(&self, id: &str, mode: crate::db::models::MemoryMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET memory_mode = ? WHERE id = ?")
             .bind(mode.as_str())
             .bind(id)
             .execute(&self.pool)

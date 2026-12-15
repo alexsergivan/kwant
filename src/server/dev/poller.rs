@@ -775,6 +775,7 @@ pub fn landed_facts(mode: &DevRepoRow, c: &Commit, pr: Option<&Change>, files: V
         pr_head_sha: pr.map(|p| p.head_sha.clone()),
         forge: None,
         no_forge: false,
+        prior_answers: vec![],
     }
 }
 
@@ -805,6 +806,7 @@ pub fn review_facts(mode: &DevRepoRow, p: &Change, head: Option<&Commit>, files:
         pr_head_sha: None,
         forge: None,
         no_forge: false,
+        prior_answers: vec![],
     }
 }
 

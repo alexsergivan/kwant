@@ -79,29 +79,39 @@ const card = (raw, over = {}) => {
   return c;
 };
 const noop = async () => {};
-const props = (c, more = {}) => ({ card: c, bot: 'Pike', onRetry: noop, onOverride: noop, ...more });
+const props = (c, more = {}) => ({ card: c, bot: 'Pike', onOverride: noop, ...more });
+// prepush-bots-fix: the person's only press on a held card is the quiet Push anyway… form.
+const pushAnyway = async (host, reason = 'the review engine is down today') => {
+  await click(buttons(host, 'Push anyway')[0]);
+  const area = host.querySelector('[data-override-form] textarea');
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(area, reason);
+  area.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await settle();
+  host.querySelector('[data-override-form]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+};
 
 // ------------------------------------------------------------------------------------- IR-01: mockup 01
 
 const COULDNT = 'The fresh-eyes review couldn’t run, so this push isn’t checked yet.';
 
-for (const [name, over] of [
-  ['P7 (failed, before Needs you)', {}],
-  ['P4 (failed, Needs you from try 1)', { needs_you: true }],
+for (const [name, over, tone] of [
+  ['P7 (failed, before Needs you)', {}, 'info'],
+  ['P4 (failed, Needs you from try 1)', { needs_you: true }, 'bad'],
 ]) {
-  test(`IR-01 mockup 01, ${name}: one red block in the card, one "Run the checks again", raw text nowhere`, async () => {
+  test(`IR-01 mockup 01, ${name}: one ${tone} block in the card, no retry button, raw text nowhere`, async () => {
     const c = card(fx.PP_REVIEW_COULDNT_RUN, over);
     const { host } = await mount(h(m.PrepushCard, props(c)));
     const blocks = host.querySelectorAll('[data-problem="prepush-review-couldnt-run"]');
     assert.equal(blocks.length, 1, 'one place for the problem');
     const block = blocks[0];
-    assert.ok(block.classList.contains('kw-msg--bad'), 'red: the person must act');
+    // prepush-bots-fix: red only once kwant handed it off; before that kwant re-runs it by itself.
+    assert.ok(block.classList.contains(`kw-msg--${tone}`), tone);
     assert.equal(text(block.querySelector('.kw-msg-head')), COULDNT);
     assert.match(text(block), /Nothing was found in Pike’s code\./);
-    // The one retry, inside the block.
-    const again = buttons(host, 'Run the checks again');
-    assert.equal(again.length, 1, 'one retry');
-    assert.ok(block.contains(again[0]), 'the retry is the block’s action');
+    // No retry at all: kwant runs it again by itself.
+    assert.equal(buttons(host, 'Run the checks again').length, 0, 'no retry button');
+    assert.equal(block.querySelectorAll('button').length, 0, 'the block has no action');
     // Push anyway sits below, outside the block.
     const anyway = buttons(host, 'Push anyway');
     assert.equal(anyway.length, 1);
@@ -125,17 +135,12 @@ for (const [name, over] of [
   });
 }
 
-test('IR-01: "Push anyway…" is disabled while the checks are "Starting…"', async () => {
+test('IR-01: no "Starting…" retry; Push anyway… is the only press, and quiet', async () => {
   for (const over of [{}, { needs_you: true }]) {
-    let release;
-    const onRetry = () => new Promise((r) => (release = r));
-    const { host } = await mount(h(m.PrepushCard, props(card(fx.PP_REVIEW_COULDNT_RUN, over), { onRetry })));
-    await click(buttons(host, 'Run the checks again')[0]);
-    assert.equal(buttons(host, 'Starting…').length, 1, 'the retry says Starting…');
-    assert.ok(buttons(host, 'Starting…')[0].disabled);
-    assert.ok(buttons(host, 'Push anyway')[0].disabled, 'Push anyway… waits too');
-    release();
-    await settle();
+    const { host } = await mount(h(m.PrepushCard, props(card(fx.PP_REVIEW_COULDNT_RUN, over))));
+    const pressable = [...host.querySelectorAll('button')].map(text).filter((t) => !/^Show|^Hide/.test(t));
+    assert.deepEqual(pressable, ['Push anyway…']);
+    assert.doesNotMatch(buttons(host, 'Push anyway')[0].className, /warn|accent/, 'never amber, never the primary');
   }
 });
 
@@ -170,21 +175,21 @@ test('IR-03: the message to the bot fails: one card line with one "Send again", 
   const c = card(fx.PP_REVIEW_COULDNT_RUN);
   const sent = [];
   let sendOk = false;
-  const onRetry = async () => {
+  const onOverride = async () => {
     throw new m.DevModeError(m.messageNotSent('Pike'), 0, 'message_not_sent', 'Push feat/x again as it is.');
   };
   const onSendAgain = async (t) => {
     sent.push(t);
     return sendOk;
   };
-  const el = (cc) => h(m.PrepushCard, props(cc, { onRetry, onSendAgain }));
+  const el = (cc) => h(m.PrepushCard, props(cc, { onOverride, onSendAgain }));
   const v = await mount(el(c));
-  await click(buttons(v.host, 'Run the checks again')[0]);
+  await pushAnyway(v.host);
   const line = () => v.host.querySelector('[data-not-sent]');
   assert.ok(line(), 'the card says it');
   assert.doesNotMatch(text(line()), /Tell Pike in the chat/, 'the button is the way, not a sentence');
-  // The card moves on (the retry applied): the line stays until the message is sent.
-  await v.render(el(card(fx.PP_REVIEW_COULDNT_RUN, { status: 'retried' })));
+  // The card moves on (the override applied): the line stays until the message is sent.
+  await v.render(el(card(fx.PP_REVIEW_COULDNT_RUN, { status: 'overridden', override: fx.PP_OVERRIDDEN.override })));
   assert.ok(line(), 'kept after the status change');
   assert.equal(buttons(v.host, 'Send again').length, 1, 'one Send again');
   assert.equal(liveRegions(line()).length + (line().matches('[role]') ? 1 : 0), 1, 'one live region');
