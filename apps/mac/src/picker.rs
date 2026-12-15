@@ -12,7 +12,7 @@
 //! - Only This Mac's window, showing This Mac's kwant, learns how much waits elsewhere.
 
 use crate::places::{self, Place};
-use crate::switcher::{self, AppAsk, PickerAsk, Plan, Rect};
+use crate::switcher::{self, AppAsk, PickerAsk, Plan, Rect, Theme};
 use crate::{current, is_place_window, menu, open_place, set_local, show, show_connect, wake, Goto, Shared, MAIN};
 use std::time::{Duration, Instant};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
@@ -34,6 +34,8 @@ pub struct PickerState {
     pending: Option<String>,
     /// When it last showed; `None` while hidden.
     shown_at: Option<Instant>,
+    /// The kwant theme the last ask carried (light-rail); `None` = follow the system.
+    pub(crate) theme: Option<Theme>,
 }
 
 /// A place's page navigated to `kwant-app://…` (never loaded). `label`: that page's window.
@@ -57,7 +59,9 @@ pub fn on_app_url<R: Runtime>(app: &AppHandle<R>, label: &str, url: &Url) -> Opt
         return None;
     }
     match &ask {
-        AppAsk::Places { at } => {
+        AppAsk::Places { at, theme } => {
+            // every ask says what it shows now: no theme (an older server's page) means follow the system
+            app.state::<Shared>().picker.lock().unwrap().theme = *theme;
             let (app, label, at) = (app.clone(), label.to_string(), *at);
             // never build or show a window inside the webview's own callback
             std::thread::spawn(move || open(&app, Some(label), at));
@@ -96,8 +100,20 @@ fn shows<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
     is_place_window(label) && app.get_webview_window(label).and_then(|w| w.is_visible().ok()).unwrap_or(false)
 }
 
+/// The Window menu's Switch place and Perch's Places: the place's page asks for the picker itself, so the ask carries the
+/// theme it shows now. Without such a window (or if the script can't run) the picker follows the system.
+pub fn open_from_menu<R: Runtime>(app: &AppHandle<R>) {
+    let from = last_place_window(app);
+    let asked = from.as_deref().and_then(|l| app.get_webview_window(l)).is_some_and(|w| w.eval(switcher::ASK_PLACES_SCRIPT).is_ok());
+    if !asked {
+        app.state::<Shared>().picker.lock().unwrap().theme = None;
+        open(app, from, None);
+    }
+}
+
 /// The picker's rows and the page's JSON for them.
 fn rows<R: Runtime>(app: &AppHandle<R>, from: Option<&str>) -> (Vec<Place>, usize, String) {
+    let theme = app.state::<Shared>().picker.lock().unwrap().theme;
     let saved = current(app);
     let status = app.state::<Shared>().status.lock().unwrap().clone();
     let all = saved.all();
@@ -136,8 +152,13 @@ fn rows<R: Runtime>(app: &AppHandle<R>, from: Option<&str>) -> (Vec<Place>, usiz
         actions.push(serde_json::json!({ "id": "run-here", "label": places::RUN_HERE, "icon": "play" }));
     }
     let n_actions = actions.len();
-    let page = serde_json::json!({ "rows": json, "actions": actions, "mac": cfg!(target_os = "macos") });
+    let page = page_json(json, actions, theme);
     (shown, n_actions, page.to_string())
+}
+
+/// The page's JSON: `theme` is `"light"`, `"dark"` or `null` (the page then follows the system).
+pub(crate) fn page_json(rows: Vec<serde_json::Value>, actions: Vec<serde_json::Value>, theme: Option<Theme>) -> serde_json::Value {
+    serde_json::json!({ "rows": rows, "actions": actions, "mac": cfg!(target_os = "macos"), "theme": theme.map(Theme::as_str) })
 }
 
 /// Opens the picker: under the chip (`at`, in `from`'s CSS px), at `from`'s top centre without
@@ -422,5 +443,20 @@ pub fn set_elsewhere<R: Runtime>(app: &AppHandle<R>, n: usize) {
     };
     if let Some(js) = elsewhere_for(app, MAIN, &url) {
         let _ = main.eval(js.as_str());
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    /// light-rail: the page learns the kwant theme the app shows, or `null` to follow the system.
+    #[test]
+    fn the_page_json_carries_the_theme_or_null() {
+        let light = page_json(vec![], vec![], Some(Theme::Light));
+        assert_eq!(light["theme"], "light");
+        assert_eq!(page_json(vec![], vec![], Some(Theme::Dark))["theme"], "dark");
+        assert!(page_json(vec![], vec![], None)["theme"].is_null());
+        assert_eq!(light["mac"], cfg!(target_os = "macos"));
     }
 }

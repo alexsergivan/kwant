@@ -38,6 +38,7 @@ pub mod toolkit;
 pub mod tunnel;
 pub mod wall;
 pub mod wall_pick;
+pub mod wishlist;
 pub mod words;
 
 use crate::config::Config;
@@ -808,14 +809,26 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     if let (Some(app), Some(o)) = (s.app, view.as_object_mut()) {
         o.insert("app".into(), app_json(app, &s.spec));
     }
-    with_seen(json!({
+    let mut out = json!({
         "api": API_VERSION,
         "version": s.row.version,
         "viewer": role,
         "pocket": pocket_json(s),
         "me": me,
         "view": view,
-    }))
+    });
+    if hides_version_from(s, viewer) {
+        if let Some(o) = out.as_object_mut() {
+            o.remove("version");
+        }
+    }
+    with_seen(out)
+}
+
+/// S11: the host (and its big screen) of a kit that [hides guests' activity from the
+/// host](kits::Kit::hides_activity_from_host) gets no `version`, and its `since` is ignored.
+pub fn hides_version_from(s: &Snapshot, viewer: &Viewer) -> bool {
+    !matches!(viewer, Viewer::Guest(_)) && s.kit().is_some_and(|k| k.hides_activity_from_host())
 }
 
 /// Keys a view may carry that change with the clock alone, not with anything anyone did: the
@@ -911,7 +924,9 @@ pub fn host_detail_json(s: &Snapshot, key: &str, now: DateTime<Utc>) -> PResult<
         .ok_or_else(|| PocketError::new(StatusCode::NOT_FOUND, "no_such_player", "That player isn't in this pocket."))?;
     if let Some(o) = part.as_object_mut() {
         o.insert("api".into(), json!(API_VERSION));
-        o.insert("version".into(), json!(s.row.version));
+        if !hides_version_from(s, &Viewer::Host) {
+            o.insert("version".into(), json!(s.row.version));
+        }
     }
     Ok(part)
 }
@@ -1079,6 +1094,31 @@ pub async fn end(state: &AppState, code: &str) -> PResult<Arc<Snapshot>> {
     }
     state.pocket.tunnel.release(code);
     snapshot(state, code).await?.ok_or_else(PocketError::not_found)
+}
+
+/// pocket-orphan-bot: ends every open pocket whose owner bot no longer exists, the way its host's
+/// End does (the kit's retention sets when its data goes; guests get the ended page). Run after a
+/// bot is deleted, and by each sweep for any other way a bot went. The person's own pockets (no
+/// owner) are never touched. Returns how many it ended.
+pub async fn end_orphans(state: &AppState) -> usize {
+    let codes = match state.db.pocket_codes_orphaned().await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("pocket apps: couldn't list pockets whose bot is gone: {e}");
+            return 0;
+        }
+    };
+    let mut ended = 0;
+    for code in codes {
+        match end(state, &code).await {
+            Ok(_) => ended += 1,
+            Err(e) => tracing::warn!(code = %code, "pocket apps: couldn't end a pocket whose bot is gone: {}", e.code),
+        }
+    }
+    if ended > 0 {
+        tracing::info!(count = ended, "pocket apps: ended pockets whose bot was deleted");
+    }
+    ended
 }
 
 /// Join from anywhere on or off for one pocket (pa6). On: joins the box's quick tunnel or starts
@@ -2000,8 +2040,8 @@ pub struct Swept {
     pub deleted: usize,
 }
 
-/// Runs unwatched kit timers, ends pockets past their closing time and deletes pockets whose
-/// data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
+/// Runs unwatched kit timers, ends pockets past their closing time or whose bot was deleted
+/// (pocket-orphan-bot) and deletes pockets whose data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
 /// off.
 pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
     let mut out = Swept::default();
@@ -2023,6 +2063,7 @@ pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
         }
     }
     crate::server::desk_turns::resume(state).await;
+    out.ended += end_orphans(state).await;
     for code in state.db.pocket_past_closing(now).await.unwrap_or_default() {
         if end(state, &code).await.is_ok() {
             out.ended += 1;

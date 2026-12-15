@@ -20,6 +20,12 @@ pub const NEW_DAYS: i64 = 30;
 pub const FEW_WEEKLY: u64 = 100;
 /// crates.io: fewer than this in its "recent" (90-day) count is "very few".
 pub const FEW_RECENT_CRATES: u64 = 1_000;
+/// npm and PyPI: this many downloads in the last week makes a name popular on its own, however
+/// close its spelling lands to another popular name.
+pub const POPULAR_WEEKLY: u64 = 1_000_000;
+/// crates.io: the same bar over its 90-day count, scaled by `FEW_RECENT_CRATES`'s own 10x over
+/// `FEW_WEEKLY` since crates reports a 90-day count where npm and PyPI report one week.
+pub const POPULAR_RECENT_CRATES: u64 = POPULAR_WEEKLY * (FEW_RECENT_CRATES / FEW_WEEKLY);
 /// Most new packages looked up per PR; the rest leave the tile `not_run`.
 pub const MAX_LOOKUPS: usize = 25;
 /// Most findings listed (the tile still counts every hit).
@@ -514,12 +520,22 @@ pub fn near_popular(eco: Eco, name: &str, own: &BTreeSet<String>) -> Option<&'st
     if n.chars().count() < 4 || own.contains(&n) || list.iter().any(|p| eco.norm(p) == n) {
         return None;
     }
-    // npm scopes: compare the bare name too (`@evil/lodahs`)
+    // npm scopes: compare the bare name too (`@evil/lodahs`), unless the bare name is itself
+    // popular or one of the repo's own names: `@types/react`'s bare name `react` is popular on
+    // its own, so it isn't "one letter off" just because some other popular name, `preact`, is
+    // one edit away from it too.
     let bare = n.rsplit('/').next().unwrap_or(&n).to_string();
+    let bare_is_known = bare != n && (own.contains(&bare) || list.iter().any(|p| eco.norm(p) == bare));
     list.iter().copied().find(|p| {
         let p = eco.norm(p);
-        osa(&n, &p, 1) == 1 || (bare != n && bare.chars().count() >= 4 && osa(&bare, &p, 1) == 1)
+        osa(&n, &p, 1) == 1 || (!bare_is_known && bare != n && bare.chars().count() >= 4 && osa(&bare, &p, 1) == 1)
     })
+}
+
+/// A package the registry itself shows as popular is never "one letter off" another name.
+fn popular_by_downloads(eco: Eco, downloads: Option<u64>) -> bool {
+    let threshold = if eco == Eco::Crates { POPULAR_RECENT_CRATES } else { POPULAR_WEEKLY };
+    downloads.is_some_and(|d| d >= threshold)
 }
 
 /// A name with characters no registry accepts, such as look-alike letters from other alphabets.
@@ -767,6 +783,7 @@ pub async fn run(r: &Registries, files: &[FileDiff], contents: &BTreeMap<String,
             Looked::Found { created, downloads } => why.extend(concerns(dep.eco, *created, *downloads, now)),
             Looked::Unchecked(e) => unchecked.push(format!("{} ({e})", as_data(&dep.name))),
         }
+        let near = near.filter(|_| !matches!(&result, Looked::Found { downloads, .. } if popular_by_downloads(dep.eco, *downloads)));
         if odd {
             sev = if sev == "critical" { sev } else { "high" };
             // Only a name that really has non-ASCII letters is told to look for look-alikes
