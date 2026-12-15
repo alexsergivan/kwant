@@ -17,7 +17,7 @@ export const PluginsRow: React.FC<{ counts: PluginCounts | null; active: boolean
             <>
               <span className="plg-foot-long">{words.text}</span>
               <span className="plg-foot-short">
-                <AlertTriangle size={13} /> {words.need}
+                <AlertTriangle size={13} className="!text-warn" /> {words.need}
               </span>
             </>
           ) : (

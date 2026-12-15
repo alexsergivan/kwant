@@ -91,6 +91,8 @@
 .plg-foot { container: plgfoot / inline-size; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 8px; border-top: 1px solid var(--kw-hairline); }
 .plg-foot-row { min-height: 36px; }
 .plg-foot-n { flex: none; margin-left: auto; white-space: nowrap; }
+/* "1 needs you" and the whole name fit at the sidebar's normal width. */
+.plg-foot-n[data-plugins-count="need"] { margin-right: -4px; }
 .plg-foot-short { display: none; }
 @container plgfoot (max-width: 238px) {
   .plg-foot-long { display: none; }
