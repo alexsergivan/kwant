@@ -654,3 +654,52 @@ async fn a_list_item_with_a_quote_needs_a_fact_that_backs_it() {
     assert_eq!(shown, ["Booking for Casa Azul", "A light jacket"], "{card}");
     assert_eq!(line(&card, "packing")["block"]["items"][0]["signal_id"], "lsig_casa", "{card}");
 }
+
+/// Throwaway: prints one real answer per route for impl.md. Never merges.
+#[tokio::test]
+async fn examples() {
+    let show = |name: &str, s: StatusCode, v: &Value| println!("=== {name}\n{}\n{}\n=== end", s.as_u16(), serde_json::to_string_pretty(v).unwrap());
+    let env = setup().await;
+    let (s, v) = call(&env.app, "GET", "/api/life/today", None).await;
+    show("GET /api/life/today (Life off)", s, &v);
+    turn_on(&env, HOME).await;
+    let pool = raw(&env).await;
+    lisbon(&pool).await;
+    fact(&pool, "lmom_a", "hotel.checkin", "2027-05-03", "lsig_casa", "Check-in May 3").await;
+    sqlx::query("UPDATE life_facts SET uncertain = 1, conflict = ? WHERE key = 'flight.out.number'")
+        .bind(json!({"value": "TP 573", "quote": "Moved to TP 573", "signal_id": "lsig_casa"}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let starts_at = Utc::now() + Duration::minutes(90);
+    signal(&pool, HOME, "lsig_cal", "your calendar").await;
+    moment(&pool, M { id: "lmom_dentist", kind: "appointment", title: "Dentist", starts_at, ..M::default() }).await;
+    fact(&pool, "lmom_dentist", "place.address", "Musterstr. 1, Berlin", "lsig_cal", "Dentist, Musterstr. 1").await;
+    let leave = json!({"type": "data", "value": {"minutes": 18}, "fetched_at": Utc::now(), "leave_at": starts_at - Duration::minutes(35)});
+    step(&pool, "lmom_dentist", "leave", "auto", "ready", Some(leave), None).await;
+    let go = json!({"type": "go", "google": "https://www.google.com/maps/dir/?api=1&destination=x", "apple": "https://maps.apple.com/?daddr=x"});
+    step(&pool, "lmom_dentist", "go", "auto", "ready", Some(go), None).await;
+    moment(&pool, M { id: "lmom_soon", state: "noticed", title: "Porto", starts_at: Utc::now() + Duration::days(60), ..M::default() }).await;
+
+    let a = "/api/life/moments/lmom_a";
+    let (s, v) = call(&env.app, "GET", "/api/life/today", None).await;
+    show("GET /api/life/today", s, &v);
+    let (s, v) = call(&env.app, "GET", a, None).await;
+    show("GET /api/life/moments/lmom_a", s, &v);
+    let (s, v) = call(&env.app, "PATCH", &format!("{a}/facts"), Some(json!({"key": "flight.out.number", "value": "TP 573"}))).await;
+    show("PATCH /api/life/moments/lmom_a/facts", s, &v);
+    let (s, v) = call(&env.app, "POST", &format!("{a}/accept"), Some(json!({"version": 1, "left_out": []}))).await;
+    show("POST /api/life/moments/lmom_a/accept (old version)", s, &v);
+    let (s, v) = call(&env.app, "POST", &format!("{a}/accept"), Some(json!({"version": 2, "left_out": []}))).await;
+    show("POST /api/life/moments/lmom_a/accept", s, &v);
+    let id = v["receipts"].as_array().unwrap().iter().find(|r| r["undo"] == "undoable").unwrap()["receipt_id"].as_str().unwrap().to_string();
+    let (s, v) = call(&env.app, "POST", &format!("/api/life/receipts/{id}/undo"), Some(json!({}))).await;
+    show("POST /api/life/receipts/:id/undo", s, &v);
+    let (s, v) = call(&env.app, "POST", &format!("{a}/undo-all"), Some(json!({}))).await;
+    show("POST /api/life/moments/lmom_a/undo-all", s, &v);
+    let (s, v) = call(&env.app, "POST", "/api/life/moments/lmom_dentist/not-now", Some(json!({"until": "tomorrow"}))).await;
+    show("POST /api/life/moments/lmom_dentist/not-now", s, &v);
+    moment(&pool, M { id: "lmom_b", ..M::default() }).await;
+    let (s, v) = call(&env.app, "GET", "/api/away", None).await;
+    show("GET /api/away", s, &v);
+}
