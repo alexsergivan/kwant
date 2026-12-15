@@ -135,7 +135,7 @@ export const engineRows = (engines: EngineInfo[] | null | undefined, profiles: P
 const familyShort = (f: Family) => familyLabel(f).replace(/ \(.*\)$/, '');
 
 /**
- * A model's name in words. "Claude Opus (latest)" reads "Claude Opus" (Settings says it follows new versions);
+ * A model's name in words. "Claude Opus (latest)" reads "Claude Opus" (Settings adds "latest": it follows new versions);
  * a bare id keeps its AI in front ("Grok · grok-4.7-build-fast", Mira's n1), and a Claude Code alias reads as a
  * name ("sonnet" is "Claude Sonnet").
  */

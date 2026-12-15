@@ -38,11 +38,11 @@ interface ModelPickerProps {
 
 /**
  * A model's option: the chip's words for it, then what kind of choice it is in one bracket:
- * "Claude Opus 5.5 (follows new versions, default)", "Grok · grok-4.7-build-fast (default)".
+ * "Claude Opus 5.5 (latest, default)", "Grok · grok-4.7-build-fast (default)".
  */
 export function modelOptionText(family: Family, m: { id: string; label: string; default: boolean }, catalog: PickerRow[] | null): string {
   const name = plainModelName(family, rowFor(catalog ?? [], encodePick(family, m.id))?.name ?? m.label);
-  const notes = [followsNewVersions(m) ? 'follows new versions' : '', m.default ? 'default' : ''].filter(Boolean);
+  const notes = [followsNewVersions(m) ? 'latest' : '', m.default ? 'default' : ''].filter(Boolean);
   return notes.length ? `${name} (${notes.join(', ')})` : name;
 }
 
