@@ -1046,12 +1046,23 @@ const RETRY_PAUSE: Duration = Duration::from_secs(5);
 /// here refused with no tools), giving one that's since become available a chance, before handing
 /// it to the person. Spread across [`COULDNT_RUN_WINDOW`].
 const COULDNT_RUN_RETRIES: u32 = 3;
+/// The env var that shrinks [`couldnt_run_window`] for a test, the way
+/// [`crate::clock::TEST_NOW_OFFSET_ENV`] moves the clock: `#[cfg(test)]` only shrinks the crate's
+/// own unit tests, since an integration test (`tests/prepush_test.rs`) links the ordinary,
+/// not-`cfg(test)` library build. Ignored without the `test-seams` feature, so no shipped build
+/// reads it.
+pub const TEST_COULDNT_RUN_WINDOW_MS_ENV: &str = "KWNT_TEST_COULDNT_RUN_WINDOW_MS";
+
 /// About how long kwant spends retrying a check that couldn't run anywhere, in total, before
 /// giving up on its own and handing it to the person.
-#[cfg(not(test))]
-const COULDNT_RUN_WINDOW: Duration = Duration::from_secs(10 * 60);
-#[cfg(test)]
-const COULDNT_RUN_WINDOW: Duration = Duration::from_millis(30);
+fn couldnt_run_window() -> Duration {
+    if crate::clock::TEST_SEAMS {
+        if let Some(ms) = std::env::var(TEST_COULDNT_RUN_WINDOW_MS_ENV).ok().and_then(|v| v.trim().parse::<u64>().ok()) {
+            return Duration::from_millis(ms);
+        }
+    }
+    Duration::from_secs(10 * 60)
+}
 
 /// Runs the checks for card `row` and stores the verdict. A check that errored (kwant couldn't
 /// read the repo, or the reviewer's turn didn't answer) runs once more on its own before the
@@ -1059,7 +1070,7 @@ const COULDNT_RUN_WINDOW: Duration = Duration::from_millis(30);
 /// within the same [`CHECK_TIMEOUT`]; a timeout is never retried. A check that couldn't run
 /// anywhere (review-runs-elsewhere A2, every reviewer bot here refused with no tools) isn't
 /// retried by that: it gets its own longer window instead (Dec 14, prepush-bots-fix step 4),
-/// trying again up to [`COULDNT_RUN_RETRIES`] times over about [`COULDNT_RUN_WINDOW`], in case
+/// trying again up to [`COULDNT_RUN_RETRIES`] times over about [`couldnt_run_window`], in case
 /// another reviewer becomes available here, before the person ever sees this card. `origin` is
 /// the turn that made this push (captured by [`gate_card`] before spawning this), so a blocked
 /// card can resume it once ([`resume_author`]), rather than waiting for the person to notice.
@@ -1076,7 +1087,7 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
     let mut couldnt_run_tries = 0;
     while couldnt_run_review(&outcome.1) && couldnt_run_tries < COULDNT_RUN_RETRIES {
         couldnt_run_tries += 1;
-        tokio::time::sleep(COULDNT_RUN_WINDOW / COULDNT_RUN_RETRIES).await;
+        tokio::time::sleep(couldnt_run_window() / COULDNT_RUN_RETRIES).await;
         outcome = attempt(&state, &row, &src, &base, CHECK_TIMEOUT).await;
         retried = true;
     }

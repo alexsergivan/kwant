@@ -423,13 +423,16 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
 
 /// Dec 14, prepush-bots-fix step 4: every reviewer bot here refusing a turn with no tools (P7) is
 /// retried on its own too, trying again up to 3 more times (shrunk from ~10 minutes to
-/// milliseconds under `#[cfg(test)]`), before the push is handed to the person — not just
+/// milliseconds via `KWNT_TEST_COULDNT_RUN_WINDOW_MS`, the way `KWNT_TEST_NOW_OFFSET_SECS` moves
+/// the clock: `#[cfg(test)]` alone can't reach this, since this file links the ordinary library
+/// build, not the crate's own unit tests), before the push is handed to the person — not just
 /// errored()'s single 5 s retry, which this case deliberately skips.
 /// The reviewer here is claude calling a tool even with its tools held down (`TOOLCALL`): since
 /// no-tools-unblocks (0.12.13) a CLI that only lists its tools (`TOOLSON`) runs held (L4) and
 /// answers, so it is no longer a review that couldn't run anywhere.
 #[tokio::test]
 async fn a_review_that_couldnt_run_anywhere_is_retried_before_its_hand_off() {
+    std::env::set_var(prepush::TEST_COULDNT_RUN_WINDOW_MS_ENV, "30");
     let env = setup().await;
     let space = space_of_a(&env).await;
     let folder = repo(&env, "noreviewer");
@@ -439,6 +442,7 @@ async fn a_review_that_couldnt_run_anywhere_is_retried_before_its_hand_off() {
 
     assert!(prepush::gate(&env.state, &env.a, "git push origin juno-noreview", &folder).await.is_some());
     let row = settled(&env, &space, "juno-noreview").await;
+    std::env::remove_var(prepush::TEST_COULDNT_RUN_WINDOW_MS_ENV);
     assert_eq!(row.status, PREPUSH_FAILED, "{row:?}");
     assert_eq!(row.tries, 1, "a check kwant couldn't run anywhere is no try: {row:?}");
     let card: Value = serde_json::from_str(row.card.as_deref().unwrap()).unwrap();
