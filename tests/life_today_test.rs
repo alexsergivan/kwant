@@ -357,7 +357,18 @@ async fn a_bot_gets_403_and_another_space_404_everywhere() {
     lisbon(&pool).await;
     let work = new_space(&env, "Work").await;
     turn_on(&env, &work).await;
+    sqlx::query(
+        "INSERT INTO life_receipts (id, space_id, moment_id, step_key, action, summary, detail, undo, created_at) \
+         VALUES ('lrcpt_a', 'spc_default', 'lmom_a', 'ooo', 'draft.text', 'Wrote a draft', '{}', 'undoable', ?)",
+    )
+    .bind(Utc::now())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (s, v) = call_with(&env.app, "GET", "/api/life/today", None, &[("authorization", &format!("Bearer {BOT}"))]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
     let calls = [
+        ("POST", "/api/life/receipts/lrcpt_a/undo", Some(json!({}))),
         ("GET", "/api/life/moments/lmom_a", None),
         ("POST", "/api/life/moments/lmom_a/accept", Some(json!({"version": 1, "left_out": []}))),
         ("POST", "/api/life/moments/lmom_a/not-now", Some(json!({"until": "tomorrow"}))),
@@ -375,6 +386,18 @@ async fn a_bot_gets_403_and_another_space_404_everywhere() {
     assert_eq!((&v["ready"], &v["coming"]), (&json!([]), &json!([])), "{v}");
     let card = today(&env).await["ready"][0].clone();
     assert_eq!((&card["version"], &card["state"]), (&json!(1), &json!("ready")), "nothing moved: {card}");
+    assert_eq!(card["receipts"][0]["undo"], "undoable", "nothing undone: {card}");
+}
+
+#[tokio::test]
+async fn a_yes_to_a_card_that_isnt_ready_is_a_409() {
+    let (env, pool) = on().await;
+    for state in ["noticed", "preparing"] {
+        moment(&pool, M { id: state, state, ..M::default() }).await;
+        let (s, v) = call(&env.app, "POST", &format!("/api/life/moments/{state}/accept"), Some(json!({"version": 1, "left_out": []}))).await;
+        assert_eq!((s, &v["code"], &v["current_version"]), (StatusCode::CONFLICT, &json!("state"), &json!(1)), "{v}");
+        assert_eq!(details(&env, state).await["state"], state);
+    }
 }
 
 #[tokio::test]
@@ -492,10 +515,12 @@ async fn not_now_snoozes_once_and_never_stops_the_kind() {
     let (s, v) = call(&env.app, "POST", uri, Some(json!({"until": "someday"}))).await;
     assert_eq!((s, &v["code"]), (StatusCode::BAD_REQUEST, &json!("bad_until")), "{v}");
     let mut rx = env.state.event_sender.subscribe();
+    let asked = Utc::now().date_naive();
     let (s, v) = call(&env.app, "POST", uri, Some(json!({"until": "tomorrow"}))).await;
     assert_eq!((s, &v["state"]), (StatusCode::OK, &json!("snoozed")), "{v}");
     let until: DateTime<Utc> = v["snooze_until"].as_str().unwrap().parse().unwrap();
-    assert_eq!(until.date_naive(), Utc::now().date_naive() + Duration::days(1), "{v}");
+    // Either side of midnight, should the test run across it
+    assert!([asked, Utc::now().date_naive()].contains(&(until.date_naive() - Duration::days(1))), "{v}");
     assert_eq!(life_events(&mut rx), [json!({"space_id": HOME, "moment_id": "lmom_a", "state": "snoozed"})]);
     assert_eq!(today(&env).await["ready"], json!([]));
 
@@ -553,10 +578,14 @@ async fn picking_an_unsure_fact_confirms_it_and_bumps_the_version() {
 async fn correcting_a_fact_after_the_yes_asks_again() {
     let (env, pool) = on().await;
     lisbon(&pool).await;
+    assert_eq!(details(&env, "lmom_a").await["after_yes"]["calendar"], 1, "the yes adds it");
     let (s, v) = call(&env.app, "POST", "/api/life/moments/lmom_a/accept", Some(json!({"version": 1, "left_out": []}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["after_yes"]["calendar"], 1, "what the yes covered: {v}");
     let (s, v) = call(&env.app, "PATCH", "/api/life/moments/lmom_a/facts", Some(json!({"key": "hotel.name", "value": "Casa Verde"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    // The calendar step ran for the first yes, so a second one doesn't promise it again
+    assert_eq!((&line(&v, "calendar")["state"], &v["after_yes"]["calendar"], &v["after_yes"]["reminders"]), (&json!("done"), &json!(0), &json!(0)), "{v}");
     assert_eq!((&v["state"], &v["version"]), (&json!("ready"), &json!(2)), "{v}");
     assert!(v["changed"].is_string() && v["changed_receipt_id"].is_string(), "{v}");
     // The person is the source of what they typed, not the email it corrects
@@ -591,9 +620,47 @@ async fn the_calendar_file_comes_only_after_the_yes() {
     let uri = "/api/life/moments/lmom_a/event.ics";
     assert_eq!(call(&env.app, "GET", uri, None).await.0, StatusCode::NOT_FOUND);
     let (_, card) = call(&env.app, "POST", "/api/life/moments/lmom_a/accept", Some(json!({"version": 1, "left_out": []}))).await;
-    let offered: Vec<&Value> = card["receipts"].as_array().unwrap().iter().filter(|r| r["action"]["href"] == uri).collect();
+    let link = format!("{uri}?space={HOME}");
+    let offered: Vec<&Value> = card["receipts"].as_array().unwrap().iter().filter(|r| r["action"]["href"] == link).collect();
     assert_eq!(offered.len(), 1, "{card}");
-    assert_eq!(call(&env.app, "GET", uri, None).await.0, StatusCode::OK);
+    assert_eq!(call(&env.app, "GET", &link, None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_calendar_link_works_in_another_space() {
+    let (env, pool) = on().await;
+    let work = new_space(&env, "Work").await;
+    turn_on(&env, &work).await;
+    moment(&pool, M { id: "lmom_w", space: &work, ..M::default() }).await;
+    step(&pool, "lmom_w", "calendar", "ask", "ready", Some(json!({"type": "after_yes", "text": "Adds it to your calendar."})), None).await;
+    let uri = format!("/api/life/moments/lmom_w/accept?space={work}");
+    let (s, card) = call(&env.app, "POST", &uri, Some(json!({"version": 1, "left_out": []}))).await;
+    assert_eq!(s, StatusCode::OK, "{card}");
+    let on_line = line(&card, "calendar")["parts"].as_array().unwrap().iter().find_map(|p| p["href"].as_str());
+    let on_receipt = card["receipts"][0]["action"]["href"].as_str();
+    for href in [on_line, on_receipt] {
+        let href = href.unwrap_or_else(|| panic!("no calendar link: {card}"));
+        assert_eq!(call(&env.app, "GET", href, None).await.0, StatusCode::OK, "{href}");
+    }
+}
+
+#[tokio::test]
+async fn away_tells_a_bot_nothing_about_life() {
+    let (env, pool) = on().await;
+    moment(&pool, M::default()).await;
+    let until = Some(Utc::now() - Duration::hours(1));
+    moment(&pool, M { id: "lmom_due", state: "snoozed", snooze_until: until, ..M::default() }).await;
+    let mut rx = env.state.event_sender.subscribe();
+    let (s, v) = call_with(&env.app, "GET", "/api/away", None, &[("authorization", &format!("Bearer {BOT}"))]).await;
+    assert_eq!(s, StatusCode::OK, "the list itself stays open: {v}");
+    assert!(!v.to_string().contains("life_ready") && !v.to_string().contains("Today"), "{v}");
+    // Nor does its read wake a card
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_moments WHERE state = 'snoozed'").await, 1);
+    assert!(life_events(&mut rx).is_empty());
+
+    let (_, v) = call(&env.app, "GET", "/api/away", None).await;
+    assert_eq!(v["finished"][0]["kind"], "life_ready", "the person still sees it: {v}");
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM life_moments WHERE state = 'snoozed'").await, 0);
 }
 
 #[tokio::test]
