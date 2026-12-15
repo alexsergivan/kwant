@@ -47,14 +47,14 @@ pub async fn enabled(state: &AppState) -> bool {
     state.db.get_setting(screen::SETTING_KEY).await.ok().flatten().is_some_and(|v| v == "true")
 }
 
-async fn view(state: &AppState) -> Result<Value, Response> {
+async fn view(state: &AppState) -> Result<Value, crate::db::DbError> {
     let a = availability(state).await;
     let on = enabled(state).await;
     // The first look on a Mac with a helper asks macOS once; after that only "Check again" does
     if a.available {
         state.screen.check_once().await;
     }
-    let bots_on = state.db.screen_bots_on().await.map_err(failed)?;
+    let bots_on = state.db.screen_bots_on().await?;
     Ok(json!({
         "available": a.available,
         "reason": a.reason,
@@ -70,7 +70,7 @@ async fn view(state: &AppState) -> Result<Value, Response> {
 pub async fn get_screen(State(state): State<AppState>) -> Response {
     match view(&state).await {
         Ok(v) => Json(v).into_response(),
-        Err(r) => r,
+        Err(e) => failed(e),
     }
 }
 
