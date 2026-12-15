@@ -4,10 +4,21 @@
 //! gate. Additive like every Life table.
 
 use super::life::{LifeMoment, MOMENT_COLS};
-use super::life_runner::LifeReminder;
 use super::spaces::SpaceId;
 use super::{Database, DbError};
 use chrono::{DateTime, NaiveDate, Utc};
+use sqlx::FromRow;
+
+/// An armed reminder the life loop may fire. `created_at` says which yes armed it: one armed
+/// before the Moment's current yes belongs to a yes that a source change cleared.
+#[derive(Debug, Clone, FromRow)]
+pub struct DueReminder {
+    pub id: String,
+    pub moment_id: String,
+    pub at_key: String,
+    pub fire_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
 
 const TABLES: [&str; 1] = [
     // A Moment's time and gate as the life loop last saw them (§6.2 "changed today").
@@ -117,9 +128,9 @@ impl Database {
     }
 
     /// The space's armed reminders that haven't fired and are due by `by`.
-    pub async fn life_reminders_due(&self, space: &SpaceId, by: DateTime<Utc>) -> Result<Vec<LifeReminder>, DbError> {
-        Ok(sqlx::query_as::<_, LifeReminder>(
-            "SELECT id, moment_id, step_key, receipt_id, at_key, fire_at, fired_at FROM life_reminders \
+    pub async fn life_reminders_due(&self, space: &SpaceId, by: DateTime<Utc>) -> Result<Vec<DueReminder>, DbError> {
+        Ok(sqlx::query_as::<_, DueReminder>(
+            "SELECT id, moment_id, at_key, fire_at, created_at FROM life_reminders \
              WHERE space_id = ? AND fired_at IS NULL AND fire_at <= ? ORDER BY fire_at, rowid",
         )
         .bind(space.as_str())
