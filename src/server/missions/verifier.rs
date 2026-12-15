@@ -71,6 +71,12 @@ pub fn nv(what: impl Into<String>, why: impl Into<String>) -> Unverified {
 /// One verification runs at a time, server-wide.
 static ONE: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
+/// How many times kwant re-checks one run by itself (approve-clears-itself): after that a stale
+/// Approve is only refused, and the person sends it back or runs it again.
+pub const MAX_RECHECKS: usize = 3;
+/// One re-check decision at a time, so two quick Approves start one re-check.
+static RECHECK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The verifications running now, by hold check id: the task, the bot asked to report (if any),
 /// and its report once it called [`TOOL`].
 #[derive(Debug, Clone, Default)]
@@ -545,7 +551,7 @@ async fn skip_reason(state: &AppState, task: &Task) -> Option<&'static str> {
     if task.source_id.as_deref().is_some_and(|s| s.starts_with("dev_ticket:")) {
         return Some("kwant_task");
     }
-    let earlier = state.db.verdicts_of(&task.id).await.unwrap_or_default().len() as i64;
+    let earlier = last_round(&state.db.verdicts_of(&task.id).await.unwrap_or_default());
     if earlier >= MAX_ROUNDS {
         return Some("round_limit");
     }
@@ -594,6 +600,94 @@ pub async fn on_review(state: &AppState, task: &Task) {
     live_set(&check.id, Some(Live { task_id: task.id.clone(), ..Default::default() }));
     let (s, t, id) = (state.clone(), task.clone(), check.id.clone());
     tokio::spawn(drive_boxed(s, t, id));
+}
+
+/// Whether `c` is a hold [`recheck`] added.
+fn is_recheck(c: &OutcomeCheck) -> bool {
+    is_hold(c) && c.spec_value()["recheck"].is_string()
+}
+
+/// The highest round of `verdicts` (0 when there are none). A re-check's verdict keeps the round
+/// it re-checked, so this, not the count, is how many rounds the author's work had.
+pub fn last_round(verdicts: &[TaskVerdict]) -> i64 {
+    verdicts.iter().map(|v| v.round).max().unwrap_or(0)
+}
+
+/// The round of the verdict under hold `check_id`: the next one, or for a re-check of the same
+/// run the round it re-checks.
+async fn round_for(state: &AppState, task_id: &str, check_id: &str) -> i64 {
+    let last = last_round(&state.db.verdicts_of(task_id).await.unwrap_or_default());
+    let again = matches!(state.db.get_check(check_id).await, Ok(Some(c)) if is_recheck(&c));
+    if again && last > 0 {
+        last
+    } else {
+        last + 1
+    }
+}
+
+/// approve-clears-itself (Oleks, Dec 7): the work changed after its verdict, so the person's
+/// Approve was refused as stale (contract §9.5), or they pressed Check again. kwant takes a fresh
+/// `after_run` snapshot of the same run and runs the verifier on it in the background, so a new
+/// verdict the person can approve follows by itself. `why` is `approve` or `check_again`.
+///
+/// Returns whether kwant is checking it again now (one already running counts). Never for a task
+/// that isn't in review, with the verifier or checkpoints off, for kwant's own Dev ticket task,
+/// or past [`MAX_RECHECKS`] re-checks since the run's `before_run`: it's bounded, never a loop.
+pub async fn recheck(state: &AppState, task_id: &str, why: &'static str) -> bool {
+    let _one = RECHECK.lock().await;
+    let Ok(Some(task)) = state.db.get_task(task_id).await else { return false };
+    if task.state != "review" || task.owner_kwant_id.is_none() || !enabled(state).await || !super::checkpoints::enabled(state).await {
+        return false;
+    }
+    if task.source_id.as_deref().is_some_and(|s| s.starts_with("dev_ticket:")) {
+        return false;
+    }
+    // One running counts, but not one whose verdict is already in (it is only finishing up)
+    if let Some((hold, _)) = live_for_task(task_id) {
+        let settled = state.db.verdicts_of(task_id).await.unwrap_or_default().iter().any(|v| v.check_id.as_deref() == Some(hold.as_str()));
+        if !settled {
+            return true;
+        }
+    }
+    let run_since = state.db.checkpoints_of(task_id).await.unwrap_or_default().iter().rev().find(|c| c.kind == "before_run").map(|c| c.created_at);
+    let checks = state.db.list_checks(task_id).await.unwrap_or_default();
+    let done = checks.iter().filter(|c| is_recheck(c) && run_since.is_none_or(|s| c.created_at >= s)).count();
+    if done >= MAX_RECHECKS {
+        return false;
+    }
+    for id in state.db.pending_verifier_holds(task_id).await.unwrap_or_default() {
+        let _ = state.db.release_verifier_hold(&id, "kwant is checking it again").await;
+    }
+    let hold = NewCheck {
+        task_id: task_id.to_string(),
+        kind: "peer_review".into(),
+        spec: json!({"verifier": true, "recheck": why, "note": "files changed after kwant's last check, so kwant checks this result again"}),
+        required: true,
+        approved: true,
+        requested_by: HOLD_BY.into(),
+        approved_by: Some("kwant".into()),
+    };
+    let check = match state.db.add_check(&hold).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(task_id, error = %e, "the re-check's hold wasn't added");
+            return false;
+        }
+    };
+    live_set(&check.id, Some(Live { task_id: task_id.to_string(), ..Default::default() }));
+    let (s, t, id) = (state.clone(), task, check.id);
+    tokio::spawn(async move {
+        // The fresh snapshot is what the new verdict judges; without one there's nothing new to judge
+        match super::checkpoints::after_run(&s, &t).await {
+            Some(c) if !c.failed() => drive_boxed(s, t, id).await,
+            _ => {
+                let _ = s.db.release_verifier_hold(&id, "kwant couldn't take a fresh snapshot of the folder").await;
+                live_set(&id, None);
+                super::emit_task_id(&s, &t.id).await;
+            }
+        }
+    });
+    true
 }
 
 /// `drive` behind a `Send` box: settling re-evaluates the task, which can move it to review again
@@ -662,7 +756,7 @@ pub async fn resume_after_restart(state: &AppState) {
             let _ = state.db.release_verifier_hold(&check_id, "the task left review").await;
             continue;
         }
-        let round = state.db.verdicts_of(&task_id).await.unwrap_or_default().len() as i64 + 1;
+        let round = round_for(state, &task_id, &check_id).await;
         let v = NewVerdict {
             task_id: task_id.clone(),
             attempt: task.attempts,
@@ -747,13 +841,14 @@ async fn verify(state: &AppState, task: &Task, check_id: &str, dir: &std::path::
     let ev = contract::evidence_on_task(state, &task.id).await;
     let (tier, reasons) = tier_now(state, task, stored.as_ref()).await;
     let plan = steps_for(tier);
-    let round = state.db.verdicts_of(&task.id).await.unwrap_or_default().len() as i64 + 1;
+    let round = round_for(state, &task.id, check_id).await;
+    let again = matches!(state.db.get_check(check_id).await, Ok(Some(c)) if is_recheck(&c));
     let mut steps = Vec::new();
     let mut findings = Vec::new();
     let mut couldnt = Vec::new();
     let criteria = stored.as_ref().map_or(json!([]), |c| contract::criteria_status(c, &ev));
     let mnc = stored.as_ref().map(|c| c.must_not_change.clone()).unwrap_or_default();
-    event(state, &task.id, "verifier_started", json!({"check_id": check_id, "round": round, "risk_tier": tier})).await;
+    event(state, &task.id, "verifier_started", json!({"check_id": check_id, "round": round, "risk_tier": tier, "recheck": again})).await;
 
     // 1 Contract
     match &stored {
@@ -1063,7 +1158,7 @@ async fn settle(state: &AppState, task: &Task, check_id: &str, o: Outcome) {
     if !still_on(state, &task.id, check_id).await {
         return;
     }
-    let round = state.db.verdicts_of(&task.id).await.unwrap_or_default().len() as i64 + 1;
+    let round = round_for(state, &task.id, check_id).await;
     let next = next_of(o.verdict, round);
     let conf = confidence(o.couldnt.len(), o.difference);
     let summary = summary(o.verdict, &o.findings, &o.couldnt, o.difference);
@@ -1095,6 +1190,11 @@ async fn settle(state: &AppState, task: &Task, check_id: &str, o: Outcome) {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(task_id = %task.id, error = %e, "the verdict wasn't saved");
+            // A re-check that can't save its verdict lets go, so the task isn't "being checked"
+            // forever: the last verdict stands, and the next Approve or Check again tries again
+            if state.db.get_check(check_id).await.ok().flatten().is_some_and(|c| is_recheck(&c)) {
+                let _ = state.db.release_verifier_hold(check_id, "kwant couldn't save the new verdict").await;
+            }
             return;
         }
     };
@@ -1202,7 +1302,7 @@ pub async fn json_of(state: &AppState, task: &Task) -> Value {
     let running = live_for_task(&task.id).is_some();
     json!({
         "latest": all.first().map(verdict_json),
-        "rounds": all.len(),
+        "rounds": last_round(&all),
         "max_rounds": MAX_ROUNDS,
         "running": running,
     })

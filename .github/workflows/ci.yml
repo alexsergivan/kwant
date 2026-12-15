@@ -21,6 +21,34 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
+  # ci-queue-relief (Dec 7 2026): what this PR needs, from its branch name and changed paths (scripts/ci_changes.py).
+  # A red-proof branch (-red, -red-proof, -redproof) runs only rust and frontend; a docs-only PR (site/, blog/,
+  # Markdown, media) skips rust and the heavy jobs. Pushes always run everything. The skips test the outputs
+  # against the value that skips, so if this job fails its outputs are empty and every job runs. A skipped job
+  # passes a required check, so nothing waits as "expected".
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      red_proof: ${{ steps.c.outputs.red_proof }}
+      docs_only: ${{ steps.c.outputs.docs_only }}
+      full: ${{ steps.c.outputs.full }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request checks out its merge commit: HEAD^1 is the base, so HEAD^1..HEAD is what the PR changes
+          fetch-depth: 2
+      - id: c
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            printf 'red_proof=false\ndocs_only=false\nfull=true\n' >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only HEAD^1 HEAD | python3 scripts/ci_changes.py --head-ref "$HEAD_REF" | tee -a "$GITHUB_OUTPUT"
+          fi
+
   frontend:
     name: frontend
     runs-on: ubuntu-latest
@@ -77,7 +105,8 @@ jobs:
   ui-perf:
     name: ui-perf
     runs-on: ubuntu-latest
-    needs: frontend
+    needs: [frontend, changes]
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.changes.outputs.full != 'false' }}
     timeout-minutes: 20
     defaults:
       run:
@@ -120,6 +149,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: check_site.py
         run: python3 scripts/check_site.py
+      # changelog.d/: every changelog fragment parses (scripts/changelog_fragments.py; format in changelog.d/README.md)
+      - name: Changelog fragments
+        run: python3 scripts/changelog_fragments.py --check
       # latest.json for in-app Mac updates
       - name: Script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -131,6 +163,8 @@ jobs:
   web-stage:
     name: web-stage
     runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.red_proof != 'true' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -149,7 +183,8 @@ jobs:
   fresh-machine:
     name: fresh-machine
     runs-on: ubuntu-latest
-    needs: frontend
+    needs: [frontend, changes]
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.changes.outputs.full != 'false' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -258,12 +293,14 @@ jobs:
   perf-release:
     name: perf-release
     runs-on: ubuntu-latest
-    needs: frontend
+    needs: [frontend, changes]
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.changes.outputs.full != 'false' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
-          # A pull request checks out its merge commit: HEAD^1 is the base, so HEAD^1..HEAD is what the PR changes
+          # A pull request checks out its merge commit: HEAD^1 is the base, so HEAD^1..HEAD is what the PR changes. A push
+          # to main usually has its previous commit (github.event.before) as HEAD^1 too; otherwise the base step fetches it.
           fetch-depth: 2
       - name: Does this change touch the release build?
         id: gate
@@ -284,18 +321,26 @@ jobs:
         with:
           key: perf-release
       - name: Build the base kwnt (release), to start next to this build
-        if: steps.gate.outputs.run == 'true' && github.event_name == 'pull_request'
+        if: steps.gate.outputs.run == 'true'
+        # The base: a pull request's HEAD^1 (the base side of its merge commit), or on a push to main the commit main
+        # pointed at before the push (github.event.before; perf-main-push-base), so main is judged on cold_start_vs_base
+        # like a PR and no longer on the yardstick ratio, which moves with the runner's CPU class. No base (force push,
+        # a push that made the branch, or a base that does not build): judged on the yardstick ratio, as before.
         # Built first and copied out, in the same target folder so the dependencies are compiled once. Then kwnt's own
         # output is removed: the base package has the same name and fingerprint, and its worktree files are newer than
         # this checkout's, so without the clean Cargo calls target/release/kwnt fresh and the step below measures the
         # base twice (#1646 QA B1: "Finished in 0.15s", no "Compiling kwnt").
         run: |
-          if git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 && cp -R frontend/dist "$RUNNER_TEMP/base/frontend/dist" \
+          IFS=$'\t' read -r base why < <(python3 scripts/perf_budget.py --base-ref) || { base=-; why="perf_budget.py --base-ref failed"; }
+          if [ "$base" = - ] || [ -z "$base" ]; then echo "no base build ($why): cold start is judged on the yardstick ratio" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # A push checks out 2 commits: the commit before a push of several is not here yet
+          git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base" || true
+          if git worktree add --detach "$RUNNER_TEMP/base" "$base" && cp -R frontend/dist "$RUNNER_TEMP/base/frontend/dist" \
               && cargo build --release --locked --bin kwnt --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir target; then
             cp target/release/kwnt "$RUNNER_TEMP/kwnt-base"
-            echo "base build: $(git rev-parse --short HEAD^1)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "base build: $(git rev-parse --short "$base^{commit}") ($why)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::the base ($(git rev-parse --short HEAD^1)) did not build: cold start is judged on the yardstick ratio alone"
+            echo "::warning::the base ($base, $why) did not build: cold start is judged on the yardstick ratio alone"
           fi
           cargo clean --release -p kwnt
       - name: Build kwnt (release)
@@ -328,7 +373,9 @@ jobs:
   rust:
     name: rust
     runs-on: ubuntu-latest
-    needs: frontend
+    needs: [frontend, changes]
+    # A red proof keeps rust (it is where the red shows); a docs-only PR skips it
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.changes.outputs.docs_only != 'true' }}
     env:
       KWNT_TEST_REQUIRE: "1"
     steps:
@@ -346,6 +393,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The test build passes a --config override (dependencies at opt-level 1, see
+          # scripts/ci_docker_tests.sh) that the automatic key can't see; without this, a full key
+          # match would restore opt-level-0 dependencies, rebuild them every run and never save.
+          key: test-deps-o1
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       # apps/mac has its own Cargo.lock; mac.yml only runs on PRs touching apps/mac,
@@ -356,8 +408,34 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # cargo-nextest runs tests from every binary at once (cargo test runs one binary after
+      # another). A pinned release, checked against its sha256 before it runs.
+      - name: Install cargo-nextest
+        env:
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          tarball="$RUNNER_TEMP/cargo-nextest.tar.gz"
+          curl -sSfL --retry 3 -o "$tarball" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $tarball" | sha256sum -c -
+          tar -xzf "$tarball" -C "$HOME/.cargo/bin" cargo-nextest
+          cargo nextest --version
+      - name: Build tests
+        run: scripts/ci_docker_tests.sh rust-build
       - name: Tests
         run: scripts/ci_docker_tests.sh rust-tests
+      # nextest doesn't run doc tests
+      - name: Doc tests
+        run: scripts/ci_docker_tests.sh doc-tests
+      - name: Test results (JUnit)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-junit-${{ github.run_attempt }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
       # Proves the rule itself: a browser test with Chrome hidden fails with CI=true and skips without
       - name: Strict fails, local skips
         run: scripts/ci_docker_tests.sh both-ways
@@ -372,7 +450,8 @@ jobs:
   docker-tests:
     name: docker-tests
     runs-on: ubuntu-latest
-    needs: frontend
+    needs: [frontend, changes]
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && needs.changes.outputs.full != 'false' }}
     timeout-minutes: 60
     env:
       KWNT_TEST_REQUIRE: "1"

@@ -112,3 +112,14 @@ test('the list row\'s heartbeat parses oldest first; a goal without one (an olde
   assert.deepEqual(g.heartbeat.map((e) => e.kind), ['checked', 'checked', 'fix_opened'], 'same millisecond: logged order kept');
   assert.equal('heartbeat' in parseGoalRow(goalRaw), false, 'absent, so a detail merged over a row keeps the row\'s squares');
 });
+
+// goal-timeline-dot-floats (Mira, goal-timeline-plain-words design-check.md:41-44): on a phone the coarse-pointer
+// 44 px rule made the inline "Open task" button 44 px tall, so the row grew and the top-1 dot floated above its text.
+// Same idiom as DoneDetail: data-compact keeps the row's height, kw-hit's ::before keeps the 44 px tap area.
+test('a timeline step with an Open task link keeps its row height on a phone: kw-hit and data-compact', () => {
+  const html = b.timelineHtml({ events: [ev('investigated', { task_id: 't1' }, 10)], names, now: NOW, onOpenTask() {} });
+  const btn = html.match(/<button[^>]*>Open task<\/button>/);
+  assert.ok(btn, 'the step draws its Open task button');
+  assert.match(btn[0], /class="[^"]*\bkw-hit\b[^"]*"/, 'kw-hit gives the inline link a 44 px tap area on a phone');
+  assert.match(btn[0], /\sdata-compact="/, 'data-compact keeps the 44 px min-height off, so the dot stays level');
+});

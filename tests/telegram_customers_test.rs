@@ -118,6 +118,7 @@ async fn off_by_default_and_on_only_with_a_token_and_a_bot() {
 #[tokio::test]
 async fn only_the_person_sets_up_customer_chats() {
     let env = setup().await;
+    let _tg = mock_telegram::shared();
     let auth = [("authorization", "Bearer not-the-person")];
     for (m, uri) in [
         ("GET", BASE.to_string()),

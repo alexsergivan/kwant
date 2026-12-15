@@ -1,0 +1,50 @@
+{
+  "version": "0.12.9",
+  "date": "2026-12-13",
+  "highlights": [
+    {
+      "id": "status-bar",
+      "title": "A status bar on the desktop",
+      "text": "Along the bottom of the window: the bot, its model and what it's doing, and while it replies its tools, speed, tokens, context, cost and time. Click it for details.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "model-picker",
+      "title": "Pick a model or a skill from the chat",
+      "text": "Model and Skills chips sit under the message box. The picker shows each model's price, context and speed; the Skills sheet keeps your favourites.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "model-roles",
+      "title": "A large model plans, smaller ones do the work",
+      "text": "A team's lead plans on the deepest model and says what each part needs. Teammates do their parts on smaller models with the effort the lead names. A model you pinned on a bot still wins.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "needs-you-fyi-leaves",
+      "title": "Needs you clears what's only for your information",
+      "text": "Results with nothing to decide, like Worked ahead notes, leave Needs you a day after they finish and stay in Done for a week. Nothing is approved or deleted.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "On first start, kwant now says once whether your account is ready or a reply still needs one, instead of repeating it everywhere.",
+    "An API key on this computer now shows as Ready, a key its provider refuses is never saved, and AIs you never set up stop asking for you.",
+    "Asking a question no longer brings a second reply asking for a pull request link when the bot changed nothing.",
+    "Hard work, greetings and go-aheads in Italian and German are rated like English ones, and a short paragraph is no longer hard work.",
+    "A bot whose steps bring nothing new is told to try another way, then stopped, and its reply says so.",
+    "If the Dev desk can't find what it was loading, Refresh stays in its header, so you always have a way back.",
+    "When a pre-push review couldn't run and a retry fails too, the card says so once, in its one red block with one button.",
+    "Share on a quiz you haven't opened yet now says its link is made when you open it, instead of a read error.",
+    "Tool search files (up to about 40 MB each) left behind when kwant was killed or crashed are now cleaned up the next time it starts.",
+    "Signing in on a shared host like github.io no longer closes another site's sign-in, and failures you dealt with leave the away list.",
+    "A fact waiting in Needs you now says who it's for, your team or everyone, and the board's false-success tile reads plainly.",
+    "A code edit made at the very start of a turn can no longer slip through before you approve the plan.",
+    "A bot's sign-in ask now closes by itself once you've signed in and handed the browser back, even without pressing Done.",
+    "A front desk guest's thread no longer flashes the bot's suggestions while its messages load."
+  ]
+}

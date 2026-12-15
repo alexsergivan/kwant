@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """ln4 windows-off-the-pr-path: does this pull request need the Windows jobs of .github/workflows/windows.yml?
 
-Reads the changed paths on stdin (one per line, as `git diff --name-only BASE HEAD` prints them) and prints two lines
+Reads the changed paths on stdin (one per line, as `git diff --no-renames --name-only BASE HEAD` prints them) and prints two lines
 for $GITHUB_OUTPUT:
 
   windows=true|false     run `rust (windows)`: the kwnt crate's check, clippy, unit tests and Windows tests
   installer=true|false   run `app (windows installer)`: apps/mac's tests, the NSIS build and its install smoke
 
-  git diff --name-only HEAD^1 HEAD | python3 scripts/windows_paths.py [--root DIR] [--why]
+  git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD | python3 scripts/windows_paths.py [--root DIR] [--why]
 
 `--why` also writes each path that turned an output on, and the reason, to stderr (the CI step shows it).
 

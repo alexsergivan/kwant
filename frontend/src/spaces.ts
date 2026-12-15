@@ -10,6 +10,8 @@ export interface SpaceCounts {
   bots: number;
   ready_accounts: number;
   unread: number;
+  /** Approvals, questions and held pushes waiting on the person (the rail's needs-you count). Older servers leave it out. */
+  needs_you?: number;
 }
 
 export interface Space {
@@ -28,6 +30,14 @@ export interface Space {
   paused_routines?: number;
   /** The approvals switch; older servers leave it out ("ask"). */
   approvals?: 'ask' | 'smart' | 'off';
+  /** away-p1a: on the Mac, the space now runs on the person's own server (the copy here is paused). */
+  moved?: { server_url: string; server_space_id: string; moved_at: string } | null;
+  /** away-p1b: on the server, the space came here from a Mac. */
+  moved_in?: { moved_at: string; source_version: string } | null;
+  /** The version this install first started at; null or missing on an older server. */
+  first_version?: string | null;
+  /** False when nobody ever chose (a space from before smart became the default); older servers leave it out. */
+  approvals_chosen?: boolean;
 }
 
 export interface NewSpace {
@@ -113,7 +123,7 @@ export function spaceNameError(name: string, taken: string[]): string | null {
 export function spaceSummary(c: SpaceCounts | undefined): string {
   if (!c) return '';
   const bots = `${c.bots} ${c.bots === 1 ? 'bot' : 'bots'}`;
-  const accounts = c.ready_accounts === 0 ? 'no account yet' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'}`;
+  const accounts = c.ready_accounts === 0 ? 'no account' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'}`;
   return `${bots} · ${accounts}`;
 }
 
@@ -147,6 +157,8 @@ const GLOBAL_PREFIXES = [
   '/api/mcp/permission',
   '/api/mcp/gateway',
   '/api/mcp/self',
+  // away-p1b: the servers this Mac signed in to are the Mac's, not a space's
+  '/api/move',
 ];
 
 /** Adds `space=<id>` to a same-origin `/api` URL that's space-scoped and doesn't already name one. */

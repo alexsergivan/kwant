@@ -664,6 +664,8 @@ export const humanizeToolName = (tool: string): string => tool.replace(/[_-]+/g,
 
 export interface RecordedToolCall {
   id?: string;
+  /** run-details-once (#1810): the engine's id for the call when kwant's gateway gave it its own `id`. */
+  step_id?: string;
   name: string;
   server?: string;
   tool?: string;

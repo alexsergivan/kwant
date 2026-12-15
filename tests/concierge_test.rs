@@ -198,6 +198,72 @@ async fn corn_dogs_go_to_the_concierge_and_undo_keeps_it_gone() {
     assert!(concierges(&state).await.is_empty(), "never made again unasked");
 }
 
+/// The starter's lead, Assistant (its covers say "Quick everyday questions").
+async fn assistant(state: &AppState) -> String {
+    let all = state.db.list_kwants(&SpaceId::default_space()).await.unwrap();
+    all.into_iter().find(|k| k.name == "Assistant").expect("the @helpers starter's Assistant").id
+}
+
+/// #1796 (Oleks, fresh install of 0.11.2): the first message in #general made a surprise
+/// Concierge although the @helpers starter's lead, Assistant, is there for everyday questions.
+/// A #general lead whose covers take everyday questions answers what no specialist fits, and
+/// nothing is made: no Concierge, no card to undo, the setting stays unset.
+#[tokio::test]
+async fn the_helpers_lead_answers_what_nothing_fits_and_no_concierge_is_made() {
+    let (app, state, _tmp) = setup().await;
+    let lead = assistant(&state).await;
+    let general = state.db.general_channel(&SpaceId::default_space()).await.unwrap().expect("#general");
+    assert_eq!(general.lead_kwant_id, lead, "a fresh install's #general is led by Assistant");
+
+    let (to, basis) = routed_to(&app, &state, &general.id, "Is it rude to bring a cake to a dinner party?").await;
+    assert_eq!((to.as_str(), basis.as_deref()), (lead.as_str(), Some("lead")));
+    let routing = latest_routing(&state, &general.id).await;
+    assert!(routing["reason"].as_str().unwrap_or_default().contains("Assistant"), "{routing}");
+    assert!(concierges(&state).await.is_empty(), "no Concierge is made");
+    assert_eq!(concierge_cards(&app).await, 0, "no card to undo");
+    assert_eq!(concierge_setting(&state).await, None);
+
+    // The next one too, and still nothing is made
+    let (to, _) = routed_to(&app, &state, &general.id, "Is it rude to bring a cake to a dinner party?").await;
+    assert_eq!(to, lead);
+    assert!(concierges(&state).await.is_empty());
+}
+
+/// #1796: with an everyday lead in #general, a hand-back goes to that lead rather than making a
+/// Concierge, and "Answer generally" on a close call names the lead and goes to it.
+#[tokio::test]
+async fn an_everyday_lead_takes_hand_backs_and_general_answers() {
+    let (app, state, _tmp) = setup().await;
+    let lead = assistant(&state).await;
+    let atlas = ok(&app, "POST", "/api/kwants", Some(specialist("Atlas", "Technical SEO", "Crawl errors and sitemaps."))).await["id"].as_str().unwrap().to_string();
+    let fe = ok(&app, "POST", "/api/kwants", Some(specialist("Bea", "Frontend engineer", "You build the app's pages."))).await["id"].as_str().unwrap().to_string();
+    let web = ok(&app, "POST", "/api/kwants", Some(specialist("Cy", "Web developer", "You build websites."))).await["id"].as_str().unwrap().to_string();
+    only(&app, &state, &[&lead, &atlas, &fe, &web]).await;
+    let general = state.db.general_channel(&SpaceId::default_space()).await.unwrap().expect("#general").id;
+
+    // Atlas hands back a baby question it got for "crawl": the lead takes it
+    let (to, basis) = routed_to(&app, &state, &general, "Is it safe for my baby to crawl on hardwood floors?").await;
+    assert_eq!((to.as_str(), basis.as_deref()), (atlas.as_str(), Some("keywords")));
+    let asked = last_user_message(&state, &general).await;
+    let token = answering_token(&state, &atlas, &general, Some(&asked)).await;
+    let mut events = state.event_sender.subscribe();
+    let (text, err) = hand_back(&app, &token, "Baby safety isn't technical SEO").await;
+    assert!(!err, "{text}");
+    let routing = next_reply_routing(&state, &mut events, &general).await;
+    assert_eq!((routing["basis"].as_str(), routing["kwant_id"].as_str()), (Some("handback"), Some(lead.as_str())), "{routing}");
+    assert!(concierges(&state).await.is_empty(), "no Concierge for a hand-back");
+
+    // A close call: "Answer generally" is the lead, and choosing it makes nothing
+    let v = ok(&app, "POST", "/api/chat/send", Some(json!({"channel_id": general, "prompt": "The button CSS is off on mobile Safari", "sender_id": "user"}))).await;
+    assert_eq!(v["status"], "asking", "{v}");
+    assert_eq!((v["general"]["name"].as_str(), v["general"]["kwant_id"].as_str()), (Some("Assistant"), Some(lead.as_str())), "{v}");
+    let choice = v["route_choice_id"].as_str().unwrap().to_string();
+    let v = ok(&app, "POST", &format!("/api/route-choices/{choice}/resolve"), Some(json!({"general": true}))).await;
+    assert_eq!((v["status"].as_str(), v["kwant_id"].as_str()), (Some("dispatched"), Some(lead.as_str())), "{v}");
+    assert!(concierges(&state).await.is_empty(), "no Concierge for a general answer");
+    assert_eq!(concierge_cards(&app).await, 0);
+}
+
 /// Outside #general a low score stays with the channel's own members.
 #[tokio::test]
 async fn other_channels_lean_to_their_own_members() {

@@ -33,6 +33,8 @@ export interface MapPart {
   paths: string[];
   key_files: MapKeyFile[];
   flags: MapFlag[];
+  /** B2a: the part sits in a linked folder that isn't there any more. */
+  folder_missing: boolean;
 }
 
 export interface MapEdge {
@@ -63,6 +65,26 @@ export interface MapLink {
   declared_in: { file: string; line: number | null; text: string | null }[];
   used_by: string[];
   why_not: string | null;
+  /** B2a (project-map-linked): a local folder already linked to this project. */
+  linked: boolean;
+  /** B2a: true when Add would pass the server's checks now (or it's linked); false with `why_not`; null on an older
+   *  server, which shows the old "later version" line and no button. */
+  can_add: boolean | null;
+}
+
+/** The repo's own folder is "main"; every other row is a folder the person linked (B2a). */
+export const MAIN_FOLDER = 'main';
+
+export interface MapFolder {
+  id: string;
+  name: string;
+  path: string | null;
+  kind: string;
+  added_at: string | null;
+  added_by: string | null;
+  /** False when a linked folder is gone; then `missing_why` is the server's line. */
+  exists: boolean;
+  missing_why: string | null;
 }
 
 export interface MapWork {
@@ -76,7 +98,7 @@ export interface MapWork {
 export type MapStale = { kind: 'drawing'; by_bot_id: string | null; since: string | null } | { kind: 'draw_failed'; why: string | null } | { kind: 'update_failed'; change_id: string | null; why: string | null };
 
 export interface ProjectMap {
-  project: { name: string; repo: string | null; branch: string | null; folders: { id: string; name: string; path: string | null; kind: string }[] };
+  project: { name: string; repo: string | null; branch: string | null; folders: MapFolder[] };
   drawn: { at: string | null; sha: string | null; by_bot_id: string | null } | null;
   stale: MapStale | null;
   summary: string | null;
@@ -133,6 +155,7 @@ function parsePart(v: unknown): MapPart | null {
       const p = parseFlag(f);
       return p ? [p] : [];
     }),
+    folder_missing: o.folder_missing === true,
   };
 }
 
@@ -140,7 +163,7 @@ function parsePart(v: unknown): MapPart | null {
  *  missing order or a cell already taken (the server checks (rank, order) is unique; this keeps a bad map drawable). */
 function placeMissing(parts: MapPart[]): MapPart[] {
   const taken = new Map<string, Set<number>>();
-  const cell = (p: MapPart) => `${p.where}:${p.where === 'inside' ? p.rank : 0}`;
+  const cell = (p: MapPart) => (p.where === 'inside' ? `inside:${p.folder_id ?? MAIN_FOLDER}:${p.rank}` : 'outside:0');
   const out = parts.map((p) => ({ ...p, rank: p.where === 'outside' ? 0 : Math.max(0, p.rank) }));
   const fixed = out.filter((p) => p.order >= 0);
   for (const p of fixed) {
@@ -191,6 +214,8 @@ function parseLink(v: unknown): MapLink | null {
     }),
     used_by: strs(o.used_by),
     why_not: str(o.why_not),
+    linked: o.linked === true,
+    can_add: typeof o.can_add === 'boolean' ? o.can_add : null,
   };
 }
 
@@ -226,7 +251,20 @@ export function parseMap(v: unknown): ProjectMap | null {
       folders: arr(p?.folders).flatMap((f) => {
         const r = rec(f);
         const id = str(r?.id);
-        return id ? [{ id, name: str(r?.name) ?? id, path: str(r?.path), kind: str(r?.kind) ?? 'main' }] : [];
+        return id && r
+          ? [
+              {
+                id,
+                name: str(r.name) ?? id,
+                path: str(r.path),
+                kind: str(r.kind) ?? 'main',
+                added_at: str(r.added_at),
+                added_by: str(r.added_by),
+                exists: r.exists !== false,
+                missing_why: str(r.missing_why),
+              },
+            ]
+          : [];
       }),
     },
     drawn: drawn ? { at: str(drawn.at), sha: str(drawn.sha), by_bot_id: str(drawn.by_bot_id) } : null,
@@ -288,6 +326,58 @@ export const hatchOf = (part: MapPart): 'solid' | 'faint' | null =>
   !part.flags.length ? null : part.flags.some((f) => f.source !== 'bot_read') ? 'solid' : 'faint';
 
 export const insideParts = (m: ProjectMap) => m.parts.filter((p) => p.where === 'inside');
+
+// ---------------------------------------------------------------------------
+// Linked folders (B2a, Lin's #1590): the person links a local folder; bots read it in the same turns. Its parts sit
+// in a second region once a drawing has read it.
+
+/** The project's linked folders, in the server's order. */
+export const linkedFolders = (m: ProjectMap): MapFolder[] => m.project.folders.filter((f) => f.kind === 'linked');
+
+/** The folder a part belongs to: a linked folder's id, else the repo's own folder. */
+export function folderOf(m: ProjectMap, p: MapPart): string {
+  if (p.where !== 'inside' || !p.folder_id || p.folder_id === MAIN_FOLDER) return MAIN_FOLDER;
+  return linkedFolders(m).some((f) => f.id === p.folder_id) ? p.folder_id : MAIN_FOLDER;
+}
+
+/** Inside parts of one folder. */
+export const folderParts = (m: ProjectMap, folder: string) => insideParts(m).filter((p) => folderOf(m, p) === folder);
+
+/** The map as drawn: parts of a gone folder (and their wires) leave the canvas; their folder shows the missing card. */
+export function drawnMap(m: ProjectMap): ProjectMap {
+  const gone = new Set(linkedFolders(m).filter((f) => !f.exists).map((f) => f.id));
+  const off = (p: MapPart) => p.folder_missing || (p.where === 'inside' && !!p.folder_id && gone.has(p.folder_id));
+  if (!m.parts.some(off)) return m;
+  const parts = m.parts.filter((p) => !off(p));
+  const ids = new Set(parts.map((p) => p.id));
+  return { ...m, parts, edges: m.edges.filter((e) => ids.has(e.from) && ids.has(e.to)), work: m.work.filter((w) => ids.has(w.part_id)) };
+}
+
+/** What a dependency box offers (design §6): Add, the Linked chip, the server's reason, or the old "later" line. */
+export type LinkOffer = { kind: 'add' } | { kind: 'linked' } | { kind: 'cant'; why: string } | { kind: 'later'; why: string };
+export const LATER_LINE = 'Adding it to this project comes in a later version.';
+export function linkOffer(l: MapLink): LinkOffer {
+  if (l.kind === 'local_folder' && l.can_add !== null) {
+    if (l.linked) return { kind: 'linked' };
+    if (l.can_add) return { kind: 'add' };
+    return { kind: 'cant', why: l.why_not ?? 'It can’t be added to this project.' };
+  }
+  return { kind: 'later', why: l.why_not ?? LATER_LINE };
+}
+
+/** "Quant and Bea" / "Quant, Bea and Ann" / null with no names. */
+export const namesWords = (xs: string[]): string | null => (xs.length ? listWords(xs) : null);
+
+/** Toast after Add: "engine-core added to trading-bot" + "Quant and Bea can read it now." */
+/** Only bots on Claude Code (with kwant's tools) and Codex read a linked folder (Lin's #1590 engines table). */
+export const addedToast = (folder: string, project: string) => ({
+  title: `${folder} added to ${project}`,
+  sub: 'Bots on Claude Code and Codex can read it now.',
+});
+export const removedToast = (folder: string, project: string) => ({ title: `${folder} removed from ${project}`, sub: 'The folder stays on your computer.' });
+
+/** The linked region's one line until a drawing has read the folder (wording to check with Mira). */
+export const notDrawnLine = (folder: string) => `Bots can read ${folder} now. Its parts show on the map after the next drawing.`;
 export const outsideParts = (m: ProjectMap) => m.parts.filter((p) => p.where === 'outside');
 export const liveParts = (m: ProjectMap) => m.parts.filter((p) => p.flags.length > 0);
 
@@ -369,7 +459,7 @@ const listWords = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(
 // Desktop layout (design §1): x = PADX + rank*(BW+CG), y = PADT + order*(BH+RG); outside services in a column at
 // the right edge; wires as cubic paths, right middle to left middle (same column: bottom middle to top middle).
 
-export const L = { PADX: 20, PADT: 46, PADB: 20, BW: 164, BH: 58, CG: 34, RG: 22, GAP: 32, OW: 160, OH: 48, OUT_M: 30, LABEL_MIN: 90 } as const;
+export const L = { PADX: 20, PADT: 46, PADB: 20, BW: 164, BH: 58, CG: 34, RG: 22, GAP: 32, OW: 160, OH: 48, OUT_M: 30, LABEL_MIN: 90, LINK_GAP: 24, LINK_EMPTY_H: 132, LINK_MISSING_H: 124 } as const;
 
 export interface Box {
   id: string;
@@ -386,12 +476,26 @@ export interface Wire {
   label: string | null;
   /** Where the label sits, when the wire is wide enough for one (design: at least 90 px). */
   labelAt: { x: number; y: number } | null;
+  /** Between the repo's folder and a linked one: drawn only while one end is selected (design §7). */
+  cross: boolean;
+}
+
+/** A linked folder's region under the repo's own (design §7 "After adding"). */
+export interface LinkedRegion {
+  folder: MapFolder;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** No part of it is on the map yet (it was added after the last drawing). */
+  empty: boolean;
 }
 
 export interface MapLayout {
   width: number;
   height: number;
   region: { x: number; y: number; w: number; h: number };
+  linked: LinkedRegion[];
   outsideX: number;
   boxes: Map<string, Box>;
   wires: Wire[];
@@ -400,20 +504,33 @@ export interface MapLayout {
 }
 
 export function layoutMap(m: ProjectMap): MapLayout {
-  const ins = insideParts(m);
+  const ins = folderParts(m, MAIN_FOLDER);
   const outs = outsideParts(m).sort((a, b) => a.order - b.order);
-  const ranks = ins.length ? Math.max(...ins.map((p) => p.rank)) + 1 : 1;
-  const rows = ins.length ? Math.max(...ins.map((p) => p.order)) + 1 : 1;
+  const folders = linkedFolders(m).map((f) => ({ f, parts: f.exists ? folderParts(m, f.id) : [] }));
+  const span = (ps: MapPart[]) => ({ ranks: ps.length ? Math.max(...ps.map((p) => p.rank)) + 1 : 1, rows: ps.length ? Math.max(...ps.map((p) => p.order)) + 1 : 1 });
+  const ranks = Math.max(span(ins).ranks, ...folders.map((x) => span(x.parts).ranks));
+  const rows = span(ins).rows;
   const regionW = L.PADX * 2 + ranks * L.BW + (ranks - 1) * L.CG;
   const regionH = L.PADT + rows * L.BH + (rows - 1) * L.RG + L.PADB;
   const boxes = new Map<string, Box>();
   for (const p of ins) boxes.set(p.id, { id: p.id, x: L.PADX + p.rank * (L.BW + L.CG), y: L.PADT + p.order * (L.BH + L.RG), w: L.BW, h: L.BH });
+  // Linked folders stack under the repo's region, each as wide as it, their parts on the same grid.
+  const linked: LinkedRegion[] = [];
+  let y = regionH;
+  for (const { f, parts } of folders) {
+    y += L.LINK_GAP;
+    const fr = span(parts).rows;
+    const h = !f.exists ? L.LINK_MISSING_H : parts.length ? L.PADT + fr * L.BH + (fr - 1) * L.RG + L.PADB : L.LINK_EMPTY_H;
+    for (const p of parts) boxes.set(p.id, { id: p.id, x: L.PADX + p.rank * (L.BW + L.CG), y: y + L.PADT + p.order * (L.BH + L.RG), w: L.BW, h: L.BH });
+    linked.push({ folder: f, x: 0, y, w: regionW, h, empty: f.exists && !parts.length });
+    y += h;
+  }
   const outsideX = outs.length ? regionW + L.GAP : regionW;
   // Outside boxes spread down the region's height, 30 px in from its top and bottom (Mira's mockups), never closer than
   // the 32 px gap; one box sits level with the first row.
   const step = outs.length > 1 ? Math.max(L.OH + L.GAP, (regionH - 2 * L.OUT_M - L.OH) / (outs.length - 1)) : 0;
   outs.forEach((p, i) => boxes.set(p.id, { id: p.id, x: outsideX, y: r1(outs.length > 1 ? L.OUT_M + i * step : L.PADT + (L.BH - L.OH) / 2), w: L.OW, h: L.OH }));
-  const lastRank = ranks - 1;
+  const lastRank = span(ins).ranks - 1;
   const parts = byId(m);
   const drawnOutside = new Set<string>();
   const wires: Wire[] = [];
@@ -424,11 +541,14 @@ export function layoutMap(m: ProjectMap): MapLayout {
     const out = a.where === 'outside' ? a : b.where === 'outside' ? b : null;
     if (out) {
       const inner = out === a ? b : a;
-      // The outside-wire rule: only from the last rank, so long wires never cross the map.
-      if (inner.rank !== lastRank) continue;
+      // The outside-wire rule: only from the repo's last rank, so long wires never cross the map.
+      if (inner.rank !== lastRank || folderOf(m, inner) !== MAIN_FOLDER) continue;
       drawnOutside.add(`${out.id}:${inner.id}`);
     }
-    wires.push(wireBetween(boxes.get(e.from)!, boxes.get(e.to)!, e.label));
+    const ba = boxes.get(e.from);
+    const bb = boxes.get(e.to);
+    if (!ba || !bb) continue;
+    wires.push(wireBetween(ba, bb, e.label, !out && folderOf(m, a) !== folderOf(m, b)));
   }
   const outsideLines = new Map<string, string>();
   for (const o of outs) {
@@ -438,8 +558,9 @@ export function layoutMap(m: ProjectMap): MapLayout {
   const outsH = outs.length ? Math.max(...outs.map((p) => boxes.get(p.id)!.y)) + L.OH + L.OUT_M : 0;
   return {
     width: outs.length ? outsideX + L.OW : regionW,
-    height: Math.max(regionH, outsH),
+    height: Math.max(y, outsH),
     region: { x: 0, y: 0, w: regionW, h: regionH },
+    linked,
     outsideX,
     boxes,
     wires,
@@ -449,7 +570,7 @@ export function layoutMap(m: ProjectMap): MapLayout {
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 
-function wireBetween(a: Box, b: Box, label: string | null): Wire {
+function wireBetween(a: Box, b: Box, label: string | null, cross = false): Wire {
   let x1: number, y1: number, x2: number, y2: number, d: string;
   if (Math.abs(a.x - b.x) < 1) {
     // Same column: bottom middle to top middle (or up).
@@ -470,18 +591,18 @@ function wireBetween(a: Box, b: Box, label: string | null): Wire {
     d = `M${r1(x1)},${r1(y1)} C${r1(x1 + k)},${r1(y1)} ${r1(x2 - k)},${r1(y2)} ${r1(x2)},${r1(y2)}`;
   }
   const wide = Math.abs(x2 - x1) >= L.LABEL_MIN;
-  return { from: a.id, to: b.id, d, label, labelAt: label && wide ? { x: r1((x1 + x2) / 2), y: r1((y1 + y2) / 2) } : null };
+  return { from: a.id, to: b.id, d, label, labelAt: label && wide ? { x: r1((x1 + x2) / 2), y: r1((y1 + y2) / 2) } : null, cross };
 }
 
 /** Tab order: inside parts rank by rank, top to bottom, then outside services top to bottom. */
 export const partOrder = (m: ProjectMap): MapPart[] => [
-  ...insideParts(m).sort((a, b) => a.rank - b.rank || a.order - b.order),
+  ...[MAIN_FOLDER, ...linkedFolders(m).map((f) => f.id)].flatMap((f) => folderParts(m, f).sort((a, b) => a.rank - b.rank || a.order - b.order)),
   ...outsideParts(m).sort((a, b) => a.order - b.order),
 ];
 
 /** Phone (design §1): ranks become rows, rank 0 first; each row is up to 2 columns. */
-export function phoneRows(m: ProjectMap): MapPart[][] {
-  const ins = insideParts(m).sort((a, b) => a.rank - b.rank || a.order - b.order);
+export function phoneRows(m: ProjectMap, folder: string = MAIN_FOLDER): MapPart[][] {
+  const ins = folderParts(m, folder).sort((a, b) => a.rank - b.rank || a.order - b.order);
   const rows: MapPart[][] = [];
   let rank = -1;
   for (const p of ins) {
@@ -545,19 +666,19 @@ export class MapError extends Error {
   }
 }
 
-async function call(url: string, method = 'GET'): Promise<unknown> {
+async function call(url: string, method = 'GET', body: unknown = {}): Promise<unknown> {
   let res: Response;
   try {
-    res = await personFetch(url, { method, cache: 'no-store', headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined, body: method === 'POST' ? '{}' : undefined });
+    res = await personFetch(url, { method, cache: 'no-store', headers: method === 'POST' ? { 'Content-Type': 'application/json' } : undefined, body: method === 'POST' ? JSON.stringify(body) : undefined });
   } catch {
     throw new MapError('Couldn’t reach the server. Check your connection and try again.', 0);
   }
   const NOT_JSON = {};
-  const body: unknown = await res.json().catch(() => NOT_JSON);
+  const answer: unknown = await res.json().catch(() => NOT_JSON);
   // A 200 that isn't JSON is an older server's app fallback page: it has no map route, same as its 404.
-  if (res.ok && body === NOT_JSON) throw new MapError('This server doesn’t draw maps yet. Update the app.', res.status, 'no_route');
-  if (res.ok) return body;
-  const data = body === NOT_JSON ? null : body;
+  if (res.ok && answer === NOT_JSON) throw new MapError('This server doesn’t draw maps yet. Update the app.', res.status, 'no_route');
+  if (res.ok) return answer;
+  const data = answer === NOT_JSON ? null : answer;
   const o = rec(data);
   const code = str(o?.code);
   if (res.status === 404 && !code) throw new MapError('This server doesn’t draw maps yet. Update the app.', 404, 'no_route');
@@ -570,6 +691,12 @@ const q = (repo: string | null) => (repo ? `?repo=${enc(repo)}` : '');
 export const mapApi = {
   get: async (space: string, repo: string | null): Promise<ProjectMap | null> => parseMapAnswer(await call(`/api/spaces/${enc(space)}/dev/map${q(repo)}`)),
   draw: (space: string, repo: string | null) => call(`/api/spaces/${enc(space)}/dev/map/draw${q(repo)}`, 'POST'),
+  /** B2a: link a local folder, by the map's link id or by its path (Undo of Remove). 200 `{map}`; 422 `cant_add`. */
+  addLinked: async (space: string, repo: string | null, body: { link_id: string } | { path: string }): Promise<ProjectMap | null> =>
+    parseMapAnswer(await call(`/api/spaces/${enc(space)}/dev/map/linked${q(repo)}`, 'POST', body)),
+  /** B2a: unlink one folder. The folder itself stays on disk. 200 `{map}`. */
+  removeLinked: async (space: string, repo: string | null, folderId: string): Promise<ProjectMap | null> =>
+    parseMapAnswer(await call(`/api/spaces/${enc(space)}/dev/map/linked/${enc(folderId)}${q(repo)}`, 'DELETE')),
 };
 
 export interface MapData {
@@ -631,6 +758,14 @@ export const mapStore = {
       return;
     }
     await mapStore.load(space, repo);
+  },
+  /** Add or Remove a linked folder, then read the map again (linked folders apply at read time). Throws MapError. */
+  async linked(space: string, repo: string | null, change: { add: { link_id: string } | { path: string } } | { remove: string }): Promise<ProjectMap | null> {
+    const k = key(space, repo);
+    const now = 'add' in change ? await mapApi.addLinked(space, repo, change.add) : await mapApi.removeLinked(space, repo, change.remove);
+    if (now) put(k, { map: now, loaded: true, error: null });
+    await mapStore.load(space, repo);
+    return mapStore.get(space, repo).map ?? now;
   },
   _set: (space: string, patch: Partial<MapData>, repo: string | null = null) => put(key(space, repo), patch),
   _reset() {

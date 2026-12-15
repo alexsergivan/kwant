@@ -14,6 +14,22 @@
 //! 22m: a file the person drops in the chat while a turn waits on its step closes the step as
 //! `left_for_message` and returns that turn at once ([`wake_chat`]), so the message's own turn
 //! (with the `[Attached files]` line) starts now instead of after the wait.
+//!
+//! signin-clears-siblings: every page of one bot browser shares one cookie jar (a job page is a
+//! page in its team page's browser context, `sandbox::service`), so once the person signs in for
+//! one step, every other open sign-in for the same site in that browser is done too. Done on a
+//! sign-in step closes those as done with why (`closed_reason`, "You signed in for EpisodeLead"), and
+//! each one's bot carries on like after its own Done ([`close_signed_in_siblings`]). At startup,
+//! asks an older kwnt left open after such a Done close the same way, without a new turn
+//! ([`heal_left_behind_sign_ins`]).
+//!
+//! signin-page-gone-closes-ask: the person may sign in in the browser panel and never press Done.
+//! When the live view opens a page and when the person hands the browser back, each open browser
+//! sign-in on that bot browser looks at its own page once (no polling): on the step's site and with
+//! no password or code field left, the step closes as `resolved_auto` with why ("The sign-in page
+//! is gone in Ben's browser"), its bot carries on, and its same-site siblings close as after a Done
+//! ([`close_gone_sign_ins`]). A bot's own ask closes that way only once kwnt has seen the wall on
+//! its page since it asked: an email-first sign-in shows no password field ([`may_close_when_gone`]).
 
 use super::continuity::{notify, Notification, SelfScope};
 use super::routes::{scope_for, try_kwant_turn, TurnOpts};
@@ -30,7 +46,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -96,6 +112,10 @@ pub struct HumanStepHub {
     /// turns can run on one at once.
     turns: Mutex<HashMap<String, Vec<(u64, SelfScope)>>>,
     next_turn: AtomicU64,
+    /// signin-page-gone-closes-ask: the open bot-requested sign-in steps whose page kwnt has seen
+    /// show the sign-in wall on their site since they were asked ([`may_close_when_gone`]). Kept
+    /// in memory only: after a restart such a step waits for its wall to be seen again.
+    walls_seen: Mutex<HashSet<String>>,
 }
 
 impl Default for HumanStepHub {
@@ -108,6 +128,7 @@ impl Default for HumanStepHub {
             probe_ms: AtomicU64::new(0),
             turns: Mutex::default(),
             next_turn: AtomicU64::new(1),
+            walls_seen: Mutex::default(),
         }
     }
 }
@@ -162,6 +183,21 @@ impl HumanStepHub {
     /// Wakes the turn waiting on this step; `false` when no live turn waits.
     pub fn wake(&self, id: &str, outcome: Outcome) -> bool {
         self.take(id).is_some_and(|tx| tx.send(outcome).is_ok())
+    }
+
+    /// kwnt saw step `id`'s page show the sign-in wall on the step's site.
+    pub fn saw_wall(&self, id: &str) {
+        self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+    }
+
+    /// Whether kwnt saw step `id`'s page show its sign-in wall since it was asked ([`Self::saw_wall`]).
+    pub fn wall_seen(&self, id: &str) -> bool {
+        self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
+    }
+
+    /// Step `id` closed: nothing to remember about its page any more.
+    pub fn forget_wall(&self, id: &str) {
+        self.walls_seen.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 
     /// Whether a live turn is waiting on this step.
@@ -372,9 +408,15 @@ async fn release_browser(state: &AppState, target: Option<&str>) {
 
 /// Closes an open step, hands the browser back and announces it; `None` if it wasn't open.
 async fn close(state: &AppState, id: &str, status: &'static str) -> Option<HumanStep> {
-    if !state.db.close_human_step(id, status).await.ok()? {
+    close_with(state, id, status, None).await
+}
+
+/// [`close`], keeping why kwnt closed it (`closed_reason`) when given.
+async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Option<&str>) -> Option<HumanStep> {
+    if !state.db.close_human_step_with_reason(id, status, reason).await.ok()? {
         return None;
     }
+    state.human_steps.forget_wall(id);
     let s = state.db.get_human_step(id).await.ok().flatten()?;
     release_browser(state, s.page()).await;
     if let Some(turn) = s.turn_id.as_deref().and_then(super::activity::TurnActivity::find) {
@@ -443,6 +485,10 @@ fn outcome_text(outcome: Option<Outcome>, captcha: bool) -> String {
             .into(),
         Some(Outcome::Declined) => "The person declined the step. Don't ask for it again in this turn unless the person \
             brings it up: carry on without it if you can, or end your turn and say plainly what is blocked."
+            .into(),
+        Some(Outcome::ResolvedAuto) if !captcha => "The sign-in page is gone from the browser (the person signed in), \
+            and the browser is yours again. Look at the page again (browser_page) and continue. If it still asks you to \
+            sign in, ask again."
             .into(),
         Some(Outcome::ResolvedAuto) => "The human check is gone from the page (solved or passed), and the browser is \
             yours again. Look at the page again (browser_page) and continue."
@@ -956,21 +1002,267 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if !live {
         resume(state, &s, outcome).await;
     }
-    Json(json!({"step": s, "resumed": if live { "turn" } else { "new_turn" }})).into_response()
+    let siblings = match outcome {
+        Outcome::Done => close_signed_in_siblings(state, &s).await,
+        _ => Vec::new(),
+    };
+    Json(json!({"step": s, "resumed": if live { "turn" } else { "new_turn" }, "closed_siblings": siblings})).into_response()
 }
 
-/// A late answer: a new turn in the step's chat, queued like any other turn.
+/// The one line a sign-in step closed for another step's sign-in carries: who it was signed in
+/// for. The time is the step's `closed_at`, which the app shows in the person's own time zone.
+pub fn signed_in_reason(for_bot: &str) -> String {
+    format!("You signed in for {for_bot}").chars().take(crate::db::human_steps::MAX_REASON_CHARS).collect()
+}
+
+/// Whether `other` asks for the same sign-in as `done`: both browser sign-in steps (never a
+/// CAPTCHA, a code, an `other` or a tools step), in the same bot browser (one cookie jar), on the
+/// same site ([`crate::db::human_steps::registrable_domain`]). A step without a URL is never one.
+pub fn same_browser_sign_in(done: &HumanStep, other: &HumanStep) -> bool {
+    use crate::db::human_steps::registrable_domain;
+    let browser_sign_in = |s: &HumanStep| s.kind == "sign_in" && !is_tools_step(s) && s.sandbox_target.is_some();
+    if done.id == other.id || !browser_sign_in(done) || !browser_sign_in(other) || done.sandbox_target != other.sandbox_target {
+        return false;
+    }
+    match (done.url.as_deref().and_then(registrable_domain), other.url.as_deref().and_then(registrable_domain)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// signin-clears-siblings 1: the person pressed Done on sign-in step `done`. Every other open
+/// sign-in for the same site in the same bot browser ([`same_browser_sign_in`]) closes as done
+/// with why, and its bot carries on: the turn waiting on it wakes, or a new turn starts in its
+/// chat. Returns the ids it closed.
+pub async fn close_signed_in_siblings(state: &AppState, done: &HumanStep) -> Vec<String> {
+    let Some(target) = done.sandbox_target.as_deref() else { return Vec::new() };
+    if done.kind != "sign_in" || is_tools_step(done) {
+        return Vec::new();
+    }
+    let open = state.db.open_browser_sign_ins(Some(target)).await.unwrap_or_default();
+    let siblings: Vec<HumanStep> = open.into_iter().filter(|o| same_browser_sign_in(done, o)).collect();
+    if siblings.is_empty() {
+        return Vec::new();
+    }
+    let reason = signed_in_reason(&bot_name(state, &done.kwant_id).await);
+    let mut closed = Vec::new();
+    for sib in siblings {
+        if close_sibling(state, &sib.id, done, &reason, true).await {
+            tracing::info!(human_step_id = %sib.id, by = %done.id, sandbox_target = %target, "a sign-in for the same site in the same browser was done: closed this one too");
+            closed.push(sib.id);
+        }
+    }
+    closed
+}
+
+async fn bot_name(state: &AppState, kwant_id: &str) -> String {
+    state.db.get_kwant(kwant_id).await.ok().flatten().map(|k| k.name).unwrap_or_else(|| "another bot".into())
+}
+
+/// Closes sibling `id` as done because of `by`, says why in its chat (a `human_step_reply` with
+/// `closed_reason`, so it reads like the person's Done and is never passed on as a request), and
+/// tells its bot when `carry_on`: the waiting turn, or a new one. `false` when it wasn't open.
+async fn close_sibling(state: &AppState, id: &str, by: &HumanStep, reason: &str, carry_on: bool) -> bool {
+    let Some(s) = close_with(state, id, Outcome::Done.status(), Some(reason)).await else { return false };
+    say_closed(state, &s, reason, Some(by)).await;
+    if carry_on && !state.human_steps.wake(&s.id, Outcome::Done) {
+        resume(state, &s, Outcome::Done).await;
+    }
+    true
+}
+
+/// kwnt's line in step `s`'s chat for a step it closed for the person: a `system` message from
+/// `kwnt` whose text is `reason`, with meta `kind: human_step_reply` and `closed_reason`, so it
+/// reads like the person's own Done and is never passed on as a request. `by`: the step whose
+/// sign-in closed it, when it was closed for another step.
+async fn say_closed(state: &AppState, s: &HumanStep, reason: &str, by: Option<&HumanStep>) {
+    let (msg, extra) = place_message(s, "system", "kwnt", reason.to_string());
+    let mut meta = json!({
+        "kind": "human_step_reply",
+        "human_step_id": s.id,
+        "status": s.status,
+        "closed_reason": reason,
+        "closed_at": s.closed_at,
+    });
+    if let (Some(by), Some(obj)) = (by, meta.as_object_mut()) {
+        obj.insert("closed_by_step".into(), json!(by.id));
+        obj.insert("closed_by_kwant".into(), json!(by.kwant_id));
+    }
+    if let Ok(saved) = state.db.insert_message_with(&msg, &MessageExtra { meta: Some(meta), ..extra }).await {
+        if let Some(t) = &s.thread_id {
+            let _ = state.db.touch_thread(t).await;
+        }
+        let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
+    }
+}
+
+/// The line a sign-in step kwnt closed because its page shows no sign-in any more carries
+/// ([`close_gone_sign_ins`]): whose browser. The time is the step's `closed_at`.
+pub fn page_gone_reason(bot: &str) -> String {
+    format!("The sign-in page is gone in {bot}'s browser").chars().take(crate::db::human_steps::MAX_REASON_CHARS).collect()
+}
+
+/// Whether a page at `page_url` showing sign-in wall `wall` ([`BrowserController::probe_sign_in`])
+/// is past the sign-in asked for at `step_url`: it is on the step's site
+/// ([`crate::db::human_steps::registrable_domain`]) and shows neither a password nor a code field.
+/// Another site (an identity provider's page, a blank or error page) is never past it.
+pub fn past_sign_in(step_url: &str, page_url: &str, wall: Option<&str>) -> bool {
+    wall.is_none() && same_site(step_url, page_url)
+}
+
+/// Whether two addresses are on one site ([`crate::db::human_steps::registrable_domain`]).
+fn same_site(a: &str, b: &str) -> bool {
+    use crate::db::human_steps::registrable_domain;
+    matches!((registrable_domain(a), registrable_domain(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// Whether kwnt may close a sign-in step from `source` because its page is past the sign-in
+/// ([`close_gone_sign_ins`]). kwnt's own asks (`auto`) were raised on a page that showed the wall.
+/// A bot's ask (`bot`) may name a page with no password field at all (an email-first or
+/// "Continue with Google" sign-in reads as no wall), so it closes only once kwnt has seen the wall
+/// on its page since it was asked (`wall_seen`); until then the person's Done closes it.
+pub fn may_close_when_gone(source: &str, wall_seen: bool) -> bool {
+    source == "auto" || wall_seen
+}
+
+/// How long apart the two looks at a page are: a page between two documents shows no form for a
+/// moment, and must not count as signed in.
+const SIGN_IN_LOOK_GAP: Duration = Duration::from_millis(500);
+
+/// One look at a page for [`past_sign_in`]: its address and the wall it shows. `None` when it
+/// couldn't be read or hasn't finished loading: unknown, never "gone".
+async fn sign_in_look(ctrl: &BrowserController) -> Option<(String, Option<&'static str>)> {
+    let ready = ctrl
+        .send_cdp_command("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}))
+        .await
+        .ok()?;
+    if ready["result"]["value"].as_str() != Some("complete") {
+        return None;
+    }
+    let wall = ctrl.probe_sign_in().await.ok()?;
+    let (url, _) = ctrl.sync_location().await?;
+    Some((url, wall))
+}
+
+/// What two looks at a sign-in step's page make of it.
+#[derive(Debug, PartialEq)]
+enum SignInPage {
+    /// On the step's site with no sign-in wall, on both looks.
+    Gone,
+    /// It shows the sign-in wall on the step's site.
+    Wall,
+    /// Unread, still loading, or on another site: says nothing.
+    Unknown,
+}
+
+/// Looks at the page twice, [`SIGN_IN_LOOK_GAP`] apart, against the sign-in at `step_url`.
+async fn sign_in_page(ctrl: &BrowserController, step_url: &str) -> SignInPage {
+    for look in 0..2 {
+        if look > 0 {
+            tokio::time::sleep(SIGN_IN_LOOK_GAP).await;
+        }
+        match sign_in_look(ctrl).await {
+            Some((url, wall)) if past_sign_in(step_url, &url, wall) => {}
+            Some((url, Some(_))) if same_site(step_url, &url) => return SignInPage::Wall,
+            _ => return SignInPage::Unknown,
+        }
+    }
+    SignInPage::Gone
+}
+
+/// signin-page-gone-closes-ask: the live view opened page `shown`, or the person handed it back.
+/// Each open browser sign-in on that bot browser looks at its own page: once the page is on the
+/// step's site and shows no sign-in wall ([`sign_in_page`]), the step closes as
+/// `resolved_auto` with why ([`page_gone_reason`]) and a line in its chat, its bot carries on (the
+/// waiting turn, or a new turn), and its same-site siblings close as after a Done
+/// ([`close_signed_in_siblings`]). A page that can't be read, still shows the wall or is on
+/// another site leaves the step open; a wall on its site is remembered for a bot's own ask, which
+/// closes only after one was seen ([`may_close_when_gone`]). Captcha, code, `other` and tools steps are never looked at.
+/// Returns the ids it closed.
+pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
+    let target = super::browser_pages::page_team(shown);
+    let open = state.db.open_browser_sign_ins(Some(target)).await.unwrap_or_default();
+    let mut closed: Vec<String> = Vec::new();
+    for step in open {
+        if closed.contains(&step.id) {
+            continue;
+        }
+        let (Some(page), Some(url)) = (step.page(), step.url.as_deref()) else { continue };
+        let ctrl = state.browser_controllers.lock().await.get(page).cloned();
+        let Some(ctrl) = ctrl else { continue };
+        match sign_in_page(&ctrl, url).await {
+            SignInPage::Gone => {}
+            SignInPage::Wall => {
+                state.human_steps.saw_wall(&step.id);
+                continue;
+            }
+            SignInPage::Unknown => continue,
+        }
+        if !may_close_when_gone(&step.source, state.human_steps.wall_seen(&step.id)) {
+            tracing::debug!(human_step_id = %step.id, "no sign-in wall on the bot's ask's page, but none was seen there since it asked: left open");
+            continue;
+        }
+        let reason = page_gone_reason(&bot_name(state, &step.kwant_id).await);
+        let Some(s) = close_with(state, &step.id, Outcome::ResolvedAuto.status(), Some(&reason)).await else { continue };
+        tracing::info!(human_step_id = %s.id, sandbox_target = %target, "the sign-in page is gone from the step's page: closed it");
+        say_closed(state, &s, &reason, None).await;
+        if !state.human_steps.wake(&s.id, Outcome::ResolvedAuto) {
+            resume(state, &s, Outcome::ResolvedAuto).await;
+        }
+        closed.push(s.id.clone());
+        closed.extend(close_signed_in_siblings(state, &s).await);
+    }
+    closed
+}
+
+/// [`close_gone_sign_ins`] off the caller's path: the live view doesn't wait on the looks. A plain
+/// fn, so the stream's future never contains a turn's (see [`spawn_turn`]).
+pub fn spawn_close_gone_sign_ins(state: AppState, shown: String) {
+    tokio::spawn(async move {
+        close_gone_sign_ins(&state, &shown).await;
+    });
+}
+
+/// signin-clears-siblings 3: once at startup, before any turn. An open sign-in step whose site
+/// the person signed in to later in the same bot browser (another step's Done, answered after this
+/// one was asked) was left behind by a kwnt before this rule: it closes as done with why. No turn
+/// starts for it: its ask is old, and its bot carrying on now (publishing, say) would surprise the
+/// person; the chat says it closed, and the person can tell the bot to carry on. A Done answered
+/// before the step was asked doesn't count (the bot met the wall again after it). Returns how
+/// many closed.
+pub async fn heal_left_behind_sign_ins(state: &AppState) -> usize {
+    let mut healed = 0;
+    let mut done_on: HashMap<String, Vec<HumanStep>> = HashMap::new();
+    for open in state.db.open_browser_sign_ins(None).await.unwrap_or_default() {
+        let Some(target) = open.sandbox_target.clone() else { continue };
+        if !done_on.contains_key(&target) {
+            let done = state.db.done_browser_sign_ins(&target).await.unwrap_or_default();
+            done_on.insert(target.clone(), done);
+        }
+        let by = done_on[&target]
+            .iter()
+            .find(|d| d.closed_at.is_some_and(|at| at > open.created_at) && same_browser_sign_in(d, &open))
+            .cloned();
+        let Some(by) = by else { continue };
+        let reason = signed_in_reason(&bot_name(state, &by.kwant_id).await);
+        if close_sibling(state, &open.id, &by, &reason, false).await {
+            healed += 1;
+            tracing::info!(human_step_id = %open.id, by = %by.id, sandbox_target = %target, "startup: closed a sign-in step left open after the same sign-in was done in its browser");
+        }
+    }
+    healed
+}
+
+/// A late answer: a new turn in the step's chat, queued like any other turn. In an ended
+/// delegation's thread the specialist's new result also goes back to the lead, as for a late
+/// answer to a question ([`super::delegation::resume_after_answer`]).
 async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(Some(kwant)) = state.db.get_kwant(&s.kwant_id).await else {
         return;
     };
-    let depth = match &s.thread_id {
-        Some(t) => state.db.delegation_for_thread(t).await.ok().flatten().map(|d| d.depth).unwrap_or(0),
-        None => 0,
-    };
-    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
-    let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
-        return;
+    let delegation = match &s.thread_id {
+        Some(t) => state.db.delegation_for_thread(t).await.ok().flatten(),
+        None => None,
     };
     let prompt = match outcome {
         Outcome::Done if is_tools_step(s) => format!(
@@ -978,10 +1270,18 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
              browser. If they still can't connect, tell the person plainly what the error says.",
             s.reason
         ),
-        Outcome::Done => format!(
-            "[The person did the browser step you asked for earlier]\nStep: {}\n\nLook at the browser page again and continue the task.",
-            s.reason
-        ),
+        Outcome::Done => match &s.closed_reason {
+            // signin-clears-siblings: closed for another step's sign-in to the same site
+            Some(why) => format!(
+                "[The person signed in to this site in your browser for another step, so the sign-in you asked for earlier is done]\n\
+                 Step: {}\nWhy: {why}\n\nLook at the browser page again and continue the task. If it still asks you to sign in, ask again.",
+                s.reason
+            ),
+            None => format!(
+                "[The person did the browser step you asked for earlier]\nStep: {}\n\nLook at the browser page again and continue the task.",
+                s.reason
+            ),
+        },
         // Skip on a tools step (#1262 F5): kwnt raised it, and it isn't a browser step
         Outcome::Declined if is_tools_step(s) => format!(
             "[The person skipped fixing your {} tools]\nStep: {}\n\nDon't ask them to fix those tools again unless they bring it up. \
@@ -992,6 +1292,13 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         Outcome::Declined => format!(
             "[The person declined the browser step you asked for earlier]\nStep: {}\n\nDon't ask for it again unless the person brings it up. Carry on without it if you can, or say plainly what is blocked.",
             s.reason
+        ),
+        // signin-page-gone-closes-ask: the sign-in's page shows no sign-in any more
+        Outcome::ResolvedAuto if s.kind != "captcha" => format!(
+            "[The sign-in page is gone from your browser, so the sign-in you asked for earlier looks done]\n\
+             Step: {}\nWhy: {}\n\nLook at the browser page again and continue the task. If it still asks you to sign in, ask again.",
+            s.reason,
+            s.closed_reason.as_deref().unwrap_or("The sign-in page is gone")
         ),
         Outcome::ResolvedAuto => format!(
             "[The human check in the browser is gone, so the browser is yours again]\nStep: {}\n\nLook at the browser page again and continue the task.",
@@ -1004,6 +1311,18 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
         ),
         // Not an answer: nothing to tell a new turn. A message's own turn reads the message.
         Outcome::AlreadyAsked | Outcome::Message => return,
+    };
+    // The specialist of an ended delegation asked for the step: its new result goes back to the
+    // lead (a late Done in the thread used to end there, so the task just stalled for the person)
+    if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
+        if super::delegation::resume_after_answer(state, d, &s.id, prompt.clone()).await {
+            return;
+        }
+    }
+    let depth = delegation.map(|d| d.depth).unwrap_or(0);
+    let job = state.turns.start_job([s.context_id(), s.id.clone()]);
+    let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
+        return;
     };
     spawn_turn(scope, kwant, prompt, job);
 }
@@ -1019,7 +1338,9 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 /// handoff-after-signin: like any reply in a chat, the new turn's @mentions hand work on (a lead's
 /// "@PublishPrep, please upload Episode 9 now" after a sign-in's Done used to end there, because
 /// this turn never reached [`super::routes::run_handoffs`]). A delegation thread's turn doesn't:
-/// threads are one bot's own conversation, as for a late answer ([`super::questions`]).
+/// threads are one bot's own conversation. A late Done in an ended delegation's thread never gets
+/// here: [`resume`] hands it to [`super::delegation::resume_after_answer`], which posts the new
+/// result to the lead.
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
@@ -1035,7 +1356,7 @@ pub(super) fn spawn_turn(
             return;
         }
         let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
-        let asked = asked_besides_steps(&msgs).unwrap_or(prompt);
+        let asked = asked_besides_steps(&msgs).unwrap_or_else(|| nothing_else_asked(&kwant.name));
         super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;
         super::asks::consolidate(&scope).await;
     });
@@ -1057,6 +1378,14 @@ fn is_step_reply(m: &crate::db::models::Message) -> bool {
 fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
     let asked: Vec<crate::db::models::Message> = msgs.iter().filter(|m| !is_step_reply(m)).cloned().collect();
     super::delegation::asked_text(&asked)
+}
+
+/// What a hand-off from a resumed turn passes on as the request when nothing but step replies was
+/// said in its chat (human-step-no-ask-no-prompt-leak): a plain, true line. Never the turn's own
+/// prompt, whose "[Nobody solved the CAPTCHA in time, so the step was closed]" stage direction
+/// became the teammate's task title and body.
+fn nothing_else_asked(name: &str) -> String {
+    format!("{name} carried on after a step it needed the person for\nNothing else was asked in this chat besides that step.")
 }
 
 /// 22m: the person sent a file to `kwant` in `chat` ([`chat_key`]) while a turn of that bot waits
@@ -1281,6 +1610,92 @@ mod tests {
         stopped.cancel();
         let _s = hub.track_turn("team", SelfScope { cancel: Some(stopped), ..turn_in("ann", "thread-a") });
         assert!(!hub.has_turn_in("team", "ann", "thread-a"), "a stopped turn uses no page");
+    }
+
+    fn step(id: &str, kind: &str, target: Option<&str>, url: Option<&str>) -> HumanStep {
+        HumanStep {
+            id: id.into(),
+            kwant_id: "k".into(),
+            channel_id: None,
+            direct_kwant_id: Some("k".into()),
+            thread_id: None,
+            turn_id: None,
+            kind: kind.into(),
+            reason: "Sign in".into(),
+            url: url.map(String::from),
+            sandbox_target: target.map(String::from),
+            target: None,
+            source: "bot".into(),
+            status: "open".into(),
+            message_id: None,
+            created_at: chrono::Utc::now(),
+            closed_at: None,
+            page_key: None,
+            fix_in: None,
+            tools_server: None,
+            tools_server_id: None,
+            closed_reason: None,
+        }
+    }
+
+    /// signin-clears-siblings: only a browser sign-in for the same site in the same bot browser.
+    #[test]
+    fn a_sibling_sign_in_is_the_same_site_in_the_same_browser() {
+        let rss = Some("https://rss.com/login");
+        let done = step("d", "sign_in", Some("team"), Some("https://dashboard.rss.com/auth/sign-in/"));
+        assert!(same_browser_sign_in(&done, &step("a", "sign_in", Some("team"), rss)));
+        assert!(!same_browser_sign_in(&done, &done), "never itself");
+        assert!(!same_browser_sign_in(&done, &step("b", "sign_in", Some("other-team"), rss)), "another browser");
+        assert!(!same_browser_sign_in(&done, &step("c", "sign_in", None, rss)), "no browser");
+        assert!(!same_browser_sign_in(&done, &step("e", "sign_in", Some("team"), Some("https://podbean.com/login"))), "another site");
+        assert!(!same_browser_sign_in(&done, &step("f", "sign_in", Some("team"), None)), "no url");
+        for kind in ["captcha", "two_factor", "other"] {
+            assert!(!same_browser_sign_in(&done, &step("g", kind, Some("team"), rss)), "{kind}");
+            assert!(!same_browser_sign_in(&step("h", kind, Some("team"), rss), &step("a", "sign_in", Some("team"), rss)), "Done on a {kind}");
+        }
+        let tools = HumanStep { fix_in: Some("tools".into()), ..step("i", "sign_in", Some("team"), rss) };
+        assert!(!same_browser_sign_in(&done, &tools), "a tools step");
+        assert_eq!(signed_in_reason("EpisodeLead"), "You signed in for EpisodeLead");
+    }
+
+    /// signin-page-gone-closes-ask: a page is past the sign-in only on the step's own site and with
+    /// no password or code field left. Another site (Google's sign-in, say), a blank or error page,
+    /// or the form still there never close the step.
+    #[test]
+    fn a_page_is_past_the_sign_in_only_on_its_site_with_no_wall() {
+        let step = "https://rss.com/login";
+        assert!(past_sign_in(step, "https://dashboard.rss.com/podcasts", None), "the site's own dashboard");
+        assert!(past_sign_in(step, "https://rss.com/", None));
+        assert!(!past_sign_in(step, "https://rss.com/login", Some("sign_in")), "the form is still there");
+        assert!(!past_sign_in(step, "https://rss.com/verify", Some("two_factor")), "a code is still asked");
+        assert!(!past_sign_in(step, "https://accounts.google.com/signin", None), "another site");
+        assert!(!past_sign_in(step, "about:blank", None), "a blank page");
+        assert!(!past_sign_in(step, "chrome-error://chromewebdata/", None), "an error page");
+        assert!(!past_sign_in("not a url", "https://rss.com/", None));
+        assert_eq!(page_gone_reason("Ben"), "The sign-in page is gone in Ben's browser");
+        assert_eq!(page_gone_reason(&"x".repeat(400)).chars().count(), crate::db::human_steps::MAX_REASON_CHARS);
+    }
+
+    #[test]
+    fn a_bots_own_ask_closes_by_itself_only_once_its_wall_was_seen() {
+        assert!(may_close_when_gone("auto", false), "kwnt asked on a page that showed the wall");
+        assert!(!may_close_when_gone("bot", false), "an email-first page has no password field: not signed in yet");
+        assert!(may_close_when_gone("bot", true), "the wall was seen on its page, and is gone now");
+        let hub = HumanStepHub::default();
+        assert!(!hub.wall_seen("s1"));
+        hub.saw_wall("s1");
+        assert!(hub.wall_seen("s1") && !hub.wall_seen("s2"), "per step");
+        hub.forget_wall("s1");
+        assert!(!hub.wall_seen("s1"), "a closed step is forgotten");
+    }
+
+    #[test]
+    fn a_sign_in_that_closed_by_itself_tells_the_bot_to_look_again() {
+        let signed_in = outcome_text(Some(Outcome::ResolvedAuto), false);
+        assert!(signed_in.contains("sign-in page is gone") && signed_in.contains("Look at the page again"), "{signed_in}");
+        assert!(signed_in.contains("If it still asks you to sign in, ask again"), "{signed_in}");
+        assert!(!signed_in.contains("human check"), "{signed_in}");
+        assert!(outcome_text(Some(Outcome::ResolvedAuto), true).contains("human check"), "a CAPTCHA keeps its words");
     }
 
     #[test]

@@ -1170,7 +1170,8 @@ export const approvalsWord = (a: string | undefined) => (a === 'off' ? 'Off' : a
 // API
 
 export class DevModeError extends Error {
-  constructor(message: string, public status: number, public code: string | null = null) {
+  /** `resend`: on message_not_sent, the chat message that didn't go, so the card can offer Send again (IR-03). */
+  constructor(message: string, public status: number, public code: string | null = null, public resend: string | null = null) {
     super(message);
   }
 }

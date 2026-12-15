@@ -13,6 +13,11 @@
 //! - `POST   /api/sandbox/:id/passwords/pending` → saves the captured password the browser holds
 //!   for confirmation → `{status: "saved", credential}`; 404 when there is none.
 //! - `DELETE /api/sandbox/:id/passwords/pending` → `{status: "discarded"}`.
+//! - `POST   /api/sandbox/:id/passwords/import {logins: [{origin, username, password}]}` → `{added,
+//!   skipped_duplicates, failed: [{origin, username, why}]}`: a browser's password export, parsed
+//!   in the page (frontend passwordImport.ts). At most [`IMPORT_MAX`] logins a call. A login
+//!   already saved (same origin and username), or earlier in the batch, is skipped: an import never
+//!   overwrites. No password, and nothing of the body, reaches a log or an error message.
 //!
 //! The vault (all owners):
 //! - `GET    /api/passwords/store` → [`store_json`].
@@ -252,6 +257,95 @@ pub async fn save(
         Ok(meta) => Json(json!({"status": "saved", "credential": meta_json(&meta)})).into_response(),
         Err(e) => unavailable(e),
     }
+}
+
+/// The most logins one import call takes; the page sends bigger exports in batches.
+pub const IMPORT_MAX: usize = 2000;
+
+#[derive(Deserialize)]
+pub struct ImportLogin {
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl Drop for ImportLogin {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password);
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ImportBody {
+    pub logins: Vec<ImportLogin>,
+    /// The person accepts the built-in store's risk (see [`accept_risk`]).
+    #[serde(default)]
+    pub accept_risk: bool,
+}
+
+/// At most 200 characters of what the page sent as a login's site or username, for `failed`.
+fn short(s: &str) -> String {
+    s.trim().chars().take(200).collect()
+}
+
+/// `POST /api/sandbox/:id/passwords/import`. The body is read as bytes so a malformed one can't be
+/// quoted back by the JSON extractor's error (serde quotes the string it choked on).
+pub async fn import(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>, body: axum::body::Bytes) -> Response {
+    let owner = match owner_or_404(&state, &headers, &id).await {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    let Ok(body) = serde_json::from_slice::<ImportBody>(&body) else {
+        return error(StatusCode::BAD_REQUEST, "send {logins: [{origin, username, password}]}");
+    };
+    if body.logins.len() > IMPORT_MAX {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "at most 2,000 logins at a time");
+    }
+    if let Err(r) = accept_risk(&state, &headers, body.accept_risk).await {
+        return r;
+    }
+    if let Some(r) = refuse_local_save(&state).await {
+        return r;
+    }
+    let existing = match state.credentials.list(&owner).await {
+        Ok(l) => l,
+        Err(e) => return unavailable(e),
+    };
+    let mut seen: std::collections::HashSet<(String, String)> = existing.into_iter().map(|m| (m.origin, m.username)).collect();
+    let (mut added, mut skipped) = (0usize, 0usize);
+    let mut failed: Vec<Value> = Vec::new();
+    for login in &body.logins {
+        let username = login.username.trim();
+        let fail = |why: &str| json!({"origin": short(&login.origin), "username": short(username), "why": why});
+        if login.password.is_empty() {
+            failed.push(fail("no password"));
+            continue;
+        }
+        let Ok(origin) = normalize_origin(&login.origin) else {
+            failed.push(fail("not an http(s) address"));
+            continue;
+        };
+        let k = (origin, username.to_string());
+        if seen.contains(&k) {
+            skipped += 1;
+            continue;
+        }
+        match state.credentials.save(&owner, &k.0, username, &login.password).await {
+            Ok(_) => {
+                added += 1;
+                seen.insert(k);
+            }
+            // The store's own message can quote what it was given: only the kind goes out
+            Err(StoreError::Locked) => failed.push(fail("the password vault is locked")),
+            Err(StoreError::Remote(_)) => failed.push(fail("Bitwarden refused it")),
+            Err(_) => failed.push(fail("couldn't be saved")),
+        }
+    }
+    tracing::info!(owner = %owner, added, skipped_duplicates = skipped, failed = failed.len(), "the person imported saved passwords from a browser export");
+    Json(json!({"added": added, "skipped_duplicates": skipped, "failed": failed})).into_response()
 }
 
 #[derive(Deserialize, Default)]

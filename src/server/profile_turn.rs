@@ -65,6 +65,18 @@ pub async fn plan(state: &AppState, engine: Option<Engine>, kwant_id: &str) -> V
 /// What a turn of a bot on `engine` may try across all the space's accounts, in order (see
 /// [`crate::profiles::global_order`]). A bot on a model without accounts (Ollama) just runs.
 pub async fn plan_global(state: &AppState, engine: Option<Engine>, kwant_id: &str) -> GlobalPlan {
+    plan_global_with(state, engine, kwant_id, false).await
+}
+
+/// Every account of the space that could run a no-tools turn of a bot on `engine` now, in the
+/// Accounts list order, whatever the bot's binding and failover setting: the other rungs of that
+/// turn's ladder (see [`crate::profiles::no_tools`]). These are kwant's own turns (a review, a
+/// card), never the person's chat, so a bot kept on one account still gets its checks run.
+pub async fn plan_no_tools(state: &AppState, engine: Option<Engine>, kwant_id: &str) -> Vec<Option<LlmProfile>> {
+    plan_global_with(state, engine, kwant_id, true).await.attempts
+}
+
+async fn plan_global_with(state: &AppState, engine: Option<Engine>, kwant_id: &str, every_account: bool) -> GlobalPlan {
     let Some(engine) = engine else {
         return GlobalPlan { attempts: vec![None], ..Default::default() };
     };
@@ -77,7 +89,7 @@ pub async fn plan_global(state: &AppState, engine: Option<Engine>, kwant_id: &st
     else {
         return GlobalPlan { attempts: if host_off { Vec::new() } else { vec![None] }, ..Default::default() };
     };
-    let (bound, failover) = binding.unwrap_or((None, true));
+    let (bound, failover) = if every_account { (None, true) } else { binding.unwrap_or((None, true)) };
     let reports = state.engines.snapshot();
     // Another engine's own login (This machine) only counts when that CLI is ready here
     let host_ready = |family: Engine| {
@@ -586,8 +598,13 @@ pub fn switch_notice(from: &LlmProfile, to: &LlmProfile, failure: &ProviderFailu
     )
 }
 
+/// Where accounts and keys are, as Settings names it.
+pub const ACCOUNTS_PAGE: &str = "Settings › This space › Apps & accounts";
+
 /// The reply when every account tried refused the turn (`tz`: the person's zone, see
-/// [`clock_text`]).
+/// [`clock_text`]). The engine as the person names it, never a count (failover also tries the
+/// hidden host account, so a count can't match what the person sees), and the page that exists
+/// (#1798).
 pub fn give_up_notice(
     kwant_name: &str,
     last: &LlmProfile,
@@ -596,18 +613,39 @@ pub fn give_up_notice(
     tz: &str,
 ) -> String {
     let fix = match failure.class {
-        FailClass::Quota => "Add another account under Settings › This space › Accounts, or wait for the limit to reset.",
-        _ => "Sign in again (or update the key) under Settings › This space › Accounts.",
+        FailClass::Quota => format!("Add another account in {ACCOUNTS_PAGE}, or wait for the limit to reset."),
+        _ if matches!(last.kind.as_str(), "api_key" | "custom_api") => format!("Update the key in {ACCOUNTS_PAGE}."),
+        _ => format!("Sign in again or update the key in {ACCOUNTS_PAGE}."),
     };
-    let which = if tried > 1 {
-        format!(
-            "All {tried} {} accounts tried are unavailable; the last, \"{}\",",
-            last.engine, last.name
-        )
+    // A Custom API account's engine label is its own name; "the Maestro account "Maestro"" says nothing
+    let engine = if last.kind == "custom_api" { "Custom API".to_string() } else { engine_label(last) };
+    // The built-in account is never shown as "This machine": the card says "on this computer"
+    let (first, inner) = if last.kind == "system" {
+        let a = format!("{engine} on this computer");
+        (a.clone(), a)
     } else {
-        format!("The {} account \"{}\"", last.engine, last.name)
+        let a = format!("{engine} account \"{}\"", last.name);
+        (format!("The {a}"), format!("the {a}"))
     };
+    let which = if tried > 1 { format!("No account could answer. The last one tried, {inner},") } else { first };
     format!("⚠️ [{kwant_name}] {which} {}. {fix}", reason(failure, tz))
+}
+
+/// What a gave-up reply's meta says about the account to fix, so the chat's main action is
+/// "Update key" or "Sign in again" on that account (#1798). `None` for a usage limit: that turn
+/// parks or waits, and there's nothing to update.
+/// `keyed`: the built-in account runs on a key (Settings or the environment), so its fix is the key
+/// too, not a sign-in.
+pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure, keyed: bool) -> Option<serde_json::Value> {
+    if failure.class == FailClass::Quota {
+        return None;
+    }
+    let fix = if matches!(last.kind.as_str(), "api_key" | "custom_api") || keyed { "update_key" } else { "sign_in" };
+    Some(serde_json::json!({
+        "kind": "turn_failed",
+        "gave_up": true,
+        "account": { "profile_id": last.id, "name": last.name, "engine": engine_label(last), "fix": fix },
+    }))
 }
 
 /// How a person names an account's engine: "Claude", "Codex", "Grok", "Mistral", or a Custom API
@@ -707,8 +745,9 @@ mod tests {
 
     #[test]
     fn give_up_points_to_where_accounts_and_keys_live() {
-        // QA d: the old Profiles page is gone; keys and sign-ins are in Settings › This space › Accounts
-        let p = profile("p1", "Work", "api", 0, true);
+        // QA d: the old Profiles page is gone. #1798: so is the page named plain "Accounts";
+        // keys and sign-ins are in Settings › This space › Apps & accounts
+        let p = profile("p1", "Work", "api_key", 0, true);
         let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: "401".into() };
         let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         for t in [
@@ -719,9 +758,56 @@ mod tests {
         ] {
             assert!(!t.to_lowercase().contains("profile"), "{t}");
         }
-        let wrong_key = give_up_notice("Ann", &p, &auth, 1, "UTC");
-        assert!(wrong_key.contains("Settings › This space › Accounts"), "{wrong_key}");
-        assert!(give_up_notice("Ann", &p, &quota, 1, "UTC").contains("Settings › This space › Accounts"));
+        for t in [give_up_notice("Ann", &p, &auth, 1, "UTC"), give_up_notice("Ann", &p, &quota, 3, "UTC")] {
+            assert!(t.contains("Settings › This space › Apps & accounts"), "{t}");
+            assert!(!t.contains("› Accounts"), "the page that doesn't exist: {t}");
+        }
+    }
+
+    #[test]
+    fn give_up_names_the_engine_and_counts_nothing() {
+        // #1798: "All 2 claude accounts tried are unavailable" counted the hidden host account and
+        // said the engine's id. Now: the engine as the person names it, and no number
+        let work = profile("p1", "Work", "api_key", 0, true);
+        let auth = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: "401".into() };
+        assert_eq!(
+            give_up_notice("Ann", &work, &auth, 1, "UTC"),
+            "⚠️ [Ann] The Claude account \"Work\" is signed out or its key was rejected. Update the key in Settings › This space › Apps & accounts."
+        );
+        assert_eq!(
+            give_up_notice("Ann", &work, &auth, 2, "UTC"),
+            "⚠️ [Ann] No account could answer. The last one tried, the Claude account \"Work\", is signed out or its key was rejected. Update the key in Settings › This space › Apps & accounts."
+        );
+        let host = profile("h", "This machine", "system", 0, false);
+        let t = give_up_notice("Ann", &host, &auth, 5, "UTC");
+        assert_eq!(
+            t,
+            "⚠️ [Ann] No account could answer. The last one tried, Claude on this computer, is signed out or its key was rejected. Sign in again or update the key in Settings › This space › Apps & accounts."
+        );
+        // Mira's C1: the card never names the built-in account "This machine"
+        assert_eq!(
+            give_up_notice("Ann", &host, &auth, 1, "UTC"),
+            "⚠️ [Ann] Claude on this computer is signed out or its key was rejected. Sign in again or update the key in Settings › This space › Apps & accounts."
+        );
+        let limit = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
+        assert_eq!(
+            give_up_notice("Ann", &host, &limit, 1, "UTC"),
+            "⚠️ [Ann] Claude on this computer is out of usage. Add another account in Settings › This space › Apps & accounts, or wait for the limit to reset."
+        );
+        for t in [give_up_notice("Ann", &work, &auth, 2, "UTC"), t] {
+            assert!(!t.contains("claude"), "{t}");
+            assert!(!t.chars().any(|c| c.is_ascii_digit()), "no count: {t}");
+        }
+        // The chat's main action: Update key for a key, Sign in again for a login, none for a limit
+        let m = gave_up_account(&work, &auth, false).unwrap();
+        assert_eq!(m["kind"], "turn_failed");
+        assert_eq!(m["gave_up"], true);
+        assert_eq!(m["account"], serde_json::json!({"profile_id": "p1", "name": "Work", "engine": "Claude", "fix": "update_key"}));
+        assert_eq!(gave_up_account(&host, &auth, false).unwrap()["account"]["fix"], "sign_in");
+        // Mira's O2: the built-in account on a key (Settings or env) is fixed by its key
+        assert_eq!(gave_up_account(&host, &auth, true).unwrap()["account"]["fix"], "update_key");
+        let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
+        assert_eq!(gave_up_account(&work, &quota, false), None);
     }
 
     #[test]
@@ -757,7 +843,7 @@ mod tests {
         let personal = profile("p2", "Personal", "subscription", 1, false);
         assert_eq!(
             give_up_notice("Researcher", &work, &quota, 1, "Europe/Ljubljana"),
-            "⚠️ [Researcher] The claude account \"Work\" is out of usage until 09:00 CET. Add another account under Settings › This space › Accounts, or wait for the limit to reset."
+            "⚠️ [Researcher] The Claude account \"Work\" is out of usage until 09:00 CET. Add another account in Settings › This space › Apps & accounts, or wait for the limit to reset."
         );
         assert_eq!(switch_notice(&work, &personal, &quota, "Europe/Ljubljana"), "🔁 claude account \"Work\" is out of usage until 09:00 CET; switching to \"Personal\".");
         assert_eq!(switch_notice(&work, &personal, &quota, "UTC"), "🔁 claude account \"Work\" is out of usage until 08:00 UTC; switching to \"Personal\".");
@@ -1020,5 +1106,34 @@ mod tests {
         // Ollama has no accounts: ready from its own check alone
         let o = report(EngineId::Ollama, true, EngineStatus::Ready);
         assert_eq!(readiness(&o, &profiles, &Availability::default(), now()), (true, None));
+    }
+
+    #[test]
+    fn no_file_names_the_accounts_page_that_does_not_exist() {
+        // accounts-page-name-everywhere: the page is ACCOUNTS_PAGE. Messages, bot guides and docs
+        // that named it plain "Accounts" (under This space, or straight under Settings) sent people
+        // to a tab that isn't there. CHANGELOG.md keeps its history and frontend/ is out of scope;
+        // the needles are built so this file doesn't match itself
+        let gone = [format!("This space {} Accounts", '›'), format!("Settings {} Accounts", '›')];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs: Vec<std::path::PathBuf> = ["src", "docs", "tests"].iter().map(|d| root.join(d)).collect();
+        let mut found = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                for (n, line) in text.lines().enumerate() {
+                    if gone.iter().any(|g| line.contains(g.as_str())) {
+                        found.push(format!("{}:{}: {}", path.strip_prefix(root).unwrap_or(&path).display(), n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "say {ACCOUNTS_PAGE} instead:\n{}", found.join("\n"));
     }
 }

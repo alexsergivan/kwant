@@ -43,6 +43,7 @@ import { pocketApi, PocketApiError } from '../../pocketApi';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import { Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, STOP } from './pocketParts';
 import { GuestCreature, HowTo, NoQuickLink, portOf, validSantaJoin } from './PocketSanta';
+import { KitSend } from '../PocketShareSheet';
 
 // ---------------------------------------------------------------------------------------------------
 // Times: the server sends RFC 3339; the card shows them in the person's own time zone. Text that isn't a
@@ -644,7 +645,7 @@ export const VoteBars: React.FC<{ counts: GatherCount[]; total: number; lead: st
           className={`grid grid-cols-[116px_minmax(0,1fr)_36px] items-center gap-2.5 text-body sm:grid-cols-[150px_minmax(0,1fr)_44px] sm:text-ui ${on ? 'font-semibold text-zinc-50' : 'text-zinc-200'}`}
           data-lead={on || undefined}
         >
-          <span className="truncate">{c.name}</span>
+          <span className="line-clamp-2 break-words leading-tight">{c.name}</span>
           <span className="h-2.5 overflow-hidden rounded-[3px] border border-hairline bg-surface-main" role="img" aria-label={`${c.name}: ${c.votes} of ${total}`}>
             <i
               className={`block h-full w-full origin-left ${on ? 'bg-sky-400' : 'bg-zinc-600'}`}
@@ -700,6 +701,9 @@ const AnswerChip: React.FC<{ p: GatherPerson }> = ({ p }) => {
 
 type JoinMode = 'anywhere' | 'wifi';
 
+/** The words a Gather card hands WhatsApp (Telegram's come from pocketShare telegramInvite('gather', …)). */
+const gatherWhatsAppText = (name: string): string => `${name}: open it on your phone and answer. No app, no account.`;
+
 const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) => {
   const join = g.join;
   const anywhere = join?.mode === 'anywhere' && !!join.anywhere_url;
@@ -752,13 +756,13 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
             </div>
             {mode === 'anywhere' ? (
               <p className={P}>
-                {join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses your Mac's Tailscale Funnel address."} It stays the same, so the link can sit in the club chat until {FACE_NOUN[g.face]}{' '}
+                {join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses this computer's Tailscale Funnel address."} It stays the same, so the link can sit in the club chat until {FACE_NOUN[g.face]}{' '}
                 {g.face === 'signup' ? 'close' : 'closes'}.
               </p>
             ) : (
               <p className={P}>Members on your Wi-Fi open the page; anyone else can't reach it. Pick From anywhere for the club chat.</p>
             )}
-            <p className={SMALL}>Works while this Mac is on. When it sleeps, the page says so and tries again by itself; no answer is lost.</p>
+            <p className={SMALL}>Works while this computer is on. When it sleeps, the page says so and tries again by itself; no answer is lost.</p>
             {url ? <LinkField url={url} /> : <p className={SMALL}>Your box hasn't said its Wi-Fi address yet.</p>}
           </>
         ) : (
@@ -767,18 +771,18 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
               <Wifi size={15} className={`${ICON} ${join?.wifi_url ? 'text-sky-300' : 'text-zinc-500'}`} aria-hidden="true" />
               {join?.wifi_url ? (
                 <span>
-                  <strong className="font-semibold text-zinc-50">Same Wi-Fi only, for now.</strong> Members on the same Wi-Fi as this Mac can answer; anyone else can't reach the page.
+                  <strong className="font-semibold text-zinc-50">Same Wi-Fi only, for now.</strong> Members on the same Wi-Fi as this computer can answer; anyone else can't reach the page.
                 </span>
               ) : (
                 <span>
-                  <strong className="font-semibold text-zinc-50">Only this Mac can open the page right now.</strong> Phones need an address they can reach.
+                  <strong className="font-semibold text-zinc-50">Only this computer can open the page right now.</strong> Phones need an address they can reach.
                 </span>
               )}
             </p>
             <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/60 p-3" data-callout="no-stable-address">
               <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Info size={15} className={`${ICON} text-zinc-400`} aria-hidden="true" />
-                <span>No address that stays the same is set up on this Mac. To let members answer from home until it closes, turn on Tailscale Funnel: free, about 5 minutes.</span>
+                <span>No address that stays the same is set up on this computer. To let members answer from home until it closes, turn on Tailscale Funnel: free, about 5 minutes.</span>
               </p>
               <HowTo port={portOf(join?.wifi_url ?? null)} bot="Tally" chat="the club chat" />
               <NoQuickLink />
@@ -786,6 +790,7 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
             {url && <LinkField url={url} />}
           </>
         )}
+        <KitSend join={join} title={name} invite={() => gatherWhatsAppText(name)} kit="gather" />
       </div>
     </div>
   );
@@ -805,6 +810,7 @@ const GatherCompactJoin: React.FC<{ g: GatherInfo; name: string }> = ({ g, name 
           Same link until it closes. Members open it on their phone: no app, no account.
         </p>
         <LinkField url={url} />
+        <KitSend join={g.join} title={name} invite={() => gatherWhatsAppText(name)} kit="gather" />
       </div>
     </div>
   );

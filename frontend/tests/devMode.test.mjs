@@ -742,10 +742,11 @@ test('round 2: the Dev desk header shows the repo chip and when it was checked; 
   const { host, root } = await mount(h(m.DevDeskView, { spaceId: 'spc_demo', spaceName: 'Demo' }));
   await settle(20);
   const chip = host.querySelector('[data-dev-repo-chip]');
-  assert.equal(chip.textContent, 'demo-org/demo-app · trunk');
-  assert.ok(chip.classList.contains('hidden') && chip.classList.contains('sm:inline-flex'), 'chip hides at 390');
+  // new-look-devdesk: one quiet header line, "Watching <repo> · <branch> · Checked <when>", on every width.
+  assert.equal(chip.textContent, 'Watching demo-org/demo-app · trunk');
+  assert.ok(chip.closest('[data-dev-desk-line]'), 'in the header line');
   assert.match(host.querySelector('[data-dev-checked]').textContent, /^Checked \d{1,2}:\d\d\u00a0[AP]M$/);
-  // style-v2 §3: tabs are .kw-dv-tab (44 px under 640 px in devStatus.css), active = 2 px underline.
+  // new-look-devdesk: tabs are .kw-dv-tab in a segmented .kw-dv-tabs track (44 px under 640 px in devStatus.css).
   for (const t of host.querySelectorAll('[role="tab"]')) assert.ok(t.classList.contains('kw-dv-tab'));
   root.unmount();
   m.devStore.set('spc_demo', { ...off, on: true, repo: null });

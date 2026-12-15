@@ -7,6 +7,12 @@
 //!
 //! The browser is at a port nothing listens on (connection refused: unreachable), as in the shared
 //! harness; the "back" test listens there afterwards with a stand-in DevTools endpoint.
+//!
+//! outage-test-cross-talk: `browser_down` keeps the teams that heard "down" in one process-wide
+//! set, drained by whichever server sees the browser back or switched. The tests here that take
+//! the browser down share that set, so they run one at a time ([`OUTAGE`]), and each counts only
+//! the events for its own teams: an earlier test's team left in the set is said on this test's
+//! channel too.
 
 mod common;
 
@@ -22,6 +28,11 @@ use kwnt::sandbox::service::{BrowserService, BROWSER_DOWN_CAUSE};
 use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::Arc;
+
+/// Held by every test here that takes the browser down or counts its `sandbox_status` events,
+/// so their servers don't drain each other's teams from `browser_down`'s process-wide set
+/// mid-test. A tokio mutex: a failed test doesn't poison it for the others.
+static OUTAGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A daily routine of bot A in its direct chat (so "Run now" is its only run in a test).
 async fn routine(env: &Env, name: &str, instructions: &str) -> String {
@@ -96,6 +107,7 @@ async fn stored_cause(env: &Env, run_id: &str) -> Option<String> {
 
 #[tokio::test]
 async fn a_run_whose_browser_call_found_the_browser_down_stores_the_cause_and_another_failure_does_not() {
+    let _one_at_a_time = OUTAGE.lock().await;
     let env = setup().await;
     // Records only: no AutoFix run of the same routine closes the failed items under test
     let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"autofix": "off"}))).await;
@@ -173,14 +185,18 @@ async fn devtools(listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<
     })
 }
 
-/// The `sandbox_status` events sent so far, as JSON (what a client reads).
-fn status_events(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Vec<Value> {
+/// The `sandbox_status` events for `teams` sent so far, as JSON (what a client reads). Events for
+/// other teams are left out: a team an earlier test left in `browser_down`'s set is told "back"
+/// on this server's channel too.
+fn status_events(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, teams: &[&str]) -> Vec<Value> {
     let mut out = Vec::new();
     while let Ok(event) = rx.try_recv() {
         if matches!(event, RuntimeEvent::SandboxStatusChanged { .. }) {
             let v = serde_json::to_value(&event).unwrap();
             assert_eq!(v["type"], "sandbox_status", "{v}");
-            out.push(v["data"].clone());
+            if teams.iter().any(|t| v["data"]["team_id"] == *t) {
+                out.push(v["data"].clone());
+            }
         }
     }
     out
@@ -188,7 +204,8 @@ fn status_events(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Vec
 
 #[tokio::test]
 async fn the_status_and_its_event_say_since_when_the_browser_is_down_and_when_it_is_back() {
-    // A port held without listening: connecting is refused (unreachable) until it is let go
+    let _one_at_a_time = OUTAGE.lock().await;
+    // A port held without listening: connecting is refused (unreachable) until it listens
     let held = tokio::net::TcpSocket::new_v4().unwrap();
     held.set_reuseaddr(false).unwrap();
     held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -204,7 +221,7 @@ async fn the_status_and_its_event_say_since_when_the_browser_is_down_and_when_it
     let since = down["down_since"].as_str().unwrap_or_else(|| panic!("down_since while refused: {down}")).to_string();
     chrono::DateTime::parse_from_rfc3339(&since).unwrap();
     assert_eq!(down["is_running"], false, "{down}");
-    let events = status_events(&mut rx);
+    let events = status_events(&mut rx, &[&env.a]);
     assert_eq!(events.len(), 1, "one event when it goes down: {events:?}");
     assert_eq!(events[0]["team_id"], env.a.as_str(), "{}", events[0]);
     assert_eq!(events[0]["down_since"], since.as_str(), "{}", events[0]);
@@ -213,16 +230,17 @@ async fn the_status_and_its_event_say_since_when_the_browser_is_down_and_when_it
     // Still down: the first time is kept and nothing new is said
     let (_, again) = call(&env.app, "GET", &status, None).await;
     assert_eq!(again["down_since"], since.as_str(), "{again}");
-    assert!(status_events(&mut rx).is_empty());
+    assert!(status_events(&mut rx, &[&env.a]).is_empty());
 
-    // The browser is back at the same address
-    drop(held);
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    // The browser is back at the same address: the held socket itself listens, so the port is
+    // never let go (a drop and a new bind could find it taken by then: AddrInUse)
+    let listener = held.listen(1024).unwrap();
+    assert_eq!(listener.local_addr().unwrap(), addr);
     let _cdp = devtools(listener).await;
     let (_, up) = call(&env.app, "GET", &status, None).await;
     assert_eq!(up["responding"], true, "{up}");
     assert!(up.get("down_since").is_some_and(Value::is_null), "down_since is there, null: {up}");
-    let events = status_events(&mut rx);
+    let events = status_events(&mut rx, &[&env.a]);
     assert_eq!(events.len(), 1, "one event when it is back: {events:?}");
     assert!(events[0].get("down_since").is_some_and(Value::is_null), "{}", events[0]);
     assert_eq!(events[0]["is_running"], true, "{}", events[0]);
@@ -283,6 +301,7 @@ async fn an_older_database_without_the_column_gains_it_and_keeps_its_runs() {
 #[tokio::test]
 async fn a_switch_to_local_chrome_during_an_outage_ends_it_and_says_so_once() {
     use kwnt::sandbox::computer::{ComputerMode, SETTING_KEY};
+    let _one_at_a_time = OUTAGE.lock().await;
     // A port held without listening: the VM browser refuses connections (unreachable)
     let held = tokio::net::TcpSocket::new_v4().unwrap();
     held.set_reuseaddr(false).unwrap();
@@ -299,6 +318,7 @@ async fn a_switch_to_local_chrome_during_an_outage_ends_it_and_says_so_once() {
     kwnt::server::computer::apply_mode(&env.state).await;
     assert_eq!(env.state.browser_service.mode(), ComputerMode::Vm);
     let mut rx = env.state.event_sender.subscribe();
+    let ours = [env.a.as_str(), env.b.as_str()];
 
     // A routine's browser call finds the VM browser down
     let open = call_tool_marker("browser_open", json!({"url": "https://example.com/"}));
@@ -309,7 +329,7 @@ async fn a_switch_to_local_chrome_during_an_outage_ends_it_and_says_so_once() {
     assert_eq!(run["cause"], BROWSER_DOWN_CAUSE, "{run}");
     let item = away_item(&env, &run_id).await;
     assert!(item["browser_down_since"].is_string(), "hidden while the VM browser is down: {item}");
-    let heard: Vec<String> = status_events(&mut rx)
+    let heard: Vec<String> = status_events(&mut rx, &ours)
         .into_iter()
         .filter(|e| e["down_since"].is_string())
         .map(|e| e["team_id"].as_str().unwrap().to_string())
@@ -327,7 +347,7 @@ async fn a_switch_to_local_chrome_during_an_outage_ends_it_and_says_so_once() {
     assert!(item.get("browser_down_since").is_some_and(Value::is_null), "browser_down_since is there, null: {item}");
 
     // Every team that heard "down" hears once that it is over; no team hears "down" again
-    let events = status_events(&mut rx);
+    let events = status_events(&mut rx, &ours);
     assert!(events.iter().all(|e| e.get("down_since").is_some_and(Value::is_null)), "{events:?}");
     for team in &heard {
         let back: Vec<&Value> = events.iter().filter(|e| e["team_id"] == team.as_str()).collect();
@@ -337,6 +357,6 @@ async fn a_switch_to_local_chrome_during_an_outage_ends_it_and_says_so_once() {
     // Switching again says nothing more to those teams: they were told
     env.state.db.set_setting(SETTING_KEY, "vm").await.unwrap();
     kwnt::server::computer::apply_mode(&env.state).await;
-    let again = status_events(&mut rx);
+    let again = status_events(&mut rx, &ours);
     assert!(again.iter().all(|e| !heard.iter().any(|t| e["team_id"] == t.as_str())), "{again:?}");
 }

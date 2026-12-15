@@ -7,7 +7,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { AwayItem, AwayResponse, AwaySection, awayApi, sortAwaySection } from './away';
-import { HeldStatus, InboxError, InboxGroup, InboxItem, InboxResponse, ReviewItem, cmpSortKey, inboxApi, isBeingChecked, isReview } from './api/inbox';
+import { HeldStatus, InboxError, InboxGroup, InboxItem, InboxResponse, ReviewItem, cmpSortKey, filesText, inboxApi, isBeingChecked, isRechecking, isReview } from './api/inbox';
 
 export type Crumb = 'board' | 'dev' | null;
 
@@ -20,8 +20,10 @@ export interface BatchRow {
   kwant_id: string;
   kwant_name: string;
   status: BatchRowStatus;
-  /** "README.md changed after its check", or the error. */
+  /** "README.md changed after its check" (came back). */
   note?: string;
+  /** IN-08: an error row's raw server text, for the summary's Show details only (the row shows a chip). */
+  raw?: string;
 }
 
 export interface BatchRun {
@@ -56,7 +58,23 @@ export interface InboxState {
   since: string | null;
   /** An item asked for (`?item=`, or Review on the Mission board) that the list may not have loaded yet. */
   pendingKey: string | null;
+  /** needs-you-one-count R3: the Older results row, expanded in place. */
+  older: OlderState;
 }
+
+/** R3: review items over 14 days old, fetched once per page load by `?older=1` when the row first opens. */
+export interface OlderState {
+  open: boolean;
+  /** null until the first fetch lands. */
+  items: InboxItem[] | null;
+  loading: boolean;
+  error: string | null;
+  /** How many rows are listed (25 at a time). */
+  shown: number;
+}
+
+export const OLDER_STEP = 25;
+const olderInitial = (): OlderState => ({ open: false, items: null, loading: false, error: null, shown: OLDER_STEP });
 
 const initial = (): InboxState => ({
   data: null,
@@ -70,6 +88,7 @@ const initial = (): InboxState => ({
   fromAway: false,
   since: null,
   pendingKey: null,
+  older: olderInitial(),
 });
 
 let state: InboxState = initial();
@@ -148,7 +167,7 @@ export async function loadInbox(): Promise<InboxResponse | null> {
     if (seq !== loadSeq) return state.data;
     const fromAway = 'away' in got;
     const data = fromAway ? inboxFromAway(got.away) : (got as InboxResponse);
-    set((s) => ({ data: withLocal(data, s), loading: false, error: null, fromAway, since: s.since ?? data.since }));
+    set((s) => ({ data: withLocal(data, s, seq), loading: false, error: null, fromAway, since: s.since ?? data.since }));
     return state.data;
   } catch (e) {
     if (seq !== loadSeq) return state.data;
@@ -157,14 +176,86 @@ export async function loadInbox(): Promise<InboxResponse | null> {
   }
 }
 
-/** Items that came back from a batch stay in Failed or stuck until the server says otherwise. */
-const cameBack = new Map<string, InboxItem>();
+/** Refresh: closes the Older row and re-reads the list (and its count); the Older list loads again on open. */
+export function refreshInbox(): Promise<InboxResponse | null> {
+  olderSeq++;
+  set({ older: olderInitial() });
+  return loadInbox();
+}
 
-function withLocal(data: InboxResponse, s: InboxState): InboxResponse {
+// ---- R3: Older results ----
+
+let olderSeq = 0;
+/** Overridable for screenshots and tests. */
+export const olderSource: { get: () => Promise<InboxResponse> } = { get: () => inboxApi.older() };
+
+/** Loads the Older list (newest first). Keeps the row open; an error shows Try again. */
+export async function loadOlder(): Promise<void> {
+  const seq = ++olderSeq;
+  set((s) => ({ older: { ...s.older, loading: true, error: null } }));
+  try {
+    const got = await olderSource.get();
+    if (seq !== olderSeq) return;
+    // `?older=1` lists everything plus the older reviews, each with `older: true`; without that flag, the
+    // reviews the default list doesn't already have.
+    const all = Array.isArray(got?.items) ? got.items.filter((i) => i && i.group === 'to_review') : [];
+    const flagged = all.some((i) => typeof i.older === 'boolean');
+    const listed = new Set((state.data?.items ?? []).map((i) => i.id));
+    const items = all.filter((i) => (flagged ? i.older === true : !listed.has(i.id)));
+    items.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+    set((s) => ({ older: { ...s.older, items, loading: false, error: null } }));
+  } catch (e) {
+    if (seq !== olderSeq) return;
+    set((s) => ({ older: { ...s.older, loading: false, error: e instanceof Error ? e.message : 'Something went wrong.' } }));
+  }
+}
+
+/** Opens or closes the Older row; the first open fetches the list. */
+export function toggleOlder(): void {
+  const o = state.older;
+  if (o.open) {
+    set({ older: { ...o, open: false } });
+    return;
+  }
+  set({ older: { ...o, open: true } });
+  if (o.items === null && !o.loading) void loadOlder();
+}
+
+/** Show 25 more. */
+export function showMoreOlder(): void {
+  set((s) => ({ older: { ...s.older, shown: s.older.shown + OLDER_STEP } }));
+}
+
+/**
+ * Items whose approve was refused because files changed after the check, kept as the client saw them until the
+ * server says more: it moved the item itself, sent a new verdict, or says it is checking again (part A).
+ */
+const cameBack = new Map<string, InboxItem>();
+const original = new Map<string, InboxItem>();
+/** The newest load number when each local copy was made: a load started after it saw the server's answer. */
+const cameBackSeq = new Map<string, number>();
+
+/** True when the server's copy has moved on from the refused approve, so the local one goes. */
+function serverMovedOn(local: InboxItem, server: InboxItem, fresh = false): boolean {
+  if (server.group === 'failed_or_stuck') return true;
+  if (!isReview(local) || !isReview(server)) return true;
+  if (server.verdict.id !== local.verdict.id) return true;
+  // "Checking again": the local copy keeps the changed files while the server still says `rechecking`. Every way a
+  // re-check ends clears that flag, including a failed fresh snapshot that keeps the old verdict id, so a load
+  // started after the 409 without it ends the overlay (approve-clears-itself part A).
+  if (local.stale?.rechecking) return fresh && server.rechecking !== true;
+  return !!server.stale || server.rechecking === true;
+}
+
+function withLocal(data: InboxResponse, s: InboxState, seq = 0): InboxResponse {
   let items = data.items;
   for (const [id, item] of cameBack) {
-    if (items.some((i) => i.id === id && i.group === 'failed_or_stuck')) {
+    // A batch item may be only in batch_items; one the server no longer lists at all keeps its local row (as before).
+    const server = items.find((i) => i.id === id) ?? data.batch_items?.find((i) => i.id === id);
+    if (server && serverMovedOn(item, server, seq > (cameBackSeq.get(id) ?? Infinity))) {
       cameBack.delete(id);
+      original.delete(id);
+      cameBackSeq.delete(id);
       continue;
     }
     items = [...items.filter((i) => i.id !== id), item];
@@ -210,7 +301,7 @@ export function setNotice(n: InboxNotice | null) {
 /** The item for `?item=`: its id, or its task id (the Mission board and Dev desk know only the task). */
 export function findItem(data: InboxResponse | null, key: string | null): InboxItem | null {
   if (!data || !key) return null;
-  const all = [...data.items, ...(data.batch_items ?? [])];
+  const all = [...data.items, ...(data.batch_items ?? []), ...(state.older.items ?? [])];
   return all.find((i) => i.id === key) ?? all.find((i) => i.task_id === key) ?? null;
 }
 
@@ -229,31 +320,51 @@ export function batchItems(data: InboxResponse | null): InboxItem[] {
   return data.batch.ids
     .map((id) => pool.find((i) => i.id === id))
     .filter((i): i is InboxItem => !!i)
-    .filter((i) => !isReview(i) || (i.verdict.result !== 'none' && !isBeingChecked(i))); // no verdict, no batch (D7), even if the server sent it
+    // no verdict, no batch (D7), even if the server sent it; nor while it's being checked again
+    .filter((i) => !isReview(i) || (i.verdict.result !== 'none' && !isBeingChecked(i) && !isRechecking(i)));
 }
 
 // ---- Approve ----
 
-function staleNote(paths: string[]): string {
-  if (!paths.length) return 'Its files changed after its check';
-  return `${paths[0]}${paths.length > 1 ? ` and ${paths.length - 1} more` : ''} changed after its check`;
+/** "main.go and 2 more changed after its check": at most two files by name (approve-clears-itself part B 3). */
+export function staleNote(paths: string[]): string {
+  if (!paths.length) return 'Files changed after its check';
+  return `${filesText(paths)} changed after its check`;
 }
 
-/** The status line after a stale approve: no paths, the row says what changed (V1-4). */
-export const staleStatus = (title: string): string => `Couldn’t approve “${title}”. It’s back in Failed or stuck, and nothing was approved.`;
-
-/** Puts an item that failed freshness into Failed or stuck, locally, until the next load agrees. */
-export function comeBack(item: InboxItem, paths: string[]) {
-  const back: InboxItem = {
-    ...item,
-    group: 'failed_or_stuck',
-    sort_key: [2, 0, Date.now(), item.kwant_name, item.id],
-    stale: { paths, at: new Date().toISOString() },
-    one_tap: false,
-    batchable: false,
-  };
+/**
+ * approve-clears-itself part B: an approve refused because files changed after the check, written into the list's
+ * copy of the item until the server says more. The server leaves the task in Review, so no words here say it went
+ * anywhere else. While kwant checks again by itself (`rechecking`) the item stays where it is, out of Needs you;
+ * without that (an older server) the person has to press Check again, so it waits in Needs you.
+ * There is no status line for it: the item's own pane (or its row, from an inline Approve) says it, once.
+ */
+export function comeBack(item: InboxItem, paths: string[], rechecking = false) {
+  // The server's own copy, from before any local change: where the item goes back to while kwant checks again.
+  const own = original.get(item.id) ?? item;
+  original.set(item.id, own);
+  const at = new Date().toISOString();
+  const back: InboxItem = rechecking
+    ? { ...own, stale: { paths, at, rechecking: true }, one_tap: false, batchable: false }
+    : { ...own, group: 'failed_or_stuck', sort_key: [2, 0, Date.now(), own.kwant_name, own.id], stale: { paths, at }, one_tap: false, batchable: false };
   cameBack.set(item.id, back);
+  cameBackSeq.set(item.id, loadSeq);
   set((s) => (s.data ? { data: { ...s.data, items: [...s.data.items.filter((i) => i.id !== item.id), back].sort(cmpSortKey) } } : {}));
+}
+
+/** Check again started: the item goes back where the server has it and says kwant is checking again. */
+function recheckStarted(item: InboxItem) {
+  const paths = isReview(item) && item.stale ? item.stale.paths : [];
+  comeBack(item, paths, true);
+}
+
+/** The server has the final word (a newer verdict, or Check again found nothing changed): drop the local copy. */
+export function settleLocal(id: string) {
+  const own = original.get(id);
+  cameBack.delete(id);
+  original.delete(id);
+  cameBackSeq.delete(id);
+  if (own) set((s) => (s.data ? { data: { ...s.data, items: [...s.data.items.filter((i) => i.id !== id), own].sort(cmpSortKey) } } : {}));
 }
 
 /**
@@ -271,13 +382,31 @@ function dropItem(id: string) {
   set((s) => {
     if (!s.data) return {};
     const items = s.data.items.filter((i) => i.id !== id);
-    return { data: { ...s.data, items } };
+    // R3: an Older row approved from its list leaves it, and the row's count goes down by one.
+    const wasOlder = !!s.older.items?.some((i) => i.id === id);
+    if (!wasOlder) return { data: { ...s.data, items } };
+    const n = s.data.counts.to_review_older;
+    const counts = typeof n === 'number' ? { ...s.data.counts, to_review_older: Math.max(0, n - 1) } : s.data.counts;
+    return { data: { ...s.data, items, counts }, older: { ...s.older, items: s.older.items!.filter((i) => i.id !== id) } };
   });
 }
 
-/** The next item after `id` in queue order, to open once `id` leaves. */
+/** R3: an Older row the detail pane approved, sent back or rolled back leaves the open Older list at once, and
+ *  the Older count goes down by one. The reload that follows never re-reads that list, so nothing else would.
+ *  Other rows are left to the reload, as before. */
+export function leaveInbox(id: string): void {
+  if (state.older.items?.some((i) => i.id === id)) dropItem(id);
+}
+
+/** The next item after `id` in queue order, to open once `id` leaves. An Older row's next is the next Older row. */
 export function nextAfter(data: InboxResponse | null, id: string): string | null {
   if (!data) return null;
+  const olderRows = state.older.items ?? [];
+  if (!data.items.some((i) => i.id === id) && olderRows.some((i) => i.id === id)) {
+    const at = olderRows.findIndex((i) => i.id === id);
+    const near = olderRows[at + 1] ?? olderRows[at - 1];
+    return near ? near.id : null;
+  }
   const rows = data.items;
   const at = rows.findIndex((i) => i.id === id);
   const after = rows.slice(at + 1).find((i) => isReview(i)) ?? rows.slice(0, Math.max(0, at)).reverse().find((i) => isReview(i));
@@ -296,9 +425,14 @@ export async function approveOne(item: InboxItem): Promise<void> {
     set({ busy: null, selectedId: next, notice: { text: `Approved: “${title}”.`, tone: 'ok' } });
   } catch (e) {
     if (e instanceof InboxError && e.stale) {
-      comeBack(item, e.paths);
-      // V1-4: what changed is said once, on the item's own row in Failed or stuck; the status line doesn't repeat it.
-      set({ busy: null, notice: { text: staleStatus(title), tone: 'error' } });
+      comeBack(item, e.paths, e.rechecking);
+      // Part B 1: said once, on the item's own row (and its pane when opened); no status line repeats it.
+      set({ busy: null });
+    } else if (e instanceof InboxError && e.superseded) {
+      // The re-check already finished: the next load shows the newer verdict; nothing to say.
+      settleLocal(item.id);
+      set({ busy: null });
+      void loadInbox();
     } else {
       const why = e instanceof Error ? e.message : 'Something went wrong';
       set({ busy: null, notice: { text: `Couldn’t approve “${title}”. ${why}. Nothing was approved.`, tone: 'error' } });
@@ -307,14 +441,17 @@ export async function approveOne(item: InboxItem): Promise<void> {
   void loadInbox();
 }
 
-/** "Check again" on an item that failed freshness: reruns the checks; it goes back to To review when they pass. */
+/** "Check again" on an item that failed freshness: kwant takes a fresh look; it comes back with a new verdict. */
 export async function checkAgain(item: InboxItem): Promise<void> {
   if (!item.task_id || state.busy) return;
   set({ busy: item.id, notice: null });
   try {
-    await inboxApi.runChecks(item.task_id);
-    cameBack.delete(item.id);
-    set({ busy: null, notice: { text: `Checking “${item.title}” again. It goes back to To review when the checks pass.`, tone: 'info' } });
+    const r = await inboxApi.runChecks(item.task_id);
+    // The row and the pane say it's being checked again, only when a re-check really started (Juno, part A);
+    // otherwise the reply is final and the next load shows it. No status line repeats either.
+    if (r?.rechecking === true) recheckStarted(item);
+    else settleLocal(item.id);
+    set({ busy: null });
   } catch (e) {
     set({ busy: null, notice: { text: `Couldn’t start the checks for “${item.title}”. ${e instanceof Error ? e.message : ''}`.trim(), tone: 'error' } });
   }
@@ -362,14 +499,20 @@ async function runBatch(items: ReviewItem[]) {
       announce(`Approved: “${item.title}”.`);
     } catch (e) {
       if (e instanceof InboxError && e.stale) {
-        comeBack(item, e.paths);
-        patchRow(i, { status: 'came_back', note: `${staleNote(e.paths)} · back in Failed or stuck` });
-        announce(`“${item.title}” came back to Failed or stuck. Nothing was approved.`);
+        comeBack(item, e.paths, e.rechecking);
+        patchRow(i, { status: 'came_back', note: e.rechecking ? `${staleNote(e.paths)} · being checked again` : `${staleNote(e.paths)} · Check again in Needs you` });
+        announce(`“${item.title}” wasn’t approved: files changed after its check.`);
+        continue;
+      }
+      if (e instanceof InboxError && e.superseded) {
+        patchRow(i, { status: 'came_back', note: 'It has a newer check: open it to look' });
+        announce(`“${item.title}” wasn’t approved: it has a newer check.`);
         continue;
       }
       const status = e instanceof InboxError ? e.status : 0;
-      const why = e instanceof Error ? e.message : 'Something went wrong';
-      patchRow(i, { status: 'error', note: `Couldn’t approve: ${why}. Nothing was approved.` });
+      // IN-08: the cause is said once, in the batch summary; the row only gets a "Not approved" chip.
+      const raw = e instanceof Error ? e.message : String(e ?? '');
+      patchRow(i, { status: 'error', raw: raw || (status ? `HTTP ${status}` : undefined) });
       if (status === 0 || status === 401 || status === 403) {
         // Every next call would fail the same way: stop, and leave the rest in To review.
         set((s) => ({
@@ -388,10 +531,13 @@ async function runBatch(items: ReviewItem[]) {
     const ok = done.rows.filter((r) => r.status === 'approved').length;
     const back = done.rows.filter((r) => r.status === 'came_back').length;
     const left = done.rows.filter((r) => r.status === 'stopped').length;
+    const failed = done.rows.filter((r) => r.status === 'error').length;
     const parts = [`Approved ${ok} of ${done.rows.length}`];
     if (back) parts.push(`${back} came back`);
     if (left) parts.push(`${left} left in To review`);
-    set({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice: { text: `${parts.join(' · ')}.`, tone: back || done.halted ? 'info' : 'ok' } });
+    // IN-08: a failure is said once, by the batch summary (BatchPane). No second notice, and never green for 0.
+    const notice = failed || done.halted ? null : { text: `${parts.join(' · ')}.`, tone: back || ok === 0 ? ('info' as const) : ('ok' as const) };
+    set({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice });
   }
   await loadInbox();
 }

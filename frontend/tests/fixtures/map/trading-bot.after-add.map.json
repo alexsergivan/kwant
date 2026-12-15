@@ -1,0 +1,543 @@
+{
+  "version": 1,
+  "project": {
+    "id": "trading-bot",
+    "name": "trading-bot",
+    "repo": "you/trading-bot",
+    "branch": "main",
+    "folders": [
+      {
+        "id": "main",
+        "name": "trading-bot",
+        "path": "~/dev/trading-bot",
+        "kind": "main"
+      },
+      {
+        "id": "engine-core",
+        "name": "engine-core",
+        "path": "~/dev/engine-core",
+        "kind": "linked",
+        "added_at": "2026-12-03T11:52:00Z",
+        "added_by": "person"
+      }
+    ]
+  },
+  "drawn": {
+    "at": "2026-12-03T10:05:00Z",
+    "sha": "a41c09e",
+    "by_bot_id": "quant",
+    "reason": "first",
+    "after_changes": [],
+    "from": [
+      "folders",
+      "entry points",
+      "imports",
+      "pyproject.toml",
+      "docker-compose.yml",
+      ".env.example",
+      "README.md"
+    ]
+  },
+  "stale": null,
+  "updates": [],
+  "summary": "A trading bot in Python. It reads live prices from the exchange, a strategy decides when to buy or sell, risk rules cap the size and set stop prices, and the order placer sends real orders. Every order is logged; a small dashboard shows positions. It runs with docker compose on your server.",
+  "parts": [
+    {
+      "id": "feed",
+      "name": "Market data",
+      "does": "Live prices in",
+      "icon": "chart-line",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 0,
+      "order": 0,
+      "paths": [
+        "feeds/"
+      ],
+      "key_files": [
+        {
+          "path": "feeds/ws.py",
+          "why": "price stream"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "dash",
+      "name": "Dashboard",
+      "does": "Positions and profit",
+      "icon": "layout-dashboard",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 0,
+      "order": 1,
+      "paths": [
+        "web/"
+      ],
+      "key_files": [
+        {
+          "path": "web/app.py",
+          "why": "the page"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "strategy",
+      "name": "Strategy",
+      "does": "When to buy or sell",
+      "icon": "sliders-horizontal",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 1,
+      "order": 0,
+      "paths": [
+        "strategy/"
+      ],
+      "key_files": [
+        {
+          "path": "strategy/momentum.py",
+          "why": "the current strategy"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "engine",
+      "name": "Trading engine",
+      "does": "Signals into orders",
+      "icon": "cog",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 2,
+      "order": 0,
+      "paths": [
+        "engine/"
+      ],
+      "key_files": [
+        {
+          "path": "engine/loop.py",
+          "why": "the main loop"
+        },
+        {
+          "path": "engine/state.py",
+          "why": "open positions"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "log",
+      "name": "Trade log",
+      "does": "Every order and fill",
+      "icon": "scroll-text",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 2,
+      "order": 1,
+      "paths": [
+        "db/",
+        "migrations/"
+      ],
+      "key_files": [
+        {
+          "path": "db/models.py",
+          "why": "orders, fills"
+        },
+        {
+          "path": "migrations/",
+          "why": "schema changes"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "money",
+          "why": "The record of real trades",
+          "source": "bot_read"
+        }
+      ]
+    },
+    {
+      "id": "deploy",
+      "name": "Deploy",
+      "does": "docker compose",
+      "icon": "rocket",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 2,
+      "order": 2,
+      "paths": [
+        "docker-compose.yml",
+        "Dockerfile",
+        ".github/workflows/"
+      ],
+      "key_files": [
+        {
+          "path": "docker-compose.yml",
+          "why": "what runs in production"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "production",
+          "why": "Changes what runs live",
+          "source": "prod_floor"
+        }
+      ]
+    },
+    {
+      "id": "risk",
+      "name": "Risk rules",
+      "does": "Size caps, stop prices",
+      "icon": "shield-alert",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 3,
+      "order": 0,
+      "paths": [
+        "risk/"
+      ],
+      "key_files": [
+        {
+          "path": "risk/limits.py",
+          "why": "max position, max loss a day"
+        },
+        {
+          "path": "risk/stops.py",
+          "why": "stop prices"
+        },
+        {
+          "path": "tests/test_stops.py",
+          "why": "stop price tests"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "money",
+          "why": "Decides how much real money is at risk",
+          "source": "risk_rule"
+        }
+      ]
+    },
+    {
+      "id": "orders",
+      "name": "Order placer",
+      "does": "Sends live orders",
+      "icon": "send",
+      "where": "inside",
+      "folder_id": "main",
+      "rank": 3,
+      "order": 1,
+      "paths": [
+        "orders/"
+      ],
+      "key_files": [
+        {
+          "path": "orders/place.py",
+          "why": "places and cancels orders"
+        },
+        {
+          "path": "orders/keys.py",
+          "why": "reads EXCHANGE_API_KEY"
+        },
+        {
+          "path": "orders/retry.py",
+          "why": "retries a failed order"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "money",
+          "why": "Places real orders",
+          "source": "risk_rule"
+        },
+        {
+          "kind": "secrets",
+          "why": "Reads the exchange API key",
+          "source": "risk_rule"
+        }
+      ]
+    },
+    {
+      "id": "xch",
+      "name": "Exchange API",
+      "does": "Prices in, orders out",
+      "icon": "cloud",
+      "where": "outside",
+      "folder_id": null,
+      "rank": 0,
+      "order": 0,
+      "paths": [],
+      "key_files": [],
+      "flags": [
+        {
+          "kind": "money",
+          "why": "Real account",
+          "source": "bot_read"
+        }
+      ]
+    },
+    {
+      "id": "alerts",
+      "name": "Telegram alerts",
+      "does": "Pings you on fills",
+      "icon": "cloud",
+      "where": "outside",
+      "folder_id": null,
+      "rank": 0,
+      "order": 1,
+      "paths": [],
+      "key_files": [],
+      "flags": []
+    },
+    {
+      "id": "vps",
+      "name": "Your server",
+      "does": "Runs the containers",
+      "icon": "cloud",
+      "where": "outside",
+      "folder_id": null,
+      "rank": 0,
+      "order": 2,
+      "paths": [],
+      "key_files": [],
+      "flags": []
+    },
+    {
+      "id": "book",
+      "name": "Order book",
+      "does": "Bids and asks",
+      "icon": "book-open",
+      "where": "inside",
+      "folder_id": "engine-core",
+      "rank": 0,
+      "order": 0,
+      "paths": [
+        "core/book.py"
+      ],
+      "key_files": [],
+      "flags": []
+    },
+    {
+      "id": "pos",
+      "name": "Position math",
+      "does": "Size, price, P&L",
+      "icon": "calculator",
+      "where": "inside",
+      "folder_id": "engine-core",
+      "rank": 0,
+      "order": 1,
+      "paths": [
+        "core/position.py"
+      ],
+      "key_files": [
+        {
+          "path": "core/position.py",
+          "why": "rounds stop prices"
+        }
+      ],
+      "flags": []
+    },
+    {
+      "id": "client",
+      "name": "API client",
+      "does": "Signs requests",
+      "icon": "send",
+      "where": "inside",
+      "folder_id": "engine-core",
+      "rank": 0,
+      "order": 2,
+      "paths": [
+        "core/exchange/"
+      ],
+      "key_files": [
+        {
+          "path": "core/exchange/sign.py",
+          "why": "signs with the API key"
+        }
+      ],
+      "flags": [
+        {
+          "kind": "money",
+          "why": "Sends real orders",
+          "source": "risk_rule"
+        },
+        {
+          "kind": "secrets",
+          "why": "Signs with the exchange key",
+          "source": "risk_rule"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "xch",
+      "to": "feed",
+      "label": "prices",
+      "kind": "feeds"
+    },
+    {
+      "from": "feed",
+      "to": "strategy",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "strategy",
+      "to": "engine",
+      "label": "signals",
+      "kind": "calls"
+    },
+    {
+      "from": "engine",
+      "to": "risk",
+      "label": "check",
+      "kind": "calls"
+    },
+    {
+      "from": "risk",
+      "to": "orders",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "orders",
+      "to": "log",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "log",
+      "to": "dash",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "orders",
+      "to": "alerts",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "deploy",
+      "to": "vps",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "engine",
+      "to": "book",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "risk",
+      "to": "pos",
+      "label": "stop prices",
+      "kind": "calls"
+    },
+    {
+      "from": "orders",
+      "to": "client",
+      "label": null,
+      "kind": "calls"
+    },
+    {
+      "from": "client",
+      "to": "xch",
+      "label": "live orders",
+      "kind": "calls"
+    }
+  ],
+  "deps": {
+    "registries": [
+      {
+        "ecosystem": "pypi",
+        "label": "Python packages",
+        "count": 31,
+        "registry": "pypi.org",
+        "manifests": [
+          "pyproject.toml"
+        ]
+      },
+      {
+        "ecosystem": "docker",
+        "label": "Docker images",
+        "count": 2,
+        "registry": "Docker Hub",
+        "manifests": [
+          "docker-compose.yml"
+        ]
+      }
+    ],
+    "links": [
+      {
+        "id": "engine-core",
+        "name": "engine-core",
+        "kind": "local_folder",
+        "where": {
+          "path": "~/dev/engine-core",
+          "exists": true,
+          "git": {
+            "branch": "main",
+            "dirty_files": 2,
+            "remote": "github.com/you/engine-core"
+          }
+        },
+        "declared_in": [
+          {
+            "file": "pyproject.toml",
+            "line": 14,
+            "text": "engine-core = { path = \"../engine-core\", develop = true }"
+          }
+        ],
+        "used_by": [
+          "engine",
+          "risk"
+        ],
+        "linked": true,
+        "can_add": true,
+        "why_not": null,
+        "peek": {
+          "has_env_file": true,
+          "size_mb": 3.2,
+          "files": 212
+        }
+      },
+      {
+        "id": "indicators",
+        "name": "indicators",
+        "kind": "git_repo",
+        "where": {
+          "url": "github.com/you/indicators",
+          "ref": "v0.4",
+          "copy_here": false
+        },
+        "declared_in": [
+          {
+            "file": "pyproject.toml",
+            "line": 15,
+            "text": "indicators = { git = \"https://github.com/you/indicators\", tag = \"v0.4\" }"
+          }
+        ],
+        "used_by": [
+          "strategy"
+        ],
+        "linked": false,
+        "can_add": true,
+        "why_not": null
+      }
+    ]
+  },
+  "work": [
+    {
+      "part_id": "risk",
+      "bot_id": "quant",
+      "what": "Use live stop prices",
+      "ticket": "TB-12",
+      "worktree": "quant/live-stop-prices",
+      "change_id": "chg_7"
+    }
+  ]
+}

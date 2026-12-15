@@ -38,6 +38,7 @@ pub mod toolkit;
 pub mod tunnel;
 pub mod wall;
 pub mod wall_pick;
+pub mod wishlist;
 pub mod words;
 
 use crate::config::Config;
@@ -73,6 +74,19 @@ pub const MAKE_SETTING: &str = "pocket_make";
 pub const MADE_WITH_SETTING: &str = "pocket_made_with";
 pub const MADE_WITH_TEXT: &str = "Set up by a kwant bot from one message";
 pub const MADE_WITH_URL: &str = "https://kwant.si";
+/// tg-mini-app: the Telegram bot whose Mini App opens the guest pages (`telegram` in `/info`, and
+/// `frame-ancestors https://web.telegram.org` on guest pages). A bot username without the @, or
+/// `off` (the default); anything else is off.
+pub const TELEGRAM_BOT_SETTING: &str = "pocket_telegram_bot";
+/// The only site that may frame a guest page while [`TELEGRAM_BOT_SETTING`] is set.
+pub const TELEGRAM_WEB_ORIGIN: &str = "https://web.telegram.org";
+/// pocket-telegram: every pocket app opens in Telegram through kwant's one shared bot, `on` (the
+/// default) or `off`. See [`telegram_allowed`] and [`address::telegram_url`].
+pub const TELEGRAM_SETTING: &str = "pocket_telegram";
+/// pocket-telegram: the public bot every kwant shares. Its Main Mini App is the static launcher
+/// at <https://kwant.si/tg/>, which opens the pocket a `k1` start param names
+/// ([`address::shared_start_param`]). No token or server of it lives in kwant.
+pub const SHARED_TELEGRAM_BOT: &str = "kwantAppsBot";
 /// The version every guest response names (`"api": "pocket/1"`).
 pub const API_VERSION: &str = "pocket/1";
 /// Wrong PIN tries before a 10-minute wait.
@@ -234,6 +248,100 @@ pub async fn made_with_on(db: &Database) -> bool {
 /// on: `{text, url}`; `None` while it's off.
 pub async fn made_with(db: &Database) -> Option<Value> {
     made_with_on(db).await.then(|| json!({ "text": MADE_WITH_TEXT, "url": MADE_WITH_URL }))
+}
+
+/// tg-mini-app: a Telegram bot username as Telegram allows it: 5-32 characters, a letter first,
+/// then letters, digits and `_`, ending in `bot` (`^[A-Za-z][A-Za-z0-9_]{1,28}[Bb]ot$`).
+fn telegram_bot_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (5..=32).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        && matches!(&b[b.len() - 3..], b"bot" | b"Bot")
+}
+
+/// tg-mini-app: what `pocket_telegram_bot` may be set to: `off` (or empty), or a Telegram bot
+/// username, with or without a leading @ (stored without it).
+pub fn telegram_bot_setting_value(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("off") {
+        return Ok("off".into());
+    }
+    let name = t.strip_prefix('@').unwrap_or(t);
+    if telegram_bot_name(name) {
+        Ok(name.to_string())
+    } else {
+        let shown: String = t.chars().take(60).collect();
+        Err(format!("pocket_telegram_bot must be off or a Telegram bot username like kwantSantaBot (5-32 letters, digits or _, ending in bot), not {shown}"))
+    }
+}
+
+/// tg-mini-app: the Telegram bot while `pocket_telegram_bot` names one. Missing, unreadable, `off`
+/// or anything that isn't a bot username is off (`None`).
+pub async fn telegram_bot(db: &Database) -> Option<String> {
+    match db.get_setting(TELEGRAM_BOT_SETTING).await {
+        Ok(Some(v)) if telegram_bot_name(v.trim()) => Some(v.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// pocket-telegram: what `pocket_telegram` may be set to: `on` (or empty, the default) or `off`.
+pub fn telegram_setting_value(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "on" => Ok("on"),
+        "off" => Ok("off"),
+        _ => {
+            let shown: String = raw.trim().chars().take(60).collect();
+            Err(format!("pocket_telegram must be on or off, not {shown}"))
+        }
+    }
+}
+
+/// pocket-telegram: `pocket_telegram` is on. Missing (the default) or anything but `off` is on;
+/// an unreadable setting is off, so a broken database keeps today's headers.
+pub async fn telegram_on(db: &Database) -> bool {
+    match db.get_setting(TELEGRAM_SETTING).await {
+        Ok(Some(v)) => !v.trim().eq_ignore_ascii_case("off"),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+/// pocket-telegram: whether a request came over https, the way the session cookie's `Secure`
+/// has always been decided: the `X-Forwarded-Proto` the proxy or tunnel in front of the guest
+/// port sends (a quick tunnel, Funnel and the usual reverse proxies all do).
+pub fn over_https(headers: &axum::http::HeaderMap) -> bool {
+    headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+}
+
+/// pocket-telegram: Telegram may open this guest answer (its web client may frame the page, and
+/// the session cookie is the D1 one): the box names its own bot (tg-mini-app), or `pocket_telegram`
+/// is on and the page came over https. Plain http (Same Wi-Fi) never: Telegram opens https only.
+pub async fn telegram_allowed(db: &Database, https: bool) -> bool {
+    telegram_frame(db, https).await.is_some()
+}
+
+/// pocket-telegram relay: which page Telegram opens around a guest page, when it may
+/// ([`telegram_allowed`]). The box's own bot's Mini App URL is the box itself, so only Telegram's
+/// web client frames it; kwant's shared bot opens kwant.si/tg/, which shows the guest page in its
+/// own full-screen frame and relays the bridge (Telegram's web clients take bridge events only
+/// from the Mini App URL's origin), so kwant.si frames it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramFrame {
+    /// `pocket_telegram_bot` is set: web.telegram.org only.
+    OwnBot,
+    /// `pocket_telegram` on, over https: web.telegram.org and the kwant.si/tg/ launcher.
+    SharedBot,
+}
+
+pub async fn telegram_frame(db: &Database, https: bool) -> Option<TelegramFrame> {
+    if telegram_bot(db).await.is_some() {
+        Some(TelegramFrame::OwnBot)
+    } else if https && telegram_on(db).await {
+        Some(TelegramFrame::SharedBot)
+    } else {
+        None
+    }
 }
 
 /// The switch as stored now: a missing setting is [`DEFAULT`] (`on`), an unreadable one is off;
@@ -701,14 +809,26 @@ pub fn view_json(s: &Snapshot, viewer: &Viewer, now: DateTime<Utc>) -> Value {
     if let (Some(app), Some(o)) = (s.app, view.as_object_mut()) {
         o.insert("app".into(), app_json(app, &s.spec));
     }
-    with_seen(json!({
+    let mut out = json!({
         "api": API_VERSION,
         "version": s.row.version,
         "viewer": role,
         "pocket": pocket_json(s),
         "me": me,
         "view": view,
-    }))
+    });
+    if hides_version_from(s, viewer) {
+        if let Some(o) = out.as_object_mut() {
+            o.remove("version");
+        }
+    }
+    with_seen(out)
+}
+
+/// S11: the host (and its big screen) of a kit that [hides guests' activity from the
+/// host](kits::Kit::hides_activity_from_host) gets no `version`, and its `since` is ignored.
+pub fn hides_version_from(s: &Snapshot, viewer: &Viewer) -> bool {
+    !matches!(viewer, Viewer::Guest(_)) && s.kit().is_some_and(|k| k.hides_activity_from_host())
 }
 
 /// Keys a view may carry that change with the clock alone, not with anything anyone did: the
@@ -748,7 +868,7 @@ pub fn seen_tag(out: &Value) -> String {
     Sha256::digest(v.to_string().as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?}`, the same for
+/// pa12 P1s (P1/impl.md "What the page reads"): `{version, custom, by?, from?, no_hello?}`, the same for
 /// every viewer. `custom` lists the surfaces the live version has a document for, phone then screen
 /// (the rule `made::versions::live_document` serves by).
 /// - A version the host's own bot made: `by` is the host's first name from the live spec, left out
@@ -756,13 +876,20 @@ pub fn seen_tag(out: &Value) -> String {
 /// - pa12 IM8: a version copied from an imported kit file: `"from": "file"` and never `by`, because
 ///   that spec's `host_name` was chosen by whoever wrote the file, not by the host (the page says
 ///   "From an app file the host added.").
+/// - made-frame-guards: `"no_hello": true` only when the live version has a document made before
+///   kwant's prelude said hello ([`made::versions::HELLO`]); the page then can't treat a missing
+///   hello as "couldn't load" or a second one as "navigated".
 pub fn app_json(app: crate::db::pocket::LiveAppRow, spec: &Value) -> Value {
     let custom: Vec<&str> = [(app.phone, "phone"), (app.screen, "screen")].into_iter().filter(|(has, _)| *has).map(|(_, s)| s).collect();
+    let has_custom = !custom.is_empty();
     let mut out = json!({ "version": app.version, "custom": custom });
     if app.imported {
         out["from"] = json!("file");
     } else if let Some(by) = made::spec::host_name(spec) {
         out["by"] = json!(by);
+    }
+    if app.no_hello && has_custom {
+        out["no_hello"] = json!(true);
     }
     out
 }
@@ -797,7 +924,9 @@ pub fn host_detail_json(s: &Snapshot, key: &str, now: DateTime<Utc>) -> PResult<
         .ok_or_else(|| PocketError::new(StatusCode::NOT_FOUND, "no_such_player", "That player isn't in this pocket."))?;
     if let Some(o) = part.as_object_mut() {
         o.insert("api".into(), json!(API_VERSION));
-        o.insert("version".into(), json!(s.row.version));
+        if !hides_version_from(s, &Viewer::Host) {
+            o.insert("version".into(), json!(s.row.version));
+        }
     }
     Ok(part)
 }
@@ -822,7 +951,18 @@ pub struct CreateRequest {
 }
 
 /// Makes a pocket; returns it and its host key (shown once, kept only as a hash).
-pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+pub async fn create(state: &AppState, req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+    create_as(state, req, false).await
+}
+
+/// pa12 DS8 (made-draft-flood): [`create`] for the browser check's throwaway made pocket. The spec
+/// is checked like any other, then stored with [`made::CHECK_RUN`] set, so the pocket is marked
+/// from its first moment and never shows in the person's list.
+pub(crate) async fn create_check_pocket(state: &AppState, req: CreateRequest) -> PResult<(Arc<Snapshot>, String)> {
+    create_as(state, req, true).await
+}
+
+async fn create_as(state: &AppState, mut req: CreateRequest, check_run: bool) -> PResult<(Arc<Snapshot>, String)> {
     let kit = kits::kit(&req.kit).ok_or_else(|| PocketError::new(StatusCode::BAD_REQUEST, "unknown_kit", format!("There's no kit called {:?}.", req.kit)))?;
     if kit.answer_bot() {
         fill_answer_bot(state, &mut req).await?;
@@ -844,6 +984,8 @@ pub async fn create(state: &AppState, mut req: CreateRequest) -> PResult<(Arc<Sn
         desk::check_spec_slots(&req.spec).map_err(kit_refusal)?;
     }
     kit.validate_spec(&req.spec).map_err(|m| PocketError::new(StatusCode::BAD_REQUEST, "bad_spec", m))?;
+    // made-draft-flood: the marker goes in after the validator, which refuses it from anyone else
+    let spec_text = if check_run && kit.id() == kits::MADE_ID { made::mark_check_run(&spec_text) } else { spec_text };
     if let (Some(o), Some(c)) = (req.opens_at, req.closes_at) {
         if c <= o {
             return Err(PocketError::new(StatusCode::BAD_REQUEST, "bad_times", "closes_at must be after opens_at."));
@@ -952,6 +1094,31 @@ pub async fn end(state: &AppState, code: &str) -> PResult<Arc<Snapshot>> {
     }
     state.pocket.tunnel.release(code);
     snapshot(state, code).await?.ok_or_else(PocketError::not_found)
+}
+
+/// pocket-orphan-bot: ends every open pocket whose owner bot no longer exists, the way its host's
+/// End does (the kit's retention sets when its data goes; guests get the ended page). Run after a
+/// bot is deleted, and by each sweep for any other way a bot went. The person's own pockets (no
+/// owner) are never touched. Returns how many it ended.
+pub async fn end_orphans(state: &AppState) -> usize {
+    let codes = match state.db.pocket_codes_orphaned().await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("pocket apps: couldn't list pockets whose bot is gone: {e}");
+            return 0;
+        }
+    };
+    let mut ended = 0;
+    for code in codes {
+        match end(state, &code).await {
+            Ok(_) => ended += 1,
+            Err(e) => tracing::warn!(code = %code, "pocket apps: couldn't end a pocket whose bot is gone: {}", e.code),
+        }
+    }
+    if ended > 0 {
+        tracing::info!(count = ended, "pocket apps: ended pockets whose bot was deleted");
+    }
+    ended
 }
 
 /// Join from anywhere on or off for one pocket (pa6). On: joins the box's quick tunnel or starts
@@ -1873,8 +2040,8 @@ pub struct Swept {
     pub deleted: usize,
 }
 
-/// Runs unwatched kit timers, ends pockets past their closing time and deletes pockets whose
-/// data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
+/// Runs unwatched kit timers, ends pockets past their closing time or whose bot was deleted
+/// (pocket-orphan-bot) and deletes pockets whose data has expired. Only the scrub of stored states ([`Kit::scrub`]) runs while the switch is
 /// off.
 pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
     let mut out = Swept::default();
@@ -1896,6 +2063,7 @@ pub async fn sweep(state: &AppState, now: DateTime<Utc>) -> Swept {
         }
     }
     crate::server::desk_turns::resume(state).await;
+    out.ended += end_orphans(state).await;
     for code in state.db.pocket_past_closing(now).await.unwrap_or_default() {
         if end(state, &code).await.is_ok() {
             out.ended += 1;

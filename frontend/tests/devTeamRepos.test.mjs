@@ -596,7 +596,7 @@ test('DOM answer 2: off, the Will watch chip is neutral and the desk header says
   reset({ repos: [APP] });
   m.devStore.set('spc_demo', m.parseDevMode(server.state));
   const onDesk = await mount(h(m.DevDeskView, { spaceId: 'spc_demo', spaceName: 'Demo', now: m.fx.FIXTURE_NOW }));
-  assert.equal(document.querySelector('[data-dev-desk-sub]').textContent, 'What landed and what needs a look');
+  assert.equal(document.querySelector('[data-dev-desk-sub]'), null, 'on: the status line says it, no subtitle');
   onDesk.root.unmount();
 });
 

@@ -9,6 +9,8 @@
   always runs on non-PR events and win-*/release-* heads, and never uses continue-on-error.
 """
 import io
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -184,25 +186,111 @@ class Workflow(unittest.TestCase):
         # "frontend" could stand in for a red one
         self.assertNotRegex(self.jobs["frontend"], r"(?m)^    name: frontend$")
 
-    def test_the_jobs_wait_for_the_gate_and_run_only_when_it_says_so(self):
-        self.assertIn("needs: changes", self.jobs["frontend"])
-        self.assertIn("needs.changes.outputs.windows == 'true'", self.jobs["frontend"])
-        self.assertIn("needs.changes.outputs.installer == 'true'", self.jobs["frontend"])
-        self.assertIn("needs.changes.outputs.windows == 'true'", self.jobs["rust"])
-        self.assertIn("needs.changes.outputs.installer == 'true'", self.jobs["app"])
-        for job in ("rust", "app"):
-            self.assertRegex(self.jobs[job], r"needs: \[changes, frontend\]")
+    def test_the_jobs_wait_for_the_gate_and_skip_only_when_it_says_false(self):
+        # != 'false', not == 'true': if the gate fails its outputs are empty, and everything must run
+        frontend = self.jobs["frontend"]
+        self.assertIn("needs: changes", frontend)
+        self.assertIn("!cancelled() && needs.changes.outputs.full != 'false' && (needs.changes.outputs.windows != "
+                      "'false' || needs.changes.outputs.installer != 'false')", frontend)
+        for job, output in (("rust", "windows"), ("app", "installer")):
+            self.assertIn("needs: [changes, frontend]", self.jobs[job])
+            self.assertIn("!cancelled() && needs.frontend.result == 'success' && "
+                          f"needs.changes.outputs.{output} != 'false'", self.jobs[job])
 
-    def test_the_gate_runs_everything_off_the_pr_path(self):
-        gate = self.jobs["changes"]
-        self.assertIn("fetch-depth: 2", gate)
-        self.assertIn('"$GITHUB_EVENT_NAME" != pull_request', gate)
-        self.assertIn("release-*|win-*", gate)
-        self.assertIn("python3 scripts/windows_paths.py", gate)
+    def test_the_gate_gives_all_three_outputs(self):
+        for output in ("full", "windows", "installer"):
+            self.assertIn(f"{output}: ${{{{ steps.gate.outputs.{output} }}}}", self.jobs["changes"])
+        self.assertIn("fetch-depth: 2", self.jobs["changes"])
         self.assertIn("branches: [main, 'win-*']", self.text)
 
     def test_no_continue_on_error_and_no_retries(self):
         self.assertNotIn("continue-on-error", self.text)
+
+
+class GateStep(unittest.TestCase):
+    """Runs windows.yml's own gate step in a scratch repo whose HEAD^1..HEAD is the pull request's change."""
+
+    BASE = {"Cargo.toml": "[package]\n", "packaging/scoop/kwnt.json": "{}\n", "docs/a.md": "a\n",
+            "src/plain.rs": "fn a() {}\n", "src/ünix.rs": "fn b() {}\n", "README.md": "r\n"}
+
+    @classmethod
+    def setUpClass(cls):
+        step = WORKFLOW.read_text().split("        id: gate\n", 1)[1].split("        run: |\n", 1)[1]
+        lines = []
+        for line in step.split("\n"):
+            if line.strip() and not line.startswith(" " * 10):
+                break
+            lines.append(line[10:])
+        cls.script = "\n".join(lines)
+
+    def gate(self, change, head_ref="lin-x", event="pull_request"):
+        """The step's outputs after `change(repo)` is committed on top of BASE."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, temp = Path(tmp) / "repo", Path(tmp) / "temp"
+            temp.mkdir()
+            for path, text in self.BASE.items():
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+            (repo / "scripts").mkdir()
+            for name in ("ci_changes.py", "windows_paths.py"):
+                shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
+            env = {"PATH": os.environ["PATH"], "HOME": tmp, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C.UTF-8",
+                   "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_COMMITTER_EMAIL": "t@t", "GITHUB_EVENT_NAME": event, "HEAD_REF": head_ref,
+                   "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(temp / "out"),
+                   "GITHUB_STEP_SUMMARY": str(temp / "summary")}
+
+            def run(*cmd):
+                done = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+            run("git", "init", "-q")
+            run("git", "add", "-A")
+            run("git", "commit", "-qm", "base")
+            change(repo)
+            run("git", "add", "-A")
+            run("git", "commit", "-qm", "change", "--allow-empty")
+            run("bash", "-e", "-c", self.script)
+            out = dict(line.split("=", 1) for line in (temp / "out").read_text().splitlines())
+            return tuple(out[k] == "true" for k in ("full", "windows", "installer"))
+
+    @staticmethod
+    def write(path, text="changed\n"):
+        return lambda repo: (repo / path).write_text(text)
+
+    @staticmethod
+    def move(old, new):
+        return lambda repo: (repo / old).rename(repo / new)
+
+    def test_what_each_kind_of_pull_request_runs(self):
+        for name, change, want in [
+            ("plain Rust", self.write("src/plain.rs"), (True, False, False)),
+            ("Windows Rust", self.write("src/plain.rs", "#[cfg(windows)]\nfn a() {}\n"), (True, True, False)),
+            ("the build", self.write("Cargo.toml"), (True, True, True)),
+            ("docs only", self.write("docs/a.md"), (False, False, False)),
+            ("README, which a Rust test reads", self.write("README.md"), (True, False, False)),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(self.gate(change), want)
+
+    def test_a_red_proof_is_not_full_even_when_it_touches_the_build(self):
+        self.assertFalse(self.gate(self.write("Cargo.toml"), head_ref="lin-x-red")[0])
+
+    def test_everything_runs_off_the_pr_path_and_for_release_and_win_heads(self):
+        docs = self.write("docs/a.md")
+        for event, head_ref in [("push", ""), ("workflow_dispatch", ""), ("pull_request", "release-0.12.15"),
+                                ("pull_request", "win-lin-x")]:
+            with self.subTest(event=event, head_ref=head_ref):
+                self.assertEqual(self.gate(docs, head_ref, event), (True, True, True))
+
+    def test_moving_a_windows_file_away_still_counts(self):
+        # With git's rename detection only the new path is listed, and docs/ says nothing about Windows (F1)
+        self.assertEqual(self.gate(self.move("packaging/scoop/kwnt.json", "docs/kwnt.json")), (True, True, True))
+        self.assertEqual(self.gate(self.move("Cargo.toml", "docs/Cargo.toml")), (True, True, True))
+
+    def test_a_non_ascii_name_is_read_not_guessed(self):
+        # A quoted path can't be opened, so it would count as deleted (F2)
+        self.assertEqual(self.gate(self.write("src/ünix.rs")), (True, False, False))
 
 
 if __name__ == "__main__":

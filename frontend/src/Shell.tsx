@@ -6,9 +6,10 @@ import { AlertTriangle, Loader2 } from 'lucide-react';
 import { SpaceApp, SpaceTarget } from './App';
 import { SpaceView, sameView, viewAfterSpaceSwitch } from './nav';
 import { ArchivedSpacesModal, NewSpaceModal, SpaceRail } from './components/Spaces';
-import { Toasts, Toast } from './components/Toasts';
+import { RailGuideHelp } from './components/PipHome';
+import { ToastHost } from './components/Toasts';
+import { showToast } from './toastStore';
 import { InstallHint } from './components/InstallHint';
-import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { playSfx } from './audio/chiptune';
 import {
@@ -51,9 +52,6 @@ export const App: React.FC = () => {
   // The open chat, the address to return to when the view closes.
   const chatRef = useRef<SpaceTarget | null>(null);
   const [showArchived, setShowArchived] = useState(false);
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const toastIdRef = useRef(0);
-  const dismissToast = useCallback((id: number) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
   const currentRef = useRef(currentId);
   currentRef.current = currentId;
 
@@ -229,8 +227,7 @@ export const App: React.FC = () => {
         const go = () => goToNotified(sid, n);
         reload();
         if (!document.hidden && (TOAST_KINDS as string[]).includes(n.kind)) {
-          const id = ++toastIdRef.current;
-          setToasts((prev) => [...prev.slice(-2), { id, title: n.title, detail: n.body, action: { label: `Open in ${name}`, onClick: go } }]);
+          showToast({ tone: 'news', position: 'top', title: n.title, detail: n.body, action: { label: `Open in ${name}`, onClick: go } });
           return;
         }
         if (!shouldShowOsNotification({ enabled: browserNotifyEnabled(), permission: notificationPermission(), hidden: document.hidden, kind: n.kind })) return;
@@ -298,7 +295,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden font-sans pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+    <div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <a
         href="#main-pane"
         data-skip-link
@@ -316,9 +313,9 @@ export const App: React.FC = () => {
       >
         Skip to conversation
       </a>
-      <AppUpdateBanner />
-      <div className="flex-1 min-h-0 flex">
-        <SpaceRail spaces={spaces} currentId={current.id} onSwitch={switchTo} onCreate={openCreate} onOpenAppSettings={() => requestView({ kind: 'settings', scope: 'app' })} />
+      {/* new-look-layers 1a: the rail and the space's panes float on the canvas, the shell gap between them */}
+      <div className="kw-desk-row flex-1 min-h-0 flex">
+        <SpaceRail spaces={spaces} currentId={current.id} onSwitch={switchTo} onCreate={openCreate} onOpenAppSettings={() => requestView({ kind: 'settings', scope: 'app' })} help={<RailGuideHelp />} />
         {/* #1301: a crash inside the space shows a line and Reload here; the rail still switches spaces. */}
         <AppErrorBoundary resetKey={current.id}>
         <SpaceApp
@@ -346,8 +343,7 @@ export const App: React.FC = () => {
               const next = list?.find((x) => x.is_default) ?? list?.[0];
               if (next) open(next.id);
             });
-            const id = ++toastIdRef.current;
-            setToasts((prev) => [...prev, { id, title: `${s.name} is archived`, detail: 'Its routines are paused. Restore it from Archived spaces.' }]);
+            showToast({ tone: 'ok', position: 'top', key: `archived:${s.id}`, title: `${s.name} is archived`, detail: 'Its routines are paused. Restore it from Archived spaces.' });
           }}
           onChatChange={(t) => {
             rememberChat(current.id, t);
@@ -384,7 +380,8 @@ export const App: React.FC = () => {
           }}
         />
       )}
-      <Toasts toasts={toasts} onDismiss={dismissToast} position="top" />
+      {/* The one toast host (SH-01): App pushes here too. */}
+      <ToastHost />
       <InstallHint />
     </div>
   );

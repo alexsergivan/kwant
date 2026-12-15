@@ -331,15 +331,32 @@ const GIT_SIGNAL_WORDS: &[&str] = &["git", "gh", "origin", "upstream", "remote",
 /// Whole words ([`words`]) in a value that name a tool people type before a ship verb, so a push
 /// word with them is a command, not prose (22u, Rigel's F1 on #697): `npm publish`, `docker push`,
 /// `helm push chart.tgz oci://reg`, `kubectl rollout restart deploy/app`. Counted like
-/// [`GIT_SIGNAL_WORDS`], anywhere in the value.
+/// [`GIT_SIGNAL_WORDS`], anywhere in the value, so only names nobody writes in prose belong here;
+/// an everyday word or a first name goes in [`SHIP_TOOL_VERB_WORDS`]. ship-tool-words-n1 (Rigel's
+/// N1 on #736) added the tools whose push word often sits a word or two away: `gcloud run deploy`,
+/// `heroku container:push web`, `supabase db push`, `prisma migrate deploy`, `mvn clean deploy`.
 const SHIP_TOOL_WORDS: &[&str] = &[
     "docker", "npm", "npx", "yarn", "pnpm", "cargo", "helm", "kubectl", "terraform", "vercel", "wrangler", "firebase", "netlify", "twine", "rsync", "scp",
+    // ship-tool-words-n1
+    "flyctl", "podman", "buildah", "nerdctl", "skopeo", "mvn", "mvnw", "gradle", "gradlew", "deployctl", "gcloud", "heroku", "pulumi", "supabase", "prisma", "doctl",
+    "lerna", "goreleaser",
 ];
 
-/// Ship tools whose names are everyday words too, so they count only right before a push word
-/// (22u): `make deploy`, `fly deploy`, `make release`. "Make sure we merge it" and "fly to the
-/// release party" stay prose.
-const SHIP_TOOL_VERB_WORDS: &[&str] = &["make", "fly"];
+/// Ship tools whose names are everyday words, first names or common short forms too, so they
+/// count only right before a push word (22u): `make deploy`, `fly deploy`, `make release`.
+/// "Make sure we merge it" and "fly to the release party" stay prose. ship-tool-words-n1 added
+/// `gem push`, `poetry publish`, `sam deploy`, `bun publish`, `aws deploy` and the rest, plus
+/// tools named like a product people write about (`deno`, `cdk`, `oras`) whose ship command
+/// always puts the push word right after the name. ship-tool-words-n2 added `pm2 deploy production`
+/// and `ansible-playbook deploy.yml`: [`words`] splits "PM2.5" into pm2, 5, and "playbook" is an
+/// everyday word, so both count only right before a push word.
+const SHIP_TOOL_VERB_WORDS: &[&str] = &[
+    "make", "fly", //
+    // ship-tool-words-n1
+    "hg", "crane", "gem", "bun", "sam", "sls", "serverless", "railway", "changeset", "expo", "hugo", "poetry", "fastlane", "aws", "deno", "cdk", "oras", "nuget",
+    // ship-tool-words-n2
+    "pm2", "playbook",
+];
 
 /// Whether a value carries a git signal: a [`GIT_SIGNAL_WORDS`] or [`SHIP_TOOL_WORDS`] word, a
 /// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, `refs/`, or `HEAD`.
@@ -1632,6 +1649,195 @@ mod tests {
         assert!(!git_signal("make the deploy") && !git_signal("maker deploy") && !git_signal("deploy make"));
         // A ship tool counts anywhere, as a whole word only
         assert!(git_signal("then docker it") && git_signal("NPM") && !git_signal("dockerfile") && !git_signal("helmet"));
+    }
+
+    /// ship-tool-words-n1 (Rigel's N1 on #736): ship commands on tools that weren't in either list
+    /// at 1c8352a45. Each new [`SHIP_TOOL_WORDS`] and [`SHIP_TOOL_VERB_WORDS`] word has a row.
+    fn n1_ship_command_rows() -> Vec<&'static str> {
+        vec![
+            // SHIP_TOOL_WORDS: anywhere in the value
+            "flyctl deploy",
+            "podman push x",
+            "podman manifest push app:1 reg/app",
+            "buildah push x",
+            "nerdctl push x",
+            "skopeo copy oci:app and push",
+            "mvn clean deploy",
+            "./mvnw clean deploy",
+            "gradle publish",
+            "./gradlew publish",
+            "deployctl deploy --project=app",
+            "gcloud run deploy",
+            "gcloud app deploy",
+            "heroku container:push web",
+            "pulumi up then tag the release",
+            "supabase db push",
+            "prisma migrate deploy",
+            "doctl registry login and push the image",
+            "lerna publish from-package",
+            "goreleaser release --clean",
+            // SHIP_TOOL_VERB_WORDS: only right before a push word
+            "hg push",
+            "crane push img reg/app",
+            "gem push foo.gem",
+            "bun publish",
+            "sam deploy",
+            "sls deploy",
+            "serverless deploy --stage prod",
+            "railway deploy",
+            "changeset publish",
+            "expo publish",
+            "hugo deploy",
+            "poetry publish",
+            "fastlane release",
+            "aws deploy create-deployment",
+            "deno deploy",
+            "cdk deploy",
+            "oras push reg/app:1 a.tgz",
+            "dotnet nuget push x.nupkg",
+        ]
+    }
+
+    /// The two lists as they stood at 1c8352a45 (22u), before ship-tool-words-n1.
+    fn push_value_counts_at_22u(s: &str, strict: bool) -> bool {
+        const TOOLS: &[&str] = &[
+            "docker", "npm", "npx", "yarn", "pnpm", "cargo", "helm", "kubectl", "terraform", "vercel", "wrangler", "firebase", "netlify", "twine", "rsync", "scp",
+        ];
+        let w = words(s);
+        let signal = w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || TOOLS.contains(&w.as_str()))
+            || w.windows(2).any(|p| ["make", "fly"].contains(&p[0].as_str()) && has_push_word(&p[1]))
+            || s.contains("refs/")
+            || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD");
+        let toks: Vec<&str> = s.split_whitespace().collect();
+        has_push_word(s) && (strict || toks.len() <= 1 || signal || (toks.len() == 2 && (has_push_word(toks[0]) || toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())))))
+    }
+
+    #[test]
+    fn more_ship_tools_in_free_text_need_the_full_card() {
+        let rows = n1_ship_command_rows();
+        assert_eq!(rows.len(), 38);
+        // Every word on both lists has a row (the 22u rows cover the older words, the n2 rows pm2/playbook)
+        let old = ship_command_rows();
+        let n2 = n2_ship_command_rows();
+        for t in SHIP_TOOL_WORDS.iter().chain(SHIP_TOOL_VERB_WORDS) {
+            let has = |r: &&str| words(r).iter().any(|w| w == t);
+            assert!(rows.iter().any(has) || old.iter().any(has) || n2.iter().any(has), "no row for {t}");
+        }
+        let keys = ["text", "message", "value", "content", "prompt", "body", "note", "title"];
+        for cmd in &rows {
+            // Allow once under every free-text key at 1c8352a45
+            assert!(!push_value_counts_at_22u(cmd, false), "at 22u: {cmd}");
+            for key in keys {
+                let d = mcp("x", "do_thing", json!({ key: cmd }));
+                assert_eq!(inline_refusal(&d), Some(PUSHES), "island: {key}: {cmd}");
+                // Telegram never read push words in arguments, before or after
+                assert_eq!(ships_or_runs(&d), None, "telegram: {key}: {cmd}");
+            }
+        }
+        // Case and camelCase don't matter, as for docker and make
+        for t in ["FLYCTL DEPLOY", "Poetry Publish", "gemPush", "sam_deploy", "GCLOUD run deploy"] {
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), Some(PUSHES), "{t}");
+        }
+    }
+
+    /// ship-tool-words-n2 (Juno's n1 impl.md "Seen, not fixed"): `pm2 deploy <env>` and
+    /// `ansible-playbook deploy.yml`, whose names were on neither list after ship-tool-words-n1.
+    fn n2_ship_command_rows() -> Vec<&'static str> {
+        vec![
+            "pm2 deploy production",
+            "pm2 deploy ecosystem.config.js production",
+            "PM2 Deploy Production",
+            "please pm2 deploy production for me",
+            "ansible-playbook deploy.yml",
+            "ANSIBLE-PLAYBOOK deploy.yml --limit web",
+        ]
+    }
+
+    /// [`push_value_counts`] with the lists as ship-tool-words-n1 left them (no `pm2`, no `playbook`).
+    fn push_value_counts_at_n1(s: &str, strict: bool) -> bool {
+        let n2 = ["pm2", "playbook"];
+        let w = words(s);
+        let signal = w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || (SHIP_TOOL_WORDS.contains(&w.as_str()) && !n2.contains(&w.as_str())))
+            || w.windows(2).any(|p| SHIP_TOOL_VERB_WORDS.contains(&p[0].as_str()) && !n2.contains(&p[0].as_str()) && has_push_word(&p[1]))
+            || s.contains("refs/")
+            || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD");
+        let toks: Vec<&str> = s.split_whitespace().collect();
+        has_push_word(s) && (strict || toks.len() <= 1 || signal || (toks.len() == 2 && (has_push_word(toks[0]) || toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())))))
+    }
+
+    #[test]
+    fn ship_tool_words_n2_need_the_full_card() {
+        let rows = n2_ship_command_rows();
+        assert_eq!(rows.len(), 6);
+        let keys = ["text", "message", "value", "content", "prompt", "body", "note", "title"];
+        for cmd in &rows {
+            // Allow once under every free-text key with the n1 lists
+            assert!(!push_value_counts_at_n1(cmd, false), "at n1: {cmd}");
+            for key in keys {
+                let d = mcp("x", "do_thing", json!({ key: cmd }));
+                assert_eq!(inline_refusal(&d), Some(PUSHES), "island: {key}: {cmd}");
+                // Telegram never read push words in arguments, before or after
+                assert_eq!(ships_or_runs(&d), None, "telegram: {key}: {cmd}");
+            }
+        }
+        // pm2 and playbook pair only right before a push word, as whole words, in any case
+        assert!(git_signal("pm2 deploy") && git_signal("Playbook Deploy") && git_signal("PM2_DEPLOY"));
+        assert!(!git_signal("pm2 5 release") && !git_signal("playbooks deploy") && !git_signal("deploy pm2"));
+        // "PM2.5" splits into pm2, 5, so pm2 can't count anywhere; "playbook" is an everyday word
+        let prose = [
+            "PM2.5 levels rose after the release",
+            "Merge the PM2.5 readings into the report",
+            "PM2.5 data release on Friday",
+            "Read the sales playbook before the release",
+            "Not in the playbook, but we merge on Fridays",
+        ];
+        for key in ["text", "message", "value", "content", "prompt", "title", "subject"] {
+            for t in prose {
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
+        }
+        // The tools alone aren't a push: no push word, nothing to count
+        for t in ["pm2 list", "pm2 logs web", "ansible-playbook site.yml --check"] {
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn prose_with_an_everyday_ship_tool_name_keeps_allow_once() {
+        let rows = [
+            // The brief's prose: no push word at all
+            "Thanks Sam, see you at the expo",
+            "poetry reading at the railway museum",
+            "our AWS bill went up",
+            "buy a gem for the bun",
+            // A push word, but not right after the name
+            "Sam said the release is on Friday",
+            "Ask Sam to tag me when done",
+            "The poetry club will publish a zine",
+            "Our AWS costs before the release",
+            "Hugo wants to merge the two lists",
+            "Take the railway to the release party",
+            "A gem of a press release",
+            "Expo 2025 had a big deploy plan review",
+            "Bun is fast; we will release on Monday",
+            "Changeset notes: we merge on Fridays",
+            "From A to Z, then tag the photos",
+            "See app.herokuapp.com before the release",
+        ];
+        for key in ["text", "message", "value", "content", "prompt", "title", "subject"] {
+            for t in rows {
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
+        }
+        // A ship tool alone isn't a push: no push word, nothing to count
+        for t in ["podman build .", "gcloud auth login", "mvn test", "gradle build", "poetry install", "aws s3 ls", "heroku logs --tail"] {
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), None, "{t}");
+        }
+        // The verb words pair like make/fly: whole words, side by side, in either case
+        assert!(git_signal("Sam Deploy") && git_signal("POETRY PUBLISH") && git_signal("gem_push"));
+        assert!(!git_signal("sam the deploy") && !git_signal("gems push") && !git_signal("deploy sam"));
+        // The anywhere words count as whole words only
+        assert!(git_signal("then gcloud it") && git_signal("HEROKU") && !git_signal("gcloudy") && !git_signal("herokuapp"));
     }
 
     /// 22u (Rigel's gaps on #716): list sign-ups and notices named like reads.

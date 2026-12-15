@@ -1199,4 +1199,22 @@ mod tests {
         }
         assert!(gone, "the sleeping grandchild was killed with the group");
     }
+
+    /// Taking out the sound stops at the deadline too, and the transcript step is told why (#1671).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn taking_out_the_sound_stops_at_the_deadline() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let ffmpeg = tmp.path().join("ffmpeg");
+        std::fs::write(&ffmpeg, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools { ffprobe: tmp.path().join("ffprobe"), ffmpeg };
+        let start = Instant::now();
+        let sound = listen(&tools, "video/mp4", &file_arg(&tmp.path().join("blob")), tmp.path(), (0.0, 30.0), start + Duration::from_secs(1)).await;
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        assert_eq!(sound, Sound::Unread("taking out its sound took too long"));
+        // A deadline already past doesn't start ffmpeg at all
+        assert_eq!(listen(&tools, "video/mp4", &file_arg(&tmp.path().join("blob")), tmp.path(), (0.0, 30.0), Instant::now()).await, Sound::Unread("taking out its sound took too long"));
+    }
 }

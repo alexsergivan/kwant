@@ -45,6 +45,8 @@ services:
         KWNT_CLIS: ${KWNT_CLIS:-}
     image: ghcr.io/alexsergivan/kwnt:${KWNT_VERSION:-latest}
     restart: unless-stopped
+    # Reaps orphans of bot tool runs even on images before tini was built in (KWNT_VERSION pins)
+    init: true
     ports:
       - "127.0.0.1:${KWNT_HOST_PORT:-8799}:8799"
     environment:

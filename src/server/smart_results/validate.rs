@@ -624,6 +624,9 @@ fn check_split(p: &super::Pocket, t: &serde_json::Value) -> Result<(), String> {
         return Err("split costs".into());
     }
     o.get("currency").and_then(|c| c.get("code")).and_then(Value::as_str).and_then(crate::pocket::split::Currency::of).ok_or("split currency")?;
+    if let Some(j) = o.get("join").filter(|j| !j.is_null()) {
+        check_join_telegram(j, "split")?;
+    }
     Ok(())
 }
 
@@ -861,6 +864,9 @@ fn check_gather(p: &super::Pocket, g: &serde_json::Value) -> Result<(), String> 
             }
         }
     }
+    if let Some(j) = o.get("join").filter(|j| !j.is_null()) {
+        check_join_telegram(j, "gather")?;
+    }
     Ok(())
 }
 
@@ -1092,7 +1098,27 @@ fn check_stable_join(j: &serde_json::Value, what: &str) -> Result<(), String> {
     if mode == "anywhere" && (anywhere.is_none() || kind.is_none()) {
         return Err(format!("a {what} join from anywhere without its address"));
     }
-    Ok(())
+    check_join_telegram(j, what)
+}
+
+/// pocket-telegram (kit-telegram-links): a kit card join's `telegram_url` is absent, null or a
+/// plain `https://t.me/<bot>?startapp=<param>` link the way `address::telegram_url` builds it, so
+/// a card never sends a guest anywhere but Telegram, and never with the `#host=` organizer key.
+fn check_join_telegram(j: &serde_json::Value, what: &str) -> Result<(), String> {
+    use serde_json::Value;
+    let ok = |u: &str| {
+        let Some((bot, param)) = u.strip_prefix("https://t.me/").and_then(|r| r.split_once("?startapp=")) else { return false };
+        (5..=32).contains(&bot.len())
+            && bot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !param.is_empty()
+            && param.len() <= 512
+            && param.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    match &j["telegram_url"] {
+        Value::Null => Ok(()),
+        Value::String(u) if ok(u) => Ok(()),
+        _ => Err(format!("{what} join telegram link")),
+    }
 }
 
 /// The palettes a team's colour may name (the client's `PALETTES` in `ModernAvatar.tsx`).
@@ -1334,7 +1360,7 @@ pub(super) fn has_plain_host(url: &str) -> bool {
 }
 
 /// Anything that could open an HTML tag, comment or declaration (`<b`, `</`, `<!`, `<?`).
-pub(super) fn has_html(s: &str) -> bool {
+pub(crate) fn has_html(s: &str) -> bool {
     s.char_indices().any(|(i, c)| {
         c == '<' && s[i + 1..].chars().next().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
     })
@@ -1400,5 +1426,41 @@ mod split_card_tests {
         let mut c = card();
         c["members"] = Value::Array((1..=30).map(|i| json!({"id": format!("m{i}"), "name": format!("P{i}")})).collect());
         assert_eq!(check(c), Ok(()));
+    }
+    /// kit-telegram-links: a kit card's join may carry the Telegram link kwant builds (shared or
+    /// own bot) or null; anything else (another site, the organizer key, a script) refuses the card.
+    #[test]
+    fn a_kit_card_join_takes_only_a_telegram_link() {
+        for ok in [
+            Value::Null,
+            json!("https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL2sybTlxeg"),
+            json!("https://t.me/kwantSantaBot?startapp=k2m9qz"),
+        ] {
+            let mut c = card();
+            c["join"]["telegram_url"] = ok.clone();
+            c["join"]["quick_tunnel"] = json!(false);
+            assert_eq!(check(c), Ok(()), "{ok}");
+            let santa = json!({"mode": "anywhere", "anywhere_kind": "https", "anywhere_url": "https://box.example.com/p/k2m9qz", "wifi_url": null, "telegram_url": ok});
+            assert_eq!(super::check_stable_join(&santa, "santa"), Ok(()));
+            assert_eq!(super::check_join_telegram(&santa, "gather"), Ok(()));
+        }
+        for bad in [
+            json!("https://evil.example/kwantAppsBot?startapp=k1abc"),
+            json!("http://t.me/kwantAppsBot?startapp=k1abc"),
+            json!("https://t.me/kwantAppsBot?startapp=k2m9qz#host=ph_secretsecretsecr"),
+            json!("https://t.me/kwantAppsBot?startapp=<script>"),
+            json!("https://t.me/kwantAppsBot?startapp="),
+            json!("https://t.me/kwantAppsBot"),
+            json!("https://t.me/a/b?startapp=k1abc"),
+            json!(format!("https://t.me/kwantAppsBot?startapp=k1{}", "a".repeat(600))),
+            json!(7),
+            json!({"url": "https://t.me/kwantAppsBot?startapp=k1abc"}),
+        ] {
+            let mut c = card();
+            c["join"]["telegram_url"] = bad.clone();
+            assert_eq!(check(c), Err("split join telegram link".into()), "{bad}");
+            let santa = json!({"mode": "wifi", "anywhere_kind": null, "anywhere_url": null, "wifi_url": "http://192.168.1.5:7480/p/k2m9qz", "telegram_url": bad});
+            assert_eq!(super::check_stable_join(&santa, "santa"), Err("santa join telegram link".into()), "{bad}");
+        }
     }
 }

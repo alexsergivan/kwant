@@ -7,6 +7,7 @@ pub mod engines;
 pub mod events;
 pub mod grok;
 pub mod mac_local;
+pub mod model_catalog;
 #[cfg(windows)]
 pub(crate) mod win_job;
 
@@ -93,6 +94,12 @@ pub struct TurnInput {
     /// refuses it. Never retried without it.
     #[serde(default)]
     pub read_only: bool,
+    /// project-map-linked (B2a): the local folders the person linked to this team's Dev project,
+    /// canonical and existing. Bots only read them in B2a: claude gets `--add-dir` for each (its
+    /// every call goes through kwant's checks, which refuse writes there), codex a prompt line and
+    /// no extra writable root, every other engine nothing.
+    #[serde(default)]
+    pub linked_dirs: Vec<std::path::PathBuf>,
     /// How this turn should deliver its result (see [`crate::router::delivery`]); `None` when the
     /// turn can't act on an ask (no tools, read-only). The prompt carries its one-line
     /// "[What to deliver]" hint, and the delivery check reads it after the turn.
@@ -532,6 +539,37 @@ pub fn identity_block(name: &str, with_tools: bool) -> String {
     )
 }
 
+/// The sentence every bot gets about secrets the person hands it, in both prompt modes.
+pub const SECRET_SENTENCE: &str = "When the person gives you a key, password or token, do what they asked with it, but never \
+    repeat it in full in a reply: call it by its name or its last 4 characters.";
+
+/// [`identity_block`] for a lean bot (lean-bot-prompt, #2055): one sentence that kwant's tools are
+/// the bot's and the engine's own features are not, plus [`SECRET_SENTENCE`].
+pub fn lean_identity_block(name: &str, with_tools: bool) -> String {
+    let own = if with_tools {
+        ""
+    } else {
+        " You have no kwant tools this turn, so you can't create routines, reminders or notes yourself."
+    };
+    format!(
+        "\n\n[Who you are]\n\
+        You are {name}, a bot in kwant: your tools are kwant's, never the model engine's own scheduler, reminders, memory files, \
+        remote sessions or ways of messaging other agents.{own}\n{SECRET_SENTENCE}"
+    )
+}
+
+/// The `[Bot Browser]` block of a lean bot with kwnt's browser tools: the tools' own descriptions
+/// say how to use them, so only where the browser is and `control_rules` stay.
+fn lean_browser_tools_block(control_rules: &str) -> String {
+    format!(
+        "\n\n[Bot Browser]\n\
+        Your browser session is displayed live in the user's right panel; the user can browse in it too. \
+        Never open a host desktop browser: use ONLY your `{tools}` browser tools (their descriptions say how).\n\
+        {control_rules}",
+        tools = crate::mcp::SELF_SERVER_NAME,
+    )
+}
+
 /// How a turn's agent reaches its bot browser, which decides what the prompt tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserAccess {
@@ -542,6 +580,13 @@ pub enum BrowserAccess {
     /// Neither (an API turn without tools): there is no way to the browser.
     Unavailable,
 }
+
+/// How a bot says what a teammate's part runs on, read by [`crate::router::runs_on`]. Only for team
+/// chats, where a mention becomes a task of its own.
+const PART_RUNS_ON: &str = " You planned the part, so a teammate often needs less of a model than you: \
+    after the name you can say which, as (model, effort). Write (fast, high) for simple, clear work, (balanced, medium) for most, \
+    (deep, low) for hard work you have already thought through, (deep, high) when the teammate must work it out, \
+    e.g. \"@Name (fast, high): rename the button to Buy\". Without it kwant picks.";
 
 /// Where the instructions for kwnt's own tools start in `TurnInput::continuity`
 /// (see `server::continuity::prompt_block`); everything from here on assumes the tools work.
@@ -609,6 +654,15 @@ macro_rules! do_dont_offer {
 /// [`do_dont_offer!`] as a value, for tests.
 pub const DO_DONT_OFFER: &str = do_dont_offer!();
 
+/// lighter-approvals: what a bot does when a card waits 2 minutes with no answer
+/// (`crate::mcp::UNANSWERED_TEXT` says the same in the refusal).
+macro_rules! waiting_note {
+    () => {
+        "If no one answers a card within 2 minutes, you're told the step is waiting: carry on with the rest of the work, \
+        and end your result with \"Waiting for your OK: \" and the step. The person can still allow it later, and then it runs."
+    };
+}
+
 /// How the turn's approvals work and what that means for the bot, for every engine (claude,
 /// codex, grok and the API). Off must never read as "ask first".
 pub fn approvals_block(approvals: crate::mcp::Approvals) -> &'static str {
@@ -627,11 +681,15 @@ pub fn approvals_block(approvals: crate::mcp::Approvals) -> &'static str {
             Ordinary work runs without a card; a risky step shows the person an approval card first. For everything that \
             runs without a card: ",
             do_dont_offer!(),
-            " For a risky step, make the call and let the card ask: don't ask in words first, and wait for their answer."
+            " For a risky step, make the call and let the card ask: don't ask in words first, and wait for their answer. ",
+            waiting_note!()
         ),
-        Approvals::Ask => "\n\n[Approvals: on]\n\
+        Approvals::Ask => concat!(
+            "\n\n[Approvals: on]\n\
             The person approves your steps: a tool call that changes things shows them an approval card first. Make the call \
-            and let the card ask instead of asking in words first, and wait for their answer instead of giving up.",
+            and let the card ask instead of asking in words first, and wait for their answer instead of giving up. ",
+            waiting_note!()
+        ),
     }
 }
 
@@ -700,12 +758,17 @@ impl TurnInput {
     /// `team` and `tail` stay the same between turns, `date` changes every minute,
     /// `self.continuity` when the bot's notes change and `self.skills` can change every turn.
     pub fn system_prompt_parts(&self, browser: BrowserAccess) -> SystemPromptParts {
-        let mut base = format!(
-            "{}\n\nYou are {}, {}.",
-            self.kwant.persona_prompt, self.kwant.name, self.kwant.title
-        );
+        let mut base = match self.kwant.title.trim() {
+            "" => format!("{}\n\nYou are {}.", self.kwant.persona_prompt, self.kwant.name),
+            title => format!("{}\n\nYou are {}, {title}.", self.kwant.persona_prompt, self.kwant.name),
+        };
+        let lean = self.kwant.prompt_mode.is_lean();
         // The browser tools come from kwnt's own tools server, so `Tools` is exactly "kwnt's tools work this turn"
-        base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
+        if lean {
+            base.push_str(&lean_identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
+        } else {
+            base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
+        }
         let soul = self.kwant.soul.trim();
         if !soul.is_empty() {
             base.push_str(&format!(
@@ -747,6 +810,7 @@ impl TurnInput {
             On a CAPTCHA, stop and wait for the person to solve it: never try to solve, bypass or click through it yourself. Prefer sites you are already signed in to and official APIs over scraping pages that challenge bots.\n\
             CAPTCHAs anywhere else go to the person too: if your own web fetch, web search or built-in browser meets a CAPTCHA, an \"unusual traffic\" page or another human check, don't give up on the site, don't only describe the block and don't switch sites to get around it. Open that same address in this bot browser: when the check shows there, the person gets a \"Human check needed\" card to solve it and you continue after they do.";
         let browser_block = match browser {
+            BrowserAccess::Tools if lean => lean_browser_tools_block(control_rules),
             BrowserAccess::Tools => format!(
                 "\n\n[Bot Browser]\n\
                 Your browser session is displayed live in the user's right panel; the user can browse in it too.\n\
@@ -794,11 +858,12 @@ impl TurnInput {
                 .to_string(),
         };
         let browser_speed = match browser {
+            _ if lean => "",
             BrowserAccess::Unavailable => "",
             BrowserAccess::Tools | BrowserAccess::Shell => BROWSER_SPEED,
         };
         // Look first: any turn that can read something (a shell, kwnt's tools or another tool server)
-        let can_look = !self.no_tools && (browser != BrowserAccess::Unavailable || self.mcp.is_some());
+        let can_look = !lean && !self.no_tools && (browser != BrowserAccess::Unavailable || self.mcp.is_some());
         let look_first = if can_look { LOOK_FIRST } else { "" };
         let approvals = match &self.mcp {
             Some(ctx) if !self.no_tools && !self.read_only => approvals_block(ctx.approvals),
@@ -812,9 +877,10 @@ impl TurnInput {
             let list = self
                 .teammates
                 .iter()
-                .map(|t| match crate::router::tags::mention_handle(&t.name) {
-                    h if h == t.name => format!("- @{h} ({})", t.title),
-                    h => format!("- @{h} ({}, {})", t.name, t.title),
+                .map(|t| {
+                    let h = crate::router::tags::mention_handle(&t.name);
+                    let about: Vec<&str> = [(h != t.name).then_some(t.name.as_str()), Some(t.title.trim())].into_iter().flatten().filter(|s| !s.is_empty()).collect();
+                    if about.is_empty() { format!("- @{h}") } else { format!("- @{h} ({})", about.join(", ")) }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -827,21 +893,20 @@ impl TurnInput {
                 Never contact anyone else: no other agents, sessions, chats or people through tools, CLIs or APIs. \
                 Never claim you asked, handed off to or will relay something from a teammate unless you @mentioned them in this reply, \
                 and give a teammate you hand work to the concrete task in the same sentence. kwnt limits how often one message may hand \
-                work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.",
+                work on; a mention past a limit isn't sent and a \"Not sent to …\" notice in the chat says so: then don't say it was.{runs_on}",
                 list = list,
+                runs_on = if self.team_context.is_some() { PART_RUNS_ON } else { "" },
                 first = crate::router::tags::mention_handle(&self.teammates[0].name),
             )
         };
 
-        SystemPromptParts {
-            head: base,
-            date,
-            team: team_block,
-            tail: format!(
-                "{teammates_block}\n\n[Results]\n{}{sandbox_rules}",
-                crate::server::smart_results::PROMPT_LINE
-            ),
-        }
+        // Lean drops the [Results] advice too; the safety and honesty rules in `sandbox_rules` stay
+        let tail = if lean {
+            format!("{teammates_block}{sandbox_rules}")
+        } else {
+            format!("{teammates_block}\n\n[Results]\n{}{sandbox_rules}", crate::server::smart_results::PROMPT_LINE)
+        };
+        SystemPromptParts { head: base, date, team: team_block, tail }
     }
 }
 
@@ -1093,6 +1158,13 @@ pub trait Driver: Send + Sync {
     /// Whether this driver's engine has no file tools of its own, so kwant offers the bot
     /// `read_file`/`list_dir` on its own folder (#715). CLI engines read with their own tools.
     fn needs_folder_tools(&self) -> bool {
+        false
+    }
+
+    /// Holds this engine's own tools down for a no-tools turn's last rung (no-tools-unblocks L4),
+    /// and says whether it did. Only a CLI whose headless mode was checked to deny the shell,
+    /// writes and web fetches can (see [`cli::HELD_CLIS`]); every other driver says false.
+    fn hold_tools(&mut self) -> bool {
         false
     }
 }
@@ -1360,8 +1432,10 @@ pub(crate) mod tests {
 
     pub(crate) fn input() -> TurnInput {
         TurnInput {
+            linked_dirs: Vec::new(),
             thread_id: "t1".into(),
             kwant: Kwant {
+                prompt_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "k1".into(),
                 name: "Wren".into(),

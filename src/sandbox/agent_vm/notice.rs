@@ -77,9 +77,10 @@ pub fn start_text(bot: &str, reason: &str) -> String {
             format!("{not_ready} The one-time download didn't finish. Try it again in Computer settings, then Retry. {SAFETY}")
         }
         "relay_down" => format!("{couldnt_start} kwant couldn't connect Claude to your sign-in. Restart kwant, then Retry. {SAFETY}"),
-        "sign_in_expired" => format!("{bot} didn't reply: your Claude sign-in has expired. Sign in again in Settings › This space › Accounts, then Retry."),
+        "sign_in_expired" => format!("{bot} didn't reply: your Claude sign-in has expired. Sign in again in {}, then Retry.", crate::server::profile_turn::ACCOUNTS_PAGE),
         "no_credential" => format!(
-            "{bot} didn't reply: there's no Claude sign-in for it on this computer. Sign in to Claude in Settings › This space › Accounts, then Retry."
+            "{bot} didn't reply: there's no Claude sign-in for it on this computer. Sign in to Claude in {}, then Retry.",
+            crate::server::profile_turn::ACCOUNTS_PAGE
         ),
         "host_is_root" => format!(
             "{couldnt_start} kwant is running as root, so Claude's sealed box can't run as you. Start kwant as your normal user, then Retry. {SAFETY}"
@@ -304,7 +305,7 @@ mod tests {
     fn saved_texts_use_miras_first_lines_and_never_claim_a_host_run() {
         assert!(start_text("Ada", "docker_unavailable").starts_with("Ada didn't reply: Claude's sealed box couldn't start. Docker isn't running"));
         assert!(start_text("Ada", "preparing").starts_with("Ada didn't reply: Claude's sealed box isn't ready yet."));
-        assert!(start_text("Ada", "sign_in_expired").contains("Settings › This space › Accounts"));
+        assert!(start_text("Ada", "sign_in_expired").contains("Settings › This space › Apps & accounts"));
         for r in ["docker_unavailable", "preparing", "download_failed", "relay_down", "container_failed", "host_is_root", "folder_record_failed", "unsupported_os"] {
             assert!(start_text("Ada", r).ends_with(SAFETY), "{r}");
         }
@@ -335,7 +336,7 @@ mod tests {
         let t = start_text("Ada", "no_credential");
         assert_eq!(
             t,
-            "Ada didn't reply: there's no Claude sign-in for it on this computer. Sign in to Claude in Settings › This space › Accounts, then Retry."
+            "Ada didn't reply: there's no Claude sign-in for it on this computer. Sign in to Claude in Settings › This space › Apps & accounts, then Retry."
         );
         assert!(start_text("Ada", "host_is_root").contains("kwant is running as root"));
         assert!(start_text("Ada", "folder_name_unsupported").contains("like a line break. Rename the folder, then Retry. Nothing ran."));

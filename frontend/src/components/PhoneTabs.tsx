@@ -1,5 +1,5 @@
 import React from 'react';
-import { Boxes, Code, CalendarClock, ChevronRight, Compass, KanbanSquare, Lightbulb, Bell, Palette, Gauge, SlidersHorizontal, Settings2, Smartphone, Split } from 'lucide-react';
+import { Boxes, Code, CalendarClock, ChevronRight, Compass, KanbanSquare, Lightbulb, Bell, Palette, Gauge, SlidersHorizontal, Settings2, Smartphone, Split, Sun } from 'lucide-react';
 import { useDevBuildingCount } from './DevDesk';
 import { readAppearance } from '../appearance';
 import { ModernAvatar } from './ModernAvatar';
@@ -41,6 +41,8 @@ export interface PhonePinnedProps {
   onOpenRoutines: () => void;
   onOpenMissions?: () => void;
   onOpenParallel?: () => void;
+  /** kwant Life (F1): opens Today. Given only while Life is on; without it there is no tile. */
+  onOpenToday?: () => void;
 }
 
 export const PhonePinned: React.FC<PhonePinnedProps> = (p) => (
@@ -49,6 +51,7 @@ export const PhonePinned: React.FC<PhonePinnedProps> = (p) => (
       Pinned
     </h1>
     <div className="grid grid-cols-2 gap-2.5">
+      {p.onOpenToday && <Tile data="today" icon={<Sun size={18} />} name="Today" line="What kwant prepared" onOpen={p.onOpenToday} />}
       <Tile data="jar" icon={<Lightbulb size={18} />} name="Idea jar" line={p.ideaJarCount > 0 ? (p.ideaJarCount === 1 ? '1 take ready' : `${p.ideaJarCount} takes ready`) : 'Drop an idea'} onOpen={p.onOpenIdeaJar} />
       {p.devOn && (
         <DevTile spaceId={p.spaceId} teams={p.devTeams} onOpen={p.onOpenDevDesk} />

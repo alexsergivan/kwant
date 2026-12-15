@@ -58,6 +58,16 @@ export function placeOf(w: unknown = win()): { kind: PlaceKind; name: string; fu
   return { kind: 'server', name: middleCut(full), full };
 }
 
+/**
+ * "this Mac" when kwant runs on a Mac (the Mac app's own window), "this computer" everywhere else: the Linux app,
+ * a Docker or Windows box, or any server opened in a browser. Cards that say where data lives use it, so they agree
+ * with the chip's "This Mac" / "This computer".
+ */
+export function thisComputer(w: unknown = win()): 'this Mac' | 'this computer' {
+  const p = placeOf(w);
+  return p.kind === 'local' && p.name === 'This Mac' ? 'this Mac' : 'this computer';
+}
+
 /** Whether to show the chip: in the desktop app always, even with one place; never in the web build. */
 export const showPlaceChip = (w: unknown = win()): boolean => inDesktopApp(w);
 
@@ -81,10 +91,20 @@ export function chipAriaLabel(name: string, elsewhere: number): string {
     : `Place: ${name}. Switch place`;
 }
 
-/** The picker URL. x,y is the chip's bottom-left in window coordinates, whole pixels; Rust clamps it. */
-export function placesUrl(x: number, y: number): string {
+/** The picker URL. x,y is the chip's bottom-left in window coordinates, whole pixels; Rust clamps it.
+ * light-rail: `theme` is the theme this page shows (<html data-theme>), so the picker matches it even when
+ * macOS appearance differs; anything but light or dark is left out and the picker follows the system. */
+export function placesUrl(x: number, y: number, theme?: unknown): string {
   const r = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
-  return `kwant-app://places?at=${r(x)},${r(y)}`;
+  const t = theme === 'light' || theme === 'dark' ? `&theme=${theme}` : '';
+  return `kwant-app://places?at=${r(x)},${r(y)}${t}`;
+}
+
+/** The theme kwant shows right now (<html data-theme>, set by appearance.ts), or null outside a page. */
+export function pageTheme(): 'light' | 'dark' | null {
+  if (typeof document === 'undefined') return null;
+  const t = document.documentElement.dataset.theme;
+  return t === 'light' || t === 'dark' ? t : null;
 }
 
 /** Lets a call through at most once per `ms`; the rest are dropped, not queued. */

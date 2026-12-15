@@ -1,0 +1,32 @@
+{
+  "version": "0.12.13",
+  "date": "2026-12-14",
+  "highlights": [
+    {
+      "id": "new-look-sidebar",
+      "title": "A new look: the sidebar",
+      "text": "The sidebar reads Pinned, Channels and Bots, with counts for open missions, routines and unread messages. The page you're on is raised, and Routines has a page of its own.",
+      "image": "new-look-sidebar.webp",
+      "open": null
+    },
+    {
+      "id": "pane-corners",
+      "title": "Rounded at every corner",
+      "text": "The sidebar, the chat and the Panel are rounded at all four corners again, in light and dark, with Dev mode on or off.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "short-prompt",
+      "title": "A short prompt for small models",
+      "text": "Turn on Short prompt in a bot's More options to send only its own instructions and kwant's safety rules. Small local models answer faster.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A routine in a space that moved to another server no longer starts from a webhook call or new mail.",
+    "A long code line's fade no longer covers the scrollbar when scroll bars are always shown.",
+    "A review that must run with tools off now runs on another engine instead of stopping."
+  ]
+}

@@ -6,6 +6,7 @@ import { useKwantMoods } from './AvatarMood';
 import { moodStatus } from '../statusLine';
 import type { HomeChannel } from '../botHome';
 import { channelHomeHint, channelStarters } from '../channels';
+import { mentionHandle } from '../mentionHandle';
 
 const ICONS = [Sparkles, ListChecks];
 
@@ -20,12 +21,14 @@ export const ChannelHome: React.FC<{
   onPick: (prompt: string) => void;
   /** false while no account can run a turn: the starters stay still. */
   canRun?: boolean | null;
-}> = ({ channel, onPick, canRun }) => {
+  /** false in a space that moved off this computer: there is no message box to fill, so the starters are hidden. */
+  starters?: boolean;
+}> = ({ channel, onPick, canRun, starters: showStarters = true }) => {
   const { name, purpose, members, leadId, onOpenBot, onAddBot } = channel;
   const moods = useKwantMoods(members.map((k) => k.id));
   const stack = members.slice(0, 4);
   const lead = members.find((k) => k.id === leadId);
-  const starters = channelStarters(members.length > 1 ? lead?.name : null, members.length);
+  const starters = channelStarters(members.length > 1 && lead ? mentionHandle(lead.name) : null, members.length);
   const what = (purpose ?? '').trim();
   const face = (size: number, cls: string) => (
     <span className={cls} aria-hidden="true" data-channel-faces={size}>
@@ -92,33 +95,35 @@ export const ChannelHome: React.FC<{
         )}
       </div>
 
-      <div className="mt-6 w-full text-left">
-        <p className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
-          <MessageSquareText size={13} aria-hidden="true" /> For example
-        </p>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="Suggested prompts">
-          {starters.map((prompt, i) => {
-            const Icon = ICONS[i % ICONS.length];
-            return (
-              <button
-                key={prompt}
-                type="button"
-                onClick={() => onPick(prompt)}
-                disabled={canRun === false}
-                title={canRun === false ? 'Add an account first' : 'Fills the message box so you can edit it before sending'}
-                className="kw-card-interactive group flex min-h-16 items-center gap-3 px-3.5 py-3"
-                data-channel-starter
-              >
-                <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg bg-accent-tint text-accent-ink" aria-hidden="true">
-                  <Icon size={15} />
-                </span>
-                <span className="min-w-0 flex-1 text-ui font-semibold leading-snug text-zinc-100">{prompt}</span>
-                <ArrowRight size={16} className="shrink-0 text-zinc-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent-ink motion-reduce:transition-none" aria-hidden="true" />
-              </button>
-            );
-          })}
+      {showStarters && (
+        <div className="mt-6 w-full text-left">
+          <p className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-400">
+            <MessageSquareText size={13} aria-hidden="true" /> For example
+          </p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="Suggested prompts">
+            {starters.map((prompt, i) => {
+              const Icon = ICONS[i % ICONS.length];
+              return (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => onPick(prompt)}
+                  disabled={canRun === false}
+                  title={canRun === false ? 'Add an account first' : 'Fills the message box so you can edit it before sending'}
+                  className="kw-card-interactive group flex min-h-16 items-center gap-3 px-3.5 py-3"
+                  data-channel-starter
+                >
+                  <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg bg-accent-tint text-accent-ink" aria-hidden="true">
+                    <Icon size={15} />
+                  </span>
+                  <span className="min-w-0 flex-1 text-ui font-semibold leading-snug text-zinc-100">{prompt}</span>
+                  <ArrowRight size={16} className="shrink-0 text-zinc-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent-ink motion-reduce:transition-none" aria-hidden="true" />
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       <p className="mt-6 max-w-md text-balance text-meta text-zinc-400" data-answer-line="">
         <AtSign size={13} aria-hidden="true" className="mr-1.5 inline-block align-[-2px]" />

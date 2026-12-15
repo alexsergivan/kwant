@@ -16,6 +16,7 @@ pub mod questions;
 pub mod skills;
 pub mod away;
 pub mod spaces;
+pub mod space_move;
 pub mod custom_api;
 pub mod mcp_suggestions;
 pub mod bot_actions;
@@ -33,6 +34,7 @@ pub mod ideas;
 pub mod work_ahead;
 pub mod api_context;
 pub mod usage;
+pub mod watchdog;
 pub mod missions;
 pub mod event_kinds;
 pub mod mission_graph;
@@ -76,6 +78,11 @@ pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
+pub mod life;
+pub mod life_runner;
+pub mod memory_tidy;
+pub mod channel_reads;
+pub mod life_geo;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -88,6 +95,16 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Set once [`Database::migrate_chain_budget_default`] has run.
 const CHAIN_BUDGET_OPT_IN_DONE: &str = "chain_token_budget_opt_in_v1";
+
+/// The version kwant first started at on this machine. Set once, by
+/// [`Database::migrate_first_version`], and never overwritten; the frontend reads it (via
+/// `GET /api/spaces/:id`) to tell a truly fresh install from an upgrade, so What's New neither
+/// nags a brand-new person nor stays silent for one who has used kwant for a while.
+pub const FIRST_VERSION_SETTING: &str = "first_version";
+
+/// Stands in for "some version before this setting existed": older than any real version, so an
+/// upgrade whose true first version we never recorded is treated as established, not fresh.
+const FIRST_VERSION_UNKNOWN: &str = "0.0.0";
 
 use models::*;
 use spaces::SpaceId;
@@ -218,6 +235,10 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN workspace_path TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN repo_url TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN soul TEXT NOT NULL DEFAULT '';").execute(&pool).await;
+        // lean-bot-prompt (#2055): how much of kwant's own prompt text a bot carries.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN prompt_mode TEXT NOT NULL DEFAULT 'standard';")
+            .execute(&pool)
+            .await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
@@ -259,7 +280,12 @@ impl Database {
         db.migrate_run_statuses().await?;
         // routine-retry-once: a run can have trigger `retry` (AutoFix's run; rebuilds once more)
         db.migrate_run_triggers().await?;
-        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after both rebuilds
+        // cb2a: a routine's webhook secret (add-only column) and trigger `webhook` (rebuilds once more)
+        db.migrate_routine_webhooks().await?;
+        // cb2b: when a routine's mail start was turned on (add-only column + triggers) and trigger
+        // `mail` (rebuilds once more)
+        db.migrate_routine_mail().await?;
+        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
         db.migrate_run_cause().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
@@ -269,12 +295,16 @@ impl Database {
         db.migrate_tool_failures().await?;
         // pa3: Quizmaster quiz drafts (add-only)
         db.migrate_quiz_drafts().await?;
+        // cb5a: watchdog findings, mutes and their ledgers (add-only)
+        db.migrate_watchdog().await?;
         if spaces {
             let migration = db.migrate_spaces(data_dir, fresh).await?;
             db.require_spaces_schema(&migration).await?;
             db.ensure_one_general().await?;
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
+            // away P1a: a space moved to another kwant (add-only)
+            db.migrate_space_move().await?;
             db.migrate_custom_api().await?;
             // 35a: Mistral API accounts (rebuilds `llm_profiles` once more)
             db.migrate_mistral_engine().await?;
@@ -353,8 +383,25 @@ impl Database {
         db.migrate_dev_framework_files().await?;
         // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
         db.migrate_project_maps().await?;
+        // project-map-linked (B2a): the folders linked to a project (add-only, no foreign key)
+        db.migrate_linked_folders().await?;
         // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
         db.migrate_bot_email().await?;
+        // first-run-tells-the-truth: the version this database first started at (add-only)
+        db.migrate_first_version(fresh, env!("CARGO_PKG_VERSION")).await?;
+        // cb1 memory tidy: each tidy's snapshot and change list (add-only, no foreign key; down:
+        // `memory_tidy::MEMORY_TIDY_DOWN`). After every step that can rebuild `kwants`, which
+        // would drop its bot-gone trigger
+        db.migrate_memory_tidy().await?;
+        // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
+        // After every step that can rebuild `channels`, which would drop its triggers
+        db.migrate_channel_reads().await?;
+        // kwant Life tables and the person-only yes (off by default)
+        db.migrate_life().await?;
+        // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
+        db.migrate_life_geo().await?;
+        // kwant Life prep runner: reminders armed after the yes (add-only)
+        db.migrate_life_runner().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -575,6 +622,16 @@ impl Database {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row)
+    }
+
+    /// Sets a kwant's prompt mode (lean-bot-prompt, #2055). Returns whether the bot exists.
+    pub async fn set_prompt_mode(&self, id: &str, mode: crate::db::models::PromptMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET prompt_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
     }
 
     /// Sets a kwant's `persona_prompt` to `new` only while it is still `old` (pip-smarter P2: Pip
@@ -836,6 +893,17 @@ impl Database {
             .execute(&self.pool)
             .await?;
         self.set_setting(CHAIN_BUDGET_OPT_IN_DONE, &chrono::Utc::now().to_rfc3339()).await
+    }
+
+    /// Records the version kwant first started at, once, so it never changes again. `fresh` is
+    /// this database file's own first run (true install): it gets `current`. An existing database
+    /// seeing this code for the first time (an upgrade) gets [`FIRST_VERSION_UNKNOWN`] instead,
+    /// since its real first version was never recorded and treating it as "just installed" would
+    /// wrongly hide What's New from someone who has used kwant for a while.
+    pub async fn migrate_first_version(&self, fresh: bool, current: &str) -> Result<(), DbError> {
+        let value = if fresh { current } else { FIRST_VERSION_UNKNOWN };
+        self.set_setting_if_blank(FIRST_VERSION_SETTING, value).await?;
+        Ok(())
     }
 
     // Settings CRUD

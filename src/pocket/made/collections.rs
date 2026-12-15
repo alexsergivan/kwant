@@ -395,6 +395,9 @@ fn check_values(ctx: &KitCtx, state: &Value, c: &Coll, actor: &Viewer, values: O
                 }
                 json!(id)
             }
+            // pa12-money: whole cents in the app's one currency, and players in the pocket now
+            "money" => json!(super::money::money_value(f, v, super::money::currency(ctx.spec)).map_err(bad)?),
+            "people" => json!(super::money::people_value(f, v, ctx.players, super::money::people_max(def)).map_err(bad)?),
             _ => return Err(bad(format!("{f}: this field can't be filled in."))),
         };
         out.insert(f.clone(), clean);

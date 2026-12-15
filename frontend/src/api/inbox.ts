@@ -125,8 +125,27 @@ export interface ReviewFields {
    */
   held_actions: HeldAction[];
   previous_round: PreviousRound | null;
-  /** Set when an approve failed its freshness check; the item is then in failed_or_stuck. */
-  stale: { paths: string[]; at: string } | null;
+  /**
+   * Set when an approve failed its freshness check (today only on the client, after a 409 `stale`).
+   * `rechecking`: kwant took a fresh look and its verifier is checking again by itself, so the item stays
+   * where the server has it and is not the person's to do (approve-clears-itself part B).
+   */
+  stale: { paths: string[]; at: string; rechecking?: boolean } | null;
+  /**
+   * approve-clears-itself (Juno, part A): files changed after the check, so kwant took a fresh snapshot and
+   * its verifier is checking again. Looks good waits; the item comes back with a new verdict. Missing reads as false.
+   */
+  rechecking?: boolean;
+  /**
+   * needs-you-fyi-leaves (Vega #1988): a review with nothing to decide (no required check, nothing held, not high risk).
+   * Missing reads as false. Server-only: the client never guesses it.
+   */
+  fyi?: boolean;
+  /**
+   * When an FYI review in Needs you moves to Done (rfc3339, finish time + 24 h). Null or missing on every other item,
+   * and on an FYI review already in Done. The Needs you row says "For your information · moves to Done {at}" only when set.
+   */
+  fyi_until?: string | null;
   /** Only server errors on verify; never from held actions (D3). */
   approve_error: { code: string; message: string } | null;
   /** Both false whenever any held action is pending (server-computed). */
@@ -186,6 +205,13 @@ export interface TeamMember {
  */
 export interface DoneFields {
   unread?: boolean;
+  /** needs-you-one-count R3: a review item over 14 days old, listed only by `?older=1`. */
+  older?: boolean;
+  /**
+   * R4: a failed hand-off a later run finished, moved to Finished: when, and where to open it.
+   * Absent on older servers.
+   */
+  worked_later?: { at?: string; kind?: string; id?: string; title?: string; link?: { thread_id?: string | null; channel_id?: string | null; direct_kwant_id?: string | null } } | null;
   result_message_id?: string | null;
   result_conversation_id?: string | null;
   result_thread_id?: string | null;
@@ -245,6 +271,13 @@ export interface InboxCounts {
   finished: number;
   /** Today's unseen.total + open review items; the Low-risk card counts 1. Absent on older servers. */
   badge?: number;
+  /**
+   * needs-you-one-count R1: what only the person can do (the Needs you rows). The sidebar pill, phone tab
+   * and title show it. Absent on older servers: the client counts the Needs you rows instead, never `badge`.
+   */
+  needs_you?: number;
+  /** R3: review items over 14 days old, left out of `items`; listed by `?older=1`. Absent on older servers. */
+  to_review_older?: number;
 }
 
 export interface InboxResponse {
@@ -316,6 +349,21 @@ export const isBeingChecked = (i: Pick<ReviewFields, 'verdict'> & { being_checke
 export const reviewWord = (i: Pick<ReviewFields, 'verdict'> & { being_checked?: unknown }): string =>
   isBeingChecked(i) ? 'Being checked' : VERDICT_WORD[i.verdict.result];
 
+/** approve-clears-itself: kwant is checking again by itself after files changed (server field or the 409). */
+export const isRechecking = (i: Pick<ReviewFields, 'stale'> & { rechecking?: unknown }): boolean => i.rechecking === true || i.stale?.rechecking === true;
+
+/** The calm line while kwant checks again by itself (Ada's brief, part B 4). */
+export const RECHECKING_LINE = 'Files changed after the check, so the verifier is checking it again. It comes back here when it’s ready.';
+
+/** "a.go, b.go and 6 more": at most two work files by name (part B 3). */
+export function filesText(paths: string[], shown = 2): string {
+  if (!paths.length) return '';
+  const head = paths.slice(0, shown);
+  const more = paths.length - head.length;
+  if (!more) return head.length === 2 ? `${head[0]} and ${head[1]}` : head[0];
+  return `${head.join(', ')} and ${more} more`;
+}
+
 /** The pane's line under "Being checked" (D7). */
 export const BEING_CHECKED_LINE = 'The verifier is checking this now. You can still approve it yourself.';
 
@@ -328,10 +376,21 @@ export function verdictShort(v: Pick<InboxVerdict, 'result' | 'confidence'> | nu
 // ---- API ----
 
 export class InboxError extends Error {
-  constructor(public status: number, message: string, public code: string | null = null, public paths: string[] = []) {
+  constructor(
+    public status: number,
+    message: string,
+    public code: string | null = null,
+    public paths: string[] = [],
+    /** approve-clears-itself: the 409 `stale` says kwant is already checking again by itself. */
+    public rechecking = false,
+  ) {
     super(message);
   }
   /** A 409 from verify: the work changed after its check, nothing was approved. */
+  /** A 409 from verify: a newer verdict exists (the re-check already finished); reload and show it. */
+  get superseded(): boolean {
+    return this.status === 409 && this.code === 'superseded';
+  }
   get stale(): boolean {
     return this.status === 409 && this.code === 'stale';
   }
@@ -356,13 +415,15 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
   const msg = typeof d.error === 'string' && d.error ? d.error : `HTTP ${res.status}`;
   const code = typeof d.code === 'string' ? d.code : null;
   const paths = Array.isArray(d.paths) ? d.paths.filter((p): p is string => typeof p === 'string') : [];
-  throw new InboxError(res.status, msg, code, paths);
+  throw new InboxError(res.status, msg, code, paths, d.rechecking === true);
 }
 
 const enc = encodeURIComponent;
 
 export const inboxApi = {
   get: (since?: string) => call<InboxResponse>('GET', `/api/inbox${since ? `?since=${enc(since)}` : ''}`),
+  /** R3: the review items over 14 days old (the Older row's list). */
+  older: () => call<InboxResponse>('GET', '/api/inbox?older=1'),
   /** Approve. Approve all always sends verdict_id; a 409 `stale` throws InboxError with `.stale` and `.paths`. */
   verify: (taskId: string, verdictId?: string | null) =>
     call<unknown>('POST', `/api/tasks/${enc(taskId)}/verify`, verdictId ? { verdict_id: verdictId } : {}),
@@ -371,7 +432,8 @@ export const inboxApi = {
   resolveHeld: (approvalId: string, decision: HeldDecision) =>
     call<unknown>('POST', `/api/approvals/${enc(approvalId)}/resolve`, { decision }),
   /** "Check again" on a stale item. */
-  runChecks: (taskId: string) => call<unknown>('POST', `/api/tasks/${enc(taskId)}/checks/run`, {}),
+  /** approve-clears-itself: `rechecking: true` only when the work changed after the newest check and a re-check started. */
+  runChecks: (taskId: string) => call<{ rechecking?: boolean } | null>('POST', `/api/tasks/${enc(taskId)}/checks/run`, {}),
 };
 
 // ---- Fixture: every state on v1-states-board ----
@@ -558,6 +620,26 @@ const finished: InboxItem = {
   kind: 'delegation', id: 'd1', kwant_id: 'k-dev', kwant_name: 'Dev', title: 'Write the brief', summary: 'Brief is in the shared folder.', status: 'completed',
   timestamp: ago(10), link: { thread_id: 't1', channel_id: null, direct_kwant_id: null }, group: 'finished', sort_key: [4, 0, 0, 'Dev', 'd1'],
 };
+
+/** The 8 paths of Oleks's Dec 7 10:54 refusal (approve-clears-itself/oleks-screenshot-1054.png). */
+export const OLEKS_1054_PATHS = [
+  '.remember/logs/memory-2026-12-07.log',
+  '.remember/tmp/capture-alive',
+  '.remember/tmp/last-save-ts',
+  '.remember/tmp/last-save.json',
+  '.remember/tmp/save-session.pid',
+  '.remember/tmp/session-slug',
+  '.remember/tmp/unread-envelope.json',
+  'scratch/backtester/round7repro/main.go',
+];
+
+/** approve-clears-itself: Oleks's case, in Review, Needs you · low, before he pressed Looks good. */
+export const FIXTURE_OLEKS_1054: ReviewItem = review({
+  id: 'r-1054', kwant_id: 'k-backtester', kwant_name: 'Backtester', title: 'Please reproduce the ETH+ADA+BNB book rows and the ETH round-up rows from docs/s',
+  group: 'to_review', sort_key: [3, 1, 0, 'Backtester', 'r-1054'], timestamp: ago(7), in_review_since: ago(7),
+  risk: { level: 'high', reasons: [] },
+  verdict: { id: 'v-1054', result: 'needs_you', confidence: 'low', line: 'Verifier: needs you.', checker: { engine: 'Codex', model: 'gpt-5.5-codex', tier_note: null }, checked_at: ago(6), steps_run: 3, steps_total: 3 },
+});
 
 /** Every review state, one item each (for ReviewItemView stories and tests). */
 export const FIXTURE_REVIEW_ITEMS: Record<string, ReviewItem> = {

@@ -24,6 +24,9 @@ pub const MAX_LINK_SESSIONS_PER_ROLE: i64 = 5;
 pub const MAX_LINK_TOKENS_PER_ROLE: i64 = 10;
 /// pa12 L5: versions of a bot-made app one pocket keeps; the oldest that isn't live goes first.
 pub const MAX_APP_VERSIONS: i64 = 10;
+/// pa12 DS8 (made-draft-flood): versions of one made pocket that may wait for their check at once
+/// (`draft` or `checking`); the next draft is refused until one check ends.
+pub const MAX_QUEUED_DRAFTS: usize = 3;
 /// pa12 L8: saved kits ("Save as my kit" and imports) the box keeps; the next one is refused.
 pub const MAX_MADE_KITS: i64 = 50;
 
@@ -112,6 +115,9 @@ pub struct LiveAppRow {
     pub phone: bool,
     pub screen: bool,
     pub imported: bool,
+    /// made-frame-guards: the live document is from before the prelude said hello
+    /// (`versions::HELLO` isn't in its head), so the page can't use the hello to tell it loaded.
+    pub no_hello: bool,
 }
 
 /// pa12 L8: a saved kit: a copy of one app version (spec, documents, hashes) that stays when the
@@ -162,6 +168,11 @@ pub struct PocketCounts {
     pub players: i64,
     pub removed: i64,
 }
+
+/// pocket-orphan-bot: an open pocket that a bot owns and that bot no longer exists (a SQL
+/// condition on `pocket_apps`). `owner_kwant_id` has no foreign key, so a bot's delete leaves it.
+pub(crate) const ORPHANED: &str = "pocket_apps.state = 'open' AND pocket_apps.owner_kwant_id IS NOT NULL \
+    AND NOT EXISTS (SELECT 1 FROM kwants k WHERE k.id = pocket_apps.owner_kwant_id)";
 
 pub(crate) const POCKET_COLS: &str = "code, kit, title, spec, kit_state, state, version, owner_kwant_id, opens_at, closes_at, \
     ended_at, expires_at, host_key_hash, created_at";
@@ -376,9 +387,19 @@ impl Database {
             .await?)
     }
 
-    /// Newest first.
+    /// Newest first. pocket-orphan-bot: an open pocket whose bot was deleted ([`ORPHANED`]) is
+    /// left out, so it never shows as running; the sweep ends it.
     pub async fn pocket_list(&self) -> Result<Vec<PocketRow>, DbError> {
-        Ok(sqlx::query_as(&format!("SELECT {POCKET_COLS} FROM pocket_apps ORDER BY created_at DESC, code")).fetch_all(&self.pool).await?)
+        Ok(sqlx::query_as(&format!("SELECT {POCKET_COLS} FROM pocket_apps WHERE NOT ({ORPHANED}) ORDER BY created_at DESC, code"))
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// pocket-orphan-bot: codes of open pockets whose owner bot no longer exists. A pocket with
+    /// no owner (the person's own) is never one.
+    pub async fn pocket_codes_orphaned(&self) -> Result<Vec<String>, DbError> {
+        let rows: Vec<(String,)> = sqlx::query_as(&format!("SELECT code FROM pocket_apps WHERE {ORPHANED}")).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
     }
 
     pub async fn pocket_codes_open(&self) -> Result<Vec<String>, DbError> {
@@ -1083,10 +1104,13 @@ impl Database {
     /// from an imported kit file (`IS`, so a version with no `made_by` is `false`, never NULL).
     pub async fn pocket_app_live_surfaces(&self, code: &str) -> Result<Option<LiveAppRow>, DbError> {
         Ok(sqlx::query_as(
-            "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen, made_by IS ? AS imported \
+            "SELECT version, phone_doc IS NOT NULL AS phone, screen_doc IS NOT NULL AS screen, made_by IS ? AS imported, \
+             instr(substr(COALESCE(phone_doc, screen_doc, ''), 1, ?), ?) = 0 AS no_hello \
              FROM pocket_app_versions WHERE pocket_code = ? AND state = 'live'",
         )
         .bind(crate::pocket::made::kits_api::IMPORTED_BY)
+        .bind(crate::pocket::made::versions::HELLO_WITHIN as i64)
+        .bind(crate::pocket::made::versions::HELLO)
         .bind(code)
         .fetch_optional(&self.pool)
         .await?)

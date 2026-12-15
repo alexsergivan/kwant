@@ -463,31 +463,7 @@ impl Database {
     pub async fn create_space_with_approvals(&self, input: &NewSpace, approvals: &str) -> Result<Space, DbError> {
         let id = SpaceId::new(format!("spc_{}", uuid::Uuid::new_v4().simple()));
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO spaces (id, name, icon, color, sort) VALUES (?, ?, ?, ?, (SELECT IFNULL(MAX(sort), 0) + 1 FROM spaces))")
-            .bind(id.as_str())
-            .bind(input.name.trim())
-            .bind(&input.icon)
-            .bind(&input.color)
-            .execute(&mut *tx)
-            .await?;
-        for engine in super::profiles::PROFILE_ENGINES {
-            sqlx::query(
-                "INSERT INTO llm_profiles (id, engine, name, kind, home_dir, priority, enabled, is_default, space_id)
-                 VALUES (?, ?, 'This machine', 'system', NULL, 0, ?, 1, ?)",
-            )
-            .bind(super::profiles::system_profile_id_in(&id, engine))
-            .bind(engine)
-            .bind(input.this_machine_enabled)
-            .bind(id.as_str())
-            .execute(&mut *tx)
-            .await?;
-        }
-        sqlx::query("INSERT INTO approval_modes (scope, id, mode, updated_at) VALUES ('space', ?, ?, ?)")
-            .bind(id.as_str())
-            .bind(approvals)
-            .bind(chrono::Utc::now())
-            .execute(&mut *tx)
-            .await?;
+        insert_space_rows(&mut tx, &id, input.name.trim(), &input.icon, &input.color, input.this_machine_enabled, approvals).await?;
         tx.commit().await?;
         self.get_space(&id).await?.ok_or(DbError::Sqlx(sqlx::Error::RowNotFound))
     }
@@ -679,6 +655,46 @@ impl Database {
         }
         Ok(())
     }
+}
+
+/// The rows a new space is made of, inside the caller's transaction: the space itself, its This
+/// machine account for each engine, and its approvals row. Shared by [`Database::create_space`]
+/// and a move import, so a moved space starts out like any other.
+pub(super) async fn insert_space_rows(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &SpaceId,
+    name: &str,
+    icon: &str,
+    color: &Option<String>,
+    this_machine_enabled: bool,
+    approvals: &str,
+) -> Result<(), DbError> {
+    sqlx::query("INSERT INTO spaces (id, name, icon, color, sort) VALUES (?, ?, ?, ?, (SELECT IFNULL(MAX(sort), 0) + 1 FROM spaces))")
+        .bind(id.as_str())
+        .bind(name)
+        .bind(icon)
+        .bind(color)
+        .execute(&mut **tx)
+        .await?;
+    for engine in super::profiles::PROFILE_ENGINES {
+        sqlx::query(
+            "INSERT INTO llm_profiles (id, engine, name, kind, home_dir, priority, enabled, is_default, space_id)
+             VALUES (?, ?, 'This machine', 'system', NULL, 0, ?, 1, ?)",
+        )
+        .bind(super::profiles::system_profile_id_in(id, engine))
+        .bind(engine)
+        .bind(this_machine_enabled)
+        .bind(id.as_str())
+        .execute(&mut **tx)
+        .await?;
+    }
+    sqlx::query("INSERT INTO approval_modes (scope, id, mode, updated_at) VALUES ('space', ?, ?, ?)")
+        .bind(id.as_str())
+        .bind(approvals)
+        .bind(chrono::Utc::now())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// A `PATCH /api/spaces/:id` body without the archive switch. `color: Some(None)` clears it.

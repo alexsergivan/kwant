@@ -137,8 +137,9 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
         Ok(s) => s,
         Err(e) => return fail(format!("Nothing was made: {} Fix the spec and call santa_create again.", e.message)),
     };
-    let join = santa_join(&crate::pocket::address::join(state, &snap).await);
+    let join = kit_join(state, &snap).await;
     remember_join(&snap.row.code, join.clone());
+    let telegram = telegram_of(join.as_ref());
     let tz = state.db.get_setting(super::bot_actions::TIMEZONE_SETTING).await.ok().flatten();
     let players: Vec<Player> = snap.players.clone();
     let c = card(&CardInput {
@@ -153,12 +154,12 @@ pub async fn call(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResu
         now: Utc::now(),
         join: join.clone(),
     });
-    (made_text(&snap.row.code, &c, join.as_ref()), false)
+    (made_text(&snap.row.code, &c, join.as_ref(), telegram.as_deref()), false)
 }
 
 /// The answer to a call that made one: the head the chat card is found by, then what the bot
 /// tells the person.
-fn made_text(code: &str, c: &Card, join: Option<&Value>) -> String {
+fn made_text(code: &str, c: &Card, join: Option<&Value>, telegram: Option<&str>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
     let link_line = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
         (Some(u), Some(true)) => format!(
@@ -175,11 +176,57 @@ fn made_text(code: &str, c: &Card, join: Option<&Value>) -> String {
         "{CARD_TEXT_HEAD}{code}] \"{name}\" is open.\n\
          The person's chat already shows its card (who has joined, the invite and the draw), so keep your reply to two or three lines and \
          don't repeat what's on it.\n\
-         {link_line}\n\
+         {link_line}{tg}\n\
          Names are drawn {rule}.\n\
          Never draw names yourself, guess or post who gets whom: until the reveal, each person sees only their own match, and you never see any.",
-        name = c.name
+        name = c.name,
+        tg = telegram_line(telegram),
     )
+}
+
+/// pocket-telegram (kit-telegram-links): the join a kit's card carries, `santa_join` of
+/// [`crate::pocket::address::join`] plus `telegram_url` and `quick_tunnel`, with the box's
+/// Telegram settings read now. Its `telegram_url` is what the made answer names, so the card's
+/// Send in Telegram and the bot's reply always point at the same address.
+pub(crate) async fn kit_join(state: &AppState, snap: &crate::pocket::Snapshot) -> Option<Value> {
+    let full = crate::pocket::address::join(state, snap).await;
+    let own = crate::pocket::telegram_bot(&state.db).await;
+    let on = crate::pocket::telegram_on(&state.db).await;
+    kit_join_from(&snap.row.code, &full, own.as_deref(), on)
+}
+
+/// [`kit_join`] without the database: `santa_join` of `full` (the generic join block) plus
+/// - `telegram_url`: the rule of [`crate::pocket::address::telegram_url`], built from the
+///   anywhere link the card keeps (never a quick tunnel's): the box's own bot wins; else
+///   kwant's shared bot while `pocket_telegram` is on and there is an https anywhere link; else
+///   null (always present, so the card knows the box speaks Telegram);
+/// - `quick_tunnel: false` when the box won't offer a quick link for this pocket (every kit that
+///   needs an address that stays), so a Wi-Fi-only card says that instead of offering one. A
+///   `true` is never passed on: the card drops quick tunnels and refuses a join that offers one.
+pub(crate) fn kit_join_from(code: &str, full: &Value, own_bot: Option<&str>, on: bool) -> Option<Value> {
+    let mut j = santa_join(full)?;
+    let telegram = crate::pocket::address::telegram_url(code, own_bot, on, j["anywhere_url"].as_str());
+    j["telegram_url"] = json!(telegram);
+    if full["quick_tunnel"] == Value::Bool(false) {
+        j["quick_tunnel"] = Value::Bool(false);
+    }
+    Some(j)
+}
+
+/// pocket-telegram: the Telegram link a kit's join carries ([`kit_join`]), for its made answer.
+pub(crate) fn telegram_of(join: Option<&Value>) -> Option<String> {
+    join.and_then(|j| j["telegram_url"].as_str()).map(str::to_string)
+}
+
+/// pocket-telegram: what a kit's made answer adds after its link line when the pocket has a
+/// Telegram link (one short line for the reply), and nothing at all when it has none.
+pub(crate) fn telegram_line(telegram: Option<&str>) -> String {
+    match telegram {
+        Some(t) => format!(
+            "\nOpen in Telegram: {t}\nName it in one short line of your reply too: it opens the same app inside Telegram, ready to send to a chat."
+        ),
+        None => String::new(),
+    }
 }
 
 // ---- The join links ----------------------------------------------------------------------
@@ -512,5 +559,114 @@ mod tests {
         sample["gift_on"] = json!("2099-12-18");
         sample["reveal_at"] = json!("2099-12-18T19:00:00+00:00");
         assert_eq!(santa::Santa.validate_spec(&sample), Ok(()));
+    }
+
+    /// pocket-telegram: Santa's made answer names the Telegram link in one line when there is one,
+    /// and is exactly the old answer when there is none.
+    #[test]
+    fn the_made_answer_names_the_telegram_link_only_when_there_is_one() {
+        let spec = mira_spec();
+        let st = santa::Santa.init(&spec);
+        let join = json!({"mode": "anywhere", "anywhere_kind": "https", "anywhere_url": "https://box.example.com/p/AB12CD", "wifi_url": null, "wifi_note": null});
+        let c = card(&input(&spec, &st, &[], Some(join.clone())));
+        let tg = "https://t.me/kwantAppsBot?startapp=k1Ym94LmV4YW1wbGUuY29tL0FCMTJDRA";
+        let with = made_text("AB12CD", &c, Some(&join), Some(tg));
+        let without = made_text("AB12CD", &c, Some(&join), None);
+        assert!(with.contains(&format!("Invite link: https://box.example.com/p/AB12CD\nTell the person to send it to everyone taking part.\nOpen in Telegram: {tg}\n")), "{with}");
+        assert!(!without.contains("Telegram") && !without.contains("t.me/"), "{without}");
+        assert_eq!(with.replacen(&telegram_line(Some(tg)), "", 1), without);
+    }
+
+    /// kit-telegram-links: the join block as `address::join` builds it for a kit that needs an
+    /// address that stays (trip, Gather, Santa…): `choose` plus `quick_tunnel: false`.
+    fn full_join(own: Option<&str>, funnel: Option<&str>, quick: Option<&str>, wifi: Option<&str>) -> Value {
+        let mut j = crate::pocket::address::choose("k2m9qz", own, funnel, quick, wifi, None);
+        j["quick_tunnel"] = json!(false);
+        j["tunnel"] = json!({"state": "off", "url": null, "note": null});
+        j
+    }
+
+    /// kit-telegram-links: with an https address the kit card's join carries the shared
+    /// @kwantAppsBot k1 link built from that address, and says no quick link is offered.
+    #[test]
+    fn a_kit_join_with_an_anywhere_link_carries_the_shared_telegram_link() {
+        let j = kit_join_from("k2m9qz", &full_join(Some("https://box.example.com"), None, None, Some("http://192.168.1.5:7480")), None, true).unwrap();
+        let want = format!("https://t.me/kwantAppsBot?startapp={}", crate::pocket::address::shared_start_param("https://box.example.com/p/k2m9qz").unwrap());
+        assert_eq!(j["telegram_url"].as_str(), Some(want.as_str()), "{j}");
+        assert_eq!(crate::pocket::address::read_start_param(want.rsplit('=').next().unwrap()), Some(("box.example.com".to_string(), "k2m9qz".to_string())));
+        assert_eq!((j["mode"].as_str(), j["anywhere_url"].as_str()), (Some("anywhere"), Some("https://box.example.com/p/k2m9qz")));
+        assert_eq!(j["quick_tunnel"], json!(false));
+        // A Funnel address works the same
+        let j = kit_join_from("k2m9qz", &full_join(None, Some("https://mac.tail1234.ts.net"), None, None), None, true).unwrap();
+        assert!(j["telegram_url"].as_str().is_some_and(|u| u.starts_with("https://t.me/kwantAppsBot?startapp=k1")), "{j}");
+        // The Santa card carries it as built, so its Send in Telegram row has it from the first paint
+        let spec = mira_spec();
+        let st = santa::Santa.init(&spec);
+        let c = card(&input(&spec, &st, &[], Some(j.clone())));
+        assert_eq!(c.santa["join"]["telegram_url"], j["telegram_url"]);
+        assert_eq!(c.santa["join"]["quick_tunnel"], json!(false));
+        // ...and the made answer names the same link
+        assert_eq!(telegram_of(Some(&j)).as_deref(), j["telegram_url"].as_str());
+    }
+
+    /// kit-telegram-links: the box's own bot wins over the shared one, even on Same Wi-Fi only
+    /// (its Mini App is the box itself), and the link carries the join code alone.
+    #[test]
+    fn a_kit_join_names_the_boxs_own_bot_first() {
+        let own = "https://t.me/kwantSantaBot?startapp=k2m9qz";
+        let any = full_join(Some("https://santa.example.com"), None, None, None);
+        assert_eq!(kit_join_from("k2m9qz", &any, Some("kwantSantaBot"), true).unwrap()["telegram_url"], own);
+        assert_eq!(kit_join_from("k2m9qz", &any, Some("kwantSantaBot"), false).unwrap()["telegram_url"], own, "the switch is for the shared bot");
+        let wifi = full_join(None, None, None, Some("http://192.168.1.5:7480"));
+        let j = kit_join_from("k2m9qz", &wifi, Some("kwantSantaBot"), true).unwrap();
+        assert_eq!((j["mode"].as_str(), j["telegram_url"].as_str()), (Some("wifi"), Some(own)));
+        assert!(!j.to_string().contains("#host="), "{j}");
+    }
+
+    /// kit-telegram-links: with Open in Telegram switched off there is no link (the key is still
+    /// there, null), and the rest of the join is exactly what it was.
+    #[test]
+    fn a_kit_join_has_no_telegram_link_when_switched_off() {
+        let full = full_join(Some("https://box.example.com"), None, None, None);
+        let j = kit_join_from("k2m9qz", &full, None, false).unwrap();
+        assert!(j.as_object().unwrap().contains_key("telegram_url") && j["telegram_url"].is_null(), "{j}");
+        let mut before = santa_join(&full).unwrap();
+        before["telegram_url"] = Value::Null;
+        before["quick_tunnel"] = json!(false);
+        assert_eq!(j, before);
+    }
+
+    /// kit-telegram-links: Same Wi-Fi only, or only a quick tunnel (which a kit's card never
+    /// keeps), gives no shared link, and `quick_tunnel: false` tells the card to say the pocket
+    /// needs an address that stays. A `quick_tunnel: true` never reaches a kit card.
+    #[test]
+    fn a_wifi_only_kit_join_has_no_telegram_link_and_says_no_quick_link() {
+        let wifi = full_join(None, None, None, Some("http://192.168.1.5:7480"));
+        let j = kit_join_from("k2m9qz", &wifi, None, true).unwrap();
+        assert_eq!((j["mode"].as_str(), j["wifi_url"].as_str()), (Some("wifi"), Some("http://192.168.1.5:7480/p/k2m9qz")));
+        assert!(j["telegram_url"].is_null() && j["quick_tunnel"] == json!(false), "{j}");
+        // A quick tunnel is dropped from the card, so it never becomes a Telegram link either
+        let quick = full_join(None, None, Some("https://bowl-cited-than-amplifier.trycloudflare.com"), Some("http://192.168.1.5:7480"));
+        let j = kit_join_from("k2m9qz", &quick, None, true).unwrap();
+        assert_eq!(j["mode"], "wifi");
+        assert!(j["telegram_url"].is_null() && !j.to_string().contains("trycloudflare"), "{j}");
+        // A kit that would take a quick link (quick_tunnel: true) gets no quick_tunnel key at all
+        let mut offered = quick.clone();
+        offered["quick_tunnel"] = json!(true);
+        let j = kit_join_from("k2m9qz", &offered, None, true).unwrap();
+        assert!(!j.as_object().unwrap().contains_key("quick_tunnel"), "{j}");
+        // Nothing at all: no link
+        let j = kit_join_from("k2m9qz", &full_join(None, None, None, None), None, true).unwrap();
+        assert_eq!(j["mode"], "none");
+        assert!(j["telegram_url"].is_null());
+    }
+
+    #[test]
+    fn the_telegram_line_is_one_link_line_and_nothing_without_a_link() {
+        assert_eq!(telegram_line(None), "");
+        let l = telegram_line(Some("https://t.me/kwantSantaBot?startapp=abcdef"));
+        assert!(l.starts_with("\nOpen in Telegram: https://t.me/kwantSantaBot?startapp=abcdef\n"), "{l}");
+        assert_eq!(l.matches("https://").count(), 1, "only the Telegram link: {l}");
+        assert!(!l.contains("#host=") && !l.ends_with('\n'), "{l}");
     }
 }

@@ -1,0 +1,34 @@
+{
+  "version": "0.12.10",
+  "date": "2026-12-13",
+  "highlights": [
+    {
+      "id": "kit-telegram-links",
+      "title": "Open trip, Gather and Santa cards in Telegram",
+      "text": "Trip split, Gather, Secret Santa, queue and front desk cards now carry an Open in Telegram link when your box has a lasting web address, and the bot's reply gives the same link.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "chat-column",
+      "title": "Chat stays in one centred column",
+      "text": "On wide windows, chat messages and the composer now sit in one centred column, and a reply's wide table or code block can stretch to about 1100 px.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "In a coding team, the next Framework step now starts by itself when the last one is done, instead of waiting for you to nudge it.",
+    "A bot's Memory tab shows its last tidy (merged, removed and disagreeing notes) with Undo and Tidy now.",
+    "Trip, Secret Santa and Gather cards offer Send in Telegram when your box has a lasting web address, and say why when it's Wi-Fi only.",
+    "The weekly numbers on the Mission Board keep their full labels, wrapping to a second line instead of being cut off.",
+    "A pocket app link pasted into WhatsApp, Telegram or iMessage shows that app's own title, a short line and a picture.",
+    "Two kwant servers sharing one data folder no longer wipe each other's copy of the tool directory.",
+    "When you finish a delegated step after the hand-off ended, the lead bot now hears you replied, not that you answered a question.",
+    "If a restart stops a space move partway, its uploaded file no longer stays behind on your server.",
+    "A quiz you haven't opened yet now says its Wi-Fi address shows up when you open it, instead of any moment now.",
+    "If you add an xAI key that doesn't work, kwant now tells you right away instead of saving it.",
+    "Messages and bot guides now send you to Settings › This space › Apps & accounts, the page's real name.",
+    "When one bot can't explain a merged change in plain words, the next bot tries, so you never see a raw engine error."
+  ]
+}

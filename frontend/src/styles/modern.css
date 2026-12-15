@@ -160,6 +160,8 @@
 .kw-sl[data-kind='standing'] .kw-sl-icon, .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, rgb(var(--kw-muted-rgb))); }
 .kw-sl[data-kind='done'] .kw-sl-icon, .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, rgb(var(--kw-ok-rgb))); }
 .kw-sl[data-kind='stuck'] .kw-sl-icon, .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, rgb(var(--kw-bad-rgb))); }
+/* BR-03: waiting for the browser: amber, calm, not live */
+.kw-sl[data-kind='resting'] .kw-sl-icon, .kw-sl[data-kind='resting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
 :root[data-theme='light'] .kw-sl-detail,
 :root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-icon,
 :root[data-theme='light'] .kw-sl[data-kind='standing'] .kw-sl-word { color: var(--kw-muted, rgb(var(--kw-muted-rgb))); }
@@ -167,6 +169,7 @@
 :root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='waiting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
 :root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='done'] .kw-sl-word { color: var(--kw-ok, rgb(var(--kw-ok-rgb))); }
 :root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='stuck'] .kw-sl-word { color: var(--kw-bad, rgb(var(--kw-bad-rgb))); }
+:root[data-theme='light'] .kw-sl[data-kind='resting'] .kw-sl-icon, :root[data-theme='light'] .kw-sl[data-kind='resting'] .kw-sl-word { color: var(--kw-warn, rgb(var(--kw-warn-rgb))); }
 @keyframes kw-sl-spin { to { transform: rotate(360deg); } }
 .kw-sl[data-kind='working'] .kw-sl-icon { animation: kw-sl-spin 1.2s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .kw-sl .kw-sl-icon { animation: none !important; } }
@@ -1060,7 +1063,8 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
    gutter to keep, so there the grid goes. */
 .kw-blueprint { position: relative; isolation: isolate; background-color: var(--kw-surface-main); }
 .kw-blueprint > * { background-color: transparent !important; }
-.kw-blueprint::before {
+.kw-blueprint::before,
+.kw-blueprint > .kw-chat-panes > .kw-main-sheet::before {
   content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background-image:
     linear-gradient(to right, rgb(157 143 255 / 0.085) 1px, transparent 1px),
@@ -1078,12 +1082,12 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
   mask-composite: intersect;
   animation: kw-dv-grid 200ms var(--kw-ease) both;
 }
-@media (max-width: 639.98px) { .kw-blueprint::before { display: none; } }
+@media (max-width: 639.98px) { .kw-blueprint::before, .kw-blueprint > .kw-chat-panes > .kw-main-sheet::before { display: none; } }
 @keyframes kw-dv-grid { from { opacity: 0; } to { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) {
   .kw-dv, .kw-dv * { transition: none !important; }
-  .kw-dv-note, .kw-dev-badge, .kw-dev-hat, .kw-blueprint::before { animation: none; }
+  .kw-dv-note, .kw-dev-badge, .kw-dev-hat, .kw-blueprint::before, .kw-blueprint > .kw-chat-panes > .kw-main-sheet::before { animation: none; }
   .kw-dev-caret { animation: none; }
 }
 
@@ -1254,6 +1258,15 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 /* §7 production floor edge: 4 px hazard tape across the top of the floor card. Only on the floor. */
 .dv-floor { position: relative; overflow: hidden; border: 1px solid var(--dv-floor-bd); background: var(--dv-floor-bg); border-radius: 10px; }
 .dv-floor::before { content: ''; display: block; height: 4px; background: repeating-linear-gradient(-45deg, var(--dv-hazard) 0 6px, transparent 6px 12px); opacity: .8; }
+/* kd3a Kwant Deploy card: a 140 ms fade-in, and the upload bar drawn by scaleX (transform only, 160 ms).
+   Both are still under reduced motion: the bar jumps to its value. */
+.dv-deploy { animation: dv-deploy-in 140ms var(--kw-ease) both; }
+@keyframes dv-deploy-in { from { opacity: 0; } to { opacity: 1; } }
+.dv-deploy-bar { position: relative; height: 4px; overflow: hidden; border-radius: 999px; background: var(--kw-hairline-strong); }
+.dv-deploy-bar > span { position: absolute; inset: 0; transform-origin: left; background: var(--dv-led-run); transition: transform 160ms var(--kw-ease); }
+@media (prefers-reduced-motion: reduce) { .dv-deploy { animation: none; } .dv-deploy-bar > span { transition: none; } }
+:root[data-motion='reduce'] .dv-deploy { animation: none; }
+:root[data-motion='reduce'] .dv-deploy-bar > span { transition: none; }
 .dv-cmd { border: 1px solid var(--kw-hairline); background: var(--dv-code-bg); border-radius: 8px; overflow: hidden; }
 .dv-cmd .bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--kw-hairline); font: 500 var(--kw-fs-meta)/1 'JetBrains Mono', monospace; color: var(--t5); }
 .dv-cmd pre { margin: 0; padding: 9px 10px; font: 500 var(--kw-fs-meta)/19px 'JetBrains Mono', monospace; color: var(--t1); white-space: pre-wrap; word-break: break-all; }
@@ -1369,4 +1382,45 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 /* A dialog root that useEscapeLayer made focusable (tabindex -1) so focus can move into it: no ring, as before. */
 [data-escape-focus]:focus {
   outline: none;
+}
+
+/* chat-column-760 (#1816): the stream and the floating composer are one centred column. From sm up the log's side
+   padding is whatever is left around --kw-size-chat-max (at least 24 px), so every row, card and line in it starts and
+   ends where the composer (max-w-chat mx-auto) does. The right side gives back the 6 px scrollbar the gutter keeps. */
+@media (min-width: 640px) {
+  .kw-chat-log {
+    scrollbar-gutter: stable;
+    padding-left: max(1.5rem, (100% - var(--kw-size-chat-max)) / 2);
+    padding-right: max(1.5rem, (100% - var(--kw-size-chat-max)) / 2 - 6px);
+  }
+}
+/* A bot reply's table or code block may grow past the column, up to --kw-size-chat-wide, centred on the reply, once the
+   log is wide enough (data-chat-wide and --kw-chat-room are set from the log's measured width in ChatView). Narrow
+   content keeps the reply's width; nothing changes on a phone or a narrow window. The spill always fits in the log's
+   side padding: (room - 100 - 846) / 2 is less than (room - 896) / 2. */
+.kw-chat-log[data-chat-wide] {
+  --kw-wide-spill: max(0px, (min(var(--kw-size-chat-wide), var(--kw-chat-room) - 100px) - var(--kw-size-chat-max) + 50px) / 2);
+}
+.kw-chat-log[data-chat-wide] [data-chat-reply] .kw-wide {
+  display: flex;
+  justify-content: center;
+  margin-inline: calc(-1 * var(--kw-wide-spill));
+}
+.kw-chat-log[data-chat-wide] [data-chat-reply] .kw-wide > * {
+  width: max-content;
+  min-width: calc(100% - 2 * var(--kw-wide-spill));
+  max-width: min(100%, var(--kw-size-chat-wide));
+  /* over the reply's creature thread (.kw-reply-plain::before), which would otherwise run through the block */
+  position: relative;
+  z-index: 1;
+  border-radius: 0.75rem;
+  background-color: var(--kw-surface-main);
+}
+/* A lazy row (content-visibility) clips its paint at its own box, so a row holding a wide table or code bleeds out by
+   the same spill: its edges move out, its content stays where it was. */
+.kw-chat-log[data-chat-wide] > .kw-row-lazy:has([data-chat-reply] .kw-wide) {
+  width: calc(100% + 2 * var(--kw-wide-spill));
+  max-width: none;
+  margin-inline: calc(-1 * var(--kw-wide-spill));
+  padding-inline: var(--kw-wide-spill);
 }

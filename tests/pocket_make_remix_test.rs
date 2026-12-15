@@ -240,6 +240,25 @@ async fn remix_split_routes_to_split_create_with_its_rules() {
     assert!(pocket_kits(&e).await.is_empty(), "routing makes nothing");
 }
 
+/// pa12-money: "split trip costs" is the split kit, not a custom money app. The rules give that
+/// example, the kit list names the cost split for a trip, and remixing it routes to split_create.
+#[tokio::test]
+async fn remix_split_trip_costs_picks_the_split_kit() {
+    let e = setup(false).await;
+    switches(&e, "on", Some("on")).await;
+    assert!(pocket_make_tool::RULES.contains("\"split our trip costs\" is a cost split"));
+    let token = turn(&e, &e.bot, "t-remix-trip-costs").await;
+    let (rules, err) = tool(&e, &token, pocket_make_tool::TOOL, json!({})).await;
+    assert!(!err, "{rules}");
+    assert!(rules.contains("cost split") && rules.contains("trip"), "{rules}");
+    let args = json!({"action": "remix", "kit": "split", "why": "split trip costs"});
+    let (routed, err) = tool(&e, &token, pocket_make_tool::TOOL, args).await;
+    assert!(!err, "{routed}");
+    assert!(routed.starts_with("Remix: make it as a cost split with split_create."), "{routed}");
+    assert!(routed.contains(split_tool::RULES), "{routed}");
+    assert!(pocket_kits(&e).await.is_empty(), "routing makes nothing");
+}
+
 #[tokio::test]
 async fn kit_none_says_custom_app_and_makes_nothing() {
     let e = setup(false).await;
