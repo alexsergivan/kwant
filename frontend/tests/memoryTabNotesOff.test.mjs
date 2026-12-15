@@ -35,6 +35,7 @@ const note = (i) => ({ id: `m${i}`, text: `Note ${i}`, source: 'agent', pinned: 
 
 let state;
 let calls;
+let notes;
 // Unmounts after each test, also a failed one: two editors at once would share ids and timers.
 let unmount = null;
 afterEach(() => unmount?.());
@@ -47,16 +48,17 @@ g.fetch = g.window.fetch = async (url, init = {}) => {
     state = { ...state, runs: [run({ status: 'undone', can_undo: false, undone_at: '2026-12-09T08:00:00Z' })] };
     return json({ undone: true });
   }
-  if (u.endsWith('/memories')) return json([note(1), note(2)]);
+  if (u.endsWith('/memories')) return json(notes);
   if (u.includes('/mcp-servers')) return json({ server_ids: [] });
   if (u.startsWith('/api/capabilities')) return json({ flight_school: false });
   return json([]);
 };
 
 /** The bot editor on its Memory tab. `extra` is what the server sent for the bot beside the usual fields. */
-async function open(extra, tidyState = tidy()) {
+async function open(extra, tidyState = tidy(), list = [note(1), note(2)]) {
   unmount?.();
   state = tidyState;
+  notes = list;
   calls = [];
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -69,7 +71,7 @@ async function open(extra, tidyState = tidy()) {
   const initial = { id: 'k1', name: 'Nora', title: '', persona_prompt: 'Say hi', soul: '', avatar_sprite: 'architect', preferred_model: 'auto', ...extra };
   root.render(m.React.createElement(m.NewAgentModal, { isOpen: true, onClose: () => {}, onSubmit: () => {}, initial, kwantId: 'k1', initialTab: 'memory' }));
   // The notes and the tidy are asked for together: once the list is drawn, one more pause settles the card.
-  for (let i = 0; i < 200 && !host.querySelector('#memory-list'); i++) await settle(10);
+  for (let i = 0; i < 200 && !host.querySelector(list.length ? '#memory-list' : '#agent-panel-memory p.text-center'); i++) await settle(10);
   await settle();
   const panel = () => host.querySelector('#agent-panel-memory');
   const $ = (sel) => host.querySelector(sel);
@@ -85,6 +87,8 @@ const OFF_INTRO = 'Notes are off for Nora, so it can’t see or add to these. Yo
 const ON_INTRO =
   'Nora reads these at the start of every turn and can add to them itself. Pinned notes always load first; when the list gets long, the newest of the rest are shown and Nora can search the others.';
 const OFF = { memory_mode: 'off' };
+const EMPTY = tidy({ memories: 0 });
+const RULE = { ...note(1), text: 'Never post on Sundays', suggest_pin: true };
 
 test('notes off: the intro says so, no "Each night" row, no Tidy now, and the notes stay editable', async () => {
   const v = await open(OFF);
@@ -121,6 +125,26 @@ test('notes off while a first tidy runs: it says it is running, with no button',
   assert.equal(v.has('[data-tidy-now]'), false);
 });
 
+test('notes off, nothing remembered: it does not say to ask the bot', async () => {
+  const v = await open(OFF, EMPTY, []);
+  assert.equal(text(v.$('#agent-panel-memory p.text-center')), 'Nothing remembered yet. Add something above.');
+});
+
+test('notes off: no "Keep this always?" box, but the note keeps its Pin button, and nothing is dismissed', async () => {
+  const v = await open(OFF, tidy(), [RULE, note(2)]);
+  assert.equal(v.has('[data-pin-hint]'), false);
+  assert.doesNotMatch(text(v.panel()), /Keep this always|reads pinned notes/);
+  assert.equal(v.has('[data-memory-id="m1"] button[aria-label="Pin memory"]'), true);
+  assert.deepEqual(calls.filter((c) => !c.startsWith('GET ')), [], 'the suggestion is still there when notes go back on');
+});
+
+test('notes off, after Undo: the footer has no empty button row', async () => {
+  const v = await open(OFF, tidy({ runs: [run({ status: 'undone', can_undo: false, undone_at: '2026-12-09T08:00:00Z' })] }));
+  const footer = v.$('[data-tidy-footer]');
+  assert.deepEqual([...footer.querySelectorAll('button')].map(text), ['Show changes']);
+  assert.equal([...footer.children].filter((el) => !el.childNodes.length && !el.classList.contains('empty:hidden')).length, 0);
+});
+
 test('the saved setting counts: flipping the switch without saving changes nothing on the Memory tab', async () => {
   const v = await open({ memory_mode: 'on' });
   await v.click(v.$('#agent-tab-profile'));
@@ -140,5 +164,9 @@ for (const [name, extra] of [['missing', {}], ['null', { memory_mode: null }], [
     assert.deepEqual([...v.$('[data-tidy-footer]').querySelectorAll('button')].map(text), ['Show changes', 'Undo', 'Tidy now']);
     v = await open(extra, tidy({ runs: [run({ status: 'failed', error: 'the model timed out', can_undo: false, changes: {} })] }));
     assert.deepEqual([...v.$('[data-tidy-footer]').querySelectorAll('button')].map(text), ['Tidy now']);
+    v = await open(extra, EMPTY, []);
+    assert.equal(text(v.$('#agent-panel-memory p.text-center')), 'Nothing remembered yet. Add something above, or ask Nora to remember it.');
+    v = await open(extra, tidy(), [RULE, note(2)]);
+    assert.match(text(v.$('[data-memory-id="m1"] [data-pin-hint]')), /^Keep this always\?.*Nora reads pinned notes every turn, even in a long list\.$/);
   });
 }

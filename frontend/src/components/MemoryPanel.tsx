@@ -513,7 +513,7 @@ export const MemoryPanel: React.FC<{
       )}
       {memories && memories.length === 0 && (
         <p className="text-meta text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center">
-          Nothing remembered yet. Add something above, or ask {kwantName} to remember it.
+          {notesOff ? 'Nothing remembered yet. Add something above.' : `Nothing remembered yet. Add something above, or ask ${kwantName} to remember it.`}
         </p>
       )}
       {memories && memories.length > 0 && (
@@ -584,7 +584,8 @@ export const MemoryPanel: React.FC<{
                 focused={!!focusNoteId && m.id === focusNoteId}
                 onSave={(t) => wrap(() => continuityApi.updateMemory(kwantId, m.id, t))()}
                 onPin={(pinned) => wrap(() => continuityApi.pinMemory(kwantId, m.id, pinned))()}
-                onDismissPinHint={() => wrap(() => continuityApi.dismissPinHint(kwantId, m.id))()}
+                // Notes off: the bot reads no pinned notes, so it isn't offered. Not dismissed: it is back with notes on.
+                onDismissPinHint={notesOff ? undefined : () => wrap(() => continuityApi.dismissPinHint(kwantId, m.id))()}
                 kwantName={kwantName}
                 onDelete={wrap((leaving?: boolean) => continuityApi.removeMemory(kwantId, m.id, leaving))}
               />

@@ -572,7 +572,7 @@ export const MemoryTidyCard: React.FC<{
               {look === 'failed' || !hasLists ? (open ? 'Hide earlier tidies' : 'Show earlier tidies') : open ? 'Hide changes' : 'Show changes'}
             </button>
           )}
-          <span className="sm:ml-auto flex gap-2 max-sm:w-full">
+          <span className={`sm:ml-auto flex gap-2 max-sm:w-full${notesOff ? ' empty:hidden' : ''}`}>
             {canUndo && (
               <button
                 ref={undoRef}
