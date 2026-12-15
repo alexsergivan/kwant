@@ -434,6 +434,18 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
 async fn a_review_that_couldnt_run_anywhere_is_retried_before_its_hand_off() {
     std::env::set_var(prepush::TEST_COULDNT_RUN_WINDOW_MS_ENV, "30");
     let env = setup().await;
+    // setup() only repurposes the first 2 of @helpers' 3 starter bots (env.a, env.b); the
+    // leftover third is still a reviewer candidate (Swarm Auditor, whole_space) and, since it
+    // shares env.b's rung, goes straight to its own held run once that rung is remembered as
+    // refusing — doubling the launches below. Remove it so env.b is truly the only candidate.
+    let (_, kwants) = call(&env.app, "GET", "/api/kwants", None).await;
+    for k in kwants.as_array().unwrap() {
+        let id = k["id"].as_str().unwrap();
+        if id != env.a && id != env.b {
+            let (s, v) = call(&env.app, "DELETE", &format!("/api/kwants/{id}"), None).await;
+            assert_eq!(s.as_u16(), 200, "{v}");
+        }
+    }
     let space = space_of_a(&env).await;
     let folder = repo(&env, "noreviewer");
     git(&folder, &["checkout", "-q", "-b", "juno-noreview"]);
