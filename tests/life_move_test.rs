@@ -394,3 +394,87 @@ async fn f_tables_this_kwant_doesnt_know_are_listed() {
     assert_eq!(st, StatusCode::CREATED, "import: {got}");
     assert_eq!(got["unknown_tables"], json!(["life_wishes"]), "the import report says what it didn't bring");
 }
+
+/// Two more Moments on top of `seed`: one the person said yes to (`accepted`) and one whose
+/// after-yes steps were running (`doing`, which S1 lets only an update reach). The `doing` one
+/// has an ask step mid-run, a prep step still running and an ask step already done.
+async fn seed_mid_run(e: &Env, s: &Seeded) {
+    let p = pool(e).await;
+    let sp = s.space.as_str();
+    let t = "2027-05-01T08:00:00+00:00";
+    for (id, kind, key, title) in [
+        ("m-acc", "renewal", "renewal:passport", "Passport renewal"),
+        ("m-doing", "appointment", "appointment:dentist:2027-05-04", "Dentist"),
+    ] {
+        sqlx::query(
+            "INSERT INTO life_moments (id, space_id, kind, dedupe_key, title, starts_at, tz, state, state_at, playbook, \
+             playbook_version, accepted_at, accepted_by, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, '2027-05-04T09:00:00+00:00', 'Europe/Berlin', 'accepted', ?, ?, 1, ?, 'person', ?, ?)",
+        )
+        .bind(id).bind(sp).bind(kind).bind(key).bind(title).bind(t).bind(kind).bind(t).bind(t).bind(t)
+        .execute(&p)
+        .await
+        .unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    sqlx::query("UPDATE life_moments SET state = 'doing' WHERE id = 'm-doing'").execute(&p).await.unwrap();
+    for (id, key, mode, state) in [("st-book", "book", "ask", "doing"), ("st-route", "route", "auto", "running"), ("st-cal", "calendar", "ask", "done")] {
+        sqlx::query(
+            "INSERT INTO life_steps (id, space_id, moment_id, step_key, mode, state, updated_at) VALUES (?, ?, 'm-doing', ?, ?, ?, ?)",
+        )
+        .bind(id).bind(sp).bind(key).bind(mode).bind(state).bind(t)
+        .execute(&p)
+        .await
+        .unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM life_moments WHERE space_id = ? AND state = 'doing'").bind(sp).fetch_one(&p).await.unwrap();
+    assert_eq!(n, 1, "the seed has a doing moment");
+    p.close().await;
+}
+
+#[tokio::test]
+async fn g_a_moment_mid_run_moves_and_arrives_waiting() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    seed_mid_run(&mac, &s).await;
+    let (bytes, got, new_space) = move_over(&mac, &server, &s).await;
+
+    // The trip, the accepted one and the doing one; the parked one stays. Both ends agree.
+    assert_eq!(header(&bytes)["counts"]["life_moments"], 3, "archive: {}", header(&bytes)["counts"]);
+    assert_eq!(got["counts"]["life_moments"], 3, "import: {got}");
+
+    let moments = life_rows(&server, "life_moments", new_space.as_str()).await;
+    let by_key = |key: &str| moments.iter().find(|m| m["dedupe_key"] == json!(format!("'{key}'"))).cloned().unwrap_or_else(|| panic!("{key} arrived"));
+    for key in ["renewal:passport", "appointment:dentist:2027-05-04"] {
+        let m = by_key(key);
+        assert_eq!(m["state"], json!("'accepted'"), "{key} arrives with the person's yes, nothing running");
+        assert_eq!(m["accepted_by"], json!("'person'"), "{key}");
+        assert_eq!(m["accepted_at"], json!("'2027-05-01T08:00:00+00:00'"), "{key}: the yes keeps its time");
+    }
+    assert!(moments.iter().all(|m| m["state"] != json!("'doing'")), "nothing arrives as doing");
+
+    let steps = life_rows(&server, "life_steps", new_space.as_str()).await;
+    let step = |key: &str| steps.iter().find(|x| x["step_key"] == json!(format!("'{key}'"))).cloned().unwrap_or_else(|| panic!("step {key} arrived"));
+    assert_eq!(step("book")["state"], json!("'failed'"), "an after-yes step never re-runs by itself");
+    assert!(step("book")["error"].as_str().is_some_and(|e| e.contains("moved")), "the person sees why: {}", step("book")["error"]);
+    assert_eq!(step("route")["state"], json!("'pending'"), "a prep step runs again here");
+    assert_eq!(step("calendar")["state"], json!("'done'"), "what was done stays done");
+}
+
+#[tokio::test]
+async fn h_a_yes_the_person_didnt_give_doesnt_arrive() {
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    seed_mid_run(&mac, &s).await;
+    let bytes = archive(&mac, &s.space).await;
+    // An archive edited to claim a yes from someone else
+    let forged: Vec<u8> = String::from_utf8(entries(&bytes)["rows/life_moments.jsonl"].clone())
+        .unwrap()
+        .replace("\"accepted_by\":\"person\"", "\"accepted_by\":\"bot\"")
+        .into_bytes();
+    assert_ne!(forged, entries(&bytes)["rows/life_moments.jsonl"], "the archive carries the yes as JSON");
+    let edited = rebuilt(&bytes, &header(&bytes), |n| n != "rows/life_moments.jsonl", &[("rows/life_moments.jsonl", &forged)]);
+    let (st, got) = import(&server, &edited).await;
+    // The done ask step can't hang off a Moment without the yes: a plain refusal, never a 500
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "import: {got}");
+    assert!(got.to_string().contains("life_steps"), "the refusal names the table: {got}");
+}

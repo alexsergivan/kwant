@@ -739,7 +739,12 @@ impl Database {
                     };
                 }
                 q.execute(&mut *tx).await.map_err(|e| match &e {
-                    sqlx::Error::Database(d) if d.is_unique_violation() || d.is_foreign_key_violation() || d.is_check_violation() => {
+                    sqlx::Error::Database(d)
+                        if d.is_unique_violation()
+                            || d.is_foreign_key_violation()
+                            || d.is_check_violation()
+                            || d.code().as_deref() == Some(SQLITE_CONSTRAINT_TRIGGER) =>
+                    {
                         MoveInError::BadArchive(format!("a row of {table} doesn't fit: {}", d.message()))
                     }
                     _ => MoveInError::Db(DbError::Sqlx(e)),
@@ -1156,6 +1161,15 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
 }
 
 /// `row` with its id, space and references moved to the plan's ids.
+/// The error a step that was mid-run on the other kwant arrives with.
+pub const STEP_STOPPED_BY_MOVE: &str = "Stopped when this space moved. Run it again here if it's still needed.";
+
+/// Who alone says yes to a Moment (S1). Only read here: the yes is written in `life_accept`.
+const YES_BY: &str = "person";
+
+/// SQLite's extended code for a trigger's `RAISE(ABORT, …)`.
+const SQLITE_CONSTRAINT_TRIGGER: &str = "1811";
+
 fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
     let mut out = row.clone();
     if table != "kwant_scope" {
@@ -1193,6 +1207,35 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
         "life_receipts" if out.get("undo").and_then(Value::as_str) == Some("undoable") => {
             out.insert("undo".into(), Value::String("not_undoable".into()));
         }
+        // Nothing starts as doing here (S1 trigger), and nothing of the old run carries on: a
+        // Moment mid-run arrives with the person's yes, waiting to start. A yes the archive
+        // claims without the person doesn't arrive as one.
+        "life_moments" => {
+            let yes = out.get("accepted_by").and_then(Value::as_str) == Some(YES_BY);
+            match out.get("state").and_then(Value::as_str) {
+                Some("doing") if yes => {
+                    out.insert("state".into(), Value::String("accepted".into()));
+                }
+                Some("accepted" | "doing") => {
+                    out.insert("state".into(), Value::String("ready".into()));
+                    out.insert("accepted_by".into(), Value::Null);
+                    out.insert("accepted_at".into(), Value::Null);
+                }
+                _ => {}
+            }
+        }
+        // A prep step that was running starts again here; an after-yes step never re-runs by
+        // itself (it may have half-happened on the other kwant), so the person sees it stopped
+        "life_steps" => match out.get("state").and_then(Value::as_str) {
+            Some("running") => {
+                out.insert("state".into(), Value::String("pending".into()));
+            }
+            Some("doing") => {
+                out.insert("state".into(), Value::String("failed".into()));
+                out.insert("error".into(), Value::String(STEP_STOPPED_BY_MOVE.into()));
+            }
+            _ => {}
+        },
         _ => {}
     }
     if matches!(table, "teams" | "channels") {
@@ -1262,6 +1305,42 @@ mod tests {
         assert_eq!(a["undo"], "not_undoable");
         assert_eq!(b["undo"], "undone");
         assert_eq!(a["moment_id"], "m-new");
+    }
+
+    #[test]
+    fn life_moments_mid_run_arrive_accepted_and_steps_stop() {
+        let rows = rows_of(
+            "life_moments",
+            vec![
+                serde_json::json!({"id": "m-doing", "state": "doing", "accepted_by": YES_BY, "accepted_at": "t"}),
+                serde_json::json!({"id": "m-acc", "state": "accepted", "accepted_by": YES_BY, "accepted_at": "t"}),
+                serde_json::json!({"id": "m-forged", "state": "doing", "accepted_by": "bot", "accepted_at": "t"}),
+                serde_json::json!({"id": "m-ready", "state": "ready", "accepted_by": null}),
+            ],
+        );
+        let plan = plan_ids(&rows).unwrap();
+        let got: Vec<RowMap> = rows["life_moments"].iter().map(|r| remap_row("life_moments", r, &plan).unwrap()).collect();
+        assert_eq!((got[0]["state"].as_str(), got[0]["accepted_by"].as_str()), (Some("accepted"), Some(YES_BY)));
+        assert_eq!(got[0]["accepted_at"], "t", "the person's yes keeps its time");
+        assert_eq!((got[1]["state"].as_str(), got[1]["accepted_by"].as_str()), (Some("accepted"), Some(YES_BY)));
+        assert_eq!((got[2]["state"].as_str(), &got[2]["accepted_by"]), (Some("ready"), &Value::Null), "no yes without the person");
+        assert_eq!(got[2]["accepted_at"], Value::Null);
+        assert_eq!(got[3]["state"], "ready");
+
+        let steps = rows_of(
+            "life_steps",
+            vec![
+                serde_json::json!({"id": "s-run", "moment_id": "m-1", "state": "running", "error": null}),
+                serde_json::json!({"id": "s-doing", "moment_id": "m-1", "state": "doing", "error": null}),
+                serde_json::json!({"id": "s-done", "moment_id": "m-1", "state": "done", "error": null}),
+            ],
+        );
+        let mut plan = plan_ids(&steps).unwrap();
+        plan.ids.insert("m-1".into(), "m-new".into());
+        let got: Vec<RowMap> = steps["life_steps"].iter().map(|r| remap_row("life_steps", r, &plan).unwrap()).collect();
+        assert_eq!(got[0]["state"], "pending", "a prep step runs again");
+        assert_eq!((got[1]["state"].as_str(), got[1]["error"].as_str()), (Some("failed"), Some(STEP_STOPPED_BY_MOVE)));
+        assert_eq!((got[2]["state"].as_str(), &got[2]["error"]), (Some("done"), &Value::Null));
     }
 
     #[test]
