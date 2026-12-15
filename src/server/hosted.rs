@@ -4,7 +4,7 @@
 //! account or key, sign an engine in, switch one off, move a bot to another engine, model or
 //! account, or change the server. Every refusal is the same answer: 403 `hosted_locked`.
 //!
-//! The routes are refused by [`guard`], which refuses every write under [`ENGINE_PREFIXES`] unless
+//! The routes are refused by [`refused`], which refuses every write under [`ENGINE_PREFIXES`] unless
 //! it is in [`OPEN`]: a route added later is locked until somebody decides. Code that changes these
 //! things without going through a route asks the functions below.
 //!
@@ -17,7 +17,6 @@ use crate::db::DbError;
 use axum::{
     extract::{MatchedPath, Request, State},
     http::{Method, StatusCode},
-    middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
@@ -80,16 +79,16 @@ fn locked_route(route: &str) -> Option<&'static str> {
     (ENGINE_PREFIXES.into_iter().any(under) && !OPEN.contains(&route)).then_some(AI_INCLUDED)
 }
 
-/// Refuses the locked routes. Innermost, so a stranger still gets the sign-in answer, and keyed
-/// on the route axum matched, so no other spelling of a path slips by.
-pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
+/// The refusal for a locked route, or `None`. Called last in [`super::spaces::row_guard`], so a
+/// stranger still gets the sign-in answer, and keyed on the route axum matched, so no other
+/// spelling of a path slips by. Not a layer of its own: every layer is copied onto every route.
+pub fn refused(state: &AppState, req: &Request) -> Option<Response> {
     let reads = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if state.config.hosted && !reads {
-        if let Some(sentence) = req.extensions().get::<MatchedPath>().and_then(|m| locked_route(m.as_str())) {
-            return refusal(sentence).into_response();
-        }
+    if !state.config.hosted || reads {
+        return None;
     }
-    next.run(req).await
+    let sentence = req.extensions().get::<MatchedPath>().and_then(|m| locked_route(m.as_str()))?;
+    Some(refusal(sentence).into_response())
 }
 
 /// Whether saving `p` would change a locked setting. What the app sends back as it was shown it (a

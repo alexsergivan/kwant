@@ -790,7 +790,7 @@ pub fn create_router(state: AppState) -> Router {
         // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
         .merge(quiz_draft_api::router())
         .fallback(crate::embedded::static_handler)
-        .layer(axum::middleware::from_fn_with_state(state.clone(), hosted::guard))
+        // Also the hosted lock (hosted::refused): no layer of its own, each one is copied per route
         .layer(axum::middleware::from_fn_with_state(state.clone(), spaces::row_guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
         // Outermost, so the guard's own refusals get a code too (roadmap 14d)
