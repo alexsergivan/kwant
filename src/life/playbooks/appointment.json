@@ -1,0 +1,18 @@
+{
+  "format": "life-playbook/1",
+  "kind": "appointment",
+  "version": 1,
+  "title": "{event.title}, {dates}",
+  "notice": { "lead_days": 1, "ready_by_days": 0, "requires": ["event.title", "start"] },
+  "steps": [
+    { "key": "bring",      "mode": "auto", "do": "gen.list",     "template": "bring_and_ask", "uses": ["event.title", "event.notes"] },
+    { "key": "conflict",   "mode": "auto", "do": "facts.check",  "fact": "start", "rule": "no_overlap" },
+    { "key": "parking",    "mode": "auto", "do": "data.nearby",  "what": "parking", "near": "place.address", "if": "place.address exists" },
+    { "key": "leave",      "mode": "auto", "do": "data.route",   "to": "place.address", "uses": ["parking"], "if": "place.address exists" },
+    { "key": "umbrella",   "mode": "auto", "do": "data.weather", "uses": ["place.address"], "if": "place.address exists" },
+    { "key": "go",         "mode": "auto", "do": "maps.link",    "to": "place.address", "travel": "driving", "if": "place.address exists" },
+    { "key": "remind",     "mode": "ask",  "do": "reminder.arm", "at": ["leave"], "if": "place.address exists" },
+    { "key": "reschedule", "mode": "ask",  "do": "draft.text",   "template": "reschedule", "uses": ["event.title", "start"], "if": "conflict flagged" }
+  ],
+  "card": { "icon": "📍", "lines": ["leave", "parking", "umbrella", "go", "bring", "conflict", "reschedule"] }
+}

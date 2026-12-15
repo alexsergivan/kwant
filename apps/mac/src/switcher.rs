@@ -41,9 +41,35 @@ const FROM_TOP: f64 = 8.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppAsk {
     /// Open the picker; `at` is the chip's bottom-left in window (CSS) coordinates, unclamped.
-    Places { at: Option<(f64, f64)> },
+    /// `theme`: the theme the asking page shows (light-rail), so the picker matches it.
+    Places { at: Option<(f64, f64)>, theme: Option<Theme> },
     /// Perch settings from This Mac's Settings page (both values are required).
     Island { mode: PerchMode, shortcut: PerchShortcut },
+}
+
+/// The kwant theme a place's page shows (its `<html data-theme>`), which can differ from the
+/// macOS appearance. The picker paints itself in it; without one it follows `prefers-color-scheme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+    /// Exactly `light` or `dark`; anything else is `None` (the picker then follows the system).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
+        }
+    }
 }
 
 /// When the perch shows (design.md §8): "Only when something is happening", "Always", "Off".
@@ -114,7 +140,8 @@ pub fn parse_app(url: &str) -> Option<AppAsk> {
     match host.trim_end_matches('/') {
         "places" => {
             let at = query.and_then(|q| param(q, "at")).and_then(parse_at);
-            Some(AppAsk::Places { at })
+            let theme = query.and_then(|q| param(q, "theme")).and_then(Theme::parse);
+            Some(AppAsk::Places { at, theme })
         }
         "island" => {
             let q = query?;
@@ -363,7 +390,20 @@ pub fn waiting_elsewhere(counts: &[(bool, usize)]) -> usize {
 /// Shortcut for Windows and Linux, where the app has no menu bar: Ctrl+Shift+O in a place's
 /// window asks for the picker at the window's top centre. (macOS has the Window menu's
 /// "Switch place…" ⌘⇧O instead.) Runs in the main frame of each place window.
-pub const SHORTCUT_SCRIPT: &str = "window.addEventListener('keydown',function(e){if(e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey&&(e.key==='O'||e.key==='o'||e.code==='KeyO')){e.preventDefault();e.stopPropagation();window.location.href='kwant-app://places';}},true);";
+/// The page asks for the picker, telling it the kwant theme it shows right now (light-rail). The
+/// ⌃⇧O shortcut and the Window menu both run it, so the picker never paints a theme from an older ask.
+macro_rules! ask_places_js {
+    () => {
+        "var t=document.documentElement.getAttribute('data-theme');window.location.href='kwant-app://places'+(t==='light'||t==='dark'?'?theme='+t:'');"
+    };
+}
+/// Run in a place's window by the Window menu's Switch place.
+pub const ASK_PLACES_SCRIPT: &str = ask_places_js!();
+pub const SHORTCUT_SCRIPT: &str = concat!(
+    "window.addEventListener('keydown',function(e){if(e.ctrlKey&&e.shiftKey&&!e.altKey&&!e.metaKey&&(e.key==='O'||e.key==='o'||e.code==='KeyO')){e.preventDefault();e.stopPropagation();",
+    ask_places_js!(),
+    "}},true);"
+);
 
 #[cfg(test)]
 mod tests {
@@ -371,17 +411,38 @@ mod tests {
 
     #[test]
     fn the_chip_s_ask_is_read_with_its_point() {
-        assert_eq!(parse_app("kwant-app://places?at=76,44"), Some(AppAsk::Places { at: Some((76.0, 44.0)) }));
-        assert_eq!(parse_app("kwant-app://places?at=76.5%2C44"), Some(AppAsk::Places { at: Some((76.5, 44.0)) }));
-        assert_eq!(parse_app("kwant-app://places/?at=1,2"), Some(AppAsk::Places { at: Some((1.0, 2.0)) }));
+        assert_eq!(parse_app("kwant-app://places?at=76,44"), Some(AppAsk::Places { at: Some((76.0, 44.0)), theme: None }));
+        assert_eq!(parse_app("kwant-app://places?at=76.5%2C44"), Some(AppAsk::Places { at: Some((76.5, 44.0)), theme: None }));
+        assert_eq!(parse_app("kwant-app://places/?at=1,2"), Some(AppAsk::Places { at: Some((1.0, 2.0)), theme: None }));
         // the shortcut sends no point: the window's top centre
-        assert_eq!(parse_app("kwant-app://places"), Some(AppAsk::Places { at: None }));
+        assert_eq!(parse_app("kwant-app://places"), Some(AppAsk::Places { at: None, theme: None }));
+    }
+
+    /// light-rail: the page says which kwant theme it shows, so the picker matches it even when
+    /// macOS appearance differs. Only the two words count; anything else falls back to the system.
+    #[test]
+    fn the_picker_ask_carries_the_page_s_theme() {
+        assert_eq!(
+            parse_app("kwant-app://places?at=76,44&theme=light"),
+            Some(AppAsk::Places { at: Some((76.0, 44.0)), theme: Some(Theme::Light) })
+        );
+        assert_eq!(parse_app("kwant-app://places?theme=dark"), Some(AppAsk::Places { at: None, theme: Some(Theme::Dark) }));
+        for odd in ["Light", "system", "", "light;", "dark%20", "<b>", "light&theme=dark"] {
+            let url = format!("kwant-app://places?at=1,2&theme={odd}");
+            let want = if odd == "light&theme=dark" { Some(Theme::Light) } else { None };
+            assert_eq!(parse_app(&url), Some(AppAsk::Places { at: Some((1.0, 2.0)), theme: want }), "{odd}");
+        }
+        assert_eq!(Theme::Light.as_str(), "light");
+        assert_eq!(Theme::Dark.as_str(), "dark");
+        // the Ctrl+Shift+O shortcut sends the page's theme too
+        assert!(SHORTCUT_SCRIPT.contains("getAttribute('data-theme')"));
+        assert!(SHORTCUT_SCRIPT.contains("'?theme='+t"));
     }
 
     #[test]
     fn an_odd_point_is_dropped_not_trusted() {
         for at in ["NaN,1", "inf,2", "1e309,1", "1,", ",1", "a,b", "1;2", "1,2,3", "+1,2", " 1,2", "0x10,2"] {
-            assert_eq!(parse_app(&format!("kwant-app://places?at={at}")), Some(AppAsk::Places { at: None }), "{at}");
+            assert_eq!(parse_app(&format!("kwant-app://places?at={at}")), Some(AppAsk::Places { at: None, theme: None }), "{at}");
         }
         let long = format!("kwant-app://places?at={},1", "9".repeat(300));
         assert_eq!(parse_app(&long), None, "an overlong address is ignored");
@@ -594,7 +655,9 @@ mod tests {
     #[test]
     fn the_shortcut_script_only_asks_for_the_picker() {
         assert!(SHORTCUT_SCRIPT.contains("'kwant-app://places'"));
-        assert_eq!(parse_app("kwant-app://places"), Some(AppAsk::Places { at: None }));
+        assert_eq!(parse_app("kwant-app://places"), Some(AppAsk::Places { at: None, theme: None }));
         assert!(!SHORTCUT_SCRIPT.contains("__KWANT"), "it gives the page nothing");
+        assert!(SHORTCUT_SCRIPT.contains(ASK_PLACES_SCRIPT), "the menu and the shortcut ask the same way");
+        assert!(!ASK_PLACES_SCRIPT.contains("__KWANT"));
     }
 }
