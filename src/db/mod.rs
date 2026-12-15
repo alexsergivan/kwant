@@ -236,6 +236,8 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN prompt_mode TEXT NOT NULL DEFAULT 'standard';")
             .execute(&pool)
             .await;
+        // memory-off-per-bot (#2055): whether a bot keeps notes; additive, every old row is on.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'on';").execute(&pool).await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
@@ -618,6 +620,17 @@ impl Database {
     /// Sets a kwant's prompt mode (lean-bot-prompt, #2055). Returns whether the bot exists.
     pub async fn set_prompt_mode(&self, id: &str, mode: crate::db::models::PromptMode) -> Result<bool, DbError> {
         let done = sqlx::query("UPDATE kwants SET prompt_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Sets whether a kwant keeps notes (memory-off-per-bot, #2055). Its notes are never touched.
+    /// Returns whether the bot exists.
+    pub async fn set_memory_mode(&self, id: &str, mode: crate::db::models::MemoryMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET memory_mode = ? WHERE id = ?")
             .bind(mode.as_str())
             .bind(id)
             .execute(&self.pool)

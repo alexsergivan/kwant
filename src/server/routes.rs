@@ -204,6 +204,10 @@ pub struct CreateKwantRequest {
     /// bot starts standard). Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     prompt_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (memory-off-per-bot, #2055); absent or null leaves it as it is (a new bot
+    /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    memory_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: NewKwant,
     #[serde(flatten)]
@@ -220,6 +224,10 @@ pub struct UpdateKwantRequest {
     /// Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     prompt_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (memory-off-per-bot, #2055); absent or null leaves it as it is (a new bot
+    /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    memory_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: UpdateKwant,
     #[serde(flatten)]
@@ -339,6 +347,7 @@ pub async fn create_kwant(
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
     validate_kwant_name(&state, &space, &mut payload.base.name, None).await?;
@@ -359,6 +368,9 @@ pub async fn create_kwant(
     }
     if let Some(mode) = prompt_mode.filter(|m| m.is_lean()) {
         state.db.set_prompt_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = memory_mode.filter(|m| m.is_off()) {
+        state.db.set_memory_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     ensure_general(&state, &space, &kwant.id).await;
     kwant_view_json(&state, &kwant.id).await.map_err(IntoResponse::into_response)
@@ -407,6 +419,7 @@ pub async fn update_kwant(
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let space = state
         .db
@@ -436,6 +449,9 @@ pub async fn update_kwant(
     }
     if let Some(mode) = prompt_mode {
         state.db.set_prompt_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = memory_mode {
+        state.db.set_memory_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     // #1814: other open tabs of the space show the new name without a reload
     let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
