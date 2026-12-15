@@ -48,6 +48,9 @@ struct Gateway {
     refuse_next: Arc<Mutex<usize>>,
     /// The `x-kwant-ai-state` the replies carry.
     state: Arc<Mutex<&'static str>>,
+    /// Replies for the next calls that fit, in order (`Value::Null` is a 413 `kwant_ai_too_long`);
+    /// once empty, the plain reply.
+    script: Arc<Mutex<std::collections::VecDeque<Value>>>,
 }
 
 impl Gateway {
@@ -59,6 +62,9 @@ impl Gateway {
     }
     fn state(&self, s: &'static str) {
         *self.state.lock().unwrap() = s;
+    }
+    fn script(&self, replies: Vec<Value>) {
+        *self.script.lock().unwrap() = replies.into();
     }
 }
 
@@ -116,6 +122,15 @@ async fn gateway() -> (String, Gateway) {
                     return too_long();
                 }
                 let state = *gw.state.lock().unwrap();
+                match gw.script.lock().unwrap().pop_front() {
+                    Some(Value::Null) => return too_long(),
+                    Some(scripted) => {
+                        let mut resp = Json(scripted).into_response();
+                        resp.headers_mut().insert("x-kwant-ai-state", state.parse().unwrap());
+                        return resp;
+                    }
+                    None => {}
+                }
                 reply(&serde_json::from_str(&body).unwrap_or_default(), state)
             }),
         )
@@ -313,8 +328,11 @@ async fn a_too_long_answer_is_compacted_once_and_retried() {
     assert_eq!(gw.calls().len(), 2, "more than one retry");
 }
 
-/// On a light month (the gateway says `x-kwant-ai-state: light`) a conversation of about 37k
-/// tokens is folded, which a normal month sends as it is.
+/// On a light month (the gateway says `x-kwant-ai-state: light`) a conversation of about 35k
+/// tokens is folded, which a normal month sends as it is. The chat stays at 16 earlier messages,
+/// under `HISTORY_WINDOW` (20), so only the light budget can drop the oldest of them: with more,
+/// the window alone would (Rigel's AI4 QA, follow-up 1: the old 24-message version passed on red
+/// proof #2201).
 #[tokio::test]
 async fn a_light_month_folds_sooner() {
     let _one = SERIAL.lock().await;
@@ -323,10 +341,12 @@ async fn a_light_month_folds_sooner() {
     let kwant = start(config(tmp.path(), true, &url)).await;
     let bot = kwant.bot("auto").await;
     kwant.turn(&bot, "hi").await;
-    kwant.conversation(&bot, 16, 8_000).await;
+    // 2 + 10 + 2 + 2 = 16 messages before the light call's prompt
+    kwant.conversation(&bot, 10, 12_000).await;
 
     kwant.turn(&bot, "Normal month").await;
-    assert!(gw.calls().last().unwrap().contains("M00 "), "a normal month folded a 37k conversation");
+    let normal = gw.calls().last().unwrap().clone();
+    assert!(normal.contains("M00 ") && normal.contains("M09 "), "a normal month folded a 35k conversation");
 
     gw.state("light");
     kwant.turn(&bot, "hi again").await;
@@ -338,6 +358,7 @@ async fn a_light_month_folds_sooner() {
     kwant.turn(&bot, "bye").await;
     let last = light.last().expect("a call");
     assert!(!last.contains("M00 "), "a light month sent the whole conversation");
+    assert!(last.contains("M09 "), "a light month folded away the newest message");
     assert!(last.contains("Light month"));
     assert!(estimate(last) <= 32_000 * 35 / 30, "a light call of ~{} tokens", estimate(last));
 }
@@ -367,4 +388,193 @@ async fn a_self_run_kwant_sends_its_conversation_as_before() {
     let calls = gw.calls();
     assert_eq!(calls.len(), 1, "a self-run kwant retried or refused");
     assert!(calls[0].contains("M00 ") && calls[0].contains("M18 "), "a self-run kwant folded its conversation");
+}
+
+// A bot with tools (Rigel's AI4 QA, follow-up 2): the API driver itself, on the hosted account,
+// with the `kwnt mcp-echo-server` tool server. Its `env` tool answers with one of the server's
+// environment variables, so a small call brings back a big result.
+
+const KWNT: &str = env!("CARGO_BIN_EXE_kwnt");
+/// How long each big result is: three of them are over the 90k budget, one is far under it.
+const BIG: usize = 110_000;
+/// The start of the sentence a call that failed after tools ran begins with (`FAILED_AFTER_TOOLS`).
+const FAILED_AFTER_TOOLS: &str = "⚠️ The model request failed after running tools: ";
+
+/// A reply asking for one `env` call per name, each its own tool_use block.
+fn read_vars(names: &[&str]) -> Value {
+    let mut content = vec![json!({"type": "text", "text": "Let me read those."})];
+    for name in names {
+        content.push(json!({"type": "tool_use", "id": format!("id_{name}"), "name": "mcp__echo__env", "input": {"name": name}}));
+    }
+    json!({"type": "message", "role": "assistant", "model": EVERYDAY, "content": content, "stop_reason": "tool_use",
+        "usage": {"input_tokens": 6, "output_tokens": 4}})
+}
+
+/// A reply asking for one tool call by `name` with `input`.
+fn tool_use(id: &str, name: &str, input: Value) -> Value {
+    json!({"type": "message", "role": "assistant", "model": EVERYDAY, "stop_reason": "tool_use",
+        "content": [{"type": "tool_use", "id": id, "name": name, "input": input}],
+        "usage": {"input_tokens": 6, "output_tokens": 4}})
+}
+
+/// The value of the echo server's variable `name`: `BIG` characters, all `name`'s first letter.
+fn big(name: &str) -> String {
+    name[..1].repeat(BIG)
+}
+
+fn tool_turn(prompt: &str, vars: &[&str]) -> kwnt::drivers::TurnInput {
+    use kwnt::db::models::{Kwant as Bot, McpServer};
+    let mut env = std::collections::BTreeMap::new();
+    for name in vars {
+        env.insert(name.to_string(), big(name));
+    }
+    let echo = McpServer {
+        id: "s1".into(),
+        name: "echo".into(),
+        transport: "stdio".into(),
+        command: Some(KWNT.into()),
+        args: vec!["mcp-echo-server".into()],
+        url: None,
+        env,
+        headers: Default::default(),
+        enabled: true,
+        timeout_secs: 30,
+        created_at: None,
+    };
+    let mcp = kwnt::mcp::McpTurnContext {
+        servers: vec![echo],
+        approver: Arc::new(kwnt::mcp::FixedApprover(true)),
+        config_dir: std::env::temp_dir(),
+        permission_url: None,
+        gateway: None,
+        max_tool_iterations: 8,
+        approvals: kwnt::mcp::Approvals::Ask,
+        records: Default::default(),
+        kwnt_only: false,
+        media: None,
+    };
+    kwnt::drivers::TurnInput {
+        linked_dirs: Vec::new(),
+        fresh_eyes: false,
+        expects: String::new(),
+        continuity: String::new(),
+        skills: String::new(),
+        person: Default::default(),
+        store: None,
+        browser_api_url: None,
+        thread_id: "t1".into(),
+        kwant: Bot {
+            prompt_mode: Default::default(),
+            space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
+            id: "k1".into(),
+            name: BOT.into(),
+            title: "Tester".into(),
+            persona_prompt: "p".into(),
+            soul: String::new(),
+            avatar_sprite: "s".into(),
+            driver_type: "api".into(),
+            preferred_model: EVERYDAY.into(),
+            temperature: 0.2,
+            max_tokens: 256,
+            level: 1,
+            turns_completed: 0,
+            created_at: None,
+        },
+        prompt: prompt.into(),
+        history: vec![],
+        model_override: None,
+        model: None,
+        effort_level: Some("low".into()),
+        team_context: None,
+        workspace_dir: None,
+        sandbox_id: None,
+        teammates: vec![],
+        mcp: Some(mcp),
+        no_tools: false,
+        read_only: false,
+        delivery: None,
+    }
+}
+
+/// Runs `input` on the hosted account's API driver against the stub gateway at `url`; its reply.
+async fn hosted_turn(url: &str, input: kwnt::drivers::TurnInput) -> String {
+    use kwnt::drivers::{ApiDriver, Driver};
+    let driver = ApiDriver::new(Some(KEY.into()), Some(format!("{url}/messages"))).hosted_ai(true);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let out = driver.stream_turn(input, tx).await.expect("the turn ran");
+    drain.await.unwrap();
+    out.text
+}
+
+/// One round of three big results (about 94k tokens) is over the 90k budget: before the next call
+/// each is shortened to its first 2,000 characters with a note, the call stays under the
+/// gateway's limit, and `kwnt_read_tool_result` still gives the full text back.
+#[tokio::test]
+async fn a_round_of_big_tool_results_is_shortened_and_can_be_read_back() {
+    let _one = SERIAL.lock().await;
+    let (url, gw) = gateway().await;
+    gw.script(vec![read_vars(&["ALPHA", "BRAVO", "CHARLIE"]), tool_use("id_read", "kwnt_read_tool_result", json!({"id": "id_BRAVO"}))]);
+
+    let text = hosted_turn(&url, tool_turn("Read the three files", &["ALPHA", "BRAVO", "CHARLIE"])).await;
+    assert_eq!(text, format!("Hello from {EVERYDAY}"));
+    let calls = gw.calls();
+    assert_eq!(calls.len(), 3, "tools, read back, answer");
+    for body in &calls {
+        assert!(estimate(body) <= GATEWAY_LIMIT, "a call of ~{} tokens reached the gateway", estimate(body));
+    }
+    let second = &calls[1];
+    for name in ["ALPHA", "BRAVO", "CHARLIE"] {
+        assert!(second.contains(&big(name)[..2_000]) && !second.contains(&big(name)[..2_001]), "{name} kept more than 2,000 chars");
+    }
+    assert_eq!(second.matches("trimmed to its first 2000 of 110000 chars").count(), 3, "three notes");
+    assert!(second.contains("kwnt_read_tool_result"), "the read-back tool is offered");
+    assert!(calls[2].contains(&big("BRAVO")), "the read back result is not the full text");
+}
+
+/// Results of earlier rounds are trimmed to a note first: by the fourth call three big results
+/// (about 94k tokens) are over the 80k budget, the two older ones go, and the newest reaches the
+/// model whole.
+#[tokio::test]
+async fn older_rounds_results_are_trimmed_before_the_next_call() {
+    let _one = SERIAL.lock().await;
+    let (url, gw) = gateway().await;
+    gw.script(vec![read_vars(&["ALPHA"]), read_vars(&["BRAVO"]), read_vars(&["CHARLIE"])]);
+
+    let text = hosted_turn(&url, tool_turn("Read them one by one", &["ALPHA", "BRAVO", "CHARLIE"])).await;
+    assert_eq!(text, format!("Hello from {EVERYDAY}"));
+    let calls = gw.calls();
+    assert_eq!(calls.len(), 4, "three rounds of tools, then the answer");
+    for body in &calls {
+        assert!(estimate(body) <= GATEWAY_LIMIT, "a call of ~{} tokens reached the gateway", estimate(body));
+    }
+    assert!(calls[2].contains(&big("ALPHA")) && calls[2].contains(&big("BRAVO")), "trimmed under the budget");
+    let last = &calls[3];
+    assert_eq!(last.matches("[Earlier result of mcp__echo__env (110000 chars)").count(), 2, "the two older results were not trimmed");
+    assert!(!last.contains(&big("ALPHA")) && !last.contains(&big("BRAVO")));
+    assert!(last.contains(&big("CHARLIE")), "the newest result was not sent whole");
+}
+
+/// The once-only guard on the tool rounds: a 413 `kwant_ai_too_long` is compacted and retried
+/// once a turn, so two refusals, even in different rounds, end the turn with the gateway's own
+/// sentence after the tools that ran, and nothing more is sent.
+#[tokio::test]
+async fn a_tool_turn_is_compacted_once_then_ends_with_the_gateways_sentence() {
+    let _one = SERIAL.lock().await;
+    let (url, gw) = gateway().await;
+    let echo = |id: &str| tool_use(id, "mcp__echo__echo", json!({"text": "hello"}));
+    // Round 1 calls a tool; round 2 is refused, compacted and retried, and calls a tool again;
+    // round 3 is refused once more
+    gw.script(vec![echo("id_1"), Value::Null, echo("id_2"), Value::Null]);
+
+    let text = hosted_turn(&url, tool_turn("Use the tool twice", &[])).await;
+    assert_eq!(text, format!("{FAILED_AFTER_TOOLS}{TOO_LONG}"));
+    assert_eq!(gw.calls().len(), 4, "a second refusal was retried, or the first one was not");
+
+    // One refusal: compacted, retried, answered
+    gw.forget();
+    gw.script(vec![echo("id_1"), Value::Null]);
+    let text = hosted_turn(&url, tool_turn("Use the tool once", &[])).await;
+    assert_eq!(text, format!("Hello from {EVERYDAY}"));
+    assert_eq!(gw.calls().len(), 3, "tool, refused, retried");
 }
