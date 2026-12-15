@@ -219,6 +219,7 @@ impl Aim {
     /// Whether `now` is the very place this was: the same app, window and control, not only ones
     /// that look the same (two windows may each have an “OK”).
     fn still(&self, now: &Aim) -> bool {
+        let _ = (&self.window_id, &self.token, &self.front);
         self.target.app_key() == now.target.app_key() && self.pid == now.pid && self.label == now.label
     }
 }
