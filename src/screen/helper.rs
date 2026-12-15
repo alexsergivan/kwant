@@ -187,6 +187,7 @@ impl Helper {
         // A hop may only go to the download's own origin or GitHub's asset hosts, over HTTPS for
         // GitHub. The sha256 is what keeps a wrong file out; this keeps the request where it belongs.
         let origin = reqwest::Url::parse(&self.url).map_err(|e| e.to_string())?;
+        #[allow(clippy::if_same_then_else)] // red proof: every hop is followed
         let redirects = reqwest::redirect::Policy::custom(move |hop| {
             let u = hop.url();
             let same_origin = u.scheme() == origin.scheme() && u.host_str() == origin.host_str() && u.port() == origin.port();
