@@ -182,7 +182,7 @@ export function AppearanceSettings({ legendClass, topClass = '' }: { legendClass
           bySystem={env.systemReducedTransparency}
           onFlip={() => set({ blur: !a.blur })}
         />
-        <Toggle id="kw-shine" label="Shine" hint="The moving holo on things you earned. Off keeps a quiet still foil." on={a.shine} onFlip={() => set({ shine: !a.shine })} />
+        <Toggle id="kw-shine" label="Shine" hint="Badges you earned catch the light as you move. Off keeps them still." on={a.shine} onFlip={() => set({ shine: !a.shine })} />
         <Toggle
           id="kw-more-detail"
           label="Show more detail"

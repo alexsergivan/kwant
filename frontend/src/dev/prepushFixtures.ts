@@ -15,7 +15,7 @@ const KEY_FINDING = {
 };
 const NIT = { id: 'r1', source: 'review', severity: 'low', title: 'The empty state copy says "No items" twice', file: 'frontend/src/components/InboxPage.tsx', line: 88, detail: null, state: 'open' };
 
-const optional = (key: string) => key === 'semgrep' || key === 'design';
+const optional = (key: string) => key === 'semgrep' || key === 'design' || key === 'structure';
 const pass = (key: string, text: string) => ({ key, state: 'pass', text, required: !optional(key) });
 const row = (key: string, state: string, text: string) => ({ key, state, text, required: !optional(key) });
 
@@ -27,6 +27,7 @@ const ALL_PASS = [
   pass('review', 'Nothing to fix, 1 note'),
   row('semgrep', 'not_installed', 'Not installed. Optional, never blocks a push.'),
   row('design', 'not_installed', 'No screen files in this push.'),
+  row('structure', 'not_installed', 'Not checked: this card is older than the structure check.'),
 ];
 
 const KEY_HIT = [row('secrets', 'hit', '1 possible secret in the diff'), ...ALL_PASS.slice(1)];
@@ -62,7 +63,7 @@ const base = {
 
 export const PP_CHECKING = {
   ...base, id: 'pp_check', status: 'checking', diffstat: null, card: null, updated_at: PP_T0,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'running', 'Checking…')),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'].map((k) => row(k, 'running', 'Checking…')),
 };
 
 export const PP_NO_CHANGE = {
@@ -172,7 +173,7 @@ export const PP_NEEDS_YOU_SECRETS = {
 const why = 'Didn\'t run: the checks took longer than 12 minutes';
 export const PP_FAILED = {
   ...base, id: 'pp_failed', status: 'failed', diffstat: null,
-  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'].map((k) => row(k, 'error', why)),
+  checks: ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'].map((k) => row(k, 'error', why)),
   blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }],
   card: { kind: 'prepush', error: 'the checks took longer than 12 minutes', blockers: [{ source: 'kwant', severity: 'high', title: "kwant couldn’t check this push: the checks took longer than 12 minutes", file: null, line: null }] },
 };
@@ -230,7 +231,7 @@ const DESIGN_TELLS = [
 ];
 export const PP_DESIGN = {
   ...base, id: 'pp_design', status: 'clear',
-  checks: [...ALL_PASS.slice(0, 6), row('design', 'hit', '2 AI-design tells to look at')],
+  checks: [...ALL_PASS.slice(0, 6), row('design', 'hit', '2 AI-design tells to look at'), ALL_PASS[7]],
   card: inner([NIT, ...DESIGN_TELLS], {
     security: {
       secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 },
@@ -239,7 +240,36 @@ export const PP_DESIGN = {
   }),
 };
 
-export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_DESIGN, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
+/**
+ * prepush-structure-check: a clear push that adds an import cycle between two files. The structure row found
+ * it, says it never blocks, and the card stays clear. Copy as structure.rs `RULES` and `findings` write it.
+ */
+const STRUCTURE_FINDINGS = [
+  {
+    id: 'st1', source: 'structure', severity: 'low', title: 'A new import cycle between files', file: 'frontend/src/inbox/store.ts', line: null,
+    detail: 'Imports: frontend/src/inbox/store.ts → frontend/src/inbox/filters.ts → frontend/src/inbox/store.ts. Move what both sides need into a new file that both import, or pass it in as a parameter. (Archify coupling/import-cycle)',
+    fix: 'Move what both sides need into a new file that both import, or pass it in as a parameter.',
+    names: ['frontend/src/inbox/store.ts', 'frontend/src/inbox/filters.ts'], state: 'open',
+  },
+];
+export const PP_STRUCTURE = {
+  ...base, id: 'pp_structure', status: 'clear',
+  checks: [...ALL_PASS.slice(0, 7), row('structure', 'hit', '1 new structure problem to look at')],
+  card: inner([NIT, ...STRUCTURE_FINDINGS], {
+    security: {
+      secrets: { state: 'pass', count: 0 }, packages: { state: 'pass', count: 0 },
+      semgrep: { state: 'not_run', count: 0, reason: "semgrep isn't installed on the server" }, design: { state: 'not_run', count: 0 }, structure: { state: 'hit', count: 1 },
+    },
+  }),
+};
+
+/** The structure check couldn't run (no node 22 here): dim, optional, the card still clears. */
+export const PP_STRUCTURE_NO_NODE = {
+  ...PP_CLEAR, id: 'pp_structure_off',
+  checks: [...ALL_PASS.slice(0, 7), row('structure', 'not_installed', 'Needs Node 22 or newer on the server. Optional, never blocks a push.')],
+};
+
+export const PP_ALL = { PP_CHECKING, PP_NO_CHANGE, PP_CLEAR, PP_DESIGN, PP_STRUCTURE, PP_BLOCKED, PP_NEEDS_YOU, PP_MANY, PP_FAILED, PP_REVIEW_ERROR, PP_FAILED_NEEDS_YOU, PP_OVERRIDDEN, PP_RETRIED };
 
 // Fresh-eyes labels (contract §3.2)
 export const FE_TICKET = { checked: true, saw: ['spec', 'diff'], spec_source: 'ticket', reviewer_kwant_id: 'k_iris' };
@@ -248,3 +278,66 @@ export const FE_PR = fe;
 export const FE_AUDIT_WRITTEN = { checked: true, saw: ['spec', 'result'], spec_source: 'written', reviewer_kwant_id: 'k_iris' };
 export const FE_SAW_CHAT = { checked: false, saw: ['brief', 'diff'], spec_source: 'brief', reviewer_kwant_id: 'k_iris' };
 export const FE_FAILED = { checked: false, saw: [], spec_source: 'none', reviewer_kwant_id: 'k_iris' };
+
+// ---------------------------------------------------------------------------------------------
+// review-runs-elsewhere (Oleks, Dec 7: "also this situation is very confusing!"). The fresh-eyes
+// reviewer's engine couldn't run; nothing in the bot's branch is wrong.
+
+/** The raw text the server put on the review row and its blocker before Part A (cut off, as on his screen). */
+export const RAW_REVIEW_ERROR =
+  "Builder's engine can't run a card turn with no tools, so it wasn't run (Execution failed: claude driver failed … grok CLI offered tools … so kwnt st";
+const REVIEW_ERROR_ROWS = [...ALL_PASS.slice(0, 4), row('review', 'error', `Didn't finish: ${RAW_REVIEW_ERROR}`), ...ALL_PASS.slice(5)];
+const reviewBlocker = { source: 'review', severity: 'high', title: `The fresh-eyes review didn't finish: ${RAW_REVIEW_ERROR}`, file: null, line: null };
+
+/** An old card (before Part A): BLOCKED with only the failed review holding it, try 1, the bot isn't asked. */
+export const PP_REVIEW_FAILED_OLD = {
+  ...base, id: 'pp_f6d31ab98b194e1da481dee7aef6b2ba', status: 'blocked', checks: REVIEW_ERROR_ROWS, blockers: [reviewBlocker],
+  card: inner([], { reviewer: { name: 'Builder', engine: 'grok', model: null }, error: RAW_REVIEW_ERROR, review_failed: true }),
+};
+
+/** After Part A: no reviewer here could run it. FAILED, the reviewers tried listed with short reasons. */
+export const PP_REVIEW_COULDNT_RUN = {
+  ...base, id: 'pp_review_none', status: 'failed', checks: REVIEW_ERROR_ROWS, blockers: [],
+  card: inner([], {
+    reviewer: { name: 'Builder', engine: 'grok', model: null },
+    error: RAW_REVIEW_ERROR,
+    review_failed: true,
+    review_reason: 'Nothing here could run the review with tools off. Sign in to Claude or Codex in Settings › This space › Apps & accounts, then run the checks again.',
+    review_tried: [
+      { name: 'Iris', engine: 'claude', ran: false, why: 'its engine was busy past the time limit' },
+      { name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" },
+    ],
+  }),
+};
+
+/** After Part A: Builder couldn't, Iris reviewed it instead. Clear. */
+export const PP_REVIEW_ELSEWHERE = {
+  ...base, id: 'pp_review_else', status: 'clear', checks: ALL_PASS,
+  card: inner([NIT], {
+    review_tried: [
+      { name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" },
+      { name: 'Iris', engine: 'claude', ran: true, why: null },
+    ],
+  }),
+};
+
+/** no-tools-unblocks: Builder's own engine couldn't turn tools off, so its review ran on Codex. Clear, one quiet line. */
+export const PP_REVIEW_RAN_ON = {
+  ...base, id: 'pp_review_ran_on', status: 'clear', checks: ALL_PASS,
+  card: inner([NIT], {
+    review_tried: [{ name: 'Builder', engine: 'grok', ran: true, why: null }],
+    review_ran_on: { engine: 'Codex', held: false, line: "Builder's review ran on Codex (its own engine can't turn tools off)." },
+  }),
+};
+
+/** While checking: Builder couldn't, kwant is trying Iris. Calm. */
+export const PP_REVIEW_TRYING = {
+  ...PP_CHECKING, id: 'pp_review_trying',
+  card: { kind: 'prepush', reviewer, review_tried: [{ name: 'Builder', engine: 'grok', ran: false, why: "its engine can't review with tools off" }] },
+};
+
+/** The same old card after the person's "Run the checks again" (retried, the bot hasn't pushed yet). */
+export const PP_REVIEW_FAILED_RETRIED = {
+  ...PP_REVIEW_FAILED_OLD, id: 'pp_review_retried', status: 'retried', updated_at: PP_T0 + 4 * min,
+  grant: { kind: 'retry', at: PP_T0 + 4 * min, expires_at: PP_T0 + 124 * min, used_at: null, card_id: 'pp_review_retried', next_card_id: null },
+};

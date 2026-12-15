@@ -138,8 +138,8 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text]);
 
-  if (desk.gone || !guest.code || !guest.guestId) {
-    const words = desk.gone === 'left' ? `${name} has left this desk, so a reply can’t reach them.` : desk.gone === 'ended' ? 'This desk has ended, so a reply can’t reach the guest.' : `Replies open once ${name}’s message is here.`;
+  if (desk.gone) {
+    const words = desk.gone === 'left' ? `${name} has left this desk, so a reply can’t reach them.` : 'This desk has ended, so a reply can’t reach the guest.';
     return (
       <p className="max-w-4xl mx-auto flex items-center gap-2 px-3 py-3 rounded-2xl border border-hairline bg-surface-raised text-ui text-zinc-400" data-desk-composer="closed" role="status">
         <CircleSlash size={14} aria-hidden="true" className="shrink-0" />
@@ -148,7 +148,10 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
     );
   }
 
-  const canSend = !!text.trim() && !desk.sending;
+  // The thread's messages (which carry the guest's code) are still loading: the same box, disabled and quiet,
+  // so it goes live in place with no jump and no note that reads like a fault (Rigel's #1377 QA, Finding 1).
+  const loading = !guest.code || !guest.guestId;
+  const canSend = !loading && !!text.trim() && !desk.sending;
   const submit = async () => {
     if (!canSend) return;
     onSend?.();
@@ -159,7 +162,7 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
   };
 
   return (
-    <div className="max-w-4xl mx-auto" data-desk-composer="open">
+    <div className="max-w-4xl mx-auto" data-desk-composer={loading ? 'loading' : 'open'} aria-busy={loading || undefined}>
       <p className="mb-1.5 px-1 text-meta text-zinc-400" id="kw-desk-reply-note" data-desk-note="">
         {deskReplyNote(name, bot)}
       </p>
@@ -169,12 +172,13 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
           e.preventDefault();
           void submit();
         }}
-        className="flex items-end gap-1.5 border rounded-2xl p-2 bg-surface-raised shadow-raised border-hairline-strong focus-within:border-sky-400/50 transition-colors"
+        className={`flex items-end gap-1.5 border rounded-2xl p-2 bg-surface-raised shadow-raised border-hairline-strong focus-within:border-sky-400/50 transition-colors${loading ? ' opacity-70' : ''}`}
       >
         <textarea
           ref={ref}
           data-desk-reply=""
           rows={1}
+          disabled={loading}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -187,7 +191,7 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
           aria-label={`Reply to ${name}`}
           aria-describedby={desk.error ? 'kw-desk-reply-note kw-desk-reply-error' : 'kw-desk-reply-note'}
           aria-invalid={desk.error ? true : undefined}
-          className={`flex-1 min-w-0 resize-none bg-transparent px-2.5 py-2 ${phone ? 'text-body' : 'text-ui'} leading-6 text-zinc-100 placeholder:text-zinc-400 focus:outline-none`}
+          className={`flex-1 min-w-0 resize-none bg-transparent px-2.5 py-2 ${phone ? 'text-body' : 'text-ui'} leading-6 text-zinc-100 placeholder:text-zinc-400 focus:outline-none disabled:cursor-not-allowed`}
         />
         <button
           type="submit"

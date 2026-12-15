@@ -30,8 +30,6 @@ pub const MAX_PEOPLE: usize = 30;
 pub const MAX_COSTS: usize = 500;
 /// The most payments marked paid at once (they only ever match a settle-up line).
 pub const MAX_PAYMENTS: usize = 1000;
-/// The biggest single cost: 1,000,000.00 (or 100,000,000 in a 0-digit currency).
-pub const MAX_MINOR: i64 = 100_000_000;
 pub const TITLE_MAX: usize = 80;
 pub const WHAT_MAX: usize = 60;
 pub const CLIENT_ID_MAX: usize = 40;
@@ -42,25 +40,6 @@ pub const IDLE_DAYS: i64 = 60;
 /// Notices kept in all (oldest go first), and how many of a viewer's own the view shows.
 const NOTICES_KEPT: usize = 200;
 const NOTICES_SHOWN: usize = 10;
-pub const DEFAULT_CURRENCY: &str = "EUR";
-
-/// `(code, symbol, minor digits, symbol after the number)`, as `settle.py` `CURRENCIES`.
-pub const CURRENCIES: [(&str, &str, u32, bool); 14] = [
-    ("EUR", "€", 2, false),
-    ("USD", "$", 2, false),
-    ("GBP", "£", 2, false),
-    ("CHF", "CHF ", 2, false),
-    ("PLN", " zł", 2, true),
-    ("UAH", "₴", 2, false),
-    ("CZK", " Kč", 2, true),
-    ("SEK", " kr", 2, true),
-    ("NOK", " kr", 2, true),
-    ("DKK", " kr", 2, true),
-    ("HUF", " Ft", 0, true),
-    ("JPY", "¥", 0, false),
-    ("CAD", "CA$", 2, false),
-    ("AUD", "A$", 2, false),
-];
 
 pub const GUEST_ACTIONS: &[&str] = &["add_cost", "edit_cost", "delete_cost", "mark_paid", "undo_paid"];
 pub const HOST_ACTIONS: &[&str] =
@@ -68,225 +47,14 @@ pub const HOST_ACTIONS: &[&str] =
 
 // ---- Money (pure: the settle.py rules) ----
 //
-// `parse_amount`, `shares`, `balances` and `settle` are plain functions over member indexes and
-// integer minor units: no kit state, ctx, Pocket, Rng or serde views (the toolkit.rs pattern of
-// `count_ranked`/`draw_loop`). The kit below only wraps them, so roadmap pa12-money can
-// `pub use crate::pocket::split::{parse_amount, shares, settle}` from toolkit.rs unchanged.
+// pa12-money: `Currency`, `parse_amount`, `fmt`, `shares`, `balances` and `settle` (and the
+// currency table) moved unchanged to [`super::toolkit`], so the made kit's `split_add`/`settle`
+// use the same maths. Re-exported here, so `split::settle` and every caller stay as they were.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Currency {
-    pub code: &'static str,
-    pub symbol: &'static str,
-    pub minor: u32,
-    pub after: bool,
-}
-
-impl Currency {
-    pub fn of(code: &str) -> Option<Currency> {
-        CURRENCIES.iter().find(|c| c.0 == code).map(|&(code, symbol, minor, after)| Currency { code, symbol, minor, after })
-    }
-
-    fn json(&self) -> Value {
-        json!({ "code": self.code, "symbol": self.symbol, "minor": self.minor, "after": self.after })
-    }
-}
+pub use super::toolkit::{balances, fmt, parse_amount, settle, shares, Balance, Currency, MathCost, MathPayment, CURRENCIES, DEFAULT_CURRENCY, MAX_MINOR};
 
 fn currency_or_default(code: &str) -> Currency {
     Currency::of(code).or_else(|| Currency::of(DEFAULT_CURRENCY)).expect("EUR is in the table")
-}
-
-/// `"12,5"` → 1250. `Err` is the stable code the page shows its own words for.
-pub fn parse_amount(raw: &str, cur: Currency) -> Result<i64, &'static str> {
-    let s = strip_marks(raw);
-    if s.is_empty() {
-        return Err("amount_empty");
-    }
-    if s.contains('.') && s.contains(',') {
-        return Err("amount_bad");
-    }
-    let digits = |t: &str, lo: usize, hi: usize| (lo..=hi).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
-    let cents: i64 = if cur.minor == 0 {
-        if !digits(&s, 1, 9) {
-            return Err("amount_bad");
-        }
-        s.parse().map_err(|_| "amount_bad")?
-    } else {
-        let (whole, frac) = match s.find(['.', ',']) {
-            Some(i) => (&s[..i], Some(&s[i + 1..])),
-            None => (s.as_str(), None),
-        };
-        if !digits(whole, 1, 7) || frac.is_some_and(|f| !digits(f, 1, 2)) {
-            return Err("amount_bad");
-        }
-        let scale = 10i64.pow(cur.minor);
-        let mut frac_cents = 0i64;
-        if let Some(f) = frac {
-            let padded = format!("{f:0<width$}", width = cur.minor as usize);
-            frac_cents = padded.parse().map_err(|_| "amount_bad")?;
-        }
-        whole.parse::<i64>().map_err(|_| "amount_bad")? * scale + frac_cents
-    };
-    if cents == 0 {
-        return Err("amount_zero");
-    }
-    if cents > MAX_MINOR {
-        return Err("amount_too_big");
-    }
-    Ok(cents)
-}
-
-/// `settle.py`'s `re.sub(r'[\s€$£¥₴]|CHF|zł|Kč|kr|Ft|CA|A(?=\$)', '', raw)`, left to right.
-fn strip_marks(raw: &str) -> String {
-    let mut out = String::new();
-    let mut rest = raw;
-    while let Some(c) = rest.chars().next() {
-        if c.is_whitespace() || "€$£¥₴".contains(c) {
-            rest = &rest[c.len_utf8()..];
-            continue;
-        }
-        if let Some(word) = ["CHF", "zł", "Kč", "kr", "Ft", "CA"].iter().find(|w| rest.starts_with(**w)) {
-            rest = &rest[word.len()..];
-            continue;
-        }
-        if rest.starts_with("A$") {
-            rest = &rest[1..];
-            continue;
-        }
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    out
-}
-
-/// `4210` → `€42.10`, `123456` PLN → `1,234.56 zł`, `1500` JPY → `¥1,500`; a minus is U+2212.
-pub fn fmt(cents: i64, cur: Currency) -> String {
-    let c = cents.unsigned_abs();
-    let scale = 10u64.pow(cur.minor);
-    let whole = (c / scale).to_string();
-    let mut grouped = String::new();
-    for (i, ch) in whole.chars().enumerate() {
-        if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
-    if cur.minor > 0 {
-        grouped.push_str(&format!(".{:0width$}", c % scale, width = cur.minor as usize));
-    }
-    let n = if cur.after { format!("{grouped}{}", cur.symbol) } else { format!("{}{grouped}", cur.symbol) };
-    if cents < 0 {
-        format!("\u{2212}{n}")
-    } else {
-        n
-    }
-}
-
-/// Equal shares of `cents` among `split` (member indexes, any order, repeats ignored), in list
-/// order. The leftover cents go to the payer when the payer is in the split; otherwise one each to
-/// the first people in the split, in list order.
-pub fn shares(cents: i64, paid_by: usize, split: &[usize]) -> Vec<(usize, i64)> {
-    let mut people: Vec<usize> = split.to_vec();
-    people.sort_unstable();
-    people.dedup();
-    if people.is_empty() {
-        return Vec::new();
-    }
-    let n = people.len() as i64;
-    let (base, rem) = (cents.div_euclid(n), cents.rem_euclid(n));
-    let mut out: Vec<(usize, i64)> = people.iter().map(|&m| (m, base)).collect();
-    if rem > 0 {
-        if let Some(p) = out.iter_mut().find(|(m, _)| *m == paid_by) {
-            p.1 += rem;
-        } else {
-            for p in out.iter_mut().take(rem as usize) {
-                p.1 += 1;
-            }
-        }
-    }
-    out
-}
-
-/// One member's money: `net > 0` gets money back, `net < 0` owes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Balance {
-    pub paid: i64,
-    pub share: i64,
-    pub sent: i64,
-    pub received: i64,
-    pub net: i64,
-}
-
-/// A cost or payment as the maths sees it: member indexes only.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MathCost {
-    pub cents: i64,
-    pub paid_by: usize,
-    pub split: Vec<usize>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MathPayment {
-    pub from: usize,
-    pub to: usize,
-    pub cents: i64,
-}
-
-/// Each of `n` members' balance; the nets always sum to 0.
-pub fn balances(n: usize, costs: &[MathCost], payments: &[MathPayment]) -> Vec<Balance> {
-    let mut b = vec![Balance::default(); n];
-    for c in costs {
-        let parts = shares(c.cents, c.paid_by, &c.split);
-        if parts.is_empty() || c.paid_by >= n || parts.iter().any(|(m, _)| *m >= n) {
-            continue;
-        }
-        b[c.paid_by].paid += c.cents;
-        for (m, s) in parts {
-            b[m].share += s;
-        }
-    }
-    for p in payments {
-        if p.from < n && p.to < n {
-            b[p.from].sent += p.cents;
-            b[p.to].received += p.cents;
-        }
-    }
-    for x in &mut b {
-        x.net = x.paid - x.share + x.sent - x.received;
-    }
-    debug_assert_eq!(b.iter().map(|x| x.net).sum::<i64>(), 0, "nets sum to 0");
-    b
-}
-
-/// Who pays whom, as `(payer, receiver, cents)` member indexes:
-/// 1. a debtor and a creditor with the exact same amount pair up first (debtors in list order,
-///    each with the first such creditor in list order);
-/// 2. then the biggest debtor pays the biggest creditor, again and again (ties: list order).
-///
-/// Sorted by payer, then receiver. At most (people with a balance − 1) payments.
-pub fn settle(nets: &[i64]) -> Vec<(usize, usize, i64)> {
-    let mut owe: Vec<i64> = nets.iter().map(|&x| if x < 0 { -x } else { 0 }).collect();
-    let mut get: Vec<i64> = nets.iter().map(|&x| if x > 0 { x } else { 0 }).collect();
-    let mut out = Vec::new();
-    for (d, o) in owe.iter_mut().enumerate() {
-        if *o == 0 {
-            continue;
-        }
-        if let Some(c) = get.iter().position(|&g| g > 0 && g == *o) {
-            out.push((d, c, *o));
-            get[c] = 0;
-            *o = 0;
-        }
-    }
-    // The biggest amount, the earliest member on a tie
-    let biggest = |v: &[i64]| v.iter().enumerate().filter(|(_, x)| **x > 0).max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(&a.0))).map(|(i, _)| i);
-    while let (Some(d), Some(c)) = (biggest(&owe), biggest(&get)) {
-        let x = owe[d].min(get[c]);
-        out.push((d, c, x));
-        owe[d] -= x;
-        get[c] -= x;
-    }
-    out.sort_by_key(|&(d, c, _)| (d, c));
-    out
 }
 
 // ---- Kit state ----
@@ -357,6 +125,8 @@ struct St {
     host_seat: Option<String>,
     members: Vec<Member>,
     costs: Vec<Cost>,
+    /// (client_id, added_by) of deleted costs, newest last and at most [`MAX_COSTS`], so a late resend can't bring one back.
+    deleted_client_ids: Vec<(String, String)>,
     payments: Vec<Payment>,
     locked_at: Option<DateTime<Utc>>,
     last_change: Option<DateTime<Utc>>,
@@ -813,9 +583,11 @@ impl St {
             Some(_) => return Err(bad(format!("client_id is 1 to {CLIENT_ID_MAX} characters."))),
         };
         let tag = actor.tag();
-        // The same cost sent again (the page resends after the computer slept): already there
-        if client_id.is_some() && self.costs.iter().any(|c| c.client_id == client_id && c.added_by == tag) {
-            return Ok(());
+        // The same cost sent again (the page resends after the computer slept): already there, or deleted since
+        if let Some(cid) = &client_id {
+            if self.costs.iter().any(|c| c.client_id == client_id && c.added_by == tag) || self.deleted_client_ids.iter().any(|(d, by)| d == cid && *by == tag) {
+                return Ok(());
+            }
         }
         if self.costs.len() >= MAX_COSTS {
             return Err(coded(409, "too_many_costs", format!("This trip has {MAX_COSTS} costs, the most it can hold.")));
@@ -867,6 +639,12 @@ impl St {
     fn delete_cost(&mut self, body: &Value, actor: &Actor, now: DateTime<Utc>) -> Result<(), KitError> {
         let i = self.cost_for_change(body, actor)?;
         let c = self.costs.remove(i);
+        if let Some(cid) = &c.client_id {
+            if self.deleted_client_ids.len() >= MAX_COSTS {
+                self.deleted_client_ids.remove(0);
+            }
+            self.deleted_client_ids.push((cid.clone(), c.added_by.clone()));
+        }
         let who = self.name_of(&actor.tag());
         let text = format!("{who} deleted \"{}\"", c.what);
         for m in c.split.iter().filter(|m| actor.me.as_deref() != Some(m.as_str())) {
@@ -1558,6 +1336,44 @@ mod tests {
         assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", body), Ok(()));
         let c = load(&state).costs.last().cloned().unwrap();
         assert_eq!((c.cents, c.split.clone(), c.added_by.as_str(), c.rev), (450, vec!["m2".to_string(), "m3".to_string()], "m2", 1));
+    }
+
+    #[test]
+    fn a_deleted_cost_stays_deleted_when_its_add_is_sent_again() {
+        let (spec, mut state, ps) = joined();
+        let ana = guest("p2");
+        let add = |cid: &str| json!({"client_id": cid, "what": "Tram 28", "amount": "31.80", "paid_by": "m2", "split": ["m2", "m3", "m4"]});
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a1")), Ok(()));
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "delete_cost", json!({"id": "c1"})), Ok(()));
+        // Ana's phone was offline and sends its queued add again: nothing comes back
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a1")), Ok(()), "the deleted cost's client_id again");
+        assert_eq!(load(&state).costs.len(), 0);
+        // A new client_id after the delete is a new cost
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a2")), Ok(()));
+        assert_eq!(load(&state).costs.len(), 1);
+        // Another guest's same client_id is still their own cost
+        assert_eq!(act(&spec, &ps, &mut state, &guest("p3"), "add_cost", add("a1")), Ok(()));
+        assert_eq!(load(&state).costs.len(), 2);
+        // The host deleting Ana's cost counts too: her resend doesn't bring it back
+        assert_eq!(act(&spec, &ps, &mut state, &Viewer::Host, "delete_cost", json!({"id": "c2"})), Ok(()));
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a2")), Ok(()));
+        assert_eq!(load(&state).costs.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c3"]);
+        // Deleted client_ids stay on the server: no view shows them
+        for who in [&Viewer::Host, &ana] {
+            let v = view(&spec, &ps, &state, who).to_string();
+            assert!(!v.contains("deleted_client_ids") && !v.contains("\"a1\"") && !v.contains("\"a2\""), "{v}");
+        }
+        // At most MAX_COSTS are kept, oldest dropped first: after MAX_COSTS more deletes, a2 can be added again
+        for i in 0..MAX_COSTS {
+            assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add(&format!("d{i}"))), Ok(()));
+            let id = load(&state).costs.iter().find(|c| c.client_id.as_deref() == Some(format!("d{i}").as_str())).map(|c| c.id.clone()).unwrap();
+            assert_eq!(act(&spec, &ps, &mut state, &ana, "delete_cost", json!({"id": id})), Ok(()));
+        }
+        let before = load(&state).costs.len();
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add(&format!("d{}", MAX_COSTS - 1))), Ok(()));
+        assert_eq!(load(&state).costs.len(), before, "the newest deleted client_id is still kept");
+        assert_eq!(act(&spec, &ps, &mut state, &ana, "add_cost", add("a2")), Ok(()));
+        assert_eq!(load(&state).costs.len(), before + 1, "the oldest one was dropped");
     }
 
     #[test]

@@ -89,8 +89,10 @@ async fn claude(state: &AppState, p: &LlmProfile) -> Result<UsageReading, CheckE
         CheckError::Failed("couldn't make a scratch folder for the check".into())
     })?;
     let input = TurnInput {
+        linked_dirs: Vec::new(),
         thread_id: format!("usage-check-{}", uuid::Uuid::new_v4().simple()),
         kwant: Kwant {
+            prompt_mode: Default::default(),
             space_id: p.space_id.clone(),
             id: "usage-check".into(),
             name: "UsageCheck".into(),

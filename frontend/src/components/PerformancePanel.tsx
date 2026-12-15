@@ -259,14 +259,14 @@ export const PerformancePanel: React.FC<{
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="Group by" className="inline-flex rounded-lg border border-zinc-800 p-0.5">
+        <div role="group" aria-label="Group by" className="kw-seg inline-flex">
           {(['bot', 'model'] as const).map((v) => (
             <button
               key={v}
               type="button"
               aria-pressed={by === v}
               onClick={() => setBy(v)}
-              className={`min-h-[40px] sm:min-h-[28px] px-3 rounded-md text-meta font-medium ${focusRing} ${by === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+              className={`kw-raise min-h-[44px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${by === v ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
             >
               {v === 'bot' ? 'By bot' : 'By model'}
             </button>

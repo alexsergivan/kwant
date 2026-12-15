@@ -17,6 +17,7 @@
 
 use super::kits::{Kit, KitCtx, KitError, KitRules, Retention, Viewer};
 use super::words;
+use crate::server::smart_results::validate::has_html;
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -247,7 +248,9 @@ fn has_control(s: &str) -> bool {
     s.chars().any(|c| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
 }
 
-/// An optional text field of a spec: a string of at most `max` characters, no control characters.
+/// An optional text field of a spec: a string of at most `max` characters, no control characters
+/// and nothing that looks like HTML (`has_html`, the same check the queue's chat card runs, so a
+/// queue is never made whose card would be refused; `<3`, `<5 min` and `&` pass).
 fn check_spec_text(spec: &Value, key: &str, max: usize, required: bool) -> Result<(), String> {
     match spec.get(key) {
         None | Some(Value::Null) if !required => Ok(()),
@@ -261,6 +264,9 @@ fn check_spec_text(spec: &Value, key: &str, max: usize, required: bool) -> Resul
             }
             if has_control(s) {
                 return Err(format!("{key} can't have control characters."));
+            }
+            if has_html(s) {
+                return Err(format!("{key} can't look like HTML."));
             }
             Ok(())
         }

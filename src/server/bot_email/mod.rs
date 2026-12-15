@@ -11,6 +11,7 @@
 //! - Every safety rule lives in `crate::mail`; a provider only moves raw mail.
 
 pub mod routes;
+pub mod routine_mail;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -874,7 +875,13 @@ pub async fn tick(state: &AppState) {
                 .await
                 .unwrap_or_default(),
         );
-        if !sending && open.is_empty() {
+        // cb2b: the shared bot mailbox's mail also starts the space's mail routines
+        let routines = if cfg.mailbox == Mailbox::Bots {
+            routine_mail::routines_for(state, space).await
+        } else {
+            Vec::new()
+        };
+        if !sending && open.is_empty() && routines.is_empty() {
             continue;
         }
         let Ok(r) = ready(state, space).await else {
@@ -895,7 +902,7 @@ pub async fn tick(state: &AppState) {
                     .unwrap_or_default(),
             );
         }
-        read_replies(state, &r, &open).await;
+        read_mail(state, &r, &open, &routines).await;
     }
 }
 
@@ -1087,8 +1094,11 @@ async fn reply_to(
     }
 }
 
-async fn read_replies(state: &AppState, r: &Ready, open: &[MailTag]) {
-    if open.is_empty() {
+/// One poll of the mailbox: answers to open asks (and the setup's test) first, then, with mail
+/// routines (cb2b), the mail no ask claimed goes to [`routine_mail::start_from`]. Without mail
+/// routines it reads exactly what it read before.
+async fn read_mail(state: &AppState, r: &Ready, open: &[MailTag], routines: &[crate::db::continuity::RoutineRow]) {
+    if open.is_empty() && routines.is_empty() {
         return;
     }
     let asks: Vec<AskRef> = open
@@ -1098,14 +1108,15 @@ async fn read_replies(state: &AppState, r: &Ready, open: &[MailTag]) {
             message_id: t.message_id.clone().unwrap_or_default(),
         })
         .collect();
+    let now = crate::clock::now();
     let since = open
         .iter()
         .map(|t| t.created_at)
+        .chain(routine_mail::window(routines, now))
         .min()
-        .unwrap_or_else(crate::clock::now);
-    let addresses = r
-        .provider
-        .tagged()
+        .unwrap_or(now);
+    // A routine's mail comes to the mailbox's own address, not an ask's: read all of it then
+    let addresses = (r.provider.tagged() && routines.is_empty())
         .then(|| open.iter().map(|t| t.address.clone()).collect::<Vec<_>>());
     let skip = state.db.bot_email_seen(&r.space).await.unwrap_or_default();
     let list = match inbox::poll(r.provider.as_ref(), addresses, since, &skip).await {
@@ -1116,9 +1127,14 @@ async fn read_replies(state: &AppState, r: &Ready, open: &[MailTag]) {
         Err(e) => return health(state, &r.space, Err(&e)).await,
     };
     let own = r.provider.own_addresses();
+    let mut rest = Vec::new();
     for m in list {
         match inbox::answer_for(&m, &asks, &r.cfg.send_to, &own) {
-            AnswerOutcome::NotOurs => {}
+            AnswerOutcome::NotOurs => {
+                if !routines.is_empty() {
+                    rest.push(m);
+                }
+            }
             AnswerOutcome::Refused {
                 index,
                 from,
@@ -1204,6 +1220,7 @@ async fn read_replies(state: &AppState, r: &Ready, open: &[MailTag]) {
             }
         }
     }
+    routine_mail::start_from(state, r, routines, rest).await;
 }
 
 async fn set_reply_check(state: &AppState, space: &str, value: Value) {

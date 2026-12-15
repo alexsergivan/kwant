@@ -12,15 +12,46 @@ import { CodeBlock } from './CodeBlock';
 import { DiagramBlock } from './DiagramBlock';
 import { useMath } from '../richReply';
 import { ScrollTable } from './ScrollTable';
+import { GuessChip } from './ContinuedPart';
+import { splitGuess } from '../workingGroup';
+import { PlainText } from './PlainText';
 
 /** react-markdown drops unknown schemes; a space document's address is kept for its quote chip. */
 const urlTransform = (url: string) => (url.startsWith(DOC_SCHEME) ? url : defaultUrlTransform(url));
 
-// Formats mentions inside string text nodes
+// one-ask-one-reply F3 (#1809): a "[check]" mark becomes a "Guess · check this" chip; the words it marks (since the
+// last stop or comma) are wrapped so the chip can select them. Mentions are formatted inside each piece as before.
 const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
-  if (typeof content !== 'string') {
-    return content;
-  }
+  if (typeof content !== 'string') return content;
+  const parts = splitGuess(content);
+  if (parts.length === 1) return formatMentions(content);
+  return parts.map((part, i) => {
+    if (part === null) {
+      // The stop or comma right after the chip stays on its line ("check this," never wraps to ", and").
+      const next = parts[i + 1];
+      const glue = typeof next === 'string' ? (next.match(/^[.,;:!?)\]”’"']+/)?.[0] ?? '') : '';
+      if (!glue) return <GuessChip key={i} />;
+      parts[i + 1] = (next as string).slice(glue.length);
+      return (
+        <span key={i} className="whitespace-nowrap">
+          <GuessChip />
+          {glue}
+        </span>
+      );
+    }
+    if (parts[i + 1] !== null) return <React.Fragment key={i}>{formatMentions(part)}</React.Fragment>;
+    const cut = Math.max(0, ...[...part.matchAll(/[.!?;:,]\s+/g)].map((m) => (m.index ?? 0) + m[0].length));
+    return (
+      <React.Fragment key={i}>
+        {cut > 0 && formatMentions(part.slice(0, cut))}
+        <span data-guess="">{formatMentions(part.slice(cut))}</span>
+      </React.Fragment>
+    );
+  });
+};
+
+// Formats mentions inside string text nodes
+const formatMentions = (content: string): React.ReactNode => {
   const parts = content.split(/(@[a-zA-Z0-9_-]+)/g);
   if (parts.length === 1) {
     return content;
@@ -49,6 +80,9 @@ interface MarkdownRendererProps {
   /** The message's `results` (Smart Results). Only for a final bot reply. */
   results?: unknown;
   messageId?: string;
+  /** #1811: what a person typed. Only code fences, `code`, links and @mentions; the rest stays as typed. No
+   *  diagrams, math or Smart Results. */
+  plain?: boolean;
 }
 
 // Smart Results: hand the reply's own rendered cells or items to the block, which checks them against
@@ -63,6 +97,12 @@ const hasClass = (n: HastNode | undefined, c: string) => {
   return Array.isArray(cls) ? cls.includes(c) : cls === c;
 };
 const isTaskItem = (n: HastNode | undefined) => hasClass(n, 'task-list-item');
+
+// #1811: each paragraph, item, heading and cell takes its direction from its own words (unicode-bidi: plaintext,
+// what dir="auto" does per block; text-align start follows it), so an Arabic or Hebrew line in an English reply
+// reads right to left and aligns right. Not dir="auto" on the whole reply: a reply opening in Arabic would flip its
+// English paragraphs and its table's column order. Code blocks stay left to right (CodeBlock).
+const BIDI = '[&_:is(p,li,h1,h2,h3,h4,th,td,blockquote)]:[unicode-bidi:plaintext]';
 
 const checkClass = 'mt-[5px] h-3.5 w-3.5 shrink-0 rounded-sm accent-sky-500';
 
@@ -157,7 +197,13 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   cursor = isStreaming,
   results,
   messageId,
+  plain = false,
 }: MarkdownRendererProps) {
+  if (plain) return <PlainText content={content} className={className} />;
+  return <RichMarkdown content={content} className={className} isStreaming={isStreaming} cursor={cursor} results={results} messageId={messageId} />;
+});
+
+function RichMarkdown({ content, className = '', isStreaming = false, cursor = isStreaming, results, messageId }: MarkdownRendererProps) {
   // Never while streaming: the block appears when the final message arrives.
   const smart = !isStreaming && !!messageId && resultBlocks(results).length > 0;
   const slot = smart ? blockAt(results, { kind: 'slot' }) : null;
@@ -184,7 +230,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
 
   return (
     <ReplyText.Provider value={content}>
-    <div className={`markdown-content text-ui leading-relaxed text-zinc-200 ${className}`}>
+    <div className={`markdown-content ${BIDI} text-ui leading-relaxed text-zinc-200 ${className}`}>
       <ReactMarkdown
         remarkPlugins={math ? [remarkGfm, ...math.remark] : [remarkGfm]}
         urlTransform={urlTransform}
@@ -235,7 +281,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
           table: ({ node, children }) => {
             const plain = (
               <ScrollTable>
-                <table className="w-full text-left border-collapse text-meta font-sans">
+                <table className="w-full text-start border-collapse text-meta font-sans">
                   {children}
                 </table>
               </ScrollTable>
@@ -261,12 +307,12 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
             </tr>
           ),
           th: ({ children }) => (
-            <th className="px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap">
+            <th className="min-w-[120px] sm:min-w-0 text-start px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap">
               {React.Children.map(children, formatTextMentions)}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top">
+            <td className="min-w-[120px] sm:min-w-0 text-start px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top">
               {React.Children.map(children, formatTextMentions)}
             </td>
           ),
@@ -350,7 +396,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
 
           // Quotes & Dividers
           blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-sky-500/70 pl-3.5 my-3 text-zinc-400 italic bg-sky-950/15 py-1.5 rounded-r-lg">
+            <blockquote className="border-s-2 border-sky-500/70 ps-3.5 my-3 text-zinc-400 italic bg-sky-950/15 py-1.5 rounded-e-lg">
               {children}
             </blockquote>
           ),
@@ -387,4 +433,4 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
     </div>
     </ReplyText.Provider>
   );
-});
+}

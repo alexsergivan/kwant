@@ -314,14 +314,63 @@ async fn a_late_answer_in_a_delegation_reaches_the_lead() {
     assert_eq!(v["resumed"], "new_turn");
 
     // The specialist continues in the thread, the result comes back, and the lead gets it
-    wait_for("the lead's turn with the late result", || async { !invocations_with("got the person's answer").is_empty() }).await;
-    let lead = invocations_with("got the person's answer").pop().unwrap();
+    wait_for("the lead's turn with the late result", || async { !invocations_with("got the person's reply").is_empty() }).await;
+    let lead = invocations_with("got the person's reply").pop().unwrap();
     assert!(lead.contains("“Region pick”") && lead.contains("answer afteranswer"), "{lead}");
     let origin = messages(&env, &env.a).await;
     let late = origin.iter().find(|m| m.text == "answer afteranswer").expect("the late result in the origin chat");
     let meta: Value = serde_json::from_str(late.meta.as_deref().unwrap()).unwrap();
     assert_eq!((meta["kind"].as_str(), meta["late"].as_bool()), (Some("delegation_result"), Some(true)));
-    assert_eq!(invocations_with("got the person's answer").len(), 1, "the lead is resumed once");
+    assert_eq!(invocations_with("got the person's reply").len(), 1, "the lead is resumed once");
+}
+
+/// late-answer-error-fails: the specialist's turn after a late answer ends in a provider error (a
+/// 400 its engine flags as an error, #1480). The origin chat gets "Couldn't finish … after your
+/// reply: …", never the raw error as the specialist's result, and the delegation's thread shows
+/// the error as a failed turn, as a hand-off's first turn does.
+#[tokio::test]
+async fn a_late_answer_whose_turn_ends_in_a_provider_error_says_it_failed() {
+    let env = setup().await;
+    env.state.questions.set_wait(Duration::from_millis(300));
+    let task = format!("Pick a region. {} REPLYTAG:askedfail", ask_marker("Which region for the failing job?", &["eu", "us"]));
+    let (s, d) = call(
+        &env.app,
+        "POST",
+        "/api/delegations",
+        Some(json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "task": task, "title": "Region fail", "kwant_id": env.a})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{d}");
+    let thread = d["thread_id"].as_str().unwrap().to_string();
+    wait_for("the lead's turn", || async { !invocations_with("finished the task you delegated (“Region fail”)").is_empty() }).await;
+
+    let q = open_question(&env, &thread).await;
+    let id = q["id"].as_str().unwrap();
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{id}/answer"), Some(json!({"text": "eu ERRRESULT:lateerr"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["resumed"], "new_turn");
+
+    let late_result = |m: &kwnt::db::models::Message| {
+        let meta: Value = serde_json::from_str(m.meta.as_deref().unwrap_or("{}")).unwrap_or(Value::Null);
+        meta["kind"] == "delegation_result" && meta["late"] == true
+    };
+    wait_for("the late result in the origin chat", || async { messages(&env, &env.a).await.iter().any(late_result) }).await;
+    let origin = messages(&env, &env.a).await;
+    let late: Vec<_> = origin.iter().filter(|m| late_result(m)).collect();
+    assert_eq!(late.len(), 1, "{:?}", late.iter().map(|m| &m.text).collect::<Vec<_>>());
+    assert!(
+        late[0].text.starts_with("Couldn't finish “Region fail” after your reply:") && late[0].text.contains("API Error: 400"),
+        "a provider error after the answer is a failure, not the specialist's result: {}",
+        late[0].text
+    );
+    assert!(!origin.iter().any(|m| m.text.starts_with("API Error: 400")), "the raw error is never posted as a reply");
+
+    // The thread shows the error as a failed turn, not as the specialist's reply
+    let in_thread = messages(&env, &thread).await;
+    let failed: Vec<_> = in_thread.iter().filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("\"turn_failed\""))).collect();
+    assert_eq!(failed.len(), 1, "{:?}", in_thread.iter().map(|m| (&m.text, &m.meta)).collect::<Vec<_>>());
+    assert!(failed[0].text.contains("API Error: 400"), "{}", failed[0].text);
+    assert!(!in_thread.iter().any(|m| m.text.starts_with("API Error: 400")), "no reply is the raw error");
 }
 
 /// Typed instead of tapped (#567): in a direct chat, a message sent while the bot's question card

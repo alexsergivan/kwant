@@ -1,0 +1,30 @@
+{
+  "version": "0.12.7",
+  "date": "2026-12-12",
+  "highlights": [
+    {
+      "id": "room-to-think",
+      "title": "Bots that plan no longer send empty replies",
+      "text": "On an API account or your own model server, a bot that plans now gets room to think and more time, so it answers instead of sending an empty reply.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A bot's browser that stops answering now shows one calm line instead of a red banner while kwant starts it again by itself.",
+    "When a retry, Push anyway or the Dev desk itself fails, you now see one plain message with one way to try again, not raw errors.",
+    "A message that fails to send keeps your text with one Send again, and Approve all says once how many didn't go through.",
+    "A team's needs-you count now opens the waiting ask, and a browser sign-in step shows Take over and Done.",
+    "Needs you now shows one number, only what waits on you, and matches the page instead of saying 99+.",
+    "Turning a routine's webhook on or off now says why it failed, and a failed change keeps the old secret.",
+    "One sign-in in a bot browser now closes the other open sign-in asks for that site, so no stale needs-you is left.",
+    "On a Claude API account, a reply cut short or declined by the model now says so, and each turn runs at the effort kwant picks.",
+    "A bot that says it deployed, with no deploy step that worked, gets one chance to fix that; then kwant says it isn't confirmed live.",
+    "After a moment offline, formulas and diagrams in replies draw again on their own, with no reload.",
+    "On a phone, a long option name in a vote now wraps onto a second line instead of being cut off.",
+    "On a front desk, the reply box no longer flashes a wrong \"Replies open once…\" note while a guest's conversation loads.",
+    "A Secret Santa host name that looks like HTML is now refused when the Santa is made.",
+    "When a bot hands work on right after a sign-in or CAPTCHA step, the teammate's task gets a plain title, never the bot's internal note.",
+    "Plus 8 more fixes: kwant.si's \"New in 0.12.7\" lists them all."
+  ]
+}

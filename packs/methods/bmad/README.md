@@ -12,8 +12,8 @@ It writes its files in `_bmad-output/` in your repo.
 
 kwant's own short texts, adapted from BMad Method by BMad Code, LLC (MIT, see `LICENSE`), pinned to:
 
-- Release: `v7.1.0`
-- Commit: `d3861524fe06d70d3acfe28e993b6671f50ee022`
+- Release: `v7.2.1`
+- Commit: `5b9138e610fb5f9d16e302b4be3f5f031f440864`
 - Repo: https://github.com/bmad-code-org/BMAD-METHOD
 
 BMad, BMad Method and BMad Core are trademarks of BMad Code, LLC. kwant only says it is compatible; it is not
@@ -28,13 +28,13 @@ kwant runs none of BMad's scripts or installers and makes no network calls for i
 | `stages/prd.md` | `skills/method/bmad-agent-pm/SKILL.md`, `customize.toml`; `skills/method/bmod-method/doc-templates/template-prd-epic.md` |
 | `stages/ux.md` | `skills/method/bmad-agent-ux-designer/SKILL.md`, `customize.toml`; `skills/method/bmod-method/doc-templates/template-ux-quick.md` |
 | `stages/architecture.md` | `skills/method/bmad-agent-architect/SKILL.md`, `customize.toml`; `skills/method/bmod-method/doc-templates/template-arch-epic.md` |
-| `stages/stories.md` | `skills/method/bmad-agent-po/workflow.md`, `customize.toml` |
+| `stages/stories.md` | `skills/method/bmad-agent-po/workflow.md`, `customize.toml`, `assets/epic-template.md`, `assets/story-template.md`, `assets/tickets-template.toml` |
 | `stages/story-plan.md` | `skills/method/bmad-build/step-02-plan.md`, `plan-template.md`; `skills/method/bmad-agent-dev/customize.toml` |
 | `stages/build.md` | `skills/method/bmad-build/step-03-implement.md`, `step-05-present.md`; `skills/method/bmad-agent-dev/customize.toml` |
 | `stages/review.md` | `skills/method/bmad-code-review/step-02-review.md` to `step-05-present.md`, `customize.toml` |
 | `LICENSE` | `LICENSE`, verbatim |
-| `repo/_bmad/custom/.gitignore` | `skills/core-tools/bmad/scripts/setup.py:203` (`CUSTOM_GITIGNORE`), byte for byte |
-| `repo/_bmad/render/.gitignore` | `skills/core-tools/bmad/scripts/setup.py:206` (`RENDER_GITIGNORE`), byte for byte |
+| `repo/_bmad/custom/.gitignore` | `skills/core-tools/bmad/scripts/setup.py:206` (`CUSTOM_GITIGNORE`), byte for byte |
+| `repo/_bmad/render/.gitignore` | `skills/core-tools/bmad/scripts/setup.py:209` (`RENDER_GITIGNORE`), byte for byte |
 | `repo/_bmad/config.toml` | what `setup.py` writes from `skills/core-tools/bmad/assets/config.template.toml` with the default answers (`design_system = ""`, `repo_topology = "monorepo"`), without the per-folder `project_name` line |
 
 ## Files kwant can add to a repo

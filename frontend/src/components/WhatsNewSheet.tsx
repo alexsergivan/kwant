@@ -290,11 +290,11 @@ const notesEntry = (version: string, date: string | null | undefined): WhatsNewE
 
 /**
  * Opens the sheet once per device after an update, and whenever the update banner or Settings › About asks.
- * `established`: this person has used kwant before (an account works, or they've written in a chat); false
- * for a brand-new person, null while that isn't known yet. Mounted once inside the space.
+ * `firstVersion`: the server's record of the version this install first started at, null until the space
+ * has loaded. Mounted once inside the space.
  */
-export const WhatsNewHost: React.FC<{ established: boolean | null; onOpen: (view: SpaceView) => void; latest?: WhatsNewEntry | null }> = ({
-  established,
+export const WhatsNewHost: React.FC<{ firstVersion: string | null; onOpen: (view: SpaceView) => void; latest?: WhatsNewEntry | null }> = ({
+  firstVersion,
   onOpen,
   latest = latestWhatsNew(),
 }) => {
@@ -306,7 +306,7 @@ export const WhatsNewHost: React.FC<{ established: boolean | null; onOpen: (view
   useEffect(() => {
     if (!latest || isOpen) return;
     const seen = seenVersion();
-    const todo = decideOnLoad(seen, latest.version, established);
+    const todo = decideOnLoad(seen, latest.version, firstVersion);
     if (todo === 'record') markSeen(latest.version);
     if (todo !== 'show') return;
     const tryOpen = () => {
@@ -322,7 +322,7 @@ export const WhatsNewHost: React.FC<{ established: boolean | null; onOpen: (view
     });
     watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-modal', 'role', 'open'] });
     return () => watch.disconnect();
-  }, [latest, established, isOpen]);
+  }, [latest, firstVersion, isOpen]);
 
   // Asked for by hand (banner, Settings): opens over Settings, since that's where the person is.
   const req = useSyncExternalStore(subscribeOpen, openRequest, openRequest);

@@ -62,14 +62,15 @@ test('the steps list and working strip say it in words, never "Using memory add"
   assert.equal(m.readableStepTitle('Using memory_add (other)', 'ok'), 'Using memory add (other)');
 });
 
-test('the tool-call row shows the note text and drops the "· kwnt_tools" tag; other rows are unchanged', () => {
+test('the tool-call row shows the note text and drops the "· kwnt_tools" tag (every row since #1810)', () => {
   const calls = [
     { id: 'c1', name: 'memory_add', server: 'kwnt_tools', tool: 'memory_add', arguments: { text: 'Never post on Sundays' }, status: 'ok', duration_ms: 4 },
     { id: 'c2', name: 'read_attachment', server: 'kwnt_tools', tool: 'read_attachment', arguments: {}, status: 'ok', duration_ms: 11 },
   ];
   const out = ui.html(ui.ToolCallsList, { raw: calls });
   assert.match(out, /data-note-call="true">Saved a note: “Never post on Sundays”</);
-  assert.equal((out.match(/· kwnt_tools/g) ?? []).length, 1, 'only the read attachment row keeps its server tag');
+  // run-details-once (#1810): kwant's own server name shows on no row now, the read attachment row included.
+  assert.equal((out.match(/kwnt_tools/g) ?? []).length, 0, 'no row says kwnt_tools');
   assert.match(out, /read attachment/);
   assert.ok(!/memory add/.test(out));
   assert.ok(!/<script|dangerouslySetInnerHTML/.test(out));

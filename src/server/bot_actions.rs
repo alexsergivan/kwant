@@ -17,7 +17,7 @@ use super::scheduler::{By, RoutinePayload};
 use super::spaces::Scope;
 use super::AppState;
 use crate::db::bot_actions::{BotAction, NewBotAction, ACTION_STATUSES, MAX_PER_TURN};
-use crate::db::models::{Kwant, MessageExtra, NewMessage};
+use crate::db::models::{Kwant, MessageExtra, NewMessage, PromptMode};
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use crate::routines::Schedule;
@@ -191,6 +191,7 @@ pub fn tools() -> Vec<Value> {
                     "model": {"type": "string", "description": "\"auto\" (default), an engine (claude, codex, grok, ollama, custom) or engine/model, from bot_list"},
                     "profile_id": {"type": "string", "description": "Optional account (from bot_list) for that engine"},
                     "avatar": {"type": "string", "enum": AVATARS},
+                    "prompt_mode": {"type": "string", "enum": ["standard", "lean"], "description": "\"lean\" drops kwant's advisory prompt text for small or local models; default \"standard\""},
                     "requested_by_person": {"type": "boolean", "description": "true only when the person asked for this bot in this conversation"},
                 },
                 "required": ["name", "title", "instructions", "requested_by_person"],
@@ -211,6 +212,7 @@ pub fn tools() -> Vec<Value> {
                     "model": {"type": "string"},
                     "profile_id": {"type": ["string", "null"], "description": "An account from bot_list, or null for the engine's default"},
                     "avatar": {"type": "string", "enum": AVATARS},
+                    "prompt_mode": {"type": "string", "enum": ["standard", "lean"]},
                     "mcp_servers": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["bot"],
@@ -294,8 +296,8 @@ pub fn tools() -> Vec<Value> {
 // Refusals: what stays with the person, and where they do it
 
 const SECRETS: &str = "Keys, tokens, passwords and webhook addresses are secrets you never handle. Ask the person to enter it \
-    themselves: API keys and engine accounts in Settings › This space › Accounts, the notification webhook in Settings › All spaces › Notifications.";
-const ENGINES: &str = "Engines and their sign-in are the person's. Ask them to sign in, sign out or point to Ollama in Settings › This space › Accounts \
+    themselves: API keys and engine accounts in Settings › This space › Apps & accounts, the notification webhook in Settings › All spaces › Notifications.";
+const ENGINES: &str = "Engines and their sign-in are the person's. Ask them to sign in, sign out or point to Ollama in Settings › This space › Apps & accounts \
     or Settings › All spaces.";
 const AUTH: &str = "How people sign in to kwnt is the person's alone; ask them to change it on the computer kwnt runs on.";
 const APPROVALS: &str = "Approvals and questions are answered by the person, never by a bot: ask them to answer the card in the chat.";
@@ -517,6 +519,11 @@ pub fn schedule_text(s: &Value) -> String {
             format!("monthly on the {}{day} at {} {}", and_list(&days), str_of("time"), str_of("tz"))
         }
         Some("cron") => format!("cron \"{}\" {}", str_of("expression"), str_of("tz")),
+        Some("webhook") => "only when its webhook is called".into(),
+        Some("mail") => match s["subject_contains"].as_str() {
+            Some(f) => format!("when new mail with \"{f}\" in its subject reaches the bot mailbox"),
+            None => "when new mail reaches the bot mailbox".into(),
+        },
         _ => "an unknown schedule".into(),
     }
 }
@@ -653,6 +660,8 @@ impl Ctx<'_> {
                     task_class: None,
                     acceptance: None,
                     checks: None,
+                    webhook: false,
+                    mail_since: None,
                 })
             }
             0 => Err(fail(format!("There is no routine \"{r}\" in your space; routine_list shows them."))),
@@ -1219,7 +1228,7 @@ impl Ctx<'_> {
             e.g. claude/claude-sonnet-5-5.\n",
         );
         if profiles.is_empty() {
-            out.push_str("Accounts: none in this space yet (the person adds them in Settings › This space › Accounts).\n");
+            out.push_str("Accounts: none in this space yet (the person adds them in Settings › This space › Apps & accounts).\n");
         } else {
             out.push_str("Accounts (profile_id for that engine):\n");
             for p in profiles.iter().filter(|p| p.enabled) {
@@ -1266,6 +1275,7 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
             "title": v.kwant.title,
             "instructions": v.kwant.persona_prompt,
             "soul": v.kwant.soul,
+            "prompt_mode": v.kwant.prompt_mode.as_str(),
             "avatar": v.kwant.avatar_sprite,
             "model": v.kwant.preferred_model,
             "profile_id": v.profile_id,
@@ -1277,7 +1287,7 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
 }
 
 /// Creates a bot in `space` through the app's own handler. `spec`: `name`, `title`,
-/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`. Returns its view.
+/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`, `prompt_mode?`. Returns its view.
 pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) -> Result<Value, String> {
     let mut body = json!({
         "name": spec["name"],
@@ -1290,6 +1300,9 @@ pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) 
     });
     if let Some(p) = spec["profile_id"].as_str().filter(|p| !p.is_empty()) {
         body["profile_id"] = json!(p);
+    }
+    if let Some(m) = spec.get("prompt_mode").filter(|m| !m.is_null()) {
+        body["prompt_mode"] = m.clone();
     }
     let payload = serde_json::from_value(body).map_err(|e| e.to_string())?;
     let resp = super::routes::create_kwant(State(state.clone()), Scope(space.clone()), Json(payload)).await.into_response();
@@ -1370,6 +1383,10 @@ impl Ctx<'_> {
         if !AVATARS.contains(&avatar) {
             return fail(format!("Unknown avatar \"{avatar}\"; use one of {}.", AVATARS.join(", ")));
         }
+        let prompt_mode = match PromptMode::from_json(args.get("prompt_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("Nothing was created: {e}.")),
+        };
         let (Some(name), Some(title), Some(instructions)) = (arg(args, "name"), arg(args, "title"), arg(args, "instructions")) else {
             return fail("name, title and instructions are required");
         };
@@ -1405,6 +1422,7 @@ impl Ctx<'_> {
             "avatar": avatar,
             "model": model,
             "profile_id": arg(args, "profile_id"),
+            "prompt_mode": prompt_mode.map(PromptMode::as_str),
         });
         let view = match create_bot(self.state, &self.space, &spec).await {
             Ok(v) => v,
@@ -1458,6 +1476,10 @@ impl Ctx<'_> {
                 return fail(format!("Unknown avatar \"{a}\"; use one of {}.", AVATARS.join(", ")));
             }
         }
+        let prompt_mode = match PromptMode::from_json(args.get("prompt_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("The bot was not changed: {e}.")),
+        };
         let mut body = json!({
             "name": arg(args, "name").unwrap_or(&target.name),
             "title": arg(args, "title").unwrap_or(&target.title),
@@ -1468,6 +1490,9 @@ impl Ctx<'_> {
         });
         if args.get("profile_id").is_some() {
             body["profile_id"] = args["profile_id"].clone();
+        }
+        if let Some(m) = prompt_mode {
+            body["prompt_mode"] = json!(m.as_str());
         }
         let payload = match serde_json::from_value(body) {
             Ok(p) => p,
@@ -1490,7 +1515,7 @@ impl Ctx<'_> {
             }
         }
         let after = self.bot_snapshot(&target.id).await;
-        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "avatar", "model", "profile_id", "mcp_server_ids"]
+        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "prompt_mode", "avatar", "model", "profile_id", "mcp_server_ids"]
             .into_iter()
             .filter(|k| before[*k] != after[*k])
             .collect();
@@ -2164,6 +2189,8 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 "preferred_model": before["model"],
                 "profile_id": before["profile_id"],
                 "profile_failover": before["profile_failover"],
+                // Absent from a card made before prompt modes: null leaves the mode as it is
+                "prompt_mode": before["prompt_mode"],
             });
             let payload = serde_json::from_value(body).map_err(|_| error(StatusCode::CONFLICT, "the bot's old settings are unreadable"))?;
             ok_or_conflict(
@@ -2254,6 +2281,8 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                         gone.extend(created.channel_id.as_deref());
                     }
                     super::passwords::forget_deleted_owners(state, &gone).await;
+                    // pocket-orphan-bot: the removed bots' open pocket apps end with them
+                    crate::pocket::end_orphans(state).await;
                     state.scheduler_wake.notify_one();
                     super::dev::repo::reconcile_soon(state, &space);
                 }
@@ -2309,9 +2338,9 @@ mod tests {
     #[test]
     fn settings_refusals_name_the_place() {
         assert!(refused_setting("timezone").is_none());
-        assert!(refused_setting("anthropic_api_key").unwrap().contains("Accounts"));
+        assert!(refused_setting("anthropic_api_key").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("notify_webhook_url").unwrap().contains("Notifications"));
-        assert!(refused_setting("ollama_url").unwrap().contains("Accounts"));
+        assert!(refused_setting("ollama_url").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("auth_token").unwrap().contains("secret"));
         assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwnt"));
         assert!(refused_setting("auto_approve").unwrap().contains("Approvals"));

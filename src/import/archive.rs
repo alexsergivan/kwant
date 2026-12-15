@@ -31,7 +31,7 @@ fn invalid(msg: &str) -> ImportError {
 }
 
 /// A path stays inside the archive: relative, no `..`, no drive letters.
-fn safe_path(name: &str) -> Option<String> {
+pub(crate) fn safe_path(name: &str) -> Option<String> {
     let name = name.replace('\\', "/");
     if name.starts_with('/') || name.contains(':') || name.contains('\0') {
         return None;

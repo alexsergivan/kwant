@@ -53,6 +53,10 @@ pub struct Step {
     /// The approval ticket or human-step id the step waits on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<String>,
+    /// run-details-once (#1810): a tool step's engine id for its call, so a saved reply's Details
+    /// open the recorded call (`tool_calls`, its `step_id` or `id`) inside this step, once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
     pub started_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
@@ -160,6 +164,7 @@ impl ActivityLog {
             detail: None,
             text: None,
             ref_id: None,
+            call_id: None,
             started_at: now(),
             ended_at: None,
             duration_ms: None,
@@ -223,6 +228,7 @@ impl ActivityLog {
                 if let Some(i) = self.push("tool", "running", title) {
                     self.steps[i].tool = Some(name.clone());
                     self.steps[i].detail = detail.map(|d| cut(&self.redact(&d), MAX_DETAIL));
+                    self.steps[i].call_id = Some(id.clone()).filter(|c| !c.is_empty());
                     self.tools.insert(id.clone(), i);
                     self.open_args.insert(i, args.clone());
                     changed.push(self.steps[i].clone());
@@ -896,6 +902,13 @@ pub fn step_end(result: &Value) -> (&'static str, Option<String>) {
     }
 }
 
+/// Whether `text` holds something [`redact`] would hide: a token-shaped word, a credential
+/// pattern or a key. The same patterns as `redact`, nothing new; the watchdog asks this of what a
+/// bot sends.
+pub fn looks_secret(text: &str) -> bool {
+    redact(text, &[]) != text
+}
+
 pub fn redact(text: &str, secrets: &[String]) -> String {
     let text = crate::mcp::redact(text, secrets);
     let text = crate::profiles::classify::mask_credentials(&text);
@@ -1099,6 +1112,14 @@ pub fn is_shell_tool(name: &str) -> bool {
     )
 }
 
+/// Whether `name` is a tool that edits or writes a file (`Edit`, `MultiEdit`, `Write`,
+/// `apply_patch`, `NotebookEdit`, `mcp__x__write_file`), ignoring an `mcp__server__` prefix and
+/// case: [`FileTool`]'s edits and writes. The delivery check reads it (one-ask-one-reply: only a
+/// turn that changed something is asked for a link).
+pub fn changes_files(name: &str) -> bool {
+    matches!(FileTool::of(&tool_part(name).to_ascii_lowercase()), Some(FileTool::Edit | FileTool::Write))
+}
+
 /// The tools whose argument is the bot's own words (a search pattern, a web query, a helper's
 /// brief), by kind. The one list of them: [`summarize`] titles them with the words ("Searching the
 /// web for “…”"), and the desktop island shows only the kind ([`island_kind_title`]).
@@ -1219,9 +1240,10 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
             None => ("Running a command".into(), None),
         };
     }
-    // `mcp__server__tool`: kwnt's own tools read as built-ins, others name their server
+    // `mcp__server__tool`: kwnt's own tools read as built-ins (never "(kwnt_tools)", #1810), others
+    // name their server
     let (server, tool) = match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
-        Some(("kwnt" | "kwant", t)) => (None, t),
+        Some(("kwnt" | "kwant" | crate::mcp::SELF_SERVER_NAME, t)) => (None, t),
         Some((s, t)) => (Some(s), t),
         None => (None, name),
     };
@@ -1361,6 +1383,26 @@ mod tests {
         assert!(!redact("send Authorization: Bearer abcdefghij now", &[]).contains("abcdefghij"));
     }
 
+    /// run-details-once (#1810): kwant's own tools never name their server ("kwnt_tools") in a
+    /// step's title, and a tool step carries the engine's id for its call, so a saved reply's
+    /// Details open the recorded call inside the step instead of listing it a second time.
+    #[test]
+    fn own_tools_unnamed_and_tool_steps_carry_call_id() {
+        assert_eq!(summarize("mcp__kwnt_tools__team_post", &json!({})).0, "Using team_post");
+        assert_eq!(summarize("mcp__kwnt_tools__ask_user", &json!({})).0, "Asking you a question");
+        assert_eq!(summarize("mcp__github__create_issue", &json!({})).0, "Using create_issue (github)");
+        let mut log = ActivityLog::default();
+        let s = log.observe(&pending("toolu_01", "mcp__kwnt_tools__team_post", json!({})));
+        assert_eq!(s[0].call_id.as_deref(), Some("toolu_01"));
+        assert_eq!(s[0].to_json()["call_id"], "toolu_01");
+        let ended = log.observe(&done("toolu_01", "ok"));
+        assert_eq!(ended[0].to_json()["call_id"], "toolu_01");
+        assert!(!ended[0].title.contains("kwnt_tools"));
+        // A thinking step has none, and the field is left out of its JSON.
+        let t = log.observe(&RuntimeEvent::ThinkingDelta("hm".into()));
+        assert!(t[0].to_json().get("call_id").is_none());
+    }
+
     fn pending(id: &str, name: &str, args: Value) -> RuntimeEvent {
         RuntimeEvent::ToolCallPending { id: id.into(), name: name.into(), args }
     }
@@ -1447,10 +1489,10 @@ mod tests {
         assert_eq!(ended[0].status, "unanswered");
         assert_eq!(
             ended[0].detail.as_deref(),
-            Some("Waited 5 minutes for your answer; nothing ran")
+            Some("Waited 2 minutes for your answer; nothing ran yet")
         );
         assert!(crate::mcp::UNANSWERED_STEP_DETAIL
-            .contains(&(crate::mcp::APPROVAL_TIMEOUT_SECS / 60).to_string()));
+            .contains(&(crate::mcp::APPROVAL_CARD_WAIT_SECS / 60).to_string()));
         // The claude CLI reports kwnt's refusal as an error carrying its text (and the reminder)
         log.observe(&pending("b", "mcp__ha__turn_on", json!({})));
         let refusal = crate::mcp::with_no_false_claims(crate::mcp::UNANSWERED_TEXT);

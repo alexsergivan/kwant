@@ -2,7 +2,7 @@
 // absolutely placed buttons on the rank/order grid with one SVG for the wires: no graph library, no mermaid.
 // Live-wire marks follow where the flag came from: solid hatch for a rule, half for the bot's own read.
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -25,10 +25,12 @@ import {
   Info,
   Laptop,
   LayoutDashboard,
+  Link2,
   Lock,
   MessageCircle,
   Monitor,
   Package,
+  Plus,
   RefreshCw,
   Rocket,
   ScrollText,
@@ -36,6 +38,8 @@ import {
   Server,
   ShieldAlert,
   SlidersHorizontal,
+  Undo2,
+  Unlink,
   X,
   Zap,
   type LucideIcon,
@@ -43,8 +47,17 @@ import {
 import {
   SOURCE_WORDS,
   FLAG_WORDS,
+  MAIN_FOLDER,
+  addedToast,
   agoText,
   botFor,
+  drawnMap,
+  folderOf,
+  linkOffer,
+  linkedFolders,
+  namesWords,
+  notDrawnLine,
+  removedToast,
   drawingBotId,
   depsSentence,
   flagWords,
@@ -66,6 +79,7 @@ import {
   shortSha,
   talksTo,
   type MapData,
+  type MapFolder,
   type MapLink,
   type MapPart,
   type MapRegistry,
@@ -75,11 +89,12 @@ import {
 import { ModernAvatar } from '../ModernAvatar';
 import { SpaceGlyph } from '../Spaces';
 import { SPACE_PIXEL_ICONS } from '../../spaceIcons';
+import { Dialog } from './WorktreesTab';
+import { useFocusAfterRender } from '../../focusAfterRender';
+import type { MapBot } from '../../dev/useMap';
 
-/** App re-sends the `dev_card` SSE as this window event (DevDesk's DEV_CARD_EVENT; repeated to keep the import one-way). */
-const DEV_CARD_EVENT = 'kwant:dev-card';
-/** While a map is being drawn, read it again this often, on top of every dev card event (no tight loop). */
-export const DRAWING_REREAD_MS = 20_000;
+export { DRAWING_REREAD_MS, useMap, type MapBot } from '../../dev/useMap';
+
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 
@@ -116,36 +131,6 @@ const PartIcon: React.FC<{ name: string; size?: number }> = ({ name, size = 14 }
 
 const STAR = Object.values(SPACE_PIXEL_ICONS).find((i) => i.name === 'star');
 
-export interface MapBot {
-  id: string;
-  name: string;
-  role?: string | null;
-}
-
-/** The map of one repo; reads again on dev card events and, while drawing, every 20 s. */
-export function useMap(space: string, repo: string | null, on: boolean): MapData {
-  const data = useSyncExternalStore(mapStore.subscribe, () => mapStore.get(space, repo), () => mapStore.get(space, repo));
-  useEffect(() => {
-    if (on) void mapStore.load(space, repo);
-  }, [space, repo, on]);
-  useEffect(() => {
-    if (!on) return undefined;
-    const onCard = (e: Event) => {
-      const id = (e as CustomEvent<{ space_id?: string } | undefined>).detail?.space_id;
-      if (!id || id === space) void mapStore.load(space, repo);
-    };
-    window.addEventListener(DEV_CARD_EVENT, onCard);
-    return () => window.removeEventListener(DEV_CARD_EVENT, onCard);
-  }, [space, repo, on]);
-  const drawing = data.asked || data.map?.stale?.kind === 'drawing';
-  useEffect(() => {
-    if (!on || !drawing) return undefined;
-    const t = window.setInterval(() => void mapStore.load(space, repo), DRAWING_REREAD_MS);
-    return () => window.clearInterval(t);
-  }, [space, repo, on, drawing]);
-  return data;
-}
-
 export interface MapPanelProps {
   space: string;
   /** The repo key sent as `?repo=` (null: the space's only repo). */
@@ -159,12 +144,109 @@ export interface MapPanelProps {
   now?: number;
   /** A "Bots working now" row opens the Worktrees tab. */
   onOpenWorktrees?: () => void;
+  /** B2a: the bots on the project's team, who get to read a linked folder (the Add dialog names them). Unknown: null. */
+  team?: MapBot[] | null;
 }
 
-export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRepo, data, bots, phone = false, now, onOpenWorktrees }) => {
+/** How long the Add / Remove toast stays (design §7: Undo for 8 s). */
+export const LINK_TOAST_MS = 8000;
+
+interface LinkToast {
+  id: number;
+  title: string;
+  sub: string;
+  undo?: () => void;
+}
+
+/** What the canvas needs to offer Add and Remove. */
+interface LinkUi {
+  onAdd: (l: MapLink, from: HTMLElement) => void;
+  onRemove: (f: MapFolder) => void;
+  busy: string | null;
+  /** Mira F2: the not-drawn region's next step, the same drawing as "Draw the map". */
+  onDraw: () => void;
+  drawing: boolean;
+}
+
+export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRepo, data, bots, phone = false, now, onOpenWorktrees, team = null }) => {
   const view = mapView(data, hasRepo);
   const draw = useCallback(() => void mapStore.draw(space, repo), [space, repo]);
   const name = data.map?.project.name ?? repoName ?? 'this repo';
+  // B2a: Add (dialog), Remove (one press) and their Undo toasts.
+  const [adding, setAdding] = useState<MapLink | null>(null);
+  const addFrom = useRef<HTMLElement | null>(null);
+  const [toast, setToast] = useState<LinkToast | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const focusAfter = useFocusAfterRender();
+  const focusSoon = (selector: string) => focusAfter(() => document.querySelector<HTMLElement>(selector));
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = window.setTimeout(() => setToast(null), LINK_TOAST_MS);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+  const fail = (e: unknown, what: string) => setLinkError(e instanceof Error ? e.message : what);
+  const unlink = async (f: MapFolder, thenToast: boolean): Promise<void> => {
+    setBusy(f.id);
+    setLinkError(null);
+    try {
+      const after = await mapStore.linked(space, repo, { remove: f.id });
+      if (!thenToast) {
+        setToast(null);
+        return;
+      }
+      const path = f.path;
+      setToast({ id: Date.now(), ...removedToast(f.name, name), undo: path ? () => void relink(path) : undefined });
+      // The region is gone: focus goes to the folder's dependency box when the map lists one.
+      const box = after?.deps.links.find((l) => l.kind === 'local_folder' && l.path === path);
+      if (box) focusSoon(`[data-map-dep="link:${box.id}"] [data-map-dep-main]`);
+    } catch (e) {
+      fail(e, 'Couldn’t remove it.');
+      void mapStore.load(space, repo);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const relink = async (path: string): Promise<void> => {
+    setToast(null);
+    setLinkError(null);
+    try {
+      await mapStore.linked(space, repo, { add: { path } });
+    } catch (e) {
+      fail(e, 'Couldn’t add it back.');
+    }
+  };
+  const add = async (l: MapLink): Promise<string | null> => {
+    try {
+      const after = await mapStore.linked(space, repo, { add: { link_id: l.id } });
+      const rows = after ? linkedFolders(after) : [];
+      const row = rows.find((f) => !!l.path && f.path === l.path) ?? rows.find((f) => f.name === l.name) ?? null;
+      setAdding(null);
+      setLinkError(null);
+      setToast({ id: Date.now(), ...addedToast(row?.name ?? l.name, name), undo: row ? () => void unlink(row, false) : undefined });
+      if (row) focusSoon(`[data-map-linked-remove="${row.id}"]`);
+      return null;
+    } catch (e) {
+      // A stale tab (already linked, or gone): re-read so the box stops offering what the server refuses.
+      void mapStore.load(space, repo);
+      return e instanceof Error ? e.message : 'Couldn’t add it.';
+    }
+  };
+  const linkUi: LinkUi = {
+    onAdd: (l, from) => {
+      addFrom.current = from;
+      setAdding(l);
+    },
+    onRemove: (f) => void unlink(f, true),
+    busy,
+    onDraw: draw,
+    drawing: data.asked,
+  };
+  const closeAdd = () => {
+    setAdding(null);
+    const el = addFrom.current;
+    if (el && el.isConnected) el.focus();
+  };
   const failed = data.map?.stale?.kind === 'draw_failed' ? data.map.stale : null;
   const failBanner = failed ? (
     <div role="alert" className="kw-dm-banner" data-tone="bad" data-map-failed>
@@ -229,7 +311,172 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
       )}
       {failBanner}
       {drawError}
-      <MapView map={view.map} bots={bots} phone={phone} now={now} onOpenWorktrees={onOpenWorktrees} />
+      {linkError && (
+        <div role="alert" className="kw-dm-banner" data-tone="bad" data-map-link-error>
+          <CircleAlert size={14} aria-hidden="true" />
+          <span className="flex-1 min-w-0">{linkError}</span>
+        </div>
+      )}
+      <MapView map={drawnMap(view.map)} bots={bots} phone={phone} now={now} onOpenWorktrees={onOpenWorktrees} link={linkUi} />
+      {adding && <AddDialog link={adding} project={name} team={team ?? []} phone={phone} onCancel={closeAdd} onAdd={() => add(adding)} />}
+      <p className="sr-only" aria-live="polite" data-map-live>
+        {toast ? `${toast.title}. ${toast.sub}` : ''}
+      </p>
+      {toast && (
+        <div className="fixed inset-x-0 bottom-4 z-[70] flex justify-center px-4 pointer-events-none" data-map-toast>
+          <div className="kw-dm-toast pointer-events-auto">
+            <Check size={16} className="kw-dm-ok shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <b>{toast.title}</b>
+              <small>{toast.sub}</small>
+            </span>
+            {toast.undo && (
+              <button type="button" onClick={toast.undo} className={`kw-btn-ghost shrink-0 ${phone ? 'min-h-[44px]' : 'h-8'} ${focusRing}`} data-map-toast-undo>
+                <Undo2 size={14} aria-hidden="true" />
+                Undo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** The Add dialog (design §7 "Local folder"), read-only in B2a: bots read the folder and change files only in the
+ *  project's own folder. No facts the server doesn't send (no file counts, no git state). */
+const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phone: boolean; onCancel: () => void; onAdd: () => Promise<string | null> }> = ({ link, project, team, phone, onCancel, onAdd }) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const primary = useRef<HTMLButtonElement>(null);
+  useEffect(() => primary.current?.focus(), []);
+  const names = namesWords(team.map((b) => b.name));
+  const go = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    const e = await onAdd();
+    // On success the dialog closes; on a refusal its line stays here, with no toast.
+    if (e) {
+      setErr(e);
+      setBusy(false);
+    }
+  };
+  const cancel = (
+    <button key="cancel" type="button" onClick={onCancel} disabled={busy} className={`kw-btn-ghost ${focusRing}`} data-map-add-cancel>
+      Not now
+    </button>
+  );
+  const confirm = (
+    <button key="confirm" ref={primary} type="button" onClick={() => void go()} disabled={busy} aria-busy={busy} className={`kw-btn-primary ${focusRing}`} data-map-add-confirm>
+      <Plus size={14} aria-hidden="true" />
+      {busy ? 'Adding…' : 'Add to this project'}
+    </button>
+  );
+  return (
+    <Dialog role="dialog" labelledBy="kw-dm-add-title" describedBy="kw-dm-add-lead" phone={phone} onClose={onCancel} busy={busy} data="map-add">
+      <div className="kw-dm-add" data-map-add-dialog={link.id}>
+        {phone && <div className="kw-dm-grab" aria-hidden="true" />}
+        <h2 id="kw-dm-add-title">
+          Add {link.name} to <span className="whitespace-nowrap">{project}?</span>
+        </h2>
+        <p id="kw-dm-add-lead" className="kw-dm-add-lead" data-map-add-lead>
+          Bots on Claude Code and Codex will be able to <b>read</b> <span className="kw-dm-add-path">{link.path ?? link.name}</span>, in the same turns as{' '}
+          <span className="whitespace-nowrap">{project}</span>.
+        </p>
+        {team.length > 0 && (
+          <div className="kw-dm-add-team" data-map-add-team>
+            <span className="kw-dm-avs" aria-hidden="true">
+              {team.slice(0, 4).map((b) => (
+                <ModernAvatar key={b.id} name={b.name} role={b.role ?? undefined} kwantId={b.id} size={22} modelBadge={false} />
+              ))}
+            </span>
+            <span>
+              On the {project} team: <b>{names}</b>
+            </span>
+          </div>
+        )}
+        <h3 className="kw-dm-h4">Same rules as {project}</h3>
+        <ul className="kw-dm-add-rules" data-map-add-rules>
+          <li>
+            <Check size={14} className="kw-dm-ok" aria-hidden="true" />
+            They read and search its files
+          </li>
+          <li>
+            <Check size={14} className="kw-dm-ok" aria-hidden="true" />
+            They change files only in {project}’s own folder
+          </li>
+          <li>
+            <Info size={14} className="text-sky-300" aria-hidden="true" />
+            Changing files in {link.name} comes in a later version
+          </li>
+        </ul>
+        {err && (
+          <p role="alert" className="kw-dm-add-err" data-map-add-error>
+            <CircleAlert size={14} aria-hidden="true" />
+            <span>{err}</span>
+          </p>
+        )}
+        <p className="kw-dm-add-fine">Remove it any time from the map. Removing never deletes the folder.</p>
+        <div className={phone ? 'mt-5 flex flex-col gap-2 [&>button]:min-h-[46px] [&>button]:w-full [&>button]:justify-center' : 'mt-5 flex justify-end gap-2'}>
+          {/* Phone: the primary on top, full width (Mira's 06-add-local-390); desktop: Not now, then the primary. DOM order = visual order. */}
+          {phone ? [confirm, cancel] : [cancel, confirm]}
+        </div>
+      </div>
+    </Dialog>
+  );
+};
+
+/** A linked folder's head (design §7): name, path, Linked, Remove; or the amber Folder missing card. Desktop places it
+ *  over its region; phone puts it at the top of the stacked region. */
+const LinkedHead: React.FC<{ folder: MapFolder; empty: boolean; link?: LinkUi; phone: boolean; style?: React.CSSProperties }> = ({ folder: f, empty, link, phone, style }) => {
+  const remove = link && (
+    <button
+      type="button"
+      onClick={() => link.onRemove(f)}
+      disabled={link.busy === f.id}
+      aria-label={`Remove ${f.name} from this project`}
+      className={`kw-btn-ghost shrink-0 ${phone ? 'min-h-[44px]' : 'h-8'} ${focusRing}`}
+      data-map-linked-remove={f.id}
+    >
+      <Unlink size={14} aria-hidden="true" />
+      {link.busy === f.id ? 'Removing…' : 'Remove'}
+    </button>
+  );
+  if (!f.exists)
+    return (
+      <div className="kw-dm-lk" data-missing="" style={style} role="group" aria-label={`${f.name}: folder missing`} data-map-linked={f.id}>
+        <div className="kw-dm-lk-row">
+          <Link2 size={14} aria-hidden="true" />
+          <b>{f.name}</b>
+          <span className="flex-1" />
+          <span className="kw-dm-missing" data-map-missing-chip>
+            Folder missing
+          </span>
+        </div>
+        <p data-map-missing-why>{f.missing_why ?? `Linked from ${f.path ?? f.name}, which isn’t there any more.`}</p>
+        {remove && <div className="kw-dm-lk-act">{remove}</div>}
+      </div>
+    );
+  return (
+    <div className="kw-dm-lk" style={style} role="group" aria-label={`${f.name}: a linked folder${f.path ? `, ${f.path}` : ''}`} data-map-linked={f.id}>
+      <div className="kw-dm-lk-row">
+        <Link2 size={14} aria-hidden="true" />
+        <b>{f.name}</b>
+        {f.path && <span className="kw-dm-lk-path">{f.path}</span>}
+        <span className="kw-dm-linked">Linked</span>
+        <span className="flex-1" />
+        {remove}
+      </div>
+      {empty && <p data-map-linked-empty>{notDrawnLine(f.name)}</p>}
+      {empty && link && (
+        <div className="kw-dm-lk-act">
+          <button type="button" onClick={link.onDraw} disabled={link.drawing} aria-busy={link.drawing} className={`kw-btn-ghost ${phone ? 'min-h-[44px]' : 'h-8'} ${focusRing}`} data-map-linked-draw={f.id}>
+            <RefreshCw size={14} aria-hidden="true" />
+            {link.drawing ? 'Drawing…' : 'Redraw the map'}
+          </button>
+        </div>
+      )}
     </div>
   );
 };
@@ -288,7 +535,7 @@ interface Shown {
   deps: boolean;
 }
 
-const MapView: React.FC<{ map: ProjectMap; bots: MapBot[]; phone: boolean; now?: number; onOpenWorktrees?: () => void }> = ({ map, bots, phone, now, onOpenWorktrees }) => {
+const MapView: React.FC<{ map: ProjectMap; bots: MapBot[]; phone: boolean; now?: number; onOpenWorktrees?: () => void; link?: LinkUi }> = ({ map, bots, phone, now, onOpenWorktrees, link }) => {
   const [shown, setShown] = useState<Shown>({ live: true, bots: true, deps: true });
   const [sel, setSel] = useState<Sel>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -379,7 +626,7 @@ const MapView: React.FC<{ map: ProjectMap; bots: MapBot[]; phone: boolean; now?:
       </div>
       {phone ? (
         <>
-          <PhoneCanvas map={map} shown={shown} sel={sel} workOf={workOf} onPick={select} />
+          <PhoneCanvas map={map} shown={shown} sel={sel} workOf={workOf} onPick={select} link={link} />
           <div className="kw-dm-card">{summary}</div>
           {detail && (
             <>
@@ -390,7 +637,7 @@ const MapView: React.FC<{ map: ProjectMap; bots: MapBot[]; phone: boolean; now?:
         </>
       ) : (
         <div className="kw-dm-row">
-          <DesktopCanvas map={map} shown={shown} sel={sel} workOf={workOf} onPick={select} />
+          <DesktopCanvas map={map} shown={shown} sel={sel} workOf={workOf} onPick={select} link={link} />
           <aside className="kw-dm-card" aria-label={detail ? 'Part detail' : 'About this map'} data-map-side>
             {detail ?? summary}
           </aside>
@@ -433,14 +680,17 @@ const PartButton: React.FC<{
   onClick: (el: HTMLElement) => void;
   onKeyDown?: (e: React.KeyboardEvent<HTMLButtonElement>) => void;
   btnRef?: (el: HTMLButtonElement | null) => void;
-}> = ({ part, shown, work, selected, dim, line, style, odd, phone, onClick, onKeyDown, btnRef }) => {
+}> = ({ part, map, shown, work, selected, dim, line, style, odd, phone, onClick, onKeyDown, btnRef }) => {
   const hatch = shown.live ? hatchOf(part) : null;
   const out = part.where === 'outside';
-  const label = partLabel(
-    part,
-    work.map((w) => w.bot),
-    { live: shown.live, bots: shown.bots, wire: line && (phone || out) ? line : null },
-  );
+  const folder = folderOf(map, part);
+  const inLinked = folder !== MAIN_FOLDER ? map.project.folders.find((f) => f.id === folder)?.name ?? folder : null;
+  const label =
+    partLabel(
+      part,
+      work.map((w) => w.bot),
+      { live: shown.live, bots: shown.bots, wire: line && (phone || out) ? line : null },
+    ) + (inLinked ? `, in ${inLinked}` : '');
   return (
     <button
       ref={btnRef}
@@ -456,6 +706,7 @@ const PartButton: React.FC<{
       data-dim={dim ? '' : undefined}
       data-out={out ? '' : undefined}
       data-odd={odd ? '' : undefined}
+      data-linked={inLinked ? '' : undefined}
       onClick={(e) => onClick(e.currentTarget)}
       onKeyDown={onKeyDown}
     >
@@ -483,7 +734,7 @@ const PartButton: React.FC<{
   );
 };
 
-const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: WorkOf; onPick: (s: Sel, el?: HTMLElement | null) => void }> = ({ map, shown, sel, workOf, onPick }) => {
+const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: WorkOf; onPick: (s: Sel, el?: HTMLElement | null) => void; link?: LinkUi }> = ({ map, shown, sel, workOf, onPick, link }) => {
   const lay = useMemo(() => layoutMap(map), [map]);
   const refs = useRef(new Map<string, HTMLButtonElement>());
   const selId = sel?.kind === 'part' ? sel.id : null;
@@ -500,17 +751,30 @@ const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf:
     if (to) refs.current.get(to)?.focus();
   };
   const hasOutside = outsideParts(map).length > 0;
+  // A wire between the repo and a linked folder shows only while one of its ends is selected (design §7).
+  const wires = lay.wires.filter((w) => !w.cross || (!!selId && (w.from === selId || w.to === selId)));
+  const main = map.project.folders.find((f) => f.kind === 'main') ?? map.project.folders[0];
   return (
     <div className="kw-dm-card kw-dm-canvas-card" data-map-canvas-card>
       <div role="group" aria-label={`Map of ${map.project.name}`} className="kw-dm-canvas" style={{ width, height }} data-map-canvas>
         <div className="kw-dm-region" style={{ left: lay.region.x, top: lay.region.y, width: lay.region.w, height: lay.region.h }} aria-hidden="true">
           <div className="kw-dm-region-lbl">
             <b>{map.project.name}</b>
-            {map.project.folders[0]?.path && <span className="font-mono text-meta truncate">{map.project.folders[0].path}</span>}
+            {main?.path && <span className="font-mono text-meta truncate">{main.path}</span>}
             <span className="flex-1" />
             <span>This repo</span>
           </div>
         </div>
+        {lay.linked.map((r) => (
+          <div
+            key={`bg:${r.folder.id}`}
+            className="kw-dm-region"
+            data-linked=""
+            data-missing={r.folder.exists ? undefined : ''}
+            style={{ left: r.x, top: r.y, width: r.w, height: r.h }}
+            aria-hidden="true"
+          />
+        ))}
         <svg className="kw-dm-wires" width={width} height={height} aria-hidden="true" data-map-wires>
           <defs>
             <marker id="kw-dm-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
@@ -520,7 +784,7 @@ const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf:
               <path d="M0 1 L9 5 L0 9 z" className="kw-dm-head-hot" />
             </marker>
           </defs>
-          {lay.wires.map((w) => {
+          {wires.map((w) => {
             const hot = !!selId && (w.from === selId || w.to === selId);
             return (
               <path
@@ -535,7 +799,7 @@ const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf:
             );
           })}
         </svg>
-        {lay.wires.map((w) => {
+        {wires.map((w) => {
           if (!w.labelAt || !w.label) return null;
           const hot = !!selId && (w.from === selId || w.to === selId);
           return (
@@ -576,8 +840,11 @@ const DesktopCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf:
             />
           );
         })}
+        {lay.linked.map((r) => (
+          <LinkedHead key={`hd:${r.folder.id}`} folder={r.folder} empty={r.empty} link={link} phone={false} style={{ left: r.x, top: r.y, width: r.w }} />
+        ))}
         {deps.map((d) => (
-          <DepButton key={d.key} map={map} dep={d} style={{ left: d.x, top: depTop, width: d.w, height: d.link ? depRowH(map) : 56 }} sel={sel} onPick={onPick} />
+          <DepButton key={d.key} map={map} dep={d} style={{ left: d.x, top: depTop, width: d.w, height: d.link ? depRowH(map) : 56 }} sel={sel} onPick={onPick} link={link} />
         ))}
       </div>
     </div>
@@ -608,13 +875,23 @@ function depBoxes(map: ProjectMap): DepBox[] {
   if (!map.deps.links.length) out.push({ key: 'none', x, w: 260, none: true });
   return out;
 }
-const depRowH = (map: ProjectMap) => (map.deps.links.length ? 104 : 56);
+/** A row of link boxes; 136 px when one has an Add button, a Linked chip or a why_not line that may wrap (B2a). */
+const depRowH = (map: ProjectMap) => (!map.deps.links.length ? 56 : map.deps.links.some((l) => ['add', 'linked', 'cant'].includes(linkOffer(l).kind)) ? 136 : 104);
 
 const linkWhere = (l: MapLink) => (l.kind === 'git_repo' ? [l.url, l.ref].filter(Boolean).join(' @ ') : l.path) ?? '';
 const declaredAt = (l: MapLink) => (l.declared_in[0] ? `${l.declared_in[0].file}${l.declared_in[0].line !== null ? `:${l.declared_in[0].line}` : ''}` : null);
 const usedBy = (map: ProjectMap, l: MapLink) => l.used_by.flatMap((id) => map.parts.filter((p) => p.id === id).map((p) => p.name));
 
-const DepButton: React.FC<{ map: ProjectMap; dep: DepBox; style?: React.CSSProperties; sel: Sel; onPick: (s: Sel, el?: HTMLElement | null) => void; wide?: boolean }> = ({ map, dep, style, sel, onPick, wide }) => {
+const DepButton: React.FC<{ map: ProjectMap; dep: DepBox; style?: React.CSSProperties; sel: Sel; onPick: (s: Sel, el?: HTMLElement | null) => void; wide?: boolean; link?: LinkUi; phone?: boolean }> = ({
+  map,
+  dep,
+  style,
+  sel,
+  onPick,
+  wide,
+  link,
+  phone,
+}) => {
   if (dep.none)
     return (
       <div className="kw-dm-dep" data-none="" data-wide={wide ? '' : undefined} style={style} data-map-dep="none">
@@ -645,18 +922,18 @@ const DepButton: React.FC<{ map: ProjectMap; dep: DepBox; style?: React.CSSPrope
   const users = usedBy(map, l!);
   const where = linkWhere(l!);
   const whereLine = l!.kind === 'git_repo' ? `${l!.url ?? ''}${l!.copy_here === false ? ' · no copy here' : ''}` : `On this computer · ${where}`;
-  const later = l!.why_not ?? 'Adding it to this project comes in a later version.';
+  const offer = linkOffer(l!);
+  const note = offer.kind === 'cant' || offer.kind === 'later' ? offer.why : null;
+  const state = offer.kind === 'linked' ? 'linked to this project' : offer.kind === 'add' ? 'can be added to this project' : note;
   return (
+    <div className="kw-dm-dep" data-link="" data-wide={wide ? '' : undefined} data-offer={offer.kind} style={style} data-map-dep={dep.key}>
     <button
       type="button"
-      className={`kw-dm-dep ${focusRing}`}
-      data-link=""
-      data-wide={wide ? '' : undefined}
-      style={style}
+      className={`kw-dm-dep-main ${focusRing}`}
       aria-pressed={on}
-      aria-label={[l!.name, l!.kind === 'git_repo' ? 'a git repo' : 'a folder', whereLine, at && `declared in ${at}`, users.length && `used by ${users.join(', ')}`, later].filter(Boolean).join(', ')}
+      aria-label={[l!.name, l!.kind === 'git_repo' ? 'a git repo' : 'a folder', whereLine, at && `declared in ${at}`, users.length && `used by ${users.join(', ')}`, state].filter(Boolean).join(', ')}
       onClick={pick}
-      data-map-dep={dep.key}
+      data-map-dep-main
     >
       <span className="kw-dm-pt">
         {l!.kind === 'git_repo' ? <GitBranch size={14} aria-hidden="true" /> : <Folder size={14} aria-hidden="true" />}
@@ -669,14 +946,32 @@ const DepButton: React.FC<{ map: ProjectMap; dep: DepBox; style?: React.CSSPrope
       </span>
       <small className="kw-dm-where">{whereLine}</small>
       {users.length > 0 && <small>Used by {users.join(', ')}</small>}
-      <small className="mt-1.5" data-map-later>
-        {later}
-      </small>
+      {note && (
+        <small className="mt-1.5" data-map-later={offer.kind === 'later' ? '' : undefined} data-map-cant={offer.kind === 'cant' ? '' : undefined}>
+          {note}
+        </small>
+      )}
     </button>
+    {offer.kind === 'add' && link && (
+      <div className="kw-dm-act">
+        <button type="button" onClick={(e) => link.onAdd(l!, e.currentTarget)} aria-label={`Add ${l!.name} to this project`} className={`kw-btn-ghost ${phone ? 'min-h-[44px]' : 'h-8'} ${focusRing}`} data-map-add={l!.id}>
+          <Plus size={14} aria-hidden="true" />
+          Add to this project
+        </button>
+      </div>
+    )}
+    {offer.kind === 'linked' && (
+      <div className="kw-dm-act">
+        <span className="kw-dm-linked" data-map-linked-chip>
+          Linked
+        </span>
+      </div>
+    )}
+    </div>
   );
 };
 
-const PhoneCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: WorkOf; onPick: (s: Sel, el?: HTMLElement | null) => void }> = ({ map, shown, sel, workOf, onPick }) => {
+const PhoneCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: WorkOf; onPick: (s: Sel, el?: HTMLElement | null) => void; link?: LinkUi }> = ({ map, shown, sel, workOf, onPick, link }) => {
   const selId = sel?.kind === 'part' ? sel.id : null;
   const rows = phoneRows(map);
   const outs = outsideParts(map).sort((a, b) => a.order - b.order);
@@ -713,6 +1008,23 @@ const PhoneCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: W
             ))}
           </div>
         </div>
+        {linkedFolders(map).map((f) => {
+          const fr = f.exists ? phoneRows(map, f.id) : [];
+          return (
+            <div key={f.id} className="kw-dm-ph-region mt-3" data-linked="" data-missing={f.exists ? undefined : ''}>
+              <LinkedHead folder={f} empty={f.exists && !fr.length} link={link} phone />
+              {fr.length > 0 && (
+                <div className="space-y-3 mt-3">
+                  {fr.map((r, i) => (
+                    <div key={i} className="kw-dm-grid">
+                      {r.map((p, j) => part(p, r.length % 2 === 1 && j === r.length - 1))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
         {outs.length > 0 && (
           <>
             <p className="kw-dm-ph-zone" aria-hidden="true">
@@ -728,7 +1040,7 @@ const PhoneCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: W
             </p>
             <div className="kw-dm-grid">
               {deps.map((d, j) => (
-                <DepButton key={d.key} map={map} dep={d} sel={sel} onPick={onPick} wide={!!d.none || !!d.link || (deps.length % 2 === 1 && j === deps.length - 1)} />
+                <DepButton key={d.key} map={map} dep={d} sel={sel} onPick={onPick} link={link} phone wide={!!d.none || !!d.link || (deps.length % 2 === 1 && j === deps.length - 1)} />
               ))}
             </div>
           </>
@@ -831,6 +1143,19 @@ const Summary: React.FC<{ map: ProjectMap; bots: MapBot[]; shown: Shown; phone: 
   );
 };
 
+/** The linked folder a part lives in (Rigel R16: its detail names it, so its paths don't read as the repo's). */
+const linkedName = (m: ProjectMap, p: MapPart): string | null => {
+  const id = folderOf(m, p);
+  return id === MAIN_FOLDER ? null : linkedFolders(m).find((f) => f.id === id)?.name ?? null;
+};
+
+const linkDetailLine = (l: MapLink): string => {
+  const o = linkOffer(l);
+  if (o.kind === 'linked') return 'Linked to this project: bots read it in the same turns. Remove it from its region on the map.';
+  if (o.kind === 'add') return 'Add it to this project from its box on the map, and bots can read it.';
+  return o.why;
+};
+
 const Detail: React.FC<{ map: ProjectMap; sel: NonNullable<Sel>; workOf: WorkOf; live: boolean; onClose: () => void; onPick: (id: string, el: HTMLElement) => void }> = ({ map, sel, workOf, live, onClose, onPick }) => {
   const head = (icon: React.ReactNode, title: string, sub: string | null) => (
     <div className="kw-dm-ph-head">
@@ -915,7 +1240,7 @@ const Detail: React.FC<{ map: ProjectMap; sel: NonNullable<Sel>; workOf: WorkOf;
         )}
         <p className="kw-dm-hint" data-map-later>
           <Info size={14} className="text-sky-300 shrink-0" aria-hidden="true" />
-          <span>{l.why_not ?? 'Adding it to this project comes in a later version.'}</span>
+          <span>{linkDetailLine(l)}</span>
         </p>
       </div>
     );
@@ -939,7 +1264,7 @@ const Detail: React.FC<{ map: ProjectMap; sel: NonNullable<Sel>; workOf: WorkOf;
       )}
       {p.paths.length > 0 && (
         <section>
-          <h4 className="kw-dm-h4">Folders</h4>
+          <h4 className="kw-dm-h4">{linkedName(map, p) ? `Folders in ${linkedName(map, p)}` : 'Folders'}</h4>
           <div className="kw-dm-chips">
             {p.paths.map((x) => (
               <span key={x} className="kw-dm-tag">

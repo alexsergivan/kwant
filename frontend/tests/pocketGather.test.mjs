@@ -203,6 +203,21 @@ test('drafts: {link} becomes the join link, or drops out with no link', () => {
   assert.doesNotMatch(none, /\{link\}/);
 });
 
+// vote-label-wraps-on-phone (Mira, party-card-and-results/design-check.md:57): at 390 px a long
+// option name wraps to two lines in the bar list instead of being cut to one ("Winter wonde…")
+test('vote bars: an option name wraps to two lines, never truncated to one', async () => {
+  for (const name of ['voteClosed', 'voteTie']) {
+    const v = await card(name);
+    const labels = [...v.host.querySelectorAll('[data-vbars] li > span:first-child')];
+    assert.ok(labels.length > 0, `${name}: has bar labels`);
+    for (const l of labels) {
+      assert.ok(!l.classList.contains('truncate'), `${name}: "${l.textContent}" is not cut to one line`);
+      for (const c of ['line-clamp-2', 'break-words', 'leading-tight']) assert.ok(l.classList.contains(c), `${name}: "${l.textContent}" has ${c}`);
+    }
+    v.done();
+  }
+});
+
 // ---------------------------------------------------------------------------------------------------
 // The one holo
 

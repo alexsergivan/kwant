@@ -277,7 +277,7 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
     if let Some(k) = ["env", "headers", "api_key", "password", "token", "mcp_env", "profile_id"].iter().find(|k| args.get(**k).is_some()) {
         return fail(format!(
             "Nothing was proposed: {k} is not something you can give a new bot. A new bot gets no keys or accounts; the person adds \
-            them in Settings › This space › Accounts or Tools."
+            them in Settings › This space › Apps & accounts or Tools."
         ));
     }
     if let Some(t) = &scope.turn_id {
@@ -300,6 +300,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
     let name = name.trim_start_matches('@');
     if name.chars().any(char::is_whitespace) {
         return fail("Nothing was proposed: name must be one word, e.g. Chef.");
+    }
+    if name.chars().count() > crate::db::models::MAX_NAME_CHARS {
+        return fail(format!("Nothing was proposed: a bot name is at most {} characters.", crate::db::models::MAX_NAME_CHARS));
     }
     let evidence = match check_evidence(state, space, &args["evidence"]).await {
         Ok(v) => v,
@@ -358,6 +361,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
                 if mname.chars().any(char::is_whitespace) {
                     return fail(format!("Nothing was proposed: member name \"{mname}\" must be one word."));
                 }
+                if mname.chars().count() > crate::db::models::MAX_NAME_CHARS {
+                    return fail(format!("Nothing was proposed: a bot name is at most {} characters.", crate::db::models::MAX_NAME_CHARS));
+                }
                 if names.contains(&mname.to_lowercase()) {
                     return fail(format!("Nothing was proposed: two bots in the proposal are called {mname}; give each its own name."));
                 }
@@ -386,6 +392,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
             let Some(tname) = arg(t, "name") else {
                 return fail("Nothing was proposed: new_team needs a name.");
             };
+            if tname.chars().count() > crate::db::models::MAX_NAME_CHARS {
+                return fail(format!("Nothing was proposed: a team name is at most {} characters.", crate::db::models::MAX_NAME_CHARS));
+            }
             if arg(args, "team").is_some() {
                 return fail("Nothing was proposed: give either team (join one) or new_team (create one), not both.");
             }

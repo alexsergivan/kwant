@@ -24,6 +24,7 @@ use tempfile::{tempdir, TempDir};
 
 fn turn(folder: Option<&Path>) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),
@@ -33,6 +34,7 @@ fn turn(folder: Option<&Path>) -> TurnInput {
         browser_api_url: None,
         thread_id: "t1".into(),
         kwant: Kwant {
+            prompt_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "fail-closed".into(),
             name: "Ada".into(),

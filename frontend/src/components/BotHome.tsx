@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, AtSign, Clock, Lightbulb, ListChecks, MessageSquareText, Plug, Sparkles, Wand2 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { StatusLine } from './StatusLine';
-import { moodStatus } from '../statusLine';
+import { type CardLine, cardDetail, moodStatus } from '../statusLine';
 import { AvatarMoodMark, useKwantMood, useKwantMoods } from './AvatarMood';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
@@ -26,6 +26,8 @@ interface BotHomeProps {
   onOpenAccounts?: () => void;
   /** A team's home: who answers, in the composer pill's own words (answerTarget(...).detail). */
   answerLine?: string;
+  /** team-card-says-why: each bot's rank 2 / rank 4 attention line (cardLines), so a Stuck or Done card says why. */
+  cardLines?: Record<string, CardLine>;
 }
 
 /**
@@ -70,7 +72,7 @@ export const AccountCard: React.FC<{ onOpenAccounts?: () => void }> = ({ onOpenA
  * try; #general opens on "What do you want done?" with the team's faces and three example asks. Everything comes from what the client
  * already has. It waits 220ms before showing (.kw-home) so a chat still loading its messages never flashes it.
  */
-export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canRun, onPick, accountCard = false, onOpenAccounts, answerLine }) => {
+export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canRun, onPick, accountCard = false, onOpenAccounts, answerLine, cardLines }) => {
   const bot = home.kind === 'bot' ? home.bot : undefined;
   // A team's chat: its name and purpose over the same faces, chips and asks as #general (13d).
   const crew = home.kind === 'team' ? home.team : undefined;
@@ -155,7 +157,7 @@ export const BotHome: React.FC<BotHomeProps> = ({ home, team = [], prompts, canR
           <div className="mt-5 grid w-full max-w-xl grid-cols-1 gap-2 text-left sm:grid-cols-2" role="list" aria-label={`Who is in ${crew.name}`}>
             {shown.map((k) => {
               const leads = !!crew.lead && k.name === crew.lead;
-              const line = moodStatus(moods[k.id], k.title);
+              const line = moodStatus(moods[k.id], k.title, cardDetail(moods[k.id], cardLines?.[k.id]));
               return (
                 <div
                   key={k.id}

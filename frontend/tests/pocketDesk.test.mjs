@@ -207,7 +207,7 @@ test('each state draws its chip, and holo never shows', async () => {
     assert.ok(v.host.querySelector(`[data-chip="${chip}"]`), `${name} chip`);
     assert.equal(v.host.querySelectorAll('.kw-sticker-holo, [data-tone="holo"]').length, 0, `${name}: no holo`);
     // The stopped card says when its last chat is deleted instead.
-    assert.match(v.host.textContent, name === 'ended' ? /The last chat is deleted on/ : /Guest chats stay on this Mac/, `${name}: keep line`);
+    assert.match(v.host.textContent, name === 'ended' ? /The last chat is deleted on/ : /Guest chats stay on this computer/, `${name}: keep line`);
     v.done();
   }
 });

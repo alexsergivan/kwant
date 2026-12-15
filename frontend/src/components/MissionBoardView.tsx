@@ -1,3 +1,5 @@
+import { PageHeader } from './PageHeader';
+import { buttonClass } from './Button';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -427,7 +429,7 @@ export const InsightsStrip: React.FC<{
   const items: Array<{ label: string; value: string; hint: string; tone?: Tone; sub?: string }> = [
     { label: 'Verified this week', value: String(insights.verified_7d), hint: 'Tasks a check confirmed in the last 7 days', tone: 'emerald' },
     {
-      label: 'False successes',
+      label: 'Said done, check failed',
       value: String(insights.false_success_7d),
       hint: 'A bot said done, then the check failed (last 7 days)',
       tone: insights.false_success_7d > 0 ? 'rose' : undefined,
@@ -468,7 +470,7 @@ export const InsightsStrip: React.FC<{
       <dl className={`grid grid-cols-2 sm:grid-cols-3 ${items.length > 5 ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2`}>
         {items.map((it, i) => (
           <div key={it.label} title={it.hint} className={`${card} px-3 py-2 ${i === items.length - 1 && items.length % 2 === 1 ? 'col-span-2 sm:col-span-1' : ''}`}>
-            <dt className="text-meta text-zinc-400 truncate">{it.label}</dt>
+            <dt className="text-meta text-zinc-400 break-words line-clamp-2">{it.label}</dt>
             <dd className={`text-title font-semibold tabular-nums ${it.tone ? valueTone[it.tone] ?? 'text-zinc-100' : 'text-zinc-100'}`}>{it.value}</dd>
             {it.sub && <dd className="text-meta text-zinc-400 truncate">{it.sub}</dd>}
           </div>
@@ -1023,7 +1025,7 @@ export const Board: React.FC<{
     <>
       {/* Phone and tablet: one column at a time, picked from tabs with counts */}
       <div className="lg:hidden space-y-3" data-board="tabs">
-        <div role="tablist" aria-label="Board columns" className="flex gap-0.5 overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-900/40 p-0.5 [scrollbar-width:none]">
+        <div role="tablist" aria-label="Board columns" className="kw-seg flex overflow-x-auto [scrollbar-width:none]">
           {COLUMNS.map((c, i) => {
             const on = c.key === column;
             return (
@@ -1038,8 +1040,8 @@ export const Board: React.FC<{
                 tabIndex={on ? 0 : -1}
                 onKeyDown={(e) => onTabKey(e, i)}
                 onClick={() => onColumn(c.key)}
-                className={`shrink-0 inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-lg text-ui leading-4 font-medium ${focusRing} ${
-                  on ? 'bg-zinc-800 text-zinc-100 border border-zinc-700' : 'text-zinc-400 border border-transparent hover:text-zinc-200'
+                className={`kw-raise shrink-0 inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[10px] text-ui leading-4 font-medium border border-transparent ${focusRing} ${
+                  on ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 {c.label}
@@ -1207,14 +1209,14 @@ export const BoardToolbar: React.FC<{
       <span className="text-meta font-medium text-zinc-400" id="board-group-label">
         Group
       </span>
-      <div role="group" aria-labelledby="board-group-label" className="inline-flex rounded-lg border border-zinc-800 p-0.5" data-group-by={groupBy}>
+      <div role="group" aria-labelledby="board-group-label" className="kw-seg inline-flex" data-group-by={groupBy}>
         {(['none', 'team', 'bot'] as const).map((g) => (
           <button
             key={g}
             type="button"
             aria-pressed={groupBy === g}
             onClick={() => onGroupBy(g)}
-            className={`min-h-[40px] sm:min-h-[30px] px-3 rounded-md text-meta font-medium ${focusRing} ${groupBy === g ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+            className={`kw-raise min-h-[44px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${groupBy === g ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
           >
             {g === 'none' ? 'None' : g === 'team' ? 'Team' : 'Bot'}
           </button>
@@ -2750,6 +2752,8 @@ export interface MissionBoardViewProps {
   busyCard?: boolean;
   onRefresh: () => void;
   onBack?: () => void;
+  /** The empty board's one action: open a team chat to hand out the first task (#1813). */
+  onGiveTask?: () => void;
   /** With a mission picked: the board, or how its tasks connect. */
   view?: 'board' | 'graph';
   onView?: (v: 'board' | 'graph') => void;
@@ -2808,6 +2812,7 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
   busyCard = false,
   onRefresh,
   onBack,
+  onGiveTask,
   view = 'board',
   onView,
   graph = null,
@@ -2874,30 +2879,33 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
   const workingCards = shown.filter((t) => columnOfTask(t) === 'working').length;
   return (
     <div className="flex-1 flex flex-col h-full bg-zinc-950 overflow-hidden">
-      <div className={`h-14 shrink-0 border-b border-zinc-800/80 ${onBack ? 'px-2' : 'px-4'} sm:px-6 flex items-center justify-between gap-3 bg-zinc-900/30 backdrop-blur-sm select-none`}>
-        {onBack && (
-          <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 p-2 -ml-0.5 -mr-2 rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
-            <ChevronLeft size={18} />
+      {/* new-look-layers 5: the shared sheet title (display 28, one subtitle, Refresh on the right) */}
+      <PageHeader
+        title="Mission board"
+        subtitle="Your team’s work, and the proof it’s done."
+        lead={
+          onBack && (
+            <button type="button" onClick={onBack} aria-label="Back to chats" className={`shrink-0 grid h-11 w-11 place-items-center rounded-lg text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800 ${focusRing}`}>
+              <ChevronLeft size={18} />
+            </button>
+          )
+        }
+        actions={
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading || needsToken}
+            aria-label="Refresh"
+            className={`max-sm:w-11 max-sm:h-11 max-sm:!px-0 ${buttonClass({ variant: 'quiet', edge: true })}`}
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
+            <span className="hidden sm:inline">Refresh</span>
           </button>
-        )}
-        <div className="min-w-0 flex-1">
-          <h2 className="text-ui font-semibold text-zinc-100 truncate">Mission board</h2>
-          <p className="text-meta text-zinc-400 truncate mt-0.5">Your team’s work, and proof it’s done</p>
-        </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={loading || needsToken}
-          aria-label="Refresh"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta text-zinc-300 border border-zinc-700/60 hover:bg-zinc-800 disabled:opacity-60 ${focusRing}`}
-        >
-          <RefreshCw size={12} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
-      </div>
+        }
+      />
 
-      <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6" aria-busy={loading}>
-        <div className="max-w-[1500px] mx-auto flex flex-col gap-4 lg:block lg:space-y-4" data-board-page>
+      <div className="flex-1 overflow-y-auto overflow-x-hidden px-5 pb-5 pt-6 md:px-10 md:pb-6" aria-busy={loading}>
+        <div className="max-w-[1500px] flex flex-col gap-4 lg:block lg:space-y-4" data-board-page>
           {needsToken && (
             <div role="alert" className="px-3 py-2 rounded-lg border border-warn/30 bg-warn/10 flex flex-wrap items-center gap-2 text-meta text-warn">
               <span>Only you can change the board. Confirm it’s you to continue.</span>
@@ -2933,7 +2941,8 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
               {liveShown && <LiveStrip bots={liveShown} teams={teams} workingCards={workingCards} now={now} onOpen={onOpenLive} />}
 
               {firstVerified && !firstDone && <FirstMomentLine kind="verified" onDone={() => setFirstDone(true)} />}
-              <ThisWeek insights={insights} needsYou={needsYouCount(tasks) + goalsNeedYou} />
+              {/* #1813: no wall of zeros before there is any work; once there is, the zero tiles stay put. */}
+              {!empty && <ThisWeek insights={insights} needsYou={needsYouCount(tasks) + goalsNeedYou} />}
               <div className="order-1 lg:order-none space-y-4" data-board-notes>
                 <FactsLedger names={names} taskTitles={taskTitles} onOpenTask={openTaskById} now={now} />
 
@@ -2983,14 +2992,14 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                 />
               )}
               {mission && onView && (
-                <div role="group" aria-label="Show as" className="self-start lg:self-auto inline-flex rounded-lg border border-zinc-800 p-0.5" data-view-toggle>
+                <div role="group" aria-label="Show as" className="kw-seg self-start lg:self-auto inline-flex" data-view-toggle>
                   {(['board', 'graph'] as const).map((v) => (
                     <button
                       key={v}
                       type="button"
                       aria-pressed={view === v}
                       onClick={() => onView(v)}
-                      className={`min-h-[40px] sm:min-h-[32px] px-3 rounded-md text-meta font-medium ${focusRing} ${view === v ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}`}
+                      className={`kw-raise min-h-[44px] sm:min-h-[30px] px-3 rounded-[9px] text-meta font-medium ${focusRing} ${view === v ? 'kw-raise-on' : 'text-zinc-400 hover:text-zinc-200'}`}
                     >
                       {v === 'board' ? 'Board' : 'How tasks connect'}
                     </button>
@@ -3064,6 +3073,11 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                   <p className="text-meta text-zinc-500 max-w-sm">
                     When a lead plans a mission, hands work to a teammate, or a routine runs, the task shows up here. It reaches Verified only when a check passes.
                   </p>
+                  {onGiveTask && (
+                    <button type="button" onClick={onGiveTask} className={`${mainBtn} mt-2 focus-visible:outline-offset-2`} data-give-task>
+                      Give your team a task
+                    </button>
+                  )}
                 </div>
               ) : (
                 <Board
@@ -3092,8 +3106,8 @@ export const MissionBoardView: React.FC<MissionBoardViewProps> = ({
                 </p>
               )}
 
-              {showPerformance && !mission && !needsToken && (
-                <div className="order-2 lg:order-none">
+              {showPerformance && !mission && !needsToken && !empty && (
+                <div className="order-2 lg:order-none" data-board-performance>
                   <PerformancePanel names={names} refreshKey={refreshCount} />
                 </div>
               )}
@@ -3113,6 +3127,8 @@ export const MissionBoardPage: React.FC<{
   /** Bot id → avatar sprite; owners not in it show their initials. */
   avatars?: Record<string, string>;
   onBack?: () => void;
+  /** The empty board's "Give your team a task": opens a team chat (#1813). */
+  onGiveTask?: () => void;
   onOpenChat?: (t: Task, place?: ChatPlace | null) => void;
   /** The space's running and queued turns, for the Live strip. */
   turns?: BoardTurn[];
@@ -3132,7 +3148,7 @@ export const MissionBoardPage: React.FC<{
   /** 0.9.0 P1: the watch API; tests and the shots pass a fake. */
   watchApi?: WatchApi;
   onOpenedMissionId?: () => void;
-}> = ({ spaceId, names, avatars, onBack, onOpenChat, turns, teams = NO_TEAMS, rooms, threadTitles, onOpenPlace, openTaskId = null, onOpenedTaskId, openMissionId = null, onOpenedMissionId, openWatchReport = false, watchApi: watchClient = watchApi }) => {
+}> = ({ spaceId, names, avatars, onBack, onGiveTask, onOpenChat, turns, teams = NO_TEAMS, rooms, threadTitles, onOpenPlace, openTaskId = null, onOpenedTaskId, openMissionId = null, onOpenedMissionId, openWatchReport = false, watchApi: watchClient = watchApi }) => {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [missions, setMissions] = useState<Mission[]>([]);
   const [insights, setInsights] = useState<Insights | null>(null);
@@ -3882,6 +3898,7 @@ export const MissionBoardPage: React.FC<{
           if (view === 'graph' && missionId) loadGraph(missionId);
         }}
         onBack={onBack}
+        onGiveTask={onGiveTask}
         view={view}
         onView={setView}
         graph={graph && graph.mission_id === missionId ? graph : null}

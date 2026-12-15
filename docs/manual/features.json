@@ -23,6 +23,30 @@
     ]
   },
   {
+    "id": "pocket-apps-telegram",
+    "kind": "setting",
+    "title": "Open pocket apps in Telegram",
+    "summary": "Any pocket app guests can join from anywhere also opens in Telegram, with nothing to set up: tap Send in Telegram in its share sheet. A Same Wi-Fi link can't. Switch it off at Pocket apps › Open in Telegram, or use your own Telegram bot there.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Pocket apps"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "pocket-apps",
+    "url": "https://kwant.si/pocket-apps",
+    "keywords": [
+      "pocket app in telegram",
+      "open pocket app in telegram",
+      "send in telegram",
+      "share pocket app on telegram",
+      "telegram mini app",
+      "own telegram bot for pocket apps",
+      "turn off open in telegram"
+    ]
+  },
+  {
     "id": "kit-quiz",
     "kind": "kit",
     "kit": "quiz",
@@ -114,6 +138,23 @@
       "queue ticket",
       "waiting line",
       "take a number"
+    ]
+  },
+  {
+    "id": "kit-wishlist",
+    "kind": "kit",
+    "kit": "wishlist",
+    "title": "Pocket app: Wishlist",
+    "summary": "Ask a bot for a birthday wishlist. Friends open one link on their phone, with no account, and claim a gift in secret. Others see it's taken; you never see who picked what. Only the phone that claimed a gift can undo it. You edit it from your owner link.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "wishlist",
+      "wish list",
+      "gift list",
+      "birthday gifts",
+      "claim a gift",
+      "secret claim"
     ]
   },
   {

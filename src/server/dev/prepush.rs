@@ -15,6 +15,9 @@
 //!   Semgrep runs only when it is installed *and* the repo carries its own `.semgrep.yml`; kwant
 //!   bundles no rule packs. The design check ([`super::design`], 0.11) runs Hallmark's sloplint on
 //!   the screen files the push changes, when node 22+ is installed; it is optional and never blocks.
+//!   The structure check ([`super::structure`]) runs Archify's Code Analysis on the code before and
+//!   after the push and shows only what the push introduces (a new import cycle, a new hub …); it
+//!   runs beside the reviewer turn, is optional and never blocks.
 //! - **What blocks:** a possible secret, a package that doesn't exist, any open finding rated
 //!   critical or high (a test switched off counts), and a reviewer turn that failed. A space with
 //!   no other bot to review isn't blocked for that alone; the card says so.
@@ -258,10 +261,73 @@ pub fn blockers(card: &Value, review_failed: bool) -> Vec<Value> {
         out.push(json!({"source": "packages", "severity": "critical", "title": "A new package doesn't exist on its registry", "file": null, "line": null}));
     }
     if review_failed {
-        let why = card["error"].as_str().unwrap_or("the reviewer's turn didn't answer");
-        out.push(json!({"source": "review", "severity": "high", "title": format!("The fresh-eyes review didn't finish: {why}"), "file": null, "line": null}));
+        // review-runs-elsewhere A3: a check kwant couldn't run, never a finding. The title is
+        // kwant's; `reason` is short, and a driver's own text stays in the log
+        let title = if card["review_cant_run"] == json!(true) { REVIEW_COULDNT_RUN } else { REVIEW_DIDNT_FINISH };
+        let reason = short_reason(card["error"].as_str().unwrap_or("the reviewer's turn didn't answer"));
+        out.push(json!({"source": "review", "severity": "high", "title": title, "reason": reason, "check_failed": true, "file": null, "line": null}));
     }
     out
+}
+
+/// The review row's title when no reviewer here could run it.
+pub const REVIEW_COULDNT_RUN: &str = "The fresh-eyes review couldn't run here";
+/// The review row's title when the reviewer's turn didn't answer.
+pub const REVIEW_DIDNT_FINISH: &str = "The fresh-eyes review didn't finish";
+
+/// A failed check's reason, short: the first line up to any " (" that quotes what went wrong
+/// underneath (a driver's or a CLI's own text), at most 160 characters.
+fn short_reason(error: &str) -> String {
+    let line = error.lines().next().unwrap_or("").trim();
+    let cut = line.split(" (").next().unwrap_or(line).trim();
+    let cut: String = cut.chars().take(160).collect();
+    if cut.is_empty() {
+        "the reviewer's turn didn't answer".into()
+    } else {
+        cut
+    }
+}
+
+/// Whether blocker `b` is a check kwant couldn't run rather than a finding: marked so, or an
+/// old card's review row (before review-runs-elsewhere), titled "The fresh-eyes review didn't
+/// finish: …" on a card with `review_failed`.
+pub fn is_failed_check(card: &Value, b: &Value) -> bool {
+    b["check_failed"] == json!(true)
+        || (card["review_failed"] == json!(true) && b["source"] == "review" && b["title"].as_str().is_some_and(|t| t.starts_with(REVIEW_DIDNT_FINISH)))
+}
+
+/// Whether everything holding card `card` is a check kwant couldn't run: no finding at all.
+pub fn only_failed_checks(card: &Value) -> bool {
+    card["blockers"].as_array().is_some_and(|list| !list.is_empty() && list.iter().all(|b| is_failed_check(card, b)))
+}
+
+/// A finished check's status: blocked on any finding; failed (P7: "A check couldn't run") when
+/// only a check kwant couldn't run holds it; else clear.
+pub fn status_of(card: &Value) -> &'static str {
+    let list = card["blockers"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        CLEAR
+    } else if list.iter().all(|b| is_failed_check(card, b)) {
+        PREPUSH_FAILED
+    } else {
+        BLOCKED
+    }
+}
+
+/// Whether card `row` waits on a check kwant couldn't run, and on nothing else: the person
+/// chooses (run the checks again, or push anyway) from the first try, and it uses none of the
+/// bot's tries.
+pub fn couldnt_run(row: &PrepushRow) -> bool {
+    (row.status == BLOCKED || row.status == PREPUSH_FAILED)
+        && row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| c["check_couldnt_run"] == json!(true) || only_failed_checks(&c))
+}
+
+/// Whether card `row` waits for the person: blocked or failed, and either out of the bot's tries
+/// or held on a check kwant couldn't run. The card's `needs_you` and the Inbox badge both use
+/// it, and the Inbox lists the card as one "Needs you" row from that flag (the card stays the
+/// one place its problem is said).
+pub fn needs_you(row: &PrepushRow) -> bool {
+    (row.status == BLOCKED || row.status == PREPUSH_FAILED) && (row.tries >= NEEDS_YOU_TRIES || couldnt_run(row))
 }
 
 /// What the bot is told while its push waits.
@@ -307,9 +373,19 @@ fn pushed_again_text(row: &PrepushRow) -> String {
     }
 }
 
+/// What the bot is told when only a check kwant couldn't run holds its push (review-runs-elsewhere
+/// A4): nothing in its branch is wrong, nothing to commit, the person chooses. No card id, no
+/// override, nothing to fix in kwant (errors-said-once: the card already tells the person).
+const COULDNT_RUN_TEXT: &str = "Nothing in your branch is wrong, so don't commit or change anything for this. \
+     kwant has told the person, and the push goes when they choose. \
+     Don't ask the person to fix kwant, its engines or its checks; one short line to them at most, or nothing.";
+
 fn deny_text_for(row: &PrepushRow) -> String {
     let id = &row.id;
     let branch = &row.branch;
+    if couldnt_run(row) {
+        return format!("kwant couldn't run one of its own checks on this push of {branch} (its fresh-eyes review). Nothing was pushed. {COULDNT_RUN_TEXT}");
+    }
     match row.status.as_str() {
         CHECKING => format!(
             "kwant is checking this push of {branch} before it goes (pre-push card {id}): secrets, new packages, test tampering, \
@@ -318,8 +394,11 @@ fn deny_text_for(row: &PrepushRow) -> String {
         BLOCKED | PREPUSH_FAILED => {
             let card: Value = row.card.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
             let list = card["blockers"].as_array().cloned().unwrap_or_default();
+            // A check kwant couldn't run next to real findings: only the findings are the bot's
+            let failed_check = list.iter().any(|b| is_failed_check(&card, b));
             let mut lines: Vec<String> = list
                 .iter()
+                .filter(|b| !is_failed_check(&card, b))
                 .take(10)
                 .map(|b| {
                     let at = match (b["file"].as_str(), b["line"].as_u64()) {
@@ -332,6 +411,9 @@ fn deny_text_for(row: &PrepushRow) -> String {
                 .collect();
             if lines.is_empty() {
                 lines.push(format!("- {}", card["error"].as_str().unwrap_or("kwant couldn't check this push")));
+            }
+            if failed_check {
+                lines.push(format!("({REVIEW_COULDNT_RUN}: that's kwant's to sort out, not something to fix in this branch.)"));
             }
             if row.tries >= NEEDS_YOU_TRIES {
                 format!(
@@ -378,6 +460,20 @@ pub struct Pass {
     /// 0.11: the design check's findings on the card this push goes on, for the bot once the
     /// push has run ([`deliver_note`]). Never holds the push.
     pub note: Option<PassNote>,
+    /// git-push-connection: the pinned push in parts, for kwant to send itself with the bot's
+    /// GitHub connection ([`super::connected_push`]). Set exactly when `pinned` is.
+    pub push: Option<PinnedPush>,
+}
+
+/// A push [`pin`] wrote: `git push <remote> <sha>:refs/heads/<branch>`, run in `dir`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedPush {
+    /// Where git runs: the bot's folder joined with the command's `cd`s.
+    pub dir: PathBuf,
+    /// The remote's name, as the bot wrote it (`origin`).
+    pub remote: String,
+    pub sha: String,
+    pub branch: String,
 }
 
 /// The note a push that went gets about its card's design findings ([`super::design::pass_note`]).
@@ -406,7 +502,8 @@ fn note_for(row: &PrepushRow) -> Option<PassNote> {
         return None;
     }
     let card: Value = serde_json::from_str(row.card.as_deref()?).ok()?;
-    super::design::pass_note(&card).map(|text| PassNote { card_id: row.id.clone(), text })
+    let notes: Vec<String> = [super::design::pass_note(&card), super::structure::pass_note(&card)].into_iter().flatten().collect();
+    (!notes.is_empty()).then(|| PassNote { card_id: row.id.clone(), text: notes.join("\n\n") })
 }
 
 /// Whether `command` may run now (`Ok`: no push, Dev mode off, the production floor asks
@@ -450,7 +547,11 @@ pub async fn check_command(state: &AppState, kwant_id: &str, command: &str, fold
             pass.note = checked.note.clone();
         }
         if one {
-            pass.pinned = pin(command, &checked.head_sha, &checked.branch, local_src);
+            if let Some((cds, remote)) = pin_parts(command, &checked.head_sha, &checked.branch, local_src) {
+                pass.pinned = Some(pinned_text(&cds, &remote, &checked.head_sha, &checked.branch));
+                let dir = cds.iter().fold(folder.to_path_buf(), |d, c| d.join(c));
+                pass.push = Some(PinnedPush { dir, remote, sha: checked.head_sha.clone(), branch: checked.branch.clone() });
+            }
             pass.grant = checked.grant;
         }
     }
@@ -494,6 +595,18 @@ pub async fn gate(state: &AppState, kwant_id: &str, command: &str, folder: &Path
 /// (bare or as `refs/heads/<branch>`). A tag or anything else runs as written, still gated by
 /// its card, so a pin never turns it into a new branch.
 pub fn pin(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<String> {
+    pin_parts(command, sha, branch, local_src).map(|(cds, remote)| pinned_text(&cds, &remote, sha, branch))
+}
+
+/// The command [`pin`] writes from its parts.
+fn pinned_text(cds: &[String], remote: &str, sha: &str, branch: &str) -> String {
+    let mut kept: Vec<String> = cds.iter().map(|d| format!("cd {d}")).collect();
+    kept.push(format!("git push {remote} {sha}:refs/heads/{branch}"));
+    kept.join(" && ")
+}
+
+/// [`pin`]'s checks: the folders the command `cd`s into, in order, and the remote's name.
+fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<(Vec<String>, String)> {
     let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+'));
     if !super::git::is_sha(sha) || !super::routes::valid_branch(branch) || command.contains('\n') {
         return None;
@@ -512,7 +625,7 @@ pub fn pin(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<St
         if w.len() != 2 || w[0] != "cd" || !plain(w[1]) || w[1].contains(':') || w[1].starts_with('/') || w[1].split('/').any(|p| p == "..") {
             return None;
         }
-        kept.push(format!("cd {}", w[1]));
+        kept.push(w[1].to_string());
     }
     let w: Vec<&str> = last.split_whitespace().collect();
     if w.len() < 3 || w.len() > 4 || w[0] != "git" || w[1] != "push" || w[2].starts_with('-') || !plain(w[2]) || w[2].contains(':') {
@@ -539,8 +652,7 @@ pub fn pin(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<St
             return None;
         }
     }
-    kept.push(format!("git push {} {sha}:refs/heads/{branch}", w[2]));
-    Some(kept.join(" && "))
+    Some((kept, w[2].to_string()))
 }
 
 /// The card a push goes on: its id, status, branch and commit.
@@ -773,6 +885,12 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String) 
     if retried {
         card["auto_retried"] = json!(true);
     }
+    // review-runs-elsewhere A3: a check kwant couldn't run uses none of the bot's tries
+    if card["check_couldnt_run"] == json!(true) {
+        if let Err(e) = state.db.prepush_uncount_try(&row.id).await {
+            tracing::warn!(card = %row.id, "dev: could not give a pre-push try back: {e}");
+        }
+    }
     match state.db.finish_prepush_card(&row.id, status, &card.to_string()).await {
         Ok(Some(r)) => notify(&state, &r),
         Ok(None) => {}
@@ -795,8 +913,11 @@ async fn attempt(state: &AppState, row: &PrepushRow, src: &Source, base: &str, l
         }
     };
     match tokio::time::timeout(limit, built).await {
-        Ok(Ok(card)) => {
-            let status = if card["blockers"].as_array().is_some_and(|b| !b.is_empty()) { BLOCKED } else { CLEAR };
+        Ok(Ok(mut card)) => {
+            let status = status_of(&card);
+            if status == PREPUSH_FAILED {
+                card["check_couldnt_run"] = json!(true);
+            }
             (status, card)
         }
         Ok(Err(why)) => (PREPUSH_FAILED, failed_card(row, &why)),
@@ -814,7 +935,12 @@ async fn attempt(state: &AppState, row: &PrepushRow, src: &Source, base: &str, l
 /// high finding also carries `source: "review"`, so the blocker's source can't tell the two
 /// apart (Ada's review of #472, must-fix 3).
 pub fn errored(status: &str, card: &Value) -> bool {
-    if status == PREPUSH_FAILED {
+    // review-runs-elsewhere A2: every reviewer here refused a turn with no tools; asking the same
+    // ones again 5 s later would be refused the same way
+    if card["review_cant_run"] == json!(true) {
+        return false;
+    }
+    if status == PREPUSH_FAILED && card["review_failed"] != json!(true) {
         return card["timed_out"] != json!(true);
     }
     card["review_failed"] == json!(true)
@@ -870,13 +996,35 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     // The design check, on the screen files' changed lines (optional, never blocks)
     let design = super::design::check(&repo, &row.head_sha, &files).await;
     security.findings.extend(design.1.iter().cloned());
+    // The structure check: both trees are written now, while the repo is open; Archify runs on
+    // them beside the reviewer turn (optional, never blocks)
+    let structure = super::structure::prepare(&repo, &merge_base, &row.head_sha, &files).await;
     drop(repo);
-    let mut card = judge(state, row, base, title, files, security).await;
+    let tools = scan::Config::new(&state.config.data_dir).tools_dir;
+    let structure = async {
+        match structure {
+            Ok(p) => super::structure::finish(p, &tools, &super::structure::Source::pinned()).await,
+            Err(tile) => (tile, Vec::new()),
+        }
+    };
+    let (mut card, structure) = tokio::join!(judge(state, row, base, title, files, security), structure);
     card["base_sha"] = json!(merge_base);
     card["diffstat"] = diffstat;
     card["security"]["semgrep"] = serde_json::to_value(&semgrep.0).unwrap_or(Value::Null);
     card["security"]["design"] = serde_json::to_value(&design.0).unwrap_or(Value::Null);
+    add_structure(&mut card, structure);
     Ok(card)
+}
+
+/// Puts the structure tile and its findings on a judged card. Its findings are `low` and
+/// optional, so the card's blockers (worked out by [`judge`]) don't change.
+fn add_structure(card: &mut Value, (tile, found): (Tile, Vec<super::structure::Found>)) {
+    card["security"]["structure"] = serde_json::to_value(&tile).unwrap_or(Value::Null);
+    let more = found.iter().map(super::structure::Found::card_json);
+    match card["findings"].as_array_mut() {
+        Some(list) => list.extend(more),
+        None => card["findings"] = Value::Array(more.collect()),
+    }
 }
 
 /// The checks every card gets once its files are read: the review card's rules over `files`
@@ -917,15 +1065,28 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
         forge: None,
         no_forge: true,
     };
-    let picked = super::review::pick_reviewer(state, &row.space_id, &facts.author).await;
-    let mut model = picked.as_ref().map(|p| super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap()));
-    let (status, mut card) = super::review::card_for(&facts, picked.as_ref(), model.as_mut(), None).await;
+    // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it to the next one
+    let cands = super::review::pick_reviewers(state, &row.space_id, &facts.author).await;
+    let model_for = |p: &super::review::Picked| super::generate::TurnModel::new(state.clone(), p.bot.clone(), row.space_id.clone(), super::call_cap());
+    let (status, mut card) = super::review::card_on_first_that_runs(&facts, &cands, model_for, None).await;
     card["kind"] = json!("prepush");
     card["head_sha"] = json!(row.head_sha);
+    // project-map-cards: the parts this push touches, when its repo has a drawn map
+    if let Some(key) = super::map::cards::repo_of_folder(state, &row.space_id, &row.folder).await {
+        if let Some(view) = super::map::cards::view_for(state, &row.space_id, &key).await {
+            let paths: Vec<&str> = facts.files.iter().map(|f| f.path.as_str()).collect();
+            let plan = super::map::cards::plan_files(state, &row.space_id, Some(&row.branch), &facts.title).await;
+            card["touched"] = super::map::cards::touched(&view, &format!("push_{}", row.id), &paths, plan.as_deref());
+        }
+    }
     let failed = status == crate::db::dev_mode::FAILED;
     card["blockers"] = Value::Array(blockers(&card, failed));
     if failed {
         card["review_failed"] = json!(true);
+        // One plain sentence for the card, never the driver's text (agreed with Iris, impl.md)
+        if card["review_reason"].is_null() {
+            card["review_reason"] = json!(super::review::DIDNT_FINISH);
+        }
     }
     card
 }
@@ -1119,6 +1280,7 @@ async fn build_mcp(state: &AppState, row: &PrepushRow, write: &McpWrite, base: &
     card["mcp"] = json!({"owner": write.owner, "repo": write.repo});
     card["security"]["semgrep"] = serde_json::to_value(Tile::not_run("a GitHub tool's write has no checkout to run semgrep in")).unwrap_or(Value::Null);
     card["security"]["design"] = serde_json::to_value(Tile::not_run(super::design::MCP_WRITE)).unwrap_or(Value::Null);
+    card["security"]["structure"] = serde_json::to_value(Tile::not_run(super::structure::MCP_WRITE)).unwrap_or(Value::Null);
     Ok(card)
 }
 
@@ -1278,7 +1440,6 @@ pub async fn card_json_of(state: &AppState, row: &PrepushRow) -> Value {
 /// pressed on this card or followed to it (0.9.7), else null.
 pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
     let card = row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok());
-    let waiting = row.status == BLOCKED || row.status == PREPUSH_FAILED;
     let no_change = card.as_ref().is_some_and(|c| c["no_change"] == json!(true));
     json!({
         "id": row.id,
@@ -1291,11 +1452,14 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
         "base_sha": card.as_ref().map(|c| c["base_sha"].clone()),
         "status": row.status,
         "tries": row.tries,
-        "needs_you": waiting && row.tries >= NEEDS_YOU_TRIES,
+        // A check kwant couldn't run is the person's choice from the first try (review-runs-elsewhere A3)
+        "needs_you": needs_you(row),
         "no_change": no_change,
         "diffstat": card.as_ref().map(|c| c["diffstat"].clone()).filter(|d| !d.is_null()),
         "checks": checks(&row.status, card.as_ref()),
-        "blockers": card.as_ref().and_then(|c| c["blockers"].as_array().cloned()).unwrap_or_default(),
+        // A check kwant couldn't run holds the push but isn't a finding: the card says it once, on
+        // its review row (`review_failed`), so it isn't listed here too (errors-said-once)
+        "blockers": card.as_ref().map(|c| c["blockers"].as_array().into_iter().flatten().filter(|b| !is_failed_check(c, b)).cloned().collect::<Vec<_>>()).unwrap_or_default(),
         // The person's override, while it stands (`overridden`) or once its one push went
         // (`pushed`). A card blocked again after that keeps it in `last_override`.
         "override": row.overridden_by.as_ref().filter(|_| row.status == OVERRIDDEN || row.status == PUSHED).map(|by| json!({"by": by, "reason": row.override_reason, "at": row.overridden_at})),
@@ -1317,10 +1481,10 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
 
 /// The check rows of Mira's card, in its order: `{key, state, text, required}` with `state` one of
 /// `running`, `pass`, `hit`, `error` (couldn't run; never counts as passed) and `not_installed`
-/// (semgrep and design only, never blocks). Empty when there was nothing to push. `semgrep` and
-/// `design` are `required: false`.
+/// (the optional checks only, never blocks). Empty when there was nothing to push. `semgrep`,
+/// `design` and `structure` are `required: false`.
 pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
-    const KEYS: [&str; 7] = ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design"];
+    const KEYS: [&str; 8] = ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design", "structure"];
     let row = |key: &str, state: &str, text: String| json!({"key": key, "state": state, "text": text, "required": !OPTIONAL_CHECKS.contains(&key)});
     let Some(card) = card.filter(|_| status != CHECKING) else {
         return KEYS.iter().map(|k| row(k, "running", "Checking…".into())).collect();
@@ -1388,11 +1552,12 @@ pub fn checks(status: &str, card: Option<&Value>) -> Vec<Value> {
         _ => row("semgrep", "error", sg["reason"].as_str().map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}"))),
     });
     out.push(design_row(&sec["design"], open("design"), findings.iter().filter(|f| f["source"] == "design").count()));
+    out.push(structure_row(&sec["structure"], open("structure"), findings.iter().filter(|f| f["source"] == "structure").count()));
     out
 }
 
 /// The checks that never block a push.
-pub const OPTIONAL_CHECKS: [&str; 2] = ["semgrep", "design"];
+pub const OPTIONAL_CHECKS: [&str; 3] = ["semgrep", "design", "structure"];
 
 /// The `design` row: `open` of its `on_card` findings are open, and the tile counts the ones past
 /// the card's cap too. A card from before 0.11 has no design tile, so its row says it didn't run.
@@ -1409,6 +1574,27 @@ fn design_row(tile: &Value, open: usize, on_card: usize) -> Value {
         }
         _ if reason == Some(super::design::NO_SCREENS) => row("not_installed", "No screen files in this push.".into()),
         _ if reason == Some(super::design::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't see which lines changed.".into()),
+        _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
+    }
+}
+
+/// The `structure` row, counted like [`design_row`]. A card from before the structure check has
+/// no tile, so its row says it didn't run.
+fn structure_row(tile: &Value, open: usize, on_card: usize) -> Value {
+    use super::structure as st;
+    let row = |state: &str, text: String| json!({"key": "structure", "state": state, "text": text, "required": false});
+    let count = open as u64 + tile["count"].as_u64().unwrap_or(0).saturating_sub(on_card as u64);
+    let reason = tile["reason"].as_str();
+    match tile["state"].as_str() {
+        Some("pass" | "hit") if count == 0 => row("pass", "No new cycles, hubs or tangled functions".into()),
+        Some("pass" | "hit") => row("hit", format!("{count} new structure problem{} to look at", if count == 1 { "" } else { "s" })),
+        None => row("not_installed", "Not checked: this card is older than the structure check.".into()),
+        _ if reason == Some(super::design::NO_NODE) || reason.is_some_and(|r| r.contains("too old")) => {
+            row("not_installed", "Needs Node 22 or newer on the server. Optional, never blocks a push.".into())
+        }
+        _ if reason == Some(st::OTHER_LANGS) => row("not_installed", format!("{}. Optional, never blocks a push.", st::OTHER_LANGS)),
+        _ if reason == Some(st::ONLY_TESTS) => row("not_installed", "Only tests or generated code in this push.".into()),
+        _ if reason == Some(st::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't compare before and after.".into()),
         _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
     }
 }
@@ -1582,10 +1768,11 @@ mod tests {
     #[test]
     fn check_rows_never_show_a_check_that_didnt_run_as_passed() {
         let running = checks(CHECKING, None);
-        assert_eq!(running.len(), 7);
+        assert_eq!(running.len(), 8);
         assert!(running.iter().all(|c| c["state"] == "running"));
         assert_eq!(running[5]["required"], false, "semgrep never counts towards the required checks");
         assert_eq!((running[6]["key"].as_str(), running[6]["required"].as_bool()), (Some("design"), Some(false)), "nor does the design check");
+        assert_eq!((running[7]["key"].as_str(), running[7]["required"].as_bool()), (Some("structure"), Some(false)), "nor does the structure check");
         let row = PrepushRow {
             id: "pp_1".into(),
             space_id: "s".into(),
@@ -1623,7 +1810,7 @@ mod tests {
         });
         let rows = checks(BLOCKED, Some(&card));
         let st: Vec<&str> = rows.iter().map(|c| c["state"].as_str().unwrap()).collect();
-        assert_eq!(st, ["hit", "pass", "hit", "hit", "pass", "not_installed", "not_installed"], "a card from before the design check says it wasn't checked");
+        assert_eq!(st, ["hit", "pass", "hit", "hit", "pass", "not_installed", "not_installed", "not_installed"], "a card from before the design and structure checks says it wasn't checked");
         assert_eq!(rows[0]["text"], "2 possible secrets in the diff");
         assert_eq!(rows[4]["text"], "Nothing to fix, 1 note");
         let mut no_rev = card.clone();
@@ -1682,6 +1869,169 @@ mod tests {
         let found = json!({"blockers": [{"source": "tamper", "severity": "high", "title": "A test was switched off"}]});
         assert!(!errored(BLOCKED, &found), "a finding is a verdict");
         assert!(!errored(CLEAR, &json!({"blockers": []})));
+    }
+
+    // review-runs-elsewhere A3/A4 (Oleks, Dec 7: "this situation is very confusing!"): a review
+    // kwant couldn't run is kwant's problem, never a finding the bot fixes.
+
+    fn card_with(findings: Value, error: Option<&str>, cant_run: bool) -> Value {
+        let mut c = json!({"findings": findings, "security": {"secrets": {"state": "clean"}, "packages": {"state": "clean"}}});
+        if let Some(e) = error {
+            c["error"] = json!(e);
+        }
+        if cant_run {
+            c["review_cant_run"] = json!(true);
+        }
+        c
+    }
+
+    const HIGH: &str = r#"[{"id": "f1", "severity": "high", "title": "count() ignores the widgets", "file": "src/widgets.rs", "line": 3, "source": "review", "state": "open"}]"#;
+
+    #[test]
+    fn a_review_that_couldnt_run_holds_the_push_as_a_failed_check_not_a_finding() {
+        let mut c = card_with(json!([]), Some(super::super::review::COULDNT_RUN), true);
+        let b = blockers(&c, true);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(b[0]["source"], "review", "Iris's contract keeps the source");
+        assert_eq!(b[0]["check_failed"], true);
+        assert_eq!(b[0]["title"], "The fresh-eyes review couldn't run here");
+        assert_eq!(b[0]["reason"], super::super::review::COULDNT_RUN);
+        c["blockers"] = Value::Array(b);
+        assert_eq!(status_of(&c), PREPUSH_FAILED);
+        // A deterministic refusal isn't run again on its own after 5 s
+        assert!(!errored(PREPUSH_FAILED, &json!({"review_failed": true, "review_cant_run": true, "blockers": c["blockers"]})));
+    }
+
+    #[test]
+    fn a_review_that_didnt_finish_keeps_the_drivers_text_off_the_title() {
+        let why = "Rigel couldn't write the card's text twice in a row (the turn failed: codex exited 101 at /home/maus/.codex/sessions/x.jsonl)";
+        let mut c = card_with(json!([]), Some(why), false);
+        let b = blockers(&c, true);
+        assert_eq!(b[0]["title"], "The fresh-eyes review didn't finish");
+        assert_eq!(b[0]["reason"], "Rigel couldn't write the card's text twice in a row");
+        assert_eq!(b[0]["check_failed"], true);
+        assert!(!json!(b).to_string().contains(".codex"), "{b:?}");
+        c["blockers"] = Value::Array(b);
+        c["review_failed"] = json!(true);
+        assert_eq!(status_of(&c), PREPUSH_FAILED);
+        // A flaky turn still gets its one retry
+        assert!(errored(PREPUSH_FAILED, &c));
+    }
+
+    /// Ada's review of #472, must-fix 3: a reviewer's own HIGH finding blocks exactly as before.
+    #[test]
+    fn a_real_high_finding_still_blocks_as_before() {
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), None, false);
+        let b = blockers(&c, false);
+        assert_eq!(b, vec![json!({"source": "review", "severity": "high", "title": "count() ignores the widgets", "file": "src/widgets.rs", "line": 3})]);
+        c["blockers"] = Value::Array(b);
+        assert_eq!(status_of(&c), BLOCKED);
+        assert!(!errored(BLOCKED, &c));
+        // A real finding and a review that couldn't run: still blocked, on the finding
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        assert_eq!(status_of(&c), BLOCKED);
+        assert_eq!(status_of(&json!({"blockers": []})), CLEAR);
+    }
+
+    fn couldnt_run_card() -> Value {
+        let mut c = card_with(json!([]), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        c["review_failed"] = json!(true);
+        c["check_couldnt_run"] = json!(true);
+        c
+    }
+
+    fn assert_kwants_problem(t: &str) {
+        assert!(t.contains("Nothing was pushed"), "{t}");
+        assert!(t.contains("Nothing in your branch is wrong"), "{t}");
+        assert!(t.contains("don't commit") || t.contains("Don't commit"), "{t}");
+        assert!(t.contains("kwant has told the person"), "{t}");
+        assert!(t.contains("the push goes when they choose"), "{t}");
+        assert!(!t.contains("pp_") && !t.contains("card pp"), "no card id: {t}");
+        let lower = t.to_lowercase();
+        assert!(!lower.contains("override"), "no override ask: {t}");
+        assert!(!lower.contains("fix these"), "{t}");
+        assert!(!lower.contains("try 1 of") && !lower.contains("last try"), "a check kwant couldn't run isn't a try: {t}");
+        for raw in ["honeycomb", "kwnt stopped", "CLI", "with no tools, so it"] {
+            assert!(!t.contains(raw), "no driver text ({raw}): {t}");
+        }
+        // Ada, Dec 7 (Quant's card): the bot asked Oleks to "fix Builder's engine" and to
+        // override card pp_…. The only mention of engines left is the line telling it not to ask.
+        let asks = lower.replace("don't ask the person to fix kwant, its engines or its checks", "");
+        assert!(!asks.contains("engine"), "no ask to fix an engine: {t}");
+        assert!(!asks.contains("fix kwant"), "{t}");
+        assert!(!asks.contains("card "), "no card to point at: {t}");
+    }
+
+    #[test]
+    fn the_bot_is_told_a_check_kwant_couldnt_run_is_not_its_to_fix() {
+        let t = deny_text(&row(PREPUSH_FAILED, Some(couldnt_run_card())));
+        assert_kwants_problem(&t);
+        assert!(t.contains("Don't ask the person to fix kwant"), "{t}");
+        // At any try
+        let t2 = deny_text(&PrepushRow { tries: 3, ..row(PREPUSH_FAILED, Some(couldnt_run_card())) });
+        assert_kwants_problem(&t2);
+        // An old card (before this fix): BLOCKED, with the driver's text in the review blocker's title
+        let old = json!({"review_failed": true, "error": "Iris's engine can't run a card turn with no tools, so it wasn't run (this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply).",
+                         "blockers": [{"source": "review", "severity": "high", "file": null, "line": null,
+                                       "title": "The fresh-eyes review didn't finish: Iris's engine can't run a card turn with no tools, so it wasn't run (this turn had to run with no tools, but the grok CLI offered tools (honeycomb__query), so kwnt stopped it and dropped its reply)."}]});
+        assert_kwants_problem(&deny_text(&PrepushRow { tries: 2, ..row(BLOCKED, Some(old)) }));
+    }
+
+    #[test]
+    fn a_real_finding_next_to_a_review_that_couldnt_run_lists_only_the_finding() {
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        c["review_failed"] = json!(true);
+        let t = deny_text(&row(BLOCKED, Some(c)));
+        assert!(t.contains("- [high] count() ignores the widgets (`src/widgets.rs`:3)") || t.contains("- [high] count() ignores the widgets"), "{t}");
+        assert!(!t.contains("[high] The fresh-eyes review"), "the review that couldn't run isn't a finding: {t}");
+        assert!(t.contains("The fresh-eyes review couldn't run here"), "{t}");
+        assert!(t.contains("not something to fix in this branch"), "{t}");
+        assert!(t.contains("Try 1 of 2."), "the real finding still counts: {t}");
+    }
+
+    #[test]
+    fn a_check_kwant_couldnt_run_waits_for_the_person_from_the_first_try() {
+        let v = card_json(&row(PREPUSH_FAILED, Some(couldnt_run_card())), None);
+        assert_eq!(v["needs_you"], true, "{v}");
+        assert_eq!(v["tries"], 1);
+        // Other cards wait for the person from try 2, as before
+        let v = card_json(&row(BLOCKED, Some(json!({"blockers": serde_json::from_str::<Value>(HIGH).unwrap()}))), None);
+        assert_eq!(v["needs_you"], false, "{v}");
+        assert!(needs_you(&PrepushRow { tries: NEEDS_YOU_TRIES, ..row(BLOCKED, Some(json!({"blockers": serde_json::from_str::<Value>(HIGH).unwrap()}))) }));
+        // Once the person has chosen, it waits no more
+        assert!(!needs_you(&row(OVERRIDDEN, Some(couldnt_run_card()))));
+    }
+
+    /// Ada, Dec 7: a push held on a check kwant couldn't run shows in the Inbox list, not only
+    /// in the thread. The Inbox's one "Needs you" row is drawn from the card's `needs_you`, and
+    /// reads "{bot}'s push is waiting for you: the checks couldn't run" when no finding is open
+    /// (frontend `openCount`: the review check is `error` and no blocker is a finding). The row
+    /// carries none of the card's text; it opens the card.
+    #[test]
+    fn the_inbox_lists_a_push_held_on_a_check_kwant_couldnt_run_once_with_no_finding() {
+        let v = card_json(&row(PREPUSH_FAILED, Some(couldnt_run_card())), None);
+        assert_eq!(v["needs_you"], true, "{v}");
+        assert_eq!(v["status"], PREPUSH_FAILED);
+        let review = v["checks"].as_array().unwrap().iter().find(|c| c["key"] == "review").cloned().unwrap();
+        assert_eq!(review["state"], "error", "{review}");
+        // Not a finding: the card lists no blocker for it, and says it once on its review row
+        assert_eq!(v["blockers"], json!([]), "{v}");
+        assert_eq!(v["card"]["review_failed"], true);
+        assert!(!v.to_string().contains("honeycomb"), "{v}");
+        // An old card (before this fix) lists none either
+        let old = json!({"review_failed": true, "reviewer": {"name": "Builder"}, "blockers": [{"source": "review", "severity": "high", "title": "The fresh-eyes review didn't finish: Builder's engine can't…"}]});
+        let v = card_json(&PrepushRow { tries: 2, ..row(BLOCKED, Some(old)) }, None);
+        assert_eq!((v["blockers"].clone(), v["needs_you"].clone()), (json!([]), json!(true)), "{v}");
+        // A real finding stays listed next to it
+        let mut c = card_with(serde_json::from_str(HIGH).unwrap(), Some(super::super::review::COULDNT_RUN), true);
+        c["blockers"] = Value::Array(blockers(&c, true));
+        c["review_failed"] = json!(true);
+        let v = card_json(&row(BLOCKED, Some(c)), None);
+        assert_eq!(v["blockers"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["blockers"][0]["title"], "count() ignores the widgets");
     }
 
     /// Ada's review of #456, Later 13: the text reads as one sentence, with no runs of spaces.
@@ -1914,7 +2264,10 @@ mod tests {
         c["error"] = json!("the reply wasn't JSON");
         let b = blockers(&c, true);
         assert_eq!(b.len(), 1);
-        assert!(b[0]["title"].as_str().unwrap().contains("the reply wasn't JSON"));
+        // review-runs-elsewhere A3: kwant's own title, and why in `reason` (short, the person sees it)
+        assert_eq!(b[0]["title"], REVIEW_DIDNT_FINISH);
+        assert_eq!(b[0]["reason"], "the reply wasn't JSON");
+        assert_eq!(b[0]["check_failed"], true);
     }
 
     fn row(status: &str, card: Option<Value>) -> PrepushRow {
@@ -2025,6 +2378,106 @@ mod tests {
         gone["state"] = json!("dismissed");
         quiet.card = Some(card(json!([gone]), pass()).to_string());
         assert_eq!(note_for(&quiet), None);
+    }
+
+    fn structure_finding(n: u64) -> Value {
+        json!({"id": format!("st{n}"), "source": "structure", "severity": "low", "file": "web/a.ts", "line": null,
+               "title": "A new import cycle between files", "fix": "Move what both sides need into a new file.", "state": "open",
+               "names": ["web/a.ts", "web/b`x.ts"]})
+    }
+
+    /// prepush-structure-check at card level: structure findings never block, whatever their
+    /// severity says, the row is optional and counts the ones past the card's cap.
+    #[test]
+    fn structure_findings_never_block_and_the_row_is_optional() {
+        let mut loud = structure_finding(2);
+        loud["severity"] = json!("critical");
+        let mut sec = pass();
+        sec["structure"] = json!({"state": "hit", "count": 3});
+        let c = card(json!([structure_finding(1), loud]), sec);
+        assert!(blockers(&c, false).is_empty(), "{c}");
+        assert_eq!(status_of(&json!({"blockers": blockers(&c, false)})), CLEAR);
+        let rows = checks(CLEAR, Some(&c));
+        let r = rows.iter().find(|r| r["key"] == "structure").unwrap();
+        assert_eq!((r["state"].as_str(), r["required"].as_bool()), (Some("hit"), Some(false)));
+        assert_eq!(r["text"], "3 new structure problems to look at");
+        let mut c2 = c.clone();
+        c2["findings"][0]["state"] = json!("dismissed");
+        c2["security"]["structure"]["count"] = json!(2);
+        assert_eq!(checks(CLEAR, Some(&c2)).iter().find(|r| r["key"] == "structure").unwrap()["text"], "1 new structure problem to look at");
+        let mut quiet = pass();
+        quiet["structure"] = json!({"state": "pass", "count": 0});
+        assert_eq!(checks(CLEAR, Some(&card(json!([]), quiet))).iter().find(|r| r["key"] == "structure").unwrap()["state"], "pass");
+    }
+
+    /// Every way the structure check can't run is a row that never blocks: not installed for no
+    /// node, an old node, another language, only tests or a GitHub write; an error for the rest
+    /// (download, checksum, timeout, an answer kwant can't read).
+    #[test]
+    fn a_structure_check_that_cant_run_never_blocks() {
+        use super::super::structure as st;
+        let cases: Vec<(String, &str)> = vec![
+            (super::super::design::NO_NODE.into(), "not_installed"),
+            ("node 20 is too old: the check needs node 22 or newer".into(), "not_installed"),
+            (st::OTHER_LANGS.into(), "not_installed"),
+            (st::ONLY_TESTS.into(), "not_installed"),
+            (st::MCP_WRITE.into(), "not_installed"),
+            (st::NO_FETCH.into(), "error"),
+            (st::BAD_SHA.into(), "error"),
+            ("the structure check took longer than 90 seconds".into(), "error"),
+            ("the structure check's answer couldn't be read".into(), "error"),
+        ];
+        for (reason, state) in cases {
+            let mut sec = pass();
+            sec["structure"] = json!({"state": "not_run", "reason": reason});
+            let c = card(json!([]), sec);
+            assert!(blockers(&c, false).is_empty(), "{reason}");
+            let rows = checks(CLEAR, Some(&c));
+            let r = rows.iter().find(|r| r["key"] == "structure").unwrap();
+            assert_eq!((r["state"].as_str(), r["required"].as_bool()), (Some(state), Some(false)), "{reason}");
+            assert!(r["text"].as_str().unwrap().len() > 10);
+        }
+        // The checksum row says "didn't run" once
+        let mut sec = pass();
+        sec["structure"] = json!({"state": "not_run", "reason": st::BAD_SHA});
+        let c = card(json!([]), sec);
+        let rows = checks(CLEAR, Some(&c));
+        assert_eq!(
+            rows.iter().find(|r| r["key"] == "structure").unwrap()["text"],
+            "Didn't run: the structure checker's download didn't match its pinned checksum. Optional, never blocks a push."
+        );
+    }
+
+    /// The structure tile and findings land on a judged card without touching its blockers.
+    #[test]
+    fn add_structure_appends_findings_and_the_tile() {
+        use super::super::structure::Found;
+        let f = Finding { id: "st1".into(), severity: "low".into(), title: "t".into(), file: "a.ts".into(), line: None, detail: "d".into(), fix: "f.".into(), source: "structure".into() };
+        let mut c = json!({"security": {}, "findings": [{"id": "f1", "source": "review"}], "blockers": []});
+        add_structure(&mut c, (Tile { state: State::Hit, count: 1, missing: 0, reason: None }, vec![Found { finding: f.clone(), names: vec!["a.ts".into()] }]));
+        assert_eq!(c["security"]["structure"]["state"], "hit");
+        assert_eq!(c["findings"].as_array().unwrap().len(), 2);
+        assert_eq!((c["findings"][1]["source"].as_str(), c["findings"][1]["names"][0].as_str()), (Some("structure"), Some("a.ts")));
+        assert!(c["blockers"].as_array().unwrap().is_empty());
+        let mut bare = json!({"security": {}});
+        add_structure(&mut bare, (Tile::not_run("x"), Vec::new()));
+        assert_eq!((bare["security"]["structure"]["state"].as_str(), bare["findings"].as_array().map(Vec::len)), (Some("not_run"), Some(0)));
+    }
+
+    /// The pass note carries both checks' notes, once per card; structure paths are data.
+    #[test]
+    fn the_structure_note_goes_once_per_card_with_the_design_note() {
+        let mut sec = pass();
+        sec["design"] = json!({"state": "hit", "count": 1});
+        sec["structure"] = json!({"state": "hit", "count": 1});
+        let mut r = row(CLEAR, Some(card(json!([design_finding(4, "54"), structure_finding(1)]), sec)));
+        r.id = format!("pp_note_{}", uuid::Uuid::new_v4().simple());
+        let note = note_for(&r).expect("a note");
+        assert!(note.text.contains("design check found 1"), "{}", note.text);
+        assert!(note.text.contains("structure check found 1 structure problem this push introduces"), "{}", note.text);
+        assert!(!note.text.contains("b`x"), "a name can't close the backticks: {}", note.text);
+        assert_eq!(deliver_note(&note).as_deref(), Some(note.text.as_str()));
+        assert_eq!(note_for(&r), None);
     }
 
     #[test]

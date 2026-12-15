@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, CircleAlert, CircleDot, Hand, LoaderCircle, type LucideIcon } from 'lucide-react';
+import { Check, CircleAlert, CircleDot, Clock, Hand, LoaderCircle, type LucideIcon } from 'lucide-react';
 import { STATUS_WORD, statusLineText, type StatusKind, type StatusLineValue } from '../statusLine';
 
 const ICON: Record<StatusKind, LucideIcon> = {
@@ -8,6 +8,7 @@ const ICON: Record<StatusKind, LucideIcon> = {
   standing: CircleDot,
   done: Check,
   stuck: CircleAlert,
+  resting: Clock,
 };
 
 interface StatusLineProps extends StatusLineValue {

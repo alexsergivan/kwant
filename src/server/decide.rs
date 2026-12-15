@@ -316,8 +316,9 @@ pub fn hands_on(text: &str, names: &[&str]) -> bool {
     let last = text.trim_end().lines().last().unwrap_or("").to_lowercase();
     let line = last.trim_start_matches(|c: char| c.is_whitespace() || "-*•>_".contains(c));
     names.iter().any(|n| {
-        let at = format!("@{}", crate::router::tags::mention_handle(n).to_lowercase());
-        line.starts_with(&at) || [",", ":", " please", " can you", " could you"].iter().any(|t| line.contains(&format!("{at}{t}")))
+        crate::router::tags::mention_tags(n).iter().any(|at| {
+            line.starts_with(at.as_str()) || [",", ":", " please", " can you", " could you"].iter().any(|t| line.contains(&format!("{at}{t}")))
+        })
     })
 }
 
@@ -797,6 +798,13 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
     // ...and stays the reply to a connected agent's ask (see agents_connect)
     if let Some(agent_turn) = held.meta.as_ref().map(|m| &m["agent_turn_id"]).filter(|t| !t.is_null()) {
         extra["agent_turn_id"] = agent_turn.clone();
+    }
+    // ...and a delivery-check continuation's decided reply still folds under the reply it continues,
+    // saying why it ran (one-ask-one-reply, `routes::CONTINUES_KEY`, `routes::CONTINUE_REASON_KEY`)
+    for key in [super::routes::CONTINUES_KEY, super::routes::CONTINUE_REASON_KEY] {
+        if let Some(v) = held.meta.as_ref().map(|m| &m[key]).filter(|v| v.is_string()) {
+            extra[key] = v.clone();
+        }
     }
     opts.extra_meta = Some(extra);
     let reply = turn_once(scope, kwant, decide_prompt(&held.text, &gate, &views), opts).await;

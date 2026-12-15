@@ -140,7 +140,7 @@ pub const RULES: &str = "Make your own: the rules.
 
 Try these in order:
 (a) Remix a kit first. Most asks are a kit kwant already has, with the person's own words: \"a Secret Santa for a book swap\" is a \
-Secret Santa, and \"a pub quiz about poetry\" is a quiz. Pick the kit and call pocket_make with {\"action\": \"remix\", \"kit\": \
+Secret Santa, \"a pub quiz about poetry\" is a quiz, and \"split our trip costs\" is a cost split. Pick the kit and call pocket_make with {\"action\": \"remix\", \"kit\": \
 \"<kit>\", \"why\": \"<one line>\"}. Its answer names the tool that makes it and gives that kit's own rules. Make it with that tool, so \
 the person gets the kit's normal card and checks.
 (b) Only if no kit fits, because the app needs its own lists, fields or steps that no kit has, make a custom app from kwant's \
@@ -176,7 +176,9 @@ after the reveal).
   write: guest_one (one row per guest, replaced), guest_many (add \"max_per_guest\": 1 to 50), host, server (only the app writes it: \
 the guesses of answer).
   F: {\"type\": \"text\", \"max\": 1-500}, {\"type\": \"int\", \"min\": a, \"max\": b}, {\"type\": \"choice\", \"of\": [2 to 20 \
-options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\": \"<collection>\"}.
+options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\": \"<collection>\"}, \
+{\"type\": \"money\", \"currency\": \"EUR\"} (whole cents; one currency per app: EUR, USD, GBP, CHF, PLN, UAH, CZK, SEK, NOK, DKK, \
+HUF, JPY, CAD or AUD), {\"type\": \"people\", \"max\": 1-60} (players picked from the app).
 - actions, only the ones the app needs:
   vote {\"collection\": c}: guests vote for a row of c (read everyone). Add \"count\": \"ranked\" for ranked votes, \"tally\": \
 \"after_reveal\" to hide counts until the reveal.
@@ -184,6 +186,11 @@ options]}, {\"type\": \"bool\"}, {\"type\": \"time\"}, {\"type\": \"row\", \"of\
 and a text field \"text\" (plus an int field \"q\", min 0, max items-1, when the group has more than one item).
   reveal {\"secrets\": [groups], \"collections\": [after_reveal collections]}. timer {\"seconds\": 5-3600}. turns {\"order\": \"join\" \
 or \"shuffled\"}; add \"gate\": true to let only the player whose turn it is put, answer or vote. draw {} (each guest draws another guest; needs 3 guests).
+  split {\"collection\": c}: shared costs. Usually remix the split kit instead; use this only inside a bigger custom app. c has write \
+server, read everyone and the fields \"amount\" (money), \"paid_by\" (people, max 1), \"split\" (people) and optionally \"what\" (text). \
+Guests send split_add {amount, split, paid_by?, what?, id?, client_id?}, settle {from, to, cents} and undo_paid {payment_id} (whoever marked a \
+payment, or the host, takes it back; s.view.money.payments[i].mine is true where this viewer may); kwant works out every share, balance and \
+who pays whom (s.view.money), and nobody pays through kwant.
 - secrets: {\"<group>\": [\"<text>\", ...]}. Nobody sees a secret until the reveal, so never write one anywhere else in the spec. \
 The check can't spot a secret shorter than 4 letters or digits, so take extra care with those.
 - steps: a list the host goes through with Next, each {\"say\": \"<line>\", \"open\": c, \"timer\": seconds, \"lock\": c, \"reveal\": \
@@ -194,14 +201,17 @@ in the chat, the person has no button for the remote or the big screen, so never
 1 to 12 blocks each:
   say {\"type\": \"say\", \"text\": \"<up to 280>\"} or {\"type\": \"say\", \"from\": \"step\", \"size\": \"big\"}
   form {\"type\": \"form\", \"into\": c, \"fields\": [{\"name\": f, \"label\": \"<shown>\"}], \"submit\": \"<button>\", \
-\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice \
-or bool fields. An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs its field \
+\"done\": \"<line after>\", \"noun\": [\"book\", \"books\"]}: one entry for every field of c, so c may only have text, int, choice, \
+bool, money or people fields. A split_add form has \"action\": \"split_add\", goes on the phone, fills the split collection and leaves \
+out \"paid_by\" (the guest who adds a cost paid it). An answer form has \"action\": \"answer\", goes on the phone, fills the answer collection and needs its field \
 \"text\", plus \"q\" when that collection has one, so a guest can pick which item they answer.
   list {\"type\": \"list\", \"from\": c, \"show\": [1 to 3 fields], \"label\": \"<heading>\", \"empty\": \"<line>\", \"take_back\": true}
   board {\"type\": \"board\", \"from\": <the vote's collection>, \"show\": f, \"vote\": <the vote's collection again>, \"label\": \"<heading>\"}: \
 the options and the votes.
   timer {\"type\": \"timer\"}, scores {\"type\": \"scores\", \"top\": 10}, turn {\"type\": \"turn\"}, reveal {\"type\": \"reveal\", \
 \"secret\": <group>, \"show\": \"text\", \"hidden\": \"<line until then>\"}
+  money {\"type\": \"money\", \"label\": \"<heading>\"} (needs split): the total and everyone's balance; on the phone also who pays whom \
+with Mark paid on the guest's own lines, and Undo on payments they marked. The big screen shows the total and balances only.
   Every text is plain words: no links, no code, and never \"kwant\", \"made by\" or \"never type\" (kwant shows who made the app itself).
 Example, \"a shelf where everyone adds a book and votes for the next read\":
 {\"format\": \"made/1\", \"title\": \"Book swap shelf\", \"collections\": {\"shelf\": {\"read\": \"everyone\", \"write\": \
@@ -221,7 +231,7 @@ or imports of its own, no position: fixed, no z-index above 10, and motion only 
   kwant.onState(function (s) { draw(s); });           // called with every new state, first call right after load
   kwant.act('vote', { collection: 'picks', value: id }); // phone only; fire and forget
   s.view has collections[name].rows/count/locked/tally, players[{id,name,avatar}], step, timer, turn, scores and revealed; \
-s.faces[id] is a player's face. Guest actions are put, take_back, answer and vote. Put guests' words in only through textContent, \
+s.faces[id] is a player's face. Guest actions are put, take_back, answer, vote, split_add, settle and undo_paid. Put guests' words in only through textContent, \
 value, alt or aria-*, build with document.createElement and replaceChildren(), and wire events only with addEventListener. No \
 fetch, storage, innerHTML, .style, eval, a timer given a string, location, parent, top or alert (a variable named top is refused too, so \
 call it something else, like best).
@@ -754,6 +764,10 @@ async fn draft(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResult 
                     e.message
                 ));
             }
+            if e.code == "drafts_waiting" {
+                // made-draft-flood: the cap's own sentence says what to do; nothing to fix in the spec
+                return fail(format!("Nothing was saved: {}", e.message));
+            }
             let retry = if new { Retry::New } else { Retry::Code(&code) };
             if screens.is_some() && e.code == "bad_screen" {
                 let key = tries_key(state, &scope.kwant_id, (!new).then_some(code.as_str()));
@@ -927,11 +941,14 @@ async fn publish(state: &AppState, scope: &SelfScope, args: &Value) -> ToolResul
     };
     let join = super::santa_tool::santa_join(&crate::pocket::address::join(state, &snap).await);
     super::santa_tool::remember_join(&code, join.clone());
-    (published_text(&code, &snap.row.title, version, join.as_ref()), false)
+    // pocket-telegram: built from the link the reply gives (never a quick tunnel's), so the two agree
+    let telegram = crate::pocket::address::telegram_url_now(&state.db, &code, join.as_ref().and_then(|j| j["anywhere_url"].as_str())).await;
+    (published_text(&code, &snap.row.title, version, join.as_ref(), telegram.as_deref()), false)
 }
 
-/// The answer to a publish: the link the way the kit tools give it (desk_tool's `made_text`).
-fn published_text(code: &str, title: &str, version: i64, join: Option<&Value>) -> String {
+/// The answer to a publish: the link the way the kit tools give it (desk_tool's `made_text`), and
+/// (pocket-telegram) the link that opens the app in Telegram when there is one.
+fn published_text(code: &str, title: &str, version: i64, join: Option<&Value>, telegram: Option<&str>) -> String {
     let link = join.and_then(|j| j["anywhere_url"].as_str().or(j["wifi_url"].as_str()));
     const TELL: &str = "Tell the person in two or three lines what guests can do in it, in their words, and give them the link.";
     let link_lines = match (link, join.map(|j| j["mode"].as_str() == Some("wifi"))) {
@@ -939,7 +956,13 @@ fn published_text(code: &str, title: &str, version: i64, join: Option<&Value>) -
             "Guest link: {u}\nIt works only for phones on the same Wi-Fi as this computer. For guests elsewhere, kwant needs an address \
              that stays the same: the person's own https address or Tailscale Funnel.\n{TELL}"
         ),
-        (Some(u), _) => format!("Guest link: {u}\n{TELL}"),
+        (Some(u), _) => match telegram {
+            Some(t) => format!(
+                "Guest link: {u}\nOpen in Telegram: {t}\nTell the person in two or three lines what guests can do in it, in their words, and give them \
+                 both links: the Telegram one opens the app inside Telegram, ready to send to a chat."
+            ),
+            None => format!("Guest link: {u}\n{TELL}"),
+        },
         (None, _) => "No guest link works on this kwant yet, so guests can't open the app. Tell the person in one line that it's made but \
                       can't be shared until kwant can be reached on the same Wi-Fi or has an address that stays the same (their own https \
                       address or Tailscale Funnel). Don't write a link yourself, and don't call it ready."
@@ -985,6 +1008,13 @@ mod tests {
         }
         for r in ["everyone", "mine", "host", "after_reveal", "guest_one", "guest_many", "server"] {
             assert!(RULES.contains(r), "{r} in {RULES}");
+        }
+        // pa12-money: every field type, the split action and its two guest actions
+        for ty in crate::pocket::made::spec::TYPES {
+            assert!(RULES.contains(&format!("{{\"type\": \"{ty}\"")), "field type {ty} in {RULES}");
+        }
+        for a in ["split {", "split_add {", "settle {", "undo_paid {", "undo_paid."] {
+            assert!(RULES.contains(a), "{a} in {RULES}");
         }
         assert!(!RULES.contains("can't make a custom app"), "{RULES}");
         // Decide what the blocks can't do before promising the custom app (Mira F1)
@@ -1150,14 +1180,28 @@ mod tests {
     #[test]
     fn the_published_answer_gives_the_link_like_the_kit_tools() {
         let any = json!({"mode": "anywhere", "anywhere_url": "https://a.example/p/ABC"});
-        let t = published_text("ABC", "Shelf", 1, Some(&any));
+        let t = published_text("ABC", "Shelf", 1, Some(&any), None);
         assert!(t.ends_with("Guest link: https://a.example/p/ABC\nTell the person in two or three lines what guests can do in it, in their words, and give them the link."), "{t}");
         let wifi = json!({"mode": "wifi", "wifi_url": "http://192.168.1.2:8790/p/ABC"});
-        let t = published_text("ABC", "Shelf", 2, Some(&wifi));
+        let t = published_text("ABC", "Shelf", 2, Some(&wifi), None);
         assert!(t.contains("Guest link: http://192.168.1.2:8790/p/ABC\nIt works only for phones on the same Wi-Fi") && t.contains("Tailscale Funnel"), "{t}");
-        let t = published_text("ABC", "Shelf", 1, None);
+        let t = published_text("ABC", "Shelf", 1, None, None);
         assert!(t.contains("No guest link works on this kwant yet") && t.ends_with("Don't write a link yourself, and don't call it ready."), "{t}");
         assert!(!t.contains("give them the link"), "no link to give (Mira F3): {t}");
         assert!(t.starts_with("Published: \"Shelf\" (custom app ABC, version 1) is live."), "{t}");
+    }
+
+    /// pocket-telegram: with a Telegram link the reply names it on its own line after the guest
+    /// link and asks for both; without one (Wi-Fi, no link, setting off) nothing about Telegram.
+    #[test]
+    fn the_published_answer_names_the_telegram_link_when_there_is_one() {
+        let tg = "https://t.me/kwantAppsBot?startapp=k1YS5leGFtcGxlL2FiY2RlZg";
+        let any = json!({"mode": "anywhere", "anywhere_url": "https://a.example/p/abcdef"});
+        let t = published_text("abcdef", "Shelf", 1, Some(&any), Some(tg));
+        assert!(t.contains(&format!("Guest link: https://a.example/p/abcdef\nOpen in Telegram: {tg}\n")), "{t}");
+        assert!(t.ends_with("give them both links: the Telegram one opens the app inside Telegram, ready to send to a chat."), "{t}");
+        for t in [published_text("abcdef", "Shelf", 1, Some(&any), None), published_text("abcdef", "Shelf", 1, None, None)] {
+            assert!(!t.contains("Telegram"), "{t}");
+        }
     }
 }

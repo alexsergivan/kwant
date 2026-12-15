@@ -148,6 +148,8 @@ make run          # builds the web app (frontend/dist), then runs `cargo run -- 
 
 Open **http://127.0.0.1:8799** in your browser. A new person's `#general` opens with the **Get started** card: choose your AI, sign in, pick a team ([guide](https://kwant.si/docs/quickstart#get-started)). A fresh install starts with the **@helpers** team in `#general`: Assistant leads, with Researcher and Writer. Make more with **New bot**, from a ready-made persona or blank.
 
+Slow clone? Most of the repository is kwant.si's screenshots and videos, which you don't need to build or run kwant. [CONTRIBUTING.md](CONTRIBUTING.md#set-up) shows a clone that skips them: about 26 MB instead of about 330 MB.
+
 The binary embeds `frontend/dist`, so on a fresh clone `cargo build`, `cargo test` and `cargo run -- serve` fail to compile until you've run `make run` or `make frontend` once.
 
 **The first start takes a few minutes:** kwant installs its Laya router and downloads its model (about 420 MB) in the background. Bots answer meanwhile, and the routing rules still pick who answers. To skip Laya, run `cargo run -- serve --no-laya`.
@@ -174,6 +176,18 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.0.** Smaller changes and fixes.
 - **New in 0.12.1.** Smaller changes and fixes.
 - **New in 0.12.2.** **Tabs on your phone**: Chats, Bots, Needs you, Pinned and More at the bottom of the screen. **Conversations name themselves** from the first thing you write. **Missed routines run late instead of never**, and a Mac stays awake while bots work.
+- **New in 0.12.3.** **A calmer Dev desk**: one main button per card, and a change that waits on you says so. **Import saved passwords from a browser**: Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari, read on the page and never uploaded.
+- **New in 0.12.4.** **Add a folder your project uses** from the Dev desk's Map tab, so the team's bots can read it.
+- **New in 0.12.5.** **Needs you**: one list with everything waiting on you on top, each with one plain sentence. **Calmer result cards**: tables, charts and comparisons on the same calm cards as the rest of kwant.
+- **New in 0.12.6.** Smaller changes and fixes.
+- **New in 0.12.7.** Smaller changes and fixes.
+- **New in 0.12.8.** **A floating message box**: one frosted card over the chat, and Hide chat gives the Panel the whole width. **Fewer approval cards**: Ask only when risky asks only before steps that reach other people, cost money or can't be undone.
+- **New in 0.12.9.** **A status bar on the desktop**: the bot, its model and what it's doing, with speed, tokens, context and cost while it replies. **Pick a model or a skill from the chat**: a model picker with prices, context and speed, and a Skills sheet with favourites.
+- **New in 0.12.10.** Smaller changes and fixes.
+- **New in 0.12.11.** Smaller changes and fixes.
+- **New in 0.12.12.** **Keep a space running while your Mac is off**: move it to your own kwant server from the space menu, and its bots and routines carry on there. **A new look for the space rail**: your spaces sit in a slim floating capsule, and Help in the rail opens the guide for the view you're on.
+- **New in 0.12.13.** **A new look: the sidebar**: Pinned, Channels and Bots with counts for open missions, routines and unread messages, a raised row for the page you're on, Routines as a page of its own, and titled pages. **Panes rounded at every corner**: the sidebar, the chat and the Panel are rounded at the top too, and in Dev mode the blueprint grid stays inside the chat. **Short prompt**: turn it on in a bot's More options and kwant sends only the bot's own instructions and its safety rules, so small and local models answer faster.
+- **New in 0.12.14.** **A light rail in the light theme**: the left rail and the Mac app's Places picker are light in the light theme; the dark theme is unchanged.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 

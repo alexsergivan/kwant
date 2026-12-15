@@ -1,3 +1,4 @@
+import { buttonClass } from '../Button';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -214,12 +215,12 @@ const FindingRow: React.FC<FindingRowProps> = ({ f, author, now, busy, act, st =
                   disabled={busy || !!nobody}
                   title={nobody ?? undefined}
                   onClick={(e) => (onFix ? onFix(f, e.currentTarget) : void act(f, { action: 'fix' }))}
-                  className="kw-btn-primary min-h-[44px] px-2.5 py-1 text-meta sm:min-h-0"
+                  className={buttonClass({ variant: 'quiet', edge: true, size: 'sm' })}
                 >
                   <Wrench size={13} aria-hidden="true" />
                   Fix it
                 </button>
-                <button type="button" disabled={busy} aria-expanded={false} aria-controls={formId} onClick={() => send({ type: 'open' })} className="kw-btn-ghost min-h-[44px] px-2.5 py-1 text-meta sm:min-h-0">
+                <button type="button" disabled={busy} aria-expanded={false} aria-controls={formId} onClick={() => send({ type: 'open' })} className={buttonClass({ variant: 'quiet', size: 'sm' })}>
                   Dismiss
                 </button>
                 {st && <GoesTo load={st.load} pick={st.pick} phone={st.phone} expanded={!!st.anchor && st.anchor.dataset.goesFor === f.id} onOpen={(el) => { el.dataset.goesFor = f.id; st.open(el); }} onRetry={st.retry} />}

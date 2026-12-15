@@ -5,16 +5,25 @@
 // for the phone or the big screen (`view.app.custom`), that surface shows it in a sandboxed frame under kwant's strip
 // instead (frame.ts); the host remote never frames.
 import { Api, Env, Live, backoff } from '../api';
+import type { Tg } from '../tg/launch';
 import { creature, h } from '../dom';
-import { AppFrame, opening, phoneStrip, screenStrip, stoppedPanel, updatedLine } from './frame';
+import { AppFrame, failedPanel, opening, phoneStrip, screenStrip, stoppedPanel, updatedLine } from './frame';
 import { drawBlocks, fitRows, newUi, stepBar, Ui } from './blocks';
 import { clock as clockText, madeFrom, MadeView, secondsLeft, Surface, who } from './view';
 
-export type MadeEnv = Env & { now: () => number; setInterval: (f: () => void, ms: number) => number; clearInterval: (id: number) => void };
+export type MadeEnv = Env & {
+  now: () => number;
+  setInterval: (f: () => void, ms: number) => number;
+  clearInterval: (id: number) => void;
+  /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
+  tg?: Tg;
+};
 type Screen = 'loading' | 'join' | 'live' | 'away' | 'ended' | 'signed-out' | 'gone';
 
 const LABEL: Record<Surface, string> = { phone: 'Pocket app', screen: 'Big screen', remote: 'Host remote' };
 const TOAST_MS = 4000;
+/** made-frame-guards: after a load failure kwant tries again by itself after these seconds, then only on a tap. */
+export const RETRY_SECS = [2, 5, 15] as const;
 
 export class MadeApp {
   private api: Api<MadeView>;
@@ -37,6 +46,14 @@ export class MadeApp {
   /** The version whose code stopped on this device; it stays stopped until another version goes live. */
   private stoppedAt = '';
   private toastTimer = 0;
+  /** What the frame was made for: the version's document and this viewer (a new viewer gets a fresh frame). */
+  private frameKey = '';
+  /** made-frame-guards: the frame key whose document didn't load, the failures in a row, and the pending retry. */
+  private failedAt = '';
+  private fails = 0;
+  private retryTimer = 0;
+  /** The panel itself, kept across pushes so a screen reader hears it once per failure, not on every redraw. */
+  private failBox: { at: string; el: HTMLElement } | null = null;
 
   constructor(root: HTMLElement, private env: MadeEnv, readonly code: string, readonly surface: Surface = 'phone', private token?: string) {
     this.api = new Api<MadeView>(env, code, (json) => {
@@ -61,6 +78,8 @@ export class MadeApp {
       gone: (status, error) => this.gone(status, error),
     });
     this.ui = newUi(() => this.render());
+    // pocket-telegram: Telegram's first name, prefilled and still editable; nothing is sent until the guest joins.
+    if (env.tg?.name && surface === 'phone') this.name = env.tg.name;
     this.main = h('main', { class: `g made m-${surface}`, 'data-surface': surface, 'aria-label': LABEL[surface] });
     root.replaceChildren(this.main);
     if (surface === 'screen') {
@@ -120,9 +139,11 @@ export class MadeApp {
     const was = this.view;
     this.view = v;
     if (this.custom(v) && !v.ended) {
-      // A new live version gets a new frame (a new src); any other change is only posted to the frame that's there.
-      if (this.frame && this.frame.src !== this.appSrc(v)) this.dropFrame();
+      // A new live version or another viewer gets a new frame (pa12 FR8: nothing the app kept for the last viewer
+      // stays on screen); any other change is only posted to the frame that's there.
+      if (this.frame && this.frameKey !== this.keyFor(v)) this.dropFrame();
       if (this.stoppedAt && this.stoppedAt !== v.version) this.stoppedAt = '';
+      if (this.failedAt && this.failedAt !== this.keyFor(v)) this.clearFailed();
       if (was && this.custom(was) && was.version !== v.version) this.toast(updatedLine(v.by));
     } else this.dropFrame();
     if (v.now !== null) this.skew = v.now - this.env.now();
@@ -144,6 +165,25 @@ export class MadeApp {
     return `/p/${encodeURIComponent(this.code)}/app/${encodeURIComponent(v.version)}/${this.surface}`;
   }
 
+  private keyFor(v: MadeView): string {
+    return `${this.appSrc(v)} ${v.me ?? ''}`;
+  }
+
+  private clearFailed(): void {
+    this.failedAt = '';
+    this.fails = 0;
+    this.env.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+  }
+
+  /** Build the frame again now (the panel's button, or the back-off running out). */
+  private retry = (): void => {
+    this.env.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    this.failedAt = '';
+    if (this.screen === 'live') this.render();
+  };
+
   private dropFrame(): void {
     this.frame?.destroy();
     this.frame = null;
@@ -151,13 +191,24 @@ export class MadeApp {
     this.frameBox = null;
   }
 
-  /** The frame's place: the frame (made once per version), or the stopped panel once its code broke a rule. */
+  /**
+   * The frame's place: the frame (made once per version and viewer), the stopped panel once its code broke a rule, or
+   * the "Couldn't load the app." panel while its document doesn't load.
+   */
   private place(v: MadeView): HTMLElement {
     if (this.stoppedAt === v.version) return stoppedPanel(v.by);
+    const key = this.keyFor(v);
+    if (this.failedAt === key) {
+      const at = `${key} ${this.fails}`;
+      if (this.failBox?.at !== at) this.failBox = { at, el: failedPanel(this.retryTimer ? RETRY_SECS[this.fails - 1] : null, this.retry) };
+      return this.failBox.el;
+    }
     if (this.frame && this.frameBox) return this.frameBox;
     const surface = this.surface === 'screen' ? 'screen' : 'phone';
     const wait = opening(v.by);
-    const frame = new AppFrame(this.appSrc(v), surface, `${v.title}, made by ${v.by ? `${v.by}'s` : "the host's"} bot`, {
+    // The frame's accessible name says where the code came from, as the strip does (pa12 IM8 note 3).
+    const title = v.from === 'file' ? `${v.title}, from an app file` : `${v.title}, made by ${v.by ? `${v.by}'s` : "the host's"} bot`;
+    const frame = new AppFrame(this.appSrc(v), surface, title, {
       act: async (name, body) => {
         const err = await this.send(name, body);
         if (err) this.toast(err);
@@ -171,9 +222,27 @@ export class MadeApp {
         this.frameBox = null;
         this.render();
       },
-      opened: () => wait.remove(),
-    });
+      opened: () => {
+        wait.remove();
+        this.fails = 0;
+      },
+      failed: () => {
+        // The frame is already gone. Try again by itself after 2, 5 and 15 s, then only when the guest taps.
+        this.frame = null;
+        this.frameBox?.remove();
+        this.frameBox = null;
+        this.failedAt = key;
+        this.fails++;
+        const secs = RETRY_SECS[this.fails - 1];
+        this.env.clearTimeout(this.retryTimer);
+        this.retryTimer = secs ? this.env.setTimeout(this.retry, secs * 1000) : 0;
+        this.render();
+      },
+    }, { noHello: v.noHello });
     this.frame = frame;
+    this.frameKey = key;
+    // A frame built by a retry (not by a push) still gets the newest state once it's up.
+    frame.post(this.raw.get(v));
     this.frameBox = h('div', { class: 'mframe' }, wait, frame.el);
     return this.frameBox;
   }
@@ -229,6 +298,13 @@ export class MadeApp {
       return null;
     }
     if (r.status === 0) return "Couldn't reach the box. Try again.";
+    // pa12-money-undo: 404 `gone` means someone already undid that payment. Nobody did anything wrong: just redraw from
+    // the box. A stale settle line (409 `settle_changed`) keeps its line and redraws too, so the new lines show.
+    if (name === 'undo_paid' && r.status === 404 && r.error === 'gone') {
+      this.live.now();
+      return null;
+    }
+    if (name === 'settle' && r.error === 'settle_changed') this.live.now();
     return r.message ?? 'That didn’t go through. Try again.';
   };
 
@@ -243,6 +319,11 @@ export class MadeApp {
     return h('header', { class: 'bar' }, creature('antenna', 'mface'), h('b', null, v?.title ?? LABEL[this.surface]), h('span', { class: 'sp' }), this.surface === 'phone' || !v?.title ? null : h('span', { class: 'muted' }, LABEL[this.surface]));
   }
 
+  /** pocket-telegram: under a live phone or remote, inside Telegram: Send in Telegram for this app's own link. */
+  private tgSend(v: MadeView): HTMLElement | null {
+    return this.surface !== 'screen' && this.env.tg ? this.env.tg.send(`Join ${v.title}!`, { label: 'Invite friends', quiet: true }) : null;
+  }
+
   private calm(title: string, lead: string, extra?: HTMLElement | null, soft?: string): HTMLElement {
     return h('div', { class: 'body mid' }, creature('antenna', 'mface xl'), h('h2', null, title), h('p', { class: 'lead' }, lead), soft ? h('p', { class: 'lead msoft' }, soft) : null, extra ?? null);
   }
@@ -250,7 +331,7 @@ export class MadeApp {
   /** Bar, strip (phone) and the frame's place. The frame's box is never detached while it lives: that would reload it. */
   private renderCustom(v: MadeView): void {
     this.main.classList.add('mcustom');
-    this.main.dataset.screen = this.stoppedAt === v.version ? 'stopped' : 'live';
+    this.main.dataset.screen = this.stoppedAt === v.version ? 'stopped' : this.failedAt === this.keyFor(v) ? 'failed' : 'live';
     const top = [this.bar(), this.surface === 'phone' ? phoneStrip(v.by, v.from) : null].filter((x): x is HTMLElement => !!x);
     const place = this.place(v);
     if (place.parentNode === this.main) {
@@ -302,7 +383,7 @@ export class MadeApp {
         // On the big screen the say lines run full width above the cards, so the cards' grid can use every column.
         const says = blocks.filter((b) => b.dataset.block === 'say');
         body = h('div', { class: 'body mtv' }, ...says, h('div', { class: 'mblocks' }, ...blocks.filter((b) => b.dataset.block !== 'say')));
-      } else body = h('div', { class: 'body mblocks' }, this.surface === 'remote' ? stepBar(ctx) : null, ...blocks);
+      } else body = h('div', { class: 'body mblocks' }, this.surface === 'remote' ? stepBar(ctx) : null, ...blocks, this.tgSend(v!));
     }
     this.main.dataset.screen = this.screen;
     this.main.replaceChildren(this.bar(), body);

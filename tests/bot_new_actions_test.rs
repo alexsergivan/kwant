@@ -399,10 +399,10 @@ async fn a_model_pick_on_an_engine_not_connected_is_refused() {
     let e = setup().await;
     let token = turn(&e, "t-model").await;
     let text = refused(&e, &token, "bot_update", json!({"bot": e.other.name, "model": "codex"})).await;
-    assert!(text.contains("Connect Codex first in Settings › This space › Accounts."), "{text}");
+    assert!(text.contains("Connect Codex first in Settings › This space › Apps & accounts."), "{text}");
     let text = refused(&e, &token, "bot_create", json!({"name": "Scribe", "title": "Notes", "instructions": "Take notes.",
         "model": "grok", "requested_by_person": true})).await;
-    assert!(text.contains("Connect Grok first in Settings › This space › Accounts."), "{text}");
+    assert!(text.contains("Connect Grok first in Settings › This space › Apps & accounts."), "{text}");
     assert!(bot_named(&e, "Scribe").await.is_none());
     // In a plan too: nothing is proposed
     let text = refused(&e, &token, "plan_propose", json!({"summary": "Switch models", "steps": [

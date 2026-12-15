@@ -20,10 +20,13 @@ import {
   Palette,
   Settings2,
   Sparkles,
+  Sun,
   Users,
   X,
 } from 'lucide-react';
 import { ScrollRow } from './ScrollRow';
+import { LifeSettings, LifeSwitchCard } from './life/LifeSettings';
+import { lifeApi } from '../life/settings';
 import { playSfx } from '../audio/chiptune';
 import { SPACE_COLORS, SPACE_ICONS, Space, spaceColor, spaceNameError, spacesApi } from '../spaces';
 import type { EnginesApi } from '../useEngines';
@@ -69,6 +72,8 @@ export const APP_PAGES: Array<{ id: AppSettingsPage; label: string; icon: React.
 
 const TABS: Array<{ id: SpaceSettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: SPACE_SETTINGS_TAB_LABELS.general, icon: <Settings2 size={15} /> },
+  // kwant Life F3: shown once the S2 switch API is live (lifeApi.ready).
+  { id: 'life', label: SPACE_SETTINGS_TAB_LABELS.life, icon: <Sun size={15} /> },
   { id: 'apps', label: SPACE_SETTINGS_TAB_LABELS.apps, icon: <LayoutGrid size={15} /> },
   { id: 'bots', label: SPACE_SETTINGS_TAB_LABELS.bots, icon: <Bot size={15} /> },
   { id: 'teams', label: SPACE_SETTINGS_TAB_LABELS.teams, icon: <Users size={15} /> },
@@ -91,7 +96,7 @@ interface Props {
   /** Apps & accounts › Advanced: tool servers, Telegram and notes from bots; gets Composio's "Choose bots". */
   connections: (chooseComposioBots: () => void) => React.ReactNode;
   /** Apps & accounts opens at this section (seq changes to scroll there again). */
-  appsSection?: { section: AppsSection; seq: number } | null;
+  appsSection?: { section: AppsSection; seq: number; account?: string } | null;
   /** A bot's tool note was asked for: Advanced opens on it. */
   toolNoteOpen?: boolean;
   /** A bot's "suggests a connection" card: Apps & accounts opens the Connect <App> sheet with these bots ticked (seq: a fresh sheet per press). */
@@ -144,7 +149,9 @@ const primaryBtn =
 
 /** Settings, in one place: "This space" (only the open space) and "All spaces" (the app). */
 export const SpaceSettings: React.FC<Props> = (p) => {
-  const { space, tab, onTab, onClose, scope, onScope } = p;
+  const { space, onTab, onClose, scope, onScope } = p;
+  // Until S2 is live the Life tab doesn't exist, so a settings/life link lands on General (nav, heading and body agree).
+  const tab: SpaceSettingsTab = p.tab === 'life' && !lifeApi.ready ? 'general' : p.tab;
   const toApp = () => {
     playSfx('click');
     onScope('app');
@@ -237,7 +244,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
         </div>
         {scope === 'space' && (
           <ScrollRow as="nav" aria-label={`${space.name} settings`} className="kw-scroll-row flex md:flex-col gap-1 px-3 pb-3 md:px-2 overflow-x-auto md:overflow-visible">
-            {TABS.map((t) => (
+            {TABS.filter((t) => t.id !== 'life' || lifeApi.ready).map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -367,6 +374,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
           ) : (
             <>
               {tab === 'general' && <GeneralTab {...p} />}
+              {tab === 'life' && <LifeSettings key={space.id} spaceId={space.id} phone={!!p.isPhone} onOpenExport={() => onTab('import')} />}
               {tab === 'apps' && (
                 <AppsAccounts
                   key={`${space.id}:${p.connectApp?.seq ?? 0}`}
@@ -375,6 +383,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   kwants={p.kwants}
                   section={p.appsSection?.section}
                   sectionSeq={p.appsSection?.seq}
+                  focusAccount={p.appsSection?.account}
                   focusClaudeSignIn={p.focusClaudeSignIn}
                   openAdvanced={p.toolNoteOpen}
                   initialSheet={p.connectApp ? { slug: p.connectApp.slug, name: p.connectApp.name, initial: p.connectApp.initial } : undefined}
@@ -388,7 +397,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
               {tab === 'teams' && <TeamsTab {...p} />}
               {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}
               {tab === 'skills' && <SkillsTab {...p} />}
-              {tab === 'routines' && <RoutinesPanel kwants={p.kwants} channels={p.channels} focus={p.routineFocus} onOpenSettings={toApp} onOpenRunResult={p.onOpenRunResult} onOpenRunCard={p.onOpenRunCard} />}
+              {tab === 'routines' && <RoutinesPanel kwants={p.kwants} channels={p.channels} focus={p.routineFocus} onOpenSettings={toApp} onOpenRunResult={p.onOpenRunResult} onOpenRunCard={p.onOpenRunCard} space={p.space} />}
               {tab === 'import' && <ImportTab {...tp} />}
             </>
           )}
@@ -504,7 +513,7 @@ const ImportTab: React.FC<TabProps> = ({ space, kwants, onOpenImport, onImported
   );
 };
 
-const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam }) => {
+const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam, onTab, isPhone }) => {
   const [name, setName] = useState(space.name);
   const [icon, setIcon] = useState(space.icon);
   // "amber" from the server shows as its swatch.
@@ -557,6 +566,8 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
     <>
       {/* First: the one setting here that changes what the bots do (name and icon are set once). */}
       <DevModeSettings key={`dev-${space.id}`} spaceId={space.id} spaceName={space.name} approvals={space.approvals} teams={devTeamRefs(teams, kwants)} />
+      {/* kwant Life F3 (spec §9): the space's Life switch sits next to Dev mode; the rest is in the Life tab. */}
+      {lifeApi.ready && <LifeSwitchCard key={`life-${space.id}`} spaceId={space.id} phone={!!isPhone} onOpen={() => onTab('life')} />}
       {/* df6a: how each coding team builds, under Dev mode and only while it is on. */}
       <FrameworkSettings key={`fw-${space.id}`} spaceId={space.id} teams={teams} bots={kwants} onNewTeam={onNewTeam} />
 

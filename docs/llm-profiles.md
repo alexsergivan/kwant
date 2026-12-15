@@ -57,6 +57,47 @@ or port. A bot sends about 8,500 tokens with its first message, so give llama-se
 model's `--tool-call-parser`. Port 8000 is also where kwant runs its own router, Laya: when another
 program has it, kwant puts Laya on a free port.
 
+**Which model a turn runs on.** A bot's pinned model always wins. Else the effort of the message picks the
+tier: low is fast, medium is balanced, high is deep. In a team:
+
+- The bot that plans its teammates' work runs on the deepest model at high effort, or at xhigh when the
+  request is hard itself (`planning_effort` in `src/router/analyzer.rs`). That is the bot the delivery planner
+  picked to answer while others do parts, or, without that planner's model, a team's lead with a request of
+  more than 12 words that isn't a question.
+- A part that is already planned (an @mention, a `delegate` task or a mission task) has a model and an effort
+  of its own (`src/router/runs_on.rs`). The planner can write them after the name, "@Ann (fast, high): …", or
+  first in a `delegate` task: fast, balanced or deep, then low, medium, high or xhigh. Without them the part
+  runs on the balanced tier at medium, or on the deepest at low when it asks for depth ("find the root
+  cause"). Only the part is read, not the quoted request or kwant's rules around it. A high impact mission
+  task is rated by its whole prompt.
+- When the bot's model is pinned, or its account has no model of that tier, the effort alone says how hard the
+  part is: low, medium or high.
+
+Ollama's models have no tiers, as loading another one takes seconds. To use them anyway, name a model in
+`OLLAMA_MODEL_FAST` (low effort) or `OLLAMA_MODEL_DEEP` (high effort); the rest runs on `OLLAMA_MODEL`, else
+the first one pulled. A Custom API account with a model set runs every turn on it, so leave it empty to use
+tiers, or pin a model per bot (`custom:<model id>`). Its server's models get a tier from the usual words in
+their names (haiku, mini, flash or lite is fast; sonnet balanced; opus, pro or heavy deep); one whose name says
+nothing, such as most Qwen, GLM or DeepSeek ids, has none.
+
+| Engine | Tiers (fast, balanced, deep) | Effort |
+|---|---|---|
+| Claude Code, Anthropic API | Haiku, Sonnet, Opus | up to xhigh (high on older models; not sent to Haiku 4.5 and older by key) |
+| Codex, OpenAI API | from the model's description or name | up to xhigh from GPT-5.2, else high |
+| Grok, xAI API | from the model's name | up to xhigh from Grok 4.6, else high |
+| OpenRouter | from the model's name | low, high and xhigh; at medium the model keeps its default |
+| Mistral | Small, Medium, Large | not sent: the model runs at its default |
+| Ollama, other servers | see above | not sent: the model runs at its default |
+
+If a provider refuses the effort, kwant sends the request again without it.
+
+What a model thinks counts in its reply's tokens, so on an API account or your own server a bot at high effort
+gets at least 16,000 (Anthropic, OpenAI, xAI), 20,000 (OpenRouter) or 10,000 (the rest), or its own "max tokens"
+when that is more, or when the model or its context is too small for it. Low effort gets 4,096 at most. kwant
+waits about a minute per 1,200 tokens of that room for a reply from a provider (5 to 30 minutes), and 15 to 60
+minutes for one from your own server, which may have others to answer first. A reply that was all thinking is asked for once more; if
+nothing comes then, the turn fails and says so.
+
 The accounts need database schema version 2; if that change failed at start (see the log),
 creating one answers `503`.
 

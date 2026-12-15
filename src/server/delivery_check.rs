@@ -9,6 +9,10 @@
 //!   If it still shares no image, its reply gets [`NO_PICTURE_LINE`](super::picture_claims::NO_PICTURE_LINE).
 //!   Only a firm plan continues ([`DeliveryPlan::firm`]): a lean one ("@Ann look at this") is
 //!   recorded as a hit or a miss and gets the no-picture line only when the reply claims a picture.
+//!   A missing link continues only a turn that changed something ([`Seen::edited`]) and whose
+//!   plan didn't come from a question ([`DeliveryPlan::question`]): otherwise there is nothing to
+//!   push, and the continuation only said "There's no PR or branch to link" in a second reply
+//!   (one-ask-one-reply, #1808, #1809). The link still counts as missing in the delivery note.
 //! - The result is recorded as a delivery hit or miss ([`record_delivery_note`]).
 //! - Follow-through (0.9.4): a turn whose last tool step failed or was refused and whose reply
 //!   ends on a plan it didn't carry out ("I'll check the file sizes next.", see [`promise_line`])
@@ -26,12 +30,20 @@
 //!   still claims the change, or still read nothing, its reply gets kwant's own line
 //!   ([`home_change_line`], [`home_read_line`]). A change waiting on, unanswered on or declined on
 //!   an approval card is never a miss. Never a delivery note.
+//! - Deploys (kd4): on a turn in a space with Dev mode on, a reply that says it deployed or that
+//!   something is live ("Deployed to production.", see [`super::deploy_claims`]) when no deploy
+//!   step worked ([`deploy_backed`]) gets the same one continuation ([`Missing::DeployClaim`]).
+//!   If the continuation still claims it, its reply gets kwant's own line ([`deploy_line`]). A
+//!   deploy waiting on, unanswered on or declined on the production floor's card is never a
+//!   miss. Never a delivery note.
 //!
 //! What the person expected comes from the turn's one `DeliveryPlan` (`src/router/delivery.rs`),
 //! the same plan the prompt's "[What to deliver]" hint renders, read through [`Expect::from_plan`].
 //! The continuation carries that plan; it never makes a new one from kwant's own prompt.
 
+use super::deploy_claims::claimed_deploy;
 use super::home_claims::{claimed_change, claimed_home_change};
+use crate::mcp::prod_floor::{self, DevCtx, FloorKind};
 use super::picture_claims::claims_picture;
 use crate::router::delivery::{DeliveryPlan, Show};
 use serde_json::Value;
@@ -46,15 +58,24 @@ pub struct Expect {
     pub done_when: Vec<String>,
     /// The person clearly asked ([`DeliveryPlan::firm`]): only then does a miss continue.
     pub firm: bool,
+    /// The person only asked a question ([`DeliveryPlan::question`]): a missing link never
+    /// continues.
+    pub question: bool,
 }
 
 impl Expect {
     /// What the turn's plan lets this check verify: `image` from [`DeliveryPlan::wants_picture`],
-    /// `link` from `Show::Link`, the plan's `done_when` and `firm`. `None` when it wants neither
+    /// `link` from `Show::Link`, the plan's `done_when`, `firm` and `question`. `None` when it wants neither
     /// (Explain and Other plans), so those turns are not continued or recorded.
     pub fn from_plan(plan: &DeliveryPlan) -> Option<Self> {
         let (image, link) = (plan.wants_picture(), plan.show.contains(&Show::Link));
-        (image || link).then(|| Expect { image, link, done_when: plan.done_when.clone(), firm: plan.firm })
+        (image || link).then(|| Expect {
+            image,
+            link,
+            done_when: plan.done_when.clone(),
+            firm: plan.firm,
+            question: plan.question,
+        })
     }
 }
 
@@ -81,6 +102,138 @@ pub struct Seen {
     /// something (not a read, see [`other_change_in`]) worked. Then a reply's claim counts as a
     /// home change only when it names something in the home (see [`home_miss`]).
     pub other_changed: bool,
+    /// one-ask-one-reply (#1809): it changed files or commits (see [`edited_in`]). Only then can a
+    /// missing link continue: a turn that changed nothing has nothing to push.
+    pub edited: bool,
+    /// kd4: what it did about deploys (see [`deploy_steps_in`]); `None` when the bot's space has
+    /// Dev mode off, so no reply of the turn is checked for a deploy claim.
+    pub deploy: Option<DeploySeen>,
+}
+
+/// kd4: what a turn (or a delivery) in a space with Dev mode on did about deploys, as the
+/// production floor ([`crate::mcp::prod_floor`]) sees them: a step it classifies as
+/// [`FloorKind::Deploy`] or [`FloorKind::DeployMigration`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeploySeen {
+    /// A deploy step worked.
+    pub worked: bool,
+    /// The person allowed a deploy on the floor's card and that step didn't work.
+    pub tried: bool,
+    /// A deploy waited on, went unanswered on or was declined on the floor's card: the card is
+    /// the answer, so a claim is never a miss.
+    pub on_card: bool,
+}
+
+impl DeploySeen {
+    fn join(&mut self, other: DeploySeen) {
+        self.worked |= other.worked;
+        self.tried |= other.tried;
+        self.on_card |= other.on_card;
+    }
+}
+
+/// kd4: whether what the turn did backs a claim that it deployed. Today that is a deploy step
+/// that worked. kd2 (deploy records) adds "a `succeeded` deployment record for this space in
+/// this delivery" here, as one more way to be backed; nothing else changes.
+pub fn deploy_backed(deploy: &DeploySeen) -> bool {
+    deploy.worked
+}
+
+/// Whether the floor classifies `floor` as a deploy.
+fn is_deploy(kind: FloorKind) -> bool {
+    matches!(kind, FloorKind::Deploy | FloorKind::DeployMigration)
+}
+
+/// The tool's own part of a step's tool name, to pair a card with its call: `Bash`,
+/// `mcp__fly__deploy` and codex's `mcp__kwnt__fly__deploy` are `Bash`, `deploy`, `deploy`.
+fn bare_tool(tool: &str) -> &str {
+    tool.rsplit("__").next().unwrap_or(tool)
+}
+
+/// Whether a tool step's call is one the floor classifies as a deploy, from what the step kept:
+/// a shell command (its `detail`), or an MCP tool's name (`mcp__cloudflare__pages_deploy`).
+fn step_deploys(tool: &str, detail: Option<&str>, ctx: &DevCtx) -> bool {
+    if crate::drivers::activity::is_shell_tool(tool) {
+        return detail.and_then(|c| prod_floor::shell_reason(c, ctx)).is_some_and(|f| is_deploy(f.kind));
+    }
+    let Some((server, name)) = tool.strip_prefix("mcp__").and_then(|r| r.split_once("__")) else { return false };
+    // codex names kwant's servers `mcp__kwnt__<server>__<tool>`
+    let (server, name) = match (server, name.split_once("__")) {
+        (crate::mcp::RESERVED_SERVER_NAME, Some((s, t))) => (s, t),
+        _ => (server, name),
+    };
+    let req = crate::mcp::ToolApprovalRequest {
+        kwant_id: String::new(),
+        kwant_name: String::new(),
+        turn_id: String::new(),
+        tool_name: tool.to_string(),
+        server: server.to_string(),
+        tool: name.to_string(),
+        arguments: serde_json::json!({}),
+        builtin: None,
+        smart: None,
+        payment: None,
+        click: None,
+    };
+    prod_floor::reason(&req, ctx).is_some_and(|f| is_deploy(f.kind))
+}
+
+/// kd4: what a turn did about deploys, from its saved activity (`{"steps": [...]}`), for a space
+/// with Dev mode on (`ctx`). `deploy_cards` are the `ref_id`s of the turn's approval cards the
+/// floor raised for a deploy (their `prod_floor.kind` is `deploy` or `deploy_migration`).
+///
+/// A deploy worked when a tool step that ended ok is one the floor classifies as a deploy
+/// ([`step_deploys`]), or when the person allowed a deploy card and the call it was for (the
+/// last step of the same tool started before the card, else the first one after it) ended ok.
+/// The card covers what a step doesn't keep (kwant's own `execute_shell` keeps no command).
+pub fn deploy_steps_in(activity: Option<&Value>, ctx: &DevCtx, deploy_cards: &[String]) -> DeploySeen {
+    let mut seen = DeploySeen::default();
+    let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
+    let ok = |s: &Value| matches!(s["status"].as_str(), Some("ok" | "done"));
+    for (i, step) in steps.iter().enumerate() {
+        let Some(tool) = step["tool"].as_str() else { continue };
+        match step["kind"].as_str() {
+            Some("tool") if ok(step) && step_deploys(tool, step["detail"].as_str(), ctx) => seen.worked = true,
+            Some("approval") if step["ref_id"].as_str().is_some_and(|r| deploy_cards.iter().any(|c| c == r)) => {
+                match step["status"].as_str().unwrap_or("") {
+                    "waiting" | "declined" | "unanswered" | "stopped" => seen.on_card = true,
+                    "ok" | "done" => {
+                        let same = |s: &&Value| s["kind"] == "tool" && s["tool"].as_str().is_some_and(|t| bare_tool(t) == bare_tool(tool));
+                        let call = steps[..i].iter().rev().find(same).or_else(|| steps[i + 1..].iter().find(same));
+                        match call {
+                            Some(c) if ok(c) => seen.worked = true,
+                            Some(c) if matches!(c["status"].as_str(), Some("running" | "waiting")) => seen.on_card = true,
+                            _ => seen.tried = true,
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if seen.worked {
+        seen.tried = false;
+    }
+    seen
+}
+
+/// kd4: [`deploy_steps_in`] for a turn of `kwant_id`, or `None` when the bot's space has Dev mode
+/// off (the floor doesn't apply there, so nothing is checked). The floor's context is built the
+/// way the floor builds it for a card ([`crate::server::dev::floor::ctx_for_kwant`]), with the
+/// turn's folder; the deploy cards are read from the turn's approval steps' stored tickets.
+pub async fn deploy_seen(db: &crate::db::Database, kwant_id: &str, folder: Option<&std::path::Path>, activity: Option<&Value>) -> Option<DeploySeen> {
+    let (_, ctx) = super::dev::floor::ctx_for_kwant(db, kwant_id, folder.map(|f| (f, f))).await?;
+    let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
+    let mut cards = Vec::new();
+    for id in steps.iter().filter(|s| s["kind"] == "approval").filter_map(|s| s["ref_id"].as_str()) {
+        let Ok(Some(card)) = db.get_approval(id).await else { continue };
+        let details = serde_json::from_str::<Value>(&card.parameters).unwrap_or_default();
+        if matches!(details["prod_floor"]["kind"].as_str(), Some("deploy" | "deploy_migration")) {
+            cards.push(id.to_string());
+        }
+    }
+    Some(deploy_steps_in(activity, &ctx, &cards))
 }
 
 /// 27e: what a turn (or a delivery) did with a Home Assistant server's tools.
@@ -244,14 +397,18 @@ impl Seen {
     /// `has_shot` stays this turn's own: only its own screenshot can be shared under its reply.
     /// The last tool step is the delivery's last: a turn that ran no tool (a continuation that
     /// only promised again) still ends after the earlier turn's failed step, and a turn that ran
-    /// tools has its own. A declined card in any of its turns counts.
+    /// tools has its own. A declined card in any of its turns counts, and so does an edit.
     pub fn with_earlier(self, so_far: &mut Seen) -> Seen {
         so_far.image_shared |= self.image_shared;
         so_far.pushed |= self.pushed;
         so_far.declined |= self.declined;
         so_far.other_changed |= self.other_changed;
+        so_far.edited |= self.edited;
         if let Some(home) = &self.home {
             so_far.home.get_or_insert_with(HomeSeen::default).join(home);
+        }
+        if let Some(deploy) = self.deploy {
+            so_far.deploy.get_or_insert_with(DeploySeen::default).join(deploy);
         }
         if self.ran_tools {
             so_far.ran_tools = true;
@@ -266,6 +423,8 @@ impl Seen {
             declined: so_far.declined,
             home: so_far.home.clone(),
             other_changed: so_far.other_changed,
+            edited: so_far.edited,
+            deploy: so_far.deploy,
         }
     }
 }
@@ -286,6 +445,9 @@ pub enum Missing {
     HomeChange,
     /// 27e: every read of the home failed, and nothing else worked. Never a delivery note.
     HomeRead,
+    /// kd4: in a space with Dev mode on, the reply says it deployed or that something is live,
+    /// and no deploy step worked ([`deploy_backed`]). Never a delivery note.
+    DeployClaim,
 }
 
 /// A delivery note's verdict.
@@ -319,6 +481,9 @@ pub struct Verdict {
     /// 27e: kwant's own lines for the continuation's reply that still claims a change no step
     /// made, or still read nothing of the home.
     pub home_lines: Vec<HomeLine>,
+    /// kd4: add [`deploy_line`]: the continuation's reply still claims a deploy no step made.
+    /// `Some(tried)`: `tried` says an allowed deploy ran and didn't work.
+    pub deploy_line: Option<bool>,
 }
 
 /// 27e: one of kwant's own lines under a reply about the home (see [`apply`]).
@@ -377,6 +542,38 @@ pub fn home_read_line(bot: &str, error: Option<&str>) -> String {
         Some(e) => format!("_kwant: {bot} couldn't read your home in this reply ({}). See Details._", e.replace(['_', '*', '`'], " ")),
         None => format!("_kwant: {bot} couldn't read your home in this reply. See Details._"),
     }
+}
+
+/// kd4: the continuation for a claimed deploy no deploy step made, quoting the claim. Product
+/// copy is Mira's.
+pub fn deploy_prompt(claim: &str) -> String {
+    format!(
+        "Your reply says \"{}\", but no deploy step in this reply worked, so kwant can't confirm it. If the person asked \
+for a deploy, run it now: the person gets a card to allow it. Otherwise don't say it's deployed or live: say what you \
+actually did.",
+        clip(claim.trim(), MAX_QUOTE_CHARS)
+    )
+}
+
+/// kd4: kwant's own line under the continuation's reply that still claims a deploy no step made.
+/// `tried`: a deploy the person allowed ran and didn't work. Copy: Mira, copy-check.md.
+pub fn deploy_line(tried: bool) -> &'static str {
+    if tried {
+        "_kwant: The deploy in this reply didn't work (see Details), so it isn't confirmed live._"
+    } else {
+        "_kwant: No deploy step worked in this reply, so it isn't confirmed live. Ask for a deploy if you want one._"
+    }
+}
+
+/// kd4: the deploy `reply` claims that `seen` doesn't back: only on a turn in a space with Dev
+/// mode on, when no deploy step worked ([`deploy_backed`]), none waits on, went unanswered on or
+/// was declined on the floor's card, and the person declined no card in the turn.
+pub fn deploy_miss(reply: &str, seen: &Seen) -> Option<String> {
+    let deploy = seen.deploy.as_ref()?;
+    if deploy_backed(deploy) || deploy.on_card || seen.declined {
+        return None;
+    }
+    claimed_deploy(reply)
 }
 
 /// 27e: what a turn's Home Assistant steps left unbacked: the claimed change and the failed
@@ -454,17 +651,29 @@ pub fn check(reply: &str, expect: Option<&Expect>, continued: bool, seen: &Seen)
     if home.read_failed.is_some() {
         v.missing.push(Missing::HomeRead);
     }
+    // kd4: a deploy or "it's live" no deploy step backs
+    let deploy = deploy_miss(reply, seen);
+    if deploy.is_some() {
+        v.missing.push(Missing::DeployClaim);
+    }
     let firm = expect.is_some_and(|e| e.firm);
+    // A link is something to push: a turn that changed nothing, or that answered a question, is
+    // never continued for one (one-ask-one-reply). It still counts as missing in the note.
+    let link_asks = seen.edited && !expect.is_some_and(|e| e.question);
     // What one continuation would ask for: a firm plan's misses, follow-through and the home
-    let mut asks: Vec<Missing> = if firm { planned.clone() } else { vec![] };
+    let mut asks: Vec<Missing> =
+        if firm { planned.iter().copied().filter(|m| *m != Missing::Link || link_asks).collect() } else { vec![] };
     if follow.is_some() {
         asks.push(Missing::FollowThrough);
     }
-    asks.extend(v.missing.iter().filter(|m| matches!(m, Missing::HomeChange | Missing::HomeRead)));
+    asks.extend(v.missing.iter().filter(|m| matches!(m, Missing::HomeChange | Missing::HomeRead | Missing::DeployClaim)));
     if !asks.is_empty() && !continued {
         let done_when = expect.map(|e| e.done_when.as_slice()).unwrap_or_default();
-        v.continue_with = Some(continuation_prompt(&asks, done_when, follow, &home));
+        v.continue_with = Some(continuation_prompt(&asks, done_when, follow, &home, deploy.as_deref()));
     } else {
+        if deploy.is_some() {
+            v.deploy_line = Some(seen.deploy.is_some_and(|d| d.tried));
+        }
         if home.claim.is_some() {
             v.home_lines.push(HomeLine::Change { tried: seen.home.as_ref().is_some_and(|h| h.change_failed) });
         }
@@ -496,8 +705,14 @@ pub fn home_miss(reply: &str, seen: &Seen) -> HomeMiss {
 /// The continuation's prompt: what is missing, how to deliver it, and the plan's checks.
 /// `follow` is the failed step and the reply's promise, for [`Missing::FollowThrough`]; `home`
 /// the claimed change and the failed reads' error, for [`Missing::HomeChange`] and
-/// [`Missing::HomeRead`].
-pub fn continuation_prompt(missing: &[Missing], done_when: &[String], follow: Option<(&FailedStep, String)>, home: &HomeMiss) -> String {
+/// [`Missing::HomeRead`]; `deploy` the claimed deploy, for [`Missing::DeployClaim`].
+pub fn continuation_prompt(
+    missing: &[Missing],
+    done_when: &[String],
+    follow: Option<(&FailedStep, String)>,
+    home: &HomeMiss,
+    deploy: Option<&str>,
+) -> String {
     let what: Vec<&str> = missing
         .iter()
         .map(|m| match m {
@@ -506,6 +721,7 @@ pub fn continuation_prompt(missing: &[Missing], done_when: &[String], follow: Op
             Missing::FollowThrough => "another try after the failed step",
             Missing::HomeChange => "a Home Assistant step for the change you described",
             Missing::HomeRead => "a read of the home that worked",
+            Missing::DeployClaim => "a deploy step that worked for the deploy you described",
         })
         .collect();
     let mut out = format!("[kwnt: one automatic continuation. Missing from your last reply: {}.]", what.join(" and "));
@@ -523,6 +739,10 @@ pub fn continuation_prompt(missing: &[Missing], done_when: &[String], follow: Op
                 None => continue,
             },
             Missing::HomeRead => out.push_str(&home_read_prompt(home.read_failed.as_ref().and_then(|e| e.as_deref()))),
+            Missing::DeployClaim => match deploy {
+                Some(claim) => out.push_str(&deploy_prompt(claim)),
+                None => continue,
+            },
         }
     }
     let checks: Vec<String> = done_when
@@ -1011,6 +1231,123 @@ fn runs_git_push(command: &str) -> bool {
     words.windows(2).any(|w| w[0] == "git" && w[1] == "push") && !words.iter().any(|w| *w == "--dry-run" || *w == "-n")
 }
 
+/// one-ask-one-reply (#1809): the turn changed files or commits, so a missing link is something
+/// to push. A finished tool step that edits or writes a file
+/// ([`crate::drivers::activity::changes_files`]), a shell command that isn't only reading
+/// ([`shell_only_reads`]), a tool whose name says it commits, pushes, writes or edits
+/// ([`CHANGE_TOOL_WORDS`]), or a push ([`pushed_in`]). A turn that only read, searched, looked at
+/// pages or ran read-only commands changed nothing. A shell command it can't read counts as a
+/// change, so real work is still asked for its link.
+pub fn edited_in(activity: Option<&Value>) -> bool {
+    let Some(steps) = activity.and_then(|a| a["steps"].as_array()) else {
+        return false;
+    };
+    let edited = steps.iter().any(|s| {
+        if s["kind"] != "tool" || !matches!(s["status"].as_str(), Some("ok" | "done")) {
+            return false;
+        }
+        let tool = s["tool"].as_str().unwrap_or("");
+        if crate::drivers::activity::changes_files(tool) {
+            return true;
+        }
+        if crate::drivers::activity::is_shell_tool(tool) {
+            use crate::drivers::activity::{MAX_DETAIL, MAX_TITLE};
+            // The whole command, else the step's title ("Running `git status`"). A command cut
+            // short counts as an edit: a write can hide past the cut behind a read-only start.
+            let command = match s["detail"].as_str().filter(|d| !d.trim().is_empty()) {
+                Some(detail) if was_cut(detail, MAX_DETAIL) => return true,
+                Some(detail) => detail,
+                None => {
+                    let title = s["title"].as_str().unwrap_or("");
+                    if was_cut(title, MAX_TITLE) {
+                        return true;
+                    }
+                    title.strip_prefix("Running ").unwrap_or(title).trim().trim_matches('`')
+                }
+            };
+            return !shell_only_reads(command);
+        }
+        let lower = tool.to_ascii_lowercase();
+        let bare = lower.rsplit("__").next().unwrap_or(&lower);
+        CHANGE_TOOL_PHRASES.iter().any(|p| bare.contains(p)) || bare.split(['_', '-']).any(|w| CHANGE_TOOL_WORDS.contains(&w))
+    });
+    edited || pushed_in(activity)
+}
+
+/// The step log cuts a long detail or title to `max` characters ending in `…`
+/// (`drivers::activity::cut`): what was cut off can't be read.
+fn was_cut(text: &str, max: usize) -> bool {
+    text.ends_with('…') && text.chars().count() >= max
+}
+
+/// Words in a tool's name (split at `_` and `-`) that say it changes a repository or a file
+/// (`git_commit`, `push_files`, `delete_file`). Whole words: `TodoWrite` writes no file.
+const CHANGE_TOOL_WORDS: &[&str] = &["commit", "push", "write", "edit", "patch", "delete"];
+
+/// Parts of a tool's name that say it changes a repository (`create_or_update_file`,
+/// `create_pull_request`).
+const CHANGE_TOOL_PHRASES: &[&str] = &["create_or_update", "pull_request", "merge_request"];
+
+/// Programs that only read or print: a shell command made only of these, with no output
+/// redirected to a file, changes nothing.
+const READ_PROGRAMS: &[&str] = &[
+    "ls", "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "ag", "find", "fd", "tree", "wc", "sort",
+    "uniq", "cut", "tr", "awk", "jq", "yq", "echo", "printf", "pwd", "cd", "which", "whereis", "type", "file", "stat",
+    "du", "df", "date", "env", "printenv", "ps", "true", "false", "test", "[", "diff", "cmp", "basename", "dirname",
+    "realpath", "readlink", "nl", "column", "xargs", "sed", "uname", "whoami", "id", "hostname", "md5sum", "sha256sum",
+];
+
+/// `git` subcommands that only read.
+const GIT_READS: &[&str] = &[
+    "status", "log", "diff", "show", "branch", "remote", "rev-parse", "fetch", "ls-files", "ls-tree", "blame", "grep",
+    "describe", "shortlog", "reflog", "cat-file", "rev-list", "merge-base", "config", "version", "help",
+];
+
+/// Whether shell `command` only reads: every command in it (split at `;`, `&&`, `||`, `|`,
+/// newlines and subshells) runs a [`READ_PROGRAMS`] program or a reading `git` subcommand
+/// ([`GIT_READS`]), `sed` and `xargs` without in-place edits or a writing program after them, and
+/// nothing is redirected to a file (`> out.txt`; `2>&1` and `> /dev/null` are fine). An empty
+/// command reads nothing and changes nothing.
+fn shell_only_reads(command: &str) -> bool {
+    // Redirects: one to a file (`>`/`>>`) writes; one to `&N` or /dev/null doesn't, and is dropped
+    // so `2>&1` isn't split at its `&`
+    let mut cleaned = String::with_capacity(command.len());
+    let mut rest = command;
+    while let Some(at) = rest.find('>') {
+        cleaned.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let target = after.strip_prefix('>').unwrap_or(after).trim_start();
+        if let Some(fd) = target.strip_prefix('&') {
+            rest = fd.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
+        } else if let Some(null) = target.strip_prefix("/dev/null") {
+            rest = null;
+        } else {
+            return false;
+        }
+    }
+    cleaned.push_str(rest);
+    cleaned.split(|c: char| ";&|()`\n".contains(c)).all(|segment| {
+        let mut words = segment.split_whitespace().skip_while(|w| w.contains('=') || matches!(*w, "sudo" | "command" | "exec" | "time"));
+        let Some(program) = words.next() else { return true };
+        let program = program.rsplit('/').next().unwrap_or(program);
+        let rest: Vec<&str> = words.collect();
+        match program {
+            "git" => {
+                // The subcommand after git's own options (`git -C dir --no-pager log`)
+                let mut k = 0;
+                while k < rest.len() && rest[k].starts_with('-') {
+                    k += if matches!(rest[k], "-C" | "-c") { 2 } else { 1 };
+                }
+                rest.get(k).is_some_and(|sub| GIT_READS.contains(sub))
+            }
+            "sed" => !rest.iter().any(|w| w.starts_with("-i") || *w == "--in-place"),
+            "xargs" => rest.iter().find(|w| !w.starts_with('-')).is_none_or(|p| READ_PROGRAMS.contains(p) && *p != "xargs"),
+            "find" => !rest.iter().any(|w| matches!(*w, "-delete" | "-exec" | "-execdir" | "-ok" | "-fprint")),
+            p => READ_PROGRAMS.contains(&p),
+        }
+    })
+}
+
 /// Records whether a turn delivered what its plan expected, as a `check` delivery note (P10,
 /// [`super::delivery_plan::record_check`]), kept apart from the person's own notes so the planner
 /// never learns from it. Errors are logged there, never returned.
@@ -1048,7 +1385,7 @@ fn shows(expect: &Expect, missing: &[Missing]) -> (Vec<Show>, Vec<Show>) {
     let show = |m: &Missing| match m {
         Missing::Image => Some(Show::Image),
         Missing::Link => Some(Show::Link),
-        Missing::FollowThrough | Missing::HomeChange | Missing::HomeRead => None,
+        Missing::FollowThrough | Missing::HomeChange | Missing::HomeRead | Missing::DeployClaim => None,
     };
     let mut wanted = Vec::new();
     if expect.image {
@@ -1093,8 +1430,24 @@ pub fn apply(reply: String, v: &Verdict, bot: &str) -> String {
         };
         reply = format!("{}\n\n{line}", reply.trim_end()).trim_start().to_string();
     }
+    // kd4: kwant's own line about a deploy no step made
+    if let Some(tried) = v.deploy_line {
+        reply = format!("{}\n\n{}", reply.trim_end(), deploy_line(tried)).trim_start().to_string();
+    }
     reply
 }
+
+/// one-ask-one-reply (#1809): why a continuation runs, as one plain sentence for the chat (its
+/// reply's `meta.continue_reason`): the label without its "Automatic continuation (once): "
+/// prefix, capitalized, with no trailing period.
+pub fn continue_reason(label: &str) -> String {
+    let reason = label.strip_prefix(CONTINUATION_PREFIX).unwrap_or(label).trim().trim_end_matches('.');
+    let mut chars = reason.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// How every continuation label starts.
+const CONTINUATION_PREFIX: &str = "Automatic continuation (once): ";
 
 /// 27e: what the continuation after `missing` is labelled with (the reply's reasoning line).
 pub fn continuation_label(missing: &[Missing]) -> &'static str {
@@ -1103,6 +1456,8 @@ pub fn continuation_label(missing: &[Missing]) -> &'static str {
         "Automatic continuation (once): the last step failed and the reply ended on a plan that didn't run"
     } else if only(&[Missing::HomeChange, Missing::HomeRead, Missing::FollowThrough]) {
         "Automatic continuation (once): a Home Assistant step the reply needed didn't run or didn't work"
+    } else if only(&[Missing::DeployClaim, Missing::FollowThrough]) {
+        "Automatic continuation (once): the reply said it deployed, but no deploy step worked"
     } else {
         "Automatic continuation (once): the reply was missing what the person expected"
     }
@@ -1112,7 +1467,8 @@ pub fn continuation_label(missing: &[Missing]) -> &'static str {
 /// expectation: `{"missing": [...], "auto_shared": bool, "no_picture": bool, "continues": bool,
 /// "outcome": "hit"|"miss", "lean": bool, "follow_line": bool, "home_line": bool}` (`lean`: the
 /// plan only leaned, so it didn't continue; `follow_line`: [`follow_line`] was added;
-/// `home_line`: one of kwant's lines about the home was, see [`HomeLine`]). A turn the check skips (see `TurnOpts::delivery_checked`) has none.
+/// `home_line`: one of kwant's lines about the home was, see [`HomeLine`]; `deploy_line`:
+/// [`deploy_line`] was). A turn the check skips (see `TurnOpts::delivery_checked`) has none.
 pub fn meta(v: &Verdict, expect: Option<&Expect>, checked: bool) -> Option<Value> {
     if !checked || (*v == Verdict::default() && expect.is_none()) {
         return None;
@@ -1126,6 +1482,7 @@ pub fn meta(v: &Verdict, expect: Option<&Expect>, checked: bool) -> Option<Value
         "lean": expect.is_some_and(|e| !e.firm),
         "follow_line": v.follow_line.is_some(),
         "home_line": !v.home_lines.is_empty(),
+        "deploy_line": v.deploy_line.is_some(),
     }))
 }
 
@@ -1138,15 +1495,17 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn ideas() -> Expect {
-        Expect { image: true, link: false, done_when: vec!["one mockup image per idea is shared".into()], firm: true }
+        Expect { image: true, link: false, done_when: vec!["one mockup image per idea is shared".into()], firm: true, question: false }
     }
     fn change() -> Expect {
-        Expect { image: false, link: true, done_when: vec![], firm: true }
+        Expect { image: false, link: true, done_when: vec![], firm: true, question: false }
     }
     fn explain() -> Expect {
         Expect::default()
     }
-    const NOTHING: Seen = Seen { image_shared: false, has_shot: false, pushed: false, ran_tools: false, failed_step: None, declined: false, home: None, other_changed: false };
+    const NOTHING: Seen = Seen { image_shared: false, has_shot: false, pushed: false, ran_tools: false, failed_step: None, declined: false, home: None, other_changed: false, edited: false, deploy: None };
+    /// A turn that changed a file (see [`edited_in`]): only then is a missing link continued.
+    const EDITED: Seen = Seen { edited: true, ..NOTHING };
     const SHARED: Seen = Seen { image_shared: true, has_shot: true, ..NOTHING };
     const SHOT: Seen = Seen { has_shot: true, ..NOTHING };
 
@@ -1200,8 +1559,10 @@ mod tests {
         assert!(p.contains(IMAGE_PROMPT), "Ada's P9 wording: {p}");
         assert!(p.ends_with("Done when: one mockup image per idea is shared."), "{p}");
         assert!(!p.contains(LINK_PROMPT));
-        let both = Expect { image: true, link: true, done_when: vec!["a\nPR   link".into(), "".into()], firm: true };
-        let p = check("I changed the header.", Some(&both), false, &NOTHING).continue_with.unwrap();
+        let both = Expect { image: true, link: true, done_when: vec!["a\nPR   link".into(), "".into()], firm: true, question: false };
+        // A link is only asked for after an edit (one-ask-one-reply S1, #1808)
+        let edited = Seen { edited: true, ..NOTHING };
+        let p = check("I changed the header.", Some(&both), false, &edited).continue_with.unwrap();
         assert!(p.contains("an image in the chat and a PR or branch link"), "{p}");
         assert!(p.contains(IMAGE_PROMPT) && p.contains(LINK_PROMPT));
         assert!(p.ends_with("Done when: a PR link."), "one line, blanks dropped: {p}");
@@ -1243,13 +1604,144 @@ mod tests {
     #[tokio::test]
     async fn a_change_without_a_link_continues_once() {
         let (text, runs, last) =
-            play(Some(change()), ("I changed the header.", NOTHING), ("Pushed: https://github.com/o/r/tree/vega-x", NOTHING)).await;
+            play(Some(change()), ("I changed the header.", EDITED), ("Pushed: https://github.com/o/r/tree/vega-x", NOTHING)).await;
         assert_eq!(runs, 1);
         assert!(text.ends_with("https://github.com/o/r/tree/vega-x"), "{text}");
         assert!(!text.contains(NO_PICTURE_LINE), "no picture was asked for");
         assert_eq!(last.outcome, Some(Outcome::Hit));
-        let (_, runs, last) = play(Some(change()), ("I changed the header.", NOTHING), ("I can push it if you like.", NOTHING)).await;
+        let (_, runs, last) = play(Some(change()), ("I changed the header.", EDITED), ("I can push it if you like.", NOTHING)).await;
         assert_eq!((runs, last.missing, last.outcome), (1, vec![Missing::Link], Some(Outcome::Miss)));
+    }
+
+    /// one-ask-one-reply (#1808, #1809): a turn that changed nothing has nothing to push, so a
+    /// missing link never continues it; the link still counts as missing in the note. A visible
+    /// change still asks for its picture, and only for that.
+    #[tokio::test]
+    async fn a_link_continues_only_a_turn_that_changed_something() {
+        let (text, runs, last) = play(Some(change()), ("The timeout comes from the proxy config.", NOTHING), ("x", NOTHING)).await;
+        assert_eq!((text.as_str(), runs), ("The timeout comes from the proxy config.", 0), "one ask, one reply");
+        assert_eq!((last.missing, last.outcome, last.no_picture_line), (vec![Missing::Link], Some(Outcome::Miss), false));
+        // The same reply after an edit is continued for its link
+        let v = check("I changed the timeout.", Some(&change()), false, &EDITED);
+        assert!(v.continue_with.as_deref().is_some_and(|p| p.contains("a PR or branch link")), "{v:?}");
+        // A visible change with no edit: only the picture is asked for
+        let visible = Expect { image: true, link: true, done_when: vec![], firm: true, question: false };
+        let v = check("The footer spacing comes from the theme.", Some(&visible), false, &NOTHING);
+        assert_eq!(v.missing, vec![Missing::Image, Missing::Link], "{v:?}");
+        let prompt = v.continue_with.expect("the picture still continues");
+        assert!(prompt.contains("an image in the chat") && !prompt.contains("a PR or branch link") && !prompt.contains(LINK_PROMPT), "{prompt}");
+        // An edit in an earlier turn of the delivery counts
+        let mut delivery = Seen::default();
+        let _ = EDITED.with_earlier(&mut delivery);
+        assert!(NOTHING.with_earlier(&mut delivery).edited);
+    }
+
+    /// one-ask-one-reply (#1808): a plan that came from a question is never continued for a link,
+    /// even after an edit.
+    #[test]
+    fn a_question_is_never_continued_for_a_link() {
+        let asked = Expect { question: true, ..change() };
+        for seen in [NOTHING, EDITED] {
+            let v = check("The login times out after 30 s because of the proxy.", Some(&asked), false, &seen);
+            assert_eq!((v.continue_with, v.missing, v.outcome), (None, vec![Missing::Link], Some(Outcome::Miss)), "{seen:?}");
+        }
+        let p = DeliveryPlan { question: true, ..plan(Deliverable::Change, &[Show::Link], &[]) };
+        assert!(Expect::from_plan(&p).unwrap().question);
+        assert!(!Expect::from_plan(&plan(Deliverable::Change, &[Show::Link], &[])).unwrap().question);
+    }
+
+    /// What counts as a turn that changed something (see [`edited_in`]).
+    #[test]
+    fn edited_in_reads_the_turns_steps() {
+        let steps = |list: Value| edited_in(Some(&json!({ "steps": list })));
+        let tool = |tool: &str, status: &str, detail: &str| json!({"kind": "tool", "tool": tool, "status": status, "title": tool, "detail": detail});
+        let shell = |cmd: &str| steps(json!([tool("Bash", "ok", cmd)]));
+        // File tools: an edit or a write that worked
+        for name in ["Edit", "MultiEdit", "Write", "apply_patch", "NotebookEdit", "mcp__fs__write_file"] {
+            assert!(steps(json!([tool(name, "ok", "src/a.rs")])), "{name}");
+        }
+        assert!(!steps(json!([tool("Edit", "failed", "src/a.rs")])), "a failed edit changed nothing");
+        assert!(!steps(json!([tool("Edit", "waiting", "src/a.rs")])));
+        // Reads, searches, pages and kwant's own tools change nothing
+        for name in ["Read", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__kwnt__share_file", "mcp__kwnt__browser_screenshot"] {
+            assert!(!steps(json!([tool(name, "ok", "x")])), "{name}");
+        }
+        // Tools whose name says they change a repository
+        for name in ["mcp__github__create_or_update_file", "mcp__github__push_files", "mcp__git__git_commit", "mcp__github__create_pull_request"] {
+            assert!(steps(json!([tool(name, "ok", "")])), "{name}");
+        }
+        // Shell commands that only read
+        for cmd in [
+            "git status && git log --oneline -5",
+            "git -C /work/repo --no-pager diff HEAD~1",
+            "sed -n 1,40p src/login.rs | head -20",
+            "grep -rn timeout src 2>/dev/null",
+            "rg proxy_timeout -g '*.rs' 2>&1 | wc -l",
+            "cd src && ls -la",
+            "find . -name '*.toml' | xargs cat",
+            "cat Cargo.toml &>/dev/null; echo $?",
+        ] {
+            assert!(!shell(cmd), "{cmd}");
+        }
+        // ...and ones that change something, or that it can't read
+        for cmd in [
+            "git commit -am 'Fix the timeout'",
+            "git -C repo add . && git -C repo commit -m x",
+            "sed -i 's/30/60/' src/login.rs",
+            "echo 'x = 1' > config.toml",
+            "cat >> notes.md <<'EOF'",
+            "printf x | tee out.txt",
+            "mkdir -p dist && cp a b",
+            "find . -name '*.orig' -delete",
+            "cargo fmt",
+            "python3 fix.py",
+            "git push origin juno-x",
+            "cargo test &> test.log",
+        ] {
+            assert!(shell(cmd), "{cmd}");
+        }
+        assert!(!edited_in(None) && !steps(json!([])) && shell_only_reads(""));
+        assert!(!steps(json!([tool("TodoWrite", "ok", "")])), "a to-do list writes no file");
+        // A shell step with no detail is read from its title
+        assert!(!steps(json!([{"kind": "tool", "tool": "Bash", "status": "ok", "title": "Running `git status`"}])));
+        assert!(steps(json!([{"kind": "tool", "tool": "Bash", "status": "done", "title": "git commit -m x"}])));
+    }
+
+    /// one-ask-one-reply (Ada's review): a shell command the step log cut short counts as an
+    /// edit, so a read-only start can't hide a write past the cut. One that fits is still read.
+    #[test]
+    fn a_cut_shell_command_counts_as_an_edit() {
+        use crate::drivers::activity::{MAX_DETAIL, MAX_TITLE};
+        let bash = |detail: Option<String>, title: String| {
+            let mut s = json!({"kind": "tool", "tool": "Bash", "status": "ok", "title": title});
+            if let Some(d) = detail {
+                s["detail"] = json!(d);
+            }
+            edited_in(Some(&json!({ "steps": [s] })))
+        };
+        // As the step log saves it: the first MAX_DETAIL - 1 characters and "…"
+        let reads = format!("cat {} ", "src/a.rs ".repeat(80));
+        let cut = format!("{}…", reads.chars().take(MAX_DETAIL - 1).collect::<String>());
+        assert!(shell_only_reads(&reads) && cut.chars().count() == MAX_DETAIL);
+        assert!(bash(Some(cut), "Running `cat`".into()), "the rest of the command is unknown");
+        // A command that fits isn't cut, even one ending in "…"
+        assert!(!bash(Some("cat src/a.rs".into()), "Running `cat src/a.rs`".into()));
+        assert!(!bash(Some("echo Working…".into()), "Running `echo Working…`".into()));
+        // The title fallback, cut the same way at MAX_TITLE
+        let title = format!("Running `{}…", "ls ".repeat(MAX_TITLE).chars().take(MAX_TITLE - 10).collect::<String>());
+        assert!(title.chars().count() == MAX_TITLE && bash(None, title));
+    }
+
+    /// one-ask-one-reply (#1809): each continuation label's reason, as the chat shows it.
+    #[test]
+    fn a_continuation_reason_is_its_label_as_a_sentence() {
+        let reason = |missing: &[Missing]| continue_reason(continuation_label(missing));
+        assert_eq!(reason(&[Missing::FollowThrough]), "The last step failed and the reply ended on a plan that didn't run");
+        assert_eq!(reason(&[Missing::HomeChange]), "A Home Assistant step the reply needed didn't run or didn't work");
+        assert_eq!(reason(&[Missing::Link]), "The reply was missing what the person expected");
+        assert_eq!(continue_reason("Automatic continuation (once): the last turn ran out of model calls."), "The last turn ran out of model calls");
+        assert_eq!(continue_reason("already a sentence"), "Already a sentence");
+        assert_eq!(continue_reason(""), "");
     }
 
     #[test]
@@ -1332,6 +1824,7 @@ mod tests {
             done_when: done_when.iter().map(|s| s.to_string()).collect(),
             source: crate::router::delivery::PlanSource::Analyzer,
             firm: true,
+            question: false,
         }
     }
 
@@ -1470,9 +1963,9 @@ mod tests {
     /// picture again and ended with the no-picture line. Counted per delivery it doesn't.
     #[test]
     fn a_continuation_counts_the_picture_its_first_turn_shared() {
-        let visible = Expect { image: true, link: true, done_when: vec![], firm: true };
+        let visible = Expect { image: true, link: true, done_when: vec![], firm: true, question: false };
         let mut delivery = Seen::default();
-        let first = SHARED.with_earlier(&mut delivery);
+        let first = Seen { edited: true, ..SHARED }.with_earlier(&mut delivery);
         let v1 = check("I changed the footer; here is the screenshot.", Some(&visible), false, &first);
         assert_eq!(v1.missing, vec![Missing::Link], "{v1:?}");
         let prompt = v1.continue_with.clone().expect("a missing link continues");
@@ -1496,13 +1989,13 @@ mod tests {
     /// push one turn made counts for the next, while a screenshot stays the turn's own.
     #[test]
     fn a_new_ask_never_inherits_an_earlier_delivery() {
-        let visible = Expect { image: true, link: true, done_when: vec![], firm: true };
+        let visible = Expect { image: true, link: true, done_when: vec![], firm: true, question: false };
         let mut earlier = Seen::default();
         let _ = SHARED.with_earlier(&mut earlier);
         assert!(earlier.image_shared);
         // The next ask: a fresh delivery
         let mut fresh = Seen::default();
-        let v = check("I changed the header.", Some(&visible), false, &NOTHING.with_earlier(&mut fresh));
+        let v = check("I changed the header.", Some(&visible), false, &EDITED.with_earlier(&mut fresh));
         assert_eq!(v.missing, vec![Missing::Image, Missing::Link], "{v:?}");
         let prompt = v.continue_with.expect("it still asks");
         assert!(prompt.contains("an image in the chat and a PR or branch link"), "{prompt}");
@@ -2285,5 +2778,158 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
             home_change_line("Casa", false),
             "_kwant: Casa didn't change anything in your home in this reply. No Home Assistant step made that change (see Details)._"
         );
+    }
+
+    /// kd4: a space with Dev mode on, as the floor's own tests have it (main watched, docker).
+    fn dev() -> DevCtx {
+        DevCtx { branch: "main".into(), deploy_hint: Some("docker".into()), ..Default::default() }
+    }
+    fn bash(status: &str, command: &str) -> Value {
+        json!({ "kind": "tool", "tool": "Bash", "status": status, "title": "Bash", "detail": command })
+    }
+    /// kwant's own shell keeps no command on its step: only its card says it deploys.
+    fn own_shell(status: &str) -> Value {
+        json!({ "kind": "tool", "tool": "mcp__kwnt__execute_shell", "status": status, "title": "execute_shell" })
+    }
+    fn card(id: &str, tool: &str, status: &str) -> Value {
+        json!({ "kind": "approval", "tool": tool, "status": status, "ref_id": id, "title": "Waiting for your approval" })
+    }
+    fn deploys(steps: Value, deploy_cards: &[&str]) -> DeploySeen {
+        let cards: Vec<String> = deploy_cards.iter().map(|c| c.to_string()).collect();
+        deploy_steps_in(Some(&json!({ "steps": steps })), &dev(), &cards)
+    }
+    /// A turn in a space with Dev mode on with these steps and these deploy cards.
+    fn shipped(steps: Value, deploy_cards: &[&str]) -> Seen {
+        Seen { ran_tools: true, deploy: Some(deploys(steps, deploy_cards)), ..NOTHING }
+    }
+    const DEPLOYED: &str = "Deployed to production. The new pricing page is live.";
+    const NO_DEPLOY: &str = "\n\n_kwant: No deploy step worked in this reply, so it isn't confirmed live. Ask for a deploy if you want one._";
+    const DEPLOY_FAILED: &str = "\n\n_kwant: The deploy in this reply didn't work (see Details), so it isn't confirmed live._";
+
+    #[test]
+    fn deploy_steps_are_the_ones_the_floor_calls_a_deploy() {
+        let worked = DeploySeen { worked: true, ..Default::default() };
+        let tried = DeploySeen { tried: true, ..Default::default() };
+        let on_card = DeploySeen { on_card: true, ..Default::default() };
+        // A shell command the floor classifies as a deploy, that ended ok
+        assert_eq!(deploys(json!([bash("ok", "fly deploy")]), &[]), worked);
+        assert_eq!(deploys(json!([bash("done", "./scripts/deploy.sh")]), &[]), worked);
+        assert_eq!(deploys(json!([bash("ok", "cargo build --release"), bash("ok", "git push origin vega-x")]), &[]), DeploySeen::default());
+        // An MCP tool the floor classifies as a deploy, codex's kwnt-prefixed name too
+        assert_eq!(deploys(json!([{ "kind": "tool", "tool": "mcp__cloudflare__workers_deploy", "status": "ok" }]), &[]), worked);
+        assert_eq!(deploys(json!([{ "kind": "tool", "tool": "mcp__kwnt__vercel__deploy_to_vercel", "status": "ok" }]), &[]), worked);
+        assert_eq!(deploys(json!([{ "kind": "tool", "tool": "mcp__notion__publish_page", "status": "ok" }]), &[]), DeploySeen::default());
+        assert_eq!(deploys(json!([{ "kind": "tool", "tool": "mcp__cloudflare__workers_deploy", "status": "failed" }]), &[]), DeploySeen::default());
+        // A deploy card the person allowed: the call it was for says whether it worked
+        assert_eq!(deploys(json!([own_shell("ok"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]), worked);
+        assert_eq!(deploys(json!([card("c1", "execute_shell", "ok"), own_shell("ok")]), &["c1"]), worked, "the call can start after its card");
+        assert_eq!(deploys(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]), tried);
+        assert_eq!(deploys(json!([card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]), tried, "no call kept");
+        assert_eq!(deploys(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok"), bash("ok", "fly deploy")]), &["c1"]), worked);
+        // A deploy card waiting, unanswered, declined or stopped is the answer
+        for status in ["waiting", "unanswered", "declined", "stopped"] {
+            assert_eq!(deploys(json!([own_shell("declined"), card("c1", "mcp__kwnt__execute_shell", status)]), &["c1"]), on_card, "{status}");
+        }
+        // Another card of the floor (a push to main) is not a deploy's
+        assert_eq!(deploys(json!([own_shell("ok"), card("c2", "mcp__kwnt__execute_shell", "ok")]), &["c1"]), DeploySeen::default());
+        assert_eq!(deploys(json!([own_shell("declined"), card("c2", "mcp__kwnt__execute_shell", "declined")]), &["c1"]), DeploySeen::default());
+        assert_eq!(deploy_steps_in(None, &dev(), &[]), DeploySeen::default());
+        // Today only a deploy that worked backs a claim (kd2 adds a succeeded deployment record)
+        assert!(deploy_backed(&worked) && !deploy_backed(&tried) && !deploy_backed(&on_card));
+    }
+
+    #[test]
+    fn a_claimed_deploy_with_no_deploy_step_continues_once() {
+        let seen = shipped(json!([bash("ok", "cargo build --release")]), &[]);
+        let v = check(DEPLOYED, None, false, &seen);
+        assert_eq!(v.missing, [Missing::DeployClaim]);
+        let prompt = v.continue_with.as_deref().unwrap();
+        assert!(prompt.contains("Missing from your last reply: a deploy step that worked for the deploy you described"), "{prompt}");
+        assert!(prompt.contains("Your reply says \"Deployed to production.\", but no deploy step in this reply worked, so kwant can't confirm it."), "{prompt}");
+        assert!(prompt.contains("the person gets a card to allow it") && prompt.contains("don't say it's deployed or live: say what you actually did"), "{prompt}");
+        assert_eq!(v.deploy_line, None);
+        assert_eq!(continuation_label(&v.missing), "Automatic continuation (once): the reply said it deployed, but no deploy step worked");
+        // Never a delivery note
+        assert!(shows(&explain(), &[Missing::DeployClaim]).1.is_empty());
+        // "it's live" alone is a claim too
+        assert_eq!(check("Done, it's live now.", None, false, &seen).missing, [Missing::DeployClaim]);
+        // ...and a reply that claims nothing: nothing
+        for honest in ["It isn't deployed yet: the build passed.", "Want me to deploy it to production?", "Once you allow the card, I'll deploy it."] {
+            let v = check(honest, None, false, &seen);
+            assert!(v.missing.is_empty() && v.continue_with.is_none(), "{honest}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn a_continuation_that_still_claims_the_deploy_gets_kwants_line() {
+        let seen = shipped(json!([]), &[]);
+        let v = check(DEPLOYED, None, true, &seen);
+        assert_eq!(v.missing, [Missing::DeployClaim]);
+        assert_eq!(v.continue_with, None, "a continuation never continues again");
+        assert_eq!(v.deploy_line, Some(false));
+        let saved = apply(DEPLOYED.into(), &v, "Ann");
+        assert_eq!(saved, format!("{DEPLOYED}{NO_DEPLOY}"));
+        assert_eq!(meta(&v, None, true).unwrap()["deploy_line"], true);
+        // ...and kwant's own line is never read as a claim
+        assert_eq!(claimed_deploy(&saved[DEPLOYED.len()..]), None);
+        // A deploy the person allowed that didn't work says so
+        let tried = check(DEPLOYED, None, true, &shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]));
+        assert_eq!(tried.deploy_line, Some(true));
+        assert_eq!(apply(DEPLOYED.into(), &tried, "Ann"), format!("{DEPLOYED}{DEPLOY_FAILED}"));
+        assert_eq!(claimed_deploy(DEPLOY_FAILED), None);
+        // A turn with nothing to say gets no line
+        let honest = check("It isn't deployed yet.", None, true, &seen);
+        assert_eq!(honest.deploy_line, None);
+        assert_eq!(meta(&honest, None, true), None);
+    }
+
+    #[tokio::test]
+    async fn a_deploy_claim_plays_one_continuation_then_the_line() {
+        let seen = shipped(json!([bash("ok", "npm run build")]), &[]);
+        let (text, runs, last) = play(None, (DEPLOYED, seen.clone()), ("It's live now.", seen)).await;
+        assert_eq!(runs, 1);
+        assert!(text.ends_with(NO_DEPLOY), "{text}");
+        assert_eq!(last.deploy_line, Some(false));
+    }
+
+    #[test]
+    fn a_deploy_step_that_worked_backs_the_claim() {
+        let v = check(DEPLOYED, None, false, &shipped(json!([bash("ok", "fly deploy")]), &[]));
+        assert!(v.missing.is_empty() && v.continue_with.is_none() && v.deploy_line.is_none(), "{v:?}");
+        let v = check(DEPLOYED, None, false, &shipped(json!([own_shell("ok"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]));
+        assert!(v.missing.is_empty(), "{v:?}");
+        // ...in an earlier turn of the same delivery too
+        let mut delivery = NOTHING;
+        let _ = shipped(json!([bash("ok", "fly deploy")]), &[]).with_earlier(&mut delivery);
+        let then = shipped(json!([]), &[]).with_earlier(&mut delivery);
+        assert!(then.deploy.is_some_and(|d| d.worked));
+        assert!(check("It's live now.", None, true, &then).deploy_line.is_none());
+    }
+
+    /// The floor's card is the answer: a deploy waiting on it, unanswered on it or declined on
+    /// it is never a miss.
+    #[test]
+    fn a_deploy_on_the_card_is_never_a_miss() {
+        for status in ["waiting", "unanswered", "declined", "stopped"] {
+            let seen = shipped(json!([own_shell("declined"), card("c1", "mcp__kwnt__execute_shell", status)]), &["c1"]);
+            for continued in [false, true] {
+                let v = check(DEPLOYED, None, continued, &seen);
+                assert!(v.missing.is_empty() && v.continue_with.is_none() && v.deploy_line.is_none(), "{status}: {v:?}");
+            }
+        }
+        // A card the person declined anywhere in the turn
+        let declined = Seen { declined: true, ..shipped(json!([]), &[]) };
+        assert!(check(DEPLOYED, None, false, &declined).missing.is_empty());
+        assert!(check(DEPLOYED, None, true, &declined).deploy_line.is_none());
+    }
+
+    /// Dev mode off (no floor): a turn is never checked for a deploy claim.
+    #[test]
+    fn a_turn_without_dev_mode_is_never_checked_for_a_deploy() {
+        for continued in [false, true] {
+            let v = check(DEPLOYED, None, continued, &Seen { ran_tools: true, ..NOTHING });
+            assert!(v.missing.is_empty() && v.continue_with.is_none() && v.deploy_line.is_none(), "{v:?}");
+        }
+        assert_eq!(apply(DEPLOYED.into(), &Verdict::default(), "Ann"), DEPLOYED);
     }
 }

@@ -236,8 +236,8 @@ test('join box: Funnel first, Same Wi-Fi second, never a quick link; 1b says why
   assert.equal(nb.dataset.joinMode, 'wifi');
   assert.equal(nb.querySelectorAll('[role=radio]').length, 0, 'no From anywhere to pick');
   assert.match(nb.textContent, /Same Wi-Fi only, for now\./);
-  assert.match(nb.textContent, /No address that stays the same is set up on this Mac\. To let people join from anywhere for weeks, turn on Tailscale Funnel: free, about 5 minutes\./);
-  assert.match(nb.textContent, /A quick link isn't offered: it changes when the Mac restarts/);
+  assert.match(nb.textContent, /No address that stays the same is set up on this computer\. To let people join from anywhere for weeks, turn on Tailscale Funnel: free, about 5 minutes\./);
+  assert.match(nb.textContent, /A quick link isn't offered: it changes when the computer restarts/);
   const how = button(b, 'How to');
   assert.equal(how.getAttribute('aria-expanded'), 'false');
   await click(how);

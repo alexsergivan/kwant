@@ -335,6 +335,11 @@ async fn a_decided_change_without_a_link_is_continued_once() {
     assert_eq!(cont["delivery"]["continues"], false, "{cont}");
     assert_eq!(cont["delivery"]["missing"], json!(["image"]), "the link is there now: {cont}");
     assert!(cont.get("decide_first").is_none(), "the continuation isn't held again: {cont}");
+    // one-ask-one-reply (S2): it folds under the reply the person saw (the decided one, not the
+    // held one) and says why it ran; the decided reply itself continues nothing
+    assert_eq!(cont["continues"], json!(replies[0].id), "{cont}");
+    assert_eq!(cont["continue_reason"], json!("The reply was missing what the person expected"), "{cont}");
+    assert!(decided.get("continues").is_none() && decided.get("continue_reason").is_none(), "{decided}");
     assert!(replies[1].text.ends_with("No picture was attached to this reply."), "{}", replies[1].text);
     assert!(replies[0].created_at <= replies[1].created_at);
 }

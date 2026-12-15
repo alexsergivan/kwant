@@ -49,6 +49,18 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// `clip`, saying under a cut text how much of it is shown and where the rest is
+/// (harness-audit-1, H4): the lead reviewed a result cut at 3000 characters with only a bare "…"
+/// at the end, so a missing part read as one the teammate never wrote.
+fn clip_noted(text: &str, max: usize, rest: &str) -> String {
+    let total = text.chars().count();
+    let out = clip(text, max);
+    if total <= max {
+        return out;
+    }
+    format!("{out}\n(Cut here: the first {} of {total} characters. {rest})", max.saturating_sub(1))
+}
+
 /// The message a hand-off passes on as what was asked in a chat (20b), among `msgs` (oldest
 /// first) that pass `fits`: the person's own newest message ([`super::routes::is_persons`]), else
 /// the newest other "user" message (a customer's, a connected agent's, a bot's chat-API message).
@@ -428,6 +440,7 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
     }
     let minutes = follow_up_minutes(state).await;
     let title = req.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(task);
+    let title = crate::router::runs_on::without_brackets(title).trim_start_matches([':', ' ']);
     let (thread, d) = state
         .db
         .create_delegation(&NewDelegation {
@@ -569,6 +582,13 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
             let (Ok(Some(lead)), Ok(Some(specialist))) =
                 (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
             else {
+                // A bot it needed was removed (a hire's Undo can remove a made team's lead): it can
+                // never start, so it ends, saying why, and so does a chain behind it
+                let name = name_of(state, &d.specialist_kwant_id).await;
+                let why = "not started: a bot it needed no longer exists";
+                if let Some(id) = end_parked(state, &d, "failed", why, &name, held.then_some(&mut ending)).await {
+                    work.push(id);
+                }
                 continue;
             };
             match (p.status.as_str(), &asked) {
@@ -624,32 +644,51 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
                         format!("not started: it waited for {who}'s result, and {who}'s task was {status}")
                     };
                     let ended = if stopped { "cancelled" } else { "failed" };
-                    if held {
-                        ending.add(&d.id);
+                    if let Some(id) = end_parked(state, &d, ended, &why, &specialist.name, held.then_some(&mut ending)).await {
+                        work.push(id);
                     }
-                    if !state.db.finish_delegation(&d.id, ended, Some(&why), None).await.unwrap_or(false) {
-                        continue;
-                    }
-                    let Ok(Some(done)) = state.db.get_delegation(&d.id).await else { continue };
-                    if let Some(mid) = post_to_origin(
-                        state,
-                        &done,
-                        "system",
-                        "kwnt",
-                        format!("{} didn't start “{}”: {}.", specialist.name, done.title, why.trim_start_matches("not started: ")),
-                        meta("delegation_result", &done, &specialist.name),
-                    )
-                    .await
-                    {
-                        let _ = state.db.set_delegation_result_message(&done.id, &mid).await;
-                    }
-                    emit_delegation(state, &done);
-                    work.push(done.id);
                 }
             }
         }
     }
     started
+}
+
+/// Ends parked task `d` as `ended` with `why` (which starts "not started: ") and says so in the
+/// chat it came from, as from `name`. Returns its id once ended, for [`release_dependents`] to end
+/// the tasks parked behind it; `None` when it had already ended. `ending` holds it as releasing
+/// (see [`Releasing`]) when the caller's report of the batch follows.
+async fn end_parked(
+    state: &AppState,
+    d: &Delegation,
+    ended: &str,
+    why: &str,
+    name: &str,
+    ending: Option<&mut Releasing>,
+) -> Option<String> {
+    if let Some(ending) = ending {
+        ending.add(&d.id);
+    }
+    if !state.db.finish_delegation(&d.id, ended, Some(why), None).await.unwrap_or(false) {
+        return None;
+    }
+    let done = state.db.get_delegation(&d.id).await.ok().flatten()?;
+    // The chat may be a removed lead's direct chat: the message is saved there all the same
+    // (messages have no foreign key to bots) and nobody sees it, but the task has ended
+    if let Some(mid) = post_to_origin(
+        state,
+        &done,
+        "system",
+        "kwnt",
+        format!("{name} didn't start “{}”: {}.", done.title, why.trim_start_matches("not started: ")),
+        meta("delegation_result", &done, name),
+    )
+    .await
+    {
+        let _ = state.db.set_delegation_result_message(&done.id, &mid).await;
+    }
+    emit_delegation(state, &done);
+    Some(done.id)
 }
 
 /// Whether `d` is parked behind another delegation and hasn't started.
@@ -797,6 +836,7 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         opts.on_started = on_started.take();
         opts.retried = retried;
         opts.delegation_id = Some(d.id.clone());
+        opts.brief = Some(super::routes::repeat_key(&d.task, &specialist.name));
         opts.source = Some(super::bot_status::TurnSource::bot(&lead.name));
         opts.busy_slot = Some(slot.clone());
         // #1480: an engine result flagged as an error (a provider's 400) ends the hand-off failed,
@@ -1223,7 +1263,11 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Err(_) => return,
         };
         let mark = thread_mark(&state, &d.thread_id).await;
-        let outcome = try_kwant_turn(&scope, &specialist, prompt, TurnOpts::default()).await;
+        let mut opts = TurnOpts::default();
+        // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
+        // turn, so it's posted as "Couldn't finish … after your reply", never as the result
+        opts.error_result_fails = true;
+        let outcome = try_kwant_turn(&scope, &specialist, prompt, opts).await;
         let outcome = continue_once_if_capped(&scope, &specialist, outcome, None).await;
         let stopped = job.token.is_cancelled();
         // Busy until the result is posted and the lead's own job took over, as in `run`
@@ -1237,7 +1281,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Ok(reply) => reply,
             // A failed turn already said why in the thread; a stopped one was the person's choice
             Err(e) if stopped => return tracing::info!(delegation = %d.id, error = %e, "late answer's turn stopped"),
-            Err(e) => format!("Couldn't finish “{}” after your answer: {}", d.title, clip(&e, 500)),
+            Err(e) => format!("Couldn't finish “{}” after your reply: {}", d.title, clip(&e, 500)),
         };
         let text = result_text(&reply);
         let mut m = meta("delegation_result", &d, &specialist.name);
@@ -1255,7 +1299,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         }
         if d.continue_lead {
             let opening = format!(
-                "{} got the person's answer to its question and continued the task you delegated (“{}”).",
+                "{} got the person's reply and continued the task you delegated (“{}”).",
                 specialist.name, d.title
             );
             continue_lead(&state, &d, std::slice::from_ref(&d), Some(opening), Some(&reporting.token)).await;
@@ -1440,7 +1484,7 @@ async fn continue_lead(
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
-            "completed" => clip(&result_of(state, b).await, budget),
+            "completed" => clip_noted(&result_of(state, b).await, budget, "The whole result is in the delegation's thread."),
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
         };
         results.push_str(&format!("### {who}: “{}”\n{}\n", b.title, crate::drivers::peer_message(&who, &body)));
@@ -1504,6 +1548,7 @@ async fn continue_lead(
     let beside_running = lead_turn_runs(state, batch.iter().chain([d]));
     let mut opts = TurnOpts::default();
     opts.beside_running = beside_running;
+    opts.lead_resume = true;
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let before = super::keep_going::snapshot(state, &context, &lead).await;
     let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
@@ -1528,6 +1573,8 @@ async fn continue_lead(
         // Nothing handed on, asked or marked done: the lead goes on (after the review above, so
         // a review line isn't where the chat stops)
         super::keep_going::after_lead_turn(&scope, &lead, before, reply).await;
+        // #1784: a step the results or this turn ended lets the next one start
+        super::stage_engine::start_next(&scope, &lead).await;
     }
 }
 
@@ -1588,8 +1635,8 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
         let who = name_of(state, &b.specialist_kwant_id).await;
         // Logs the ask, so it counts towards the limit even if the turn below fails
         let Some(note) = super::missions::listener::lead_review_note(state, b, &who).await else { continue };
-        let result = clip(&result_of(state, b).await, 3000);
-        let brief = clip(&b.task, 1500);
+        let result = clip_noted(&result_of(state, b).await, 3000, "The whole result is in the delegation's thread.");
+        let brief = clip_noted(&b.task, 1500, "The whole brief is in the delegation's thread.");
         cards.push_str(&format!(
             "The brief you gave {who} (“{}”):\n\n{brief}\n\n{who}'s result:\n\n{}\n\n{note}\n\n",
             b.title,
@@ -1934,7 +1981,12 @@ pub async fn list_turns(State(state): State<AppState>, super::spaces::Scope(spac
     for t in state.turns.active_turns() {
         let of = state.db.space_of_kwant(&t.kwant_id).await.ok().flatten().unwrap_or_else(crate::db::spaces::SpaceId::default_space);
         if of == space {
-            turns.push(super::activity::turn_view(&t));
+            let mut view = super::activity::turn_view(&t);
+            // The newest `turn_usage`, so a page that loads mid-turn shows the live numbers too
+            if let (Some(live), Some(obj)) = (state.turns.live_of(&t.turn_id), view.as_object_mut()) {
+                obj.insert("live".into(), serde_json::to_value(live).unwrap_or(Value::Null));
+            }
+            turns.push(view);
         }
     }
     Json(json!({ "turns": turns, "max_turns_per_agent": per_agent, "max_turns_global": global })).into_response()
@@ -1955,6 +2007,8 @@ pub(super) async fn thread_view(state: &AppState, t: &Thread) -> Value {
     v
 }
 
+/// `GET /api/kwants/:id/threads[?include_archived=1]`: the bot's conversations (at most 200), each with
+/// what is running in it. 404 for an unknown bot.
 pub async fn list_threads(State(state): State<AppState>, Path(kwant_id): Path<String>, Query(q): Query<ThreadsQuery>) -> Response {
     match state.db.get_kwant(&kwant_id).await {
         Ok(Some(_)) => {}
@@ -2057,6 +2111,8 @@ pub struct NewThreadPayload {
     pub title: Option<String>,
 }
 
+/// `POST /api/kwants/:id/threads {title?}`: a new conversation with the bot. Without a title it is
+/// [`DEFAULT_THREAD_TITLE`] until its first message names it. 201 with the thread, and a thread event.
 pub async fn create_thread(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -2077,6 +2133,7 @@ pub async fn create_thread(
     }
 }
 
+/// `GET /api/threads/:id`: one conversation, as in [`list_threads`]; 404 when it is gone.
 pub async fn get_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(t)) => Json(thread_view(&state, &t).await).into_response(),
@@ -2091,6 +2148,8 @@ pub struct PatchThreadPayload {
     pub archived: Option<bool>,
 }
 
+/// `PATCH /api/threads/:id {title?, archived?}`: renames or (un)archives a conversation. An empty title
+/// is a 400. Sends a thread event.
 pub async fn patch_thread(State(state): State<AppState>, Path(id): Path<String>, Json(p): Json<PatchThreadPayload>) -> Response {
     if p.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return error(StatusCode::BAD_REQUEST, "title can't be empty");
@@ -2124,6 +2183,8 @@ pub async fn thread_messages(
     }
 }
 
+/// `POST /api/threads/:id/cancel`: stops what runs in the conversation: its turns, listed turns nothing
+/// runs any more, and its hand-off. `{status: "cancelled", cancelled}` with how many turns ended.
 pub async fn cancel_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(_)) => {}
@@ -2149,6 +2210,9 @@ pub struct DelegatePayload {
     pub continue_lead: Option<bool>,
 }
 
+/// `POST /api/delegations {lead_kwant_id, specialist_kwant_id, task, …}`: the lead hands a task to
+/// another bot ([`start`]). 202 with the delegation, which runs on its own; the lead gets a results turn
+/// unless `continue_lead` is false. 404 when either bot is unknown.
 pub async fn create_delegation(State(state): State<AppState>, Json(p): Json<DelegatePayload>) -> Response {
     let (lead, specialist) = match (state.db.get_kwant(&p.lead_kwant_id).await, state.db.get_kwant(&p.specialist_kwant_id).await) {
         (Ok(Some(l)), Ok(Some(s))) => (l, s),
@@ -2184,6 +2248,7 @@ pub struct DelegationsQuery {
     pub status: Option<String>,
 }
 
+/// `GET /api/delegations[?lead_kwant_id=&status=]`: the latest 50 hand-offs, newest first.
 pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<DelegationsQuery>) -> Response {
     match state.db.list_delegations(q.lead_kwant_id.as_deref(), q.status.as_deref(), 50).await {
         Ok(d) => Json(d).into_response(),
@@ -2191,6 +2256,7 @@ pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<Del
     }
 }
 
+/// `GET /api/delegations/:id`: one hand-off and its status; 404 when it is unknown.
 pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(d)) => Json(d).into_response(),
@@ -2199,6 +2265,8 @@ pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String
     }
 }
 
+/// `POST /api/delegations/:id/cancel`: stops a hand-off and the specialist's turn ([`cancel`]); the
+/// delegation as it is afterwards.
 pub async fn cancel_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(_)) => {}
@@ -2652,5 +2720,23 @@ mod first_message_title_tests {
         for blank in ["", "   ", "\n\t\n", "@ShopHelper", "  @Ada  @Lin ", "#", "> ", "- ", "1.", "```", "@Bot\n\n#\n"] {
             assert_eq!(title(blank), None, "{blank:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod clip_noted_tests {
+    use super::*;
+
+    /// harness-audit-1: a result cut for the lead's review says how much is shown and where the rest is.
+    #[test]
+    fn a_cut_text_says_how_much_is_shown_and_where_the_rest_is() {
+        let long = "é".repeat(3005);
+        let cut = clip_noted(&long, 3000, "The whole result is in the delegation's thread.");
+        assert!(cut.starts_with(&format!("{}…\n", "é".repeat(2999))), "{}", &cut[..20]);
+        assert!(cut.ends_with("\n(Cut here: the first 2999 of 3005 characters. The whole result is in the delegation's thread.)"), "{cut}");
+        // A text that fits is passed on as it is, with no note
+        let short = "a whole result";
+        assert_eq!(clip_noted(short, 3000, "x"), short);
+        assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
     }
 }

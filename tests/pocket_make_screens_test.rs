@@ -133,6 +133,7 @@ async fn doc(e: &Env, code: &str, version: i64, surface: &str) -> (StatusCode, V
         .uri(format!("/p/{code}/app/{version}/{surface}"))
         .header("host", "pocket.example.net")
         .header("sec-fetch-dest", "iframe")
+        .header("sec-fetch-site", "same-origin")
         .body(Body::empty())
         .unwrap();
     let resp = guest::router(e.state.clone()).oneshot(req).await.unwrap();

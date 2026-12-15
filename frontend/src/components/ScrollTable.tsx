@@ -22,18 +22,21 @@ export function ScrollTable({ children }: { children: React.ReactNode }) {
       resize?.disconnect();
     };
   }, []);
+  // chat-column-760: kw-wide lets a bot reply's table grow past the chat column on a wide window (modern.css)
   return (
-    <div className="relative my-3.5">
-      <div ref={ref} className="overflow-x-auto rounded-xl border border-zinc-700/60 bg-zinc-900/60 shadow-[var(--kws-shadow)]">
-        {children}
+    <div className="kw-wide my-3.5">
+      <div className="relative">
+        <div ref={ref} className="overflow-x-auto rounded-xl border border-zinc-700/60 bg-zinc-900/60 shadow-[var(--kws-shadow)]">
+          {children}
+        </div>
+        {more && (
+          <div
+            aria-hidden="true"
+            data-scroll-cue=""
+            className="pointer-events-none absolute inset-y-px right-px w-8 rounded-r-[11px] bg-gradient-to-l from-zinc-900"
+          />
+        )}
       </div>
-      {more && (
-        <div
-          aria-hidden="true"
-          data-scroll-cue=""
-          className="pointer-events-none absolute inset-y-px right-px w-8 rounded-r-[11px] bg-gradient-to-l from-zinc-900"
-        />
-      )}
     </div>
   );
 }

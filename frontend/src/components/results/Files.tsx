@@ -81,7 +81,7 @@ export const Cell: React.FC<{ text: string }> = ({ text }) =>
       tabIndex={0}
       title={text}
       data-long-cell=""
-      className="block max-w-[14rem] truncate rounded-sm focus:overflow-visible focus:whitespace-normal focus:break-words focus:outline-none focus:ring-1 focus:ring-sky-500/70"
+      className="block max-w-[14rem] truncate rounded-sm focus:overflow-visible focus:whitespace-normal focus:break-words focus:outline-none focus:ring-1 focus:ring-focus"
     >
       {text}
     </span>
@@ -90,10 +90,10 @@ export const Cell: React.FC<{ text: string }> = ({ text }) =>
   );
 
 const TablePreview: React.FC<{ columns: string[]; rows: string[][] }> = ({ columns, rows }) => (
-  <div className="mt-2 min-w-0 max-w-full overflow-x-auto rounded-lg border border-zinc-800">
+  <div className="mt-2 min-w-0 max-w-full overflow-x-auto rounded-lg border border-hairline">
     <table className="w-full min-w-max border-collapse text-left text-meta">
       <thead>
-        <tr className="border-b border-zinc-800 bg-zinc-900/60">
+        <tr className="border-b border-hairline bg-sunken">
           {columns.map((c, i) => (
             <th key={i} className="whitespace-nowrap px-2 py-1.5 font-medium text-zinc-400">
               {c}
@@ -103,7 +103,7 @@ const TablePreview: React.FC<{ columns: string[]; rows: string[][] }> = ({ colum
       </thead>
       <tbody>
         {rows.map((r, ri) => (
-          <tr key={ri} className="border-b border-zinc-900 last:border-0">
+          <tr key={ri} className="border-b border-hairline last:border-0">
             {r.map((c, ci) => (
               <td key={ci} className="whitespace-nowrap px-2 py-1.5 text-zinc-300">
                 <Cell text={c} />
@@ -139,7 +139,7 @@ const FilePreviewView: React.FC<{ item: FileItem }> = ({ item }) => {
   if (preview.kind === 'text') {
     return (
       <>
-        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-zinc-800 bg-zinc-900/60 p-2 font-mono text-meta leading-relaxed text-zinc-300">
+        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-hairline bg-sunken p-2 font-mono text-meta leading-relaxed text-zinc-300">
           {preview.excerpt}
         </pre>
         <CutNote preview={preview} />
@@ -149,7 +149,7 @@ const FilePreviewView: React.FC<{ item: FileItem }> = ({ item }) => {
   // image previews have no renderable source in this contract yet; show a labelled placeholder
   // rather than guessing at a URL (the attachment route isn't built — see the PR notes).
   return (
-    <div className="mt-2 flex items-center gap-2 rounded-lg border border-dashed border-zinc-800 bg-zinc-900/40 px-3 py-4 text-meta text-zinc-400">
+    <div className="mt-2 flex items-center gap-2 rounded-lg border border-dashed border-hairline-strong bg-sunken px-3 py-4 text-meta text-zinc-400">
       <ImageIcon size={14} aria-hidden="true" />
       Image preview not available yet
     </div>
@@ -187,7 +187,7 @@ export const Files: React.FC<RendererProps<FilesBlock>> = ({ block }) => {
     <div data-smart-result="files" data-block-id={block.id} className="min-w-0 max-w-full">
       <ul role="list" className="my-3.5 min-w-0 max-w-full space-y-2">
         {block.items.map((item) => (
-          <li key={item.id} className="min-w-0 max-w-full rounded-xl border border-zinc-700/60 bg-zinc-900/60 p-3 shadow-[var(--kws-shadow)]">
+          <li key={item.id} className="kw-card min-w-0 max-w-full p-3">
             <div className="flex items-start gap-2">
               <FileIcon size={14} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />
               <div className="min-w-0 flex-1">

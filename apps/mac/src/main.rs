@@ -9,6 +9,8 @@
 
 mod connect;
 mod links;
+#[cfg(target_os = "linux")]
+mod linux_menu;
 mod menu;
 mod nudge;
 #[cfg(target_os = "linux")]
@@ -349,6 +351,8 @@ fn demo_reduce_motion() -> bool {
 
 fn main() {
     fix_path();
+    #[cfg(target_os = "linux")]
+    fix_nvidia_wayland();
     if std::env::args().any(|a| a == "--check") {
         std::process::exit(check());
     }
@@ -397,6 +401,10 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle();
+            #[cfg(target_os = "linux")]
+            if !demo && !demo_perch {
+                std::thread::spawn(linux_menu::ensure);
+            }
             // This Mac's kwant runs while the toggle is on, window or not
             if current(handle).this_mac {
                 let h = handle.clone();
@@ -550,6 +558,19 @@ fn fix_path() {
     let appdata = std::env::var("APPDATA").unwrap_or_default();
     let home = dirs::home_dir().unwrap_or_default();
     std::env::set_var("PATH", startup::windows_path(&current, &appdata, &home.display().to_string()));
+}
+
+/// With NVIDIA's driver on Wayland, a recent WebKitGTK ends the app at start ("Error 71 (Protocol error)
+/// dispatching to Wayland display"). Without the driver's explicit sync it runs, still on the GPU.
+/// Runs before any thread exists, like [`fix_path`]. A value the person set stays, and on X11 (no
+/// `WAYLAND_DISPLAY`) nothing is set, so the bots kwant starts there don't inherit it.
+#[cfg(target_os = "linux")]
+fn fix_nvidia_wayland() {
+    const VAR: &str = "__NV_DISABLE_EXPLICIT_SYNC";
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
+    if wayland && std::path::Path::new("/proc/driver/nvidia/version").exists() && std::env::var_os(VAR).is_none() {
+        std::env::set_var(VAR, "1");
+    }
 }
 
 /// Starts kwant on its own runtime thread; the returned handle stops it.
@@ -850,6 +871,15 @@ fn make_window<R: Runtime>(app: &AppHandle<R>, place: &Place, goto: Goto, visibl
     // Ctrl+Shift+O opens the place picker (macOS has the Window menu's ⌘⇧O)
     #[cfg(not(target_os = "macos"))]
     let builder = builder.initialization_script(switcher::SHORTCUT_SCRIPT);
+    // Dictation: WebKitGTK refuses the microphone unless the app answers. Only for the kwant on this
+    // computer: there is no prompt here, so a server's page doesn't get it.
+    #[cfg(target_os = "linux")]
+    let this_computer = matches!(place, Place::ThisMac);
+    #[cfg(target_os = "linux")]
+    let builder = builder.on_permission_request(move |_, kind| match kind {
+        tauri::webview::PermissionKind::Microphone if this_computer => tauri::webview::PermissionResponse::Allow,
+        _ => tauri::webview::PermissionResponse::Default,
+    });
     let window = match builder
         .title(title)
         .visible(visible)
@@ -878,7 +908,40 @@ fn make_window<R: Runtime>(app: &AppHandle<R>, place: &Place, goto: Goto, visibl
             return;
         }
     };
+    #[cfg(target_os = "linux")]
+    media_off_without_gstreamer(&window);
     begin(window, place.clone(), goto);
+}
+
+/// An AppImage without GStreamer's audio output would end WebKitWebProcess (SIGABRT) at the first
+/// sound, video or microphone use, and the window would go blank ([`startup::appimage_can_play_media`]).
+/// There WebKit's media, Web Audio and microphone are turned off before the place loads, and the log
+/// says so: the app keeps working without sound, video or dictation. A .deb or a build from source
+/// uses the system's GStreamer and is left alone.
+#[cfg(target_os = "linux")]
+fn media_off_without_gstreamer<R: Runtime>(window: &WebviewWindow<R>) {
+    let appdir = std::env::var_os("APPIMAGE").and(std::env::var_os("APPDIR")).map(PathBuf::from);
+    if startup::appimage_can_play_media(appdir.as_deref()) {
+        return;
+    }
+    tracing::error!(
+        "this AppImage carries no GStreamer audio output, so sound, video and dictation are off; \
+         an AppImage built with bundleMediaFramework, the .deb or a build from source has them"
+    );
+    let turned_off = window.with_webview(|webview| {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        match WebViewExt::settings(&webview.inner()) {
+            Some(settings) => {
+                settings.set_enable_media(false);
+                settings.set_enable_webaudio(false);
+                settings.set_enable_media_stream(false);
+            }
+            None => tracing::error!("WebKit gave no settings: media stays on and may end the page"),
+        }
+    });
+    if let Err(e) = turned_off {
+        tracing::error!(error = %e, "couldn't turn WebKit's media off: it may end the page");
+    }
 }
 
 /// Waits for the place (This Mac: /api/health on loopback; a server: the native check), then
@@ -1357,8 +1420,8 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => picker::switch_from_last(app, &Place::ThisMac),
         "switch_place" => {
-            let (app, from) = (app.clone(), picker::last_place_window(app));
-            std::thread::spawn(move || picker::open(&app, from, None));
+            let app = app.clone();
+            std::thread::spawn(move || picker::open_from_menu(&app));
         }
         "update" => {
             // The window shows the download and the relaunch
@@ -1985,7 +2048,7 @@ mod tests {
         let ask: Url = "kwant-app://places?at=76,44".parse().unwrap();
         assert_eq!(
             picker::on_app_url(handle, &label, &ask),
-            Some(switcher::AppAsk::Places { at: Some((76.0, 44.0)) }),
+            Some(switcher::AppAsk::Places { at: Some((76.0, 44.0)), theme: None }),
             "the first ask opens it"
         );
         for _ in 0..50 {
@@ -1995,6 +2058,24 @@ mod tests {
         }
         assert!(picker::on_app_url(handle, MAIN, &ask).is_some(), "another window has its own second");
         nothing_saved(&data_dir);
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    /// light-rail (Rigel D1): the picker paints the theme the latest ask carried. An ask without one
+    /// (an older server's page) resets it to follow the system; it never keeps another page's theme.
+    #[test]
+    fn an_ask_without_a_theme_clears_the_one_before() {
+        let (places, server) = server_place();
+        let label = server.window_label();
+        let (app, _window, data_dir) = app_with("picker-theme", &label, places);
+        let handle = app.handle();
+        let told = || handle.state::<Shared>().picker.lock().unwrap().theme;
+        let light: Url = "kwant-app://places?at=1,2&theme=light".parse().unwrap();
+        assert!(picker::on_app_url(handle, &label, &light).is_some());
+        assert_eq!(told(), Some(switcher::Theme::Light));
+        let plain: Url = "kwant-app://places?at=1,2".parse().unwrap();
+        assert!(picker::on_app_url(handle, MAIN, &plain).is_some(), "another window, its own second");
+        assert_eq!(told(), None, "no theme: follow the system, not the last page");
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
