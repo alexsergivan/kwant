@@ -22,16 +22,17 @@ use kwnt::{
 };
 use serde_json::Value;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 /// `KWNT_EXPECT_VERSION` is process-wide: every test here holds this while it reads or sets it.
-static ENV: Mutex<()> = Mutex::new(());
+/// An async mutex, so holding it across `.await` is fine and a failed test can't poison it.
+static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn env_lock() -> MutexGuard<'static, ()> {
-    let g = ENV.lock().unwrap_or_else(|p| p.into_inner());
+async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    let g = ENV.lock().await;
     std::env::remove_var("KWNT_EXPECT_VERSION");
     g
 }
@@ -79,7 +80,7 @@ fn failed(body: &Value) -> Vec<String> {
 /// `scheduler`, while `/api/health` still says ok.
 #[tokio::test]
 async fn a_stale_scheduler_is_503_naming_scheduler_while_health_says_ok() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let (_tmp, state, app) = setup().await;
     // Started 10 minutes ago, last finished a pass 5 minutes ago: well past the limit
     let now = now_ms();
@@ -107,7 +108,7 @@ async fn a_stale_scheduler_is_503_naming_scheduler_while_health_says_ok() {
 
 #[tokio::test]
 async fn healthy_is_200_with_every_check_ok() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let (_tmp, state, app) = setup().await;
     fresh(&state);
     let (status, body, _) = get(&app, "/api/ready").await;
@@ -132,7 +133,7 @@ async fn healthy_is_200_with_every_check_ok() {
 
 #[tokio::test]
 async fn a_wrong_expected_version_is_503_naming_version() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let (_tmp, state, app) = setup().await;
     fresh(&state);
 
@@ -162,7 +163,7 @@ async fn a_wrong_expected_version_is_503_naming_version() {
 
 #[tokio::test]
 async fn a_scheduler_that_is_not_running_or_has_not_finished_its_first_pass_is_not_ready() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let (_tmp, state, app) = setup().await;
     // Never started (AppState without `serve`)
     let (status, body, _) = get(&app, "/api/ready").await;
@@ -180,7 +181,7 @@ async fn a_scheduler_that_is_not_running_or_has_not_finished_its_first_pass_is_n
 
 #[tokio::test]
 async fn a_database_that_refuses_writes_is_503_naming_db() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let (tmp, state, app) = setup().await;
     fresh(&state);
     // Another connection makes every heartbeat write fail, as a full disk or a read-only file would
@@ -201,7 +202,7 @@ async fn a_database_that_refuses_writes_is_503_naming_db() {
 
 #[tokio::test]
 async fn ready_writes_one_heartbeat_row_and_reuses_it_for_a_second() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let (tmp, state, app) = setup().await;
     fresh(&state);
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", tmp.path().join("kwnt.db").display())).await.unwrap();
@@ -226,7 +227,7 @@ async fn ready_writes_one_heartbeat_row_and_reuses_it_for_a_second() {
 
 #[tokio::test]
 async fn an_unreadable_vault_key_is_503_naming_vault() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let tmp = tempfile::tempdir().unwrap();
     // A key of the wrong size: the vault refuses to open (and never replaces it)
     std::fs::write(tmp.path().join("kwnt-vault.key"), b"SECRET-KEY-BYTES-short").unwrap();
@@ -241,7 +242,7 @@ async fn an_unreadable_vault_key_is_503_naming_vault() {
 
 #[tokio::test]
 async fn a_saved_password_file_the_key_cannot_open_is_503_naming_vault() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let tmp = tempfile::tempdir().unwrap();
     // A good key, and a saved password file sealed with another one (a restore that mixed copies)
     let other = tempfile::tempdir().unwrap();
@@ -280,7 +281,7 @@ async fn a_saved_password_file_the_key_cannot_open_is_503_naming_vault() {
 /// Same exposure as `/api/health`: no token needed, even where every other route asks for one.
 #[tokio::test]
 async fn ready_needs_no_token() {
-    let _env = env_lock();
+    let _env = env_lock().await;
     let (_tmp, mut state, _) = setup().await;
     state.api_token = Arc::new(ApiToken::for_tests("tok-ready-test", Require::Always, 8799));
     let app = create_router(state.clone());
