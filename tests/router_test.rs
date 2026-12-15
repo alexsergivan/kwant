@@ -120,6 +120,7 @@ async fn test_team_orchestration_heuristic_fallback() {
     };
     let members = vec![
         Kwant {
+            prompt_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "kwant-1".into(),
             name: "Architect".into(),
@@ -136,6 +137,7 @@ async fn test_team_orchestration_heuristic_fallback() {
             created_at: None,
         },
         Kwant {
+            prompt_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "kwant-2".into(),
             name: "DevOps".into(),
@@ -307,6 +309,7 @@ async fn laya_status_starts_unknown_and_updates() {
 
 fn agent(id: &str, name: &str, title: &str) -> Kwant {
     Kwant {
+        prompt_mode: Default::default(),
         space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
         id: id.into(),
         name: name.into(),
