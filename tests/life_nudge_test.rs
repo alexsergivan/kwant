@@ -115,9 +115,10 @@ async fn route_step(pool: &Pool<Sqlite>, moment_id: &str, arrive_by: DateTime<Ut
     .unwrap();
 }
 
-/// What the person's yes on a `remind` step arms (S7): one reminder per `at` key.
+/// What the person's yes on a `remind` step arms (S7): one reminder per `at` key, armed an hour
+/// before it fires (after the yes, as the runner does).
 async fn arm(db: &Database, moment_id: &str, at_key: &str, fire_at: DateTime<Utc>) {
-    db.life_reminders_add(&space(), moment_id, "remind", "lrcpt_test", &[(at_key.to_string(), fire_at)], fire_at - Duration::days(2))
+    db.life_reminders_add(&space(), moment_id, "remind", "lrcpt_test", &[(at_key.to_string(), fire_at)], fire_at - Duration::hours(1))
         .await
         .unwrap();
 }
@@ -312,7 +313,7 @@ async fn a_playbook_cant_mark_a_nudge_critical() {
 }
 
 #[tokio::test]
-async fn a_time_changed_today_at_the_source_is_critical_once() {
+async fn a_time_changed_today_is_critical_only_within_two_hours_and_a_held_change_isnt_lost() {
     let (db, pool, _tmp) = setup().await;
     life_on(&db, 0, false).await;
     let now = at(9, 0);
@@ -321,13 +322,36 @@ async fn a_time_changed_today_at_the_source_is_critical_once() {
     // The first look only notes what it saw
     nudge::tick(&db, &Deps::not_yet(), &phone, now).await.unwrap();
     assert_eq!(phone.count(), 0);
-    // The practice moves it to 16:00
+    // The practice moves it to 16:00: 7 hours ahead is an ordinary nudge, and quiet_max 0 holds it
     sqlx::query("UPDATE life_moments SET starts_at = ? WHERE id = ?").bind(at(16, 0)).bind(&id).execute(&pool).await.unwrap();
     nudge::tick(&db, &Deps::not_yet(), &phone, now + Duration::minutes(1)).await.unwrap();
+    assert_eq!(phone.count(), 0, "not critical 7 hours ahead");
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(13, 59)).await.unwrap();
+    assert_eq!(phone.count(), 0, "2 h 1 min ahead: still not critical");
+    // 1 h 50 ahead: critical, and the held change is still there to send
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(14, 10)).await.unwrap();
     assert_eq!(phone.kinds(), vec!["life_now"], "quiet_max 0 doesn't hold a critical nudge");
     assert!(phone.got.lock().unwrap()[0].body.contains("16:00"));
-    nudge::tick(&db, &Deps::not_yet(), &phone, now + Duration::minutes(2)).await.unwrap();
-    assert_eq!(phone.count(), 1);
+    assert_eq!(rows(&pool).await.iter().map(|r| r.1).collect::<Vec<_>>(), vec![1]);
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(14, 11)).await.unwrap();
+    assert_eq!(phone.count(), 1, "sent once");
+}
+
+#[tokio::test]
+async fn a_time_changed_later_today_is_an_ordinary_nudge_under_the_budget() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 1, false).await;
+    let now = at(9, 0);
+    let id = moment(&pool, "appointment", "Dentist", "accepted", at(15, 30), now - Duration::days(1)).await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, now).await.unwrap();
+    sqlx::query("UPDATE life_moments SET starts_at = ? WHERE id = ?").bind(at(16, 0)).bind(&id).execute(&pool).await.unwrap();
+    nudge::tick(&db, &Deps::not_yet(), &phone, now + Duration::minutes(1)).await.unwrap();
+    assert_eq!(phone.kinds(), vec!["life_now"]);
+    assert_eq!(phone.got.lock().unwrap()[0].title, "Changed today");
+    let r = rows(&pool).await;
+    assert_eq!(r.len(), 1);
+    assert!(r[0].0.starts_with("changed:") && r[0].1 == 0, "{r:?}");
 }
 
 #[tokio::test]
@@ -455,6 +479,88 @@ async fn leave_by_moved_3_minutes_changes_nothing() {
     assert!(moved_lines(&pool).await.is_empty());
     nudge::tick(&db, &deps, &phone, at(14, 45)).await.unwrap();
     assert_eq!(phone.got.lock().unwrap()[0].body, "Dentist 15:30 · leave by 14:55");
+}
+
+#[tokio::test]
+async fn a_leave_time_moved_into_the_past_still_says_leave_now() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 0, true).await;
+    let id = dentist(&db, &pool).await;
+    // At T−(lead+15), 14:30, the drive is 65 min (40 longer): leave 14:15, already past
+    let (deps, map) = drive(65);
+    let phone = Phone::default();
+    nudge::tick(&db, &deps, &phone, at(14, 30)).await.unwrap();
+    assert_eq!(map.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(leave_at(&db, &id).await, at(14, 15));
+    assert_eq!(moved_lines(&pool).await, vec!["Leave time moved to 14:15 (was 14:55)".to_string()]);
+    assert_eq!(phone.kinds(), vec!["life_now"], "one critical push, budget 0 or not");
+    let got = phone.got.lock().unwrap()[0].clone();
+    assert_eq!((got.title.as_str(), got.body.as_str()), ("Time to leave", "Dentist 15:30 · leave now"));
+    assert_eq!(got.critical, Some(nudge::Critical::LeaveBy));
+    nudge::tick(&db, &deps, &phone, at(14, 31)).await.unwrap();
+    assert_eq!(phone.count(), 1);
+}
+
+#[tokio::test]
+async fn a_leave_by_never_sent_before_the_start_is_dropped() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 3, false).await;
+    let id = dentist(&db, &pool).await;
+    let phone = Phone::default();
+    // The box was down from 14:40 until the Dentist started
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(15, 30)).await.unwrap();
+    assert_eq!(phone.count(), 0);
+    assert!(db.life_reminders(&space(), &id).await.unwrap()[0].fired_at.is_some());
+}
+
+#[tokio::test]
+async fn a_reminder_from_a_yes_the_source_cleared_never_fires() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 3, false).await;
+    let id = dentist(&db, &pool).await;
+    // 09:00: the practice moves it to 16:00. As S1's bump does: a new version, the yes cleared,
+    // back to ready with "What changed"
+    sqlx::query(
+        "UPDATE life_moments SET version = version + 1, accepted_by = NULL, accepted_at = NULL, state = 'ready', \
+         state_at = ?, changed = 1, starts_at = ? WHERE id = ?",
+    )
+    .bind(at(9, 0))
+    .bind(at(16, 0))
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let phone = Phone::default();
+    // 14:45 was the old send time: no "Time to leave" for 16:00 with a 14:55 leave
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(14, 45)).await.unwrap();
+    assert!(phone.got.lock().unwrap().iter().all(|s| s.title != "Time to leave"), "{:?}", phone.got.lock().unwrap());
+    let old = db.life_reminders(&space(), &id).await.unwrap();
+    assert!(old.iter().all(|r| r.fired_at.is_some()), "{old:?}");
+
+    // 14:50: the person says yes again, and the yes arms the new time
+    sqlx::query("UPDATE life_moments SET state = 'accepted', accepted_by = 'person', accepted_at = ?, state_at = ?, changed = 0 WHERE id = ?")
+        .bind(at(14, 50))
+        .bind(at(14, 50))
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    db.life_reminders_add(&space(), &id, "remind", "lrcpt_test2", &[("leave".to_string(), at(15, 25))], at(14, 50)).await.unwrap();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(15, 15)).await.unwrap();
+    let leaves: Vec<_> = phone.got.lock().unwrap().iter().filter(|s| s.title == "Time to leave").map(|s| s.body.clone()).collect();
+    assert_eq!(leaves, vec!["Dentist 16:00 · leave by 15:25".to_string()]);
+}
+
+#[tokio::test]
+async fn pruning_a_moment_drops_its_reminders() {
+    let (db, pool, _tmp) = setup().await;
+    let now = at(10, 0);
+    let old = moment(&pool, "appointment", "Long ago", "done", now - Duration::days(40), now - Duration::days(41)).await;
+    db.life_reminders_add(&space(), &old, "remind", "lrcpt_test", &[("leave".to_string(), now - Duration::days(40))], now - Duration::days(41))
+        .await
+        .unwrap();
+    db.life_prune(&space(), now).await.unwrap();
+    assert!(db.life_reminders(&space(), &old).await.unwrap().is_empty());
 }
 
 #[tokio::test]
