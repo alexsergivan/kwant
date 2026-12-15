@@ -629,7 +629,7 @@ export const AllowConfirm: React.FC<{ busy?: boolean; onKeep: () => void; onAllo
 export const CatalogCard: React.FC<{ onSetup: () => void }> = ({ onSetup }) => (
   <li className="plg-c" aria-labelledby="tg-card-n" data-catalog="telegram">
     <div className="plg-card plg-own">
-      <span className="plg-mark bg-accent-tint text-accent-ink" aria-hidden="true">
+      <span className="plg-mark border border-hairline text-muted" aria-hidden="true">
         <Send size={16} />
       </span>
       <div className="min-w-0">
@@ -728,7 +728,7 @@ export const ConnectedCard: React.FC<ConnectedCardProps> = ({ status, api, onSta
               Telegram
             </h4>
             {status.state === 'paired' ? (
-              <span className="px-1.5 py-px rounded border text-meta border-ok/30 bg-ok/10 text-ok">On</span>
+              <span className="px-1.5 py-px rounded border text-meta border-ok/30 text-ok">On</span>
             ) : (
               <span className="px-1.5 py-px rounded border text-meta border-zinc-700 bg-zinc-800 text-zinc-300">Not paired</span>
             )}

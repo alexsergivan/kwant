@@ -378,7 +378,8 @@ export const SpaceSettings: React.FC<Props> = (p) => {
               {tab === 'general' && <GeneralTab {...p} />}
               {tab === 'apps' && (
                 <AppsAccounts
-                  key={space.id}
+                  // Not the bare id: the dictation setting next to it has that key, and React then keeps old copies.
+                  key={`accounts-${space.id}`}
                   spaceName={space.name}
                   spaceMode={space.approvals}
                   kwants={p.kwants}

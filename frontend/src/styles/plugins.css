@@ -33,8 +33,14 @@
 .plg-check input:not(:checked) + .plg-box > svg { visibility: hidden; }
 .plg-check input:focus-visible + .plg-box { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
 
+.plg-face { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: rgb(var(--kw-accent-soft-rgb)); }
+
 /* Find a tool's field, in this page's size: 44 px, the page's own surface and edge. */
 .plg-find [data-find-input] { height: 44px; border-radius: 12px; border-color: var(--kw-border-control); background-color: rgb(var(--kw-panel-rgb)); }
+/* The field has a surface here, so its icon sits above it; and nothing around the field adds to the section's gap. */
+.plg-find [data-find-tool] > div > svg:first-child { z-index: 1; }
+.plg-find [data-find-tool][data-find-tool] > style + div { margin-top: 0; }
+.plg-find [data-find-tool] > [data-find-results]:empty { margin-top: 0; }
 .plg-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .plg-tile { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; text-align: left; }
 .plg-own { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 16px; }

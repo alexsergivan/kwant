@@ -42,11 +42,16 @@ export function tileFor(app: { slug: string; name: string; description?: string 
   return { slug: app.slug, name: app.name, blurb: what, can: [what ? `Use ${app.name}: ${what.charAt(0).toLowerCase()}${what.slice(1)}` : `Use ${app.name}’s tools`], acts: 'Send, post or change things' };
 }
 
-/** "M" for Gmail, "GC" for Google Calendar: the plain mark on a tile (no brand logos). */
+/** The design's letters where the words alone give the wrong ones or the same one twice. */
+const APP_LETTERS: Record<string, string> = { 'google calendar': 'C', github: 'GH', shopify: 'Sh' };
+
+/** "G" for Gmail, "GH" for GitHub: the plain mark on a tile (no brand logos). */
 export function appInitials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
+  const app = name.trim().replace(/ for Loose ends$/, '');
+  const words = app.split(/\s+/).filter(Boolean);
   if (words.length === 0) return '?';
-  if (words.length === 1) return name.toLowerCase() === 'gmail' ? 'M' : words[0].charAt(0).toUpperCase();
+  if (APP_LETTERS[app.toLowerCase()]) return APP_LETTERS[app.toLowerCase()];
+  if (words.length === 1) return words[0].charAt(0).toUpperCase();
   return (words[0].charAt(0) + words[1].charAt(0)).toUpperCase();
 }
 

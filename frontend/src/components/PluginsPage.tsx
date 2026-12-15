@@ -96,7 +96,10 @@ const Mark: React.FC<{ children: React.ReactNode; tone?: 'on' | 'off' | 'need'; 
 const Faces: React.FC<{ bots: Array<{ id: string; name: string; avatar_sprite?: string }>; size: number }> = ({ bots, size }) => (
   <span aria-hidden="true" className="inline-flex shrink-0 gap-[3px]" data-faces>
     {bots.slice(0, 3).map((b) => (
-      <ModernAvatar key={b.id} role={b.avatar_sprite} name={b.name} size={size} kwantId={b.id} face="plain" lineKind="none" modelBadge={false} />
+      // 22 px is under the avatar's own tile (24 and up), so the row gives it one.
+      <span key={b.id} className={size < 24 ? 'plg-face' : 'contents'}>
+        <ModernAvatar role={b.avatar_sprite} name={b.name} size={size < 24 ? 16 : size} kwantId={b.id} face="plain" lineKind="none" modelBadge={false} />
+      </span>
     ))}
   </span>
 );
@@ -105,7 +108,7 @@ const Status: React.FC<{ status: string }> = ({ status }) => {
   const { label } = statusBadge(status);
   const warn = status === 'needs_sign_in' || status === 'error';
   return (
-    <span className={`inline-flex items-center gap-1.5 text-meta font-medium ${warn ? 'text-warn' : status === 'connected' ? 'text-ok' : 'text-muted'}`} data-status={status}>
+    <span className={`inline-flex items-center gap-1.5 text-meta font-medium ${status === 'error' ? 'text-bad' : warn ? 'text-warn' : status === 'connected' ? 'text-ok' : 'text-muted'}`} data-status={status}>
       {warn ? <AlertTriangle size={13} aria-hidden="true" /> : <span aria-hidden="true" className={`plg-dot ${status === 'connected' ? 'bg-current' : ''}`} />}
       {label}
     </span>
@@ -172,7 +175,7 @@ const PluginRow: React.FC<RowProps> = (p) => {
           {!!c?.notes?.open && (
             <button
               type="button"
-              className={linkBtn}
+              className={`${linkBtn} in`}
               onClick={p.onNotes}
               aria-label={`${notesChipText(c.notes.open)} about ${item.name}${c.notes.broke ? `, ${c.notes.broke} didn’t work` : ''}: show them`}
               data-notes-chip={item.name}
@@ -997,7 +1000,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
                           />
                         </ul>
                         {behind && composio.enabled && (
-                          <p className={`${text} mt-2 flex flex-wrap items-center gap-x-1.5`} data-composio-check>
+                          <p className={`${text} pt-2.5 flex flex-wrap items-center gap-x-1.5`} data-composio-check>
                             <span>{said.composio?.text ?? checkedText(behind.last_check, now) ?? 'Not checked yet.'}</span>
                             <button type="button" className={linkBtn} disabled={!!checking} onClick={() => void check('composio', behind, 'Composio')} aria-label={checking === 'composio' ? 'Checking Composio' : 'Check now: Composio'}>
                               {checking === 'composio' ? 'Checking…' : 'Check now'}
