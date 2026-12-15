@@ -1,7 +1,9 @@
 //! The production floor through the real approval route (plan §3.5): in a Dev mode space a step
-//! that needs a backup gets a card with `prod_floor`, and **Allow** on it is refused by the server
-//! (409, the card stays waiting) until the space has an ok backup at most 10 minutes old. Deny is
-//! always accepted.
+//! that suggests a backup gets a card with `prod_floor`, and a plain **Allow** on it is refused by
+//! the server (409, the card stays waiting) until the space has an ok backup at most 10 minutes
+//! old, or the person says "Allow without a backup", which every floor card takes (0.12.14). Deny
+//! is always accepted. A floor card's **Always allow** covers that kind of step from that bot in
+//! that space, until the person takes it back.
 
 mod common;
 
@@ -103,7 +105,8 @@ async fn allow_on_a_step_that_needs_a_backup_is_refused_until_a_fresh_one() {
         assert_eq!(v["resolved"], false);
         assert_eq!(v["ticket_id"], ticket.as_str());
         assert_eq!(v["backup"]["state"], "old");
-        assert!(v["error"].as_str().unwrap().starts_with("Back up first"));
+        assert!(v["error"].as_str().unwrap().contains("allow it without one"), "{v}");
+        assert_eq!(v["can_allow_without_backup"], true);
     }
     assert_eq!(env.state.db.get_approval(&ticket).await.unwrap().unwrap().status, "waiting");
 
@@ -223,8 +226,7 @@ async fn bot_token(env: &Env) -> String {
 
 /// 22f (Oleks, Nov 15): a deploy kwant only guesses changes the database is never a dead end. With
 /// no backup command, the person can allow it without a backup (recorded on the card); a bot
-/// can't; and a destructive step or a known migration still can't go without a fresh backup, even
-/// through a hand-made API call.
+/// can't. Since 0.12.14 a destructive step and a known migration can go without one too.
 #[tokio::test]
 async fn a_guessed_migration_can_be_allowed_without_a_backup_by_the_person_only() {
     let env = setup().await;
@@ -277,21 +279,89 @@ async fn a_guessed_migration_can_be_allowed_without_a_backup_by_the_person_only(
     assert!(rec["at"].is_string());
     wait_for("the resumed turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
 
-    // A destructive step and a known migration: a hand-made call with without_backup is refused
+    // 0.12.14 (Oleks, Dec 14): a destructive step and a known migration go without a backup too,
+    // when the person says so, and each is recorded
     for cmd in ["ssh deploy@app.example.com 'rm -rf /srv/app/data'", "RAILS_ENV=production bin/rails db:migrate"] {
         let (ticket, details) = unanswered(&env, cmd).await;
         assert_eq!(details["prod_floor"]["needs_backup"], true, "{details}");
         assert_ne!(details["prod_floor"]["migration"], "guess", "{details}");
-        for decision in ["allow_once", "always_allow"] {
-            let (s, v) = call(&env.app, "POST", &resolve(&ticket), Some(json!({"decision": decision, "without_backup": true}))).await;
-            assert_eq!(s.as_u16(), 409, "{cmd}: {v}");
-            assert_eq!((v["status"].as_str(), v["code"].as_str()), (Some("needs_backup"), Some("backup_required")), "{cmd}");
-            assert_eq!(v["can_allow_without_backup"], false);
-        }
+        let (s, v) = call(&env.app, "POST", &resolve(&ticket), Some(json!({"decision": "allow_once"}))).await;
+        assert_eq!(s.as_u16(), 409, "{cmd}: {v}");
+        assert_eq!(v["can_allow_without_backup"], true, "{cmd}");
+        let (s, v) = call(&env.app, "POST", &resolve(&ticket), Some(json!({"decision": "allow_once", "without_backup": true}))).await;
+        assert_eq!(s.as_u16(), 200, "{cmd}: {v}");
+        assert_eq!(v["without_backup"], true);
         let row = env.state.db.get_approval(&ticket).await.unwrap().unwrap();
-        assert_eq!(row.status, "waiting", "{cmd}");
-        assert!(!row.parameters.contains("allowed_without_backup"));
+        assert_eq!(row.status, "allowed_once", "{cmd}");
+        assert!(row.parameters.contains("Allowed without a backup by you"), "{cmd}");
+        wait_for("the resumed turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
     }
+}
+
+/// 0.12.14 (Oleks, Dec 14): Always allow on a floor card covers that kind of step from that bot
+/// in that space, with no backup asked. It skips nothing else, is listed with the other grants,
+/// and taking it back brings the card back.
+#[tokio::test]
+async fn a_floor_cards_always_allow_skips_that_kind_until_taken_back() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let resolve = |t: &str| format!("/api/approvals/{t}/resolve");
+    let target = format!("{space}:destructive");
+
+    // The card offers it, keyed to the space and the kind
+    let (ticket, details) = unanswered(&env, "sqlite3 demo.db 'DROP TABLE demo_1'").await;
+    assert_eq!(details["prod_floor"]["kind"], "destructive", "{details}");
+    assert_eq!(details["grant"], json!({"kind": "prod_floor", "target": target, "label": "deleting data"}));
+    // Always allow without a fresh backup still says so first; with the person's word it saves
+    let (s, v) = call(&env.app, "POST", &resolve(&ticket), Some(json!({"decision": "always_allow"}))).await;
+    assert_eq!(s.as_u16(), 409, "{v}");
+    let (s, v) = call(&env.app, "POST", &resolve(&ticket), Some(json!({"decision": "always_allow", "without_backup": true}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_eq!(v["grant_saved"]["target"], target.as_str(), "{v}");
+    assert_eq!(v["without_backup"], true);
+    wait_for("the resumed turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+
+    // The next destructive step from A in this space runs with no card, and is recorded
+    assert_eq!(approver(&env).decide(request(&env, "sqlite3 demo.db 'DROP TABLE demo_2'")).await, ApprovalOutcome::Allowed);
+    let ran = env.state.db.list_approvals(&kwnt::db::spaces::SpaceId::default_space(), Some("auto_allowed"), Some(&env.a)).await.unwrap();
+    let ran = ran.into_iter().find(|r| r.parameters.contains("demo_2")).expect("recorded");
+    let ran: Value = serde_json::from_str(&ran.parameters).unwrap();
+    assert_eq!(ran["prod_floor"]["allowed_by_grant"]["target"], target.as_str(), "{ran}");
+
+    // Nothing else: another kind from A, the same kind from B, or a strict turn still ask
+    let (_, push) = unanswered(&env, "git push origin main").await;
+    assert_eq!(push["prod_floor"]["kind"], "push_main", "{push}");
+    let mut b = request(&env, "sqlite3 demo.db 'DROP TABLE demo_b'");
+    b.kwant_id = env.b.clone();
+    assert_ne!(approver(&env).decide(b).await, ApprovalOutcome::Allowed, "another bot's step still asks");
+    let strict = BrokerApprover {
+        db: env.state.db.clone(),
+        data_dir: env.state.config.data_dir.clone(),
+        broker: env.state.broker.clone(),
+        events: env.state.event_sender.clone(),
+        timeout: Duration::from_millis(200),
+        conversation: env.a.clone(),
+        chat: Some(json!({"direct_kwant_id": env.a})),
+        always_ask: true,
+        strict_ask: true,
+        started_by: None,
+        steps: Default::default(),
+    };
+    assert_eq!(strict.decide(request(&env, "sqlite3 demo.db 'DROP TABLE demo_strict'")).await, ApprovalOutcome::Unanswered);
+
+    // Listed with the other grants, with the space's name, and taken back by its id
+    let uri = format!("/api/kwants/{}/always-allowed", env.a);
+    let (s, list) = call(&env.app, "GET", &uri, None).await;
+    assert_eq!(s.as_u16(), 200, "{list}");
+    let row = list.as_array().unwrap().iter().find(|r| r["kind"] == "prod_floor").cloned().expect("listed");
+    assert_eq!(row["id"], format!("bot:prod_floor:{target}"));
+    assert!(row["label"].as_str().unwrap().starts_with("deleting data in "), "{row}");
+    let (s, v) = call(&env.app, "DELETE", &uri, Some(json!({"id": row["id"]}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_eq!(v["revoked"], 1, "{v}");
+    let (_, again) = unanswered(&env, "sqlite3 demo.db 'DROP TABLE demo_3'").await;
+    assert_eq!(again["prod_floor"]["kind"], "destructive", "the card is back: {again}");
 }
 
 /// 22f: Oleks's own deploy, verbatim: the card names the server `$R` stands for.

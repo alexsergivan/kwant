@@ -91,10 +91,20 @@ export function chipAriaLabel(name: string, elsewhere: number): string {
     : `Place: ${name}. Switch place`;
 }
 
-/** The picker URL. x,y is the chip's bottom-left in window coordinates, whole pixels; Rust clamps it. */
-export function placesUrl(x: number, y: number): string {
+/** The picker URL. x,y is the chip's bottom-left in window coordinates, whole pixels; Rust clamps it.
+ * light-rail: `theme` is the theme this page shows (<html data-theme>), so the picker matches it even when
+ * macOS appearance differs; anything but light or dark is left out and the picker follows the system. */
+export function placesUrl(x: number, y: number, theme?: unknown): string {
   const r = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
-  return `kwant-app://places?at=${r(x)},${r(y)}`;
+  const t = theme === 'light' || theme === 'dark' ? `&theme=${theme}` : '';
+  return `kwant-app://places?at=${r(x)},${r(y)}${t}`;
+}
+
+/** The theme kwant shows right now (<html data-theme>, set by appearance.ts), or null outside a page. */
+export function pageTheme(): 'light' | 'dark' | null {
+  if (typeof document === 'undefined') return null;
+  const t = document.documentElement.dataset.theme;
+  return t === 'light' || t === 'dark' ? t : null;
 }
 
 /** Lets a call through at most once per `ms`; the rest are dropped, not queued. */

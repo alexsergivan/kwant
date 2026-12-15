@@ -141,6 +141,23 @@
     ]
   },
   {
+    "id": "kit-wishlist",
+    "kind": "kit",
+    "kit": "wishlist",
+    "title": "Pocket app: Wishlist",
+    "summary": "Ask a bot for a birthday wishlist. Friends open one link on their phone, with no account, and claim a gift in secret. Others see it's taken; you never see who picked what. Only the phone that claimed a gift can undo it. You edit it from your owner link.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "wishlist",
+      "wish list",
+      "gift list",
+      "birthday gifts",
+      "claim a gift",
+      "secret claim"
+    ]
+  },
+  {
     "id": "kit-split",
     "kind": "kit",
     "kit": "split",

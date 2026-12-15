@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.14] - 2026-12-15
+
+kwant 0.12.14: a light rail and Places picker in the light theme.
+
+### Added
+- Dev mode's pre-push card has an optional Code structure tile: it lists only the structure problems a push adds (a new import cycle, a dependency loop between folders, a new hub, a new big file or a function that got harder to follow), each with a fix in plain words, and never holds the push. It covers JS/TS, Python and Java, using Archify's Code Analysis (MIT), fetched once from a pinned, checksummed copy (#2107)
+
+### Changed
+- In the light theme, the left rail and the Mac app's Places picker are now light, to match the rest of the window. The dark theme is unchanged (#2130)
+
+### Fixed
+- Deleting a bot now ends its pocket apps, so an app whose bot is gone no longer shows under Running now. Apps left behind by bots deleted earlier end on their own (#2129)
+- Choose bots on an added tool server, such as GitHub, now opens a list where you tick the bots that can use it, in Apps & accounts and in Find a tool. Before, it only scrolled the page (#2149)
+- The pre-push check no longer calls a package such as `@types/react` "one letter off" a popular name like preact, so it no longer holds a bot's push for that. Real look-alike names still get flagged (#2151)
+
 ## [Mac 0.12.13] - 2026-12-14
 
 kwant 0.12.13: a new look for the sidebar, panes rounded at every corner and a short prompt for small models.

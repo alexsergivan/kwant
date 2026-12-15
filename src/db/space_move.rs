@@ -10,6 +10,11 @@
 //! nothing shaped like a key leaves this computer. Keys, tokens, OAuth grants and passwords never
 //! move: the archive names them in `left_behind.keys`, and every other table holding rows of the
 //! space is listed in `left_behind.tables` with its row count.
+//!
+//! Life (kwant Life S16, spec §13.5c) moves too: settings, sources, signals, Moments with their
+//! facts, steps and receipts, and per-kind preferences. Sources arrive off, asking to be
+//! reconnected (their secrets stay in the vault and are named in `left_behind.keys`), receipts
+//! arrive not undoable, and `parked` Moments (a precise place, short-lived) never leave.
 
 use super::spaces::SpaceId;
 use super::{Database, DbError};
@@ -29,10 +34,35 @@ pub const MOVE_FORMAT_VERSION: u32 = 1;
 pub type RowMap = Map<String, Value>;
 
 /// The tables a move carries, in the order an import writes them (each after what it points to).
-pub const MOVED_TABLES: [&str; 9] =
-    ["kwants", "kwant_scope", "kwant_memories", "channels", "teams", "skills", "threads", "messages", "routines"];
+pub const MOVED_TABLES: [&str; 17] = [
+    "kwants",
+    "kwant_scope",
+    "kwant_memories",
+    "channels",
+    "teams",
+    "skills",
+    "threads",
+    "messages",
+    "routines",
+    "life_spaces",
+    "life_sources",
+    "life_signals",
+    "life_moments",
+    "life_facts",
+    "life_steps",
+    "life_receipts",
+    "life_kind_prefs",
+];
 
 const BOTS: &str = "SELECT id FROM kwants WHERE space_id = ?1";
+/// The space's Moments a move carries: every kind but `parked`.
+const LIFE_MOMENTS: &str = "SELECT id FROM life_moments WHERE space_id = ?1 AND kind <> 'parked'";
+/// The space's signals a move carries: those of a source it carries, and not of a `parked` Moment.
+const LIFE_SIGNALS: &str = "SELECT id FROM life_signals WHERE space_id = ?1 \
+    AND source_id IN (SELECT id FROM life_sources WHERE space_id = ?1) \
+    AND (moment_id IS NULL OR moment_id NOT IN (SELECT id FROM life_moments WHERE space_id = ?1 AND kind = 'parked'))";
+/// Life source kinds whose secret (a calendar or contacts link, a mailbox password) is in the vault.
+const LIFE_SECRET_KINDS: [(&str, &str); 3] = [("ics", "Life calendar link"), ("vcard", "Life contacts link"), ("mailbox", "Life mailbox password")];
 
 /// Which rows of `table` belong to the space `?1`.
 fn owned_where(table: &str) -> Option<String> {
@@ -44,6 +74,12 @@ fn owned_where(table: &str) -> Option<String> {
             "channel_id IN (SELECT id FROM channels WHERE space_id = ?1) OR direct_kwant_id IN ({BOTS}) \
              OR thread_id IN (SELECT id FROM threads WHERE kwant_id IN ({BOTS}))"
         ),
+        "life_spaces" | "life_sources" | "life_kind_prefs" => "space_id = ?1".to_string(),
+        "life_moments" => format!("id IN ({LIFE_MOMENTS})"),
+        "life_signals" => format!("id IN ({LIFE_SIGNALS})"),
+        // Only rows whose Moment (and fact's signal) the archive carries, so it always hangs together
+        "life_facts" => format!("space_id = ?1 AND moment_id IN ({LIFE_MOMENTS}) AND signal_id IN ({LIFE_SIGNALS})"),
+        "life_steps" | "life_receipts" => format!("space_id = ?1 AND moment_id IN ({LIFE_MOMENTS})"),
         _ => return None,
     })
 }
@@ -62,6 +98,9 @@ pub struct Counts {
     pub channels: i64,
     pub files: i64,
     pub file_bytes: i64,
+    /// Life Moments (S16). Absent in archives from before it, which carry none.
+    #[serde(default)]
+    pub life_moments: i64,
 }
 
 impl Counts {
@@ -314,7 +353,10 @@ fn exact_column(col: &str) -> bool {
     col == "id"
         || col.ends_with("_id")
         || col.ends_with("_at")
-        || matches!(col, "member_kwants" | "schedule" | "forked_from_context" | "proposed_by" | "sender_id" | "created_by" | "last_ran_on")
+        || matches!(
+            col,
+            "member_kwants" | "schedule" | "forked_from_context" | "proposed_by" | "sender_id" | "created_by" | "last_ran_on" | "prep_bot"
+        )
 }
 
 /// A JSON key whose string value is a secret.
@@ -440,6 +482,7 @@ impl Database {
             ("skills", &mut c.skills),
             ("teams", &mut c.teams),
             ("channels", &mut c.channels),
+            ("life_moments", &mut c.life_moments),
         ] {
             let Some(filter) = owned_where(table) else { continue };
             let (n,): (i64,) = sqlx::query_as(&format!("SELECT COUNT(*) FROM {table} WHERE {filter}"))
@@ -495,6 +538,16 @@ impl Database {
                 left.keys.push(KeyName { kind: "Jira token".into(), name: url });
             }
         }
+        // A Life source moves, its secret stays in the vault: named by the source's redacted label
+        if self.table_exists("life_sources").await? {
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT kind, label FROM life_sources WHERE space_id = ? ORDER BY label, id").bind(s).fetch_all(&self.pool).await?;
+            for (kind, label) in rows {
+                if let Some((_, what)) = LIFE_SECRET_KINDS.iter().find(|(k, _)| *k == kind) {
+                    left.keys.push(KeyName { kind: (*what).into(), name: label });
+                }
+            }
+        }
 
         // Every other table with rows of the space, found by its columns
         let tables: Vec<(String, Option<String>)> =
@@ -512,6 +565,10 @@ impl Database {
                 || table == "space_moves"
                 // new-look-layers-counts: read markers aren't data; every channel arrives read
                 || table == "channel_reads"
+                // Life S16: nudge budget counters start over on the new kwant
+                || table == "life_nudges"
+                // Life S5: the reader's daily read counts start over too
+                || table == "life_reads"
                 || virtual_tables.iter().any(|v| table == v || table.starts_with(&format!("{v}_")))
             {
                 continue;
@@ -684,7 +741,12 @@ impl Database {
                     };
                 }
                 q.execute(&mut *tx).await.map_err(|e| match &e {
-                    sqlx::Error::Database(d) if d.is_unique_violation() || d.is_foreign_key_violation() || d.is_check_violation() => {
+                    sqlx::Error::Database(d)
+                        if d.is_unique_violation()
+                            || d.is_foreign_key_violation()
+                            || d.is_check_violation()
+                            || d.code().as_deref() == Some(SQLITE_CONSTRAINT_TRIGGER) =>
+                    {
                         MoveInError::BadArchive(format!("a row of {table} doesn't fit: {}", d.message()))
                     }
                     _ => MoveInError::Db(DbError::Sqlx(e)),
@@ -751,7 +813,17 @@ impl Database {
                 });
             }
         }
+        // Life rows (S16), each before what it points at
+        let mut life: Vec<String> = Vec::new();
+        for table in ["life_reads", "life_nudges", "life_receipts", "life_steps", "life_facts", "life_signals", "life_moments", "life_sources", "life_kind_prefs", "life_spaces"] {
+            if self.table_exists(table).await? {
+                life.push(format!("DELETE FROM {table} WHERE space_id = ?1"));
+            }
+        }
         let mut tx = self.begin_write().await?;
+        for sql in &life {
+            sqlx::query(sql).bind(s).execute(&mut *tx).await?;
+        }
         for sql in [
             &format!("DELETE FROM messages WHERE {}", owned_where("messages").unwrap_or_default()),
             &format!("DELETE FROM threads WHERE {}", owned_where("threads").unwrap_or_default()),
@@ -1080,11 +1152,26 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
             ("context_message_id", Optional),
             ("suggestion_id", Clear),
         ],
+        "life_spaces" => &[("prep_bot", Optional)],
+        "life_signals" => &[("source_id", Required), ("moment_id", Optional)],
+        "life_moments" => &[("mission_id", Clear), ("prep_bot", Optional)],
+        "life_facts" => &[("moment_id", Required), ("signal_id", Required)],
+        "life_steps" => &[("moment_id", Required), ("task_id", Clear)],
+        "life_receipts" => &[("moment_id", Required)],
         _ => &[],
     }
 }
 
 /// `row` with its id, space and references moved to the plan's ids.
+/// The error a step that was mid-run on the other kwant arrives with.
+pub const STEP_STOPPED_BY_MOVE: &str = "Stopped when this space moved. Run it again here if it's still needed.";
+
+/// Who alone says yes to a Moment (S1). Only read here: the yes is written in `life_accept`.
+const YES_BY: &str = "person";
+
+/// SQLite's extended code for a trigger's `RAISE(ABORT, …)`.
+const SQLITE_CONSTRAINT_TRIGGER: &str = "1811";
+
 fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
     let mut out = row.clone();
     if table != "kwant_scope" {
@@ -1111,6 +1198,47 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
             _ => return Err(MoveInError::BadArchive(format!("{table}.{col} isn't text"))),
         };
         out.insert((*col).to_string(), mapped);
+    }
+    match table {
+        // Its secret stayed in the vault of the kwant it came from: off until the person reconnects it
+        "life_sources" => {
+            out.insert("enabled".into(), Value::from(0));
+            out.insert("last_status".into(), Value::String("reconnect".into()));
+        }
+        // What a receipt would undo (a pocket, a calendar grant) didn't move ("made on your other kwant")
+        "life_receipts" if out.get("undo").and_then(Value::as_str) == Some("undoable") => {
+            out.insert("undo".into(), Value::String("not_undoable".into()));
+        }
+        // Nothing starts as doing here (S1 trigger), and nothing of the old run carries on: a
+        // Moment mid-run arrives with the person's yes, waiting to start. A yes the archive
+        // claims without the person doesn't arrive as one.
+        "life_moments" => {
+            let yes = out.get("accepted_by").and_then(Value::as_str) == Some(YES_BY);
+            match out.get("state").and_then(Value::as_str) {
+                Some("doing") if yes => {
+                    out.insert("state".into(), Value::String("accepted".into()));
+                }
+                Some("accepted" | "doing") if !yes => {
+                    out.insert("state".into(), Value::String("ready".into()));
+                    out.insert("accepted_by".into(), Value::Null);
+                    out.insert("accepted_at".into(), Value::Null);
+                }
+                _ => {}
+            }
+        }
+        // A prep step that was running starts again here; an after-yes step never re-runs by
+        // itself (it may have half-happened on the other kwant), so the person sees it stopped
+        "life_steps" => match out.get("state").and_then(Value::as_str) {
+            Some("running") => {
+                out.insert("state".into(), Value::String("pending".into()));
+            }
+            Some("doing") => {
+                out.insert("state".into(), Value::String("failed".into()));
+                out.insert("error".into(), Value::String(STEP_STOPPED_BY_MOVE.into()));
+            }
+            _ => {}
+        },
+        _ => {}
     }
     if matches!(table, "teams" | "channels") {
         if let Some(Value::String(members)) = out.get("member_kwants") {
@@ -1145,5 +1273,117 @@ mod tests {
         let b = Counts { bots: 2, ..Counts::default() };
         assert!(a.same_rows(&b));
         assert!(!a.same_rows(&Counts { bots: 1, ..b }));
+    }
+
+    fn rows_of(table: &str, list: Vec<Value>) -> BTreeMap<String, Vec<RowMap>> {
+        let rows = list.into_iter().map(|v| v.as_object().cloned().unwrap_or_default()).collect();
+        BTreeMap::from([(table.to_string(), rows)])
+    }
+
+    #[test]
+    fn life_sources_arrive_off_asking_to_reconnect() {
+        let rows = rows_of("life_sources", vec![serde_json::json!({"id": "src-1", "space_id": "old", "enabled": 1, "last_status": "ok"})]);
+        let plan = plan_ids(&rows).unwrap();
+        let out = remap_row("life_sources", &rows["life_sources"][0], &plan).unwrap();
+        assert_eq!(out["enabled"], 0);
+        assert_eq!(out["last_status"], "reconnect");
+        assert_ne!(out["id"], "src-1");
+        assert_eq!(out["space_id"], plan.space.as_str());
+    }
+
+    #[test]
+    fn life_receipts_arrive_not_undoable_and_undone_stays() {
+        let rows = rows_of(
+            "life_receipts",
+            vec![
+                serde_json::json!({"id": "r-1", "space_id": "old", "moment_id": "m-1", "undo": "undoable"}),
+                serde_json::json!({"id": "r-2", "space_id": "old", "moment_id": "m-1", "undo": "undone"}),
+            ],
+        );
+        let mut plan = plan_ids(&rows).unwrap();
+        plan.ids.insert("m-1".into(), "m-new".into());
+        let a = remap_row("life_receipts", &rows["life_receipts"][0], &plan).unwrap();
+        let b = remap_row("life_receipts", &rows["life_receipts"][1], &plan).unwrap();
+        assert_eq!(a["undo"], "not_undoable");
+        assert_eq!(b["undo"], "undone");
+        assert_eq!(a["moment_id"], "m-new");
+    }
+
+    #[test]
+    fn life_moments_mid_run_arrive_accepted_and_steps_stop() {
+        let rows = rows_of(
+            "life_moments",
+            vec![
+                serde_json::json!({"id": "m-doing", "state": "doing", "accepted_by": YES_BY, "accepted_at": "t"}),
+                serde_json::json!({"id": "m-acc", "state": "accepted", "accepted_by": YES_BY, "accepted_at": "t"}),
+                serde_json::json!({"id": "m-forged", "state": "doing", "accepted_by": "bot", "accepted_at": "t"}),
+                serde_json::json!({"id": "m-ready", "state": "ready", "accepted_by": null}),
+            ],
+        );
+        let plan = plan_ids(&rows).unwrap();
+        let got: Vec<RowMap> = rows["life_moments"].iter().map(|r| remap_row("life_moments", r, &plan).unwrap()).collect();
+        assert_eq!((got[0]["state"].as_str(), got[0]["accepted_by"].as_str()), (Some("accepted"), Some(YES_BY)));
+        assert_eq!(got[0]["accepted_at"], "t", "the person's yes keeps its time");
+        assert_eq!((got[1]["state"].as_str(), got[1]["accepted_by"].as_str()), (Some("accepted"), Some(YES_BY)));
+        assert_eq!((got[2]["state"].as_str(), &got[2]["accepted_by"]), (Some("ready"), &Value::Null), "no yes without the person");
+        assert_eq!(got[2]["accepted_at"], Value::Null);
+        assert_eq!(got[3]["state"], "ready");
+
+        let steps = rows_of(
+            "life_steps",
+            vec![
+                serde_json::json!({"id": "s-run", "moment_id": "m-1", "state": "running", "error": null}),
+                serde_json::json!({"id": "s-doing", "moment_id": "m-1", "state": "doing", "error": null}),
+                serde_json::json!({"id": "s-done", "moment_id": "m-1", "state": "done", "error": null}),
+            ],
+        );
+        let mut plan = plan_ids(&steps).unwrap();
+        plan.ids.insert("m-1".into(), "m-new".into());
+        let got: Vec<RowMap> = steps["life_steps"].iter().map(|r| remap_row("life_steps", r, &plan).unwrap()).collect();
+        assert_eq!(got[0]["state"], "pending", "a prep step runs again");
+        assert_eq!((got[1]["state"].as_str(), got[1]["error"].as_str()), (Some("failed"), Some(STEP_STOPPED_BY_MOVE)));
+        assert_eq!((got[2]["state"].as_str(), &got[2]["error"]), (Some("done"), &Value::Null));
+    }
+
+    #[test]
+    fn life_refs_follow_the_spec() {
+        let rows = rows_of("life_moments", vec![serde_json::json!({"id": "m-1", "mission_id": "mis", "prep_bot": "gone"})]);
+        let plan = plan_ids(&rows).unwrap();
+        let out = remap_row("life_moments", &rows["life_moments"][0], &plan).unwrap();
+        assert_eq!(out["mission_id"], Value::Null, "a mission stays behind");
+        assert_eq!(out["prep_bot"], Value::Null, "a prep bot that didn't move is dropped");
+        // A fact whose Moment the archive doesn't carry refuses the move
+        let facts = rows_of("life_facts", vec![serde_json::json!({"id": "f-1", "moment_id": "nowhere", "signal_id": "nowhere"})]);
+        let plan = plan_ids(&facts).unwrap();
+        assert!(remap_row("life_facts", &facts["life_facts"][0], &plan).is_err());
+        let steps = rows_of("life_steps", vec![serde_json::json!({"id": "s-1", "moment_id": "m-1", "task_id": "t-1"})]);
+        let mut plan = plan_ids(&steps).unwrap();
+        plan.ids.insert("m-1".into(), "m-new".into());
+        assert_eq!(remap_row("life_steps", &steps["life_steps"][0], &plan).unwrap()["task_id"], Value::Null);
+    }
+
+    #[test]
+    fn life_tables_move_in_fk_order_and_nudges_dont() {
+        let at = |t: &str| MOVED_TABLES.iter().position(|x| *x == t).unwrap();
+        assert!(at("routines") < at("life_spaces"));
+        for (child, parent) in [("life_signals", "life_sources"), ("life_facts", "life_moments"), ("life_facts", "life_signals"), ("life_steps", "life_moments"), ("life_receipts", "life_moments")] {
+            assert!(at(parent) < at(child), "{child} after {parent}");
+        }
+        assert!(!MOVED_TABLES.contains(&"life_nudges"));
+        assert!(!MOVED_TABLES.contains(&"life_reads"));
+        assert!(!MOVED_TABLES.contains(&"life_geo_cache"));
+        for t in MOVED_TABLES {
+            assert!(owned_where(t).is_some(), "{t} has an owned_where arm");
+        }
+        assert!(owned_where("life_moments").unwrap().contains("'parked'"));
+    }
+
+    #[test]
+    fn counts_from_before_life_read_as_zero() {
+        let c: Counts = serde_json::from_str(
+            r#"{"bots":1,"threads":0,"messages":0,"memories":0,"routines":0,"skills":0,"teams":0,"channels":0,"files":0,"file_bytes":0}"#,
+        )
+        .unwrap();
+        assert_eq!(c.life_moments, 0);
     }
 }

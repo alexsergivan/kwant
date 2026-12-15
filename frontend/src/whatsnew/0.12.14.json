@@ -1,0 +1,19 @@
+{
+  "version": "0.12.14",
+  "date": "2026-12-15",
+  "highlights": [
+    {
+      "id": "prepush-structure-tile",
+      "title": "The pre-push card spots new structure problems",
+      "text": "Dev mode's pre-push card can show an optional Code structure tile. It lists only the structure problems a push adds, like a new import cycle, each with a plain fix, and never holds the push.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Deleting a bot now ends its pocket apps, so they no longer stay under Running now.",
+    "In the light theme, the left rail and the Places picker are now light. The dark theme is unchanged.",
+    "Choose bots on a tool server like GitHub opens a list of your bots to tick, instead of only scrolling the page.",
+    "The pre-push check no longer holds a push because a package like @types/react looks one letter off preact."
+  ]
+}

@@ -19,6 +19,8 @@
 //!   it resets in 2 s, or in `QUOTARESET:<secs>`.
 //! - A no-tools turn (`--tools ""`) first prints claude's init line with no tools; with `TOOLSON`
 //!   the line still lists Bash (a CLI that can't turn its own tools off: no-tools-unblocks).
+//!   With `TOOLCALL` it then calls Bash anyway, even with its tools held down (L4), so no rung
+//!   of the no-tools ladder can run the turn ("couldn't run anywhere").
 //! - `CAPPED:<tag>` / `CAPALWAYS:<tag>`: end at the model-call cap; the continuation doesn't / does too.
 //! - `SLEEPONCE:<tag>:<ms>`: wait that long, printing nothing, before answering; once per tag (a
 //!   slow reply, or a stall when it waits past the stall limit).
@@ -123,6 +125,12 @@ if so and not os.path.exists(so_flag):
 if "--tools" in args:
     print(json.dumps({"type": "system", "subtype": "init", "tools": ["Bash"] if "TOOLSON" in prompt else [],
         "mcp_servers": [], "skills": [], "slash_commands": []}))
+    # TOOLCALL: it calls a tool anyway, held run (L4) or not, so kwnt stops every rung
+    if "TOOLCALL" in prompt:
+        print(json.dumps({"type": "assistant", "message": {"id": "msg_toolcall", "content": [
+            {"type": "tool_use", "id": "toolu_toolcall", "name": "Bash", "input": {"command": "ls"}}]}}))
+        print(json.dumps({"type": "result", "is_error": False, "num_turns": 2, "result": "done"}))
+        sys.exit(0)
 # QUOTAONCE:<tag>: the first call answers with Claude's usage-limit error (resets in 2 s);
 # QUOTAALWAYS: every call does. QUOTARESET:<secs> sets a later reset.
 reset = int((re.findall(r"QUOTARESET:([0-9]+)", prompt) or ["2"])[-1])

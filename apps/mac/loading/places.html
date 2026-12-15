@@ -5,40 +5,57 @@
      navigating to kwant-places://… (ready, switch?i=N&side=0|1, add, run-here, close, size?h=N), which
      on_navigation catches and refuses (src/picker.rs, rules in src/switcher.rs). A row is named by its
      index in the rows Rust gave, never by a name or an address. Every name and status goes in with
-     textContent; only our own glyphs and icons are built as SVG elements. -->
-<html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">
+     textContent; only our own glyphs and icons are built as SVG elements.
+     light-rail (Oleks, Dec 14): two palettes. Rust sends the theme the app shows ("theme":
+     "light"|"dark") with show(); without one the page follows prefers-color-scheme. Dark is the
+     palette this page always had; light mirrors look.json's light tokens. -->
+<html><head><meta charset="utf-8"><meta name="color-scheme" content="dark light">
 <title>Places</title>
 <style>
 @font-face { font-family: "Pixelify Sans"; src: url("pixelify-sans.woff2") format("woff2"); font-weight: 400 700; font-display: block; }
+/* dark: the picker's original values, unchanged */
+:root { --pk-card: #1a1538; --pk-edge: rgb(255 255 255 / .10); --pk-shadow: 0 18px 48px rgb(0 0 0 / .55), 0 2px 6px rgb(0 0 0 / .4);
+  --pk-ink: #f7f6ff; --pk-head: #bcb7de; --pk-sub: #9a94c4; --pk-bad: #fda4af;
+  --pk-sel: #231d4b; --pk-sel-ring: rgb(184 173 255 / .45); --pk-tile: #231d4b; --pk-tile-sel: #2c2552; --pk-glyph: #b8adff;
+  --pk-n: #ffb020; --pk-n-ink: #1b1033; --pk-n-edge: transparent; --pk-cur: #b8adff; --pk-key-edge: rgb(255 255 255 / .14); --pk-key: #9a94c4;
+  --pk-act: #d9d6f0; --pk-act-tile: #bcb7de; --pk-rule: rgb(255 255 255 / .07); --pk-hint: #9a94c4; --pk-hint-key: #bcb7de; }
+/* light (light-rail/design.md (b); look.json light: panel, ink, ink2, muted, accent, accentSoft, bad) */
+:root[data-theme="light"] { color-scheme: light;
+  --pk-card: #ffffff; --pk-edge: rgb(30 24 64 / .12); --pk-shadow: 0 18px 48px rgb(40 30 110 / .22), 0 2px 6px rgb(28 24 56 / .10);
+  --pk-ink: #1c1838; --pk-head: #3a3460; --pk-sub: #5f5886; --pk-bad: #c22f4b;
+  --pk-sel: #eeeaff; --pk-sel-ring: rgb(91 68 212 / .70); --pk-tile: #eeeaff; --pk-tile-sel: #ffffff; --pk-glyph: #5b44d4;
+  --pk-n: #ffb020; --pk-n-ink: #1b1033; --pk-n-edge: #a86200; --pk-cur: #5b44d4; --pk-key-edge: rgb(30 24 64 / .18); --pk-key: #5f5886;
+  --pk-act: #3a3460; --pk-act-tile: #3a3460; --pk-rule: rgb(30 24 64 / .09); --pk-hint: #5f5886; --pk-hint-key: #3a3460; }
+:root[data-theme="dark"] { color-scheme: dark; }
 html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; cursor: default; }
 /* 16 px of transparent margin around the card for its shadow (switcher.rs PICKER_MARGIN) */
 #root { padding: 16px; width: 300px; }
-.kw-picker { box-sizing: border-box; width: 300px; padding: 6px; border-radius: 12px; background: #1a1538;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .10), 0 18px 48px rgb(0 0 0 / .55), 0 2px 6px rgb(0 0 0 / .4);
-  color: #f7f6ff; font: 400 13px/16px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Roboto, sans-serif;
+.kw-picker { box-sizing: border-box; width: 300px; padding: 6px; border-radius: 12px; background: var(--pk-card);
+  box-shadow: inset 0 0 0 1px var(--pk-edge), var(--pk-shadow);
+  color: var(--pk-ink); font: 400 13px/16px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Roboto, sans-serif;
   animation: kw-pick-in 120ms cubic-bezier(.2, .8, .2, 1) backwards; }
 @keyframes kw-pick-in { from { opacity: 0; transform: translateY(-4px); } }
 @media (prefers-reduced-motion: reduce) { .kw-picker { animation: none; } }
-.kw-picker h1 { margin: 4px 8px 6px; font: 500 12px/20px "Pixelify Sans", monospace; letter-spacing: .06em; text-transform: uppercase; color: #bcb7de; }
+.kw-picker h1 { margin: 4px 8px 6px; font: 500 12px/20px "Pixelify Sans", monospace; letter-spacing: .06em; text-transform: uppercase; color: var(--pk-head); }
 .kw-pick { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto 18px; align-items: center; column-gap: 10px; height: 44px; padding: 0 8px; border-radius: 8px; cursor: pointer; outline: none; }
-.kw-pick.is-sel { background: #231d4b; box-shadow: inset 0 0 0 1px rgb(184 173 255 / .45); }
-.kw-pick .tile { width: 28px; height: 28px; border-radius: 7px; background: #231d4b; display: grid; place-items: center; color: #b8adff; }
-.kw-pick.is-sel .tile { background: #2c2552; }
+.kw-pick.is-sel { background: var(--pk-sel); box-shadow: inset 0 0 0 1px var(--pk-sel-ring); }
+.kw-pick .tile { width: 28px; height: 28px; border-radius: 7px; background: var(--pk-tile); display: grid; place-items: center; color: var(--pk-glyph); }
+.kw-pick.is-sel .tile { background: var(--pk-tile-sel); }
 .kw-pick .tile .glyph { width: 14px; height: 14px; }
 .kw-pick .tx { min-width: 0; }
 .kw-pick .nm { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kw-pick .sub { display: block; font-size: 12px; color: #9a94c4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kw-pick .sub.bad { color: #fda4af; }
-.kw-pick .n { min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 5px; background: #ffb020; color: #1b1033; font: 700 12px/20px -apple-system, "Segoe UI", Inter, sans-serif; text-align: center; font-variant-numeric: tabular-nums; }
-.kw-pick .cur { color: #b8adff; display: inline-flex; } .kw-pick .cur svg { width: 16px; height: 16px; }
-.kw-pick kbd { width: 18px; height: 18px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14); color: #9a94c4; font: 500 11px/18px -apple-system, "Segoe UI", Inter, sans-serif; text-align: center; }
-.kw-pick.act { grid-template-columns: 28px 1fr; height: 40px; color: #d9d6f0; }
+.kw-pick .sub { display: block; font-size: 12px; color: var(--pk-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kw-pick .sub.bad { color: var(--pk-bad); }
+.kw-pick .n { min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box; border-radius: 5px; background: var(--pk-n); color: var(--pk-n-ink); box-shadow: inset 0 0 0 1px var(--pk-n-edge); font: 700 12px/20px -apple-system, "Segoe UI", Inter, sans-serif; text-align: center; font-variant-numeric: tabular-nums; }
+.kw-pick .cur { color: var(--pk-cur); display: inline-flex; } .kw-pick .cur svg { width: 16px; height: 16px; }
+.kw-pick kbd { width: 18px; height: 18px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--pk-key-edge); color: var(--pk-key); font: 500 11px/18px -apple-system, "Segoe UI", Inter, sans-serif; text-align: center; }
+.kw-pick.act { grid-template-columns: 28px 1fr; height: 40px; color: var(--pk-act); }
 .kw-pick.act .nm { font-weight: 500; }
-.kw-pick.act .tile { background: transparent; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14); color: #bcb7de; }
+.kw-pick.act .tile { background: transparent; box-shadow: inset 0 0 0 1px var(--pk-key-edge); color: var(--pk-act-tile); }
 .kw-pick.act .tile svg { width: 15px; height: 15px; }
-.kw-picker hr { border: 0; height: 1px; background: rgb(255 255 255 / .07); margin: 6px 4px; }
-.kw-picker .hint { display: flex; gap: 12px; padding: 6px 8px 2px; font-size: 11px; line-height: 17px; color: #9a94c4; }
-.kw-picker .hint kbd { font: inherit; color: #bcb7de; }
+.kw-picker hr { border: 0; height: 1px; background: var(--pk-rule); margin: 6px 4px; }
+.kw-picker .hint { display: flex; gap: 12px; padding: 6px 8px 2px; font-size: 11px; line-height: 17px; color: var(--pk-hint); }
+.kw-picker .hint kbd { font: inherit; color: var(--pk-hint-key); }
 </style></head>
 <body>
 <div id="root"><div class="kw-picker" role="dialog" aria-label="Places">
@@ -141,8 +158,20 @@ html, body { margin: 0; background: transparent; overflow: hidden; user-select: 
     });
   }
 
+  // light-rail: the theme Rust says the app shows, else the system's. Only the two words count.
+  var system = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  var told = null;
+  function paint() {
+    var t = told || (system && system.matches ? 'light' : 'dark');
+    document.documentElement.setAttribute('data-theme', t);
+  }
+  if (system && system.addEventListener) system.addEventListener('change', paint);
+  paint();
+
   function show(data) {
     data = data || {};
+    told = data.theme === 'light' || data.theme === 'dark' ? data.theme : null;
+    paint();
     var rows = Array.isArray(data.rows) ? data.rows : [];
     var acts = Array.isArray(data.actions) ? data.actions : [];
     document.getElementById('side-key').textContent = data.mac ? '⌥↩' : 'Alt+↩';

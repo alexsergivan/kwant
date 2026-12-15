@@ -105,7 +105,7 @@ test("each phase's copy matches Mira's table", () => {
   const T = (raw, extra = {}) => m.pointerText(card({ ...raw, ...extra, branch: 'qa-skip' }), 'Ann');
   assert.equal(T(fx.PP_CHECKING), 'Ann is checking before pushing qa-skip');
   assert.equal(T(fx.PP_RETRIED), "Ann's push of qa-skip is being checked again");
-  assert.equal(T(fx.PP_BLOCKED), 'Ann is fixing 1 finding before pushing qa-skip · Try 1 of 2');
+  assert.equal(T(fx.PP_BLOCKED), 'Ann is fixing 1 finding before pushing qa-skip · check 1');
   // review-runs-elsewhere B1: blocked with nothing to fix is a check that couldn't run, never "fixing".
   assert.equal(T(fx.PP_BLOCKED, { blockers: [] }), "A check couldn't run on Ann's push of qa-skip");
   assert.equal(T(fx.PP_REVIEW_FAILED_OLD), "A check couldn't run on Ann's push of qa-skip");
@@ -119,7 +119,7 @@ test("each phase's copy matches Mira's table", () => {
   assert.equal(T(fx.PP_CHECKING, { status: 'merged_later' }), "Ann has a push check this version can't show · update the app to see where it is");
   const two = card({ ...fx.PP_BLOCKED, branch: 'qa-skip', blockers: [fx.PP_BLOCKED.blockers[0], { ...fx.PP_BLOCKED.blockers[0], id: 'f2' }] });
   assert.equal(m.openCount(two), 2);
-  assert.equal(m.pointerText(two, 'Ann'), 'Ann is fixing 2 findings before pushing qa-skip · Try 1 of 2');
+  assert.equal(m.pointerText(two, 'Ann'), 'Ann is fixing 2 findings before pushing qa-skip · check 1');
 });
 
 test('screen-reader name: the line, then where it goes', () => {

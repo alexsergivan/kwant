@@ -16,7 +16,7 @@ const BOT: &str = "turn-token-of-a-bot";
 /// The vault owner Life source secrets are saved under (`kwnt::life::VAULT_OWNER`).
 const LIFE_VAULT: &str = "kwnt-life";
 /// Every table that holds a space's Life data. `life_geo_cache` has no space and is not listed.
-const LIFE_TABLES: [&str; 9] = [
+const LIFE_TABLES: [&str; 10] = [
     "life_spaces",
     "life_sources",
     "life_signals",
@@ -26,6 +26,7 @@ const LIFE_TABLES: [&str; 9] = [
     "life_receipts",
     "life_kind_prefs",
     "life_nudges",
+    "life_reads",
 ];
 
 fn life(space: &str) -> String {
@@ -285,6 +286,12 @@ async fn forget_deletes_the_spaces_life_rows_and_secrets_only() {
             }
             q.execute(&pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
         }
+        // S5's read log (its id is a number, so it's not in the list above)
+        sqlx::query("INSERT INTO life_reads (space_id, local_day, started, created_at) VALUES (?, '2026-12-14', 'background', CURRENT_TIMESTAMP)")
+            .bind(space)
+            .execute(&pool)
+            .await
+            .unwrap();
         env.state.credentials.save(LIFE_VAULT, "https://calendar.example", &p("src"), "secret-ics-token").await.unwrap();
     }
     // A secret of something else entirely is never touched

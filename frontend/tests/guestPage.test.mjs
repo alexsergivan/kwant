@@ -1,5 +1,5 @@
 // pa5 guest page (autonomy/pocket-apps/pa5/brief.md): every phone screen from the fake server, reconnect and backoff,
-// first tap counts, the static half of the CSP rules, token drift, and the 80 KB gzipped budget.
+// first tap counts, the static half of the CSP rules, token drift, and the 81 KB gzipped budget.
 // The live half of the CSP test (the built page in Chrome under exactly pa1's policy) is guest/e2e/csp.mjs.
 import './pinLocale.mjs'; // en-US default, whatever the machine's locale
 import assert from 'node:assert/strict';
@@ -1036,7 +1036,7 @@ const dist = new URL('../dist/pocket/', import.meta.url);
 const built = existsSync(new URL('index.html', dist));
 const needBuild = { skip: !built && !process.env.CI ? 'dist/pocket not built here (npm run build:guest)' : false };
 
-test('built: phone files at most 80 KB gzipped (JS + CSS + HTML + font); the big screen and the host remote chunks at most 40 KB each', needBuild, () => {
+test('built: phone files at most 81 KB gzipped (JS + CSS + HTML + font); the big screen and the host remote chunks at most 40 KB each', needBuild, () => {
   // santa-first-screen-preload: manifest.json is read by the server (it names a kit's chunk in the page), never fetched by a phone.
   const files = readdirSync(dist).filter((f) => f !== 'manifest.json' && statSync(new URL(f, dist)).isFile());
   assert.ok(existsSync(new URL('manifest.json', dist)), 'the guest build writes manifest.json for the server');
@@ -1073,7 +1073,10 @@ test('built: phone files at most 80 KB gzipped (JS + CSS + HTML + font); the big
   phone = all - kitGz.reduce((a, b) => a + b, 0) + Math.max(0, ...kitGz);
   console.log(`guest bundle: phone ${phone} B gzipped (all phone files ${all}; kit chunks with their own CSS ${lazy.map((f, i) => `${f} ${kitGz[i]}`).join(', ')}), big screen ${screen} B gzipped, host remote ${remote} B gzipped, total ${all + screen + remote}\n  ${rows.join('\n  ')}`);
   assert.ok(lazy.length >= 1, 'the entry lazily imports the kit chunks');
-  assert.ok(phone <= 80 * 1024, `guest page is ${phone} B gzipped, budget 81920`);
+  // F4 (wishlist): 80 KB -> 81 KB. The base had 28 B left and each kit's lazy route costs ~50 B in the entry (its chunk and
+  // CSS names in the preload map); the wishlist chunk itself (~9 KB with its CSS) is well under the largest kit.
+  // Ada, Dec 14: raised to 81 KB. The next overshoot shrinks the entry's preload map instead of raising this again.
+  assert.ok(phone <= 81 * 1024, `guest page is ${phone} B gzipped, budget 82944`);
   assert.ok(screen > 0 && screen <= 40 * 1024, `big screen chunk is ${screen} B gzipped, budget 40960`);
   assert.ok(remote > 0 && remote <= 40 * 1024, `host remote chunk is ${remote} B gzipped, budget 40960`);
   assert.ok(files.some((f) => f.endsWith('.woff2')), 'the font ships as a file');

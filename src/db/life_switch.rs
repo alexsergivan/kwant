@@ -194,6 +194,8 @@ impl Database {
         let mut forgot = Forgot::default();
         // Children before parents, as `life_prune` does; the switch's own row last
         for (table, count) in [
+            // S5's read log has no count of its own in the answer; it goes with the rest
+            ("life_reads", None),
             ("life_nudges", Some(&mut forgot.nudges)),
             ("life_receipts", Some(&mut forgot.receipts)),
             ("life_steps", Some(&mut forgot.steps)),

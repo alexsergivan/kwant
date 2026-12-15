@@ -36,6 +36,7 @@ import { OPEN_ADD_TOOL_EVENT, OpenAddTool } from '../mcp';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
 import { useAfterRender } from '../focusAfterRender';
+import { BotChips, ServerBotsSheet, serverIdFrom } from './ServerBotsSheet';
 
 /** The tile mark: plain initials on the overlay colour, never a brand logo. */
 const TILE_BG = 'rgb(var(--kw-zinc-800))';
@@ -292,31 +293,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
     : 'absolute right-0 top-0 h-full w-full max-w-[460px] border-l';
 
   // The bot chips: shown as they are, or behind "Choose bots" on a first connect.
-  const chips = (
-    <fieldset>
-      <legend className="sr-only">Bots in {spaceName}</legend>
-      <div className="flex flex-wrap gap-2">
-        {kwants.map((k) => {
-          const on = picked.includes(k.id);
-          return (
-            <label
-              key={k.id}
-              data-sheet-bot={k.id}
-              className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[32px] px-3 rounded-full bg-raised text-meta cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-sky-500 ${
-                on ? 'border-sky-500/60 bg-sky-500/15 text-zinc-100' : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-zinc-600'
-              }`}
-            >
-              <input type="checkbox" className="accent-sky-500" checked={on} onChange={() => toggle(k.id)} />
-              <span aria-hidden="true" className="inline-flex">
-                <ModernAvatar role={k.avatar_sprite} name={k.name} size={20} kwantId={k.id} />
-              </span>
-              {k.name}
-            </label>
-          );
-        })}
-      </div>
-    </fieldset>
-  );
+  const chips = <BotChips kwants={kwants} picked={picked} onToggle={toggle} legend={`Bots in ${spaceName}`} />;
 
   const sheet = (
     <div className="fixed inset-0 z-[60]" data-connect-sheet={app?.slug ?? 'composio'}>
@@ -720,10 +697,11 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
 
   /** Add a tool, opened on a built-in tool's form, a directory listing's form or Add by address. */
   const openAddTool = (detail: OpenAddTool) => (p.onAddTool ?? ((d: OpenAddTool) => window.dispatchEvent(new CustomEvent(OPEN_ADD_TOOL_EVENT, { detail: d }))))(detail);
-  /** A tool server's bots: its card under Advanced says who has it. */
-  const openServerBots = () => {
-    setAdvancedOpen(true);
-    window.setTimeout(() => advancedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  /** A tool server's bots (GitHub and other added servers): its own Choose bots sheet. */
+  const [serverSheet, setServerSheet] = useState<{ serverId: string; name: string } | null>(null);
+  const openServerBots = (connectionId: string, name: string) => {
+    setNotice(null);
+    setServerSheet({ serverId: serverIdFrom(connectionId), name });
   };
 
   return (
@@ -823,7 +801,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
             onAddPreset={(preset) => openAddTool({ preset: preset.id })}
             onAddDirectory={(entry) => openAddTool({ directory: entry })}
             onAddByAddress={() => openAddTool({ address: true })}
-            onChooseBots={(t) => (t.kind === 'composio' ? openApp(tileFor({ slug: t.slug, name: t.name })) : openServerBots())}
+            onChooseBots={(t) => (t.kind === 'composio' ? openApp(tileFor({ slug: t.slug, name: t.name })) : openServerBots(t.connectionId, t.name))}
             onComposioElsewhere={(slug, name) => openApp(tileFor({ slug, name }))}
           />
         </section>
@@ -895,6 +873,25 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
         </summary>
         {advancedOpen && <div className="px-1 sm:px-3 pb-3" data-settings-connections>{p.advanced(() => void reload().then(() => openApp(null)))}</div>}
       </details>
+
+      {serverSheet && (
+        <ServerBotsSheet
+          serverId={serverSheet.serverId}
+          name={serverSheet.name}
+          kwants={p.kwants}
+          api={p.connectApi}
+          phone={p.phone}
+          onClose={() => setServerSheet(null)}
+          onDone={(who) => {
+            const name = serverSheet.name;
+            setServerSheet(null);
+            void reload().then(() => {
+              if (!alive.current) return;
+              setNotice(who.length ? { text: `${name} is on for ${listNames(who)}.`, tone: 'ok' } : { text: `No bot has ${name} now.`, tone: 'info' });
+            });
+          }}
+        />
+      )}
 
       {sheet && composio && (
         <ConnectSheet
