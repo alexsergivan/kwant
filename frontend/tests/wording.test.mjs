@@ -96,6 +96,9 @@ const RULED_LIFE = /\bTell kwant what’s coming\b|\bTell kwant\b|\bEverything s
 // kwant Cloud H2 (Mira's kwant-cloud/M0c design.md, calls 7, 11 and 12): on Cloud, kwant names the product the person
 // pays for: the "kwant AI" page and Engine, "Managed by kwant Cloud", "self-hosted kwant", and Pip's "Your kwant is ready".
 const RULED_CLOUD = /\bkwant AI\b|\bManaged by kwant Cloud\b|\bself-hosted kwant\b|\bYour kwant is ready\b/g;
+// Plugins & MCPs (Lumi's autonomy/plugins-page/design/design.md, Words): a sign-in an app ended names kwant as the side
+// that was signed out, and on Cloud a login is kept "on kwant Cloud", never "on this computer".
+const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
 
 export function findBareWording() {
   const hits = [];
@@ -108,7 +111,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

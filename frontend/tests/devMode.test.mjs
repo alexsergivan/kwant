@@ -45,7 +45,7 @@ const m = await loadBundled(`
   export { DevModeSetup } from './src/components/DevModeSetup';
   export { SpaceControls } from './src/components/SpaceControls';
   export { DevModeSettings } from './src/components/DevModeSettings';
-  export { ConnectionRow } from './src/components/ConnectionsView';
+  export { PluginsPage } from './src/components/PluginsPage';
   export { canMarkProduction } from './src/connections';
   export { DevDeskRow, DevDeskView, deskStore } from './src/components/DevDesk';
   export { parseView, viewSegment } from './src/nav';
@@ -666,12 +666,13 @@ test('Production mark: only MCP servers and Composio apps, and only when asked f
   assert.equal(m.canMarkProduction({ id: 'composio:github' }), true);
   assert.equal(m.canMarkProduction({ id: 'composio:Bad Slug' }), false);
   assert.equal(m.canMarkProduction({ id: 'engine:claude' }), false);
-  const c = { id: 'mcp:demo-db', kind: 'mcp', name: 'Demo DB', detail: null, status: 'ok', status_detail: null, last_check: null, used_by: [], logins_stored: 'vault', manage: '', production: true };
-  const without = m.renderToStaticMarkup(h(m.ConnectionRow, { c, now: 0 }));
+  const c = { id: 'mcp:demo-db', kind: 'mcp', name: 'Demo DB', detail: null, status: 'connected', status_detail: null, last_check: null, used_by: [], logins_stored: 'vault', manage: '', production: true };
+  const page = (devOn) => m.renderToStaticMarkup(h(m.PluginsPage, { spaceId: 'spc', spaceName: 'Demo', kwants: [], now: 0, devOn, data: { connections: [c], counts: {}, vault: { status: 'ok' }, catalog: [] } }));
+  const without = page(false);
   assert.doesNotMatch(without, /data-production-toggle/);
   assert.match(without, /data-production-badge/);
-  const withMark = m.renderToStaticMarkup(h(m.ConnectionRow, { c, now: 0, onProduction: () => {} }));
-  assert.match(withMark, /data-production-toggle="mcp:demo-db"/);
+  const withMark = page(true);
+  assert.match(withMark, /data-connection="mcp:demo-db"[\s\S]*data-production-toggle/);
   assert.match(withMark, /aria-label="Demo DB is production"/);
   assert.match(withMark, /checked=""/);
 });
