@@ -305,6 +305,9 @@ const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-z
 export interface ChatViewProps {
   /** away-p1b-move-ui: a moved space's turned-off composer, shown in place of the composer. */
   movedComposer?: React.ReactNode;
+  /** archived-channel-quiet: the archived channel's line and Restore, in place of the composer. Given, the chat is
+   * read-only: no Reply, Approve, Retry or Continue, and nothing can fill a composer that isn't there. Copy stays. */
+  archivedBar?: React.ReactNode;
   /** new-look-layers 1a: the desktop status bar, drawn at the bottom of the main sheet under the chat column. */
   sheetTail?: React.ReactNode;
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
@@ -748,7 +751,8 @@ let panelHandledSolve = 0;
 let panelHandledPagePick = 0;
 
 export const ChatView: React.FC<ChatViewProps> = ({
-  movedComposer,
+  movedComposer: movedBar,
+  archivedBar,
   sheetTail,
   helpButton,
   monitor,
@@ -905,6 +909,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   deciding,
   onChangeDecision,
 }) => {
+  // archived-channel-quiet: read-only. `noRun` also covers a space where nothing can run.
+  const archived = !!archivedBar;
+  // Either one takes the composer's place.
+  const movedComposer = archivedBar ?? movedBar;
+  const noRun = canRun === false || archived;
+  const archivedRef = useRef(archived);
+  archivedRef.current = archived;
+  const toastRef = useRef(onToast);
+  toastRef.current = onToast;
   // A changed avatar look re-tints the reply bubbles, as it already redraws the avatars.
   useSyncExternalStore(subscribeBotLooks, botLooksRev, botLooksRev);
   const [internalIsVmPaneOpen, setInternalIsVmPaneOpen] = useState(false);
@@ -2108,8 +2121,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 22r: a 👍 that answered it counts as answered for good, across the turn-end reload.
   const approveId = useMemo(() => {
     const last = messages[messages.length - 1];
+    if (archived) return null;
     return approveRowId(last, last ? parseMetaObject(last.meta) : null, { busy: isStreaming || !!awaitingAnswer || pendingApprovals.length > 0, answered });
-  }, [messages, isStreaming, awaitingAnswer, pendingApprovals.length, answered]);
+  }, [messages, isStreaming, awaitingAnswer, pendingApprovals.length, answered, archived]);
   const approve = async (msg: ChatMessage) => {
     if (approving) return;
     setApproving(msg.id);
@@ -2179,6 +2193,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   /** Files from the picker, a drop or a paste: checked here, then uploaded right away. */
   const addFiles = (files: File[], extraNotes: string[] = []): string[] => {
     if (removed) return []; // #1814: a deleted bot's chat takes no files (drop, paste or pick).
+    if (archived) return [];
     if (!files.length) {
       if (extraNotes.length) setUploadNote(extraNotes.join(' '));
       return [];
@@ -2415,6 +2430,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const prefill = (e: Event) => {
       const text = (e as CustomEvent<{ text?: unknown }>).detail?.text;
       if (typeof text !== 'string' || !text) return;
+      if (archivedRef.current) {
+        toastRef.current?.('This channel is archived', 'Restore it to ask here.');
+        return;
+      }
       setInputVal((prev) => withPrefill(prev, text));
       // After the render that shows the new text: the caret and height need it (the event can come from any caller)
       afterRender(() => {
@@ -2439,7 +2458,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // 33j: memoized, so the message rows (MessageRows' deps) don't see a new map on every render
-  const retries = useMemo(() => retryTargets(messages), [messages]);
+  const retries = useMemo(() => (archived ? new Map<string, never>() : retryTargets(messages)), [messages, archived]);
   const retrySend = async (target: { text: string; attachments: AttachmentRef[] }) => {
     stickRef.current = true;
     if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
@@ -2742,7 +2761,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           text={msg.text}
           meta={paused}
-          onContinue={canRun === false ? undefined : chainBudgetApi.continue}
+          onContinue={noRun ? undefined : chainBudgetApi.continue}
           flash={flashId === msg.id}
         />
       );
@@ -2753,7 +2772,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           key={msg.id}
           messageId={msg.id}
           meta={capped}
-          onContinue={canRun === false ? undefined : chainBudgetApi.continue}
+          onContinue={noRun ? undefined : chainBudgetApi.continue}
           flash={flashId === msg.id}
         />
       );
@@ -2765,7 +2784,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           text={msg.text}
           expired={expired}
-          onRetry={canRun === false ? undefined : awayApi.retryApproval}
+          onRetry={noRun ? undefined : awayApi.retryApproval}
           flash={flashId === msg.id}
         />
       );
@@ -3141,7 +3160,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {!phone && savedActivity && (
                 <BrowsedChip botName={displayName} steps={savedActivity.steps} live={false} onOpen={() => openBrowserFor(msg.id)} />
               )}
-              {msg.sender_role === 'kwant' && !workAhead && !msg.id.startsWith('temp-') && (
+              {msg.sender_role === 'kwant' && !workAhead && !archived && !msg.id.startsWith('temp-') && (
                 <>
                   {/* desk-host-reply-composer F1: a guest thread has no bot composer, so Reply would be a dead control */}
                   {!deskGuest && <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />}
@@ -3245,7 +3264,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     listed, continued, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
-    deskGuest, deskBot, desk.lines, newestSetup, guideId,
+    deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,
   ];
   const drawRows = () => (
     <>

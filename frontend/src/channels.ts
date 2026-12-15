@@ -156,3 +156,41 @@ export function channelHomeHint(bots: number, onlyBot?: string | null): string {
   if (bots >= 2) return 'kwant picks who answers. Type @ and a name to ask one bot.';
   return `${onlyBot?.trim() || 'Its bot'} answers every message here. Add a bot and kwant picks who answers.`;
 }
+
+// ---------- archived-channel-quiet: a deleted team's chat is read-only and out of the way ----------
+
+type Archivable = { archived_at?: string | null };
+
+/** Whether `c` is archived. An older server sends no `archived_at`, so there nothing is. */
+export const isArchivedChannel = (c: Archivable | null | undefined): boolean => !!c?.archived_at;
+
+/** The channels a list or a picker offers: never an archived one. */
+export const liveChannels = <C extends Archivable>(channels: C[]): C[] => channels.filter((c) => !isArchivedChannel(c));
+
+/** A picker's channels, plus the archived one already saved there, so opening a form never changes where it posts. */
+export const pickableChannels = <C extends Archivable & { id: string }>(channels: C[], savedId?: string | null): C[] =>
+  channels.filter((c) => !isArchivedChannel(c) || c.id === savedId);
+
+/** The archived channel's header subtitle. */
+export const archivedSubtitle = (bots: number) => `Archived · ${bots} ${bots === 1 ? 'bot' : 'bots'}`;
+
+const routinesWord = (n: number) => `${n} ${n === 1 ? 'routine' : 'routines'}`;
+
+export const ARCHIVED_LINE = 'This channel is archived. Nothing new is posted here.';
+
+/** What Restore also does, said before it's pressed; null when the archive paused nothing. */
+export const restoreNote = (paused: number | null | undefined): string | null =>
+  paused && paused > 0 ? `Restore turns ${routinesWord(paused)} back on.` : null;
+
+/** Whether the server archives a deleted team's chat (it sends `archived_at` on channels, null included). */
+export const archivesChats = (channels: Archivable[]): boolean => channels.some((c) => c.archived_at !== undefined);
+
+/**
+ * What Delete Team does, said before the second click. `routines`: the enabled ones that post in the team's chat;
+ * null while they load or when they can't be read, which says "any" instead of a number.
+ */
+export function deleteTeamLine(routines: number | null): string {
+  if (routines === null) return 'The chat moves to Archived, and any routines that post there are paused. The bots stay.';
+  if (routines === 0) return 'The chat moves to Archived. The bots stay.';
+  return `The chat moves to Archived and ${routinesWord(routines)} that ${routines === 1 ? 'posts there is' : 'post there are'} paused. The bots stay.`;
+}
