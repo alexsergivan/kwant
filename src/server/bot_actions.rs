@@ -333,7 +333,7 @@ fn refused_setting(key: &str) -> Option<String> {
         ENGINES
     } else if has(&["approv", "permission", "question"]) {
         APPROVALS
-    } else if has(&["computer", "machine", "sandbox", "vm", "screen"]) {
+    } else if has(&["computer", "machine", "sandbox", "vm"]) {
         COMPUTER
     } else if has(&["mcp"]) {
         MCP

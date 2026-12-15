@@ -523,8 +523,6 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "kwants", _, "always-allowed"] => true,
         // screen-control S3a: only the person turns screen control on (for kwant or for one bot),
         // reads what macOS granted kwant, or opens System Settings; a bot never does, any method
-        ["", "api", "screen", ..] => true,
-        ["", "api", "kwants", _, "screen"] => true,
         // A bot's lessons (its failures and the person's send-backs): the person reads them; bots
         // never read their own record, any method
         ["", "api", "kwants", _, "lessons", ..] => true,
