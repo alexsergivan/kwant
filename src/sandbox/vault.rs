@@ -167,10 +167,16 @@ mod tests {
         assert!(vault.key_opens().await.is_ok());
         assert!(!dir.path().join(VAULT_DIR).join(format!("{READY_PROBE_OWNER}.bin")).exists(), "the probe writes nothing");
 
-        // A file sealed under another owner's name doesn't open with this key and owner
-        std::fs::copy(dir.path().join(VAULT_DIR).join("team-1.bin"), dir.path().join(VAULT_DIR).join("team-0.bin")).unwrap();
+        // A file sealed under another owner's name doesn't open with this key and owner. One such
+        // leftover (a deleted bot's, or from before the key was replaced) beside a good file is fine
+        let files = dir.path().join(VAULT_DIR);
+        std::fs::copy(files.join("team-1.bin"), files.join("team-0.bin")).unwrap();
+        assert!(vault.key_opens().await.is_ok(), "the key opens team-1");
+        // None opens: the key is the wrong one
+        std::fs::rename(files.join("team-1.bin"), dir.path().join("team-1.aside")).unwrap();
         assert!(matches!(vault.key_opens().await, Err(StoreError::Crypto)));
-        std::fs::remove_file(dir.path().join(VAULT_DIR).join("team-0.bin")).unwrap();
+        std::fs::rename(dir.path().join("team-1.aside"), files.join("team-1.bin")).unwrap();
+        std::fs::remove_file(files.join("team-0.bin")).unwrap();
 
         // Bitwarden set up and locked (every restart): the built-in store still answers
         std::fs::write(

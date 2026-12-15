@@ -225,6 +225,39 @@ async fn ready_writes_one_heartbeat_row_and_reuses_it_for_a_second() {
     assert!(later[0].1 > first[0].1, "{first:?} then {later:?}");
 }
 
+/// Callers that hang up while another write holds the database leave one write waiting, not one
+/// each: otherwise about ten of them hold every pooled connection and all of kwant's reads stall.
+#[tokio::test]
+async fn callers_that_give_up_do_not_use_up_the_database_connections() {
+    let _env = env_lock().await;
+    let (tmp, state, app) = setup().await;
+    fresh(&state);
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", tmp.path().join("kwnt.db").display())).await.unwrap();
+    let mut writer = pool.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *writer).await.unwrap();
+
+    // Twice as many as the pool has connections; each is dropped mid-request, as on a hang-up
+    for _ in 0..20 {
+        let gave_up = tokio::time::timeout(Duration::from_millis(50), get(&app, "/api/ready")).await;
+        assert!(gave_up.is_err(), "the write lock is held, so no call can have an answer yet");
+    }
+    let read = tokio::time::timeout(Duration::from_secs(2), state.db.get_setting("timezone")).await;
+    assert!(read.is_ok(), "a plain read waited for the abandoned /api/ready calls");
+    read.unwrap().unwrap();
+
+    // Once the other write ends, it answers again (a write that ran out of time is reused for 1 s)
+    sqlx::query("COMMIT").execute(&mut *writer).await.unwrap();
+    let mut last = get(&app, "/api/ready").await;
+    for _ in 0..20 {
+        if last.0 == StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        last = get(&app, "/api/ready").await;
+    }
+    assert_eq!(last.0, StatusCode::OK, "{}", last.1);
+}
+
 #[tokio::test]
 async fn an_unreadable_vault_key_is_503_naming_vault() {
     let _env = env_lock().await;
