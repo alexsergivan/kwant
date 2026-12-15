@@ -87,6 +87,7 @@ test('29p: resolveBody sends reason only for a deny with text; every other body 
   assert.deepEqual(b('always_allow', { reason: 'x' }), { decision: 'always_allow' });
   assert.deepEqual(b('allow_once', { withoutBackup: true }), { decision: 'allow_once', without_backup: true });
   assert.deepEqual(b('deny', { withoutBackup: true }), { decision: 'deny' });
+  assert.deepEqual(b('always_allow', { withoutBackup: true }), { decision: 'always_allow', without_backup: true }, '0.12.14: a floor card’s Always allow with no fresh backup');
   assert.equal(b('deny', { reason: 'y'.repeat(501) }).reason.length, 500, 'cut to 500');
   assert.equal(m.away.DENY_REASON_MAX, 500);
 });

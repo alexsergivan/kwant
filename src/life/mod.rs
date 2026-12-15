@@ -17,3 +17,7 @@ pub mod moments;
 pub mod playbook;
 pub mod runner;
 pub mod vcard;
+
+/// The vault owner a Life source's secret (a calendar link, a mailbox password) is saved under,
+/// with the source's id as its user name. "Forget my Life data" removes them by that name.
+pub const VAULT_OWNER: &str = "kwnt-life";

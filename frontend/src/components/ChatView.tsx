@@ -4318,7 +4318,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             // a11y-pass (#1817): a textarea can't be a combobox (axe aria-allowed-role) and a title alone isn't a
             // name (label-title-only). It is a named textbox; ARIA 1.2 lets a textbox keep aria-autocomplete,
             // aria-controls and aria-activedescendant for the @ and / lists.
-            aria-label={`Message ${title}`}
+            // composer-label-and-move-wrap: a deleted bot's read-only box says so (deleted-bot-says-so/design-check.md:109).
+            aria-label={removed ? `${removed.name} was deleted` : `Message ${title}`}
             aria-controls={isMentionOpen ? 'kw-mention-list' : slashOpen ? 'kw-slash-list' : undefined}
             aria-activedescendant={isMentionOpen ? `kw-mention-${safeSelectedIndex}` : slashOpen ? 'kw-slash-idea' : undefined}
             aria-invalid={ideaLine ? true : undefined}
