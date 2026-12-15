@@ -112,7 +112,7 @@ pub(super) async fn engine_connected(state: &AppState, space: &SpaceId, model: &
     if reports.iter().any(|r| r.ready && ids.contains(&r.id)) {
         Ok(())
     } else {
-        Err(format!("Connect {name} first in Settings › This space › Accounts."))
+        Err(format!("Connect {name} first in {}.", crate::server::profile_turn::ACCOUNTS_PAGE))
     }
 }
 

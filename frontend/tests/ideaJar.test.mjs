@@ -798,11 +798,12 @@ test('S4–S6: phone Drop in is 44 px, Look again does not wrap, Settings is ico
   assert.ok(drop.className.includes('!min-h-[44px]') && !drop.className.includes('!min-h-[40px]'));
   const s = host.querySelector('[data-action="settings"]');
   assert.equal(s.getAttribute('aria-label'), 'Settings');
-  assert.ok(/max-sm:w-11/.test(s.className) && /max-sm:h-11/.test(s.className) && /\bml-auto\b/.test(s.className));
+  assert.ok(/max-sm:w-11/.test(s.className) && /max-sm:h-11/.test(s.className));
+  assert.ok(s.closest('[data-page-actions]'), 'new-look-layers 5: Settings sits in the PageHeader actions, on the right');
   assert.ok(s.querySelector('span.hidden.sm\\:inline'), 'the word shows from sm up');
   const chips = host.querySelector('[data-jar-chips]');
   assert.ok(chips.contains(host.querySelector('[data-peeks-left]')));
-  assert.ok(/\bbasis-full\b/.test(chips.className) && /\border-last\b/.test(chips.className) && /sm:order-none/.test(chips.className));
+  assert.ok(chips.closest('[data-page-subtitle]'), 'new-look-layers 5: the space and peeks left are the title\'s one subtitle line');
   await click(host.querySelector(`[data-card="${ID.ready}"] [data-action="open"]`));
   assert.ok(/whitespace-nowrap/.test(host.querySelector('[data-action="look"]').className));
 });

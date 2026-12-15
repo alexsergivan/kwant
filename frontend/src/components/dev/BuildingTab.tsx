@@ -27,7 +27,7 @@ import {
   teamHandle,
 } from '../../dev/building';
 import { ModernAvatar } from '../ModernAvatar';
-import { Sticker } from '../Sticker';
+import { buttonClass } from '../Button';
 
 /** App re-sends the `dev_card` SSE as this window event (DevDesk's DEV_CARD_EVENT; repeated here to keep the import one-way). */
 const DEV_CARD_EVENT = 'kwant:dev-card';
@@ -121,13 +121,13 @@ export const ChangeCard: React.FC<{
   return (
     <article
       aria-labelledby={titleId}
-      className={`kw-card ${phone ? 'px-4 py-3.5' : 'px-5 py-4'} ${state === 'waiting' ? '!border-warn/35' : ''}`}
+      className={`kw-card ${phone ? 'px-4 py-3.5' : 'px-5 py-4'} ${state === 'waiting' ? '!border-warn' : ''}`}
       data-building-card={c.change_id}
       data-state={state}
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
         {c.branch && (
-          <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline-strong bg-sunken px-1.5 py-0.5 font-mono text-meta text-zinc-200" data-building-branch>
+          <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-sunken px-1.5 py-0.5 font-mono text-meta text-zinc-200" data-building-branch>
             <GitBranch size={11} aria-hidden="true" className="shrink-0 text-zinc-400" />
             <span className="truncate">{c.branch}</span>
           </span>
@@ -138,10 +138,11 @@ export const ChangeCard: React.FC<{
           </span>
         )}
         {earnsTested(c) && (
-          <span className="inline-flex" data-building-tested>
-            <Sticker tone="holo" size="sm" icon={<Check size={10} aria-hidden="true" />} title="The review step’s tests passed">
-              Tested
-            </Sticker>
+          // new-look-devdesk: a plain ok chip here. The one holo on the Dev desk is "Tested" on a merged What landed card
+          // (direction.md:404); a change still in the Building tab hasn't landed yet.
+          <span className="kw-chip kw-chip-ok" title="The review step’s tests passed" data-building-tested>
+            <Check size={12} aria-hidden="true" />
+            Tested
           </span>
         )}
         {time && (
@@ -150,7 +151,7 @@ export const ChangeCard: React.FC<{
           </time>
         )}
       </div>
-      <h3 id={titleId} className={`mt-2 font-semibold text-zinc-50 break-words ${phone ? 'text-body leading-[22px]' : 'text-body leading-6'}`}>
+      <h3 id={titleId} className="mt-2 text-body leading-6 font-semibold text-zinc-50 break-words">
         {c.title}
       </h3>
       {c.fallback_reason && (
@@ -347,7 +348,7 @@ const PhoneStrip: React.FC<{ change: Change; state: ReturnType<typeof changeStat
           aria-expanded={open}
           aria-controls={listId}
           onClick={() => setOpen((o) => !o)}
-          className={`-mr-2 inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg px-2 text-meta font-medium text-sky-300 ${focusRing}`}
+          className={`-mr-2 shrink-0 ${buttonClass({ variant: 'quiet', size: 'sm' })}`}
           data-building-all-steps
         >
           {open ? 'Hide steps' : 'All steps'}
@@ -421,16 +422,21 @@ const Footer: React.FC<{
   onOpenApproval?: (change: Change) => void;
 }> = ({ change: c, state, who, phone, team, onOpenApproval }) => {
   const shell = `mt-3 border-t border-hairline pt-3 flex ${phone ? 'flex-col items-stretch gap-2.5' : 'items-center gap-3'}`;
+  const quiet = `${buttonClass({ variant: 'quiet', edge: true })} justify-center ${phone ? 'w-full' : 'shrink-0'}`;
   if (state === 'waiting') {
+    // new-look-devdesk (direction.md:272): the card waiting on you is outlined in warn; its footer is a warn-soft
+    // band with the card's one primary button.
     const step = c.steps.find((s) => s.status === 'waiting')!;
     return (
-      <div className={shell} data-building-footer="waiting">
-        <p className="min-w-0 flex-1 flex items-center gap-1.5 text-ui text-warn">
-          <Hand size={15} aria-hidden="true" className="shrink-0" />
-          <span>Waiting for you · {c.gate_id ? `Approve the ${step.label}` : `Check the ${step.label}`}</span>
+      <div className={`mt-4 rounded-xl bg-warn-soft px-3 py-2.5 flex ${phone ? 'flex-col items-stretch gap-2.5' : 'items-center gap-3'}`} data-building-footer="waiting">
+        <p className="min-w-0 flex-1 flex items-center gap-2 text-ui text-zinc-100">
+          <Hand size={16} aria-hidden="true" className="shrink-0 text-warn" />
+          <span>
+            <span className="font-semibold text-warn">Waiting for you</span> · {c.gate_id ? `Approve the ${step.label}` : `Check the ${step.label}`}
+          </span>
         </p>
         {onOpenApproval && (
-          <button type="button" onClick={() => onOpenApproval(c)} className={`kw-btn-primary justify-center ${phone ? 'min-h-[44px] w-full' : 'shrink-0'}`} data-building-open-approval>
+          <button type="button" onClick={() => onOpenApproval(c)} className={`${buttonClass({ variant: 'primary' })} justify-center ${phone ? 'w-full' : 'shrink-0'}`} data-building-open-approval>
             {c.gate_id ? 'Open the approval' : 'Open the team chat'}
             <ChevronRight size={15} aria-hidden="true" />
           </button>
@@ -446,7 +452,7 @@ const Footer: React.FC<{
       <div className={shell} data-building-footer="ended">
         <p className="min-w-0 flex-1 text-ui text-zinc-300">{step ? `Ended · the ${step.label} wasn’t confirmed` : 'Ended'}</p>
         {onOpenApproval && (
-          <button type="button" onClick={() => onOpenApproval({ ...c, gate_id: null })} className={`kw-btn-ghost justify-center ${phone ? 'min-h-[44px] w-full' : 'shrink-0'} ${focusRing}`} data-building-open-chat>
+          <button type="button" onClick={() => onOpenApproval({ ...c, gate_id: null })} className={quiet} data-building-open-chat>
             Open the team chat
             <ChevronRight size={15} aria-hidden="true" />
           </button>
@@ -472,7 +478,7 @@ const Footer: React.FC<{
       <p className="min-w-0 flex-1 text-ui text-zinc-300">{parts.join(' · ')}</p>
       {c.pr_number &&
         (url ? (
-          <a href={url} target="_blank" rel="noopener noreferrer" className={`kw-btn-ghost justify-center ${phone ? 'min-h-[44px] w-full' : 'shrink-0'} ${focusRing}`} data-building-open-pr>
+          <a href={url} target="_blank" rel="noopener noreferrer" className={quiet} data-building-open-pr>
             <GitPullRequest size={15} aria-hidden="true" />
             Open pull request #{c.pr_number}
           </a>
@@ -499,7 +505,7 @@ export const BuildingEmpty: React.FC<{ team: string | null }> = ({ team }) => (
         Ask {team ?? 'a coding team'} for a change and its steps show here: who is on which step, and where it waits for you.
       </p>
       {team && (
-        <p className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full bg-raised border-hairline-strong px-3 py-1.5 text-meta text-zinc-300" data-building-hint>
+        <p className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-full bg-sunken px-3 py-1.5 text-meta text-zinc-300" data-building-hint>
           <ArrowUp size={13} aria-hidden="true" className="shrink-0" />
           <span className="break-words">Try: “{teamHandle(team)} add CSV export to the reports page”</span>
         </p>
@@ -527,13 +533,13 @@ export const BuildingSkeleton: React.FC = () => (
 
 export const BuildingError: React.FC<{ repoName?: string | null; onRetry: () => void; busy?: boolean }> = ({ repoName, onRetry, busy }) => (
   <div role="alert" className="kw-card px-5 py-4" data-building-error>
-    <span className="kw-chip kw-chip-warn inline-flex items-center gap-1.5">
+    <span className="kw-chip kw-chip-bad inline-flex items-center gap-1.5">
       <AlertCircle size={13} aria-hidden="true" />
       Can’t read the steps
     </span>
     <p className="mt-2 text-meta text-zinc-300">The Dev desk couldn’t reach {repoName || 'your coding teams'}. Steps show again when it can.</p>
     <div className="mt-3 border-t border-hairline pt-3">
-      <button type="button" onClick={onRetry} disabled={busy} className={`kw-btn-ghost min-h-[44px] sm:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed ${focusRing}`} data-building-retry>
+      <button type="button" onClick={onRetry} disabled={busy} className={`${buttonClass({ variant: 'quiet', edge: true })} disabled:opacity-50 disabled:cursor-not-allowed`} data-building-retry>
         <RefreshCw size={14} aria-hidden="true" className={busy ? 'animate-spin motion-reduce:animate-none' : ''} />
         Try again
       </button>

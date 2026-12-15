@@ -395,9 +395,9 @@ async fn what_stays_with_the_person_is_refused_with_where_to_do_it() {
     let token = turn(&e, "t-refuse").await;
     let (_, before) = call(&e.app, "GET", "/api/settings", None, None).await;
     for (key, value, place) in [
-        ("anthropic_api_key", json!("sk-ant-xyz"), "Accounts"),
+        ("anthropic_api_key", json!("sk-ant-xyz"), "Apps & accounts"),
         ("notify_webhook_url", json!("https://ntfy.sh/x"), "Notifications"),
-        ("ollama_url", json!("http://evil:11434"), "Accounts"),
+        ("ollama_url", json!("http://evil:11434"), "Apps & accounts"),
         ("engine_login", json!("claude"), "sign in"),
         ("auth_mode", json!("none"), "sign in to kwnt"),
         ("auto_approve", json!(true), "answer the card"),

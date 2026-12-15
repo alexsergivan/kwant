@@ -99,6 +99,7 @@ fn ctx(approver: Arc<dyn ToolApprover>, timeout_secs: i64, max: usize) -> McpTur
 
 fn input(mcp: Option<McpTurnContext>) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),
@@ -108,6 +109,7 @@ fn input(mcp: Option<McpTurnContext>) -> TurnInput {
         browser_api_url: None,
         thread_id: "t1".into(),
         kwant: Kwant {
+            prompt_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Ada".into(),
@@ -397,4 +399,33 @@ async fn app_tools_that_fail_to_start_are_not_promised() {
     run(url, with_app_tools(echo_server(5))).await;
     let system = system_prompt(&mock);
     assert!(system.contains("routine_create") && !system.contains("didn't start this turn"), "{system}");
+}
+
+/// lean-bot-prompt (#2055): a lean bot's API turn lists none of kwnt's tools in full beyond its
+/// lean core (here none of them, the stand-in tools server has no ask_user), only the lookup
+/// tools; a tool that isn't listed still runs through `kwnt_call_tool`. A standard bot with the
+/// same small tools server gets them all in full, as before.
+#[tokio::test]
+async fn a_lean_bots_turn_lists_its_core_and_still_runs_the_rest() {
+    let call = tool_call("call_1", "kwnt_call_tool", json!({"name": "echo", "arguments": {"text": "hello"}}));
+    let (url, mock) = start_mock(vec![call, answer("The tool said hello.")]).await;
+    let mut lean = with_app_tools(echo_server(10));
+    lean.kwant.prompt_mode = kwnt::db::models::PromptMode::Lean;
+    let (out, events) = run(url, lean).await;
+    assert_eq!(out.text, "The tool said hello.");
+    let requests = mock.requests.lock().unwrap().clone();
+    let names: Vec<_> = requests[0]["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["kwnt_find_tools", "kwnt_call_tool", "kwnt_read_tool_result"]);
+    let find = requests[0]["tools"][0]["function"]["description"].as_str().unwrap();
+    assert!(find.contains("kwnt_tools: echo, add, sleep, env, crash, peek."), "{find}");
+    assert_eq!(tool_message(&mock, 1)["content"], "hello", "the deferred tool ran");
+    assert!(events.iter().any(|e| matches!(e, RuntimeEvent::ToolCallPending { name, .. } if name == "mcp__kwnt_tools__echo")));
+    let system = system_prompt(&mock);
+    assert!(system.contains("[Tools not in your list]"), "{system}");
+
+    let (url, mock) = start_mock(vec![answer("ok")]).await;
+    run(url, with_app_tools(echo_server(10))).await;
+    let requests = mock.requests.lock().unwrap().clone();
+    let names: Vec<_> = requests[0]["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"mcp__kwnt_tools__echo") && !names.contains(&"kwnt_find_tools"), "standard: {names:?}");
 }

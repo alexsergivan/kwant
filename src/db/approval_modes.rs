@@ -26,6 +26,12 @@ pub const INHERIT: &str = "inherit";
 /// How long a card that outlived its turn can still be answered to resume the work.
 pub const WAITING_APPROVAL_HOURS: i64 = 24;
 
+/// lighter-approvals: until when a waiting card can still be answered (asked + 24 h), as the
+/// `expires_at` the app shows on `ApprovalWaiting` and `/api/away` (RFC 3339).
+pub fn waiting_expires_at(asked: chrono::DateTime<Utc>) -> String {
+    (asked + chrono::Duration::hours(WAITING_APPROVAL_HOURS)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 /// The status of an approvals record for a customer-turn call nobody allowed (16d): closed from
 /// the start, nothing to answer.
 pub const CUSTOMER_REFUSED: &str = "refused";
@@ -70,6 +76,7 @@ const CREATE_APPROVAL_MODES: &str = "CREATE TABLE IF NOT EXISTS approval_modes (
     id TEXT NOT NULL,
     mode TEXT NOT NULL CHECK (mode IN ('ask', 'smart', 'off')),
     updated_at TIMESTAMP NOT NULL,
+    chosen INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (scope, id)
 )";
 
@@ -91,6 +98,12 @@ impl Database {
                 .await?;
             sqlx::query("DROP TABLE approval_modes_old").execute(&mut *tx).await?;
             tx.commit().await?;
+        }
+        // lighter-approvals (additive): whether the person ever chose a space's approvals. Rows
+        // from before start false, so the app's one-time tip shows once on every existing space
+        let columns: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('approval_modes')").fetch_all(&self.pool).await?;
+        if !columns.iter().any(|(c,)| c == "chosen") {
+            sqlx::query("ALTER TABLE approval_modes ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0").execute(&self.pool).await?;
         }
         if fresh {
             let mode = if holds_local_passwords(data_dir) { ASK } else { NEW_SPACE };
@@ -119,10 +132,22 @@ impl Database {
         Ok(self.approval_mode_row("space", space.as_str()).await?.unwrap_or_else(|| ASK.into()))
     }
 
+    /// lighter-approvals: whether the person ever changed this space's approvals (false for a
+    /// space nobody chose for, including every space from before this column).
+    pub async fn space_approvals_chosen(&self, space: &SpaceId) -> Result<bool, DbError> {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT chosen FROM approval_modes WHERE scope = 'space' AND id = ?")
+            .bind(space.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some_and(|(c,)| c != 0))
+    }
+
+    /// The person's own choice (`PUT /api/spaces/:id/approvals`): also marks the space's
+    /// approvals as chosen (`approvals_chosen`), so the app stops offering its one-time tip.
     pub async fn set_space_approvals(&self, space: &SpaceId, mode: &str) -> Result<(), DbError> {
         sqlx::query(
-            "INSERT INTO approval_modes (scope, id, mode, updated_at) VALUES ('space', ?, ?, ?)
-             ON CONFLICT(scope, id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at",
+            "INSERT INTO approval_modes (scope, id, mode, updated_at, chosen) VALUES ('space', ?, ?, ?, 1)
+             ON CONFLICT(scope, id) DO UPDATE SET mode = excluded.mode, updated_at = excluded.updated_at, chosen = 1",
         )
         .bind(space.as_str())
         .bind(mode)

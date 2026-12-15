@@ -107,11 +107,11 @@ export function stepsView({ engines, chosen, teamEarly = false, changing = false
   return { open: teamEarly ? 3 : 2, done1: true, done2: false, choice, foundReady };
 }
 
-/** Step 1's value when done ("Claude, installed" / "Claude, already signed in on this Mac"). */
-export function step1Value(v: StepsView, engines: EngineInfo[] | null, where: string): string {
+/** Step 1's value when done ("Claude, installed" / "Claude", the name alone once step 2 already says "Ready"). */
+export function step1Value(v: StepsView, engines: EngineInfo[] | null): string {
   if (!v.choice) return '';
   const name = choiceName(v.choice);
-  if (v.foundReady) return `${name}, already signed in ${where}`;
+  if (v.foundReady) return name;
   if (v.choice === 'key') return name;
   return needsInstall(engines, v.choice) ? name : `${name}, installed`;
 }
@@ -128,7 +128,7 @@ export function heroText(v: StepsView, opts: { host?: string | null; mac?: boole
   if (v.open === 3 && v.done2 && v.foundReady)
     return {
       title: `${name} is ready ${opts.host ? `on ${opts.host}` : opts.mac ? 'on this Mac' : 'on this computer'}`,
-      sub: 'You were already signed in. Meet your team and say hello.',
+      sub: 'Say hello below, or pick how your team starts.',
     };
   if (v.open === 3 && v.done2) return { title: `${name} is ready`, sub: 'Last step: meet your team.' };
   return {
@@ -480,8 +480,18 @@ export function showCard(opts: { dismissed: boolean; canRun: boolean | null; gen
   return opts.generalMessages === 0 && opts.teams <= 1;
 }
 
+/**
+ * Whether the sticky "connect an account" banner shows (§7.1): nothing can run, there are bots to
+ * run, and it isn't dismissed. Outside #general it's the only word of this; in #general the Get
+ * started card already says it, so the banner stays off there (errors-said-once: one problem, once).
+ */
+export function showSetupBanner(opts: { loaded: boolean; hasKwants: boolean; canRun: boolean | null; dismissed: boolean; isGeneral: boolean; cardShowing: boolean }): boolean {
+  if (!opts.loaded || !opts.hasKwants || opts.canRun !== false || opts.dismissed) return false;
+  return !(opts.isGeneral && opts.cardShowing);
+}
+
 /** Up to three names, then "and N more": "A", "A and B", "A, B and C", "A, B and 3 more". */
-function shortNameList(names: string[]): string {
+export function shortNameList(names: string[]): string {
   const shown = names.slice(0, names.length > 3 ? 2 : 3);
   const rest = names.length - shown.length;
   if (rest > 0) return `${shown.join(', ')} and ${rest} more`;
@@ -507,20 +517,3 @@ export function keepStarterBotsLine(names: string[]): string {
   return `${shortNameList(names)}, in #general.`;
 }
 
-/**
- * Whether What's new may treat this person as someone who has used kwant (true), as brand new (false: the
- * version is recorded silently), or can't tell yet (null: wait). Get started wins (F-1): a fresh install that
- * found an AI already signed in gets the card, never the sheet on top of it. Until the space and the open
- * chat's messages have loaded, an upgrading user could look new, so the answer waits.
- */
-export function whatsNewEstablished(opts: {
-  loaded: boolean;
-  messagesLoaded: boolean;
-  canRun: boolean | null;
-  wroteHere: boolean;
-  getStartedShowing: boolean;
-}): boolean | null {
-  if (opts.wroteHere) return true;
-  if (!opts.loaded || opts.canRun == null || !opts.messagesLoaded) return null;
-  return opts.canRun === true && !opts.getStartedShowing;
-}

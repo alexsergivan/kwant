@@ -35,8 +35,10 @@ test('every canonical address round-trips', () => {
     { kind: 'inbox', tab: 'loose' },
     { kind: 'board' },
     { kind: 'parallel' },
+    // new-look 4b: Routines is a page; settings/routines is an old address for it (below).
+    { kind: 'routines' },
     { kind: 'settings', scope: 'app' },
-    ...nav.SPACE_SETTINGS_TABS.map((tab) => ({ kind: 'settings', scope: 'space', tab })),
+    ...nav.SPACE_SETTINGS_TABS.filter((tab) => tab !== 'routines').map((tab) => ({ kind: 'settings', scope: 'space', tab })),
   ];
   for (const v of views) {
     const seg = nav.viewSegment(v);
@@ -55,7 +57,7 @@ test('old addresses resolve to the new place and are flagged for rewriting', () 
     'while-you-were-away': 'inbox',
     'loose-ends': 'inbox/loose-ends',
     connections: 'settings/apps',
-    routines: 'settings/routines',
+    'settings/routines': 'routines',
     'mission-board': 'board',
     missions: 'board',
     'parallel-universe': 'parallel',
@@ -127,9 +129,11 @@ test('the top rows are Search, Needs you, Pinned and All pages, nothing else, in
   assert.doesNotMatch(ui.sidebar({ ...base, onOpenParallel: undefined, missionBoard: false }), /Parallel Universe|>All pages</, 'no row without the page, no empty All pages');
 });
 
-test('the Needs you row keeps the unseen count and marks the open page', () => {
-  assert.match(ui.sidebar({ ...base, inboxCount: 4 }), />4<span class="sr-only"> new<\/span>/);
-  assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /sr-only"> new/);
+test('the Needs you row keeps the waiting count and marks the open page', () => {
+  // needs-you-one-count R1: the count is what waits on you, said in the row's label
+  assert.match(ui.sidebar({ ...base, inboxCount: 4 }), /aria-label="Needs you, 4 waiting on you"/);
+  assert.match(ui.sidebar({ ...base, inboxCount: 4 }), /data-inbox-pill="ask"[^>]*>4</);
+  assert.doesNotMatch(ui.sidebar({ ...base, inboxCount: 0 }), /data-inbox-pill|waiting on you/);
   assert.match(ui.sidebar({ ...base, inboxActive: true }), /aria-current="page"[^>]*data-needs-you-row/);
 });
 
@@ -169,6 +173,20 @@ test('the phone Bots tab uses the same grouped list', () => {
   const html = ui.sidebar({ ...base, phone: true, section: 'bots' });
   assert.match(html, /data-bot-list/);
   assert.equal((html.match(/data-team-group/g) || []).length, 2);
+});
+
+// #1796: a "No team" heading over the Concierge alone read as a mistake on a fresh install
+test('no "No team" heading when the only bot outside a team is the Concierge', () => {
+  const withConcierge = [bot('k1', 'Ada Lead'), bot('k2', 'Lin Backend'), bot('kc', 'Concierge')];
+  for (const phone of [false, true]) {
+    const html = ui.sidebar({ ...base, kwants: withConcierge, phone, section: phone ? 'bots' : undefined });
+    assert.equal((html.match(/data-bot-row="kc"/g) || []).length, 1, 'the Concierge is still listed, once');
+    assert.doesNotMatch(html, />No team</, phone ? 'phone' : 'desktop');
+  }
+  // Any other bot outside a team keeps the heading, the Concierge listed with it
+  const html = ui.sidebar({ ...base, kwants: [...kwants, bot('kc', 'Concierge')] });
+  assert.match(html, />No team</);
+  assert.match(html, /data-bot-row="kc"/);
 });
 
 // ---------------------------------------------------------------------------
@@ -242,10 +260,15 @@ test('Inbox has New and Loose ends tabs, with the badge on New', () => {
   assert.match(html, /role="tablist" aria-label="Needs you"/);
   assert.match(html, /data-inbox-tab="new"/);
   assert.match(html, /data-inbox-tab="loose"/);
-  assert.match(html, />3<span class="sr-only"> new<\/span>/);
+  // M1 (Mira, #1634): the count pill shows on the Needs you tab only while Loose ends is open.
+  assert.doesNotMatch(html, /data-new-count/);
+  assert.doesNotMatch(html, /unread"/);
   assert.match(html, /NEW-PAGE/);
   assert.doesNotMatch(html, /LOOSE-PAGE/);
-  const loose = ui.inbox({ tab: 'loose', onTab: noop, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  const loose = ui.inbox({ tab: 'loose', onTab: noop, count: 3, newPage: 'NEW-PAGE', loosePage: 'LOOSE-PAGE' });
+  // needs-you-one-count R2: unread rows only, said in the tab's label
+  assert.match(loose, /aria-label="Needs you, 3 unread"/);
+  assert.match(loose, /data-new-count[^>]*>3</);
   assert.match(loose, /LOOSE-PAGE/);
   assert.match(loose, /aria-selected="true"[^>]*data-inbox-tab="loose"|data-inbox-tab="loose"[^>]*aria-selected="true"|id="inbox-tab-loose" aria-selected="true"/);
   assert.doesNotMatch(loose, /Back to chats/, 'no back button on desktop');
@@ -281,7 +304,9 @@ test('QA c: Grok has an Install link under "Not available on this computer"', as
 test('QA d: nothing tells the person to look in Settings → Profiles any more', () => {
   const turn = readFileSync(new URL('../../src/server/profile_turn.rs', import.meta.url), 'utf8');
   assert.doesNotMatch(turn, /Settings → Profiles/);
-  assert.match(turn, /Sign in again \(or update the key\) under Settings › This space › Accounts\./);
+  // #1798: the page is Apps & accounts, and the notice names it
+  assert.match(turn, /pub const ACCOUNTS_PAGE: &str = "Settings › This space › Apps & accounts";/);
+  assert.doesNotMatch(turn, /This space › Accounts/);
   for (const f of ['App.tsx', 'components/SettingsModal.tsx', 'components/EnginesPanel.tsx', 'components/ModelPicker.tsx', 'automationDiscovery.ts']) {
     assert.doesNotMatch(src(f), /Settings (?:→|›|>) Profiles/, f);
   }
@@ -290,6 +315,6 @@ test('QA d: nothing tells the person to look in Settings → Profiles any more',
 test('header (first-screen A): no Dev mode switch or controls block in the sidebar, on desktop and phone; the subtitle stays the space summary', () => {
   for (const html of [ui.sidebar(base), ui.sidebar({ ...base, phone: true, section: 'chats' })]) {
     assert.doesNotMatch(html, /data-dev-switch[ =>]|data-dev-switch-row|data-dev-meta|data-space-controls/);
-    assert.match(html, />0 bots · no account yet</, 'the subtitle stays the space summary');
+    assert.match(html, />0 bots · no account</, 'the subtitle stays the space summary');
   }
 });

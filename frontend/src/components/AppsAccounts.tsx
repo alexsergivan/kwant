@@ -36,6 +36,7 @@ import { OPEN_ADD_TOOL_EVENT, OpenAddTool } from '../mcp';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
 import { useAfterRender } from '../focusAfterRender';
+import { BotChips, ServerBotsSheet, serverIdFrom } from './ServerBotsSheet';
 
 /** The tile mark: plain initials on the overlay colour, never a brand logo. */
 const TILE_BG = 'rgb(var(--kw-zinc-800))';
@@ -292,31 +293,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
     : 'absolute right-0 top-0 h-full w-full max-w-[460px] border-l';
 
   // The bot chips: shown as they are, or behind "Choose bots" on a first connect.
-  const chips = (
-    <fieldset>
-      <legend className="sr-only">Bots in {spaceName}</legend>
-      <div className="flex flex-wrap gap-2">
-        {kwants.map((k) => {
-          const on = picked.includes(k.id);
-          return (
-            <label
-              key={k.id}
-              data-sheet-bot={k.id}
-              className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[32px] px-3 rounded-full bg-raised text-meta cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-sky-500 ${
-                on ? 'border-sky-500/60 bg-sky-500/15 text-zinc-100' : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-zinc-600'
-              }`}
-            >
-              <input type="checkbox" className="accent-sky-500" checked={on} onChange={() => toggle(k.id)} />
-              <span aria-hidden="true" className="inline-flex">
-                <ModernAvatar role={k.avatar_sprite} name={k.name} size={20} kwantId={k.id} />
-              </span>
-              {k.name}
-            </label>
-          );
-        })}
-      </div>
-    </fieldset>
-  );
+  const chips = <BotChips kwants={kwants} picked={picked} onToggle={toggle} legend={`Bots in ${spaceName}`} />;
 
   const sheet = (
     <div className="fixed inset-0 z-[60]" data-connect-sheet={app?.slug ?? 'composio'}>
@@ -519,6 +496,8 @@ export interface AppsAccountsProps {
   section?: AppsSection;
   /** Changes when the same section is asked for again, to scroll there again. */
   sectionSeq?: number;
+  /** With section 'accounts': the account (profile id) to scroll to and focus, e.g. from a gave-up notice's Update key. */
+  focusAccount?: string;
   /** Bumped to open "Sign in with Claude" (it's inside Manage AI accounts). */
   focusClaudeSignIn?: number;
   /** Opens Advanced (a bot's tool note was asked for). */
@@ -549,6 +528,9 @@ export interface AppsAccountsProps {
 // An older server (or an empty reply) may leave out a list; treat it as empty rather than crash.
 const tidyList = (d: Partial<ConnectionsList> | null | undefined): ConnectionsList =>
   ({ ...(d && !Array.isArray(d) ? d : {}), connections: Array.isArray(d?.connections) ? d!.connections : [], catalog: Array.isArray(d?.catalog) ? d!.catalog : [] }) as ConnectionsList;
+
+/** An account whose key is replaced in its own card (Replace key): an API key, or a custom server's key. */
+export const hasReplaceableKey = (a: Pick<Profile, 'kind' | 'has_key'>): boolean => a.has_key && (a.kind === 'api_key' || a.kind === 'custom_api');
 
 type Load = { state: 'loading' } | { state: 'error'; text: string } | { state: 'token' } | { state: 'ok'; data: ConnectionsList };
 
@@ -600,13 +582,24 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
 
   // Opened at a section: scroll there once it's drawn.
   useEffect(() => {
-    if (p.section === 'accounts' && accountsRef.current) scrollInScroller(accountsRef.current, 'start');
+    // An account whose key needs replacing (a gave-up notice's Update key): its key is only in
+    // "Sign-ins and settings", so open that and land on the account's Replace key (#1798, QA 1).
+    const target = p.section === 'accounts' && p.focusAccount ? profiles?.find((a) => a.id === p.focusAccount) : undefined;
+    if (target && hasReplaceableKey(target)) {
+      openManageAt(target.id);
+      return;
+    }
+    const row = p.focusAccount ? accountsRef.current?.querySelector<HTMLElement>(`[data-account="${CSS.escape(p.focusAccount)}"]`) : null;
+    if (p.section === 'accounts' && row) {
+      scrollInScroller(row, 'center');
+      row.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true });
+    } else if (p.section === 'accounts' && accountsRef.current) scrollInScroller(accountsRef.current, 'start');
     if (p.section === 'advanced' || p.openAdvanced) {
       setAdvancedOpen(true);
       // A lit connection row (34h) has already scrolled itself into the middle: leave it there.
       if (advancedRef.current && !advancedRef.current.querySelector('[data-flash]')) scrollInScroller(advancedRef.current, 'start');
     }
-  }, [p.section, p.sectionSeq, p.openAdvanced, load.state === 'ok']); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [p.section, p.sectionSeq, p.focusAccount, p.openAdvanced, load.state === 'ok', !!profiles]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!p.focusClaudeSignIn) return;
@@ -641,9 +634,11 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       })
       .map((u) => u.name);
   // Only accounts a bot relies on: used and broken, pinned, or anything broken when nothing is used (31a).
-  const usedIds = profiles ? accountGroups(failoverOrder(profiles), (a) => engines?.find((e) => e.id === cardOf(a))).used.map((a) => a.id) : [];
+  const split = profiles ? accountGroups(failoverOrder(profiles), (a) => engines?.find((e) => e.id === cardOf(a))) : null;
+  const usedIds = split ? split.used.map((a) => a.id) : [];
+  const notSetUpIds = split ? split.notUsed.filter((x) => x.reason === 'not_installed').map((x) => x.p.id) : [];
   const pinnedIds = (profiles ?? []).filter((a) => usedByOf(a.id, true).length > 0).map((a) => a.id);
-  const needs = data ? accountsNeedingYou(data.connections, usedIds, pinnedIds) : 0;
+  const needs = data ? accountsNeedingYou(data.connections, usedIds, pinnedIds, notSetUpIds) : 0;
   /** Opens "Sign-ins and settings", at one AI's card when given: its existing sign-in or set-up. */
   const afterRender = useAfterRender();
   const openManage = (engineCard?: string) => {
@@ -653,6 +648,16 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       const card = engineCard ? manageRef.current?.querySelector<HTMLElement>(`[data-engine="${CSS.escape(engineCard)}"]`) : null;
       (card ?? manageRef.current)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       card?.querySelector<HTMLElement>('button:not([disabled]), a[href]')?.focus({ preventScroll: true });
+    });
+  };
+  /** Opens "Sign-ins and settings" at one account's card and focuses its key button (Replace key). */
+  const openManageAt = (profileId: string) => {
+    setManageOpen(true);
+    afterRender(() => {
+      const card = manageRef.current?.querySelector<HTMLElement>(`[data-profile-id="${CSS.escape(profileId)}"]`);
+      if (!card) return manageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      scrollInScroller(card, 'center');
+      (card.querySelector<HTMLElement>('[data-key-button]:not([disabled])') ?? card.querySelector<HTMLElement>('button:not([disabled])'))?.focus({ preventScroll: true });
     });
   };
   const reloadAccounts = async () => {
@@ -692,10 +697,11 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
 
   /** Add a tool, opened on a built-in tool's form, a directory listing's form or Add by address. */
   const openAddTool = (detail: OpenAddTool) => (p.onAddTool ?? ((d: OpenAddTool) => window.dispatchEvent(new CustomEvent(OPEN_ADD_TOOL_EVENT, { detail: d }))))(detail);
-  /** A tool server's bots: its card under Advanced says who has it. */
-  const openServerBots = () => {
-    setAdvancedOpen(true);
-    window.setTimeout(() => advancedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  /** A tool server's bots (GitHub and other added servers): its own Choose bots sheet. */
+  const [serverSheet, setServerSheet] = useState<{ serverId: string; name: string } | null>(null);
+  const openServerBots = (connectionId: string, name: string) => {
+    setNotice(null);
+    setServerSheet({ serverId: serverIdFrom(connectionId), name });
   };
 
   return (
@@ -795,7 +801,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
             onAddPreset={(preset) => openAddTool({ preset: preset.id })}
             onAddDirectory={(entry) => openAddTool({ directory: entry })}
             onAddByAddress={() => openAddTool({ address: true })}
-            onChooseBots={(t) => (t.kind === 'composio' ? openApp(tileFor({ slug: t.slug, name: t.name })) : openServerBots())}
+            onChooseBots={(t) => (t.kind === 'composio' ? openApp(tileFor({ slug: t.slug, name: t.name })) : openServerBots(t.connectionId, t.name))}
             onComposioElsewhere={(slug, name) => openApp(tileFor({ slug, name }))}
           />
         </section>
@@ -867,6 +873,25 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
         </summary>
         {advancedOpen && <div className="px-1 sm:px-3 pb-3" data-settings-connections>{p.advanced(() => void reload().then(() => openApp(null)))}</div>}
       </details>
+
+      {serverSheet && (
+        <ServerBotsSheet
+          serverId={serverSheet.serverId}
+          name={serverSheet.name}
+          kwants={p.kwants}
+          api={p.connectApi}
+          phone={p.phone}
+          onClose={() => setServerSheet(null)}
+          onDone={(who) => {
+            const name = serverSheet.name;
+            setServerSheet(null);
+            void reload().then(() => {
+              if (!alive.current) return;
+              setNotice(who.length ? { text: `${name} is on for ${listNames(who)}.`, tone: 'ok' } : { text: `No bot has ${name} now.`, tone: 'info' });
+            });
+          }}
+        />
+      )}
 
       {sheet && composio && (
         <ConnectSheet

@@ -134,22 +134,23 @@ export function highlightView(h: WhatsNewHighlight): SpaceView | null {
 // ---------- show once ----------
 
 /**
- * What to do on a load, given the stored version (`seen`), the newest bundled one and whether this is an
- * existing person: `established` is true when they have used kwant before (an account works, or they have
- * written in a chat), false for a brand-new person, null while that isn't known yet.
+ * What to do on a load, given the stored version (`seen`), the newest bundled one and `firstVersion`,
+ * the server's record of the version this install first started at (null until the space has loaded).
  * - show: open the sheet (when no dialog is open), then store `latest`.
  * - record: store `latest` without showing anything (a new person gets Get started instead).
- * - wait: decide again once `established` is known.
+ * - wait: decide again once `firstVersion` is known.
  * - none: nothing to do.
  */
 export type OnLoad = 'show' | 'record' | 'wait' | 'none';
 
-export function decideOnLoad(seen: string | null, latest: string | null, established: boolean | null): OnLoad {
+export function decideOnLoad(seen: string | null, latest: string | null, firstVersion: string | null): OnLoad {
   if (!latest) return 'none';
   if (seen !== null) return compareVersions(latest, seen) > 0 ? 'show' : 'none';
-  // No key: everyone upgrading from 0.7.5 or earlier. Only a person who has used kwant sees it.
-  if (established === null) return 'wait';
-  return established ? 'show' : 'record';
+  // No key: this browser has never stored a seen version. An install whose first version already
+  // meets the newest bundled entry is genuinely fresh: record it silently, Get started is enough.
+  // An older first version is a real update this browser never saw the sheet for: show it.
+  if (firstVersion === null) return 'wait';
+  return compareVersions(firstVersion, latest) < 0 ? 'show' : 'record';
 }
 
 const defaultStore = (): KeyValueStore | null => {

@@ -90,6 +90,10 @@ pub struct Manifest {
     pub files: Vec<Entry>,
     #[serde(default)]
     pub skipped: Vec<Skip>,
+    /// The folder's `.git/info/exclude` lines when it was taken (`.git` itself isn't snapshotted),
+    /// read safely and capped: with its `.gitignore` files, what isn't the work (see `not_work`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +275,15 @@ fn git_head_in(folder: &crate::sandbox::safe_fs::Dir) -> Option<String> {
         .and_then(commit_id)
 }
 
+/// The folder's `.git/info/exclude` lines (blank lines and comments dropped), read like
+/// [`git_head_in`] reads HEAD: from the folder's descriptor, never through a symlink, at most
+/// [`super::not_work::IGNORE_FILE_MAX`] bytes. Nothing when there is no such file.
+fn git_exclude_in(folder: &crate::sandbox::safe_fs::Dir) -> Vec<String> {
+    let Ok(git) = folder.open_dir(FsPath::new(".git")) else { return Vec::new() };
+    let Some(text) = gitfile::read(&git, "info/exclude", super::not_work::IGNORE_FILE_MAX) else { return Vec::new() };
+    text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(str::to_string).collect()
+}
+
 /// A full SHA-1 (40) or SHA-256 (64) commit id, lowercased.
 fn commit_id(s: &str) -> Option<String> {
     ((s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_ascii_lowercase())
@@ -439,6 +452,7 @@ fn snapshot_within(blobs: &FsPath, top: crate::sandbox::safe_fs::Dir, max_bytes:
         }
     }
     m.skipped.sort_by(|a, b| a.path.cmp(&b.path));
+    m.exclude = git_exclude_in(&top);
     Ok(Taken { manifest: m, bytes, git_head: git_head_in(&top) })
 }
 
@@ -519,7 +533,7 @@ pub async fn materialize_run(state: &AppState, task_id: &str, dest: &FsPath) -> 
         let changed = match (&before_m, recorded) {
             (_, Some(paths)) => paths,
             (Some(b), None) => changed(b, &after_m),
-            (None, None) => after_m.files.iter().map(|f| f.path.clone()).collect(),
+            (None, None) => after_m.files.iter().map(|f| f.path.clone()).filter(|p| !super::not_work::tool_state(p)).collect(),
         };
         let mut files: BTreeMap<String, Entry> = before_m.as_ref().map(|m| m.files.iter().map(|e| (e.path.clone(), e.clone())).collect()).unwrap_or_default();
         let after_files: BTreeMap<&str, &Entry> = after_m.files.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -721,11 +735,13 @@ fn index(m: &Manifest) -> BTreeMap<String, At> {
     out
 }
 
-/// The paths that differ between two snapshots of the same folder.
+/// The paths that differ between two snapshots of the same folder, but never a coding tool's own
+/// session state (`not_work::TOOL_STATE`): that isn't the work.
 fn changed(before: &Manifest, after: &Manifest) -> Vec<String> {
     let (b, a) = (index(before), index(after));
     let keys: BTreeSet<&String> = b.keys().chain(a.keys()).collect();
     keys.into_iter()
+        .filter(|k| !super::not_work::tool_state(k))
         .filter(|k| {
             let (x, y) = (b.get(*k).cloned().unwrap_or(At::Absent), a.get(*k).cloned().unwrap_or(At::Absent));
             x != y && !matches!((&x, &y), (At::Skipped(_), At::Skipped(_)))
@@ -750,11 +766,18 @@ fn not_vouched(m: &Manifest, rel: &str) -> Option<String> {
     m.skipped.iter().find(|s| s.why.ends_with(WALK_STOPPED)).map(|s| s.why.clone())
 }
 
+/// The task's runs. A coding tool's session state is never task-owned, also in runs recorded
+/// before kwant knew it (`not_work::TOOL_STATE`): it's left out of `paths` and `touched` here.
 fn read_runs(dir: &FsPath) -> Vec<Run> {
     std::fs::read_to_string(dir.join("runs.jsonl"))
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<Run>(l).ok())
+        .map(|mut r| {
+            r.paths.retain(|p| !super::not_work::tool_state(p));
+            r.touched.retain(|p| !super::not_work::tool_state(p));
+            r
+        })
         .collect()
 }
 
@@ -883,12 +906,39 @@ async fn note_run(state: &AppState, task: &Task, after: &Checkpoint, after_m: &M
         .find(|c| c.kind == "before_run" && c.claim_id.is_some() && c.claim_id == after.claim_id && !c.failed())
         .and_then(|c| read_manifest(c).map(|m| (c.folder.clone(), m)));
     let paths = match before {
-        Some((folder, m)) if folder == after.folder => changed(&m, after_m),
+        Some((folder, m)) if folder == after.folder => Some(changed(&m, after_m)),
+        _ => None,
+    };
+    // The ignore rules come from the task's first before_run in this folder (never pruned), from
+    // before any of its runs: no run, this one or an earlier one, can hide work with a .gitignore
+    let rules = all
+        .iter()
+        .find(|c| c.kind == "before_run" && c.folder == after.folder)
+        .filter(|c| !c.failed())
+        .and_then(read_manifest);
+    let (paths, rules) = match paths {
+        Some(paths) => (paths, rules),
         // No usable before_run (it failed, or checkpoints were off): every file is the task's
         _ => {
             tracing::info!(task_id = %task.id, "after_run without its before_run: every file counts as changed");
-            after_m.files.iter().map(|f| f.path.clone()).collect()
+            (after_m.files.iter().map(|f| f.path.clone()).filter(|p| !super::not_work::tool_state(p)).collect(), None)
         }
+    };
+    // What the folder's ignore files ignored before the task's first run isn't the work. Without
+    // that first before_run, only the built-in tool folders are left out (as above)
+    let paths: Vec<String> = match rules {
+        Some(m) => {
+            let blobs = root(state).join("blobs");
+            let all = paths.clone();
+            // The filter stopped: every changed path stays the task's, as before
+            tokio::task::spawn_blocking(move || {
+                let mut not_work = super::not_work::NotWork::of(&blobs, &m);
+                paths.into_iter().filter(|p| !not_work.ignores(p)).collect()
+            })
+            .await
+            .unwrap_or(all)
+        }
+        None => paths.into_iter().filter(|p| !super::not_work::tool_state(p)).collect(),
     };
     // The run's own workspace calls since its before_run (all of the task's when there is none)
     let since = all.iter().rev().find(|c| c.kind == "before_run" && c.claim_id.is_some() && c.claim_id == after.claim_id).map(|c| c.created_at);
@@ -1015,10 +1065,11 @@ pub async fn before_run(state: &AppState, task: &Task) {
     take(state, task, "before_run", claim.as_ref(), "kwant").await;
 }
 
-/// `after_run`, once a run's claim was released (from `transition`, after the commit).
-pub async fn after_run(state: &AppState, task: &Task) {
+/// `after_run`, once a run's claim was released (from `transition`, after the commit), or again
+/// for a re-check of the same run (`verifier::recheck`). The checkpoint, if one was stored.
+pub async fn after_run(state: &AppState, task: &Task) -> Option<Checkpoint> {
     let claim = state.db.last_released_claim(&task.id).await.ok().flatten();
-    take(state, task, "after_run", claim.as_ref(), "kwant").await;
+    take(state, task, "after_run", claim.as_ref(), "kwant").await
 }
 
 // The side-effect ledger
@@ -1658,6 +1709,7 @@ mod tests {
         Manifest {
             files: files.iter().map(|(p, s)| Entry { path: p.to_string(), sha256: s.to_string(), bytes: 1, mode: 0o644 }).collect(),
             skipped: skipped.iter().map(|p| Skip { path: p.to_string(), why: "over 20 MB".into() }).collect(),
+            ..Default::default()
         }
     }
 
@@ -2196,7 +2248,7 @@ mod tests {
         // A complete walk vouches for an absent path, so a real delete is still planned
         assert_eq!(not_vouched(&after, "a/new-file"), None);
         // An unreadable or never-snapshotted folder covers what is under it
-        let m = Manifest { files: vec![], skipped: vec![Skip { path: "x/".into(), why: "folder can't be read".into() }] };
+        let m = Manifest { files: vec![], skipped: vec![Skip { path: "x/".into(), why: "folder can't be read".into() }], ..Default::default() };
         assert_eq!(not_vouched(&m, "x/y/z").as_deref(), Some("folder can't be read"));
         assert_eq!(not_vouched(&m, "xy"), None);
     }
@@ -2260,7 +2312,7 @@ mod tests {
         let body = format!("{id:<100}").into_bytes();
         let sha = hex(&<sha2::Sha256 as sha2::Digest>::digest(&body));
         std::fs::write(blobs.join(&sha), &body).unwrap();
-        let m = Manifest { files: vec![Entry { path: format!("{kind}-{claim}.txt"), sha256: sha, bytes: 100, mode: 0o644 }], skipped: vec![] };
+        let m = Manifest { files: vec![Entry { path: format!("{kind}-{claim}.txt"), sha256: sha, bytes: 100, mode: 0o644 }], skipped: vec![], ..Default::default() };
         let (path, _) = write_manifest(&root(state).join(task), &id, &m).unwrap();
         state.db.insert_checkpoint(&new(path.to_string_lossy().into_owned(), None)).await.unwrap();
         id

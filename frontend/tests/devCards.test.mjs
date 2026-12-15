@@ -138,10 +138,10 @@ test('the landed card shows the holo sticker only when Verified', () => {
   const yes = html(m.LandedCard, { card: landed(fx.LANDED_289) });
   assert.match(yes, /data-verified="true"/);
   assert.match(yes, /kw-sticker[^"]*holo|holo/);
-  assert.match(yes, />Verified</);
+  assert.match(yes, />Tested</);
   const no = html(m.LandedCard, { card: landed(fx.LANDED_288) });
   assert.doesNotMatch(no, /data-verified/);
-  assert.doesNotMatch(no, />Verified</);
+  assert.doesNotMatch(no, />Tested</);
   assert.match(no, /1 follow-up open:/);
   assert.match(no, /#288 N3/);
 });
@@ -165,7 +165,7 @@ test('B1: a direct commit (pr null) parses and draws as a normal landed card nam
   assert.match(out, /<a href="https:\/\/github\.com\/alexsergivan\/kwant\/commit\/c0ffee1"/);
   assert.doesNotMatch(out, /PR #/);
   assert.match(out, /Committed 7:02\u00a0PM/);
-  assert.doesNotMatch(out, />Verified</);
+  assert.doesNotMatch(out, />Tested</);
   assert.doesNotMatch(out, /data-verified/);
   assert.doesNotMatch(out, /text-warn|kw-chip-warn|amber/, 'no warning tone: like an old merge with no reviewer');
   assert.match(out, /No bot review/);

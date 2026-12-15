@@ -857,6 +857,103 @@ async fn a_task_parked_behind_a_hand_off_whose_bot_is_gone_ends_at_restart() {
     assert_eq!(openings.len(), 1, "the lead is resumed once: {openings:?}");
 }
 
+/// A hand-off from `lead` to `to`, reported in the lead's direct chat, that the lead continues on.
+fn handoff_from(lead: &str, to: &str, title: &str) -> kwnt::db::threads::NewDelegation {
+    kwnt::db::threads::NewDelegation {
+        lead_kwant_id: lead.to_string(),
+        specialist_kwant_id: to.to_string(),
+        origin_channel_id: None,
+        origin_kwant_id: Some(lead.to_string()),
+        origin_thread_id: None,
+        team_id: None,
+        task: "t REPLYTAG:never".into(),
+        title: title.into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    }
+}
+
+/// release-dependents-lead-gone (Rigel's QA probe rqa3 of #1680): the bot a hire's Undo removes
+/// is the made team's lead, and the lead is the one handing work off, so it leads both A and B
+/// (B parked behind A, C behind B). At restart A fails ("the bot no longer exists"); B, whose own
+/// lead is gone, used to be skipped and stayed queued forever. It now ends as failed, saying a bot
+/// it needed no longer exists, and so does C. The post goes to the removed lead's direct chat
+/// (saved, never shown) and nobody is resumed: there is no lead to resume.
+#[tokio::test]
+async fn a_task_parked_behind_a_hand_off_whose_lead_is_gone_ends_at_restart() {
+    let env = setup().await;
+    let lead = add_bot(&env, "RlgLead").await;
+    let (_, a) = env.state.db.create_delegation(&handoff_from(&lead, &env.specialist, "RLG1 first")).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&handoff_from(&lead, &env.specialist, "RLG1 second")).await.unwrap();
+    let (_, c) = env.state.db.create_delegation(&handoff_from(&lead, &env.specialist, "RLG1 third")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    env.state.db.set_delegation_after(&c.id, &b.id).await.unwrap();
+    assert!(env.state.db.delete_unused_kwant(&lead).await.unwrap());
+
+    delegation::interrupt_open(&env.state).await;
+    let a = env.state.db.get_delegation(&a.id).await.unwrap().unwrap();
+    assert_eq!((a.status.as_str(), a.error.as_deref()), ("failed", Some("the bot no longer exists")));
+    for (id, what) in [(&b.id, "B"), (&c.id, "C")] {
+        let d = env.state.db.get_delegation(id).await.unwrap().unwrap();
+        assert_eq!(
+            (d.status.as_str(), d.error.as_deref()),
+            ("failed", Some("not started: a bot it needed no longer exists")),
+            "{what} (same removed lead) ends instead of staying queued"
+        );
+    }
+    let chat = env.state.db.list_messages(&lead, 40).await.unwrap();
+    for title in ["RLG1 second", "RLG1 third"] {
+        let line = format!("didn't start “{title}”: a bot it needed no longer exists.");
+        assert_eq!(chat.iter().filter(|m| m.text.contains(&line)).count(), 1, "once in the removed lead's chat: {line}");
+    }
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(resumes("RLG1").is_empty(), "no lead to resume");
+}
+
+/// release-dependents-lead-gone: A completed normally, but B's specialist was removed while B was
+/// parked behind A. B used to be skipped and stay queued; it now ends as failed, saying why, C
+/// (parked behind B, its bots alive) ends with it, and the lead is resumed once.
+#[tokio::test]
+async fn a_parked_task_whose_specialist_is_gone_ends_when_its_hand_off_completes() {
+    let env = setup().await;
+    let gone = add_bot(&env, "RlgSpecialist").await;
+    let mut first = handoff_from(&env.lead, &env.specialist, "RLG2 first");
+    first.task = "t REPLYTAG:rlgfirst".into();
+    let (_, a) = env.state.db.create_delegation(&first).await.unwrap();
+    let (_, b) = env.state.db.create_delegation(&handoff_from(&env.lead, &gone, "RLG2 second")).await.unwrap();
+    let (_, c) = env.state.db.create_delegation(&handoff_from(&env.lead, &env.specialist, "RLG2 third")).await.unwrap();
+    env.state.db.set_delegation_after(&b.id, &a.id).await.unwrap();
+    env.state.db.set_delegation_after(&c.id, &b.id).await.unwrap();
+    assert!(env.state.db.delete_unused_kwant(&gone).await.unwrap());
+
+    // A runs (restarted at boot: both its bots exist) and completes; B and C are released then
+    delegation::interrupt_open(&env.state).await;
+    wait_for("A completed and C ended", || async {
+        delegation_status(&env, &a.id).await == "completed" && delegation_status(&env, &c.id).await != "queued"
+    })
+    .await;
+    let b = env.state.db.get_delegation(&b.id).await.unwrap().unwrap();
+    assert_eq!(
+        (b.status.as_str(), b.error.as_deref()),
+        ("failed", Some("not started: a bot it needed no longer exists")),
+        "B ends instead of staying queued"
+    );
+    let c = env.state.db.get_delegation(&c.id).await.unwrap().unwrap();
+    assert_eq!(c.status, "failed", "the chain behind B ends too: {:?}", c.error);
+    assert!(c.error.as_deref().unwrap_or("").contains("task was failed"), "{:?}", c.error);
+    assert!(prompts_with("Task: RLG2 second").is_empty() && prompts_with("Task: RLG2 third").is_empty(), "neither started");
+    let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+    assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 second”: a bot it needed no longer exists.")), "the chat says why");
+    assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 third”")));
+
+    // The lead hears about it once
+    wait_for("the lead's turn", || async { !resumes("RLG2").is_empty() }).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let openings: Vec<String> = resumes("RLG2").iter().map(|p| p.lines().next().unwrap_or("").to_string()).collect();
+    assert_eq!(openings.len(), 1, "the lead is resumed once: {openings:?}");
+}
+
 /// The new columns and tables are additive: rows written the old way still load, and init twice
 /// is a no-op.
 #[tokio::test]

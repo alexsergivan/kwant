@@ -291,7 +291,7 @@ pub fn preference(text: &str, bots: &[Kwant]) -> Vec<Kwant> {
     let lower = text.to_lowercase();
     let named = bots
         .iter()
-        .filter(|k| !k.name.trim().is_empty() && lower.contains(&format!("@{}", crate::router::tags::mention_handle(&k.name).to_lowercase())))
+        .filter(|k| !k.name.trim().is_empty() && crate::router::tags::mention_tags(&k.name).iter().any(|t| lower.contains(t.as_str())))
         .max_by_key(|k| k.name.chars().count());
     let mut out: Vec<Kwant> = named.into_iter().cloned().collect();
     for k in bots {
@@ -909,6 +909,7 @@ mod tests {
 
     fn bot(name: &str) -> Kwant {
         Kwant {
+            prompt_mode: Default::default(),
             id: format!("id-{}", name.to_lowercase()),
             name: name.into(),
             title: "tester".into(),

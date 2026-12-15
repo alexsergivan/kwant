@@ -13,6 +13,7 @@
 
 use super::facts::{DevFacts, FileDiff, Kind, ReleaseFacts, DIFF_CHARS};
 use super::{landed, notes, review};
+use super::map::cards as map_cards;
 use crate::db::dev_mode::{DevCardRow, FAILED, LANDED, READY, RELEASE_NOTES, REVIEW};
 use crate::db::models::Kwant;
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
@@ -65,14 +66,20 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                 Ok(f) => f,
                 Err(e) => return (FAILED, serde_json::json!({"kind": row.kind, "error": format!("The card's facts couldn't be read: {e}")})),
             };
-            let picked = review::pick_reviewer(state, &row.space_id, &facts.author).await;
-            let model_on = |bot: Kwant| TurnModel { state: state.clone(), bot, space_id: row.space_id.clone(), cap };
+            let cands = review::pick_reviewers(state, &row.space_id, &facts.author).await;
+            let model_on = |bot: Kwant| TurnModel::new(state.clone(), bot, row.space_id.clone(), cap);
             match facts.kind {
                 Kind::Review => {
-                    let mut model = picked.as_ref().map(|p| model_on(p.bot.clone()));
                     // J12: a PR on a ticket with a brief is checked against its done-when lines
                     let ticket = super::tickets::brief::ticket_check(state, &row.space_id, &facts).await;
-                    let (status, mut card) = review::card_for(&facts, picked.as_ref(), model.as_mut(), ticket.as_ref()).await;
+                    // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it on;
+                    // project-map-cards: the reviewer also sees the repo's map, when it has one
+                    let view = map_cards::view_for(state, &row.space_id, &row.repo).await;
+                    let (status, mut card, proposal) =
+                        review::card_on_first_that_runs_with_map(&facts, &cands, |p| model_on(p.bot.clone()), ticket.as_ref(), view.as_ref()).await;
+                    if let Some(v) = &view {
+                        card["touched"] = map_cards::review_touched(state, row, &facts, v, proposal.as_ref()).await;
+                    }
                     // B2: a push from this branch the person let go past its pre-push card
                     let anyway = super::prepush::pushed_anyway(state, &row.space_id, facts.head_branch.as_deref()).await;
                     if anyway.as_array().is_some_and(|a| !a.is_empty()) {
@@ -84,15 +91,22 @@ async fn build(state: &AppState, row: &DevCardRow, cap: i64) -> (&'static str, V
                     (status, card)
                 }
                 Kind::Landed => {
-                    // The text is written by the reviewer pick, else by the author's own bot
-                    let writer = match picked {
-                        Some(p) => Some(p.bot),
-                        None => author_bot(state, &row.space_id, &facts).await,
+                    // The text is written by the reviewer picks in order (one whose engine refuses a turn with
+                    // no tools hands it on), else by the author's own bot
+                    let writers: Vec<Kwant> = if cands.is_empty() {
+                        author_bot(state, &row.space_id, &facts).await.into_iter().collect()
+                    } else {
+                        cands.into_iter().map(|p| p.bot).collect()
                     };
                     let review = landed_review(state, row, &facts).await;
-                    let mut model = writer.map(model_on);
                     let review = review.as_ref().map(|(card, head_sha)| landed::Reviewed { card, head_sha });
-                    landed::card(&facts, review, model.as_mut()).await
+                    let view = map_cards::view_for(state, &row.space_id, &row.repo).await;
+                    let (status, mut card, proposal, writer_id) =
+                        landed::card_on_first_that_writes_with_map(&facts, review, &writers, |w| model_on(w.clone()), view.as_ref()).await;
+                    if let Some(v) = &view {
+                        card["touched"] = map_cards::landed_touched(state, row, &facts, v, proposal.as_ref(), writer_id.as_deref()).await;
+                    }
+                    (status, card)
                 }
             }
         }
@@ -150,6 +164,12 @@ pub(super) trait Model {
     async fn take_call(&mut self) -> bool;
     /// One turn on `prompt`, offered exactly `tools` (always [`NO_TOOLS`] for a card).
     async fn ask(&mut self, prompt: String, tools: &[&str]) -> Result<String, String>;
+    /// Where the last [`Model::ask`] ran when the bot's own engine couldn't run it with no tools
+    /// (no-tools-unblocks: another engine here, or its own CLI with its tools held down).
+    /// `None` when it ran on the bot's own engine, or failed.
+    fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
+        None
+    }
 }
 
 pub(super) struct TurnModel {
@@ -157,12 +177,14 @@ pub(super) struct TurnModel {
     bot: Kwant,
     space_id: String,
     cap: i64,
+    /// Filled by the turn when it ran elsewhere (see [`Model::ran_elsewhere`]).
+    ran: std::sync::Arc<std::sync::Mutex<Option<crate::profiles::no_tools::Ran>>>,
 }
 
 impl TurnModel {
     /// A reviewer turn by `bot` in space `space_id`, taking calls from a daily cap of `cap`.
     pub(super) fn new(state: AppState, bot: Kwant, space_id: String, cap: i64) -> Self {
-        TurnModel { state, bot, space_id, cap }
+        TurnModel { state, bot, space_id, cap, ran: Default::default() }
     }
 }
 
@@ -190,7 +212,11 @@ impl Model for TurnModel {
         let job = state.turns.start_job([bot.id.clone()]);
         let reply = match scope_for(state, bot, None, None, &job, 0).await {
             Ok(scope) => {
-                let opts = card_opts(crate::server::missions::auditor::tier_of(crate::server::missions::auditor::model_mode(state).await));
+                let mut opts = card_opts(crate::server::missions::auditor::tier_of(crate::server::missions::auditor::model_mode(state).await));
+                if let Ok(mut slot) = self.ran.lock() {
+                    *slot = None;
+                }
+                opts.no_tools_ran = Some(self.ran.clone());
                 match tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, bot, prompt, opts)).await {
                     Ok(r) => r,
                     Err(_) => Err("the card's turn took longer than 10 minutes".into()),
@@ -200,7 +226,16 @@ impl Model for TurnModel {
         };
         // The text needs no tools: a card the turn raised must not wait in the bot's chat
         close_cards(state, &bot.id, started - chrono::Duration::seconds(1)).await;
+        if reply.is_err() {
+            if let Ok(mut slot) = self.ran.lock() {
+                *slot = None;
+            }
+        }
         reply
+    }
+
+    fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
+        self.ran.lock().ok().and_then(|slot| slot.clone())
     }
 }
 
@@ -222,6 +257,15 @@ fn card_opts(tier: Option<crate::drivers::engines::Tier>) -> TurnOpts {
 /// refused the same way, so the card call fails at once.
 pub(super) fn refused_no_tools(error: &str) -> bool {
     error.contains("run with no tools")
+}
+
+/// The fixed words of [`ask_json_as`]'s error for a turn the driver refused for no tools.
+const REFUSED_CARD_TURN: &str = "turn with no tools, so it wasn't run";
+
+/// Whether a card call's error (from [`ask_json_as`]) is a driver refusing its no-tools turn:
+/// the same reviewer would be refused again, so another one may run it.
+pub(super) fn refused_card_turn(error: &str) -> bool {
+    error.contains(REFUSED_CARD_TURN)
 }
 
 async fn close_cards(state: &AppState, kwant_id: &str, since: chrono::DateTime<chrono::Utc>) {
@@ -277,7 +321,7 @@ pub(super) async fn ask_json_as<M: Model, T>(model: &mut M, prompt: &str, parse:
                     return Err(first);
                 }
                 if refused_no_tools(&e) {
-                    return Err(format!("{}'s engine can't run a {} turn with no tools, so it wasn't run ({first}).", model.bot().name, job.turn));
+                    return Err(format!("{}'s engine can't run a {} {REFUSED_CARD_TURN} ({first}).", model.bot().name, job.turn));
                 }
                 last = format!("the turn failed: {first}");
             }
@@ -342,7 +386,8 @@ pub(super) fn cut_of(facts: &DevFacts, left_out: usize) -> Option<String> {
 /// `</task>` tag in it made harmless (`<` becomes `&lt;`), in any case and spacing, so nothing in
 /// it can close the fence it sits in. `<pre>`, `<prompt>`, `<tasks>` stay as they are.
 pub(super) fn fence_safe(text: &str) -> String {
-    const TAGS: [&str; 3] = ["pr", "task", "ticket"];
+    // `map`: the project map block (project-map-cards)
+    const TAGS: [&str; 4] = ["pr", "task", "ticket", "map"];
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find('<') {
@@ -384,16 +429,19 @@ pub(super) mod stub {
         pub prompts: Vec<String>,
         /// The tool list of each call, in order (one entry per prompt).
         pub tools: Vec<Vec<String>>,
+        /// What [`Model::ran_elsewhere`] says after a call that answered.
+        pub ran: Option<crate::profiles::no_tools::Ran>,
     }
 
     impl Stub {
         pub fn new(replies: Vec<Result<String, String>>) -> Self {
-            Stub { bot: bot("kw_demo_rigel", "Rigel", "codex"), replies, cap: 30, calls_left: 30, prompts: Vec::new(), tools: Vec::new() }
+            Stub { bot: bot("kw_demo_rigel", "Rigel", "codex"), replies, cap: 30, calls_left: 30, prompts: Vec::new(), tools: Vec::new(), ran: None }
         }
     }
 
     pub fn bot(id: &str, name: &str, model: &str) -> Kwant {
         Kwant {
+            prompt_mode: Default::default(),
             id: id.into(),
             name: name.into(),
             title: String::new(),
@@ -432,6 +480,9 @@ pub(super) mod stub {
                 return Err("no reply left".into());
             }
             self.replies.remove(0)
+        }
+        fn ran_elsewhere(&self) -> Option<crate::profiles::no_tools::Ran> {
+            self.ran.clone()
         }
     }
 }

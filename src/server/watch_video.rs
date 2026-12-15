@@ -502,6 +502,29 @@ mod tests {
         assert_eq!(b.reserve("s1", 1, DAY_AUDIO_SECS), Ok(()), "refunded");
     }
 
+    /// OpenAI takes the upload and never answers: the transcript step stops at its timeout, says so
+    /// in plain words, and gives the minutes back (#1671).
+    #[tokio::test]
+    async fn a_transcript_that_takes_too_long_stops_and_says_so() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let held = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            // Keep the connection open, unanswered, until the test is over
+            std::future::pending::<()>().await;
+            drop(s);
+        });
+        let b = Budget::new(DAY_AUDIO_SECS);
+        let start = std::time::Instant::now();
+        let line = said(audio(8.0), Ok(TranscribeSource::OpenAi { base, key: "sk-x".into() }), &b, "s1", 1).await.unwrap();
+        held.abort();
+        assert_eq!(line, format!("{NOT_TRANSCRIBED}{}", reason(transcribe::WHY_TIMEOUT)));
+        assert!(line.contains("didn't answer in time"), "{line}");
+        // Bounded by the timeout (two models at most), not by the stub
+        assert!(start.elapsed() < transcribe::TIMEOUT * 2 + std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        assert_eq!(b.reserve("s1", 1, DAY_AUDIO_SECS), Ok(()), "refunded");
+    }
+
     #[tokio::test]
     async fn timed_segments_come_back_at_their_place_in_the_video() {
         let body = json!({"text": "Welcome. Bye.", "segments": [

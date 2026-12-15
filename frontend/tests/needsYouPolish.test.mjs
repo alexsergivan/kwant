@@ -84,21 +84,20 @@ test('(3) exactly one aria-current="page": the lit channel, team or bot row in a
 });
 
 const inboxPage = (props) => new DOMParser().parseFromString(`<body>${m.renderToStaticMarkup(React.createElement(m.InboxPage, {
-  tab: 'new', onTab: noop, count: 1, newPage: null, loosePage: null, ...props,
+  // M1 (Mira, #1634): the new-items pill shows on the Needs you tab while Loose ends is open.
+  tab: 'loose', onTab: noop, count: 1, newPage: null, loosePage: null, ...props,
 }))}</body>`, 'text/html');
 const newCount = (d) => d.querySelector('[data-inbox-tab="new"] span.rounded-full');
 
-test('(4) Inbox page "New" count: neutral for a finished routine run, amber only for a real ask (same rule as the pill)', () => {
-  for (const props of [{ ask: false }, {}]) {
-    const c = newCount(inboxPage(props));
-    assert.equal(c.textContent, '1 new');
-    assert.doesNotMatch(c.getAttribute('class'), /amber/);
-    assert.match(c.getAttribute('class'), /bg-ink\/10 text-zinc-200/);
-  }
-  assert.match(newCount(inboxPage({ ask: true })).getAttribute('class'), /bg-warn-soft text-warn/);
+// needs-you-one-count R2: New counts unread rows and is always calm; amber is the Needs you number's alone.
+test('(4) Inbox page "New" count: unread rows, calm, said in the tab label', () => {
+  const d = inboxPage({});
+  const c = newCount(d);
+  assert.equal(c.textContent, '1');
+  assert.doesNotMatch(c.getAttribute('class'), /amber|warn/);
+  assert.match(c.getAttribute('class'), /bg-ink\/10 text-zinc-200/);
+  assert.equal(d.querySelector('[data-inbox-tab="new"]').getAttribute('aria-label'), 'Needs you, 1 unread');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const at = (re) => app.search(re);
-  assert.ok(at(/const inboxAsk = realAskCount\(attention\) > 0;/) > 0);
-  assert.ok(at(/const inboxAsk = /) < at(/<InboxPage /), 'inboxAsk is declared before InboxPage reads it');
-  assert.match(app, /<InboxPage [^\n]*ask=\{inboxAsk\}/);
+  assert.doesNotMatch(app, /inboxAsk|<InboxPage [^\n]*\bask=/);
+  assert.match(app, /<InboxPage [^\n]*count=\{inboxUnread\}/);
 });

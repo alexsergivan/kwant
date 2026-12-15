@@ -81,6 +81,12 @@ pub const GRANT_OVERRIDE: &str = "override";
 /// From this many blocked or failed tries in a row, the card needs the person (Mira's P4).
 pub const NEEDS_YOU_TRIES: i64 = 2;
 
+/// Whether card `row` was held only by a check kwant couldn't run (its card says
+/// `check_couldnt_run`): no try of the bot's.
+fn not_a_try(row: &PrepushRow) -> bool {
+    row.card.as_deref().and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok()).is_some_and(|c| c["check_couldnt_run"] == serde_json::Value::Bool(true))
+}
+
 #[derive(Debug, Clone, FromRow, PartialEq)]
 pub struct PrepushRow {
     pub id: String,
@@ -338,6 +344,53 @@ impl Database {
         Ok(())
     }
 
+    /// The bot's tries used so far on `branch` (before card `before`, when given): the tries of
+    /// its newest card that is blocked or failed and wasn't overridden, else 0. A card that only
+    /// a check kwant couldn't run holds isn't a try (review-runs-elsewhere A3), so it is passed
+    /// over for the one before it.
+    async fn prepush_tries_so_far(&self, space_id: &str, folder: &str, branch: &str, before: Option<&PrepushRow>) -> Result<i64, DbError> {
+        let rows: Vec<PrepushRow> = sqlx::query_as(&format!(
+            "SELECT {COLS} FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? ORDER BY created_at DESC, rowid DESC LIMIT 50"
+        ))
+        .bind(space_id)
+        .bind(folder)
+        .bind(branch)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut rows = rows.into_iter();
+        if let Some(b) = before {
+            // Only the cards made before it
+            for r in rows.by_ref() {
+                if r.id == b.id {
+                    break;
+                }
+            }
+        }
+        for last in rows {
+            if last.overridden_by.is_none() && last.status == PREPUSH_FAILED && not_a_try(&last) {
+                continue;
+            }
+            let counts = last.overridden_by.is_none() && (last.status == BLOCKED || last.status == PREPUSH_FAILED);
+            return Ok(if counts { last.tries } else { 0 });
+        }
+        Ok(0)
+    }
+
+    /// Gives card `id`'s try back: only a check kwant couldn't run holds it, so its `tries` is the
+    /// bot's tries so far (at least 1, as every card's). The card, or `None` when it isn't there.
+    pub async fn prepush_uncount_try(&self, id: &str) -> Result<Option<PrepushRow>, DbError> {
+        let Some(row) = self.prepush_card(id).await? else {
+            return Ok(None);
+        };
+        let so_far = self.prepush_tries_so_far(&row.space_id, &row.folder, &row.branch, Some(&row)).await?;
+        let tries = so_far.max(1).min(row.tries);
+        if tries != row.tries {
+            sqlx::query("UPDATE dev_prepush_cards SET tries = ?, updated_at = ? WHERE id = ?").bind(tries).bind(now_ms()).bind(id).execute(&self.pool).await?;
+            return self.prepush_card(id).await;
+        }
+        Ok(Some(row))
+    }
+
     /// The card of this push, if kwant has one.
     pub async fn prepush_card_of(&self, space_id: &str, folder: &str, branch: &str, head_sha: &str) -> Result<Option<PrepushRow>, DbError> {
         Ok(sqlx::query_as(&format!("SELECT {COLS} FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? AND head_sha = ?"))
@@ -368,10 +421,7 @@ impl Database {
     ) -> Result<Option<PrepushRow>, DbError> {
         let id = format!("pp_{}", uuid::Uuid::new_v4().simple());
         let now = now_ms();
-        let tries = match self.prepush_newest_on(space_id, folder, branch).await? {
-            Some(last) if !fresh_start && last.overridden_by.is_none() && (last.status == BLOCKED || last.status == PREPUSH_FAILED) => last.tries + 1,
-            _ => 1,
-        };
+        let tries = if fresh_start { 1 } else { self.prepush_tries_so_far(space_id, folder, branch, None).await? + 1 };
         let done = sqlx::query(
             "INSERT OR IGNORE INTO dev_prepush_cards (id, space_id, kwant_id, folder, branch, head_sha, status, card, tries, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

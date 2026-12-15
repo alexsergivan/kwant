@@ -248,6 +248,7 @@ fn tool_call(id: &str, name: &str, args: Value) -> Value {
 
 fn input(mcp: McpTurnContext) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),
@@ -257,6 +258,7 @@ fn input(mcp: McpTurnContext) -> TurnInput {
         browser_api_url: None,
         thread_id: "t1".into(),
         kwant: Kwant {
+            prompt_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Ada".into(),

@@ -78,11 +78,17 @@ test('suggest_pin false or missing shows no chip; a pinned note never shows it; 
 });
 
 test('Keep sends pinned: true and the chip goes; Not now sends the dismiss and the chip goes', async () => {
+  // Start with nothing focused (an earlier test leaves focus on its own row), so a's focus hand-off always runs
+  // and lands, and the test can wait for it. Otherwise it was skipped when on time, but on a busy runner it could
+  // run late, after b below dropped focus to <body>, and a's (by then Unpin) button took focus from b.
+  document.activeElement?.blur?.();
   const a = mount();
   m.flushSync(() => a.btn('Keep').click());
   assert.equal(a.chip(), null, 'gone at once');
   await until(() => a.calls.length === 1);
-  await tick();
+  const aPin = a.host.querySelector('[aria-label="Pin memory"]');
+  await until(() => document.activeElement === aPin);
+  assert.ok(document.activeElement === aPin, "Keep hands focus to the row's Pin button");
   assert.deepEqual(a.calls, [['pin', true]]);
   assert.equal(a.chip(), null);
   // The refetch arrives pinned: still no chip.

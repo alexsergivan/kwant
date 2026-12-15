@@ -377,6 +377,42 @@ test('pros and cons columns: tinted headers, and short lists in the stacked card
   assert.equal(m.shortList('Good if you need SSO, audit logs and a named contact for every team'), null, 'a sentence stays a sentence');
 });
 
+test('a placeholder Pros/Cons cell (—, n/a, None) stays plain text in the stacked cards, with no mark', async () => {
+  const reply = `Three hosts.
+
+| Host | Pros | Cons |
+|---|---|---|
+| A | Fast | — |
+| B | Cheap | n/a |
+| C | Solid | None |
+
+A is fastest.`;
+  const block = comparison({
+    columns: [
+      { key: 'host', label: 'Host', numeric: false, unit: null, role: 'label' },
+      { key: 'pros', label: 'Pros', numeric: false, unit: null, role: 'pros' },
+      { key: 'cons', label: 'Cons', numeric: false, unit: null, role: 'cons' },
+    ],
+    rows: [
+      { id: 'r0', cells: ['A', 'Fast', '—'] },
+      { id: 'r1', cells: ['B', 'Cheap', 'n/a'] },
+      { id: 'r2', cells: ['C', 'Solid', 'None'] },
+    ],
+    highlight_row: null,
+    highlight_reason: null,
+  });
+  const v = await mount(h(m.MarkdownRenderer, { content: reply, results: set(block), messageId: 'mph' }));
+  assert.ok(v.host.querySelector('[data-smart-result="comparison"]'), 'the block renders');
+  const cards = [...v.host.querySelectorAll('[data-smart-result="comparison"] > div.sm\\:hidden > ul > li')];
+  assert.equal(cards.length, 3);
+  cards.forEach((card, i) => {
+    const [pros, cons] = [...card.querySelectorAll('dd')].slice(-2);
+    assert.deepEqual([...pros.querySelectorAll('ul li')].map((li) => li.textContent), [['Fast', 'Cheap', 'Solid'][i]], 'a real Pros keeps its mark');
+    assert.equal(cons.querySelector('ul')?.outerHTML ?? null, null, `Cons "${['—', 'n/a', 'None'][i]}" gets no list and no mark`);
+    assert.equal(cons.textContent.trim(), ['—', 'n/a', 'None'][i]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Steps
 

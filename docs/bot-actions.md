@@ -63,8 +63,8 @@ New setting: `GET/POST /api/settings` has `timezone` (IANA name; `""` means not 
 
 | Category | Where the person goes |
 |---|---|
-| API keys, tokens, passwords, webhook URL (any `*key*`, `*token*`, `*secret*`, `*webhook*` setting) | Settings › This space › Accounts / Settings › All spaces › Notifications |
-| Engines, sign-in and sign-out, Ollama URL, profiles | Settings › This space › Accounts / Settings › All spaces |
+| API keys, tokens, passwords, webhook URL (any `*key*`, `*token*`, `*secret*`, `*webhook*` setting) | Settings › This space › Apps & accounts / Settings › All spaces › Notifications |
+| Engines, sign-in and sign-out, Ollama URL, profiles | Settings › This space › Apps & accounts / Settings › All spaces |
 | How people sign in to kwnt (auth) | The host computer |
 | Approvals and questions | The card in the chat (there is no tool for these) |
 | Computer, sandbox or VM | Settings › All spaces › Computer for browsing and commands |
@@ -211,7 +211,7 @@ The guide bot (the one in `guide:<space_id>`) gets five more change tools. They 
 - **team_create** uses the same code as `POST /api/teams`. Undo: 409 "the team X changed since (it was renamed, it has a new lead, N bots joined, bots left it), so it stays"; otherwise `DELETE /api/teams/:id`'s code.
 - **pack_install** uses the same code as `POST /api/teams/from-template` (`name` is its `handle`), and the ready-made team's own Undo row is folded into this one (one change, one card). Undo works as for a ready-made team (24 hours, same refusals), and also 409 "<bot> is in use (…), so the pack stays" once one of its new bots has messages, threads, delegations, questions, attachments or approvals.
 - **pocket_start** calls the kit's own create tool: `quiz` → `pocket_create`, `santa` → `santa_create`, `desk` → `desk_create`; `args` is what that tool takes. Refused while the kit is off: "The <kit> kit is off, so nothing was started. Turn it on first (kit_set …), then start it." (in a plan, an earlier `kit_set` or `pocket_set` on counts). Undo ends the pocket; 409 "N guests have joined, so it stays open; end it on its card". A quiz makes a draft, which has no end: `can_undo: false`, `undo_reason` says to delete it on its own card.
-- **Model picks**: when the guide gives `bot_create` or `bot_update` a model (not `auto`, not the bot's current one), the engine must be connected in the space already (Claude: the Claude sign-in or an Anthropic key; Codex: the sign-in or an OpenAI key; Grok: the sign-in or an xAI key; Custom API; Ollama). Otherwise: "Nothing was changed: Connect <engine> first in Settings › This space › Accounts." Other bots' model picks are checked as before.
+- **Model picks**: when the guide gives `bot_create` or `bot_update` a model (not `auto`, not the bot's current one), the engine must be connected in the space already (Claude: the Claude sign-in or an Anthropic key; Codex: the sign-in or an OpenAI key; Grok: the sign-in or an xAI key; Custom API; Ollama). Otherwise: "Nothing was changed: Connect <engine> first in Settings › This space › Apps & accounts." Other bots' model picks are checked as before.
 
 ## Hiring
 

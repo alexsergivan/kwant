@@ -205,6 +205,10 @@ async fn list(State(state): State<AppState>) -> PResult<Json<Value>> {
     if enabled {
         for row in state.db.pocket_list().await? {
             if let Some(s) = super::snapshot(&state, &row.code).await? {
+                // made-draft-flood: the browser check's throwaway pocket isn't one the person made
+                if super::made::is_check_pocket(&s.row.kit, &s.spec) {
+                    continue;
+                }
                 pockets.push(super::made::kits_api::person_card(&state, &s).await?);
             }
         }

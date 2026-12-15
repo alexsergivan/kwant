@@ -1302,6 +1302,7 @@ mod tests {
         assert_eq!(v["items"][0]["how"], "task criterion, marked met without the kind of evidence it needs (a claim)");
         let mut out = evidence("ev1", "CI run", None);
         out.kind = "check_output".into();
+        out.label = "command check: passed".into();
         let t = TaskChecks { criteria: vec![needs], evidence: vec![out], ..Default::default() };
         assert_eq!(results(&checked(&[t], None)), ["passed"]);
     }

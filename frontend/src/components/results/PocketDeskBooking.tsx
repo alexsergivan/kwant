@@ -9,11 +9,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BellRing, CalendarClock, CalendarPlus, Check, ChevronLeft, ChevronRight, Clock, Clock3, LayoutGrid, List, Lock, Minus, Pencil, Plus, Reply, Send, Undo2, X, Zap } from 'lucide-react';
 import type { DeskBooking, DeskInfo, DeskSlot } from '../../smartResults';
 import { ModernAvatar } from '../ModernAvatar';
+import { thisComputer } from '../../placeChip';
 import { pocketApi } from '../../pocketApi';
 import { parseSpacePath, spacePath } from '../../spaces';
 import { GuestCreature } from './PocketSanta';
 import { HALF, PRIMARY } from './pocketParts';
-import { AllowCard, DESK_FAILED, DESK_SORRY, deskAnswers, deskKey, isAnswered, shortWhen, useDeskAnswers, validDesk, type DeskItem } from './PocketDesk';
+import { AllowCard, DESK_FAILED, DESK_SORRY, DESK_YES, deskAnswers, deskKey, isAnswered, shortWhen, useDeskAnswers, validDesk, type DeskItem } from './PocketDesk';
 import {
   addDays,
   applyFill,
@@ -110,7 +111,8 @@ export function openInbox() {
 // ---------------------------------------------------------------------------------------------------
 // Words
 
-export const bookingKeepLine = 'Chats stay on this Mac. A guest’s messages are deleted 7 days after their last one, or the day after their booking if that’s later.';
+export const bookingKeepLine = (): string =>
+  `Chats stay on ${thisComputer()}. A guest’s messages are deleted 7 days after their last one, or the day after their booking if that’s later.`;
 export const bookingNeverLine = (bot: string) => `${bot} never books anyone. It holds the time a guest picks; only your Yes books it. No payments here.`;
 export const bookingFootLine = (bot: string, cap: number) =>
   `${bot} writes one reply per guest message (a model call), up to ${new Intl.NumberFormat('en').format(cap)} a day. Picking a time, your Yes and the guest page use none.`;
@@ -631,7 +633,7 @@ function failText(e: { code: string | null; text: string } | null | undefined, n
       return 'That time has passed.';
     case 'unknown_action':
     case 'bad_action':
-      return `Booking for a guest isn’t on this Mac yet. Add the time in Edit times, then tell ${name}.`;
+      return `Booking for a guest isn’t on ${thisComputer()} yet. Add the time in Edit times, then tell ${name}.`;
     case 'no_request':
     case 'not_requested':
       return `${name} already cancelled this request.`;
@@ -826,7 +828,9 @@ export const OddAllow: React.FC<{
   actions?: readonly string[] | null;
   /** The guest already holds a confirmed time: no "Book a time" for them. */
   booked?: boolean;
-}> = ({ code, guest, name, reason, quote, bot, host, askedAt, askStart, slots, actions = null, booked = false }) => {
+  /** A plain yes/no request (`ask`/`need` "request"): a one-tap Yes, as on a Guide desk. Never with a named time. */
+  yes?: boolean;
+}> = ({ code, guest, name, reason, quote, bot, host, askedAt, askStart, slots, actions = null, booked = false, yes = false }) => {
   useDeskAnswers();
   const k = deskKey(code, guest);
   const a = deskAnswers.get(k);
@@ -884,7 +888,7 @@ export const OddAllow: React.FC<{
         {head}
       </h4>
       {quote ? <Quote name={name} quote={quote} /> : null}
-      {a?.phase === 'failed' && <Failed text={missing ? `Booking for a guest isn’t on this Mac yet. Write ${name} a reply instead.` : failText(a.error, name)} />}
+      {a?.phase === 'failed' && <Failed text={missing ? `Booking for a guest isn’t on ${thisComputer()} yet. Write ${name} a reply instead.` : failText(a.error, name)} />}
       {writing ? (
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
           <label className="sr-only" htmlFor={`odd-${k}`}>
@@ -914,6 +918,12 @@ export const OddAllow: React.FC<{
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center" data-allow-actions>
+          {yes && !askStart && (
+            <button type="button" onClick={() => deskAnswers.hold(code, guest, DESK_YES)} className={OK_BTN} data-action="yes">
+              <Check size={14} aria-hidden="true" />
+              Yes, that&rsquo;s fine
+            </button>
+          )}
           {canBook && (
             <button type="button" onClick={() => setPicking(true)} className={OK_BTN} data-action="book-for">
               <CalendarClock size={14} aria-hidden="true" />
@@ -1220,6 +1230,7 @@ export const BookingNeedsRow: React.FC<{ item: DeskItem }> = ({ item }) => {
             slots={null}
             actions={item.actions ?? null}
             booked={!!item.booked}
+            yes={item.need === 'request'}
           />
         )}
       </div>

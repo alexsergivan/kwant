@@ -1,0 +1,1054 @@
+//! The prep runner (spec §4, slice S7): it prepares a Moment, and after the person's yes it does
+//! the after-yes steps, writes a receipt for each, and undoes them on request.
+//!
+//! - **Prepare** (`preparing`): every `auto` step runs here in the server, with no bot turn per
+//!   step. `facts.*` read the Moment's sourced facts, `data.*` ask [`LifeData`] (S8), `gen.*` and
+//!   `draft.text` make one no-tools call through [`LifeReader`] (S5). `ask` steps are prepared as
+//!   far as they can be without touching anything (the draft text, a line saying what the yes will
+//!   do). A step is `ready` only when its typed check passes; otherwise it is `failed` and its card
+//!   line says what kwant couldn't do. It never shows a guess.
+//! - **After the yes** (`accepted → doing → done`): the `ask` steps the person kept run in order.
+//!   Before each one the runner re-reads the Moment, and stops if the yes no longer stands (a fact
+//!   changed and cleared it). SQLite refuses an `ask` step reaching `doing`/`done` without the yes
+//!   as well (S1's triggers), so this check is the second guard, not the only one.
+//! - **Receipts and Undo**: each after-yes effect writes one `life_receipts` row. Undo reverses
+//!   one; Undo all reverses every undoable one, newest first.
+//!
+//! `bot.task` has no hook here: the v1 playbook checker refuses it (Lin review R5b.2).
+//! Nothing calls the runner yet: the life loop (S10) and the accept route (S9) will, and only for
+//! spaces with Life on.
+
+use super::deps::{Ask, DataAnswer, DataAsk, Deps, GenItem, GenShape, ReadError, ReadOutput, ReadRequest, Started};
+use super::event_ics::{self, IcsEvent};
+use super::moments::{Event, State};
+use super::playbook::{self, Cond, Kind, Mode, Op, Playbook, Step, Verb};
+use crate::db::life::{LifeFact, LifeMoment};
+use crate::db::life_runner::LifeStep;
+use crate::db::spaces::SpaceId;
+use crate::db::{Database, DbError};
+use chrono::{DateTime, Datelike, Duration, Months, NaiveDate, NaiveTime, Utc, Weekday};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
+/// Every failed step's card line starts with this (spec §1.3: "I couldn't …", never a guess).
+pub const COULDNT: &str = "I couldn't";
+/// §7: the card's words when the space turned map and weather lookups off.
+pub const GEO_OFF: &str = "Maps lookups are off";
+/// §4: at most this many Life model calls in flight, server-wide.
+pub const MODEL_CALLS: usize = 2;
+/// A step result bigger than this is refused (a provider answer the card can't use).
+pub const RESULT_MAX: usize = 16 * 1024;
+/// Items a `gen.list` keeps.
+pub const LIST_MAX: usize = 20;
+const ITEM_MAX: usize = 200;
+const TEXT_MAX: usize = 2_000;
+/// Minutes before an appointment the drive aims to arrive, when the playbook doesn't say.
+pub const ARRIVE_BUFFER_MIN: u32 = 10;
+/// S5's Unavailable ladder (Lin's contract: the runner owns it): 1 min, then 10 min, then hourly.
+pub const UNAVAILABLE_LADDER_MIN: [i64; 3] = [1, 10, 60];
+/// Who gave the yes, as S1 stores it. Kept off any `accepted_by` line: S1's source test allows
+/// exactly one line in `src/` that writes the person's yes, `life_accept`.
+const PERSON: &str = "person";
+/// The words the receipt of a downloaded calendar file carries (missions' wording).
+pub const NOT_UNDONE: &str = crate::server::missions::checkpoints::NOT_UNDONE;
+
+#[derive(Debug)]
+pub enum RunError {
+    Db(DbError),
+}
+
+impl From<DbError> for RunError {
+    fn from(e: DbError) -> Self {
+        RunError::Db(e)
+    }
+}
+
+impl From<sqlx::Error> for RunError {
+    fn from(e: sqlx::Error) -> Self {
+        RunError::Db(DbError::from(e))
+    }
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Db(e) => write!(f, "kwant Life runner: {e}"),
+        }
+    }
+}
+
+/// What [`prepare`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prepared {
+    /// The playbook's lead time isn't reached yet.
+    NotDue,
+    /// The playbook needs these facts before it starts (`notice.requires`).
+    NeedsFacts(Vec<String>),
+    /// The Moment isn't being prepared (snoozed, accepted, gone, …).
+    NotPreparing(State),
+    /// No valid playbook for the Moment's kind.
+    NoPlaybook,
+    /// Another pass holds this Moment.
+    Busy,
+    Missing,
+    /// Every step settled; the Moment is `ready`.
+    Ready { ready: usize, failed: usize },
+}
+
+/// What [`after_yes`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterYes {
+    /// No yes to act on: nothing ran.
+    NotAccepted(State),
+    Busy,
+    Missing,
+    /// The yes stopped standing part way (a fact changed): nothing more ran.
+    Stopped,
+    Done { done: usize, failed: usize },
+}
+
+/// What one Undo did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undo {
+    Undone,
+    AlreadyUndone,
+    /// kwant can't reverse it; the sentence says why.
+    NotUndoable(String),
+    /// A newer change touched the same thing (409).
+    Newer,
+    /// The reversal itself failed; nothing was marked undone.
+    Failed(String),
+    Missing,
+}
+
+/// One pass per Moment at a time (§4, the missions runner's lease, in memory: one server).
+struct Lease(String);
+
+impl Lease {
+    fn take(space: &SpaceId, id: &str) -> Option<Lease> {
+        let key = format!("{}/{id}", space.as_str());
+        let mut held = leases().lock().unwrap_or_else(|p| p.into_inner());
+        // Built only when taken: a Lease that drops removes the key, so a refused one must not exist
+        if held.insert(key.clone()) {
+            Some(Lease(key))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        leases().lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+    }
+}
+
+fn leases() -> &'static Mutex<HashSet<String>> {
+    static L: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+fn model_gate() -> &'static tokio::sync::Semaphore {
+    static G: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    G.get_or_init(|| tokio::sync::Semaphore::new(MODEL_CALLS))
+}
+
+/// The checked playbook for a Moment (the built-in of its kind).
+pub fn playbook_for(m: &LifeMoment) -> Option<&'static Playbook> {
+    playbook::builtin(Kind::parse(&m.playbook).or_else(|| Kind::parse(&m.kind))?)
+}
+
+fn clip(s: &str, max: usize) -> String {
+    crate::mail::safety::clean_text(s).trim().chars().take(max).collect()
+}
+
+/// A date at the start of a fact value ("2027-08-01", "2027-08-01T09:00:00Z").
+fn fact_date(v: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(v.get(..10)?, "%Y-%m-%d").ok()
+}
+
+fn fact_instant(v: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(v.trim()).ok().map(|d| d.with_timezone(&Utc))
+}
+
+/// What a step can see: the Moment, its sourced facts, and the results of earlier steps.
+struct Ctx<'a> {
+    m: &'a LifeMoment,
+    facts: Vec<LifeFact>,
+    results: HashMap<String, Value>,
+    now: DateTime<Utc>,
+    /// Who started this pass, for the reader's daily budget (S5 `Started`).
+    started: Started,
+}
+
+impl Ctx<'_> {
+    /// A fact's value for computing with: the Moment's own dates, or a sourced fact nobody
+    /// disputes. An uncertain fact is shown on the card but never used to work something out.
+    fn fact(&self, key: &str) -> Option<String> {
+        let m = self.m;
+        let stored = || self.facts.iter().find(|f| f.key == key && (!f.uncertain || f.confirmed)).map(|f| f.value.clone());
+        match key {
+            "start" => Some(m.starts_at.to_rfc3339()),
+            "end" => m.ends_at.map(|e| e.to_rfc3339()),
+            "dates" => Some(match m.ends_at {
+                Some(e) if e.date_naive() != m.starts_at.date_naive() => format!("{} – {}", m.starts_at.date_naive(), e.date_naive()),
+                _ => m.starts_at.date_naive().to_string(),
+            }),
+            "nights" => m.ends_at.map(|e| (e.date_naive() - m.starts_at.date_naive()).num_days().max(0).to_string()),
+            "people_count" => stored().or_else(|| {
+                self.facts
+                    .iter()
+                    .find(|f| f.key == "people" && !f.uncertain)
+                    .map(|f| f.value.split(',').filter(|p| !p.trim().is_empty()).count().to_string())
+            }),
+            _ => stored(),
+        }
+    }
+
+    /// The sourced facts a `uses` entry names (`flight.*` takes the whole group).
+    fn matching(&self, pattern: &str) -> Vec<&LifeFact> {
+        match pattern.strip_suffix('*') {
+            Some(prefix) => self.facts.iter().filter(|f| f.key.starts_with(prefix)).collect(),
+            None => self.facts.iter().filter(|f| f.key == pattern).collect(),
+        }
+    }
+
+    /// Whole days until the Moment starts (rounded up), never below 0.
+    fn days_before(&self) -> i64 {
+        let secs = (self.m.starts_at - self.now).num_seconds().max(0);
+        (secs + 86_399) / 86_400
+    }
+
+    /// The person's own words a generated item may quote: every fact's source text.
+    fn source_text(&self) -> String {
+        self.facts.iter().map(|f| format!("{}\n{}", f.quote, f.value)).collect::<Vec<_>>().join("\n")
+    }
+
+    fn local_date(&self, at: DateTime<Utc>) -> NaiveDate {
+        crate::routines::local_date(&self.m.tz, at).ok().flatten().unwrap_or(at.date_naive())
+    }
+}
+
+/// `when` and `if` (§3.3 rule 8). A step that isn't due has no row.
+fn due(step: &Step, ctx: &Ctx) -> bool {
+    if let Some(w) = step.when {
+        if ctx.days_before() > i64::from(w.days_before_lte) {
+            return false;
+        }
+    }
+    match &step.cond {
+        None => true,
+        Some(Cond::Exists { fact }) => ctx.fact(fact).is_some_and(|v| !v.trim().is_empty()),
+        Some(Cond::Compare { fact, op, n }) => match ctx.fact(fact).and_then(|v| v.trim().parse::<u32>().ok()) {
+            Some(v) => match op {
+                Op::Ge => v >= *n,
+                Op::Le => v <= *n,
+                Op::Eq => v == *n,
+            },
+            None => false,
+        },
+        Some(Cond::Flagged { step }) => ctx.results.get(step).and_then(|r| r.get("flagged")).and_then(Value::as_bool) == Some(true),
+    }
+}
+
+/// One step's outcome: `ready` with a result, or `failed` with the card's "I couldn't" line.
+#[derive(Debug, Clone, PartialEq)]
+struct Outcome {
+    ok: bool,
+    result: Option<Value>,
+    error: Option<String>,
+    /// Model steps only: what a failure means for the next pass.
+    retry: Retry,
+}
+
+/// When a failed `gen.*` step may call the reader again (at the same Moment version).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    /// Not a model step, or it worked: no retry row.
+    Clear,
+    /// Not again until a fact changes (a checked answer failed, too long, no reader, spend stop).
+    Never,
+    /// The reader said when.
+    At(DateTime<Utc>),
+    /// The reader was unreachable: the runner's 1 min, 10 min, 1 h ladder.
+    Ladder,
+}
+
+impl Outcome {
+    fn ready(result: Value) -> Self {
+        Outcome { ok: true, result: Some(result), error: None, retry: Retry::Clear }
+    }
+    fn couldnt(what: impl std::fmt::Display) -> Self {
+        Outcome { ok: false, result: None, error: Some(format!("{COULDNT} {what}")), retry: Retry::Clear }
+    }
+    fn retry(mut self, retry: Retry) -> Self {
+        self.retry = retry;
+        self
+    }
+}
+
+/// The ladder step after `attempts` unreachable calls in a row (1-based), capped at an hour.
+pub fn unavailable_wait(attempts: i64) -> Duration {
+    let i = usize::try_from(attempts.max(1) - 1).unwrap_or(usize::MAX).min(UNAVAILABLE_LADDER_MIN.len() - 1);
+    Duration::minutes(UNAVAILABLE_LADDER_MIN[i])
+}
+
+fn is_gen(verb: &Verb) -> bool {
+    matches!(verb, Verb::GenList { .. } | Verb::GenNote { .. } | Verb::DraftText { .. })
+}
+
+fn thing(verb: &Verb) -> &'static str {
+    match verb {
+        Verb::GenList { .. } => "make the list",
+        Verb::GenNote { .. } => "write the note",
+        _ => "write the draft",
+    }
+}
+
+/// §4 data check: a non-empty answer, not older than its TTL.
+fn check_data(ask: &DataAsk, a: &DataAnswer, now: DateTime<Utc>) -> Result<(), String> {
+    let empty = match &a.value {
+        Value::Null => true,
+        Value::Object(o) => o.is_empty(),
+        Value::Array(v) => v.is_empty(),
+        Value::String(s) => s.trim().is_empty(),
+        _ => false,
+    };
+    if empty {
+        return Err(format!("get {}: the service gave no answer.", ask.what()));
+    }
+    if a.ttl_secs <= 0 || a.fetched_at + Duration::seconds(a.ttl_secs) < now || a.fetched_at > now + Duration::minutes(5) {
+        return Err(format!("get {}: the answer I have is out of date.", ask.what()));
+    }
+    Ok(())
+}
+
+async fn run_data(deps: &Deps, space: &SpaceId, ask: DataAsk, geo_on: bool, now: DateTime<Utc>, extra: Value) -> Outcome {
+    if !geo_on {
+        return Outcome::couldnt(format!("get {}: {GEO_OFF}.", ask.what()));
+    }
+    let answer = match deps.data.fetch(space, &ask).await {
+        Ok(a) => a,
+        Err(e) => return Outcome::couldnt(format!("get {}: {}.", ask.what(), clip(&e, 160).trim_end_matches('.'))),
+    };
+    if let Err(e) = check_data(&ask, &answer, now) {
+        return Outcome::couldnt(e);
+    }
+    let mut result = json!({"type": "data", "value": answer.value, "fetched_at": answer.fetched_at});
+    if let Some(credit) = answer.credit.as_deref().map(|c| clip(c, 120)).filter(|c| !c.is_empty()) {
+        result["note"] = json!(credit);
+    }
+    if let (Value::Object(r), Value::Object(x)) = (&mut result, extra) {
+        r.extend(x);
+    }
+    Outcome::ready(result)
+}
+
+fn shape_of(verb: &Verb) -> GenShape {
+    match verb {
+        Verb::GenList { .. } => GenShape::List,
+        Verb::GenNote { .. } => GenShape::Note,
+        _ => GenShape::Draft,
+    }
+}
+
+/// §3.2/§4 gen check, again here: the reader's own check is never proof. A list item that
+/// claims a fact quotes the person's own words word for word, or it is dropped; ideas are kept
+/// and marked, and never become facts. A note or draft is exactly one idea item, or it fails.
+fn check_gen(shape: GenShape, items: &[GenItem], source: &str) -> Result<Value, String> {
+    if shape == GenShape::List {
+        let mut kept = Vec::new();
+        for item in items.iter().take(LIST_MAX * 2) {
+            let text = clip(&item.text, ITEM_MAX);
+            if text.is_empty() {
+                continue;
+            }
+            let quote = item.quote.as_deref().map(|q| clip(q, 500)).filter(|q| !q.is_empty());
+            match (&quote, item.idea) {
+                (Some(q), _) if crate::zombie::quote_in(source, q) => kept.push(json!({"text": text, "quote": q, "idea": item.idea})),
+                (None, true) => kept.push(json!({"text": text, "idea": true})),
+                // A fact with no quote, or a quote that isn't in what the person said: dropped
+                _ => {}
+            }
+            if kept.len() == LIST_MAX {
+                break;
+            }
+        }
+        if kept.is_empty() {
+            return Err("nothing it wrote could be checked against what you told kwant.".into());
+        }
+        return Ok(json!({"type": "steps", "items": kept}));
+    }
+    let [only] = items else {
+        return Err(format!("it gave {} answers instead of one.", items.len()));
+    };
+    if !only.idea {
+        return Err("the answer wasn't marked as kwant's suggestion.".into());
+    }
+    let text = clip(&only.text, TEXT_MAX);
+    match (shape, text.is_empty()) {
+        (_, true) => Err("the answer was empty.".into()),
+        (GenShape::Draft, false) => Ok(json!({"type": "draft", "text": text, "sent": false, "idea": true})),
+        (_, false) => Ok(json!({"type": "note", "text": text, "idea": true})),
+    }
+}
+
+/// What a reader error means for the next pass (Lin's contract: `retry_at` None = no retry).
+fn retry_for(e: &ReadError, now: DateTime<Utc>) -> Retry {
+    match (e, e.retry_at(now)) {
+        (ReadError::Unavailable, _) => Retry::Ladder,
+        (_, Some(at)) => Retry::At(at),
+        (_, None) => Retry::Never,
+    }
+}
+
+/// The card's line for a reader error: the reader's own sentence, always "I couldn't …".
+fn reader_line(e: &ReadError) -> String {
+    let line = clip(&e.line(), 200);
+    match line.strip_prefix(COULDNT) {
+        Some(rest) if !rest.trim().is_empty() => rest.trim_start().to_string(),
+        _ => format!("write this: {}", line.trim_end_matches('.')),
+    }
+}
+
+async fn run_gen(deps: &Deps, space: &SpaceId, step: &Step, template: &str, ctx: &Ctx<'_>) -> Outcome {
+    let facts: BTreeMap<String, String> = step
+        .uses
+        .iter()
+        .flat_map(|u| match u.strip_suffix('*') {
+            Some(_) => ctx.matching(u).into_iter().filter(|f| !f.uncertain || f.confirmed).map(|f| (f.key.clone(), f.value.clone())).collect::<Vec<_>>(),
+            // A fact, or an earlier step's checked result (`packing` uses `weather`)
+            None => ctx
+                .fact(u)
+                .or_else(|| ctx.results.get(u).filter(|r| !r.is_null()).map(|r| clip(&r.to_string(), 1_000)))
+                .map(|v| vec![(u.clone(), v)])
+                .unwrap_or_default(),
+        })
+        .collect();
+    let shape = shape_of(&step.verb);
+    let req = ReadRequest {
+        space_id: space.as_str().to_string(),
+        started: ctx.started,
+        ask: Ask::Gen { shape, template: template.to_string() },
+        text: ctx.source_text(),
+        facts,
+    };
+    let answer = {
+        let _permit = model_gate().acquire().await;
+        deps.reader.read(&req).await
+    };
+    match answer {
+        Ok(ReadOutput::Items(items)) => match check_gen(shape, &items, &req.text) {
+            Ok(result) => Outcome::ready(result),
+            Err(why) => Outcome::couldnt(format!("{}: {why}", thing(&step.verb))).retry(Retry::Never),
+        },
+        Ok(ReadOutput::Signals(_)) => Outcome::couldnt(format!("{}: the answer was the wrong kind.", thing(&step.verb))).retry(Retry::Never),
+        Err(e) => Outcome::couldnt(reader_line(&e)).retry(retry_for(&e, ctx.now)),
+    }
+}
+
+/// The five working days (Mon–Fri) before `day`.
+fn working_days_before(day: NaiveDate, n: u32) -> NaiveDate {
+    let mut d = day;
+    let mut left = n;
+    while left > 0 {
+        d -= Duration::days(1);
+        if !matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+            left -= 1;
+        }
+    }
+    d
+}
+
+async fn run_check(db: &Database, space: &SpaceId, fact: &str, rule: &str, ctx: &Ctx<'_>) -> Result<Outcome, RunError> {
+    let m = ctx.m;
+    Ok(match rule {
+        "valid_6_months_after_end" => {
+            let Some(valid) = ctx.fact(fact).as_deref().and_then(fact_date) else {
+                return Ok(Outcome::couldnt("check your passport: kwant doesn't know when it runs out."));
+            };
+            let back = ctx.local_date(m.ends_at.unwrap_or(m.starts_at));
+            let need = back.checked_add_months(Months::new(6)).unwrap_or(back);
+            let ok = valid >= need;
+            let text = if ok {
+                format!("Valid until {valid}, more than 6 months after you're back.")
+            } else {
+                format!("Runs out on {valid}. Many countries want 6 months left after you're back.")
+            };
+            Outcome::ready(json!({"type": "check", "ok": ok, "flagged": !ok, "text": text}))
+        }
+        "five_working_days_before" => {
+            let day = ctx.local_date(m.starts_at);
+            let by = working_days_before(day, 5);
+            let late = by < ctx.local_date(ctx.now);
+            let text = if late { format!("Order-by day {by} has passed.") } else { format!("Order by {by}.") };
+            Outcome::ready(json!({"type": "check", "ok": !late, "flagged": late, "date": by.to_string(), "text": text}))
+        }
+        "no_overlap" => {
+            let end = m.ends_at.filter(|e| *e > m.starts_at).unwrap_or(m.starts_at + Duration::hours(1));
+            let clashes = db.life_overlapping(space, &m.id, m.starts_at, end).await?;
+            let text = match clashes.first() {
+                Some((title, _)) => format!("Clashes with {}.", clip(title, 120)),
+                None => "Nothing else at that time.".to_string(),
+            };
+            Outcome::ready(json!({"type": "check", "ok": clashes.is_empty(), "flagged": !clashes.is_empty(), "text": text}))
+        }
+        _ => Outcome::couldnt(format!("check this: \"{rule}\" isn't a check kwant knows.")),
+    })
+}
+
+fn maps_links(place: &str, travel: &str) -> Value {
+    let q: String = url::form_urlencoded::byte_serialize(place.as_bytes()).collect();
+    let (g, a) = if travel == "walking" { ("walking", "w") } else { ("driving", "d") };
+    json!({
+        "type": "go",
+        "google": format!("https://www.google.com/maps/dir/?api=1&destination={q}&travelmode={g}"),
+        "apple": format!("https://maps.apple.com/?daddr={q}&dirflg={a}"),
+    })
+}
+
+async fn run_auto(db: &Database, deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>, geo_on: bool) -> Result<Outcome, RunError> {
+    let m = ctx.m;
+    let now = ctx.now;
+    Ok(match &step.verb {
+        Verb::FactsShow => {
+            let items: Vec<Value> = step
+                .uses
+                .iter()
+                .flat_map(|u| ctx.matching(u))
+                .map(|f| json!({"key": f.key, "value": clip(&f.value, ITEM_MAX), "signal_id": f.signal_id, "uncertain": f.uncertain && !f.confirmed}))
+                .collect();
+            if items.is_empty() {
+                Outcome::couldnt(format!("find the {} in what kwant read.", step.key.replace('_', " ")))
+            } else {
+                Outcome::ready(json!({"type": "facts", "items": items}))
+            }
+        }
+        Verb::FactsCheck { fact, rule } => run_check(db, space, fact, rule, ctx).await?,
+        Verb::DataWeather => {
+            let place = step.uses.iter().find_map(|u| ctx.fact(u));
+            match place {
+                Some(place) => run_data(deps, space, DataAsk::Weather { place, at: m.starts_at }, geo_on, now, json!({})).await,
+                None => Outcome::couldnt("get the weather: kwant doesn't know the place yet."),
+            }
+        }
+        Verb::DataRoute { to, arrive_before_min } => {
+            let Some(place) = ctx.fact(to) else {
+                return Ok(Outcome::couldnt("work out the drive time: kwant doesn't know the address yet."));
+            };
+            let leg = to.rsplit_once('.').map(|(group, _)| group).unwrap_or("");
+            let departs = ctx.fact(&format!("{leg}.departure")).as_deref().and_then(fact_instant).unwrap_or(m.starts_at);
+            let arrive_by = departs - Duration::minutes(i64::from(arrive_before_min.unwrap_or(ARRIVE_BUFFER_MIN)));
+            let ask = DataAsk::Route { to: place, arrive_by, travel: "driving".into() };
+            let mut out = run_data(deps, space, ask, geo_on, now, json!({"arrive_by": arrive_by})).await;
+            if let Some(r) = out.result.as_mut() {
+                if let Some(min) = r.get("value").and_then(|v| v.get("minutes")).and_then(Value::as_f64).filter(|n| *n >= 0.0) {
+                    r["leave_at"] = json!(arrive_by - Duration::minutes(min.ceil() as i64));
+                }
+            }
+            out
+        }
+        Verb::DataNearby { what, near } => {
+            let near_key = near.as_deref().unwrap_or("place.address");
+            match ctx.fact(near_key) {
+                Some(near) => run_data(deps, space, DataAsk::Nearby { what: what.clone(), near }, geo_on, now, json!({})).await,
+                None => Outcome::couldnt(format!("look for {}: kwant doesn't know the address yet.", DataAsk::Nearby { what: what.clone(), near: String::new() }.what())),
+            }
+        }
+        Verb::MapsLink { to, travel } => match ctx.fact(to) {
+            Some(place) => Outcome::ready(maps_links(&place, travel)),
+            None => Outcome::couldnt("make the map link: kwant doesn't know the address yet."),
+        },
+        Verb::GenList { template } | Verb::GenNote { template } | Verb::DraftText { template } => run_gen(deps, space, step, template, ctx).await,
+        // The checker makes these ask; never run outward work while preparing
+        Verb::CalendarAdd | Verb::ReminderArm { .. } | Verb::PocketCreate { .. } => {
+            Outcome::couldnt(format!("prepare \"{}\": it reaches outside kwant, so it waits for your yes.", step.key))
+        }
+    })
+}
+
+/// An `ask` step before the yes: prepared as far as it goes without touching anything.
+async fn preview_ask(deps: &Deps, space: &SpaceId, step: &Step, ctx: &Ctx<'_>) -> Outcome {
+    match &step.verb {
+        Verb::DraftText { template } => run_gen(deps, space, step, template, ctx).await,
+        Verb::CalendarAdd => Outcome::ready(json!({"type": "after_yes", "text": format!("Adds \"{}\" to your calendar.", clip(&ctx.m.title, 120))})),
+        Verb::ReminderArm { at } => Outcome::ready(json!({"type": "after_yes", "text": format!("Reminds you: {}.", at.join(", ").replace('_', " "))})),
+        Verb::PocketCreate { kit } => Outcome::ready(json!({"type": "after_yes", "text": format!("Makes a {kit} link for you to share yourself.")})),
+        _ => Outcome::couldnt(format!("prepare \"{}\".", step.key)),
+    }
+}
+
+fn mode_str(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Auto => "auto",
+        Mode::Ask => "ask",
+    }
+}
+
+fn result_text(out: &Outcome) -> (Option<String>, Option<String>, bool) {
+    match out.result.as_ref().map(Value::to_string) {
+        Some(r) if r.len() > RESULT_MAX => (None, Some(format!("{COULDNT} use the answer: it was too long.")), false),
+        r => (r, out.error.clone(), out.ok),
+    }
+}
+
+/// A failed model step that a background pass doesn't call the reader for again yet, at this
+/// Moment version. A pass the person started (Change) always tries once more: their action is
+/// the cap there, and the reader's daily limit and light mode are for background reads only.
+async fn waiting_to_retry(
+    db: &Database,
+    space: &SpaceId,
+    m: &LifeMoment,
+    step: &Step,
+    row: Option<&LifeStep>,
+    now: DateTime<Utc>,
+    started: Started,
+) -> Result<bool, RunError> {
+    if started == Started::Person || !is_gen(&step.verb) || row.is_none_or(|r| r.state != "failed") {
+        return Ok(false);
+    }
+    Ok(match db.life_step_retry(space, &m.id, &step.key).await? {
+        Some((version, _, retry_at)) if version == m.version => retry_at.is_none_or(|at| at > now),
+        _ => false,
+    })
+}
+
+async fn note_retry(db: &Database, space: &SpaceId, m: &LifeMoment, step: &Step, retry: Retry, now: DateTime<Utc>) -> Result<(), RunError> {
+    let (attempts, at) = match retry {
+        Retry::Clear => return Ok(db.life_step_retry_clear(space, &m.id, &step.key).await?),
+        Retry::Never => (1, None),
+        Retry::At(at) => (1, Some(at)),
+        Retry::Ladder => {
+            let before = match db.life_step_retry(space, &m.id, &step.key).await? {
+                Some((version, attempts, _)) if version == m.version => attempts,
+                _ => 0,
+            };
+            (before + 1, Some(now + unavailable_wait(before + 1)))
+        }
+    };
+    db.life_step_retry_set(space, &m.id, &step.key, m.version, attempts, at, now).await?;
+    Ok(())
+}
+
+async fn run_steps(
+    db: &Database,
+    deps: &Deps,
+    space: &SpaceId,
+    m: &LifeMoment,
+    p: &Playbook,
+    now: DateTime<Utc>,
+    started: Started,
+) -> Result<(usize, usize), RunError> {
+    let rows: HashMap<String, LifeStep> = db.life_steps(space, &m.id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
+    let geo_on = db.life_geo_on(space).await?;
+    let mut ctx = Ctx { m, facts: db.life_facts(space, &m.id).await?, results: HashMap::new(), now, started };
+    let (mut ready, mut failed) = (0, 0);
+    for step in &p.steps {
+        if let Some(row) = rows.get(&step.key) {
+            if matches!(row.state.as_str(), "left_out" | "doing" | "done" | "undone") {
+                continue;
+            }
+        }
+        if !due(step, &ctx) {
+            db.life_step_drop(space, &m.id, &step.key).await?;
+            continue;
+        }
+        if waiting_to_retry(db, space, m, step, rows.get(&step.key), now, started).await? {
+            // Its "I couldn't" line stays on the card; no model call until the retry time
+            ctx.results.insert(step.key.clone(), Value::Null);
+            failed += 1;
+            continue;
+        }
+        let mode = mode_str(step.mode);
+        if !db.life_step_put(space, &m.id, &step.key, mode, "running", None, None, now).await? {
+            continue; // left out meanwhile
+        }
+        let out = match step.mode {
+            Mode::Auto => run_auto(db, deps, space, step, &ctx, geo_on).await?,
+            Mode::Ask => preview_ask(deps, space, step, &ctx).await,
+        };
+        let (result, error, ok) = result_text(&out);
+        if is_gen(&step.verb) {
+            note_retry(db, space, m, step, if ok { Retry::Clear } else { out.retry }, now).await?;
+        }
+        ctx.results.insert(step.key.clone(), out.result.clone().unwrap_or(Value::Null));
+        let state = if ok { "ready" } else { "failed" };
+        db.life_step_put(space, &m.id, &step.key, mode, state, result.as_deref(), error.as_deref(), now).await?;
+        if ok {
+            ready += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    Ok((ready, failed))
+}
+
+/// Prepares a Moment: `noticed` past its lead time starts preparing, then every step runs and
+/// the Moment becomes `ready`. Safe to call on any Moment; it does nothing when there is nothing
+/// to prepare. The scheduled pass: model calls count as background reads.
+pub async fn prepare(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Prepared, RunError> {
+    prepare_started(db, deps, space, id, now, Started::Background).await
+}
+
+/// When a background pass should next try a failed model step again (the life loop applies
+/// `Change` and calls [`prepare`] then). `None`: nothing waits for a retry.
+pub async fn next_retry(db: &Database, space: &SpaceId, id: &str) -> Result<Option<DateTime<Utc>>, RunError> {
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(None) };
+    Ok(db.life_step_retry_next(space, id, m.version).await?)
+}
+
+/// [`prepare`], started by the person (Tell, Change): model calls are `Started::Person`.
+pub async fn prepare_started(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>, started: Started) -> Result<Prepared, RunError> {
+    let Some(_lease) = Lease::take(space, id) else { return Ok(Prepared::Busy) };
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(Prepared::Missing) };
+    let Some(p) = playbook_for(&m) else { return Ok(Prepared::NoPlaybook) };
+    let Some(mut state) = m.state() else { return Ok(Prepared::Missing) };
+    if state == State::Noticed {
+        if now < m.starts_at - Duration::days(i64::from(p.notice.lead_days)) {
+            return Ok(Prepared::NotDue);
+        }
+        let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
+        let missing: Vec<String> = p.notice.requires.iter().filter(|k| ctx.fact(k).is_none()).cloned().collect();
+        if !missing.is_empty() {
+            return Ok(Prepared::NeedsFacts(missing));
+        }
+        state = match db.life_apply(space, id, Event::LeadReached).await? {
+            Ok(s) => s,
+            Err(_) => return Ok(Prepared::NotPreparing(state)),
+        };
+    }
+    if state != State::Preparing {
+        return Ok(Prepared::NotPreparing(state));
+    }
+    // A fact that changes mid-pass means one more pass, so the card never settles on old facts
+    for _ in 0..2 {
+        let Some(m) = db.life_moment(space, id).await? else { return Ok(Prepared::Missing) };
+        match m.state() {
+            Some(State::Preparing) => {}
+            Some(s) => return Ok(Prepared::NotPreparing(s)),
+            None => return Ok(Prepared::Missing),
+        }
+        let (ready, failed) = run_steps(db, deps, space, &m, p, now, started).await?;
+        let after = db.life_moment(space, id).await?.map(|a| a.version);
+        if after != Some(m.version) {
+            continue;
+        }
+        return Ok(match db.life_apply(space, id, Event::StepsSettled).await? {
+            Ok(_) => Prepared::Ready { ready, failed },
+            Err(_) => Prepared::NotPreparing(db.life_moment(space, id).await?.and_then(|m| m.state()).unwrap_or(State::Gone)),
+        });
+    }
+    Ok(Prepared::Busy)
+}
+
+/// The yes still stands for the version it was given at.
+fn yes_stands(m: &LifeMoment, version: i64) -> bool {
+    matches!(m.state(), Some(State::Accepted | State::Doing)) && m.accepted_by.as_deref() == Some(PERSON) && m.version == version
+}
+
+/// When a reminder fires, by its `at` key: a step's `leave_at`/`date`, check-in opening, or a fact.
+fn reminder_time(at: &str, ctx: &Ctx<'_>, rows: &HashMap<String, LifeStep>) -> Option<DateTime<Utc>> {
+    let result = rows.get(at).and_then(|r| r.result.as_deref()).and_then(|r| serde_json::from_str::<Value>(r).ok());
+    if let Some(r) = &result {
+        if let Some(t) = r.get("leave_at").and_then(Value::as_str).and_then(fact_instant) {
+            return Some(t);
+        }
+        if let Some(day) = r.get("date").and_then(Value::as_str).and_then(fact_date) {
+            let nine = NaiveTime::from_hms_opt(9, 0, 0)?;
+            return crate::routines::local_instant(&ctx.m.tz, day, nine).ok().flatten().or_else(|| Some(day.and_time(nine).and_utc()));
+        }
+    }
+    if at == "checkin_opens" {
+        if let Some(t) = ctx.fact("checkin_opens").or_else(|| ctx.fact("flight.out.checkin_opens")).as_deref().and_then(fact_instant) {
+            return Some(t);
+        }
+        let departs = ctx.fact("flight.out.departure").as_deref().and_then(fact_instant).unwrap_or(ctx.m.starts_at);
+        return Some(departs - Duration::hours(24));
+    }
+    ctx.fact(at).as_deref().and_then(fact_instant)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_outward(
+    db: &Database,
+    deps: &Deps,
+    space: &SpaceId,
+    m: &LifeMoment,
+    step: &Step,
+    row: &LifeStep,
+    rows: &HashMap<String, LifeStep>,
+    ctx: &Ctx<'_>,
+) -> Result<Outcome, RunError> {
+    let now = ctx.now;
+    let title = clip(&m.title, 120);
+    Ok(match &step.verb {
+        Verb::CalendarAdd => {
+            // No Composio calendar yet (S4b): the person adds the file to their own calendar
+            let href = format!("/api/life/moments/{}/event.ics", m.id);
+            let detail = json!({"href": href, "note": NOT_UNDONE}).to_string();
+            db.life_receipt_add(space, &m.id, &step.key, "calendar.add", &format!("Calendar item ready to add: {title}"), &detail, "not_undoable", now)
+                .await?;
+            Outcome::ready(json!({"type": "calendar", "href": href, "label": "Add to calendar"}))
+        }
+        Verb::ReminderArm { at } => {
+            let items: Vec<(String, DateTime<Utc>)> =
+                at.iter().filter_map(|k| reminder_time(k, ctx, rows).filter(|t| *t > now).map(|t| (k.clone(), t))).collect();
+            if items.is_empty() {
+                return Ok(Outcome::couldnt("set the reminders: kwant couldn't work out a time that's still ahead."));
+            }
+            let summary = if items.len() == 1 { "1 reminder set".to_string() } else { format!("{} reminders set", items.len()) };
+            let detail = json!({"at": items.iter().map(|(k, t)| json!({"at": k, "fire_at": t})).collect::<Vec<_>>()}).to_string();
+            let receipt = db.life_receipt_add(space, &m.id, &step.key, "reminder.arm", &summary, &detail, "undoable", now).await?;
+            db.life_reminders_add(space, &m.id, &step.key, &receipt, &items, now).await?;
+            Outcome::ready(json!({"type": "reminders", "items": items.iter().map(|(k, t)| json!({"at": k, "fire_at": t})).collect::<Vec<_>>()}))
+        }
+        Verb::PocketCreate { kit } => match deps.pockets.create(space, kit, &title, &m.id).await {
+            Ok(made) if made.link.starts_with("https://") || made.link.starts_with('/') => {
+                let detail = json!({"pocket_id": made.pocket_id, "link": made.link}).to_string();
+                db.life_receipt_add(space, &m.id, &step.key, "pocket.create", &format!("Made a {kit} link for you to share"), &detail, "undoable", now)
+                    .await?;
+                Outcome::ready(json!({"type": "pocket", "kit": kit, "link": made.link}))
+            }
+            Ok(_) => Outcome::couldnt(format!("make the {kit} link: the link it gave wasn't safe to show.")),
+            Err(e) => Outcome::couldnt(format!("make the {kit} link: {}.", clip(&e, 160).trim_end_matches('.'))),
+        },
+        Verb::DraftText { .. } => {
+            let draft = row.result.as_deref().and_then(|r| serde_json::from_str::<Value>(r).ok());
+            match draft.as_ref().and_then(|d| d.get("text")).and_then(Value::as_str) {
+                Some(text) => {
+                    // Saved on the card with a copy button. Never sent, never put in a mail drafts folder
+                    let detail = json!({"text": text}).to_string();
+                    db.life_receipt_add(space, &m.id, &step.key, "draft.text", "Draft saved on the card (not sent)", &detail, "undoable", now).await?;
+                    Outcome::ready(json!({"type": "draft", "text": text, "sent": false}))
+                }
+                None => Outcome::couldnt("save the draft: there was no draft to save."),
+            }
+        }
+        _ => Outcome::couldnt(format!("do \"{}\": it isn't an after-yes step.", step.key)),
+    })
+}
+
+/// After the person's yes: the `ask` steps they kept, in playbook order, one receipt each; then
+/// the Moment is `done`. Does nothing without a yes that still stands.
+pub async fn after_yes(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<AfterYes, RunError> {
+    let Some(_lease) = Lease::take(space, id) else { return Ok(AfterYes::Busy) };
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(AfterYes::Missing) };
+    let Some(p) = playbook_for(&m) else { return Ok(AfterYes::NotAccepted(m.state().unwrap_or(State::Gone))) };
+    let state = m.state().unwrap_or(State::Gone);
+    let version = m.version;
+    if !yes_stands(&m, version) {
+        return Ok(AfterYes::NotAccepted(state));
+    }
+    if state == State::Accepted {
+        if let Err(_refused) = db.life_apply(space, id, Event::AfterYesStarted).await? {
+            return Ok(AfterYes::NotAccepted(state));
+        }
+    }
+    let rows: HashMap<String, LifeStep> = db.life_steps(space, id).await?.into_iter().map(|s| (s.step_key.clone(), s)).collect();
+    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
+    let (mut done, mut failed) = (0, 0);
+    for step in p.ask_steps() {
+        let Some(row) = rows.get(&step.key) else { continue };
+        if row.state == "doing" {
+            // An earlier pass stopped part way: never run it twice (a second calendar item or
+            // reminder), say so instead
+            let msg = format!("{COULDNT} tell whether this finished: kwant stopped part way. Check it yourself.");
+            db.life_step_put(space, id, &step.key, "ask", "failed", None, Some(&msg), now).await?;
+            failed += 1;
+            continue;
+        }
+        if !matches!(row.state.as_str(), "ready" | "pending") {
+            continue; // left out, couldn't be prepared, or already done
+        }
+        // The yes must still stand right before anything outward
+        match db.life_moment(space, id).await? {
+            Some(cur) if yes_stands(&cur, version) => {}
+            _ => return Ok(AfterYes::Stopped),
+        }
+        match db.life_step_put(space, id, &step.key, "ask", "doing", row.result.as_deref(), None, now).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::warn!("kwant Life: step {} of {id} refused: {e}", step.key);
+                return Ok(AfterYes::Stopped);
+            }
+        }
+        let out = run_outward(db, deps, space, &m, step, row, &rows, &ctx).await?;
+        let (result, error, ok) = result_text(&out);
+        let state = if ok { "done" } else { "failed" };
+        if let Err(e) = db.life_step_put(space, id, &step.key, "ask", state, result.as_deref(), error.as_deref(), now).await {
+            // The yes was cleared while this step ran (SQLite refuses `done`): its receipt stays,
+            // so Undo still works, and nothing after it runs
+            tracing::warn!("kwant Life: step {} of {id} finished after the yes was cleared: {e}", step.key);
+            let msg = format!("{COULDNT} finish this: a detail changed after your yes. Check the card.");
+            db.life_step_put(space, id, &step.key, "ask", "failed", result.as_deref(), Some(&msg), now).await?;
+            return Ok(AfterYes::Stopped);
+        }
+        if ok {
+            done += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    Ok(match db.life_apply(space, id, Event::AfterYesFinished).await? {
+        Ok(_) => AfterYes::Done { done, failed },
+        Err(_) => AfterYes::Stopped,
+    })
+}
+
+fn plural(n: u32, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
+}
+
+/// Undo of one receipt (`POST /api/life/receipts/:id/undo`).
+pub async fn undo_receipt(db: &Database, deps: &Deps, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Undo, RunError> {
+    let Some(r) = db.life_receipt(space, id).await? else { return Ok(Undo::Missing) };
+    match r.undo.as_str() {
+        "undone" => return Ok(Undo::AlreadyUndone),
+        "not_undoable" => {
+            let note = serde_json::from_str::<Value>(&r.detail).ok().and_then(|d| d.get("note").and_then(Value::as_str).map(str::to_string));
+            return Ok(Undo::NotUndoable(note.unwrap_or_else(|| NOT_UNDONE.to_string())));
+        }
+        _ => {}
+    }
+    if db.life_receipt_newer(space, &r).await? {
+        return Ok(Undo::Newer);
+    }
+    let detail: Value = serde_json::from_str(&r.detail).unwrap_or(Value::Null);
+    match r.action.as_str() {
+        "reminder.arm" => {
+            db.life_reminders_drop(space, &r.id).await?;
+        }
+        "pocket.create" => {
+            let Some(pocket) = detail.get("pocket_id").and_then(Value::as_str) else {
+                return Ok(Undo::Failed(format!("{COULDNT} find the link to end.")));
+            };
+            match deps.pockets.guests_acted(space, pocket).await {
+                Ok(0) => {}
+                Ok(n) => {
+                    db.life_receipt_mark(space, &r.id, "not_undoable").await?;
+                    return Ok(Undo::NotUndoable(format!("{} already opened it.", plural(n, "friend"))));
+                }
+                Err(e) => return Ok(Undo::Failed(format!("{COULDNT} check the link: {}.", clip(&e, 160).trim_end_matches('.')))),
+            }
+            if let Err(e) = deps.pockets.end(space, pocket).await {
+                return Ok(Undo::Failed(format!("{COULDNT} end the link: {}.", clip(&e, 160).trim_end_matches('.'))));
+            }
+        }
+        // Lives only on the card
+        "draft.text" => {}
+        _ => return Ok(Undo::NotUndoable(NOT_UNDONE.to_string())),
+    }
+    if db.life_receipt_mark(space, &r.id, "undone").await? {
+        db.life_step_undone(space, &r.moment_id, &r.step_key, now).await?;
+        Ok(Undo::Undone)
+    } else {
+        Ok(Undo::AlreadyUndone)
+    }
+}
+
+/// Undo all for a Moment: every undoable receipt, newest first. Returns each receipt's outcome.
+pub async fn undo_all(db: &Database, deps: &Deps, space: &SpaceId, moment_id: &str, now: DateTime<Utc>) -> Result<Vec<(String, Undo)>, RunError> {
+    let mut out = Vec::new();
+    for r in db.life_receipts(space, moment_id).await? {
+        if r.undo == "undoable" {
+            let u = undo_receipt(db, deps, space, &r.id, now).await?;
+            out.push((r.id, u));
+        }
+    }
+    Ok(out)
+}
+
+/// The `.ics` for a Moment whose `calendar.add` ran after the yes; `None` before that, so the
+/// file is never offered for something the person hasn't said yes to.
+pub async fn event_ics(db: &Database, space: &SpaceId, id: &str, now: DateTime<Utc>) -> Result<Option<String>, RunError> {
+    let Some(m) = db.life_moment(space, id).await? else { return Ok(None) };
+    let offered = db.life_receipts(space, id).await?.iter().any(|r| r.action == "calendar.add");
+    if !offered {
+        return Ok(None);
+    }
+    let ctx = Ctx { m: &m, facts: db.life_facts(space, id).await?, results: HashMap::new(), now, started: Started::Background };
+    let location = ["place.address", "hotel.address", "dest.city"].iter().find_map(|k| ctx.fact(k));
+    let all_day = matches!(Kind::parse(&m.kind), Some(Kind::BirthdayMine | Kind::BirthdayTheirs)).then(|| ctx.local_date(m.starts_at));
+    Ok(Some(event_ics::render(&IcsEvent {
+        uid: format!("{}@kwant.si", m.id),
+        title: m.title.clone(),
+        starts_at: m.starts_at,
+        ends_at: m.ends_at,
+        all_day,
+        location,
+        stamp: now,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_working_days_skip_the_weekend() {
+        // Wed Dec 23 2026 → Wed Dec 16
+        let d = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        assert_eq!(working_days_before(d, 5), NaiveDate::from_ymd_opt(2026, 12, 16).unwrap());
+        // Mon Dec 21 → Mon Dec 14
+        let d = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        assert_eq!(working_days_before(d, 5), NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+    }
+
+    #[test]
+    fn a_list_item_with_an_invented_quote_is_dropped_and_ideas_stay() {
+        let verb = Verb::GenList { template: "gift_ideas".into() };
+        let item = |text: &str, quote: Option<&str>, idea: bool| GenItem { text: text.into(), quote: quote.map(Into::into), idea };
+        let items = [
+            item("Shoe size 42", Some("she wears 42"), false),
+            item("Shoe size 44", Some("she wears size 44 now"), false),
+            item("Lego Bonsai", None, true),
+            item("Loves tea", None, false),
+        ];
+        let out = check_gen(shape_of(&verb), &items, "Anna said: she wears 42 and likes plants").unwrap();
+        let kept = out["items"].as_array().unwrap();
+        assert_eq!(kept.len(), 2, "{out}");
+        assert_eq!(kept[0]["text"], "Shoe size 42");
+        assert_eq!(kept[1]["idea"], true);
+    }
+
+    #[test]
+    fn a_note_or_draft_is_exactly_one_idea_item() {
+        let idea = |text: &str| GenItem { text: text.into(), quote: None, idea: true };
+        let fact = GenItem { text: "Happy birthday".into(), quote: None, idea: false };
+        let src = "Anna's birthday is Friday";
+        let note = check_gen(GenShape::Note, &[idea("Bring cake")], src).unwrap();
+        assert_eq!(note["type"], "note");
+        let draft = check_gen(GenShape::Draft, &[idea("Happy birthday, Anna!")], src).unwrap();
+        assert_eq!((draft["type"].as_str(), draft["sent"].as_bool()), (Some("draft"), Some(false)));
+        assert!(check_gen(GenShape::Note, &[idea("a"), idea("b")], src).unwrap_err().contains("2 answers"));
+        assert!(check_gen(GenShape::Draft, &[], src).is_err());
+        assert!(check_gen(GenShape::Draft, &[fact], src).unwrap_err().contains("suggestion"));
+        assert!(check_gen(GenShape::Note, &[idea("   ")], src).unwrap_err().contains("empty"));
+    }
+
+    #[test]
+    fn an_empty_or_stale_answer_fails_the_data_check() {
+        let now = Utc::now();
+        let ask = DataAsk::Weather { place: "Lisbon".into(), at: now };
+        let a = |value: Value, age: i64, ttl: i64| DataAnswer { value, fetched_at: now - Duration::seconds(age), ttl_secs: ttl, credit: None };
+        assert!(check_data(&ask, &a(json!({"t": 18}), 10, 3600), now).is_ok());
+        assert!(check_data(&ask, &a(json!({}), 10, 3600), now).is_err());
+        assert!(check_data(&ask, &a(Value::Null, 10, 3600), now).is_err());
+        assert!(check_data(&ask, &a(json!({"t": 18}), 7200, 3600), now).unwrap_err().contains("out of date"));
+    }
+
+    #[test]
+    fn map_links_are_https_and_encode_the_place() {
+        let v = maps_links("Rua Augusta 1, Lisboa & co", "walking");
+        let g = v["google"].as_str().unwrap();
+        assert!(g.starts_with("https://www.google.com/maps/dir/?api=1&destination=Rua+Augusta+1%2C+Lisboa+%26+co"), "{g}");
+        assert!(g.ends_with("travelmode=walking"));
+        assert!(v["apple"].as_str().unwrap().ends_with("dirflg=w"));
+    }
+}

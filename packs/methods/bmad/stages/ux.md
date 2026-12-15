@@ -10,8 +10,9 @@ How you work: never force a house style and never quiz people in UX jargon; tran
    - States and microcopy: a table of empty, loading, error and success states with the exact words on screen.
    - Visual direction and mockups: the styles inherited (or the key visual picks), plus a mockup or wireframe as HTML or SVG in `_bmad-output/epic-<slug>/ux-epic-<slug>/mockups/` when it helps.
    - Open questions: with an owner.
+   Cite the REQ ids each surface serves verbatim. Describe behaviour with numbers and named states, never fast, seamless, robust, gracefully, user-friendly, intuitive or "etc".
 4. The person reads the contract before it counts as final: post a short summary and the file path for their read. Their yes sets `status: final`.
 
 End your reply with `Done: UX contract at _bmad-output/epic-<slug>/ux-epic-<slug>/EXPERIENCE.md`.
 
-Adapted from BMad Method v7.1.0 (MIT, BMad Code, LLC): skills/method/bmad-agent-ux-designer/SKILL.md, skills/method/bmad-agent-ux-designer/customize.toml and skills/method/bmod-method/doc-templates/template-ux-quick.md at commit d3861524fe06d70d3acfe28e993b6671f50ee022.
+Adapted from BMad Method v7.2.1 (MIT, BMad Code, LLC): skills/method/bmad-agent-ux-designer/SKILL.md, skills/method/bmad-agent-ux-designer/customize.toml and skills/method/bmod-method/doc-templates/template-ux-quick.md at commit 5b9138e610fb5f9d16e302b4be3f5f031f440864.

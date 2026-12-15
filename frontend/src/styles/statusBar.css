@@ -1,0 +1,38 @@
+/* new-look-statusbar (C2): the bottom bar and its drawer (components/StatusBar.tsx). Sizes come from the five
+   --kw-fs-* steps through Tailwind classes; this file only adds motion, and every bit of it stops under Reduce
+   motion (data-motion="reduce", which Appearance sets from its own switch or the OS setting). Solid surfaces, no blur, so the contrast guard
+   has nothing to correct. */
+
+.kw-sb { position: relative; z-index: 5; }
+
+.kw-sb-drawer {
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  animation: kw-sb-open 160ms ease-out;
+}
+@keyframes kw-sb-open {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+.kw-sb-spin { animation: kw-sb-spin 1.2s linear infinite; }
+@keyframes kw-sb-spin { to { transform: rotate(360deg); } }
+
+.kw-sb-fill { transform: scaleX(var(--p, 0)); transform-origin: left; transition: transform 200ms ease-out; }
+
+[data-motion="reduce"] .kw-sb-drawer,
+[data-motion="reduce"] .kw-sb-spin { animation: none; }
+[data-motion="reduce"] .kw-sb-fill { transition: none; }
+
+/* new-look-layers 1a: the bar sits at the bottom of the main sheet (no fill of its own), so its drawer follows the
+   sheet's width, not the window's: 4 cells from 760 px, 2 x 2 under it (direction.md rule 15). Hairlines between the
+   cells stay inside the pane. */
+.kw-sb { container-type: inline-size; }
+.kw-sb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.kw-sb-grid > * { padding: 12px 16px; }
+.kw-sb-grid > :nth-child(odd) { border-right: 1px solid var(--kw-hairline); }
+.kw-sb-grid > :nth-child(n + 3) { border-top: 1px solid var(--kw-hairline); }
+@container (min-width: 760px) {
+  .kw-sb-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kw-sb-grid > :nth-child(n) { border-top: 0; border-right: 1px solid var(--kw-hairline); }
+  .kw-sb-grid > :last-child { border-right: 0; }
+}

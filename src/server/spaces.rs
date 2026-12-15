@@ -232,6 +232,17 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
     let needs_you = super::inbox::needs_you_count(state, &id, approvals_waiting, watch_waiting).await?;
     let general = state.db.general_channel(&id).await?.map(|c| c.id);
     let approvals = state.db.space_approvals(&id).await?;
+    // first-run-tells-the-truth: the version this install first started at, so What's New can tell
+    // a fresh install from an update the browser never saw, instead of guessing from localStorage.
+    let first_version = state.db.get_setting(crate::db::FIRST_VERSION_SETTING).await?;
+    let approvals_chosen = state.db.space_approvals_chosen(&id).await?;
+    let to = state.db.space_moved_to(&id).await?;
+    // Away P1b: a move job's hold isn't a move yet; it shows as `moving` until the job ends
+    let (moved, moving) = match to {
+        Some(m) if m.is_moving() => (None, Some(json!({ "server_url": m.server_url, "since": m.moved_at }))),
+        other => (other, None),
+    };
+    let moved_in = state.db.space_moved_in(&id).await?;
     Ok(json!({
         "id": s.id,
         "name": s.name,
@@ -245,6 +256,14 @@ pub async fn view(state: &AppState, s: Space) -> Result<Value, DbError> {
         "counts": { "bots": bots, "ready_accounts": ready, "unread": unread, "needs_you": needs_you },
         "paused_routines": paused,
         "approvals": approvals,
+        "first_version": first_version,
+        // lighter-approvals: false until the person changes the space's approvals (the tip)
+        "approvals_chosen": approvals_chosen,
+        // Away P1a: where the space runs now, once moved to a server (paused here)
+        "moved": moved,
+        "moving": moving,
+        // Away P1b: on a server, how this space came in by a move (the phone's "runs on" card)
+        "moved_in": moved_in,
     }))
 }
 
@@ -538,7 +557,7 @@ pub fn normalize(path: &std::path::Path) -> PathBuf {
 
 /// Whether one folder is, holds or sits in the other. Compared without case, since macOS's
 /// default file system ignores it; on Linux that refuses a few folders that only differ in case.
-fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) fn overlaps(a: &std::path::Path, b: &std::path::Path) -> bool {
     let fold = |p: &std::path::Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     let (a, b) = (fold(a), fold(b));
     a.starts_with(&b) || b.starts_with(&a)
@@ -615,6 +634,32 @@ pub async fn folder_in_use(
         }
     }
     Ok(())
+}
+
+/// project-map-linked (B2a): the folders a Dev project of `space` may not link, as
+/// [`folder_in_use`] keeps teams out of them: every other space's work folders and its teams'
+/// folders, each with what it is ("team X in the space \"Y\""). Normalized.
+pub async fn other_spaces_folders(state: &AppState, space: &SpaceId) -> Result<Vec<(PathBuf, String)>, crate::db::DbError> {
+    let data_dir = normalize(&state.config.data_dir);
+    let mut out = Vec::new();
+    for s in state.db.list_spaces().await?.into_iter().filter(|s| s.id != space.as_str()) {
+        let other = SpaceId::new(&s.id);
+        for root in work_roots(&data_dir, &other) {
+            out.push((normalize(&root), format!("the work folder of the space \"{}\"", s.name)));
+        }
+        for t in state.db.list_teams(&other).await? {
+            let f = team_folder(&data_dir, &other, &t.name, t.workspace_path.as_deref(), t.repo_url.as_deref());
+            out.push((f, format!("team {} in the space \"{}\"", t.name, s.name)));
+        }
+    }
+    Ok(out)
+}
+
+/// project-map-linked (B2a): `space`'s own work folders, normalized. A linked folder inside
+/// kwant's data folder must be in one of them.
+pub fn own_work_roots(state: &AppState, space: &SpaceId) -> Vec<PathBuf> {
+    let data_dir = normalize(&state.config.data_dir);
+    work_roots(&data_dir, space).iter().map(|r| normalize(r)).collect()
 }
 
 fn collision(other: &SpaceId, spaces: &[Space], what: &str) -> Response {

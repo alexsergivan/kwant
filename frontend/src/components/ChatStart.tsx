@@ -8,7 +8,7 @@ import { dateText } from '../clock';
 export type EarlierState = 'more' | 'loading' | 'start';
 
 export const EarlierButton = React.forwardRef<HTMLButtonElement, { loading: boolean; onLoad: () => void }>(({ loading, onLoad }, ref) => (
-  <div data-earlier-messages="" className="mx-auto mb-1 flex w-full max-w-4xl justify-center">
+  <div data-earlier-messages="" className="mx-auto mb-1 flex w-full max-w-chat justify-center">
     <button
       ref={ref}
       type="button"
@@ -30,7 +30,7 @@ EarlierButton.displayName = 'EarlierButton';
 export const ChatStartLine = React.forwardRef<HTMLParagraphElement, { label: string; firstAt: string | null | undefined }>(({ label, firstAt }, ref) => {
   const date = dateText(firstAt, { year: true });
   return (
-    <p ref={ref} tabIndex={-1} data-chat-start="" className="mx-auto mb-1 w-full max-w-4xl px-3 py-2 text-center text-meta text-zinc-400 break-words focus:outline-none">
+    <p ref={ref} tabIndex={-1} data-chat-start="" className="mx-auto mb-1 w-full max-w-chat px-3 py-2 text-center text-meta text-zinc-400 break-words focus:outline-none">
       {`${label}${date ? ` · ${date}` : ''}`}
     </p>
   );

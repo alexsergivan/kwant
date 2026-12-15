@@ -33,6 +33,8 @@ pub struct ProfileManager {
     custom: Mutex<HashMap<String, (Instant, crate::drivers::custom::CustomCheck)>>,
     /// When each account's limits were last read on the person's "Check now".
     usage_checks: Mutex<HashMap<String, Instant>>,
+    /// When each API key that couldn't be checked when it was added was last tried again.
+    pub key_rechecks: super::key_check::Rechecks,
 }
 
 impl ProfileManager {
@@ -43,6 +45,7 @@ impl ProfileManager {
             cache: Mutex::new(HashMap::new()),
             custom: Mutex::new(HashMap::new()),
             usage_checks: Mutex::new(HashMap::new()),
+            key_rechecks: Default::default(),
         }
     }
 

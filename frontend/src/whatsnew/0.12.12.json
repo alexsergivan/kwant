@@ -1,0 +1,33 @@
+{
+  "version": "0.12.12",
+  "date": "2026-12-14",
+  "highlights": [
+    {
+      "id": "space-move",
+      "title": "Keep a space running while your Mac is off",
+      "text": "Space menu › Keep running while this Mac is off moves the space to your own kwant server. Its bots and routines carry on there, and this Mac keeps a paused copy.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "rail-capsule",
+      "title": "A new look: the space rail",
+      "text": "Your spaces sit in a slim floating capsule. The current one is lifted with a ring, a small count shows when a space needs you, and Help and Settings sit at the bottom.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "formula-tab-stop",
+      "title": "Formulas you can reach with the keyboard",
+      "text": "A formula on its own line is now a Tab stop and is read out as Formula, like code blocks. A focus ring shows where you are.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "After you answer a question late, a provider error now says the task couldn't be finished instead of posting the raw error.",
+    "A failed routine that posts in a thread now stays in Away until its bot replies in that thread, not in the direct chat.",
+    "When Undo of a memory tidy is refused because of one note, the API answer now names that note by id.",
+    "Open in Telegram now opens the app right in Telegram, and Send in Telegram drafts the invite with the link last."
+  ]
+}

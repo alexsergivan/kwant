@@ -76,3 +76,16 @@ test('"now" defaults to the injectable clock', () => {
   assert.equal(m.isNewThing('frameworks', s), false);
   m.setNewClock(null);
 });
+
+// Dec 15: frameworks.test.mjs looked for the 0.10.3 "frameworks" sticker by the real clock, so the frontend job
+// went red on every PR at 00:00 UTC, 14 days after 0.10.3 (devMap.test.mjs's "dev-map" was due Dec 18).
+test('guard: a test that looks for a sticker by id keeps it showing, whatever the date', () => {
+  const dir = new URL('./', import.meta.url);
+  const bombs = [];
+  for (const name of readdirSync(dir).filter((n) => n.endsWith('.test.mjs'))) {
+    const src = readFileSync(new URL(name, dir), 'utf8');
+    if (!/data-new-tag="[a-z-]+"/.test(src)) continue;
+    if (!/liveStickers:|setNewClock\(/.test(src)) bombs.push(name);
+  }
+  assert.deepEqual(bombs, [], 'pass { liveStickers: [version] } to loadBundled, or pin the clock with setNewClock');
+});

@@ -9,6 +9,9 @@ import { useKwantMood } from './AvatarMood';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import type { ChatMessage } from './ChatView';
 import { useEscapeLayer } from '../escape';
+import { useShellBand } from '../shellBand';
+import { Message } from './Message';
+import { notSentTo, type PlainError } from '../plainWords';
 import {
   type GuideInfo,
   type GuideScreen,
@@ -338,7 +341,7 @@ export function PipPerch(props: PipHomeProps) {
   if (!guide.id || hidden) return null;
   const name = guide.name ?? 'Pip';
   return (
-    <div className="pointer-events-none fixed right-[14px] z-30 bottom-[calc(50px+env(safe-area-inset-bottom))]" data-pip-perch={state}>
+    <div className="pointer-events-none fixed right-[14px] z-30 bottom-[calc(58px+env(safe-area-inset-bottom))]" data-pip-perch={state}>
       <div className="pointer-events-auto relative">
         <PipPeek {...props} phone />
         <button
@@ -383,6 +386,44 @@ export function GuideHelpButton({ guide, phone }: { guide: GuideInfo; phone: boo
   );
 }
 
+// new-look-layers 2: the rail's Help (direction.md rule 6). The rail lives outside the space, so the space's guide
+// reaches it through this one-value store, set by GuideLayer. It opens the same panel as the header "?" did, for
+// the view on screen (GuideLayer's screen, e.g. settings/routines).
+let railGuide: string | null = null;
+const railGuideListeners = new Set<() => void>();
+const setRailGuide = (id: string | null) => {
+  if (railGuide === id) return;
+  railGuide = id;
+  railGuideListeners.forEach((l) => l());
+};
+const subscribeRailGuide = (l: () => void) => {
+  railGuideListeners.add(l);
+  return () => void railGuideListeners.delete(l);
+};
+
+export function RailGuideHelp() {
+  const id = useSyncExternalStore(subscribeRailGuide, () => railGuide, () => null);
+  const { panel } = useGuideUi();
+  const phone = useShellBand() === 'phone';
+  // No rail on the phone: render nothing there, so the header "?" stays the only [data-guide-help] (Rigel F1).
+  if (!id || phone) return null;
+  const lit = panel === 'help';
+  return (
+    <button
+      type="button"
+      aria-label="Help for this view"
+      title="Help for this view"
+      aria-expanded={lit}
+      data-guide-help
+      data-rail-help
+      onClick={() => (lit ? closeGuidePanel() : openGuidePanel('help'))}
+      className={`kw-rail-tile kw-rail-btn${lit ? ' kw-rail-on' : ''}`}
+    >
+      <CircleHelp size={20} aria-hidden="true" />
+    </button>
+  );
+}
+
 // ---------- the panel (Pip's DM) ----------
 
 async function loadPipMessages(id: string): Promise<ChatMessage[]> {
@@ -412,7 +453,8 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   const [msgs, setMsgs] = useState<ChatMessage[] | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // PX-11: a failed send keeps the text and says so once, with one "Send again".
+  const [error, setError] = useState<PlainError | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const refresh = useCallback(() => loadPipMessages(id).then(setMsgs), [id]);
   // Pip's turns change its mood; each change can mean a new answer.
@@ -445,8 +487,8 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
       if (!res.ok) throw new Error(String(res.status));
       setText('');
       await refresh();
-    } catch {
-      setError("Couldn't send that. Try again.");
+    } catch (err) {
+      setError(notSentTo(err, 'Pip'));
     } finally {
       setSending(false);
     }
@@ -506,7 +548,17 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
           void send(text);
         }}
       >
-        {error && <p role="alert" className="mb-1.5 text-meta text-bad">{error}</p>}
+        {error && (
+          <Message
+            tone={error.tone}
+            problem="pip-send"
+            head={error.head}
+            why={error.why}
+            details={error.raw}
+            className="mb-2"
+            action={error.retry ? { label: 'Send again', busy: sending, busyLabel: 'Sending…', onClick: () => void send(text) } : undefined}
+          />
+        )}
         <div className="flex items-center gap-2 rounded-[12px] border border-hairline-strong bg-surface-main pl-3 pr-1.5 focus-within:border-sky-700">
           <input
             ref={fieldRef}
@@ -642,7 +694,9 @@ export function GuideLayer(props: GuideLayerProps) {
   // No guide (or it was removed): close whatever was open.
   useEffect(() => {
     if (!props.guide.id && (ui.panel || ui.menu || ui.confirm)) setUi({ panel: null, menu: null, confirm: false });
+    setRailGuide(props.guide.id ?? null);
   }, [props.guide.id]);
+  useEffect(() => () => setRailGuide(null), []);
   if (!props.guide.id) return null;
   return (
     <>

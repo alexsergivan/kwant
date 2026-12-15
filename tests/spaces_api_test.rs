@@ -186,6 +186,9 @@ async fn two_spaces_end_to_end_through_the_api() {
     assert_eq!(view["is_default"], false);
     assert_eq!(view["archived_at"], Value::Null);
     assert_eq!(view["counts"]["bots"], 0);
+    // first-run-tells-the-truth: every space in this install reports the same first_version, a
+    // fresh binary's own version (not per-space).
+    assert_eq!(view["first_version"], env!("CARGO_PKG_VERSION"), "a fresh install records its own version");
     assert_eq!(view["paused_routines"], 0);
     assert_eq!(view["general_channel_id"], Value::Null, "#general comes with the first bot");
     assert!(env.data.join("spaces").join(&b).is_dir(), "B has a work folder");

@@ -1,0 +1,21 @@
+{
+  "format": "life-playbook/1",
+  "kind": "trip",
+  "version": 1,
+  "title": "{dest.city}, {dates}",
+  "notice": { "lead_days": 45, "ready_by_days": 10, "requires": ["dest.city", "start"] },
+  "steps": [
+    { "key": "flights",  "mode": "auto", "do": "facts.show",    "uses": ["flight.*"] },
+    { "key": "hotel",    "mode": "auto", "do": "facts.show",    "uses": ["hotel.*"] },
+    { "key": "weather",  "mode": "auto", "do": "data.weather",  "uses": ["dest.city"], "when": { "days_before_lte": 14 } },
+    { "key": "packing",  "mode": "auto", "do": "gen.list",      "template": "packing", "uses": ["weather", "nights"] },
+    { "key": "leave",    "mode": "auto", "do": "data.route",    "to": "flight.out.departure_airport", "arrive_before_min": 120 },
+    { "key": "passport", "mode": "auto", "do": "facts.check",   "fact": "me.passport_valid_until", "rule": "valid_6_months_after_end" },
+    { "key": "travel",   "mode": "auto", "do": "gen.note",      "template": "travel_note", "uses": ["dest.country"] },
+    { "key": "ooo",      "mode": "ask",  "do": "draft.text",    "template": "out_of_office", "uses": ["start", "end"] },
+    { "key": "split",    "mode": "ask",  "do": "pocket.create", "kit": "split", "if": "people_count >= 2" },
+    { "key": "calendar", "mode": "ask",  "do": "calendar.add" },
+    { "key": "remind",   "mode": "ask",  "do": "reminder.arm",  "at": ["checkin_opens", "leave"] }
+  ],
+  "card": { "icon": "✈️", "lines": ["flights", "hotel", "leave", "weather", "packing", "passport", "travel", "ooo", "split"] }
+}

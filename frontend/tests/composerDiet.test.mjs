@@ -118,7 +118,9 @@ test('a: clicking the chip opens the member list (the same one @ opens), keyboar
   const list = host.querySelector('#kw-mention-list');
   assert.ok(list, 'the member list is open');
   for (const n of ['Quant', 'Backtester', 'Builder']) assert.match(list.textContent, new RegExp(n));
-  assert.equal(field.getAttribute('aria-expanded'), 'true');
+  // a11y-pass (#1817): the field is a textbox (no aria-expanded); it points at the open list instead.
+  assert.equal(field.getAttribute('aria-controls'), 'kw-mention-list');
+  assert.equal(field.hasAttribute('aria-expanded'), false);
   assert.equal(host.querySelector('[data-answers-chip]').getAttribute('aria-expanded'), 'true');
   root.unmount();
   host.remove();
@@ -203,6 +205,16 @@ test('d: desktop placeholder is "Message {title}" when it fits, "Message" when n
   assert.equal(m.phonePlaceholder('@a-very-long-team-name-that-will-not-fit', 200, measure), 'Message');
   // Desktop measures the field too (it used to measure on phones only).
   assert.match(chat, /useEffect\(\(\) => \{\n    const el = textareaRef\.current;\n    if \(!el\) return;\n    const measure = \(\) => setFieldWidth\(el\.clientWidth\);/);
+});
+
+test('first-run-tells-the-truth: nothing can run → the placeholder says a reply needs an account, not "Message …"', () => {
+  const measure = (t) => t.length * 9;
+  assert.equal(m.accountNeededPlaceholder(600, measure), 'A reply needs an account');
+  assert.equal(m.accountNeededPlaceholder(10, measure), 'Needs an account', 'too narrow for the long form');
+  localStorage.clear();
+  const out = html({ spaceName: 'Binance desk', title: 'Quant', home: null, canRun: false });
+  assert.match(out, /placeholder="A reply needs an account"|placeholder="Needs an account"/);
+  assert.doesNotMatch(out, /placeholder="Message/, 'Send stays enabled; the field just says why first');
 });
 
 test('a: closing the chip\'s list with no pick takes its "@" back; a second tap closes the list (Mira F1, Rigel F2)', async () => {

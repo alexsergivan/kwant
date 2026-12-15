@@ -13,6 +13,7 @@ pub mod profile_routes;
 pub mod profile_turn;
 pub mod account_usage;
 pub mod engine_routes;
+pub mod model_catalog_routes;
 pub mod engine_login;
 pub mod auth;
 pub mod signin;
@@ -21,6 +22,8 @@ pub mod search_extra;
 pub mod mention_push;
 pub mod tool_words;
 pub mod memory_recall;
+pub mod memory_tidy;
+pub mod routine_draft;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
@@ -36,6 +39,7 @@ pub mod continue_chat;
 pub mod keep_going;
 pub mod parked;
 pub mod attachments;
+pub mod deploy_claims;
 pub mod home_claims;
 pub mod picture_claims;
 pub mod point;
@@ -50,6 +54,9 @@ pub mod wall_tools;
 pub mod browser_pages;
 pub mod skills;
 pub mod spaces;
+pub mod space_move;
+pub mod space_move_relay;
+pub mod move_seal;
 pub mod asks;
 pub mod away;
 pub mod glance;
@@ -61,11 +68,13 @@ pub mod page_source;
 pub mod bot_files;
 pub mod tool_failures;
 pub mod tool_notes;
+pub mod watchdog;
 pub mod openai_key;
 pub mod transcribe;
 pub mod connection_suggest;
 pub mod bot_actions;
 pub mod quiz_draft_api;
+pub mod life_runner_routes;
 pub mod quizmaster_tools;
 pub mod santa_tool;
 pub mod desk_tool;
@@ -107,12 +116,14 @@ pub mod reactions;
 pub mod work_ahead;
 pub mod idea_jar;
 pub mod missions;
+pub mod routine_hooks;
 pub mod goals;
 pub mod app_update_routes;
 pub mod smart_results;
 pub mod space_docs;
 pub mod method_doc;
 pub mod stage_engine;
+pub mod plan_lock;
 pub mod kwant_help;
 pub mod dev;
 pub(crate) mod gitfile;
@@ -171,7 +182,7 @@ pub struct AppState {
     /// Routines with a run in progress; a run that would overlap is skipped.
     pub running_routines: Arc<Mutex<std::collections::HashSet<String>>>,
     /// How long a turn's tool call waits for its approval card, in ms: always
-    /// [`crate::mcp::APPROVAL_TIMEOUT_SECS`]; only tests shorten it (26b).
+    /// [`crate::mcp::APPROVAL_CARD_WAIT_SECS`]; only tests shorten it (26b).
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
@@ -219,6 +230,8 @@ pub struct AppState {
     pub dictation: Arc<transcribe::Slots>,
     /// Pocket apps (pa1): per-pocket locks, viewers, snapshots, guest limits and the guest listener.
     pub pocket: Arc<crate::pocket::Hub>,
+    /// Away P1b: move jobs, and the servers this Mac signed in to
+    pub moves: Arc<space_move_relay::Moves>,
 }
 
 impl AppState {
@@ -261,7 +274,7 @@ impl AppState {
             self_tools: Default::default(),
             running_routines: Default::default(),
             approval_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(
-                crate::mcp::APPROVAL_TIMEOUT_SECS * 1000,
+                crate::mcp::APPROVAL_CARD_WAIT_SECS * 1000,
             )),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
@@ -287,6 +300,7 @@ impl AppState {
             agent_vm,
             dictation: Arc::default(),
             pocket,
+            moves: Arc::default(),
         }
     }
 
@@ -303,6 +317,22 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/auth/status", get(auth::status))
         .route("/api/spaces", get(spaces::list).post(spaces::create))
         .route("/api/spaces/:id", get(spaces::get).patch(spaces::update))
+        // Away P1a: move a space to your own kwant server (archive on the Mac, import on the
+        // server, then finish or back on the Mac; a half copy is deleted with DELETE move)
+        .route("/api/spaces/move/import", post(space_move::import))
+        .route("/api/spaces/move/key", get(space_move::move_key))
+        .route("/api/spaces/:id/move", delete(space_move::delete_moved_in))
+        .route("/api/spaces/:id/move/archive", get(space_move::archive))
+        .route("/api/spaces/:id/move/finish", post(space_move::finish))
+        .route("/api/spaces/:id/move/back", post(space_move::back))
+        // Away P1b: the Mac signs in to your server and carries the move as a job
+        .route("/api/move/servers", get(space_move_relay::list_servers).post(space_move_relay::add_server))
+        .route("/api/move/servers/:id", delete(space_move_relay::delete_server))
+        .route("/api/spaces/:id/move/preview", get(space_move_relay::preview))
+        .route("/api/spaces/:id/move/start", post(space_move_relay::start))
+        .route("/api/spaces/:id/move/now", post(space_move_relay::now))
+        .route("/api/spaces/:id/move/stop", post(space_move_relay::stop))
+        .route("/api/spaces/:id/move/status", get(space_move_relay::status))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
         .route("/api/auth/device", post(auth::device_start))
@@ -331,6 +361,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/profiles/:id/login/:flow_id/code", post(profile_routes::submit_login_code))
         .route("/api/profiles/:id/logout", post(profile_routes::logout))
         .route("/api/engines", get(engine_routes::list))
+        .route("/api/models/catalog", get(model_catalog_routes::catalog))
         .route("/api/engines/recheck", post(engine_routes::recheck))
         // :engine is claude, codex or grok (anything else is a 404)
         .route("/api/engines/:engine/login", post(engine_login::start))
@@ -360,6 +391,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/imports/:id/undo", post(import_routes::undo))
         .route("/api/channels", get(routes::list_channels).post(routes::create_channel))
         .route("/api/channels/:id/messages", get(routes::list_messages))
+        .route("/api/channels/:id/read", post(routes::read_channel))
         .route("/api/teams", get(routes::list_teams).post(routes::create_team))
         .route("/api/team-templates", get(teams::catalogue))
         .route("/api/team-templates/:id/preview", get(teams::preview))
@@ -397,6 +429,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/dev/backup", get(dev::routes::backup_state).post(dev::routes::take_backup))
         .route("/api/spaces/:id/dev/map", get(dev::map::draw::get_map))
         .route("/api/spaces/:id/dev/map/draw", post(dev::map::draw::draw))
+        .route("/api/spaces/:id/dev/map/linked", post(dev::map::linked::add))
+        .route("/api/spaces/:id/dev/map/linked/:folder_id", delete(dev::map::linked::remove))
+        .route("/api/spaces/:id/dev/map/updates/:uid/undo", post(dev::map::update::undo))
         .route("/api/spaces/:id/dev/framework-offers/dismiss", post(dev::framework_offers::dismiss))
         .route("/api/spaces/:id/dev/framework-offers/use", post(dev::framework_offers::use_offer))
         .route("/api/spaces/:id/dev/framework-files/add", post(dev::framework_files::add))
@@ -450,6 +485,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/sandbox/:team_id/bot/:kwant_id/chat/:chat_id/cite", post(routes::cite_sandbox_bot_chat))
         .route("/api/sandbox/:team_id/passwords", get(passwords::list).post(passwords::save))
         .route("/api/sandbox/:team_id/passwords/pending", post(passwords::save_pending).delete(passwords::discard_pending))
+        .route("/api/sandbox/:team_id/passwords/import", post(passwords::import))
         .route("/api/sandbox/:team_id/passwords/:id", delete(passwords::remove))
         .route("/api/sandbox/:team_id/passwords/:id/reveal", post(passwords::reveal))
         .route("/api/passwords/store", get(passwords::store_status))
@@ -575,6 +611,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
         .route("/api/kwants/:id/lessons", get(missions::lessons::get_lessons))
+        .route("/api/kwants/:id/memory-tidy", get(memory_tidy::get_runs))
+        .route("/api/kwants/:id/memory-tidy/run", post(memory_tidy::run_now))
+        .route("/api/kwants/:id/memory-tidy/:run_id/undo", post(memory_tidy::undo))
         .route("/api/kwants/:id/model-usage", get(model_usage::get_usage))
         .route("/api/usage/daily", get(model_usage::get_daily))
         .route("/api/usage/today", get(spend_stop::get_today))
@@ -589,11 +628,14 @@ pub fn create_router(state: AppState) -> Router {
             axum::routing::patch(continuity::update_memory).delete(continuity::delete_memory),
         )
         .route("/api/routines", get(scheduler::list).post(scheduler::create))
+        .route("/api/routines/draft", post(routine_draft::draft))
         .route(
             "/api/routines/:id",
             get(scheduler::get).patch(scheduler::update).delete(scheduler::remove),
         )
         .route("/api/routines/:id/run", post(scheduler::run_now))
+        .route("/api/routines/:id/webhook", post(routine_hooks::set).delete(routine_hooks::remove))
+        .route("/api/hooks/routines/:id", post(routine_hooks::call))
         .route("/api/routines/:id/runs", get(scheduler::runs))
         .route("/api/turns", get(delegation::list_turns))
         .route("/api/turns/:id/quiet", post(bot_status::quiet))
@@ -717,6 +759,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/skills/:id/reject", post(skills::reject))
         .route("/api/away", get(away::get))
         .route("/api/tool-notes", get(tool_notes::list).post(tool_notes::create))
+        .route("/api/watchdog/findings", get(watchdog::list))
+        .route("/api/watchdog/findings/:id/dismiss", post(watchdog::dismiss))
+        .route("/api/watchdog/mute", post(watchdog::mute))
         .route("/api/tool-notes/:id", axum::routing::patch(tool_notes::edit).delete(tool_notes::delete))
         .route("/api/away/seen", post(away::seen))
         .route("/api/inbox", get(inbox::get))
@@ -729,6 +774,8 @@ pub fn create_router(state: AppState) -> Router {
         .merge(crate::pocket::made::kits_api::router())
         // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)
         .merge(quiz_draft_api::router())
+        // kwant Life S7: the .ics download and Undo (person only, 404 while Life is off)
+        .merge(life_runner_routes::router())
         .fallback(crate::embedded::static_handler)
         .layer(axum::middleware::from_fn_with_state(state.clone(), spaces::row_guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))

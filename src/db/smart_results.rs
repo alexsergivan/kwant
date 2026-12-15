@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verification_needs_one_to_twenty_checks_and_a_real_task() {
+    async fn verification_needs_a_check_and_a_real_task() {
         let tmp = tempfile::tempdir().unwrap();
         let db = Database::init(tmp.path()).await.unwrap();
         let none = task_with_checks(&db, &[]).await;
@@ -399,10 +399,17 @@ mod tests {
         let one = task_with_checks(&db, &[("command", json!({"command": "true"}), "passed", None)]).await;
         assert!(report(&db, &one, "Verified: Ship it").await.results.is_some());
         let spec = ("command", json!({"command": "true"}), "passed", None);
-        let twenty = task_with_checks(&db, &vec![spec.clone(); 20]).await;
+        let twenty = task_with_checks(&db, &vec![spec; 20]).await;
         assert_eq!(report(&db, &twenty, "Verified: x").await.results.unwrap()["blocks"][0]["checks"].as_array().unwrap().len(), 20);
-        let many = task_with_checks(&db, &vec![spec; 21]).await;
-        assert_eq!(report(&db, &many, "Verified: x").await.results, None, "21 checks is over the limit");
+        // Over 20 checks still shows the proof: every check counted, the newest 20 listed
+        let numbered: Vec<_> = (1..=21).map(|n| ("command", json!({"command": format!("c{n}")}), if n == 21 { "failed" } else { "passed" }, None)).collect();
+        let many = task_with_checks(&db, &numbered).await;
+        let results = report(&db, &many, "Verified: x").await.results.expect("21 checks still get a block");
+        let block = &results["blocks"][0];
+        assert_eq!(block["summary"], "20 of 21 checks passed (newest 20 shown)");
+        let labels: Vec<&str> = block["checks"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap()).collect();
+        assert_eq!(labels.len(), 20);
+        assert_eq!((labels[0], labels[19]), ("command c2", "command c21"), "only the oldest check is left out");
         assert_eq!(report(&db, "no-such-task", "Verified: x").await.results, None);
         // A mission line that isn't a task report, and a person's message, never get one
         let line = db.insert_message_with(&message("kwant", TABLE), &with_meta(json!({"kind": "mission", "mission_id": "m"}))).await.unwrap();

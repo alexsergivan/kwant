@@ -558,6 +558,12 @@ pub fn spawn_sweeper(state: AppState, cancel: tokio_util::sync::CancellationToke
             if disconnected > 0 {
                 tracing::info!("browser: closed {disconnected} idle pages' connections");
             }
+            // an external sidecar's CDP pages left by an earlier kwant process (no-op
+            // otherwise): the redeploys between sweeps are exactly how they build up
+            let orphans = state.browser_service.close_orphans().await;
+            if orphans > 0 {
+                tracing::info!("browser: closed {orphans} orphan browser page(s) left by an earlier kwant");
+            }
         }
     });
 }
