@@ -43,6 +43,13 @@ pub const RESERVED_SERVER_NAME: &str = "kwnt";
 pub const UNAVAILABLE_PREFIX: &str = "MCP server unavailable: ";
 /// Server name of the agents' own continuity tools (`mcp__kwnt_tools__memory_add`, …).
 pub const SELF_SERVER_NAME: &str = "kwnt_tools";
+
+/// A server whose tools are kwant's own, so they read as built-ins: the person never sees its name
+/// (toolLabel.ts `isOwnServer`).
+pub fn is_own_server(name: &str) -> bool {
+    matches!(name, "kwnt" | "kwant" | SELF_SERVER_NAME)
+}
+
 pub const DEFAULT_TIMEOUT_SECS: i64 = 30;
 /// Longest "Give up after" an MCP server may have (30 minutes), for tools that take long to finish.
 pub const MAX_TIMEOUT_SECS: i64 = 1800;

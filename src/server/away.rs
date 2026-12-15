@@ -12,7 +12,7 @@ use crate::db::spaces::SpaceId;
 use crate::profiles::classify::{mask_credentials, redact_detail};
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -603,7 +603,8 @@ pub struct AwayQuery {
 /// Waiting items and stuck delegations are listed whatever `since` is: they still need you.
 /// A failed hand-off dealt with later (the Inbox's "worked later" rule) is listed under
 /// `finished` with `worked_later`, never under `failed`.
-pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Query<AwayQuery>) -> Response {
+/// kwant Life is the person's alone: a bot's token gets this list without Life's row.
+pub async fn get(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Query(q): Query<AwayQuery>) -> Response {
     let now = Utc::now();
     let Ok(seen) = last_seen(&state, &space).await else {
         return internal();
@@ -659,6 +660,13 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         // Done, so no Retry, as in the Inbox's Finished; Dismiss stays
         v["action"] = Value::Null;
     }
+    // One row for all of Today's waiting cards; Today lists them, so it isn't counted as unseen
+    if super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok() {
+        match life_ready(&state, &space, now).await {
+            Ok(row) => finished.splice(0..0, row).for_each(drop),
+            Err(_) => return internal(),
+        }
+    }
     Json(json!({
         "since": rfc3339(since),
         "last_seen": seen.map(rfc3339),
@@ -677,6 +685,30 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         },
     }))
     .into_response()
+}
+
+/// kwant Life: "3 things are ready in Today", with a link there (spec §5.4). It never names them.
+async fn life_ready(state: &AppState, space: &SpaceId, now: DateTime<Utc>) -> Result<Option<Value>, crate::db::DbError> {
+    let n = super::life::today_routes::ready_count(state, space, now).await?;
+    let title = match n {
+        0 => return Ok(None),
+        1 => "1 thing is ready in Today".to_string(),
+        n => format!("{n} things are ready in Today"),
+    };
+    Ok(Some(json!({
+        "kind": "life_ready",
+        "id": "life_ready",
+        "kwant_id": "",
+        "kwant_name": "Today",
+        "title": title,
+        "summary": "",
+        "status": "ready",
+        "timestamp": rfc3339(now),
+        "at": rfc3339(now),
+        "link": {"thread_id": null, "channel_id": null, "direct_kwant_id": null, "today": true},
+        "dismissable": false,
+        "action": null,
+    })))
 }
 
 /// needs-you-followups: `failed` without the failed hand-offs that were worked later

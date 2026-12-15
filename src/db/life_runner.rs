@@ -74,8 +74,8 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
-const STEP_COLS: &str = "id, moment_id, step_key, mode, state, result, error, updated_at";
-const RECEIPT_COLS: &str = "id, space_id, moment_id, step_key, action, summary, detail, undo, created_at";
+pub(super) const STEP_COLS: &str = "id, moment_id, step_key, mode, state, result, error, updated_at";
+pub(super) const RECEIPT_COLS: &str = "id, space_id, moment_id, step_key, action, summary, detail, undo, created_at";
 
 impl Database {
     pub(super) async fn migrate_life_runner(&self) -> Result<(), DbError> {

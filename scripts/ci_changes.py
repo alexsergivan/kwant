@@ -9,12 +9,14 @@ The Actions queue reached 62 runs, and two kinds of PR made up much of it:
 - A docs-only PR (the website, the blog, Markdown, media) can't break the Rust build, so it skips rust,
   docker-tests, fresh-machine, perf-release, ui-perf, Windows and mac-local. site and frontend still run.
 
-Reads the changed paths (`git diff --name-only`) on stdin and writes GitHub step outputs:
+Reads the changed paths (`git diff --no-renames --name-only`, so a moved file's old path counts too) on stdin and
+writes GitHub step outputs:
 red_proof=, docs_only= and full= (full=false when either one holds). Jobs test `!= 'true'` / `!= 'false'`, so if
 this job fails its outputs are empty and every job runs: it fails open. A skipped job counts as passing for a
 required check, so nothing waits as "expected".
 
-Usage: git diff --name-only HEAD^1 HEAD | python3 scripts/ci_changes.py --head-ref "$GITHUB_HEAD_REF"
+Usage: git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD |
+         python3 scripts/ci_changes.py --head-ref "$GITHUB_HEAD_REF"
 """
 import argparse
 import re
@@ -24,7 +26,8 @@ RED_PROOF = re.compile(r"-(red|red-proof|redproof)$")
 
 # A path under one of these is read by a build or a test even when it is Markdown or an image: CHANGELOG.md and
 # docs/manual/ go into the kwnt binary (build_manual.rs), src/ and packs/ hold include_str! Markdown, tests/ holds
-# image fixtures, frontend/ is embedded via frontend/dist, and site/oauth/client.json is read by Rust tests.
+# image fixtures, frontend/ is embedded via frontend/dist, and site/oauth/client.json is read by Rust tests. So are
+# README.md (src/db/mod.rs, readme_starter_facts) and docs/dev-mode.md (src/server/dev/structure/tests.rs).
 NOT_DOCS_PREFIXES = (
     ".github/",
     "apps/",
@@ -41,7 +44,7 @@ NOT_DOCS_PREFIXES = (
     "src/",
     "tests/",
 )
-NOT_DOCS_FILES = {"CHANGELOG.md"}
+NOT_DOCS_FILES = {"CHANGELOG.md", "README.md", "docs/dev-mode.md"}
 DOCS_PREFIXES = ("site/", "blog/")
 MEDIA = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".mp4", ".webm", ".mov", ".mp3", ".m4a"}
 

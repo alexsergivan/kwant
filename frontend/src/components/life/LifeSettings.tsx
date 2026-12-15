@@ -35,6 +35,8 @@ import {
 import { ModernAvatar } from '../ModernAvatar';
 import { PixelMoon, PixelStar } from './TodayPage';
 import { CalendarHelpSheet } from './CalendarHelpSheet';
+import { LG_QUERY } from '../../layout';
+import { useMedia } from '../../useMedia';
 import { lifeStore } from '../../life/lifeStore';
 import {
   CALENDAR_WHY,
@@ -161,7 +163,15 @@ export interface LifeSettingsProps {
   onOpenExport?: () => void;
 }
 
+type GroupName = 'looks' | 'prepares' | 'quiet' | 'alone' | 'data';
+/** Phone and tablet: the mockup's order. Two columns: left then right. In the DOM too, so Tab follows what you see. */
+const ONE_COLUMN: GroupName[] = ['looks', 'prepares', 'quiet', 'alone', 'data'];
+const TWO_COLUMNS: GroupName[] = ['looks', 'quiet', 'prepares', 'alone', 'data'];
+const LEFT = 'lg:float-left lg:clear-left lg:w-[calc(50%-12px)]';
+const RIGHT = 'lg:ml-[calc(50%+12px)]';
+
 export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps) {
+  const twoColumns = useMedia(LG_QUERY) && !phone;
   const [s, setS] = useState<Settings | null>(null);
   const [sources, setSources] = useState<LifeSource[]>([]);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -253,6 +263,64 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
   }
 
   const off = !s.on;
+  // Each group once. Where it sits is the order below plus LEFT/RIGHT; what it holds is here.
+  const groups: Record<GroupName, React.ReactNode> = {
+    looks: (
+      <Group title="Where kwant looks" name="looks" className={LEFT}>
+        <CalendarRow spaceId={spaceId} sources={sources} setSources={setSources} phone={phone} readOnly={readOnly} onError={fail} />
+        <ContactsRow spaceId={spaceId} sources={sources} setSources={setSources} readOnly={readOnly} onError={fail} />
+        {!s.hosted && s.forward_address && <ForwardRow address={s.forward_address} />}
+        <TellRow spaceId={spaceId} readOnly={readOnly} />
+      </Group>
+    ),
+    prepares: (
+      <Group title="What kwant prepares" name="prepares" className={`${RIGHT} lg:!mt-0`}>
+        {LIFE_KINDS.map((k) =>
+          k === 'birthday_mine' ? (
+            <BirthdayRow
+              key={k}
+              on={s.kinds[k]}
+              value={s.my_birthday}
+              phone={phone}
+              disabled={readOnly || busy === k || busy === 'my_birthday'}
+              onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })}
+              onSave={(v) => void save('my_birthday', { my_birthday: v })}
+            />
+          ) : (
+            <Row key={k} id={k} icon={KIND_ICON[k]} title={LIFE_KIND_LABELS[k]} sub={KIND_HINT[k]}>
+              <Toggle on={s.kinds[k]} label={LIFE_KIND_LABELS[k]} phone={phone} disabled={readOnly || busy === k} onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })} />
+            </Row>
+          ),
+        )}
+      </Group>
+    ),
+    quiet: (
+      <Group title="Quiet" name="quiet" className={LEFT}>
+        <Row icon={<Bell size={16} />} title="Nudges a day" sub="Everything else waits in Today">
+          <Stepper value={s.quiet_max} disabled={readOnly || busy === 'quiet_max'} onChange={(n) => void save('quiet_max', { quiet_max: n })} />
+        </Row>
+        <Row icon={<AlarmClock size={16} />} title="“Leave now” always comes through" sub="Only for things that can’t wait">
+          <Chip>Always</Chip>
+        </Row>
+        <QuietHours from={s.quiet_from} to={s.quiet_to} disabled={readOnly || busy === 'quiet'} onSave={(from, to) => void save('quiet', { quiet_from: from, quiet_to: to })} />
+      </Group>
+    ),
+    alone: (
+      <Group title="What kwant may do alone" name="alone" className={RIGHT}>
+        <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Sends rounded places to public map services, never names' : 'Off: cards show Maps links only'} id="geo">
+          <Toggle on={s.geo_on} label="Look up maps and weather" phone={phone} disabled={readOnly || busy === 'geo_on'} onFlip={() => void save('geo_on', { geo_on: !s.geo_on })} />
+        </Row>
+        <Row icon={<Wallet size={16} />} title="Spend money" sub="kwant shows prices. You buy." id="spend">
+          <Chip lock>Never</Chip>
+        </Row>
+        <Row icon={<Send size={16} />} title="Send email or messages for you" sub="Drafts only. You tap Send." id="send">
+          <Chip lock>Never</Chip>
+        </Row>
+      </Group>
+    ),
+    data: <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} className={RIGHT} />,
+  };
+
   return (
     <div data-life-settings data-state={off ? 'off' : 'on'} className="space-y-6">
       <header className="space-y-3">
@@ -284,108 +352,13 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
           </p>
           <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} />
         </>
-      ) : phone ? (
-        // Phone: one column in the mockup's order, in the DOM too, so Tab follows what you see.
-        <div className="space-y-6" data-life-groups>
-            <Group title="Where kwant looks" name="looks">
-              <CalendarRow spaceId={spaceId} sources={sources} setSources={setSources} phone={phone} readOnly={readOnly} onError={fail} />
-              <ContactsRow spaceId={spaceId} sources={sources} setSources={setSources} readOnly={readOnly} onError={fail} />
-              {!s.hosted && s.forward_address && <ForwardRow address={s.forward_address} />}
-              <TellRow spaceId={spaceId} readOnly={readOnly} />
-            </Group>
-            <Group title="What kwant prepares" name="prepares">
-              {LIFE_KINDS.map((k) =>
-                k === 'birthday_mine' ? (
-                  <BirthdayRow
-                    key={k}
-                    on={s.kinds[k]}
-                    value={s.my_birthday}
-                    phone={phone}
-                    disabled={readOnly || busy === k || busy === 'my_birthday'}
-                    onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })}
-                    onSave={(v) => void save('my_birthday', { my_birthday: v })}
-                  />
-                ) : (
-                  <Row key={k} id={k} icon={KIND_ICON[k]} title={LIFE_KIND_LABELS[k]} sub={KIND_HINT[k]}>
-                    <Toggle on={s.kinds[k]} label={LIFE_KIND_LABELS[k]} phone={phone} disabled={readOnly || busy === k} onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })} />
-                  </Row>
-                ),
-              )}
-            </Group>
-            <Group title="Quiet" name="quiet">
-              <Row icon={<Bell size={16} />} title="Nudges a day" sub="Everything else waits in Today">
-                <Stepper value={s.quiet_max} disabled={readOnly || busy === 'quiet_max'} onChange={(n) => void save('quiet_max', { quiet_max: n })} />
-              </Row>
-              <Row icon={<AlarmClock size={16} />} title="“Leave now” always comes through" sub="Only for things that can’t wait">
-                <Chip>Always</Chip>
-              </Row>
-              <QuietHours from={s.quiet_from} to={s.quiet_to} disabled={readOnly || busy === 'quiet'} onSave={(from, to) => void save('quiet', { quiet_from: from, quiet_to: to })} />
-            </Group>
-            <Group title="What kwant may do alone" name="alone">
-              <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Sends rounded places to public map services, never names' : 'Off: cards show Maps links only'} id="geo">
-                <Toggle on={s.geo_on} label="Look up maps and weather" phone={phone} disabled={readOnly || busy === 'geo_on'} onFlip={() => void save('geo_on', { geo_on: !s.geo_on })} />
-              </Row>
-              <Row icon={<Wallet size={16} />} title="Spend money" sub="kwant shows prices. You buy." id="spend">
-                <Chip lock>Never</Chip>
-              </Row>
-              <Row icon={<Send size={16} />} title="Send email or messages for you" sub="Drafts only. You tap Send." id="send">
-                <Chip lock>Never</Chip>
-              </Row>
-            </Group>
-            <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} />
-        </div>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-2 lg:items-start" data-life-groups>
-          <div className="min-w-0 space-y-6">
-            <Group title="Where kwant looks" name="looks">
-              <CalendarRow spaceId={spaceId} sources={sources} setSources={setSources} phone={phone} readOnly={readOnly} onError={fail} />
-              <ContactsRow spaceId={spaceId} sources={sources} setSources={setSources} readOnly={readOnly} onError={fail} />
-              {!s.hosted && s.forward_address && <ForwardRow address={s.forward_address} />}
-              <TellRow spaceId={spaceId} readOnly={readOnly} />
-            </Group>
-            <Group title="Quiet" name="quiet">
-              <Row icon={<Bell size={16} />} title="Nudges a day" sub="Everything else waits in Today">
-                <Stepper value={s.quiet_max} disabled={readOnly || busy === 'quiet_max'} onChange={(n) => void save('quiet_max', { quiet_max: n })} />
-              </Row>
-              <Row icon={<AlarmClock size={16} />} title="“Leave now” always comes through" sub="Only for things that can’t wait">
-                <Chip>Always</Chip>
-              </Row>
-              <QuietHours from={s.quiet_from} to={s.quiet_to} disabled={readOnly || busy === 'quiet'} onSave={(from, to) => void save('quiet', { quiet_from: from, quiet_to: to })} />
-            </Group>
-          </div>
-          <div className="min-w-0 space-y-6">
-            <Group title="What kwant prepares" name="prepares">
-              {LIFE_KINDS.map((k) =>
-                k === 'birthday_mine' ? (
-                  <BirthdayRow
-                    key={k}
-                    on={s.kinds[k]}
-                    value={s.my_birthday}
-                    phone={phone}
-                    disabled={readOnly || busy === k || busy === 'my_birthday'}
-                    onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })}
-                    onSave={(v) => void save('my_birthday', { my_birthday: v })}
-                  />
-                ) : (
-                  <Row key={k} id={k} icon={KIND_ICON[k]} title={LIFE_KIND_LABELS[k]} sub={KIND_HINT[k]}>
-                    <Toggle on={s.kinds[k]} label={LIFE_KIND_LABELS[k]} phone={phone} disabled={readOnly || busy === k} onFlip={() => void save(k, { kinds: { [k]: !s.kinds[k] } })} />
-                  </Row>
-                ),
-              )}
-            </Group>
-            <Group title="What kwant may do alone" name="alone">
-              <Row icon={<MapIcon size={16} />} title="Look up maps and weather" sub={s.geo_on ? 'Sends rounded places to public map services, never names' : 'Off: cards show Maps links only'} id="geo">
-                <Toggle on={s.geo_on} label="Look up maps and weather" phone={phone} disabled={readOnly || busy === 'geo_on'} onFlip={() => void save('geo_on', { geo_on: !s.geo_on })} />
-              </Row>
-              <Row icon={<Wallet size={16} />} title="Spend money" sub="kwant shows prices. You buy." id="spend">
-                <Chip lock>Never</Chip>
-              </Row>
-              <Row icon={<Send size={16} />} title="Send email or messages for you" sub="Drafts only. You tap Send." id="send">
-                <Chip lock>Never</Chip>
-              </Row>
-            </Group>
-            <YourData spaceId={spaceId} phone={phone} readOnly={readOnly} onOpenExport={onOpenExport} onForgotten={onForgotten} done={forgot} onError={fail} />
-          </div>
+        // One list, one parent: the keys let React move a group when the window crosses `lg`, never build it again,
+        // so turning a tablet keeps what was typed. From `lg` the left groups float and the right ones flow beside them.
+        <div className="flow-root space-y-6" data-life-groups>
+          {(twoColumns ? TWO_COLUMNS : ONE_COLUMN).map((name) => (
+            <React.Fragment key={name}>{groups[name]}</React.Fragment>
+          ))}
         </div>
       )}
     </div>
@@ -660,7 +633,9 @@ function BirthdayRow({ on, value, phone, disabled, onFlip, onSave }: { on: boole
             {!editing && (
               <>
                 {' · '}
-                <button type="button" onClick={() => setEditing(true)} disabled={disabled} className="inline-flex min-h-[44px] items-center font-medium text-ink underline decoration-hairline-strong underline-offset-2 hover:decoration-current md:min-h-0" data-birthday-edit>
+                {/* A link in a sentence: data-compact keeps the phone 44 px rule (modern.css) off its line; the ::after
+                    is the 44 px target, 16 px up and 12 down, so it ends with the row. */}
+                <button type="button" onClick={() => setEditing(true)} disabled={disabled} className="relative font-medium text-ink underline decoration-hairline-strong underline-offset-2 after:absolute after:inset-x-0 after:-bottom-3 after:-top-4 after:content-[''] hover:decoration-current" data-compact data-birthday-edit>
                   {shown ? 'Change' : 'Add date'}
                 </button>
               </>

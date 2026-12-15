@@ -18,6 +18,7 @@ pub mod playbook;
 pub mod runner;
 pub mod reader;
 pub mod sources;
+pub mod today;
 pub mod vcard;
 
 /// The vault owner a Life source's secret (a calendar link, a mailbox password) is saved under,
