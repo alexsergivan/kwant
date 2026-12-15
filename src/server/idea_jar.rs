@@ -910,6 +910,7 @@ mod tests {
     fn bot(name: &str) -> Kwant {
         Kwant {
             prompt_mode: Default::default(),
+            memory_mode: Default::default(),
             id: format!("id-{}", name.to_lowercase()),
             name: name.into(),
             title: "tester".into(),

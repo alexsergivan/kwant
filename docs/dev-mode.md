@@ -426,10 +426,12 @@ minute when it fails). Only GitHub can be posted to in 0.7.1; the code keeps it 
 
 ## The production floor
 
-In a space with Dev mode on, these steps always show an approval card, whatever the bot's
-approvals say (`ask`, `smart` or `off`), and whatever "always allow" was given before:
+In a space with Dev mode on, these steps show an approval card, whatever the bot's approvals say
+(`ask`, `smart` or `off`), and whatever other "always allow" was given before. The one exception is
+the floor's own Always allow for that bot, space and kind (below). A backup is suggested for some
+kinds, never required:
 
-| Kind | What it is | Needs a backup |
+| Kind | What it is | Suggests a backup |
 | --- | --- | --- |
 | `push_main` | pushing to the watched branch or a protected one (`main`, `master`, `production`, `prod`, `live`, `stable`, `trunk`, `gh-pages`), or `gh pr merge` | no |
 | `force_push` | `git push --force`, `-f`, `--force-with-lease` or `+ref` to a protected branch | no |
@@ -439,16 +441,30 @@ approvals say (`ask`, `smart` or `off`), and whatever "always allow" was given b
 | `destructive` | `DROP`, `TRUNCATE`, or `DELETE`/`UPDATE` with no `WHERE` through a database client, `rm -r` on data folders or database files, `docker volume rm`, `compose down -v`, `terraform destroy`, delete tools on infrastructure apps | **yes** |
 | `prod_key` | any tool on a connection the person marked **production** (D10) | no |
 
-- The card's `details.prod_floor` is `{kind, why, blast, needs_backup, space_id, backup}`.
+- The card's `details.prod_floor` is `{kind, why, blast, needs_backup, space_id, space_name, backup}`
+  (`space_name` from 0.12.14, for the card's Always allow; null when the space has none).
   - `blast` is a list of `[label, value]` rows, and only rows that are known: Where, What changes,
     Downtime, Data, Key used, Migration, If it fails.
   - `backup` is the space's backup state: `{state, age_s, bytes, path, error}`, where `state` is
     `fresh`, `old`, `none`, `no_data`, `no_command`, `taking` or `failed`.
-- **Always this session** on a floor card allows that one call. Nothing is remembered, and the
-  next one asks again. The same goes for a late Allow.
-- **Allow** on a card that needs a backup is refused by the server (`409`, `status: "needs_backup"`)
-  until the space has an `ok` backup at most 10 minutes old. This is checked when the person
-  answers, so a backup taken while the card waits counts.
+- **Always allow** (0.12.14, Oleks: "it should allow to always allow things related to production
+  in dev mode"). A floor card offers `details.grant` = `{kind: "prod_floor", target:
+  "<space_id>:<floor kind>", label}`: that bot, that space, that one floor kind, such as "Always
+  allow AudioBackend to delete data in song-studio". Answering `always_allow` saves it in the same
+  bot-wide grant store as the other Always allow answers (`always_allowed_risks`, no migration), so
+  it is listed in the bot's settings and taken back there (`DELETE /api/kwants/:id/always-allowed`
+  with `{id: "bot:prod_floor:<target>"}` or `{kind, value}`). Later steps of that kind from that bot
+  in that space then run with no card and no backup; the auto-allowed record carries
+  `prod_floor.allowed_by_grant` for the audit. Anything else (another kind, another bot, another
+  space) still asks. No grant is offered or honoured on a payment, a tier, a home device, a strict
+  approver or a customer's turn, and only the person can answer (`auth::person_only`). A floor kind
+  includes `prod_key`, so a production connection follows the same rule.
+- **Allow** on a card that needs a backup, with no fresh one, is sent back by the server (`409`,
+  `status: "needs_backup"`, `can_allow_without_backup: true`). A backup is suggested, never
+  required (0.12.14): the card offers **Allow without a backup** on every floor card while a backup
+  is missing, failed or has no command, and the answer then carries `without_backup: true` (also
+  with `always_allow`). Each one writes the "Allowed without a backup by you" audit line and a
+  server log line. A backup taken while the card waits counts.
 - `POST /api/spaces/:id/dev/backup` runs the backup command in the bot's workspace, with a
   10-minute limit and one run at a time per space. The run finishes and is recorded even if the
   request goes away (the browser closes), and the space is free for the next one either way.
@@ -490,6 +506,14 @@ deploy can cost a site.
   `python release.py`, `node deploy.js`, `ruby ship.rb`) is read by the script's *name* only. A script called `run.sh` that deploys
   doesn't ask. The same goes for Makefile targets, npm scripts and CI workflows named for
   something else, and for git hooks and aliases.
+- **A `cd` the floor can't follow.** `rm -rf *`, `.` or `./*` don't ask after a `cd` earlier in the
+  same `&&` chain into a folder under `/tmp` (or `/private/tmp`), or into one a plain `mkdir` (no
+  `-p`) made earlier in the same command, such as `mkdir -p /tmp/x && cd /tmp/x && rm -rf *`. A
+  `cd -`, a bare `cd`, `cd ~`, a variable, `..`, a relative path from an unknown folder, a `;`,
+  `||`, `|` or `&` between, a subshell, or any `ln`, `mount` or `bindfs` before the `rm` make the
+  folder unknown, so it asks. So do a `cd` or `mkdir` after `||` or `|`, `builtin cd`, `popd`,
+  `source` or `.`, `chroot`, `env -C`, `sudo -D`/`--chdir`, a command word from a variable or
+  `$(…)`, and one with a quote, backslash or `$` inside it (`c"d"`, `cd$IFS/srv`). A symlink made in an earlier command isn't seen.
 - **Indirection.** A command built from variables (`$CMD`, `git push origin $BRANCH`), piped into
   a shell (`curl … | sh`, `echo … | bash`), loaded from a file, or run through another language
   (`python -c "subprocess…"`) isn't seen. `eval '…'` with literal text is read, and so are

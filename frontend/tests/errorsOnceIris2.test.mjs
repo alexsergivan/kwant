@@ -81,6 +81,16 @@ const click = async (el) => {
 /** What the block says out loud before Show details: headline and why. */
 const said = (block) => `${text(block.querySelector('.kw-msg-head'))} ${text(block.querySelector('.kw-msg-why'))}`;
 const RAW = /database is locked|HTTP \d{3}|Something went wrong|kwant is restarting \(|internal/;
+// prepush-bots-fix: no "Ask Pike to try again" any more; the card's one press is the quiet Push anyway… form.
+const pushAnyway = async (host, reason = 'the review engine is down today') => {
+  await click(buttons(host, 'Push anyway')[0]);
+  const area = host.querySelector('[data-override-form] textarea');
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(area, reason);
+  area.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await settle();
+  host.querySelector('[data-override-form]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+};
 const detailsOf = (block) => [...block.querySelectorAll('details.kw-msg-more')].find((d) => /Show details/.test(text(d.querySelector('summary'))));
 
 // ------------------------------------------------------------------------------------- IR-02
@@ -89,18 +99,18 @@ for (const [raw, why] of [
   ['database is locked', 'kwant’s database was busy.'],
   ['Something went wrong (HTTP 500).', 'kwant hit an error. Show details has the log line.'],
 ]) {
-  test(`IR-02: "Ask Pike to try again" fails with "${raw}": one plain block in the card, the card's button stays the one retry`, async () => {
-    const onRetry = async () => {
+  test(`IR-02: "Push anyway" fails with "${raw}": one plain block in the card, the form's button stays the one retry`, async () => {
+    const onOverride = async () => {
       throw new m.DevModeError(raw, 500);
     };
-    const c = m.parsePrepush(fx.PP_NEEDS_YOU); // P4: the person is asked, so the card offers the retry
-    const host = await mount(h(m.PrepushCard, { card: c, bot: 'Pike', onRetry, onOverride: async () => {} }));
-    await click(buttons(host, 'Ask Pike to try again')[0]);
+    const c = m.parsePrepush(fx.PP_NEEDS_YOU);
+    const host = await mount(h(m.PrepushCard, { card: c, bot: 'Pike', onOverride }));
+    await pushAnyway(host);
     const blocks = host.querySelectorAll('[data-problem="prepush-action-failed"]');
     assert.equal(blocks.length, 1, 'one place');
     const block = blocks[0];
     assert.equal(block.getAttribute('role'), 'alert');
-    assert.equal(text(block.querySelector('.kw-msg-head')), 'Couldn’t ask Pike to try again.');
+    assert.equal(text(block.querySelector('.kw-msg-head')), 'Couldn’t push it anyway.');
     assert.equal(text(block.querySelector('.kw-msg-why')), why);
     assert.doesNotMatch(said(block), RAW, 'raw text is never the headline or the why');
     const more = detailsOf(block);
@@ -108,7 +118,7 @@ for (const [raw, why] of [
     assert.equal(more.open, false);
     assert.match(text(more), new RegExp(raw.replace(/[()]/g, '\\$&')));
     assert.equal(block.querySelectorAll('button').length, 0, 'the block adds no second retry');
-    assert.equal(buttons(host, 'Ask Pike to try again').length, 1, 'the card’s own button is the one retry');
+    assert.equal(buttons(host, 'Ask Pike').length, 0, 'prepush-bots-fix: no try-again button anywhere');
     assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'one alert');
   });
 }
@@ -116,11 +126,11 @@ for (const [raw, why] of [
 
 test('IR-02: a 409 ("This card moved on") is calm news in the server’s own words, never red', async () => {
   const moved = 'This card moved on in the meantime. It shows where it is now.';
-  const onRetry = async () => {
+  const onOverride = async () => {
     throw new m.DevModeError(moved, 409);
   };
-  const host = await mount(h(m.PrepushCard, { card: m.parsePrepush(fx.PP_NEEDS_YOU), bot: 'Pike', onRetry, onOverride: async () => {} }));
-  await click(buttons(host, 'Ask Pike to try again')[0]);
+  const host = await mount(h(m.PrepushCard, { card: m.parsePrepush(fx.PP_NEEDS_YOU), bot: 'Pike', onOverride }));
+  await pushAnyway(host);
   const block = host.querySelector('[data-problem="prepush-action-failed"]');
   assert.ok(block);
   assert.equal(block.getAttribute('role'), 'status');
@@ -358,7 +368,8 @@ test('S1: a restart retries every 5 s for at most 12 tries, then says plainly it
   assert.match(dd, /restartTries >= RESTART_TRIES/, 'the timer stops at the cap');
 });
 
-test('F1: the pre-push primary button uses on-accent ink, readable on the violet in light theme', () => {
+test('F1 / prepush-bots-fix: the pre-push card has no violet primary any more; nothing on it is the ask', () => {
   const src = readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8');
-  assert.match(src, /const PRIMARY = `\$\{BTN\} text-on-accent`;/);
+  assert.doesNotMatch(src, /const PRIMARY =/);
+  assert.doesNotMatch(src, /bg-accent/);
 });

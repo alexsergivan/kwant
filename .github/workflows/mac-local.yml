@@ -31,9 +31,13 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
 
 jobs:
+  # ci-queue-relief (Dec 7 2026): a red-proof branch only needs rust and frontend to show its red, so it skips this
+  # workflow (mac-local needs this job, so it skips with it). Not named plain "frontend": that is ci.yml's required
+  # check, and a skipped job of the same name here could stand in for it.
   frontend:
-    name: frontend
+    name: frontend (mac-local build)
     runs-on: ubuntu-latest
+    if: ${{ !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof')) }}
     defaults:
       run:
         working-directory: frontend

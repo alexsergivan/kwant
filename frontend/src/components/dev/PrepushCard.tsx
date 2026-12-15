@@ -1,17 +1,27 @@
 // 0.8.0 B3: the pre-push card in the author bot's thread (Mira b3-fresh-eyes.md §2–§4, Juno
 // fresh-eyes-audit.md §4). Every state and number comes from the server card; the client only
-// picks the words. Amber appears only where the person must act (Needs you, Push anyway). There is
+// picks the words. Amber appears only where the person must act (Needs you, the reason form). There is
 // never an "always allow" or "skip this check": an override covers one push of one commit.
+// prepush-bots-fix (Oleks, Dec 14): every blocker is the bots' job. The card never asks the person to "try again" or
+// "run the checks again"; kwant does both itself. Push anyway… stays the person's quiet override, never the ask.
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpFromLine, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import { DiffStat, Led } from './parts';
 import { DevModeError } from '../../devMode';
 import { Message, PlainMessage } from '../Message';
-import { plainError, plainLine, type PlainError } from '../../plainWords';
+import { plainError, type PlainError } from '../../plainWords';
 import {
   CHECK_NAME,
+  COULDNT_RUN_AGAIN,
   COULDNT_RUN_HEAD,
+  answerFor,
+  fixingLine,
+  openFindings,
+  settledAnswers,
+  verdictWords,
+  whyLine,
+  type PrepushAnswer,
   ELSEWHERE_HEAD,
   couldntRunWhy,
   elsewhereDetails,
@@ -27,8 +37,6 @@ import {
   footer,
   storyOf,
   needsYouLead,
-  nothingToFix,
-  openCount,
   overriddenLine,
   passedRows,
   phaseOf,
@@ -52,9 +60,9 @@ import {
 const BTN =
   'inline-flex items-center justify-center gap-1.5 rounded-lg px-3 text-meta font-medium transition-colors min-h-11 sm:min-h-[32px] max-sm:w-full outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-900 disabled:cursor-not-allowed disabled:opacity-50';
 const PLAIN = `${BTN} border border-hairline-strong bg-zinc-800 text-zinc-200 hover:bg-zinc-700`;
-const PRIMARY = `${BTN} text-on-accent`;
 const AMBER = `${BTN} bg-warn-soft text-warn shadow-sm hover:bg-warn/25`;
-const AMBER_OUTLINE = `${BTN} border border-warn/60 bg-transparent text-warn hover:bg-warn/10`;
+/** prepush-bots-fix: Push anyway… is the person's quiet override, never the card's ask: no fill, no amber. */
+const QUIET = `${BTN} border border-hairline bg-transparent text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200`;
 const LINK = 'inline-flex items-center gap-0.5 rounded px-1 text-meta font-medium text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sky-400 min-h-11 sm:min-h-0';
 
 const CHIP: Record<string, string> = { plain: 'kw-chip', ok: 'kw-chip kw-chip-ok', bad: 'kw-chip kw-chip-bad', warn: 'kw-chip kw-chip-warn' };
@@ -63,8 +71,6 @@ export interface PrepushCardProps {
   card: Card;
   /** The author bot's name, from the space's bot list. */
   bot: string;
-  /** "Ask {bot} to try again" / "Run the checks again": /retry, then tell the bot. Absent: read-only. */
-  onRetry?: (c: Card) => Promise<void>;
   /** "Push anyway": /override with the reason, then tell the bot. Absent: read-only. */
   onOverride?: (c: Card, reason: string) => Promise<void>;
   /** The card turned clear while the thread was open: show P2 for about 2 s, then fold to P2b. */
@@ -200,6 +206,79 @@ const withBranch = (text: string, branch: string): React.ReactNode => {
   );
 };
 
+/** The reviewer's verdict on one answer: a plain chip and its one line why. */
+const Verdict: React.FC<{ a: PrepushAnswer }> = ({ a }) => {
+  const v = verdictWords(a);
+  return (
+    <span data-verdict={a.verdict ?? 'waiting'} className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-zinc-400">
+      <span className={`${CHIP[v.tone]} px-1.5 py-0 text-meta leading-[16px]`}>{v.text}</span>
+      {a.why && (
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {whyLine(a)}
+        </span>
+      )}
+    </span>
+  );
+};
+
+/** One answer: what the author said about a finding in its fix commit (Prepush-Answer). */
+const AnswerLine: React.FC<{ a: PrepushAnswer; bot: string }> = ({ a, bot }) => (
+  <span data-answer className="mt-0.5 block min-w-0 text-zinc-400 [overflow-wrap:anywhere]">
+    <span className="text-zinc-500">{bot}’s answer: </span>
+    {a.answer}
+  </span>
+);
+
+/**
+ * prepush-bots-fix: the findings that hold the push, one line each, with the author's answer and the reviewer's verdict
+ * under it. While the bot fixes them they read calm; after kwant hands off they are what is stuck.
+ */
+const FindingLines: React.FC<{ card: Card; bot: string; stuck: boolean; only?: 'open' | 'settled' }> = ({ card, bot, stuck, only }) => {
+  // Mira, design check #1: after the hand-off the amber box holds only what is stuck; the answered list sits after it,
+  // on the card surface, where its green chip keeps its contrast.
+  const open = only === 'settled' ? [] : openFindings(card);
+  const settled = only === 'open' ? [] : settledAnswers(card);
+  if (open.length === 0 && settled.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {open.length > 0 && (
+        <ul role="list" aria-label={stuck ? 'Still stuck' : 'Open findings'} data-open-findings className="space-y-1.5">
+          {open.map((f, i) => {
+            const a = answerFor(card, f);
+            return (
+              <li key={f.id ?? `${f.title}-${i}`} data-open-finding className="flex min-w-0 items-start gap-2 text-meta">
+                <span aria-hidden="true" className={`mt-[7px] h-1 w-1 shrink-0 rounded-full ${stuck ? 'bg-bad' : 'bg-zinc-500'}`} />
+                <span className="min-w-0 flex-1">
+                  <span className={stuck ? 'text-zinc-100' : 'text-zinc-200'}>{f.title}</span>
+                  {where(f) && <code className="dv-sha ml-1.5 inline-block max-w-full align-middle [overflow-wrap:anywhere]">{where(f)}</code>}
+                  {a && <AnswerLine a={a} bot={bot} />}
+                  {a && <Verdict a={a} />}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {settled.length > 0 && (
+        <>
+          <p data-answered-head className="text-meta font-medium leading-[15px] text-zinc-500">
+            Answered
+          </p>
+          <ul role="list" aria-label="Answered" data-answered className="space-y-1.5">
+            {settled.map((a) => (
+              <li key={a.finding} className="min-w-0 text-meta">
+                <span className="text-zinc-300 [overflow-wrap:anywhere]">{a.finding}</span>
+                <AnswerLine a={a} bot={bot} />
+                <Verdict a={a} />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+};
+
 const STORY_LED: Record<Story['step'], 'ok' | 'off' | 'run' | 'bad' | 'warn'> = {
   fixing: 'run',
   checking: 'run',
@@ -292,7 +371,6 @@ const Line: React.FC<{ children: React.ReactNode; led?: 'ok' | 'off'; status?: b
 export const PrepushCard: React.FC<PrepushCardProps> = ({
   card,
   bot,
-  onRetry,
   onOverride,
   live = false,
   startOverride = false,
@@ -306,17 +384,14 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   const phase = phaseOf(card);
   const [form, setForm] = useState(startOverride && canOverride(card));
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState<null | 'retry' | 'override'>(null);
+  const [busy, setBusy] = useState<null | 'override'>(null);
   // `keep`: how many status changes the error survives. Only a 409 keeps one, for the refetch it
   // starts; the change after that clears it like any other error (#475 review 1).
   // errors-once IR-03: `resend`, the chat message that didn't go. That error stays through every status change until
   // Send again gets it out: the card moved on, but the bot still hasn't heard.
   // errors-once IR-02: `plain` is the failure in plain words (plainWords.ts); raw server text sits behind Show details.
-  // prepush-couldnt-said-once: `retry`, a plain red failure of the card's own retry press (not a 409, not the server's
-  // own sentence). While the review-couldn't-run block shows, that block says it, so the card has one red block.
-  const [error, setErrorState] = useState<{ plain: PlainError; keep: number; resend: string | null; retry?: boolean } | null>(null);
-  const setError = (plain: PlainError | null, keep = 0, resend: string | null = null, retry = false) =>
-    setErrorState(plain ? { plain, keep, resend, retry } : null);
+  const [error, setErrorState] = useState<{ plain: PlainError; keep: number; resend: string | null } | null>(null);
+  const setError = (plain: PlainError | null, keep = 0, resend: string | null = null) => setErrorState(plain ? { plain, keep, resend } : null);
   const [resending, setResending] = useState(false);
   const notSentRef = useRef<HTMLDivElement>(null);
   const statusNow = useRef(card.status);
@@ -496,43 +571,37 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
 
   const chip = statusChip(card);
   const fold = foldable(card) && passedRows(card).length > 1;
-  // B1: nothing for the bot to fix (a check couldn't run): the button runs the checks, it doesn't ask for a fix.
-  const retryLabel = card.status === 'failed' || nothingToFix(card) ? 'Run the checks again' : `Ask ${bot} to try again`;
-  const run = async (kind: 'retry' | 'override') => {
+  const run = async () => {
     if (busy) return;
-    setBusy(kind);
+    setBusy('override');
     setError(null);
     const from = card.status;
     try {
-      if (kind === 'retry') await onRetry?.(card);
-      else {
-        await onOverride?.(card, reason);
-        setForm(false);
-        setReason('');
-      }
+      await onOverride?.(card, reason);
+      setForm(false);
+      setReason('');
     } catch (e) {
       // message_not_sent: the card already moved before the chat send, so the next change may clear it.
       // 409: keep it through the refetch, unless the card already moved on its own while we waited.
       const keep = e instanceof DevModeError && e.status === 409 && statusNow.current === from ? 1 : 0;
       const resend = e instanceof DevModeError && e.code === 'message_not_sent' ? e.resend : null;
-      const what = kind === 'override' ? 'push it anyway' : retryLabel.charAt(0).toLowerCase() + retryLabel.slice(1);
+      const what = 'push it anyway';
       // The server's own sentence when it wrote one for people: a 409 ("This card moved on…") is calm news, and
       // message_not_sent means the press worked, so neither starts with "Couldn’t …".
       const own = e instanceof DevModeError && (e.status === 409 || e.code === 'message_not_sent') && e.message.trim() ? e : null;
       const plain: PlainError = own
         ? { kind: own.status === 409 ? 'already-answered' : 'other', tone: own.status === 409 ? 'info' : 'bad', head: own.message.trim(), retry: false }
         : plainError(e, { what, check: 'fresh-eyes review' });
-      setError(plain, keep, resend, kind === 'retry' && !own && !resend && plain.tone === 'bad');
+      setError(plain, keep, resend);
     } finally {
       setBusy(null);
     }
   };
   const ok = reasonOk(reason);
-  // errors-once IR-01: mockup 01 (the review couldn't run: one red block, its one retry) and mockup 02 (kwant moved the
-  // review: calm, no button). Each says the review's problem once; the row and the chip stay quiet about it.
+  // errors-once IR-01: mockup 01 (the review couldn't run) and mockup 02 (kwant moved the review: calm, no button). Each
+  // says the review's problem once; the row and the chip stay quiet about it. prepush-bots-fix: neither has a button;
+  // while kwant re-runs it (P7) the block is calm news, and only after the hand-off (P4) is it red.
   const couldnt = !form && showsCouldntRun(card);
-  // prepush-couldnt-said-once: the failed "Run the checks again" press, said inside the couldn't-run block.
-  const retryFailed = couldnt && error?.retry ? error.plain : null;
   const moved = !form && phase === 'P1' ? elsewhereWhy(card) : null;
   const anyway = (cls: string) =>
     onOverride && (
@@ -621,17 +690,12 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           <Message
             className="mt-3"
             problem="prepush-review-couldnt-run"
-            tone="bad"
+            tone={phase === 'P4' ? 'bad' : 'info'}
             head={COULDNT_RUN_HEAD}
-            why={retryFailed ? `${couldntRunWhy(card, bot)} ${plainLine(retryFailed)}` : couldntRunWhy(card, bot)}
-            details={retryFailed?.raw ? [...reviewDetails(card), retryFailed.raw] : reviewDetails(card)}
-            action={
-              onRetry
-                ? { label: 'Run the checks again', busy: busy !== null, busyLabel: busy === 'retry' ? 'Starting…' : 'Run the checks again', onClick: () => void run('retry') }
-                : undefined
-            }
+            why={phase === 'P4' ? couldntRunWhy(card, bot) : `${couldntRunWhy(card, bot)} ${COULDNT_RUN_AGAIN}`}
+            details={reviewDetails(card)}
           />
-          {onOverride && <div className="mt-2.5 flex flex-col sm:flex-row">{anyway(PLAIN)}</div>}
+          {onOverride && <div className="mt-2.5 flex flex-col sm:flex-row sm:justify-end">{anyway(QUIET)}</div>}
         </>
       )}
 
@@ -647,47 +711,63 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
       )}
 
       {!form && phase === 'P3' && (
-        <div data-prepush-actions className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-          <p className="flex min-w-0 flex-1 items-start gap-2 text-meta text-zinc-300">
+        // prepush-bots-fix: the bot owns it. One calm status line, the open findings with any answers, and the quiet
+        // override. No amber, no Needs you, no button that asks the person to do the bot's job.
+        <div data-prepush-fixing className="mt-3 flex flex-col gap-2.5">
+          <p role="status" className="flex min-w-0 items-start gap-2 text-meta text-zinc-300">
             <Led s="run" className="dv-led-still mt-[5px] shrink-0" />
-            <span className="min-w-0">
-              {/* phaseOf sends a card with nothing to fix to P7, so P3 always has a finding for the bot. */}
-              <strong className="font-semibold text-zinc-100">{bot} is fixing {openCount(card) === 1 ? 'it' : 'them'}.</strong> {footer(card, bot)}
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+              <strong data-fixing-line className="font-semibold text-zinc-100">
+                {fixingLine(card, bot)}
+              </strong>
+              <span className="block text-zinc-400">{footer(card, bot)}</span>
             </span>
           </p>
-          {anyway(PLAIN)}
+          <div className="pl-[18px]">
+            <FindingLines card={card} bot={bot} stuck={false} />
+          </div>
+          {onOverride && (
+            <div data-prepush-actions className="flex flex-col sm:flex-row sm:justify-end">
+              {anyway(QUIET)}
+            </div>
+          )}
         </div>
       )}
 
       {!couldnt && !form && phase === 'P7' && (
-        <div className="mt-3 flex flex-col gap-2">
-          <p className="text-meta text-zinc-300">{footer(card, bot)}</p>
-          <div data-prepush-actions className="flex flex-col gap-2 sm:flex-row">
-            {onRetry && (
-              <button type="button" className={PLAIN} disabled={busy !== null} onClick={() => void run('retry')}>
-                {busy === 'retry' ? 'Starting…' : 'Run the checks again'}
-              </button>
-            )}
-            {anyway(PLAIN)}
-          </div>
+        <div className="mt-3 flex flex-col gap-2.5">
+          <p role="status" className="flex min-w-0 items-start gap-2 text-meta text-zinc-300">
+            <Led s={card.fixing === true ? 'run' : 'off'} className="dv-led-still mt-[5px] shrink-0" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{footer(card, bot)}</span>
+          </p>
+          {onOverride && (
+            <div data-prepush-actions className="flex flex-col sm:flex-row sm:justify-end">
+              {anyway(QUIET)}
+            </div>
+          )}
         </div>
       )}
 
       {!couldnt && !form && phase === 'P4' && (
+        // Only after kwant handed the push off: one line per stuck finding (what the bot answered, what the reviewer
+        // said). No "try again": the person writes to the bot, or uses the quiet override.
         <div data-needs-you role={announceP4 ? 'alert' : undefined} className="mt-3 rounded-xl border border-warn/40 bg-warn/[.06] p-3">
           <p className="text-meta text-zinc-200">
             <strong className="font-semibold text-warn">{needsYouLead(card, bot)}</strong> {footer(card, bot)}
           </p>
-          {(onRetry || onOverride) && (
-            <div data-prepush-actions className="mt-2.5 flex flex-col gap-2 sm:flex-row">
-              {onRetry && (
-                <button type="button" className={PRIMARY} style={{ background: 'var(--accent-gradient)' }} disabled={busy !== null} onClick={() => void run('retry')}>
-                  {busy === 'retry' ? (retryLabel === 'Run the checks again' ? 'Starting…' : 'Asking…') : retryLabel}
-                </button>
-              )}
-              {anyway(AMBER_OUTLINE)}
+          <div className="mt-2">
+            <FindingLines card={card} bot={bot} stuck only="open" />
+          </div>
+          {onOverride && (
+            <div data-prepush-actions className="mt-2.5 flex flex-col sm:flex-row sm:justify-end">
+              {anyway(QUIET)}
             </div>
           )}
+        </div>
+      )}
+      {!couldnt && !form && phase === 'P4' && settledAnswers(card).length > 0 && (
+        <div data-answered-after className="mt-3 pl-[18px]">
+          <FindingLines card={card} bot={bot} stuck={false} only="settled" />
         </div>
       )}
 
@@ -697,7 +777,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           className="mt-3 rounded-xl border border-warn/40 bg-warn/[.06] p-3"
           onSubmit={(e) => {
             e.preventDefault();
-            if (ok) void run('override');
+            if (ok) void run();
           }}
         >
           <p className="text-ui font-semibold text-zinc-100">Push anyway?</p>
@@ -750,7 +830,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
         </div>
       )}
 
-      {!retryFailed && errorLine('mt-2')}
+      {errorLine('mt-2')}
     </article>
   );
 };

@@ -28,6 +28,12 @@ const m = await loadBundled(`
   export { MoveTip, PlaceLine, MovedComposer, MovedInCard, SpaceMoveHost, resetMoveServers } from './src/components/SpaceMoveBits';
   export { default as MoveSpaceDialog } from './src/components/MoveSpaceDialog';
   export { SpaceSwitcher } from './src/components/Spaces';
+  import { renderToStaticMarkup } from 'react-dom/server.browser';
+  import * as RX from 'react';
+  import { ChannelHome } from './src/components/ChannelHome';
+  import { BotHome } from './src/components/BotHome';
+  export const channelHomeHtml = (p) => renderToStaticMarkup(RX.createElement(ChannelHome, p));
+  export const botHomeHtml = (p) => renderToStaticMarkup(RX.createElement(BotHome, p));
 `);
 const h = m.React.createElement;
 const settle = async (n = 20) => {
@@ -434,6 +440,9 @@ test('afterwards: place line and its details, composer off, phone card', async (
   assert.match(box.className, /max-w-4xl/);
   assert.match(box.className, /mx-auto/);
   assert.match(box.querySelector('span').className, /text-ink2/);
+  // composer-label-and-move-wrap: two lines on phones, so "Open it there to send." isn't cut off; one line from sm up.
+  assert.match(box.querySelector('span').className, /line-clamp-2/);
+  assert.match(box.querySelector('span').className, /sm:truncate/);
   assert.match(b.host.querySelector('[data-moved-open]').parentElement.className, /max-w-4xl/);
   b.unmount();
 
@@ -534,4 +543,27 @@ test('design-check 2 and 3: no Suggested row above a turned-off composer; the de
   const spaces = fs.readFileSync(new URL('../src/components/Spaces.tsx', import.meta.url), 'utf8');
   assert.match(spaces, /absolute left-2 w-\[300px\] top-full/);
   assert.doesNotMatch(spaces, /absolute left-2 right-2 top-full/);
+});
+
+// bothome-starters-after-move (Mira's away-p1b-move-ui/design-check.md:242): in a moved space the composer is
+// replaced, so a starter card that "fills the message box" would do nothing. Hide BotHome's and ChannelHome's starters.
+test('bothome-starters-after-move: ChatView hides BotHome and ChannelHome starters when movedComposer is set', () => {
+  const chat = fs.readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
+  assert.ok(/<BotHome[^>]*?prompts=\{movedComposer \? \[\] : suggestions\}/.test(chat), 'BotHome gets prompts={movedComposer ? [] : suggestions}');
+  assert.ok(/<ChannelHome [^>]*starters=\{!movedComposer\}/.test(chat), 'ChannelHome gets starters={!movedComposer}');
+});
+
+test('bothome-starters-after-move: BotHome with no prompts and ChannelHome with starters={false} show no Suggested prompts', () => {
+  const bot = { id: 'k1', name: 'Pip', avatar_sprite: 'fox' };
+  const channel = { name: 'Launch', members: [bot, { id: 'k2', name: 'Ola', avatar_sprite: 'owl' }], leadId: 'k1' };
+  const on = m.channelHomeHtml({ channel, onPick: () => {}, canRun: true });
+  assert.match(on, /data-channel-starter/, 'a normal channel home keeps its starters');
+  const off = m.channelHomeHtml({ channel, onPick: () => {}, canRun: true, starters: false });
+  assert.ok(!off.includes('Suggested prompts'), 'no starter group in a moved space');
+  assert.ok(!off.includes('data-channel-starter'), 'no starter buttons in a moved space');
+  assert.ok(!off.includes('For example'), 'no orphan heading');
+  assert.match(off, /data-answer-line/, 'the rest of the channel home stays');
+  const b = m.botHomeHtml({ home: { kind: 'bot', bot }, prompts: [], canRun: true, onPick: () => {} });
+  assert.match(b, /data-bot-home="bot"/);
+  assert.ok(!b.includes('Suggested prompts'), 'BotHome with no prompts has no starter group');
 });

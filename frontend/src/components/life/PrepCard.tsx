@@ -25,20 +25,30 @@ import {
   MoonStar,
   NotebookPen,
   Plane,
-  RotateCcw,
   Sparkles,
   SquareParking,
   Stethoscope,
   TriangleAlert,
   Umbrella,
   BellOff,
+  CreditCard,
+  ExternalLink,
+  Footprints,
+  Hourglass,
+  MapPin,
+  MapPinOff,
+  Package,
+  Pencil,
+  ReceiptText,
+  ShieldAlert,
+  Ticket,
   type LucideIcon,
 } from 'lucide-react';
 import { ModernAvatar } from '../ModernAvatar';
 import { Sticker } from '../Sticker';
 import { usePhoneLayout } from '../../usePhoneLayout';
 import { useAfterRender } from '../../focusAfterRender';
-import { KIND_HELPER, KIND_TONE, KIND_WORD, LifeError, acceptedCounts, afterYesText, lifeApi, lineBits, lineText, shownLines, shownQuotes, type LineBit } from '../../life/prepCard';
+import { KIND_DONE, KIND_HELPER, KIND_TONE, KIND_WORD, LifeError, acceptedCounts, afterYesText, asksArrival, cancelPage, lifeApi, lineBits, lineText, shownLines, shownQuotes, walkUrl, type LineBit } from '../../life/prepCard';
 import type { NotNowUntil, PrepCard as Card, PrepLine, PrepReceipt } from '../../life/prepTypes';
 import { NotNowMenu, QuoteBlock, StepsSheet, WhySheet, reduceMotion } from './PrepSheets';
 
@@ -62,16 +72,26 @@ export const LINE_ICONS: Record<string, Icon> = {
   notebook: NotebookPen,
   umbrella: Umbrella,
   sparkles: Sparkles,
+  // F5 (renewal, return, parked)
+  receipt: ReceiptText,
+  'credit-card': CreditCard,
+  package: Package,
+  'map-pin': MapPin,
+  pencil: Pencil,
+  ticket: Ticket,
 };
+
+/** F5: the three L1b kinds (spec §13.3) share the person's own Done and the Not sure rules below. */
+const L1B = new Set<Card['kind']>(['renewal', 'return_by', 'parked']);
 
 const KIND_ICON: Record<Card['kind'], Icon> = {
   trip: Plane,
   birthday_mine: Cake,
   birthday_theirs: Gift,
   appointment: Stethoscope,
-  renewal: RotateCcw,
-  return_by: RotateCcw,
-  parked: SquareParking,
+  renewal: ReceiptText,
+  return_by: Package,
+  parked: Car,
 };
 
 const TILE: Record<string, string> = {
@@ -91,6 +111,14 @@ const PILL: Record<string, string> = {
   work: 'kw-chip kw-chip-info',
   ready: 'kw-chip kw-chip-accent',
 };
+
+/** Mira F5 fix 2/3: the native date/time picker indicator stretched invisibly over the whole field, so there is one
+ *  icon (ours, on the left) and a tap anywhere opens the picker. The label around the input carries `relative`. */
+export const PICKER =
+  '[&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-0';
+/** While a date/time field is empty and not focused, its native "mm/dd/yyyy" / "--:--" hides behind our muted label;
+ *  on focus the segments show again, so typing by keyboard is never blind. */
+export const PICKER_EMPTY = '[&:not(:focus)::-webkit-datetime-edit]:opacity-0';
 
 const UNDO_MS = 10_000;
 
@@ -119,51 +147,87 @@ const Tile: React.FC<{ card: Card; icon?: Icon; tone?: string }> = ({ card, icon
   );
 };
 
-const SourceChip: React.FC<{ card: Card; onOpen: () => void }> = ({ card, onOpen }) => (
+/** "…10 December. Why am I seeing this?", with one full stop even when the quote already ends in one. */
+export const whyAria = (lead: string): string => `${String(lead ?? '').trim().replace(/[.\u3002]+$/, '')}. Why am I seeing this?`;
+
+const SourceChip: React.FC<{ card: Card; onOpen: () => void }> = ({ card, onOpen }) => {
+  const chips = (card.why.chips ?? []).filter((c) => c && typeof c.label === 'string' && c.label.trim());
+  if (chips.length)
+    return (
+      <div className="flex flex-wrap items-start gap-x-1.5">
+        {chips.map((c, i) => (
+          <OneChip key={i} label={c.label} aria={whyAria(`${c.label}: ${c.quote}`)} onOpen={onOpen} />
+        ))}
+      </div>
+    );
+  return <OneChip label={card.why.source} aria={whyAria(card.why.source)} onOpen={onOpen} />;
+};
+
+const OneChip: React.FC<{ label: string; aria: string; onOpen: () => void }> = ({ label, aria, onOpen }) => (
   <button
     type="button"
     onClick={onOpen}
     aria-haspopup="dialog"
-    aria-label={`${card.why.source}. Why am I seeing this?`}
+    aria-label={aria}
     className="kw-focus relative mt-1 inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-sunken px-2 text-meta text-ink2 hover:text-ink before:absolute before:-inset-y-2.5 before:inset-x-0 before:content-[''] sm:before:hidden"
   >
     <Info size={12} aria-hidden="true" className="shrink-0 text-muted" />
-    <span className="min-w-0 truncate">{card.why.source}</span>
+    <span className="min-w-0 truncate">{label}</span>
   </button>
 );
 
-const Bits: React.FC<{ bits: LineBit[] }> = ({ bits }) => (
-  <>
-    {bits.map((b, i) => {
-      if (b.t === 'text') return <React.Fragment key={i}>{b.text}</React.Fragment>;
-      if (b.t === 'fact')
-        return (
-          <span key={i} className={`${b.strong ? 'font-semibold text-ink' : ''} ${b.uncertain ? 'underline decoration-warn decoration-dotted underline-offset-2' : ''}`}>
-            {b.text}
-          </span>
-        );
-      if (b.t === 'ok')
-        return (
-          <span key={i} className="inline-flex items-center gap-0.5 whitespace-nowrap text-meta font-medium text-ok">
-            <Check size={12} aria-hidden="true" />
-            {b.text}
-          </span>
-        );
-      if (b.t === 'pill')
-        return (
-          <span key={i} className={`${PILL[b.tone] ?? 'kw-chip'} align-middle`}>
-            {b.text}
-          </span>
-        );
-      return (
-        // 44 px hit area on a phone (design.md engineers item 9) without moving the line: an invisible taller ::before.
-        <a key={i} href={b.href} target="_blank" rel="noopener noreferrer" className="kw-focus relative whitespace-nowrap rounded-sm text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden">
-          {b.text}
-        </a>
-      );
-    })}
-  </>
-);
+// "not sure" is said once, after the line's last inline bit ("Then €9.99 a month not sure"), never inside the sentence.
+const unsureAt = (bits: LineBit[]): number => {
+  if (!bits.some((b) => b.t === 'fact' && b.uncertain && b.sayUnsure)) return -1;
+  for (let i = bits.length - 1; i >= 0; i--) if (bits[i].t !== 'check') return i;
+  return bits.length - 1;
+};
+
+const Bits: React.FC<{ bits: LineBit[] }> = ({ bits }) => {
+  const at = unsureAt(bits);
+  const unsure = <span className="text-meta text-muted"> not sure</span>;
+  return (
+    <>
+      {bits.map((b, i) => (
+        <React.Fragment key={i}>
+          {bit(b)}
+          {i === at && unsure}
+        </React.Fragment>
+      ))}
+    </>
+  );
+};
+
+const bit = (b: LineBit): React.ReactNode => {
+  if (b.t === 'text') return b.text;
+  if (b.t === 'fact')
+    return <span className={`${b.strong ? 'font-semibold text-ink' : ''} ${b.uncertain ? 'underline decoration-warn decoration-dotted underline-offset-2' : ''}`}>{b.text}</span>;
+  if (b.t === 'check')
+    return (
+      <span className="block text-meta text-muted">
+        {b.text}
+      </span>
+    );
+  if (b.t === 'ok')
+    return (
+      <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-meta font-medium text-ok">
+        <Check size={12} aria-hidden="true" />
+        {b.text}
+      </span>
+    );
+  if (b.t === 'pill')
+    return (
+      <span className={`${PILL[b.tone] ?? 'kw-chip'} align-middle`}>
+        {b.text}
+      </span>
+    );
+  return (
+    // 44 px hit area on a phone (design.md engineers item 9) without moving the line: an invisible taller ::before.
+    <a href={b.href} target="_blank" rel="noopener noreferrer" className="kw-focus relative whitespace-nowrap rounded-sm text-accent-ink underline underline-offset-2 before:absolute before:-inset-y-3.5 before:inset-x-0 before:content-[''] sm:before:hidden">
+      {b.text}
+    </a>
+  );
+};
 
 const LineRow: React.FC<{ line: PrepLine; out?: boolean }> = ({ line, out }) => {
   const bits = lineBits(line);
@@ -319,6 +383,11 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
   const [sheet, setSheet] = useState<null | 'why' | 'steps'>(null);
   const [hold, setHold] = useState<Hold | null>(null);
   const [sending, setSending] = useState(false);
+  /** F5: the person's Done went through (Cancelled it, Returned it, Found my car). */
+  const [finished, setFinished] = useState(false);
+  const doneSent = useRef(false);
+  /** F5: When did it arrive? */
+  const [day, setDay] = useState('');
   const titleId = useId();
   const wordsRef = useRef<HTMLInputElement>(null);
   const artRef = useRef<HTMLElement>(null);
@@ -437,6 +506,33 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     [],
   );
 
+  // F5: Done posts /done once (no body). It has no undo route, so it is sent at once, never twice.
+  const doneNow = () => {
+    if (doneSent.current) return;
+    doneSent.current = true;
+    setBusy(true);
+    setError('');
+    lifeApi
+      .done(card.moment_id)
+      .then((next) => {
+        setBusy(false);
+        setFinished(true);
+        announce(`${KIND_DONE[card.kind] ?? 'Done'}. It’s off your list.`);
+        onGone?.(next ?? { ...card, state: 'done' });
+        keepFocus();
+      })
+      .catch((e) => {
+        doneSent.current = false;
+        setBusy(false);
+        fail(e);
+      });
+  };
+  const doneButton = (cls = '') => (
+    <button type="button" className={`kw-button kw-button-quiet kw-button-edge ${cls}`} disabled={busy} onClick={doneNow}>
+      {KIND_DONE[card.kind] ?? 'Done'}
+    </button>
+  );
+
   const undoAll = (list: PrepReceipt[] | undefined) =>
     run(async () => {
       let last: Card | null = null;
@@ -501,12 +597,15 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
     );
   }
 
+  // F5: after the person's Done the card leaves Today; until Today drops it, one calm row.
+  if (L1B.has(card.kind) && (finished || card.state === 'done')) return folded(Check, 'ok', KIND_DONE[card.kind] ?? 'Done', 'It’s off your list', null, 'done');
+
   if (card.state === 'snoozed' || card.state === 'never') {
     const never = card.state === 'never';
     return folded(never ? BellOff : MoonStar, 'accent', card.title, card.sub ?? '', null, card.state);
   }
 
-  if (card.state === 'accepted') return folded(Check, 'ok', card.title, acceptedCounts(card.after_yes), null, 'accepted');
+  if (card.state === 'accepted' && !L1B.has(card.kind)) return folded(Check, 'ok', card.title, acceptedCounts(card.after_yes), null, 'accepted');
 
   const header = (opts: { pill?: React.ReactNode; sub?: React.ReactNode; chip?: boolean; tile?: React.ReactNode; title?: string }) => (
     <div className="flex items-start gap-3">
@@ -540,6 +639,23 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
       ))}
     </div>
   );
+
+  if (card.state === 'accepted' && L1B.has(card.kind) && card.kind !== 'parked')
+    return article(
+      'accepted',
+      <>
+        <div className="flex items-start gap-3">
+          <Tile card={card} icon={Check} tone="ok" />
+          <div className="min-w-0 flex-1">
+            <h3 id={titleId} className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">
+              {card.title}
+            </h3>
+            <p className="text-meta text-muted [overflow-wrap:anywhere]">{card.sub ?? acceptedCounts(card.after_yes)}</p>
+          </div>
+        </div>
+        <div className="mt-3">{doneButton(phone ? 'w-full' : '')}</div>
+      </>,
+    );
 
   if (card.state === 'noticed') {
     return article(
@@ -660,6 +776,104 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
               Undo all
             </button>
           </div>
+        )}
+      </>,
+    );
+  }
+
+  // F5: where I parked. The tap was the yes (spec §13.3), so the card is Your car with Walk there and Found my car,
+  // or, without a pin (plain http, or the phone's location over 500 m off), the calm note-only card.
+  if (card.kind === 'parked') {
+    const walk = walkUrl(card);
+    if (!walk)
+      return article(
+        'parked-note',
+        <>
+          <div className="flex items-start gap-3">
+            <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-sunken text-muted">
+              <MapPinOff size={16} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <h3 id={titleId} className="text-ui font-semibold text-ink [overflow-wrap:anywhere]">
+                {card.title}
+              </h3>
+              {card.sub && <p className="text-meta text-muted [overflow-wrap:anywhere]">{card.sub}</p>}
+            </div>
+          </div>
+          <div className="mt-3">{doneButton(phone ? 'w-full' : '')}</div>
+        </>,
+      );
+    return article(
+      'parked',
+      <>
+        {header({})}
+        <ul className="mt-3 flex flex-col">
+          {lines.map((l) => (
+            <LineRow key={l.step} line={l} />
+          ))}
+        </ul>
+        {actions(
+          <a href={walk} target="_blank" rel="noopener noreferrer" className="kw-button kw-button-primary w-full sm:w-auto">
+            <Footprints size={16} aria-hidden="true" />
+            Walk there
+          </a>,
+          [<React.Fragment key="d">{doneButton('w-full sm:w-auto')}</React.Fragment>],
+        )}
+      </>,
+    );
+  }
+
+  const notSure = (
+    <span className="kw-chip kw-chip-warn">
+      <CircleHelp size={12} aria-hidden="true" />
+      Not sure
+    </span>
+  );
+
+  // F5: a return date is never guessed. Without both quoted values the card only asks the day it arrived.
+  if (asksArrival(card)) {
+    const u = (card.uncertain ?? []).find((x) => x && x.input === 'date');
+    const key = u?.key || 'order.delivered_on';
+    const quotes = shownQuotes(u?.quotes);
+    const save = () => {
+      if (!day) return;
+      void run(() => lifeApi.fact(card.moment_id, key, day), () => announce('Thanks. I’ll work out the return-by date from that day.'));
+    };
+    return article(
+      'uncertain',
+      <>
+        {header({ chip: false, title: u?.question || 'When did it arrive?', pill: notSure })}
+        {quotes.length > 0 && (
+          <div className="mt-3 flex flex-col gap-2">
+            {quotes.map((q, i) => (
+              <QuoteBlock key={i} q={q} />
+            ))}
+          </div>
+        )}
+        <p className="mt-3 flex items-start gap-2 text-meta text-muted">
+          <Hourglass size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
+          {u?.held || 'The return-by date waits for the day it came.'}
+        </p>
+        <label className="relative mt-3 flex min-h-11 items-center gap-2 rounded-[var(--kw-r-md)] border border-control-edge px-3 focus-within:ring-2 focus-within:ring-focus">
+          <CalendarDays size={16} aria-hidden="true" className="shrink-0 text-muted" />
+          {!day && (
+            <span aria-hidden="true" className="shrink-0 text-ui text-muted">
+              Pick the day it arrived
+            </span>
+          )}
+          <input
+            type="date"
+            value={day}
+            onChange={(e) => setDay(e.target.value)}
+            aria-label="Pick the day it arrived"
+            className={`h-11 min-w-0 flex-1 bg-transparent text-ui focus:outline-none ${PICKER} ${day ? 'text-ink' : `text-muted ${PICKER_EMPTY}`}`}
+          />
+        </label>
+        {actions(
+          <button type="button" className="kw-button kw-button-primary w-full sm:w-auto" disabled={busy || !day} onClick={save}>
+            Save
+          </button>,
+          [<NotNowMenu key="n" card={card} disabled={busy} onPick={notNow} />],
         )}
       </>,
     );
@@ -878,6 +1092,63 @@ export const PrepCard: React.FC<PrepCardProps> = ({ card: given, onChange, onGon
               Cancel
             </button>,
           ],
+        )}
+      </>,
+    );
+  }
+
+  // F5: renewal and return. A sure card has its tag chip; an uncertain fact (the price or cancel page of a mail that
+  // failed the check) makes it a plain Not sure card with the held line, and the cancel page is then not a link.
+  if (card.kind === 'renewal' || card.kind === 'return_by') {
+    const doubt = lines.some((l) => (l.facts ?? []).some((f) => f.uncertain));
+    const held = (card.uncertain ?? []).filter((u) => u && !(u.options ?? []).length && !u.input && u.held).map((u) => u.held as string);
+    const cancel = cancelPage(card);
+    const renewal = card.kind === 'renewal';
+    return article(
+      doubt ? 'uncertain' : 'ready',
+      <>
+        {header({ pill: doubt ? notSure : card.tag ? <span className="kw-chip">{card.tag}</span> : undefined })}
+        {changed}
+        <ul className="mt-3 flex flex-col">
+          {lines.map((l) => (
+            <LineRow key={l.step} line={l} out={leftOut.has(l.step)} />
+          ))}
+        </ul>
+        {held.map((t, i) => (
+          <p key={i} className="mt-3 flex items-start gap-2 text-meta text-muted">
+            <ShieldAlert size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
+            {t}
+          </p>
+        ))}
+        {afterYes}
+        {actions(
+          <button type="button" className="kw-button kw-button-primary w-full sm:w-auto" disabled={busy} onClick={() => accept(leftOut)}>
+            {renewal ? 'Remind me' : 'Looks good'}
+          </button>,
+          [
+            renewal ? (
+              cancel ? (
+                <a key="x" href={cancel} target="_blank" rel="noopener noreferrer" className="kw-button kw-button-quiet kw-button-edge w-full sm:w-auto">
+                  <ExternalLink size={16} aria-hidden="true" />
+                  Cancel page
+                </a>
+              ) : null
+            ) : (
+              <button
+                key="c"
+                type="button"
+                className="kw-button kw-button-quiet kw-button-edge w-full sm:w-auto"
+                disabled={busy}
+                onClick={() => {
+                  setDraftOut(new Set(leftOut));
+                  setMode('change');
+                }}
+              >
+                Change
+              </button>
+            ),
+            <NotNowMenu key="n" card={card} disabled={busy} onPick={notNow} />,
+          ].filter(Boolean) as React.ReactNode[],
         )}
       </>,
     );

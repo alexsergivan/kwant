@@ -595,6 +595,15 @@ pub async fn memory_prompt(state: &AppState, kwant: &Kwant, memories: &[crate::d
     Some(out)
 }
 
+/// What a bot with notes off (memory-off-per-bot, #2055) still gets from the ledger: the team block
+/// alone. Its notes are neither shown nor scanned. Empty unless the ledger is `on`.
+pub async fn team_prompt(state: &AppState, kwant: &Kwant) -> String {
+    if !on(state).await {
+        return String::new();
+    }
+    team_block(state, kwant).await
+}
+
 /// `[What your team knows]`: accepted team and space facts the bot can see, newest that fit in
 /// 2 KB, oldest first. Empty when there are none.
 async fn team_block(state: &AppState, kwant: &Kwant) -> String {
@@ -677,6 +686,33 @@ pub fn tools(board: bool) -> Vec<Value> {
 
 const CITE: &str = "task_cite_fact";
 
+/// Rewrites the ledger's tools in `list` for a bot with notes off (memory-off-per-bot, #2055):
+/// `fact_propose` offers no scope `bot`, and no description speaks of the bot's notes.
+pub fn without_notes(list: &mut [Value]) {
+    for t in list {
+        match t["name"].as_str() {
+            Some("fact_propose") => {
+                t["description"] = json!(
+                    "Propose a fact to your team or the whole space (scope `team` or `space`): the person is told, and other bots use it \
+                    once the person confirms. Give a short `subject` (\"server RAM\") so a later fact on the same subject is caught as a conflict. \
+                    `based_on` is a fact id this one follows from; `check_id` is a passing check on one of your tasks that proves it."
+                );
+                t["inputSchema"]["properties"]["scope"]["enum"] = json!(["team", "space"]);
+            }
+            Some("fact_get") => {
+                t["description"] = json!(
+                    "Read one fact by id (like f_…): its status, history and disputes. \
+                    Reading it while you work on a task records that the task relies on it."
+                );
+            }
+            Some("fact_search") => {
+                t["description"] = json!("Find facts you can see (your teams' and your space's facts) containing the words.");
+            }
+            _ => {}
+        }
+    }
+}
+
 fn all_tools() -> Vec<Value> {
     vec![
         json!({
@@ -731,12 +767,13 @@ fn all_tools() -> Vec<Value> {
     ]
 }
 
-/// Whether `kwant` may read `f` (already in its space): its own notes, and its teams' and space's
-/// facts. A team or space fact still `proposed` stays with the bot that proposed it until the
-/// person confirms it, so no other bot quotes what the person hasn't seen yet.
+/// Whether `kwant` may read `f` (already in its space): its own notes unless its notes are off
+/// (memory-off-per-bot, #2055), and its teams' and space's facts. A team or space fact still
+/// `proposed` stays with the bot that proposed it until the person confirms it, so no other bot
+/// quotes what the person hasn't seen yet.
 fn bot_may_see(kwant: &Kwant, teams: &[String], f: &Fact) -> bool {
     let in_scope = match f.scope.as_str() {
-        "bot" => return f.scope_id == kwant.id,
+        "bot" => return f.scope_id == kwant.id && !kwant.memory_mode.is_off(),
         "space" => true,
         _ => teams.contains(&f.scope_id),
     };
@@ -889,6 +926,13 @@ fn proposed_notice(kwant: &Kwant, fact: &Fact) -> crate::server::continuity::Not
 
 async fn propose(state: &AppState, scope: &SelfScope, kwant: &Kwant, args: &Value) -> (String, bool) {
     let arg = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
+    // A missing, null, empty or non-text scope is `bot`, so a bot with notes off is refused on the
+    // resolved scope (memory-off-per-bot, #2055)
+    let fact_scope = arg("scope").unwrap_or("bot");
+    let notes_off = kwant.memory_mode.is_off();
+    if fact_scope == "bot" && notes_off {
+        return (crate::server::continuity::NOTES_OFF_TEXT.into(), true);
+    }
     let Some(statement) = arg("statement") else { return ("statement is required".into(), true) };
     let statement = statement.replace(['\n', '\r'], " ");
     if statement.chars().count() > 500 {
@@ -911,7 +955,7 @@ async fn propose(state: &AppState, scope: &SelfScope, kwant: &Kwant, args: &Valu
         None => None,
     };
     let outside = scope.turn_id.as_deref().filter(|t| is_tainted(t));
-    let fact = match arg("scope").unwrap_or("bot") {
+    let fact = match fact_scope {
         "bot" => {
             let m = match state.db.add_memory_from(&kwant.id, &statement, "agent", false, outside).await {
                 Ok(m) => m,
@@ -925,6 +969,9 @@ async fn propose(state: &AppState, scope: &SelfScope, kwant: &Kwant, args: &Valu
             f
         }
         s @ ("team" | "space") => {
+            if outside.is_some() && notes_off {
+                return ("This turn read outside text, so you can't propose a shared fact from it.".into(), true);
+            }
             if outside.is_some() {
                 return (
                     "This turn read outside text, so you can't propose a shared fact from it. Save it for yourself (scope bot); \
@@ -975,7 +1022,8 @@ async fn propose(state: &AppState, scope: &SelfScope, kwant: &Kwant, args: &Valu
     if fact.scope != "bot" {
         announce_proposed(state, kwant, &fact).await;
     }
-    let mut opened = scan_bot(state, kwant).await;
+    // With notes off the bot's notes stay out of it: a dispute's reply would quote them
+    let mut opened = if notes_off { Vec::new() } else { scan_bot(state, kwant).await };
     if fact.scope != "bot" {
         opened.extend(scan_shared(state, &kwant.space_id).await);
     }

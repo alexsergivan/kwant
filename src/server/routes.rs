@@ -204,6 +204,10 @@ pub struct CreateKwantRequest {
     /// bot starts standard). Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     prompt_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (memory-off-per-bot, #2055); absent or null leaves it as it is (a new bot
+    /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    memory_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: NewKwant,
     #[serde(flatten)]
@@ -220,6 +224,10 @@ pub struct UpdateKwantRequest {
     /// Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     prompt_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (memory-off-per-bot, #2055); absent or null leaves it as it is (a new bot
+    /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    memory_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: UpdateKwant,
     #[serde(flatten)]
@@ -339,6 +347,7 @@ pub async fn create_kwant(
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
     validate_kwant_name(&state, &space, &mut payload.base.name, None).await?;
@@ -359,6 +368,9 @@ pub async fn create_kwant(
     }
     if let Some(mode) = prompt_mode.filter(|m| m.is_lean()) {
         state.db.set_prompt_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = memory_mode.filter(|m| m.is_off()) {
+        state.db.set_memory_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     ensure_general(&state, &space, &kwant.id).await;
     kwant_view_json(&state, &kwant.id).await.map_err(IntoResponse::into_response)
@@ -407,6 +419,7 @@ pub async fn update_kwant(
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let space = state
         .db
@@ -436,6 +449,9 @@ pub async fn update_kwant(
     }
     if let Some(mode) = prompt_mode {
         state.db.set_prompt_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = memory_mode {
+        state.db.set_memory_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     // #1814: other open tabs of the space show the new name without a reload
     let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
@@ -6142,8 +6158,10 @@ pub async fn retry_expired_approval(State(state): State<AppState>, Path(ticket_i
 /// is recorded as the card's `answered_via`). Same checks either way: the production floor, and
 /// only a card still waiting (or one kwant kept over a restart) can be answered.
 ///
-/// `without_backup` is the person's "Allow without a backup" (22f): only the app's route, which is
-/// person-only, ever passes `true`; see [`super::dev::floor::allow_check`] for which cards take it.
+/// `without_backup` is the person's "Allow without a backup": only the app's route, which is
+/// person-only, ever passes `true`; every production floor card takes it (0.12.14, see
+/// [`super::dev::floor::allow_check`]). So does a floor card's Always allow (`always_allow`), which
+/// saves that card's floor grant (this bot, this space, this kind of step).
 ///
 /// `reason` is the person's reason on a Deny (29o, the app's route only): the waiting call
 /// hears it; a late answer drops it.
@@ -6161,9 +6179,10 @@ pub(crate) async fn resolve_approval_inner(
         ApprovalDecision::Deny => "denied",
     };
 
-    // The production floor (plan §3.5): Allow on a step that needs a backup is refused here,
-    // not only greyed out on the card, until the space has an ok backup at most 10 minutes old
-    // (or the person allows a guessed migration without one, 22f)
+    // The production floor (plan §3.5): a plain Allow on a step that suggests a backup is refused
+    // here while the space has no ok backup at most 10 minutes old, so going without one is the
+    // person's explicit "Allow without a backup", which every floor card offers and which is
+    // recorded (0.12.14)
     let mut skipped_backup: Option<serde_json::Value> = None;
     if decision != ApprovalDecision::Deny {
         let details = state
@@ -8580,9 +8599,25 @@ pub async fn execute_tool(
         if let Some(why) = super::dev::prepush::use_up(state, &pass).await {
             return Err(crate::tools::ToolError::Execution(why));
         }
-        let mut args = args.clone();
-        args["command"] = serde_json::Value::String(command);
-        let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+        // git-push-connection: kwant sends the checked commit with the bot's GitHub connection
+        let sent = match &pass.push {
+            Some(push) => super::dev::connected_push::send(state, team_id.unwrap_or("default"), push).await,
+            None => None,
+        };
+        let mut out = match sent {
+            Some(sent) => serde_json::json!({
+                "command": command,
+                "stdout": if sent.ok { format!("{}\n", sent.text) } else { String::new() },
+                "stderr": if sent.ok { String::new() } else { format!("{}\n", sent.text) },
+                "exit_code": if sent.ok { 0 } else { 1 },
+                "success": sent.ok,
+            }),
+            None => {
+                let mut args = args.clone();
+                args["command"] = serde_json::Value::String(command);
+                crate::tools::shell::execute_shell(&workspace, &args).await?
+            }
+        };
         // 0.11: the push went with design findings on its card: the bot hears about them once
         if let Some(note) = pass.note.as_ref().filter(|_| out["success"] == serde_json::json!(true)).and_then(super::dev::prepush::deliver_note) {
             out["kwant_note"] = serde_json::Value::String(note);
