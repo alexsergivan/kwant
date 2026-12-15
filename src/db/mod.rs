@@ -67,6 +67,7 @@ pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
+pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
 pub mod tool_notes;
@@ -398,6 +399,8 @@ impl Database {
         // `memory_tidy::MEMORY_TIDY_DOWN`). After every step that can rebuild `kwants`, which
         // would drop its bot-gone trigger
         db.migrate_memory_tidy().await?;
+        // kwant Cloud O2: the row `/api/ready` writes (add-only, no foreign key, outside exports)
+        db.migrate_ready().await?;
         // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
         // After every step that can rebuild `channels`, which would drop its triggers
         db.migrate_channel_reads().await?;
