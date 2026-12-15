@@ -50,6 +50,14 @@ A Tauri v2 shell around kwant. The app links the `kwnt` crate and runs the same 
   sha256-checked release tarball, LGPL, universal, with only the formats kwant reads, built by
   `packaging/ffmpeg/mac.sh` (mac.yml builds them before the app; `binaries/` is not committed).
   On Linux the .deb recommends the system's `ffmpeg` and the AppImage uses the one on PATH.
+- **Screen helper:** the app ships cua-driver (MIT, Cua AI, Inc.) as `Contents/MacOS/cua-driver`, with
+  `LICENSE-cua-driver.txt` and `THIRD_PARTY_NOTICES-cua-driver.md` in `Contents/Resources/`, so
+  switching screen control on downloads nothing. `packaging/cua-driver/mac.sh` fetches the release
+  archive pinned in `packaging/cua-driver/pin` and checks its sha256 before unpacking; a different
+  archive stops the build. It goes in through `bundle.macOS.files`, not `externalBin`, because Tauri
+  signs every `externalBin` again and that would drop Cua's signature and entitlements. An app built
+  without it can't be bundled; `kwnt` outside an app downloads the same archive when the switch is
+  turned on.
 - `kwant --check` starts kwant headless on a free port with a throwaway data dir, waits for
   `/api/health` and exits 0. CI runs it on the built app.
 
@@ -77,6 +85,7 @@ of the `kwnt` crate.
 (cd ../../frontend && npm ci && npm run build)   # kwnt embeds frontend/dist
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 brew install nasm && ../../packaging/ffmpeg/mac.sh binaries   # the app's own ffmpeg/ffprobe (below)
+../../packaging/cua-driver/mac.sh binaries-cua                # the app's own screen helper, sha256-checked
 tiffutil -cathidpicheck dmg/background.png dmg/background@2x.png -out dmg/background.tiff
 npx @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
 ```

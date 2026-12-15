@@ -4,3 +4,5 @@
 /gen/
 # ffmpeg and ffprobe for the Mac app, built by ../../packaging/ffmpeg/mac.sh binaries
 /binaries/
+# the screen helper for the Mac app, fetched and checked by ../../packaging/cua-driver/mac.sh binaries-cua
+/binaries-cua/
