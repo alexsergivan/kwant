@@ -396,7 +396,7 @@ test('Other things: logins, Loose ends when not set up, Composio and where login
   assert.match(text(at(fresh, 'sources')), /Not connected\..*Set up/);
   assert.match(text(at(fresh, 'composio')), /Not set up\. Apps ask for it the first time\.\s*Set up/);
   assert.match(text(at(page({ data: list([], { vault: { status: 'locked' } }) }), 'logins')), /Unlock Bitwarden to list saved logins\.\s*Unlock Bitwarden/);
-  assert.match(text(at(fresh, 'vault')), /In your own vault on this computer/);
+  assert.match(text(at(fresh, 'vault')), /In your own kwant on this computer/);
   assert.match(text(page({ initialOpen: 'logins' }).querySelector('[data-other-panel="logins"]')), /shop\.example\.com/);
 });
 
@@ -404,8 +404,18 @@ test('kwant Cloud never says "this computer"', () => {
   const root = page({ data: list([conn(), conn({ id: 'mcp:py', name: 'py', detail: '/usr/bin/python3' })]) }, true);
   assert.match(text(rowOf(root, 'mcp:gh')), /Its login is kept on kwant Cloud\./);
   assert.match(text(rowOf(root, 'mcp:py')), /MCP server on kwant Cloud\./);
-  assert.match(text(root.querySelector('[data-own-server]')), /Paste its address, or the command that starts it\./);
-  assert.doesNotMatch(text(root), /this computer/);
+  assert.equal(text(root.querySelector('[data-own-server] p')), 'Paste its address.', 'a command server can’t start on Cloud: no Node or Python there');
+  assert.match(text(root.querySelector('[data-other="vault"]')), /In your own kwant on kwant Cloud/);
+  assert.doesNotMatch(text(root), /this computer|vault on kwant Cloud/);
+});
+
+test('Notes from bots agrees with the rows before its own count arrives', () => {
+  const at = (root) => text(root.querySelector('[data-other="notes"]'));
+  const noted = list([conn({ notes: { open: 2, broke: 0 } }), conn({ id: 'mcp:linear', name: 'Linear', notes: { open: 1, broke: 1 } })]);
+  assert.match(at(page({ data: noted })), /3 open\.\s*Show/);
+  assert.match(at(page({ data: noted, initialNoteCounts: { all: 4, fixed: 1 } })), /4 open, 1 fixed\./, 'the real count wins once it is in');
+  assert.match(at(page({ data: noted, initialNoteCounts: { all: 0, fixed: 0 } })), /3 open\./, 'a count older than the list never says fewer than the rows');
+  assert.match(at(page({ data: list([conn()]) })), /None yet\./);
 });
 
 test('every list, field and button has a name, and each row’s buttons say which row', async () => {

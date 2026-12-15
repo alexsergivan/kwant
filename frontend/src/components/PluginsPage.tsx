@@ -709,7 +709,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
           </Mark>
           <div className="min-w-0">
             <h3 className="m-0 text-ui font-semibold text-ink">Your own MCP server</h3>
-            <p className={text}>{hosted ? 'Paste its address, or the command that starts it.' : 'Paste its address, or the command that starts it on this computer.'}</p>
+            <p className={text}>{hosted ? 'Paste its address.' : 'Paste its address, or the command that starts it on this computer.'}</p>
           </div>
           <button type="button" className={quietBtn} onClick={p.onAddServer} aria-haspopup="dialog">
             Add server
@@ -719,7 +719,10 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
     </section>
   );
 
-  const notesTotal = noteCounts ? noteCounts.all + noteCounts.fixed : 0;
+  // The rows' open notes are part of the total, so "Notes from bots" never says fewer (or "None yet") beside a row with notes: before its count arrives, if it fails, or if it is older than the list.
+  const rowNotesOpen = (data?.connections ?? []).reduce((n, c) => n + (c.notes?.open ?? 0), 0);
+  const shownNotes = { all: Math.max(noteCounts?.all ?? 0, rowNotesOpen), fixed: noteCounts?.fixed ?? 0 };
+  const notesTotal = shownNotes.all + shownNotes.fixed;
   const logins = (data?.connections ?? []).filter((c) => c.kind === 'browser_login');
   const vault = data?.vault;
   const vaultShut = !!vault && vault.status !== 'ok';
@@ -922,7 +925,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
                     />
                   }
                 >
-                  {notesTotal > 0 ? `${noteCounts!.all} open${noteCounts!.fixed ? `, ${noteCounts!.fixed} fixed` : ''}.` : 'None yet. Bots leave one when a tool gets in their way.'}
+                  {notesTotal > 0 ? `${shownNotes.all} open${shownNotes.fixed ? `, ${shownNotes.fixed} fixed` : ''}.` : 'None yet. Bots leave one when a tool gets in their way.'}
                 </OtherRow>
 
                 <OtherRow
@@ -1015,7 +1018,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
                 )}
 
                 <OtherRow id="vault" name="Where logins are kept">
-                  {hosted ? 'In your own vault on kwant Cloud, unless a row says otherwise. Secrets never show here.' : 'In your own vault on this computer, unless a row says otherwise. Secrets never show here.'}
+                  {hosted ? 'In your own kwant on kwant Cloud, unless a row says otherwise. Secrets never show here.' : 'In your own kwant on this computer, unless a row says otherwise. Secrets never show here.'}
                 </OtherRow>
               </ul>
             </section>

@@ -91,7 +91,7 @@ async fn a_connection_suggestion_posts_one_card_per_app_with_the_steps() {
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].sender_role, "kwant");
     assert!(cards[0].text.contains("then find Google Search Console in Plugins & MCPs and press Connect"), "{}", cards[0].text);
-    assert!(cards[0].text.contains("add Composio with your free key in Apps & accounts"), "{}", cards[0].text);
+    assert!(cards[0].text.contains("add Composio with your free key in Plugins & MCPs"), "{}", cards[0].text);
     let meta: Value = serde_json::from_str(cards[0].meta.as_deref().unwrap()).unwrap();
     assert_eq!(meta["kind"], "connection_suggestion");
     assert_eq!(meta["app"], "google_search_console");
