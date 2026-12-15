@@ -103,7 +103,7 @@ test('Notes sits right after Short prompt, on by default, labelled, and says not
   assert.equal(document.getElementById(s.getAttribute('aria-labelledby')).textContent.trim(), 'Notes');
   assert.equal(
     document.getElementById(s.getAttribute('aria-describedby')).textContent.replace(/\s+/g, ' ').trim(),
-    'Lets this bot save notes and read them later. Turning it off deletes nothing: the notes it already has are kept.',
+    'Lets this bot save notes and read them later. When it’s off, the bot can’t see its notes, but none are deleted.',
   );
   v.done();
 });

@@ -731,8 +731,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                       Notes
                     </p>
                     <p id="agent-memory-mode-hint" className="text-meta text-zinc-500 leading-snug">
-                      Lets this bot save notes and read them later. Turning it off deletes nothing: the notes it already has are
-                      kept.
+                      Lets this bot save notes and read them later. When it’s off, the bot can’t see its notes, but none are
+                      deleted.
                     </p>
                   </div>
                   <button
