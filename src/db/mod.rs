@@ -78,6 +78,7 @@ pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
+pub mod life;
 pub mod memory_tidy;
 pub mod channel_reads;
 pub mod life_geo;
@@ -394,6 +395,8 @@ impl Database {
         // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
         // After every step that can rebuild `channels`, which would drop its triggers
         db.migrate_channel_reads().await?;
+        // kwant Life tables and the person-only yes (off by default)
+        db.migrate_life().await?;
         // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
         db.migrate_life_geo().await?;
         db.pool.close().await;
