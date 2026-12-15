@@ -225,6 +225,9 @@ test('D1: a question the archive cancelled reads as closed by it; one skipped be
   assert.equal(m.ch.closedByArchive(chan, 'cancelled', null), false);
   const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const at = app.indexOf('const renderQuestion = (');
+  assert.match(app, /questionsApi\.listCancelledIn\(archivedOpenId\)\.then\(\(list\) => \{\s*if \(live\) setQuestions\(\(prev\) => list\.reduce\(applyQuestion, prev\)\)/, 'a reload reads them');
+  const qs = fs.readFileSync(new URL('../src/questions.ts', import.meta.url), 'utf8');
+  assert.match(qs, /\/api\/questions\?status=cancelled&context_id=\$\{enc\(contextId\)\}/);
   assert.match(app.slice(at, at + 520), /closedByArchive\(openChannel, q\.status, questions\[meta\.question_id\]\?\.answered_at\)\) return closedAsk\(/);
 });
 

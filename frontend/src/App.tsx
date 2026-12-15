@@ -3321,6 +3321,19 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // archived-channel-quiet: an ask still open in an archived channel reads as closed, with nothing to press.
   const openChannel = isChannel ? channels.find((c) => c.id === selectedId) : undefined;
   const readOnlyChat = isArchivedChannel(openChannel);
+  // D1: after a reload only open questions are loaded, so an archived chat reads its cancelled ones (with when they
+  // closed) to tell the archive's close from a skip.
+  const archivedOpenId = readOnlyChat ? openChannel?.id : undefined;
+  useEffect(() => {
+    if (!archivedOpenId) return;
+    let live = true;
+    questionsApi.listCancelledIn(archivedOpenId).then((list) => {
+      if (live) setQuestions((prev) => list.reduce(applyQuestion, prev));
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [archivedOpenId]);
   const closedAsk = (msg: ChatMessage, flash: boolean, text: string) => (
     <ArchivedAsk messageId={msg.id} from={kwantName(msg.sender_id) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : 'kwant')} text={text} flash={flash} />
   );
