@@ -1216,7 +1216,7 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
                 Some("doing") if yes => {
                     out.insert("state".into(), Value::String("accepted".into()));
                 }
-                Some("accepted" | "doing") => {
+                Some("accepted" | "doing") if !yes => {
                     out.insert("state".into(), Value::String("ready".into()));
                     out.insert("accepted_by".into(), Value::Null);
                     out.insert("accepted_at".into(), Value::Null);
