@@ -12,7 +12,7 @@ use crate::db::spaces::SpaceId;
 use crate::profiles::classify::{mask_credentials, redact_detail};
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -603,7 +603,8 @@ pub struct AwayQuery {
 /// Waiting items and stuck delegations are listed whatever `since` is: they still need you.
 /// A failed hand-off dealt with later (the Inbox's "worked later" rule) is listed under
 /// `finished` with `worked_later`, never under `failed`.
-pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Query<AwayQuery>) -> Response {
+/// kwant Life is the person's alone: a bot's token gets this list without Life's row.
+pub async fn get(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Query(q): Query<AwayQuery>) -> Response {
     let now = Utc::now();
     let Ok(seen) = last_seen(&state, &space).await else {
         return internal();
@@ -660,9 +661,11 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         v["action"] = Value::Null;
     }
     // One row for all of Today's waiting cards; Today lists them, so it isn't counted as unseen
-    match life_ready(&state, &space, now).await {
-        Ok(row) => finished.splice(0..0, row).for_each(drop),
-        Err(_) => return internal(),
+    if super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok() {
+        match life_ready(&state, &space, now).await {
+            Ok(row) => finished.splice(0..0, row).for_each(drop),
+            Err(_) => return internal(),
+        }
     }
     Json(json!({
         "since": rfc3339(since),
