@@ -92,6 +92,8 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     // Before anything can start a turn: cards the last run waited on stay answerable, and the
     // chats say which replies it cut off
     crate::server::mcp_runtime::keep_cards_after_restart(&state).await;
+    // Chats archived while nothing could stop their work (the upgrade, or a crash) go quiet first
+    crate::server::channel_archive::settle(&state).await;
     crate::server::routes::interrupt_running_turns(&state).await;
     // Cards that ran out of time while kwant was down tell their chat (0.9.5)
     crate::server::mcp_runtime::expire_unanswered(&state).await;

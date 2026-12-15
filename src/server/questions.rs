@@ -553,6 +553,14 @@ pub async fn cancel_for_turn(state: &AppState, turn_id: &str) {
     }
 }
 
+/// A channel was archived: its open questions are cancelled, so none waits on the person.
+pub async fn cancel_in_channel(state: &AppState, channel_id: &str) {
+    for q in state.db.list_questions(Some("open"), Some(channel_id), None).await.unwrap_or_default() {
+        drop(state.questions.take(&q.id));
+        close(state, &q.id, "cancelled", None).await;
+    }
+}
+
 /// The bot a bearer token belongs to while its turn runs: its own tools' token or its MCP
 /// session's (the same token, kept in both maps).
 async fn turn_token_bot(state: &AppState, token: &str) -> Option<String> {

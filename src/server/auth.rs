@@ -510,6 +510,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "channels", _] => *method == Method::PATCH,
         // new-look-layers-counts: only the person reads a channel; a bot never clears their unread count
         ["", "api", "channels", _, "read"] => true,
+        // archived-channel-quiet: restoring turns its routines back on
+        ["", "api", "channels", _, "restore"] => true,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
         ["", "api", "kwants", _, "always-allowed"] => true,
@@ -1392,6 +1394,7 @@ mod tests {
         assert!(person_only(&patch, "/api/channels/c1"));
         assert!(!person_only(&get, "/api/channels/c1"));
         assert!(person_only(&post, "/api/channels/c1/read"));
+        assert!(person_only(&post, "/api/channels/c1/restore"));
         assert!(!person_only(&get, "/api/channels/c1/messages"));
         assert!(person_only(&post, "/api/kwants/k1/memories"));
         assert!(person_only(&patch, "/api/kwants/k1/memories/m1"));

@@ -138,6 +138,10 @@ async fn post_to_origin(
     text: String,
     meta: Value,
 ) -> Option<String> {
+    // Archived since: the result stays in the hand-off's own thread
+    if super::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await {
+        return None;
+    }
     let msg = NewMessage {
         channel_id: d.origin_channel_id.clone(),
         direct_kwant_id: d.origin_kwant_id.clone(),
@@ -415,6 +419,9 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
         if let Err(why) = super::stage_engine::hold_handoff(state, tid, o.channel_id.as_deref(), o.thread_id.as_deref(), &req.specialist).await {
             return Err((StatusCode::CONFLICT, why));
         }
+    }
+    if super::channel_archive::is_archived(state, o.channel_id.as_deref()).await {
+        return Err((StatusCode::CONFLICT, crate::db::channel_archive::CHANNEL_ARCHIVED.into()));
     }
     // A repeat of the same request (a retried tool call, a reply naming the bot twice) starts nothing
     let since = Utc::now() - chrono::Duration::seconds(DEDUPE_SECS);
@@ -1455,6 +1462,10 @@ async fn continue_lead(
     opening: Option<String>,
     stop: Option<&CancellationToken>,
 ) {
+    if super::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await {
+        stop_reviews(state, batch).await;
+        return tracing::info!(delegation = %d.id, "the chat is archived: the lead isn't resumed");
+    }
     let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else {
         return;
     };
@@ -1873,6 +1884,10 @@ pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: boo
 /// Runs an open delegation's task again in its thread. `after_restart`: kwnt restarted during
 /// the earlier run (see [`RESTARTED_NOTE`]); a usage-limit retry ran nothing before it parked.
 async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: bool) -> bool {
+    if super::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await {
+        Box::pin(cancel(state, &d.id)).await;
+        return false;
+    }
     let (Ok(Some(lead)), Ok(Some(specialist))) =
         (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
     else {

@@ -610,9 +610,17 @@ impl Database {
     }
 
     /// Restores an archived space and switches back on the routines its archive paused. Their
-    /// next runs are left for the caller to recompute. Returns how many came back.
+    /// next runs are left for the caller to recompute. One whose channel is still archived stays
+    /// off and is that channel's to turn back on. Returns how many came back.
     pub async fn restore_space(&self, id: &SpaceId) -> Result<u64, DbError> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE routines SET paused_by_archive = 0, paused_by_channel_archive = 1 WHERE space_id = ? AND paused_by_archive = 1 \
+             AND channel_id IN (SELECT id FROM channels WHERE archived_at IS NOT NULL)",
+        )
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await?;
         let resumed = sqlx::query(
             "UPDATE routines SET enabled = 1, paused_by_archive = 0, next_run_at = NULL \
              WHERE space_id = ? AND paused_by_archive = 1",
