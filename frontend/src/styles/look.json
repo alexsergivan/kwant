@@ -185,13 +185,14 @@
       "focus": "#5b44d4",
       "shellCanvas": "#e9e6f2",
       "shellSide": "#f8f7fc",
-      "railCapsule": "#1f1a3d",
-      "railIcon": "#d9d5f2",
-      "railTile": "#3b3569",
-      "railRing": "#a593ff",
-      "railFocus": "#ffffff",
+      "railCapsule": "#f8f7fc",
+      "railIcon": "#3a3460",
+      "railTile": "#eeeaff",
+      "railRing": "#5b44d4",
+      "railFocus": "#1c1838",
       "railDot": "#f6c860",
       "railDotInk": "#0c0a1c",
+      "railDotEdge": "#a86200",
       "rowRaised": "#ffffff"
     },
     "dark": {
@@ -228,6 +229,7 @@
       "railFocus": "#ffffff",
       "railDot": "#f6c860",
       "railDotInk": "#0c0a1c",
+      "railDotEdge": "#f6c860",
       "rowRaised": "#262049"
     },
     "bot": {
