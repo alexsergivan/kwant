@@ -973,8 +973,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [skillsSeen, setSkillsSeen] = useState(false);
   // Kept per space outside this view: the status bar names the bot's model from the same rows.
   const catalogRows = useSyncExternalStore(subscribeCatalogRows, () => catalogRowsOf(spaceId), () => null);
-  // Declared up here: renderMessage (Details' Ran on) reads it as well as the Model chip.
-  const fallbackRows = engineRows(enginesProp, profilesProp);
+  // Declared up here and kept stable: renderMessage (Details' Ran on) reads it as well as the Model chip, and it is in rowDeps.
+  const fallbackRows = useMemo(() => engineRows(enginesProp, profilesProp), [enginesProp, profilesProp]);
   // settings-model-name-match: the catalog's names reach the chip and the bar before the big picker is opened.
   // Read once per space, after first paint (ui-perf budget); without it the engines' names stay.
   useEffect(() => whenIdle(() => void preloadCatalog(spaceId)), [spaceId]);
@@ -3255,6 +3255,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
     deskGuest, deskBot, desk.lines, newestSetup, guideId,
+    // reply-details-model-name: Details' Ran on names the model from these (the catalog arrives after idle).
+    catalogRows, fallbackRows,
   ];
   const drawRows = () => (
     <>
