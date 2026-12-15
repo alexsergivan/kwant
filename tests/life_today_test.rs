@@ -621,3 +621,36 @@ async fn away_has_one_row_for_everything_ready() {
     let (_, v) = call(&env.app, "GET", "/api/away", None).await;
     assert!(row(&v).is_empty(), "Life off, no row: {v}");
 }
+
+#[tokio::test]
+async fn a_date_reads_like_a_date_and_is_only_corrected_by_one() {
+    let (env, pool) = on().await;
+    lisbon(&pool).await;
+    fact(&pool, "lmom_a", "hotel.checkin", "2027-05-03", "lsig_casa", "Check-in May 3").await;
+    let facts = line(&details(&env, "lmom_a").await, "hotel")["facts"].clone();
+    assert_eq!(facts[1]["value"], "May 3, 2027", "{facts}");
+    let uri = "/api/life/moments/lmom_a/facts";
+    let (s, v) = call(&env.app, "PATCH", uri, Some(json!({"key": "hotel.checkin", "value": "some day soon"}))).await;
+    assert_eq!((s, &v["code"]), (StatusCode::BAD_REQUEST, &json!("bad_value")), "{v}");
+    // What the card showed is the same value, so it keeps its source and its machine form
+    let (s, v) = call(&env.app, "PATCH", uri, Some(json!({"key": "hotel.checkin", "value": "May 3, 2027"}))).await;
+    assert_eq!((s, &line(&v, "hotel")["facts"][1]["signal_id"]), (StatusCode::OK, &json!("lsig_casa")), "{v}");
+    let stored: String = sqlx::query_scalar("SELECT value FROM life_facts WHERE key = 'hotel.checkin'").fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, "2027-05-03");
+}
+
+#[tokio::test]
+async fn a_list_item_with_a_quote_needs_a_fact_that_backs_it() {
+    let (env, pool) = on().await;
+    lisbon(&pool).await;
+    let items = json!({"type": "steps", "items": [
+        {"text": "Booking for Casa Azul", "quote": "stay at Casa Azul", "idea": false},
+        {"text": "A visa for Portugal", "quote": "you need a visa", "idea": false},
+        {"text": "A light jacket", "idea": true},
+    ]});
+    step(&pool, "lmom_a", "packing", "auto", "ready", Some(items), None).await;
+    let card = details(&env, "lmom_a").await;
+    let shown: Vec<&Value> = line(&card, "packing")["block"]["items"].as_array().unwrap().iter().map(|i| &i["text"]).collect();
+    assert_eq!(shown, ["Booking for Casa Azul", "A light jacket"], "{card}");
+    assert_eq!(line(&card, "packing")["block"]["items"][0]["signal_id"], "lsig_casa", "{card}");
+}
