@@ -200,6 +200,10 @@ pub struct ProfileBinding {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateKwantRequest {
+    /// `"standard"` or `"lean"` (lean-bot-prompt, #2055); absent or null leaves it as it is (a new
+    /// bot starts standard). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    prompt_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: NewKwant,
     #[serde(flatten)]
@@ -212,6 +216,10 @@ pub struct CreateKwantRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateKwantRequest {
+    /// `"standard"` or `"lean"` (lean-bot-prompt, #2055); absent or null leaves it as it is.
+    /// Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    prompt_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: UpdateKwant,
     #[serde(flatten)]
@@ -330,6 +338,7 @@ pub async fn create_kwant(
     if let Some(msg) = crate::import::check_persona_caps(&payload.base.persona_prompt, &payload.base.soul) {
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
+    let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
     validate_kwant_name(&state, &space, &mut payload.base.name, None).await?;
@@ -347,6 +356,9 @@ pub async fn create_kwant(
         .map_err(|e| db_error(&e, ""))?;
     if covers.iter().chain(avoids.iter()).any(|list| !list.is_empty()) {
         state.db.set_scope(&kwant.id, covers.as_deref(), avoids.as_deref()).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = prompt_mode.filter(|m| m.is_lean()) {
+        state.db.set_prompt_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     ensure_general(&state, &space, &kwant.id).await;
     kwant_view_json(&state, &kwant.id).await.map_err(IntoResponse::into_response)
@@ -394,6 +406,7 @@ pub async fn update_kwant(
     if let Some(msg) = crate::import::check_persona_caps(&payload.base.persona_prompt, &payload.base.soul) {
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
+    let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let space = state
         .db
@@ -420,6 +433,9 @@ pub async fn update_kwant(
         .map_err(|e| db_error(&e, ""))?;
     if covers.is_some() || avoids.is_some() {
         state.db.set_scope(&id, covers.as_deref(), avoids.as_deref()).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = prompt_mode {
+        state.db.set_prompt_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     // #1814: other open tabs of the space show the new name without a reload
     let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
@@ -499,6 +515,9 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     }
     state.broker.forget_kwant(&id).await;
     super::passwords::forget_deleted_owners(&state, &[&id]).await;
+    // pocket-orphan-bot: its open pocket apps end now (guests get the ended page), so none stays
+    // under Running now pointing at a bot that is gone
+    crate::pocket::end_orphans(&state).await;
     state.scheduler_wake.notify_one();
     // #1814: every open tab of the space drops it, and one with its chat open says it was deleted.
     // The space rides on the event: the bot can no longer be looked up to place it.
@@ -2382,7 +2401,13 @@ pub(super) struct TurnOpts {
     /// files, web, browser, skills or subagents. The bot browser isn't opened or read either.
     /// Every driver runs it that way or refuses it, and the turn then fails; it is never run with
     /// tools (see `crate::drivers::TurnInput::no_tools`). Default false.
+    /// no-tools-unblocks: when the bot's own engine can't, the turn moves on inside itself to
+    /// another engine here, then the bot's own CLI with its tools held down (see
+    /// [`crate::profiles::no_tools`]); it fails only when no rung is left.
     pub(super) no_tools: bool,
+    /// Set by a `no_tools` turn that ran somewhere other than the bot's own engine with its
+    /// tools off (no-tools-unblocks), so a card can say where in Details. `None`: not asked.
+    pub(super) no_tools_ran: Option<std::sync::Arc<std::sync::Mutex<Option<crate::profiles::no_tools::Ran>>>>,
     /// Every tool call asks the person whatever the bot's approvals say (a business customer's
     /// Telegram turn, see `mcp_runtime::every_call`). With no approval hook it runs with no tools.
     pub(super) every_call: bool,
@@ -3943,6 +3968,22 @@ async fn run_kwant_turn_inner(
         } else {
             attempts
         };
+        // no-tools-unblocks: kwant's own no-tools turns (a review, a card, a tidy) climb a ladder
+        // of engines inside this turn instead of failing on the bot's own (see
+        // `crate::profiles::no_tools`). Rungs known to refuse are never launched
+        let ladder_turn = opts.no_tools && engine.is_some() && !brief_turn && opts.rehearse.is_none() && !rehearse_blocked;
+        let mut no_tools_ladder = crate::profiles::no_tools::Ladder::default();
+        let attempts: Vec<Option<LlmProfile>> = if ladder_turn {
+            let wider = super::profile_turn::plan_no_tools(state, engine, &target_kwant.id).await;
+            no_tools_ladder = crate::profiles::no_tools::ladder(attempts, wider, engine, &crate::profiles::no_tools::refusing_now());
+            no_tools_ladder.attempts.clone()
+        } else {
+            attempts
+        };
+        let held_from = if ladder_turn { no_tools_ladder.held_from } else { attempts.len() };
+        // Set once a rung refused this turn (or was skipped as known to refuse): where the turn
+        // then runs goes on the card
+        let mut no_tools_moved = no_tools_ladder.own_skipped;
         // Every account is known to be out: nothing is tried, the turn waits for the earliest reset
         if let (Some(until), false) = (global.all_out_until, rehearse_blocked) {
             let at = super::profile_turn::clock_text(state, until).await;
@@ -3961,7 +4002,10 @@ async fn run_kwant_turn_inner(
             });
             gave_up = Some(text);
         } else if attempts.is_empty() {
-            let text = if brief_turn && (rehearse_blocked || had_attempts) {
+            let text = if ladder_turn && had_attempts {
+                // Every engine here is known to refuse a no-tools turn, and none can hold its tools
+                crate::profiles::no_tools::nothing_left_line(&target_kwant.name)
+            } else if brief_turn && (rehearse_blocked || had_attempts) {
                 if opts.purpose.as_deref() == Some(super::dev::map::draw::MAP_PURPOSE) {
                     super::dev::map::draw::engine_refused_line(&target_kwant.name)
                 } else {
@@ -4015,6 +4059,13 @@ async fn run_kwant_turn_inner(
         while next_attempt < attempts.len() {
             let i = next_attempt;
             next_attempt += 1;
+            // no-tools-unblocks: a rung the ladder added runs only once a rung refused this turn,
+            // never as the failover for a usage limit (main's contract: it fails at once, "out until")
+            if ladder_turn && !no_tools_ladder.reachable(i, no_tools_moved) {
+                continue;
+            }
+            // The next attempt this turn may still try after this one
+            let next_live = if ladder_turn { no_tools_ladder.next_reachable(i, no_tools_moved) } else { (i + 1 < attempts.len()).then_some(i + 1) };
             let profile = &attempts[i];
             // An account of another engine than the bot's own runs the tier of the bot's model,
             // not its model id (which no other engine knows)
@@ -4031,7 +4082,7 @@ async fn run_kwant_turn_inner(
             };
             let (driver_key, driver_endpoint) = if cross { (None, None) } else { (configured_key.clone(), endpoint.clone()) };
             left_first |= i > 0;
-            let (driver, host_engine) = match super::profile_turn::driver_for(
+            let (mut driver, host_engine) = match super::profile_turn::driver_for(
                 state,
                 profile.as_ref(),
                 &target_model,
@@ -4042,7 +4093,7 @@ async fn run_kwant_turn_inner(
             {
                 Ok(d) => d,
                 // The host's own CLI or key can't run it: try the next profile, else say why
-                Err(why) if i + 1 < attempts.len() => {
+                Err(why) if next_live.is_some() => {
                     tracing::info!(kwant = %target_kwant.id, reason = %why, "skipping an engine that can't run");
                     continue;
                 }
@@ -4059,6 +4110,21 @@ async fn run_kwant_turn_inner(
                     break;
                 }
             };
+            // no-tools-unblocks L4: the last rung holds the bot's own CLI's tools down. One that
+            // can't (Claude run in the agent container) leaves nothing to try
+            let held_run = ladder_turn && i >= held_from;
+            if held_run && !driver.hold_tools() {
+                let text = crate::profiles::no_tools::nothing_left_line(&target_kwant.name);
+                event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
+                event_broadcast.send(RuntimeEvent::TurnComplete {
+                    tokens: 0,
+                    duration_ms: turn_start.elapsed().as_millis() as u64,
+                    kwant_id: Some(target_kwant.id.clone()),
+                    profile_id: profile.as_ref().map(|p| p.id.clone()),
+                });
+                gave_up = Some(text);
+                break;
+            }
             // #715: an API engine has no file tools of its own, so this attempt offers the bot's folder
             turn_scope.folder_tools.store(driver.needs_folder_tools(), std::sync::atomic::Ordering::Relaxed);
             // The model for the engine this attempt runs on: the pinned one, else the effort's tier
@@ -4367,6 +4433,32 @@ async fn run_kwant_turn_inner(
                     break;
                 }
             }
+            // no-tools-unblocks: an engine that can't run this turn with no tools is remembered and
+            // left; the turn goes on to the next rung that isn't known to refuse, never the same one
+            if let (true, Ok(Err(e))) = (ladder_turn, &result) {
+                let why = e.to_string();
+                if crate::profiles::no_tools::refused(&why) {
+                    if let (Some(rung), false) = (crate::profiles::no_tools::rung_of(profile, engine), held_run) {
+                        crate::profiles::no_tools::note_refusal(rung);
+                    }
+                    tracing::info!(kwant = %target_kwant.id, reason = %why, "no-tools turn moves to the next rung");
+                    let refusing = crate::profiles::no_tools::refusing_now();
+                    if let Some(next) = crate::profiles::no_tools::next_after_refusal(&no_tools_ladder, i + 1, engine, &refusing) {
+                        no_tools_moved = true;
+                        next_attempt = next;
+                        continue;
+                    }
+                }
+            }
+            // Where a no-tools turn ran when its own engine refused, for the card's Details
+            if let (true, Some(sink), Ok(Ok(out))) = (ladder_turn, &opts.no_tools_ran, &result) {
+                let elsewhere = held_run || (no_tools_moved && crate::profiles::no_tools::rung_of(profile, engine) != engine.map(|family| crate::profiles::no_tools::Rung { family, cli: true }));
+                if let (true, Some(e), None) = (elsewhere, runs_on, &out.failure) {
+                    if let Ok(mut slot) = sink.lock() {
+                        *slot = Some(crate::profiles::no_tools::Ran { engine: super::bot_status::engine_label(e).into(), held: held_run });
+                    }
+                }
+            }
             let refused = match &result {
                 // A reply that is nothing but a usage-limit line is the provider's refusal, never an answer
                 Ok(Ok(out)) => out.failure.clone().or_else(|| limit_line_failure(&out.text)),
@@ -4379,7 +4471,14 @@ async fn run_kwant_turn_inner(
                 if let Some(engine) = host_engine {
                     state.engines.record_failure(engine, &failure);
                 }
-                let next = attempts.get(i + 1).and_then(|n| n.as_ref());
+                // no-tools-unblocks: a usage limit moves on only along the usual plan, never onto a
+                // rung the ladder added, so the turn ends with this limit's own reason
+                let next_live = if ladder_turn && failure.class == crate::profiles::classify::FailClass::Quota {
+                    no_tools_ladder.next_after_limit(i)
+                } else {
+                    next_live
+                };
+                let next = next_live.and_then(|n| attempts[n].as_ref());
                 if let (Some(from), Some(_), false) = (profile, next, side_effects) {
                     // The line is shown once the next account knows its model (see `moved_from`)
                     moved_from = Some(MovedFrom {

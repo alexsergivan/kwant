@@ -24,14 +24,16 @@ export const PREPUSH_STATUSES = ['checking', 'clear', 'blocked', 'failed', 'over
 /** `unknown`: a status this build can't read yet. Shown as a read-only grey line,
  * never dropped, so a card doesn't vanish from the thread when the server learns a new state. */
 export type PrepushStatus = (typeof PREPUSH_STATUSES)[number] | 'unknown';
-export const CHECK_KEYS = ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design'] as const;
+export const CHECK_KEYS = ['secrets', 'pkgs', 'tests', 'risk', 'review', 'semgrep', 'design', 'structure'] as const;
 export type CheckKey = (typeof CHECK_KEYS)[number];
 /** Rows that never count as required, whatever the server sends (prepush.rs `OPTIONAL_CHECKS`). */
-export const OPTIONAL_CHECKS: readonly CheckKey[] = ['semgrep', 'design'];
+export const OPTIONAL_CHECKS: readonly CheckKey[] = ['semgrep', 'design', 'structure'];
 export const CHECK_STATES = ['running', 'pass', 'hit', 'error', 'not_installed'] as const;
 export type CheckState = (typeof CHECK_STATES)[number];
-/** `design`: 0.11 prepush-design-check, AI-design tells on the changed lines (Hallmark sloplint). Never holds a push. */
-export type FindingSource = 'review' | 'gitleaks' | 'packages' | 'tamper' | 'semgrep' | 'design' | 'kwant';
+/** `design`: 0.11 prepush-design-check, AI-design tells on the changed lines (Hallmark sloplint). Never holds a push.
+ * `structure`: prepush-structure-check, new import cycles, folder loops, hubs and tangled functions the push
+ * introduces (Archify's Code Analysis). Never holds a push. */
+export type FindingSource = 'review' | 'gitleaks' | 'packages' | 'tamper' | 'semgrep' | 'design' | 'structure' | 'kwant';
 
 export interface PrepushCheck {
   key: CheckKey;
@@ -102,6 +104,8 @@ export interface PrepushCard {
   review_tried: ReviewTry[];
   /** Short plain reason the review couldn't run (A3), when the server sends one. */
   review_reason: string | null;
+  /** no-tools-unblocks: the review ran on another engine, or with every tool blocked; `line` is the server's one Details line. */
+  review_ran_on: ReviewRanOn | null;
   fresh_eyes: FreshEyes | null;
   error: string | null;
   grant: PrepushGrant | null;
@@ -111,7 +115,7 @@ export interface PrepushCard {
   updated_at: number | null;
 }
 
-const SOURCES = ['review', 'gitleaks', 'packages', 'tamper', 'semgrep', 'design', 'kwant'] as const;
+const SOURCES = ['review', 'gitleaks', 'packages', 'tamper', 'semgrep', 'design', 'structure', 'kwant'] as const;
 
 function pfinding(v: unknown): PrepushFinding | null {
   if (!isObj(v)) return null;
@@ -128,6 +132,21 @@ function pfinding(v: unknown): PrepushFinding | null {
     detail: str(v.detail, 1200),
     open: (str(v.state, 20) ?? 'open') === 'open',
   };
+}
+
+/** Where a review ran when its bot's own engine couldn't run it with tools off (no-tools-unblocks). */
+export interface ReviewRanOn {
+  engine: string | null;
+  /** It ran on the bot's own engine with every tool blocked, not on another engine. */
+  held: boolean;
+  line: string;
+}
+
+function reviewRanOn(v: unknown): ReviewRanOn | null {
+  if (!isObj(v)) return null;
+  const line = str(v.line, 160);
+  if (!line || RAW.test(line)) return null;
+  return { engine: str(v.engine, 40), held: v.held === true, line };
 }
 
 function reviewTry(v: unknown): ReviewTry | null {
@@ -200,6 +219,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     review_failed: inner?.review_failed === true,
     review_tried: inner ? arr(inner.review_tried).map(reviewTry).filter((t): t is ReviewTry => !!t) : [],
     review_reason: inner ? str(inner.review_reason, 160) : null,
+    review_ran_on: inner ? reviewRanOn(inner.review_ran_on) : null,
     fresh_eyes: inner ? parseFreshEyes(inner.fresh_eyes) : null,
     error: inner ? str(inner.error, 400) : null,
     grant: grant(raw.grant),
@@ -321,6 +341,7 @@ export const CHECK_NAME: Record<CheckKey, string> = {
   review: 'Fresh-eyes review',
   semgrep: 'Code patterns',
   design: 'Screen design',
+  structure: 'Code structure',
 };
 
 /** Mira's tool line. The review row names the reviewer when the card has one. */
@@ -340,6 +361,8 @@ export function toolLine(key: CheckKey, c: PrepushCard): string {
       return 'semgrep · optional';
     case 'design':
       return 'Hallmark sloplint · optional';
+    case 'structure':
+      return 'Archify code analysis · optional';
   }
 }
 
@@ -352,6 +375,7 @@ export const FOLD_TOOL: Record<CheckKey, string> = {
   review: 'review',
   semgrep: 'semgrep',
   design: 'design',
+  structure: 'structure',
 };
 
 /** The visually hidden word next to each LED (colour is never the only signal). */
@@ -379,12 +403,13 @@ const ROW_SOURCES: Record<CheckKey, FindingSource[]> = {
   review: ['review'],
   semgrep: ['semgrep'],
   design: ['design'],
+  structure: ['structure'],
 };
 
 /**
  * Whether a row that found something holds the push. The server's `blockers` list decides (contract
  * §4.3 "blocks?"): risk never blocks on its own, and a tamper or review hit blocks only when a finding
- * behind it is in `blockers`. Semgrep and design are optional and never are, so their rows stay soft.
+ * behind it is in `blockers`. Semgrep, design and structure are optional and never are, so their rows stay soft.
  */
 export function rowBlocks(c: PrepushCard, key: CheckKey): boolean {
   const src = ROW_SOURCES[key];
@@ -408,7 +433,7 @@ const sameFinding = (a: PrepushFinding, b: PrepushFinding): boolean =>
  * prepush-last-try F: whether one finding behind a row holds the push. It does when the server lists it
  * in `blockers` (same source, title, file and line), or when it is open and critical or high, which is
  * what the review row's "N findings to fix" counts (prepush.rs). Risk never holds a push, and neither does
- * an optional check: a semgrep finding (even an ERROR, sent as high) or a design tell is only ever noted.
+ * an optional check: a semgrep finding (even an ERROR, sent as high), a design tell or a structure finding is only ever noted.
  */
 export function findingHolds(c: PrepushCard, key: CheckKey, f: PrepushFinding): boolean {
   // Risk never holds a push, and an optional check's finding is only ever noted (prepush.rs `blockers`)
@@ -760,6 +785,8 @@ export function rowWords(k: PrepushCheck, c: PrepushCard): { text: string; quiet
       if (k.state === 'running') return { text: k.text, quiet: `${possessive(off)} couldn't, trying ${c.reviewer.name}` };
       return { text: k.text, quiet: `Reviewed by ${c.reviewer.name} (${possessive(off)} couldn't)` };
     }
+    // no-tools-unblocks: a normal result, and the server's one line on where it ran
+    if (c.review_ran_on && k.state !== 'running' && k.state !== 'error') return { text: k.text, quiet: c.review_ran_on.line.replace(/\.$/, '') };
   }
   return { text: k.state === 'error' ? plainRowText(k.text) : k.text, quiet: null };
 }

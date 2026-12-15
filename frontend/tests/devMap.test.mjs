@@ -44,7 +44,7 @@ const m = await loadBundled(`
   export { MapPanel, useMap } from './src/components/dev/MapTab';
   export { DevDeskView, deskStore } from './src/components/DevDesk';
   export { devStore, parseDevMode } from './src/devMode';
-`);
+`, { liveStickers: ['0.10.9'] });
 const { React, createRoot, map } = m;
 const h = React.createElement;
 

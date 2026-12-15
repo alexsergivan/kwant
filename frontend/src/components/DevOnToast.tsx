@@ -177,7 +177,7 @@ export const DevOnToast: React.FC<DevOnToastProps> = ({ state, onOpenDesk, onCon
   const toast = (
     <div
       className={`kw-dv-ontoast-wrap fixed z-40 pointer-events-none ${phone ? 'inset-x-[6px]' : ''}`}
-      style={{ bottom: bottom ?? (phone ? 'calc(var(--kw-tabbar-h, 64px) + 8px)' : '16px'), ...(phone ? {} : { left: `${left}px` }) }}
+      style={{ bottom: bottom ?? (phone ? 'calc(var(--kw-tabbar-h, 65px) + 8px)' : '16px'), ...(phone ? {} : { left: `${left}px` }) }}
       data-dev-on-toast={state.status ?? 'checking'}
       data-phone={phone || undefined}
     >

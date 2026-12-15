@@ -1,7 +1,7 @@
 //! Imports: applying a checked [`Bundle`] in one transaction, remembering exactly what it
 //! created (ids only, never the content), undoing it, and exporting bots back out as bundles.
 
-use super::models::Kwant;
+use super::models::{Kwant, PromptMode};
 use super::spaces::SpaceId;
 use super::{Database, DbError};
 use crate::import::{scrub, BotSpec, Bundle, RoutineSpec, SkillSpec, Source, TeamSpec, BUNDLE_FORMAT};
@@ -258,15 +258,16 @@ impl Database {
             let id = Uuid::new_v4().to_string();
             let avatar = bot.avatar_hint.as_deref().filter(|a| AVATARS.contains(a)).unwrap_or("default");
             sqlx::query(
-                "INSERT INTO kwants (id, name, title, persona_prompt, soul, avatar_sprite, driver_type, preferred_model, space_id,
+                "INSERT INTO kwants (id, name, title, persona_prompt, soul, prompt_mode, avatar_sprite, driver_type, preferred_model, space_id,
                                      browser_allowed_sites, browser_blocked_sites, browser_block_private_network)
-                 VALUES (?, ?, ?, ?, ?, ?, 'api', 'auto', ?, ?, ?, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'api', 'auto', ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&bot.name)
             .bind(&bot.title)
             .bind(&bot.persona_prompt)
             .bind(&bot.soul)
+            .bind(PromptMode::from(bot.prompt_mode.clone().unwrap_or_default()).as_str())
             .bind(avatar)
             .bind(space.as_str())
             .bind(serde_json::to_string(&bot.browser_allowed_sites).unwrap_or_else(|_| "[]".into()))
@@ -503,6 +504,7 @@ impl Database {
             title: k.title.clone(),
             persona_prompt: k.persona_prompt.clone(),
             soul: k.soul.clone(),
+            prompt_mode: k.prompt_mode.is_lean().then(|| k.prompt_mode.as_str().to_string()),
             avatar_hint: Some(k.avatar_sprite.clone()),
             model_hint: Some(k.preferred_model.clone()),
             memories,

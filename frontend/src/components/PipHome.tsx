@@ -341,7 +341,7 @@ export function PipPerch(props: PipHomeProps) {
   if (!guide.id || hidden) return null;
   const name = guide.name ?? 'Pip';
   return (
-    <div className="pointer-events-none fixed right-[14px] z-30 bottom-[calc(50px+env(safe-area-inset-bottom))]" data-pip-perch={state}>
+    <div className="pointer-events-none fixed right-[14px] z-30 bottom-[calc(58px+env(safe-area-inset-bottom))]" data-pip-perch={state}>
       <div className="pointer-events-auto relative">
         <PipPeek {...props} phone />
         <button

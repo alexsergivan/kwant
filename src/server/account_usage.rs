@@ -92,6 +92,7 @@ async fn claude(state: &AppState, p: &LlmProfile) -> Result<UsageReading, CheckE
         linked_dirs: Vec::new(),
         thread_id: format!("usage-check-{}", uuid::Uuid::new_v4().simple()),
         kwant: Kwant {
+            prompt_mode: Default::default(),
             space_id: p.space_id.clone(),
             id: "usage-check".into(),
             name: "UsageCheck".into(),

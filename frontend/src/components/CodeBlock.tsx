@@ -42,11 +42,16 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
   // while there is more to the right. A block that fits, and a drawn diagram, look as before.
   const preRef = useRef<HTMLPreElement>(null);
   const [more, setMore] = useState(false);
+  // code-cue-above-scrollbar (Rigel's F1): an always-shown scrollbar's track height, so the fade stops above it.
+  const [barH, setBarH] = useState(0);
   const drawn = children != null;
   useEffect(() => {
     const el = preRef.current;
     if (!el) return;
-    const update = () => setMore(!scrollEdges(el).atEnd);
+    const update = () => {
+      setMore(!scrollEdges(el).atEnd);
+      setBarH(Math.max(0, el.offsetHeight - el.clientHeight));
+    };
     update();
     el.addEventListener('scroll', update, { passive: true });
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
@@ -61,7 +66,9 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
   // A new value can push the line past the edge, or bring it back inside.
   useEffect(() => {
     const el = preRef.current;
-    if (el) setMore(!scrollEdges(el).atEnd);
+    if (!el) return;
+    setMore(!scrollEdges(el).atEnd);
+    setBarH(Math.max(0, el.offsetHeight - el.clientHeight));
   }, [value, folded]);
 
   // 31s: "copied" is the 2 s result window; copyFailed says the clipboard refused (or there is none).
@@ -133,7 +140,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
             <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-zinc-950" />
           )}
           {more && (
-            <div aria-hidden="true" data-scroll-cue="" className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-zinc-950" />
+            <div aria-hidden="true" data-scroll-cue="" className="pointer-events-none absolute top-0 right-0 w-8 bg-gradient-to-l from-zinc-950" style={{ bottom: barH }} />
           )}
         </div>
         )}
