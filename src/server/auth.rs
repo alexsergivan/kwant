@@ -521,6 +521,10 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
         ["", "api", "kwants", _, "always-allowed"] => true,
+        // screen-control S3a: only the person turns screen control on (for kwant or for one bot),
+        // reads what macOS granted kwant, or opens System Settings; a bot never does, any method
+        ["", "api", "screen", ..] => true,
+        ["", "api", "kwants", _, "screen"] => true,
         // A bot's lessons (its failures and the person's send-backs): the person reads them; bots
         // never read their own record, any method
         ["", "api", "kwants", _, "lessons", ..] => true,
@@ -1093,6 +1097,13 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        // screen-control S3a: every screen route, any method, and one bot's screen switch
+        for path in ["/api/screen", "/api/screen/", "/api/screen/check", "/api/screen/open-settings", "/api/kwants/k1/screen"] {
+            for m in [&get, &post, &put, &del] {
+                assert!(person_only(m, path), "{m} {path}");
+            }
+        }
+        assert!(!person_only(&get, "/api/kwants/k1"));
         assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
         assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
         assert!(person_only(&get, "/api/life/moments/lmom_a/event.ics"));
