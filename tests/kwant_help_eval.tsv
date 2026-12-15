@@ -7,7 +7,10 @@ chips	Is it safe to turn on?	feature-pocket-apps-switch|feature-bots-on-their-ow
 chips	What do “Bots on their own” do?	feature-bots-on-their-own	settings/app/bots	Settings › All spaces › Bots on their own
 chips	How do I add an AI account?	feature-accounts-add	settings/apps	Settings › This space › Apps
 chips	Which account goes first?	feature-accounts-order	settings/apps	Settings › This space › Apps
-chips	How do I connect an app?	feature-apps-connect	settings/apps	Settings › This space › Apps
+chips	What does dictation use?	feature-dictate	settings/apps	Settings › This space › Apps
+chips	How do I connect an app?	feature-apps-connect	plugins	Plugins & MCPs
+chips	How do I add an MCP server?	feature-mcp-add	plugins	Plugins & MCPs
+chips	How do I connect Telegram?	feature-telegram-pair	plugins	Plugins & MCPs
 chips	How do I schedule work?	feature-routine-make	settings/routines	Settings › This space › Routines
 chips	Can a routine run while I’m away?	feature-routine-away	settings/routines	Settings › This space › Routines
 chips	How do I pause a routine?	feature-routine-pause	settings/routines	Settings › This space › Routines
