@@ -270,6 +270,9 @@ impl Drop for SealedConnection {
     }
 }
 
+/// The [`KeyName::kind`] of an AI account's key.
+pub const ACCOUNT_KEY: &str = "account key";
+
 /// What a sealed move carries inside its box (away P1c). `covers` names the keys it holds,
 /// exactly as `left_behind.keys` names them. Its `Debug` shows counts only.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -504,7 +507,7 @@ impl Database {
                     .bind(s)
                     .fetch_all(&self.pool)
                     .await?;
-            left.keys.extend(rows.into_iter().map(|(name, engine)| KeyName { kind: "account key".into(), name: format!("{name} ({engine})") }));
+            left.keys.extend(rows.into_iter().map(|(name, engine)| KeyName { kind: ACCOUNT_KEY.into(), name: format!("{name} ({engine})") }));
         }
         if self.table_exists("mcp_servers").await? {
             let rows: Vec<(String, String, String, String)> =
@@ -624,7 +627,7 @@ impl Database {
                     .await?
                     .map(|e| SealedEndpoint { protocol: e.protocol, base_url: e.base_url, model: e.model });
                 if api_key.is_some() {
-                    out.covers.push(KeyName { kind: "account key".into(), name: format!("{name} ({engine})") });
+                    out.covers.push(KeyName { kind: ACCOUNT_KEY.into(), name: format!("{name} ({engine})") });
                 }
                 out.accounts.push(SealedAccount { id, engine, name, kind, priority, enabled, is_default, endpoint, api_key });
             }

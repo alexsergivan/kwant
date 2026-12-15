@@ -350,6 +350,10 @@ pub async fn create_kwant(
     let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
+    let account = payload.binding.profile_id.as_ref().and_then(Option::as_deref);
+    if super::hosted::new_bot_locked(&state, &payload.base.preferred_model, account, payload.binding.profile_failover) {
+        return Err(super::hosted::refusal(super::hosted::AI_INCLUDED).into_response());
+    }
     validate_kwant_name(&state, &space, &mut payload.base.name, None).await?;
     check_binding(&state, &space, &payload.binding, &payload.base.preferred_model)
         .await
@@ -427,6 +431,13 @@ pub async fn update_kwant(
         .await
         .map_err(|e| db_error(&e, ""))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "bot not found"))?;
+    let account = payload.binding.profile_id.as_ref().map(Option::as_deref);
+    if super::hosted::bot_edit_locked(&state, &id, &payload.base.preferred_model, account, payload.binding.profile_failover)
+        .await
+        .map_err(|e| db_error(&e, ""))?
+    {
+        return Err(super::hosted::refusal(super::hosted::AI_INCLUDED).into_response());
+    }
     validate_kwant_name(&state, &space, &mut payload.base.name, Some(&id)).await?;
     check_binding(&state, &space, &payload.binding, &payload.base.preferred_model)
         .await
@@ -6488,12 +6499,17 @@ pub struct SaveSettingsPayload {
     pub pocket_public_url: Option<String>,
 }
 
+/// The Ollama address the settings show: the saved one, or Ollama's own default.
+pub(super) async fn ollama_url(state: &AppState) -> String {
+    state.db.get_setting("ollama_url").await.unwrap_or(None).unwrap_or_else(|| "http://localhost:11434/v1".to_string())
+}
+
 pub async fn get_settings(State(state): State<AppState>) -> Result<Json<SettingsResponse>, StatusCode> {
     let anthropic = state.db.get_setting("anthropic_api_key").await.unwrap_or(None).unwrap_or_default();
     let xai = state.db.get_setting("xai_api_key").await.unwrap_or(None).unwrap_or_default();
     let openai = state.db.get_setting("openai_api_key").await.unwrap_or(None).unwrap_or_default();
     let mistral = state.db.get_setting("mistral_api_key").await.unwrap_or(None).unwrap_or_default();
-    let ollama = state.db.get_setting("ollama_url").await.unwrap_or(None).unwrap_or_else(|| "http://localhost:11434/v1".to_string());
+    let ollama = ollama_url(&state).await;
 
     let claude_bin = find_cli_binary("claude");
     let grok_bin = find_cli_binary("grok");
@@ -6598,6 +6614,9 @@ pub async fn save_settings(
         Ok(p) => p,
         Err(e) => return bad(e.body_text()),
     };
+    if super::hosted::settings_locked(&state, &payload).await {
+        return Err(super::hosted::refusal(super::hosted::AI_INCLUDED));
+    }
     // Checked first, so a bad value saves nothing
     if payload.max_turns_per_agent.is_some_and(|n| !(1..=MAX_PER_AGENT).contains(&n)) {
         return bad(format!("max_turns_per_agent must be 1–{MAX_PER_AGENT}"));

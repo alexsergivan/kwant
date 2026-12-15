@@ -1383,6 +1383,9 @@ impl Ctx<'_> {
         if let Err(e) = Self::check_model(&model) {
             return e;
         }
+        if super::hosted::new_bot_locked(self.state, &model, arg(args, "profile_id"), None) {
+            return fail(format!("Nothing was created: {}", super::hosted::AI_INCLUDED));
+        }
         if let Some(r) = self.guide_engine(&model, "auto").await {
             return r;
         }
@@ -1479,6 +1482,12 @@ impl Ctx<'_> {
         let model = arg(args, "model").map(str::to_string).unwrap_or_else(|| target.preferred_model.clone());
         if let Err(e) = Self::check_model(&model) {
             return e;
+        }
+        let account = args.get("profile_id").map(Value::as_str);
+        match super::hosted::bot_edit_locked(self.state, &target.id, &model, account, None).await {
+            Ok(false) => {}
+            Ok(true) => return fail(format!("The bot was not changed: {}", super::hosted::AI_INCLUDED)),
+            Err(_) => return fail("Could not load the bot."),
         }
         if let Some(r) = self.guide_engine(&model, &target.preferred_model).await {
             return r;
@@ -1874,6 +1883,9 @@ impl Ctx<'_> {
     // Accounts
 
     async fn profile_delete(&self, args: &Value) -> ToolResult {
+        if self.state.config.hosted {
+            return fail(super::hosted::AI_INCLUDED);
+        }
         let Some(id) = arg(args, "profile_id") else {
             return fail("profile_id is required (from bot_list)");
         };
@@ -2342,6 +2354,8 @@ async fn confirm_action(state: &AppState, a: &BotAction) -> Result<(), Response>
                 .await
                 .map(|_| ())
         }
+        // Not through the route, so not through its guard
+        "profile_delete" if state.config.hosted => Err(super::hosted::refusal(super::hosted::AI_INCLUDED).into_response()),
         "profile_delete" => {
             ok_or_conflict(super::profile_routes::remove(State(state.clone()), Path(target)).await, "the account can't be removed")
                 .await
