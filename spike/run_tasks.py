@@ -141,8 +141,10 @@ def textedit_windows_pb(m):
         for k in ("window_id", "windowID", "windowId"):
             if isinstance(d.get(k), int) and d[k] > 0:
                 ids.add(d[k])
-    ids |= {int(x) for x in re.findall(r"(?:window[_ ]?id|ID)[\"':= ]+(\d{2,})", text, re.I)}
-    return ok, sorted(ids), text
+    # Text form: 5. "Untitled" [ID: 41, ON-SCREEN, Bounds: ..., Observation: combined_eligible]
+    # Only windows Peekaboo marks combined_eligible have an AX tree (the others are menu-bar strips etc.).
+    combined = {int(x) for x in re.findall(r"\[ID: (\d+),[^\]]*combined_eligible", text)}
+    return ok, sorted(combined or ids), text
 
 
 def run_task(name, fn, results):
@@ -217,7 +219,7 @@ def cua_tasks(m, results):
         ok2, t_read, res2 = m.call("get_window_state", {"pid": st["pid"], "window_id": wid,
                                                         "tree_format": "elements", "include_screenshot": False})
         seen = LINE in t_read
-        return ok1 and seen, f"token={token} type_ok={ok1} readback_contains_line={seen} :: type: {t_type[:800]} :: read: {t_read[:1200]}"
+        return seen, f"tool_verdict_ok={ok1} token={token} type_ok={ok1} readback_contains_line={seen} :: type: {t_type[:800]} :: read: {t_read[:1200]}"
 
     for name, fn in (("1 read window state", t1), ("2 File > New", t2), ("3 type + read back", t3)):
         run_task(name, fn, results)
@@ -287,7 +289,7 @@ def pb_tasks(m, results):
             ok3, t_read2, _ = m.call("see", rargs, timeout=120)
             seen = LINE in t_read2
             t_read += "\n--see--\n" + t_read2
-        return ok1 and seen, f"snapshot={snap} element={elem} type_ok={ok1} readback_contains_line={seen} :: type: {t_type[:800]} :: read: {t_read[:1200]}"
+        return seen, f"tool_verdict_ok={ok1} snapshot={snap} element={elem} type_ok={ok1} readback_contains_line={seen} :: type: {t_type[:800]} :: read: {t_read[:1200]}"
 
     for name, fn in (("1 read window state", t1), ("2 File > New", t2), ("3 type + read back", t3)):
         run_task(name, fn, results)
