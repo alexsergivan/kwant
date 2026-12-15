@@ -469,3 +469,60 @@ test('F6: a live turn_usage whose turn_started was missed (no re-read) still sho
   assert.equal(sb.usageForContext('c1')?.turn_id, 't2');
   sb.resetUsage();
 });
+
+// ---- statusbar-picked-model: at rest the bar names the AI the bot is set to, not the one it used last time (Oleks, Dec 15) ----
+
+const bar = await loadBundled(`
+  import React from 'react';
+  import { renderToStaticMarkup } from 'react-dom/server.browser';
+  import { StatusBar } from './src/components/StatusBar';
+  export { turnRunsOn, turnStarted, turnEnded, forgetLastRuns } from './src/kwantActivity';
+  export { noteRunsOnUsage, noteTurnStartedUsage, noteTurnUsage, resetUsage } from './src/statusBar';
+  export const html = (p) => renderToStaticMarkup(React.createElement(StatusBar, { contextId: 'c1', turn: null, action: null, steps: null, profiles: [], ...p }));
+`);
+/** The closed line's words, cell by cell ("Backtester, Claude Opus (latest), Standing by"). */
+const line = (p) => bar.html(p).match(/<button[^>]*kw-sb-line[\s\S]*?<\/button>/)[0].replace(/<[^>]+>/g, '');
+const ENGINES = [
+  { id: 'claude', name: 'Claude Code CLI', kind: 'cli', status: 'ready', ready: true, enabled: true, models: [{ id: 'opus', label: 'Claude Opus (latest)', default: true }, { id: 'haiku', label: 'Claude Haiku (latest)', default: false }] },
+  { id: 'grok', name: 'Grok CLI', kind: 'cli', status: 'ready', ready: true, enabled: true, models: [{ id: 'grok-4.7-build-fast', label: 'grok-4.7-build-fast', default: true }] },
+  { id: 'codex', name: 'Codex CLI', kind: 'cli', status: 'ready', ready: true, enabled: true, models: [{ id: 'gpt-5.5', label: 'GPT-5.5', default: true }] },
+];
+const ranGrok = { engine: 'grok', family: 'grok', model: 'grok-4.7-build-fast', model_label: 'grok-4.7-build-fast', picked_by: 'pinned' };
+const ranHaiku = { engine: 'claude', family: 'claude', model: 'haiku', model_label: 'Claude Haiku (latest)', picked_by: 'laya' };
+const switched = { id: 'sw1', name: 'Backtester', preferred_model: 'claude/opus', last_ran_on: ranGrok };
+
+test('picked model: a bot switched from Grok to Claude says Claude at rest, in the chip’s words', () => {
+  const t = line({ bot: switched, engines: ENGINES });
+  assert.match(t, /Backtester, Claude Opus \(latest\), Standing by/);
+  assert.doesNotMatch(t, /grok/i);
+});
+
+test('picked model: a turn that just started, before turn_runs_on, names the choice and never the old run', () => {
+  const turn = { turn_id: 'sw-t1' };
+  const t = line({ bot: switched, engines: ENGINES, turn, action: 'thinking' });
+  assert.match(t, /Claude Opus \(latest\), Thinking/);
+  assert.doesNotMatch(t, /grok/i);
+  const auto = line({ bot: { ...switched, id: 'sw2', preferred_model: 'auto' }, engines: ENGINES, turn, action: 'thinking' });
+  assert.match(auto, /Backtester, Auto, Thinking/);
+});
+
+test('picked model: Auto at rest says Auto, and names the last reply’s model as the last reply’s', () => {
+  const bot = { id: 'sw3', name: 'Fay', preferred_model: 'auto', last_ran_on: ranHaiku };
+  assert.match(line({ bot, engines: ENGINES }), /Fay, Auto · last reply: Claude Haiku, Standing by/);
+  assert.match(line({ bot: { ...bot, last_ran_on: null }, engines: ENGINES }), /Fay, Auto, Standing by/);
+});
+
+test('picked model: a running turn still names what it really runs on, a move to another AI included', () => {
+  const turn = { turn_id: 'sw-t4' };
+  const bot = { ...switched, id: 'sw4' };
+  bar.turnStarted('sw4', 'sw-t4');
+  bar.turnRunsOn('sw4', { engine: 'claude', family: 'claude', model: 'opus', model_label: 'Claude Opus (latest)', picked_by: 'pinned' });
+  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Claude · Opus, Thinking/);
+  bar.turnRunsOn('sw4', { engine: 'codex', family: 'codex', model: 'gpt-5.5', model_label: 'GPT-5.5', picked_by: 'fallback' });
+  assert.match(line({ bot, engines: ENGINES, turn, action: 'thinking' }), /Codex · GPT-5\.5, Thinking/);
+  // Done: the choice again, not where that one reply moved to.
+  bar.turnEnded('sw4', 'sw-t4');
+  const rest = line({ bot, engines: ENGINES });
+  assert.match(rest, /Claude Opus \(latest\), Standing by/);
+  assert.doesNotMatch(rest, /Codex/);
+});
