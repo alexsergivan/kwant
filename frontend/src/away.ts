@@ -64,7 +64,7 @@ export interface AwayItem {
    * errors-said-once B3, set by the app (never by the server): the pre-push card in this chat that already
    * shows the hold this ask is about. The Needs-you strip then points at that card instead of repeating it.
    */
-  prepush_hold?: { card: string; branch: string; choices?: 'recheck' | 'ask_bot' | null } | null;
+  prepush_hold?: { card: string; branch: string; choices?: 'fixing' | 'stuck' | null } | null;
   /** 0.9.5, connection items only (Inbox): a sign-in only the person can redo, and its fix button. */
   connection?: string;
   /** "sign_in" or "reconnect" (an app to connect again); older servers may leave it out.
@@ -359,15 +359,15 @@ const enc = encodeURIComponent;
 export const DENY_REASON_MAX = 500;
 
 /**
- * The body of `POST /api/approvals/:id/resolve`, for the chat card and the Inbox alike. `without_backup` only
- * with Allow once (22f); `reason` only with a Deny that has text (29p, trimmed, cut to 500). Every other answer
+ * The body of `POST /api/approvals/:id/resolve`, for the chat card and the Inbox alike. `without_backup` with Allow
+ * once or Always allow on a floor card (22f, 0.12.14); `reason` only with a Deny that has text (29p, trimmed, cut to 500). Every other answer
  * sends just `{ decision }`, as before.
  */
 export function resolveBody(
   decision: ApprovalDecision,
   opts: { withoutBackup?: boolean; reason?: string } = {},
 ): { decision: ApprovalDecision; without_backup?: true; reason?: string } {
-  if (opts.withoutBackup && decision === 'allow_once') return { decision, without_backup: true };
+  if (opts.withoutBackup && decision !== 'deny') return { decision, without_backup: true };
   const reason = decision === 'deny' && typeof opts.reason === 'string' ? opts.reason.trim().slice(0, DENY_REASON_MAX).trim() : '';
   return reason ? { decision, reason } : { decision };
 }

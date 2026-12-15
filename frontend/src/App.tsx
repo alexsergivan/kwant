@@ -97,6 +97,7 @@ import { NewMenu } from './components/NewMenu';
 import { PhoneMore, PhonePinned } from './components/PhoneTabs';
 import { TodayPage } from './components/life/TodayPage';
 import { lifeEventOf, lifeStore, useLifeOn } from './life/lifeStore';
+import { lifeApi } from './life/settings';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction, grantOf } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
@@ -244,7 +245,7 @@ import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/Ti
 import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
-import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
+import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
 import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
@@ -2739,19 +2740,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const res = await fetch(`/api/approvals/${ticketId}/resolve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // 22f: the person's own "Allow without a backup" on a deploy kwant only guessed changes the database.
+        // The person's own "Allow without a backup" (any floor card since 0.12.14), or Always allow without one.
         // 29p: a Deny with words from "Say why" carries them as `reason`.
         body: JSON.stringify(resolveBody(decision, opts)),
       });
-      // Production floor (Dev mode): Allow without a fresh backup is refused and the card stays waiting.
+      // Production floor (Dev mode): a plain Allow with no fresh backup is sent back, so skipping one is always the
+      // person's explicit "Allow without a backup". The card stays waiting with that button on it.
       if (res.status === 409) {
         const body = await res.clone().json().catch(() => null);
         if (body && typeof body === 'object' && (body as { status?: unknown }).status === 'needs_backup') {
           haptic('warning');
-          const b = body as { code?: unknown; error?: unknown };
-          // 22f: `without_backup` refused (a destructive step, a known database change, or a card from before 22f).
-          if (b.code === 'backup_required' && typeof b.error === 'string' && b.error) pushToast('Needs a fresh backup', b.error, 'warn', 'backup-required');
-          else pushToast('Needs a fresh backup', 'This step needs a backup from the last 10 minutes. Take one on the card, then Allow.', 'warn', 'backup-required');
+          pushToast('No fresh backup', 'A backup is suggested, not required. On the card, back up first or press Allow without a backup.', 'warn', 'backup-required');
           return;
         }
       }
@@ -3181,7 +3180,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     if (sent !== true) throw new DevModeError(prepushMessageNotSent(kwantNames[c.kwant_id] || 'the bot'), 0, 'message_not_sent', message);
   };
-  const prepushRetry = (c: PrepushCardData) => prepushAct(c, () => prepushApi.retry(c.id), retryMessage(c));
   const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage(c));
 
   const openDirectChat = () => {
@@ -3889,6 +3887,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           ...(agentData.covers?.length ? { covers: agentData.covers } : {}),
           ...(agentData.avoids?.length ? { avoids: agentData.avoids } : {}),
           ...(agentData.prompt_mode ? { prompt_mode: agentData.prompt_mode } : {}),
+          ...(agentData.memory_mode ? { memory_mode: agentData.memory_mode } : {}),
         }),
       });
 
@@ -5724,7 +5723,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 all={prepush.cards}
                 bot={currentKwant.name}
                 live={prepush.live}
-                onRetry={prepushRetry}
                 onOverride={prepushOverride}
                 onSendAgain={(text) => handleSendMessage(text, [], { quiet: true }).then((r) => r === true, () => false)}
                 approvals={approvalsHere}
@@ -6009,7 +6007,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
     />
   );
-  const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings('general')} />;
+  const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings(lifeApi.ready ? 'life' : 'general')} />;
   const routinesPage = (
     <RoutinesPage
       key={space.id}

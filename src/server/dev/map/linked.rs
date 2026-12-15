@@ -341,7 +341,7 @@ pub fn clone_line(e: GitError, git_ref: Option<&str>) -> String {
         // The name resolved to this machine, link-local or a cloud metadata address
         GitError::Refused => ON_THIS_COMPUTER.into(),
         GitError::NoGit => e.to_string(),
-        GitError::Failed => COPY_FAILED.into(),
+        GitError::Failed | GitError::Rejected => COPY_FAILED.into(),
     }
 }
 
