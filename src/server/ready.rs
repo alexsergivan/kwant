@@ -4,7 +4,10 @@
 //!
 //! - `db`: the database takes a write (one upsert of the single `ready_heartbeat` row);
 //! - `scheduler`: the background loop finished a pass within
-//!   [`STALE_AFTER`](super::scheduler_heartbeat::STALE_AFTER) (90 s, see there);
+//!   [`STALE_AFTER`](super::scheduler_heartbeat::STALE_AFTER) (90 s, see there). A kwant started
+//!   with `KWNT_SCHEDULER=off` ([`scheduler::off`](super::scheduler::off), a copy such as a
+//!   restored snapshot) never starts that loop on purpose, so there it passes with `"off": true`
+//!   instead ([`scheduler_check`]);
 //! - `version`: equals `KWNT_EXPECT_VERSION` when that is set (a hosted rollout sets it); unset
 //!   or empty, it passes and just reports the version;
 //! - `vault`: the built-in password store opens with its key
@@ -51,6 +54,17 @@ impl Check {
     }
 }
 
+/// The scheduler's result: a [`Check`], plus `"off": true` (only then) when this kwant was started
+/// with `KWNT_SCHEDULER=off`, so it passes without a running scheduler and says why.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SchedulerCheck {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct VersionCheck {
     pub ok: bool,
@@ -63,7 +77,7 @@ pub struct VersionCheck {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Checks {
     pub db: Check,
-    pub scheduler: Check,
+    pub scheduler: SchedulerCheck,
     pub version: VersionCheck,
     pub vault: Check,
 }
@@ -95,6 +109,18 @@ fn version_check() -> VersionCheck {
         },
         expected => VersionCheck { ok: true, expected, reason: None },
     }
+}
+
+/// The scheduler check at `now` (unix ms). `off` is [`scheduler::off`](super::scheduler::off),
+/// passed in because that is read once per process and tests can't flip it. Off, the scheduler
+/// is never started, so its heartbeat isn't read: the check passes and says it is off on purpose.
+/// On, it is [`ready_at`](super::scheduler_heartbeat::Heartbeat::ready_at) unchanged.
+pub fn scheduler_check(off: bool, heartbeat: &super::scheduler_heartbeat::Heartbeat, now: i64) -> SchedulerCheck {
+    // RED PROOF: main's behaviour. `off` is ignored, so a copy started with KWNT_SCHEDULER=off
+    // fails with "the scheduler is not running", as on main c0faff8bc.
+    let _ = off;
+    let Check { ok, reason } = Check::of(heartbeat.ready_at(now));
+    SchedulerCheck { ok, off: false, reason }
 }
 
 async fn db_check(state: &AppState) -> Check {
@@ -143,7 +169,11 @@ pub async fn check(state: &AppState) -> ReadyResponse {
     let (db, vault) = db_and_vault(state).await;
     // Through `check()` so a stale scheduler is logged once, as for /api/health
     state.scheduler_heartbeat.check();
-    let scheduler = Check::of(state.scheduler_heartbeat.ready_at(chrono::Utc::now().timestamp_millis()));
+    let scheduler = scheduler_check(
+        super::scheduler::off(),
+        &state.scheduler_heartbeat,
+        chrono::Utc::now().timestamp_millis(),
+    );
     let version = version_check();
     let failed: Vec<&'static str> = [("db", db.ok), ("scheduler", scheduler.ok), ("version", version.ok), ("vault", vault.ok)]
         .into_iter()
@@ -171,5 +201,48 @@ mod tests {
         assert_eq!(ok, serde_json::json!({ "ok": true }));
         let bad = serde_json::to_value(Check::of(Err("why".into()))).unwrap();
         assert_eq!(bad, serde_json::json!({ "ok": false, "reason": "why" }));
+    }
+
+    use super::super::scheduler_heartbeat::Heartbeat;
+
+    /// `KWNT_SCHEDULER=off` never starts the scheduler: a copy started that way is not failed for
+    /// it, and says it is off on purpose.
+    #[test]
+    fn scheduler_off_and_never_started_passes_and_says_off() {
+        let never_started = Heartbeat::default();
+        let check = scheduler_check(true, &never_started, 1_700_000_000_000);
+        assert_eq!(check, SchedulerCheck { ok: true, off: true, reason: None });
+        assert_eq!(serde_json::to_value(&check).unwrap(), serde_json::json!({ "ok": true, "off": true }));
+    }
+
+    /// Off, the heartbeat isn't read at all, so even a stale one left over can't fail it.
+    #[test]
+    fn scheduler_off_ignores_the_heartbeat() {
+        let now = 1_700_000_000_000;
+        let stale = Heartbeat::default();
+        stale.set_for_tests(now - 600_000, now - 300_000, now - 300_000);
+        assert_eq!(scheduler_check(true, &stale, now), SchedulerCheck { ok: true, off: true, reason: None });
+    }
+
+    /// On (the usual kwant), a scheduler that never started still fails with the same reason as
+    /// before, and the JSON has no `off`.
+    #[test]
+    fn scheduler_on_and_never_started_still_fails() {
+        let never_started = Heartbeat::default();
+        let check = scheduler_check(false, &never_started, 1_700_000_000_000);
+        assert_eq!(
+            serde_json::to_value(&check).unwrap(),
+            serde_json::json!({ "ok": false, "reason": "the scheduler is not running" })
+        );
+    }
+
+    /// On and healthy: a plain pass, no `off`.
+    #[test]
+    fn scheduler_on_and_fresh_passes_without_off() {
+        let now = 1_700_000_000_000;
+        let fresh = Heartbeat::default();
+        fresh.set_for_tests(now - 60_000, now - 1_000, now - 500);
+        let check = scheduler_check(false, &fresh, now);
+        assert_eq!(serde_json::to_value(&check).unwrap(), serde_json::json!({ "ok": true }));
     }
 }
