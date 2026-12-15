@@ -18,7 +18,9 @@ g.window.HTMLElement.prototype.scrollIntoView ??= () => {};
 
 // jsdom has no layout. A scroller is as wide as the host the test sets; its content is 8 px per character
 // of its longest line plus 28 px of padding, so a 240-character line overflows a phone and a short one fits.
-const host = { width: 356 };
+// code-cue-above-scrollbar: a classic (always shown) scrollbar makes the scroller taller than its client area by
+// host.bar px; an overlay scrollbar (the default here) takes none.
+const host = { width: 356, bar: 0 };
 const CH = 8;
 const left = new WeakMap();
 const proto = g.window.HTMLElement.prototype;
@@ -26,6 +28,8 @@ const scroller = (el) => el.classList.contains('overflow-x-auto');
 const longest = (el) => Math.max(0, ...(el.textContent || '').split('\n').map((l) => l.length));
 Object.defineProperty(proto, 'clientWidth', { configurable: true, get() { return scroller(this) ? host.width : 0; } });
 Object.defineProperty(proto, 'scrollWidth', { configurable: true, get() { return scroller(this) ? Math.max(host.width, longest(this) * CH + 28) : 0; } });
+Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return scroller(this) ? 120 : 0; } });
+Object.defineProperty(proto, 'offsetHeight', { configurable: true, get() { return scroller(this) ? 120 + host.bar : 0; } });
 Object.defineProperty(proto, 'scrollLeft', { configurable: true, get() { return left.get(this) ?? 0; }, set(v) { left.set(this, v); } });
 const observers = new Set();
 g.ResizeObserver = g.window.ResizeObserver = class {
@@ -52,6 +56,7 @@ afterEach(() => {
   for (const v of mounted) v.done();
   mounted.clear();
   host.width = 356;
+  host.bar = 0;
 });
 async function mount(el) {
   const div = document.createElement('div');
@@ -89,7 +94,7 @@ test('a 240-character line in a narrow block shows one right-edge fade, the tabl
   assert.equal(fade.getAttribute('aria-hidden'), 'true', 'not read out');
   assert.match(fade.className, /\bpointer-events-none\b/, 'never in the way of a tap, a scroll or a text selection');
   assert.match(fade.className, /\babsolute\b/);
-  assert.match(fade.className, /\binset-y-0\b/);
+  assert.match(fade.className, /\btop-0\b/);
   assert.match(fade.className, /\bright-0\b/);
   assert.match(fade.className, /\bw-8\b/, 'the table fade’s width');
   assert.match(fade.className, /\bbg-gradient-to-l\b.*\bfrom-zinc-950\b/, 'the block’s own background token, no hex');
@@ -166,4 +171,35 @@ test('a bot reply’s fenced code with a long line gets the fade through the mar
   assert.equal(cue(v.host).length, 1);
   const short = await mount(h(m.MarkdownRenderer, { content: `Run this:\n\n\`\`\`bash\n${SHORT}\n\`\`\`` }));
   assert.equal(cue(short.host).length, 0);
+});
+
+// code-cue-above-scrollbar (Rigel's F1, autonomy/code-line-scroll-cue/qa.md:39): with an always-shown scrollbar
+// the fade stops above its track instead of drawing over it. An overlay scrollbar keeps today's full-height fade.
+test('with an always-shown scrollbar the fade stops above the track', async () => {
+  host.bar = 16;
+  const v = await mount(h(m.CodeBlock, { language: 'bash', value: LONG }));
+  const [fade] = cue(v.host);
+  assert.ok(fade, 'the long line still shows its cue');
+  assert.equal(fade.style.bottom, '16px', 'ends exactly at the top of the 16 px track');
+  assert.match(fade.className, /\btop-0\b/);
+  assert.doesNotMatch(fade.className, /\binset-y-0\b/, 'no class pins it to the bottom edge');
+});
+
+test('with an overlay scrollbar the fade is full height, as before', async () => {
+  const v = await mount(h(m.CodeBlock, { language: 'bash', value: LONG }));
+  const [fade] = cue(v.host);
+  assert.ok(fade);
+  assert.equal(fade.style.bottom, '0px');
+  assert.match(fade.className, /\btop-0\b/);
+});
+
+test('the fade follows the scrollbar when it appears or goes on a resize', async () => {
+  const v = await mount(h(m.CodeBlock, { language: 'bash', value: LONG }));
+  assert.equal(cue(v.host)[0].style.bottom, '0px');
+  host.bar = 15;
+  await resize();
+  assert.equal(cue(v.host)[0].style.bottom, '15px');
+  host.bar = 0;
+  await resize();
+  assert.equal(cue(v.host)[0].style.bottom, '0px');
 });

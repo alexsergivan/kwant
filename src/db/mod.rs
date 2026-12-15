@@ -78,8 +78,10 @@ pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
+pub mod life;
 pub mod memory_tidy;
 pub mod channel_reads;
+pub mod life_geo;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -232,6 +234,10 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN workspace_path TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN repo_url TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN soul TEXT NOT NULL DEFAULT '';").execute(&pool).await;
+        // lean-bot-prompt (#2055): how much of kwant's own prompt text a bot carries.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN prompt_mode TEXT NOT NULL DEFAULT 'standard';")
+            .execute(&pool)
+            .await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
@@ -389,6 +395,10 @@ impl Database {
         // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
         // After every step that can rebuild `channels`, which would drop its triggers
         db.migrate_channel_reads().await?;
+        // kwant Life tables and the person-only yes (off by default)
+        db.migrate_life().await?;
+        // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
+        db.migrate_life_geo().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -609,6 +619,16 @@ impl Database {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row)
+    }
+
+    /// Sets a kwant's prompt mode (lean-bot-prompt, #2055). Returns whether the bot exists.
+    pub async fn set_prompt_mode(&self, id: &str, mode: crate::db::models::PromptMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET prompt_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
     }
 
     /// Sets a kwant's `persona_prompt` to `new` only while it is still `old` (pip-smarter P2: Pip

@@ -350,6 +350,8 @@ pub async fn undo(State(state): State<AppState>, Scope(space): Scope, Path(id): 
             let gone: Vec<&str> =
                 c.kwants.iter().map(|k| k.id.as_str()).chain(c.teams.iter().chain(&c.channels).map(String::as_str)).collect();
             super::passwords::forget_deleted_owners(&state, &gone).await;
+            // pocket-orphan-bot: the removed bots' open pocket apps end with them
+            crate::pocket::end_orphans(&state).await;
             tracing::info!(import_id = %id, space = %space, "import undone");
             Json(r).into_response()
         }

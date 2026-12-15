@@ -697,6 +697,38 @@ async fn subject_contains_picks_the_mail_any_case() {
     assert!(p.len() == 1 && p[0].contains("MARKER-INVOICE") && !p[0].contains("MARKER-LUNCH"), "{p:?}");
 }
 
+/// routine-hook-moved-space: a space moved to another server (or held for a move job) has no mail
+/// routines here, so its bot mailbox isn't read for them and its mail starts nothing; once the
+/// space is back, the next tick reads it.
+#[tokio::test]
+async fn a_space_moved_away_has_no_mail_routines_and_its_mail_starts_nothing() {
+    let env = setup().await;
+    let id = env.mail_routine("File the mail MARKER-MOVEDMAIL.").await;
+    let space = SpaceId::new(&env.space);
+    let key = env.deliver(mail(true, PERSON, ACCOUNT, "Hi", "", "MARKER-MOVEDMAILBODY"));
+
+    for server_space in ["", "space-on-the-server"] {
+        env.state.db.set_space_moved(&space, "https://elsewhere.example", server_space).await.unwrap();
+        let listed = env.state.db.mail_routines(&env.space).await.unwrap();
+        assert!(listed.is_empty(), "moved_space_id {server_space:?}: {listed:?}");
+        env.tick().await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(env.runs(&id).await.is_empty(), "{:?}", env.runs(&id).await);
+    assert!(!env.seen(&key).await, "its mail isn't even read");
+    assert_eq!(env.inbox.lock().unwrap().fetches, 0);
+    assert!(prompts_with("MARKER-MOVEDMAIL").is_empty());
+
+    // Back here: the routine is listed again and the same mail starts it once
+    assert!(env.state.db.clear_space_moved(&space).await.unwrap());
+    assert_eq!(env.state.db.mail_routines(&env.space).await.unwrap().len(), 1);
+    env.tick().await;
+    let runs = env.runs_ended(&id, 1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].trigger, "mail");
+    assert!(env.seen(&key).await);
+}
+
 #[tokio::test]
 async fn the_persons_own_mailbox_a_bot_with_email_off_and_a_disabled_routine_start_nothing() {
     // The person's own mailbox: none of their mail starts a routine

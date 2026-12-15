@@ -123,7 +123,7 @@ export function spaceNameError(name: string, taken: string[]): string | null {
 export function spaceSummary(c: SpaceCounts | undefined): string {
   if (!c) return '';
   const bots = `${c.bots} ${c.bots === 1 ? 'bot' : 'bots'}`;
-  const accounts = c.ready_accounts === 0 ? 'no account yet' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'}`;
+  const accounts = c.ready_accounts === 0 ? 'no account' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'}`;
   return `${bots} · ${accounts}`;
 }
 

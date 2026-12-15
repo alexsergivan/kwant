@@ -17,7 +17,7 @@ use super::scheduler::{By, RoutinePayload};
 use super::spaces::Scope;
 use super::AppState;
 use crate::db::bot_actions::{BotAction, NewBotAction, ACTION_STATUSES, MAX_PER_TURN};
-use crate::db::models::{Kwant, MessageExtra, NewMessage};
+use crate::db::models::{Kwant, MessageExtra, NewMessage, PromptMode};
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use crate::routines::Schedule;
@@ -191,6 +191,7 @@ pub fn tools() -> Vec<Value> {
                     "model": {"type": "string", "description": "\"auto\" (default), an engine (claude, codex, grok, ollama, custom) or engine/model, from bot_list"},
                     "profile_id": {"type": "string", "description": "Optional account (from bot_list) for that engine"},
                     "avatar": {"type": "string", "enum": AVATARS},
+                    "prompt_mode": {"type": "string", "enum": ["standard", "lean"], "description": "\"lean\" drops kwant's advisory prompt text for small or local models; default \"standard\""},
                     "requested_by_person": {"type": "boolean", "description": "true only when the person asked for this bot in this conversation"},
                 },
                 "required": ["name", "title", "instructions", "requested_by_person"],
@@ -211,6 +212,7 @@ pub fn tools() -> Vec<Value> {
                     "model": {"type": "string"},
                     "profile_id": {"type": ["string", "null"], "description": "An account from bot_list, or null for the engine's default"},
                     "avatar": {"type": "string", "enum": AVATARS},
+                    "prompt_mode": {"type": "string", "enum": ["standard", "lean"]},
                     "mcp_servers": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["bot"],
@@ -1273,6 +1275,7 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
             "title": v.kwant.title,
             "instructions": v.kwant.persona_prompt,
             "soul": v.kwant.soul,
+            "prompt_mode": v.kwant.prompt_mode.as_str(),
             "avatar": v.kwant.avatar_sprite,
             "model": v.kwant.preferred_model,
             "profile_id": v.profile_id,
@@ -1284,7 +1287,7 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
 }
 
 /// Creates a bot in `space` through the app's own handler. `spec`: `name`, `title`,
-/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`. Returns its view.
+/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`, `prompt_mode?`. Returns its view.
 pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) -> Result<Value, String> {
     let mut body = json!({
         "name": spec["name"],
@@ -1297,6 +1300,9 @@ pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) 
     });
     if let Some(p) = spec["profile_id"].as_str().filter(|p| !p.is_empty()) {
         body["profile_id"] = json!(p);
+    }
+    if let Some(m) = spec.get("prompt_mode").filter(|m| !m.is_null()) {
+        body["prompt_mode"] = m.clone();
     }
     let payload = serde_json::from_value(body).map_err(|e| e.to_string())?;
     let resp = super::routes::create_kwant(State(state.clone()), Scope(space.clone()), Json(payload)).await.into_response();
@@ -1377,6 +1383,10 @@ impl Ctx<'_> {
         if !AVATARS.contains(&avatar) {
             return fail(format!("Unknown avatar \"{avatar}\"; use one of {}.", AVATARS.join(", ")));
         }
+        let prompt_mode = match PromptMode::from_json(args.get("prompt_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("Nothing was created: {e}.")),
+        };
         let (Some(name), Some(title), Some(instructions)) = (arg(args, "name"), arg(args, "title"), arg(args, "instructions")) else {
             return fail("name, title and instructions are required");
         };
@@ -1412,6 +1422,7 @@ impl Ctx<'_> {
             "avatar": avatar,
             "model": model,
             "profile_id": arg(args, "profile_id"),
+            "prompt_mode": prompt_mode.map(PromptMode::as_str),
         });
         let view = match create_bot(self.state, &self.space, &spec).await {
             Ok(v) => v,
@@ -1465,6 +1476,10 @@ impl Ctx<'_> {
                 return fail(format!("Unknown avatar \"{a}\"; use one of {}.", AVATARS.join(", ")));
             }
         }
+        let prompt_mode = match PromptMode::from_json(args.get("prompt_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("The bot was not changed: {e}.")),
+        };
         let mut body = json!({
             "name": arg(args, "name").unwrap_or(&target.name),
             "title": arg(args, "title").unwrap_or(&target.title),
@@ -1475,6 +1490,9 @@ impl Ctx<'_> {
         });
         if args.get("profile_id").is_some() {
             body["profile_id"] = args["profile_id"].clone();
+        }
+        if let Some(m) = prompt_mode {
+            body["prompt_mode"] = json!(m.as_str());
         }
         let payload = match serde_json::from_value(body) {
             Ok(p) => p,
@@ -1497,7 +1515,7 @@ impl Ctx<'_> {
             }
         }
         let after = self.bot_snapshot(&target.id).await;
-        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "avatar", "model", "profile_id", "mcp_server_ids"]
+        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "prompt_mode", "avatar", "model", "profile_id", "mcp_server_ids"]
             .into_iter()
             .filter(|k| before[*k] != after[*k])
             .collect();
@@ -2171,6 +2189,8 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 "preferred_model": before["model"],
                 "profile_id": before["profile_id"],
                 "profile_failover": before["profile_failover"],
+                // Absent from a card made before prompt modes: null leaves the mode as it is
+                "prompt_mode": before["prompt_mode"],
             });
             let payload = serde_json::from_value(body).map_err(|_| error(StatusCode::CONFLICT, "the bot's old settings are unreadable"))?;
             ok_or_conflict(
@@ -2261,6 +2281,8 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                         gone.extend(created.channel_id.as_deref());
                     }
                     super::passwords::forget_deleted_owners(state, &gone).await;
+                    // pocket-orphan-bot: the removed bots' open pocket apps end with them
+                    crate::pocket::end_orphans(state).await;
                     state.scheduler_wake.notify_one();
                     super::dev::repo::reconcile_soon(state, &space);
                 }

@@ -15,6 +15,7 @@ import {
   perchSettings,
   placeOf,
   placesUrl,
+  pageTheme,
   shortcutOptions,
   showPlaceChip,
   type PerchMode,
@@ -92,7 +93,7 @@ export const PlaceChipRow: React.FC<ChipProps> = ({ phone = false, dot = null, d
     setOpen(true);
     window.setTimeout(() => setOpen(false), 1000);
     // Rust's on_navigation refuses this navigation and opens the bundled picker under the chip.
-    window.location.assign(placesUrl(r ? r.left : 0, r ? r.bottom : 0));
+    window.location.assign(placesUrl(r ? r.left : 0, r ? r.bottom : 0, pageTheme()));
   };
   return (
     <div className="kw-place kw-place-row" data-phone={phone ? '' : undefined} data-place-row>
