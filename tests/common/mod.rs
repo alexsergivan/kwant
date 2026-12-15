@@ -17,7 +17,8 @@
 //!   next to the prompts folder ([`plan_replies`]); the last one repeats.
 //! - `QUOTAONCE:<tag>` / `QUOTAALWAYS`: fail with Claude's usage-limit error, once / every time;
 //!   it resets in 2 s, or in `QUOTARESET:<secs>`.
-//! - A no-tools turn (`--tools ""`) first prints claude's init line with no tools.
+//! - A no-tools turn (`--tools ""`) first prints claude's init line with no tools; with `TOOLSON`
+//!   the line still lists Bash (a CLI that can't turn its own tools off: no-tools-unblocks).
 //! - `CAPPED:<tag>` / `CAPALWAYS:<tag>`: end at the model-call cap; the continuation doesn't / does too.
 //! - `SLEEPONCE:<tag>:<ms>`: wait that long, printing nothing, before answering; once per tag (a
 //!   slow reply, or a stall when it waits past the stall limit).
@@ -117,10 +118,11 @@ so_flag = so and os.path.join(flags, "slept-" + so[-1][0])
 if so and not os.path.exists(so_flag):
     open(so_flag, "w").close()
     time.sleep(int(so[-1][1]) / 1000.0)
-# A no-tools turn (--tools ""): say so first, like claude's init line, or kwnt stops the run
+# A no-tools turn (--tools ""): say so first, like claude's init line, or kwnt stops the run.
+# TOOLSON: the init line still lists Bash, like a CLI that can't turn its own tools off
 if "--tools" in args:
-    print(json.dumps({"type": "system", "subtype": "init", "tools": [], "mcp_servers": [],
-        "skills": [], "slash_commands": []}))
+    print(json.dumps({"type": "system", "subtype": "init", "tools": ["Bash"] if "TOOLSON" in prompt else [],
+        "mcp_servers": [], "skills": [], "slash_commands": []}))
 # QUOTAONCE:<tag>: the first call answers with Claude's usage-limit error (resets in 2 s);
 # QUOTAALWAYS: every call does. QUOTARESET:<secs> sets a later reset.
 reset = int((re.findall(r"QUOTARESET:([0-9]+)", prompt) or ["2"])[-1])

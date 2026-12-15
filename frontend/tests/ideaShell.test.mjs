@@ -230,7 +230,7 @@ test('Settings (Mira #323 S3): the jar row renders without decide_first; the pro
 
 test('Undo toast (Mira S7): one shared offset clears the phone tab bar; 16px without one', async () => {
   const css = readFileSync(new URL('../src/styles/ideaShell.css', import.meta.url), 'utf8');
-  assert.match(css, /--kw-tabbar-h: calc\(57px \+ env\(safe-area-inset-bottom, 0px\)\);/);
+  assert.match(css, /--kw-tabbar-h: calc\(65px \+ env\(safe-area-inset-bottom, 0px\)\);/);
   assert.match(css, /:root \{[^}]*--kw-toast-bottom: 1rem;/);
   assert.match(css, /:root:has\(\[data-tab-bar\]\) \{\s*--kw-toast-bottom: calc\(var\(--kw-tabbar-h\) \+ 8px\);/);
   assert.match(css, /\.kw-undo-toast \{\s*bottom: var\(--kw-toast-bottom\);/);
@@ -245,6 +245,8 @@ test('Undo toast (Mira S7): one shared offset clears the phone tab bar; 16px wit
   }
   const tabs = readFileSync(new URL('../src/components/PhoneTabBar.tsx', import.meta.url), 'utf8');
   assert.match(tabs, /data-tab-bar/);
-  assert.match(tabs, /border-t /, 'the 1px top border is the 57th pixel');
-  assert.match(tabs, /h-14/);
+  assert.match(tabs, /border-t /, 'the 1px top border is the 65th pixel');
+  assert.match(tabs, /pt-1\.5/, '6 px above the tabs');
+  assert.match(tabs, /h-\[52px\]/, '52 px tabs (new-look-layers 4)');
+  assert.match(tabs, /pb-\[calc\(6px\+env\(safe-area-inset-bottom\)\)\]/, '6 px below, plus the safe area');
 });
