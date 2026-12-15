@@ -3,6 +3,7 @@ import { Message } from './Message';
 import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
+import { useHosted } from '../hosted';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
 import { queuedText } from '../claudeVm';
 import { stepsWho } from '../toolLabel';
@@ -3461,7 +3462,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     botModel === 'auto'
       ? 'Auto'
       : rowFor(catalogRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
-  const showModelChip = !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
+  // H2: on kwant Cloud the model is picked for each job, so no model chip under the composer.
+  const { hosted } = useHosted();
+  const showModelChip = !hosted && !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
   const showSkillsChip = !!chipBot && !ideaMode;
   const openModelPicker = () => {
     setModelOpen(true);

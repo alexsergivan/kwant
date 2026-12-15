@@ -71,6 +71,8 @@ import { BotActionCard, type BotActionDecision } from './components/BotActionCar
 import { PlanCard, type PlanAct, type PlanActOutcome } from './components/PlanCard';
 import { BotPlanMeta, applyBotPlan, botPlansApi, isUndoConflict, planOf, planResults } from './botPlans';
 import { askAbout } from './components/results/SmartResult';
+import { useHosted } from './hosted';
+import { HostedFirstAnswer } from './components/HostedBits';
 import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
 import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice } from './routeChoice';
@@ -5080,7 +5082,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (general) handleSelectChannel(general);
     window.setTimeout(() => document.querySelector('[data-get-started]')?.scrollIntoView({ block: 'start', behavior: 'auto' }), 60);
   };
-  const getStartedEligible = showGetStarted({
+  // H2: on kwant Cloud the AI is included, so first run has no engine, sign-in or key step (M0c 02e → 02f).
+  const { hosted } = useHosted();
+  const getStartedEligible = !hosted && showGetStarted({
     dismissed: gsDismissed,
     canRun,
     generalMessages: messages.length,
@@ -5088,7 +5092,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     started: getStartedWasStarted(space.id),
     mainSpace: space.is_default,
   });
-  const setupBanner = showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+  const setupBanner = !hosted && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
     <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
   ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
@@ -5099,8 +5103,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       .then((c) => Array.isArray(c) && setChannels(normalizeChannels<Channel>(c)))
       .catch(() => undefined);
   };
+  const firstAnswerGuide = guide.id ? kwants.find((k) => k.id === guide.id) ?? null : null;
   const getStartedCard =
-    loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && getStartedEligible ? (
+    hosted && loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && messages.length === 0 ? (
+      <HostedFirstAnswer
+        guide={firstAnswerGuide ?? (guide.id ? { id: guide.id, name: guide.name ?? 'Pip' } : null)}
+        onStarter={(text) => askAbout(text)}
+      />
+    ) : loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && getStartedEligible ? (
       <GetStarted
         space={space.id}
         bots={kwants}
@@ -6412,6 +6422,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 focusRow={settingsFocusRow}
                 onOpenBotBudget={raiseBudget}
                 page={page}
+                onOpenExport={() => openSpaceSettings('import')}
               />
             </Suspense>
           )}

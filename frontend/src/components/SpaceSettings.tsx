@@ -49,6 +49,7 @@ import { SpaceDocsTab } from './SpaceDocsTab';
 import type { AppSettingsPage, AppsSection, SettingsScope, SpaceSettingsTab } from '../nav';
 import { APP_SETTINGS_PAGE_LABELS, SETTINGS_SCOPE_LABELS, SPACE_SETTINGS_TAB_LABELS } from '../nav';
 import { filterSettingRows } from '../settingsFilter';
+import { KWANT_AI_LABEL, useHosted } from '../hosted';
 import { AppsAccounts } from './AppsAccounts';
 import { PhoneAppCard } from './PhoneAppCard';
 import { editorProps, useEscapeLayer } from '../escape';
@@ -66,6 +67,12 @@ export const APP_PAGES: Array<{ id: AppSettingsPage; label: string; icon: React.
   { id: 'usage', label: APP_SETTINGS_PAGE_LABELS.usage, icon: <Gauge size={15} /> },
   { id: 'notifications', label: APP_SETTINGS_PAGE_LABELS.notifications, icon: <Bell size={15} /> },
 ];
+
+/** kwant Cloud (H2, M0c note 12): the Usage page is "kwant AI"; your own kwant keeps every page as it is. */
+export function appPagesFor(hosted: boolean): typeof APP_PAGES {
+  if (!hosted) return APP_PAGES;
+  return APP_PAGES.map((x) => (x.id === 'usage' ? { ...x, label: KWANT_AI_LABEL, icon: <Sparkles size={15} /> } : x));
+}
 
 const TABS: Array<{ id: SpaceSettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: SPACE_SETTINGS_TAB_LABELS.general, icon: <Settings2 size={15} /> },
@@ -167,6 +174,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
   // Phone: the tab strip scrolls sideways, so bring the open tab into view (from the sidebar's
   // Routines row it would sit off the right edge; scroll-mx-6 keeps it clear of the edge fade). Instant: no motion.
   const currentTabRef = useRef<HTMLButtonElement>(null);
+  const { hosted } = useHosted();
   const appPage = p.appPage ?? 'general';
   useEffect(() => {
     currentTabRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -181,10 +189,11 @@ export const SpaceSettings: React.FC<Props> = (p) => {
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
-    const n = filterSettingRows(el, finding ? find : '');
+    const n = filterSettingRows(el, finding ? find : '', hosted);
     setFound((prev) => (finding ? (prev === n ? prev : n) : null));
   });
-  const pageLabel = APP_PAGES.find((x) => x.id === appPage)?.label ?? 'General';
+  const appPages = appPagesFor(hosted);
+  const pageLabel = appPages.find((x) => x.id === appPage)?.label ?? 'General';
   const appBody = typeof p.appSettings === 'function' ? p.appSettings(finding ? null : appPage) : p.appSettings;
   const showGeneral = finding || appPage === 'general';
 
@@ -298,7 +307,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
               )}
             </div>
             <ScrollRow as="nav" aria-label="All spaces settings" className="kw-scroll-row flex flex-wrap md:flex-col gap-1 px-3 pb-3 md:px-2" data-app-settings-nav>
-              {APP_PAGES.map((t) => {
+              {appPages.map((t) => {
                 const on = !finding && appPage === t.id;
                 return (
                   <button
@@ -384,7 +393,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   advanced={p.connections}
                 />
               )}
-              {tab === 'apps' && <LocalDictationSetting key={space.id} spaceId={space.id} />}
+              {tab === 'apps' && !hosted && <LocalDictationSetting key={space.id} spaceId={space.id} />}
               {tab === 'bots' && <BotsTab {...tp} />}
               {tab === 'teams' && <TeamsTab {...p} />}
               {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}

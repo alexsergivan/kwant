@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Archive, Check, Loader2, Plus, RotateCcw, Settings, X, AlertTriangle, KeyRound, Server } from 'lucide-react';
 import { NewTag } from './NewTag';
 import { inDesktopApp } from '../externalLinks';
+import { useHosted } from '../hosted';
 import { moveDialog, serverForUrl, shortHost } from '../spaceMove';
 import { MovedInCard, useMoveServers } from './SpaceMoveBits';
 import { playSfx } from '../audio/chiptune';
@@ -367,7 +368,9 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
     const n = counts?.bots ?? 0;
     return `${n} ${n === 1 ? 'bot' : 'bots'}, runs on ${where}`;
   };
-  const canMove = !!current && !current.moved && inDesktopApp();
+  // H2 §8.3: a kwant Cloud space already runs on kwant's server; nothing to move.
+  const { hosted } = useHosted();
+  const canMove = !hosted && !!current && !current.moved && inDesktopApp();
   const list = (
     <div ref={ref} role="menu" aria-label="Switch space" className="space-y-0.5">
       {spaces.map((s) => {

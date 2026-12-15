@@ -2,6 +2,8 @@
 // accounts the bots think with, and a closed Advanced (tool servers, Telegram, notes from bots).
 // Connecting an app is one sheet with three steps; the bots picked in step 3 get it, turned on.
 
+import { KWANT_AI_LABEL, useHosted } from '../hosted';
+import { ManagedByCloud } from './HostedBits';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, ChevronRight, ExternalLink, Eye, EyeOff, Info, Loader2, RefreshCw, X } from 'lucide-react';
@@ -535,6 +537,7 @@ export const hasReplaceableKey = (a: Pick<Profile, 'kind' | 'has_key'>): boolean
 type Load = { state: 'loading' } | { state: 'error'; text: string } | { state: 'token' } | { state: 'ok'; data: ConnectionsList };
 
 export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
+  const { hosted } = useHosted();
   const [load, setLoad] = useState<Load>(p.data ? { state: 'ok', data: tidyList(p.data) } : { state: 'loading' });
   const profilesHook = useProfiles(p.profiles === undefined, p.onProfilesChanged);
   const profiles = p.profiles !== undefined ? p.profiles : profilesHook.profiles;
@@ -807,7 +810,15 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
         </section>
       )}
 
-      {/* AI accounts */}
+      {/* AI accounts; on kwant Cloud the AI is the service's (H2): no accounts, keys or sign-ins. */}
+      {hosted ? (
+      <section ref={accountsRef} aria-labelledby="apps-ai" className="space-y-2 scroll-mt-4" data-ai-accounts data-hosted-ai>
+        <h3 id="apps-ai" className={sectionTitle}>
+          {KWANT_AI_LABEL}
+        </h3>
+        <ManagedByCloud what="The AI is included in your plan, with nothing to sign in to. Settings › All spaces › kwant AI says how it works." />
+      </section>
+      ) : (
       <section ref={accountsRef} aria-labelledby="apps-ai" className="space-y-2 scroll-mt-4" data-ai-accounts>
         <div className="flex items-baseline justify-between gap-2">
           <h3 id="apps-ai" className={sectionTitle}>
@@ -855,6 +866,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
           {manageOpen && <div className="px-3 pb-3 space-y-3">{p.manageAccounts({ engines: enginesState, accounts: accountsState })}</div>}
         </details>
       </section>
+      )}
 
       {/* Advanced */}
       <details
