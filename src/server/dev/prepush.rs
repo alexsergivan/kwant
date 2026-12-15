@@ -460,6 +460,20 @@ pub struct Pass {
     /// 0.11: the design check's findings on the card this push goes on, for the bot once the
     /// push has run ([`deliver_note`]). Never holds the push.
     pub note: Option<PassNote>,
+    /// git-push-connection: the pinned push in parts, for kwant to send itself with the bot's
+    /// GitHub connection ([`super::connected_push`]). Set exactly when `pinned` is.
+    pub push: Option<PinnedPush>,
+}
+
+/// A push [`pin`] wrote: `git push <remote> <sha>:refs/heads/<branch>`, run in `dir`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedPush {
+    /// Where git runs: the bot's folder joined with the command's `cd`s.
+    pub dir: PathBuf,
+    /// The remote's name, as the bot wrote it (`origin`).
+    pub remote: String,
+    pub sha: String,
+    pub branch: String,
 }
 
 /// The note a push that went gets about its card's design findings ([`super::design::pass_note`]).
@@ -533,7 +547,11 @@ pub async fn check_command(state: &AppState, kwant_id: &str, command: &str, fold
             pass.note = checked.note.clone();
         }
         if one {
-            pass.pinned = pin(command, &checked.head_sha, &checked.branch, local_src);
+            if let Some((cds, remote)) = pin_parts(command, &checked.head_sha, &checked.branch, local_src) {
+                pass.pinned = Some(pinned_text(&cds, &remote, &checked.head_sha, &checked.branch));
+                let dir = cds.iter().fold(folder.to_path_buf(), |d, c| d.join(c));
+                pass.push = Some(PinnedPush { dir, remote, sha: checked.head_sha.clone(), branch: checked.branch.clone() });
+            }
             pass.grant = checked.grant;
         }
     }
@@ -577,6 +595,18 @@ pub async fn gate(state: &AppState, kwant_id: &str, command: &str, folder: &Path
 /// (bare or as `refs/heads/<branch>`). A tag or anything else runs as written, still gated by
 /// its card, so a pin never turns it into a new branch.
 pub fn pin(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<String> {
+    pin_parts(command, sha, branch, local_src).map(|(cds, remote)| pinned_text(&cds, &remote, sha, branch))
+}
+
+/// The command [`pin`] writes from its parts.
+fn pinned_text(cds: &[String], remote: &str, sha: &str, branch: &str) -> String {
+    let mut kept: Vec<String> = cds.iter().map(|d| format!("cd {d}")).collect();
+    kept.push(format!("git push {remote} {sha}:refs/heads/{branch}"));
+    kept.join(" && ")
+}
+
+/// [`pin`]'s checks: the folders the command `cd`s into, in order, and the remote's name.
+fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<(Vec<String>, String)> {
     let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+'));
     if !super::git::is_sha(sha) || !super::routes::valid_branch(branch) || command.contains('\n') {
         return None;
@@ -595,7 +625,7 @@ pub fn pin(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<St
         if w.len() != 2 || w[0] != "cd" || !plain(w[1]) || w[1].contains(':') || w[1].starts_with('/') || w[1].split('/').any(|p| p == "..") {
             return None;
         }
-        kept.push(format!("cd {}", w[1]));
+        kept.push(w[1].to_string());
     }
     let w: Vec<&str> = last.split_whitespace().collect();
     if w.len() < 3 || w.len() > 4 || w[0] != "git" || w[1] != "push" || w[2].starts_with('-') || !plain(w[2]) || w[2].contains(':') {
@@ -622,8 +652,7 @@ pub fn pin(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<St
             return None;
         }
     }
-    kept.push(format!("git push {} {sha}:refs/heads/{branch}", w[2]));
-    Some(kept.join(" && "))
+    Some((kept, w[2].to_string()))
 }
 
 /// The card a push goes on: its id, status, branch and commit.

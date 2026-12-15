@@ -17,8 +17,8 @@
 //!    outright. A list entry nothing matches fails too, so the lists stay the exact inventory.
 //! 2. **The word git goes only where it's safe.** Every string literal that names git (any case,
 //!    any folder, with or without `.exe`) must be a match pattern, a comparison, an item in a word
-//!    list, an argument to a listed call (the helper, or `run`/`run_with`/`version` in
-//!    `server/dev/git.rs`, which have no spawn of their own besides the helper), or the value of a
+//!    list, an argument to a listed call (the helper, or `run`/`run_with`/`version`/`push_with`/
+//!    `has_login_with` in `server/dev/git.rs`, which have no spawn of their own besides the helper), or the value of a
 //!    listed label binding (`const GIT: &str = "git"`, `let provider = match … { … => "git" }`).
 //!    `let bin = "git"` fails, so a git name can't travel to a listed dynamic spawn either.
 //!
@@ -90,6 +90,11 @@ const CALLS_OK: &[(&str, &str)] = &[
     ("server/dev/git.rs", "run"),
     ("server/dev/git.rs", "run_with"),
     ("server/dev/git.rs", "version"),
+    // #2153: the connected-account push (`push_with`, which starts git only through `run`) and
+    // the server-login check (`has_login_with`, only through `host_git_command`); both take the
+    // program as a parameter so their tests can run a fake git
+    ("server/dev/git.rs", "push_with"),
+    ("server/dev/git.rs", "has_login_with"),
     // kv reads a manifest key named git (Cargo/pyproject), never starts git
     ("server/dev/map/deps.rs", "kv"),
 ];

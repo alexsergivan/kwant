@@ -354,6 +354,13 @@ impl Kit for Wishlist {
         "Wishlist"
     }
 
+    /// F4: the guest page joins as it opens, with no name, so "opened by N" counts people who
+    /// looked, and a join never lines up with a claim (the owner sees the count). A claim's only
+    /// tie to a guest is the phone's token.
+    fn nameless_join(&self) -> bool {
+        true
+    }
+
     fn rules(&self, _spec: &Value) -> KitRules {
         KitRules {
             retention: Retention::AfterDate {
@@ -683,6 +690,7 @@ mod tests {
         assert!(!r.needs_pin);
         assert!(Wishlist.stable_address_only());
         assert!(Wishlist.ticks_unwatched());
+        assert!(Wishlist.nameless_join());
         assert!(Wishlist.validate_spec(&spec()).is_ok());
     }
 
