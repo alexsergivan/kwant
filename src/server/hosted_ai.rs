@@ -12,6 +12,7 @@ use crate::db::custom_api::ProfileEndpoint;
 use crate::db::models::{LlmProfile, NewLlmProfile, ProfileKey};
 use crate::db::spaces::SpaceId;
 use crate::drivers::custom::{normalize_base, Protocol};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The seeded account's name.
 pub const ACCOUNT: &str = "kwant AI";
@@ -148,4 +149,42 @@ async fn vaulted_key(state: &AppState) -> Option<String> {
         }
     }
     None
+}
+
+/// The header the gateway puts the month's state in (`normal`, `light`, `paused`; spec §7.2).
+pub const STATE_HEADER: &str = "x-kwant-ai-state";
+
+/// Whether the gateway's last answer said this month is on the light setting. A hosted kwant is
+/// one person's, so the whole process shares it; it starts normal and follows every answer.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Notes the month's state from an answer of the gateway's, when it says one.
+pub fn note_state(headers: &reqwest::header::HeaderMap) {
+    if let Some(state) = headers.get(STATE_HEADER).and_then(|v| v.to_str().ok()) {
+        LIGHT.store(state.trim().eq_ignore_ascii_case("light"), Ordering::Relaxed);
+    }
+}
+
+/// Whether this month is on the light setting, as the gateway last said (spec §7.2: a 32k prompt cap).
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The month's state follows the gateway's last answer; an answer without the header changes nothing.
+    #[test]
+    fn a_light_month_is_what_the_gateway_last_said() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(STATE_HEADER, "light".parse().unwrap());
+        note_state(&headers);
+        assert!(light());
+        note_state(&reqwest::header::HeaderMap::new());
+        assert!(light());
+        headers.insert(STATE_HEADER, "normal".parse().unwrap());
+        note_state(&headers);
+        assert!(!light());
+    }
 }
