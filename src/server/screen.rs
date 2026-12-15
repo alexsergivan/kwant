@@ -5,12 +5,12 @@
 //!
 //! - `GET /api/screen` → `{available, reason: "vm"|"not_mac"|null, os: "linux"|"windows"|null,
 //!   enabled, helper: {state: "none"|"downloading"|"ready"|"failed", got_mb, total_mb, error:
-//!   "checksum"|"network"|null}, permissions: {accessibility, screen_recording:
+//!   "checksum"|"network"|"disk"|null}, permissions: {accessibility, screen_recording:
 //!   "missing"|"granted"|"denied"}, bots_on: [agent_id]}`
 //! - `POST /api/screen {enabled}`: the switch. Turning it on where it's unavailable is 409 with the
 //!   reason; turning it on starts the helper download (if there's no helper yet).
 //! - `POST /api/screen/check`: asks macOS again (through the helper; reads only, never prompts)
-//!   and tries a failed download again.
+//!   and tries a failed download again. `GET` asks only the first time, even if nothing answered.
 //! - `POST /api/screen/open-settings {pane: "accessibility"|"screen_recording"}`: opens that pane
 //!   of System Settings › Privacy & Security.
 //! - `GET`/`PUT /api/kwants/:id/screen {enabled}`: one bot's switch (off by default).
@@ -39,7 +39,7 @@ fn failed(e: crate::db::DbError) -> Response {
 
 async fn availability(state: &AppState) -> screen::Availability {
     let vm = super::computer::current_mode(state).await == ComputerMode::Vm;
-    screen::availability(std::env::consts::OS, vm)
+    screen::availability(state.screen.os(), vm)
 }
 
 /// The person's switch (off unless they turned it on).
@@ -51,8 +51,8 @@ async fn view(state: &AppState) -> Result<Value, Response> {
     let a = availability(state).await;
     let on = enabled(state).await;
     // The first look on a Mac with a helper asks macOS once; after that only "Check again" does
-    if a.available && !state.screen.checked() && state.screen.helper.path().is_some() {
-        state.screen.check().await;
+    if a.available {
+        state.screen.check_once().await;
     }
     let bots_on = state.db.screen_bots_on().await.map_err(failed)?;
     Ok(json!({

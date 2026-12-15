@@ -6,7 +6,8 @@
 //! files are taken from the tarball, by their exact names, and written under fixed names: the
 //! helper, its `LICENSE` and its `THIRD_PARTY_NOTICES.md`. Nothing in it runs while unpacking.
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -29,14 +30,17 @@ pub enum HelperState {
     Failed,
 }
 
-/// Why the last download failed, as design.md names it.
+/// Why the last download failed: design.md's two, and `disk` (so a full disk never says "check
+/// your connection").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HelperError {
     /// It didn't match the pinned sha256 (or wasn't the release's tarball): nothing was installed.
     Checksum,
-    /// It couldn't be fetched or saved.
+    /// It couldn't be fetched.
     Network,
+    /// A file or folder on this computer couldn't be made, written or read.
+    Disk,
 }
 
 /// `GET /api/screen`'s `helper`.
@@ -63,6 +67,7 @@ pub struct Helper {
     status: Mutex<Status>,
     run: tokio::sync::Mutex<()>,
     max_bytes: u64,
+    installs: AtomicU64,
 }
 
 fn mb(bytes: u64) -> f64 {
@@ -81,7 +86,14 @@ impl Helper {
             status: Mutex::new(Status { state: HelperState::None, got: 0, total: None, error: None }),
             run: tokio::sync::Mutex::new(()),
             max_bytes: MAX_BYTES,
+            installs: AtomicU64::new(0),
         }
+    }
+
+    /// How many downloads were put in place in this run: a permission answer (or no answer) from
+    /// before the latest one says nothing about the helper that is there now.
+    pub fn installs(&self) -> u64 {
+        self.installs.load(Ordering::SeqCst)
     }
 
     pub fn max_bytes(mut self, max: u64) -> Self {
@@ -199,9 +211,10 @@ impl Helper {
         use futures::StreamExt;
         use tokio::io::AsyncWriteExt;
         let net = |why: &str| (HelperError::Network, why.to_string());
+        let disk = |why: &str| (HelperError::Disk, why.to_string());
 
         let client = self.client().map_err(|e| (HelperError::Network, e))?;
-        std::fs::create_dir_all(&self.root).map_err(|_| net("couldn't make kwant's screen helper folder"))?;
+        std::fs::create_dir_all(&self.root).map_err(|_| disk("couldn't make kwant's screen helper folder"))?;
         let tarball = self.root.join(format!(".download.{}.tar.gz", std::process::id()));
         let staging = self.root.join(format!(".staging.{}", std::process::id()));
         struct Cleanup(PathBuf, PathBuf);
@@ -225,7 +238,7 @@ impl Helper {
             return Err((HelperError::Checksum, "the screen helper download is larger than the release".into()));
         }
         self.status.lock().unwrap().total = total;
-        let mut file = tokio::fs::File::create(&tarball).await.map_err(|_| net("couldn't write the screen helper download"))?;
+        let mut file = tokio::fs::File::create(&tarball).await.map_err(|_| disk("couldn't write the screen helper download"))?;
         let mut hash = Sha256::new();
         let mut got = 0u64;
         let mut body = resp.bytes_stream();
@@ -240,10 +253,10 @@ impl Helper {
                 return Err((HelperError::Checksum, "the screen helper download is larger than the release".into()));
             }
             hash.update(&chunk);
-            file.write_all(&chunk).await.map_err(|_| net("couldn't write the screen helper download (disk full?)"))?;
+            file.write_all(&chunk).await.map_err(|_| disk("couldn't write the screen helper download (disk full?)"))?;
             self.status.lock().unwrap().got = got;
         }
-        file.flush().await.map_err(|_| net("couldn't write the screen helper download"))?;
+        file.flush().await.map_err(|_| disk("couldn't write the screen helper download"))?;
         drop(file);
         if total.is_some_and(|t| t != got) {
             return Err(net("the screen helper download ended early"));
@@ -256,19 +269,38 @@ impl Helper {
         let (from, to) = (tarball.clone(), staging.clone());
         tokio::task::spawn_blocking(move || unpack(&from, &to, &super::tarball_prefix()))
             .await
-            .map_err(|_| net("unpacking the screen helper stopped"))??;
+            .map_err(|_| disk("unpacking the screen helper stopped"))??;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(staging.join("cua-driver"), std::fs::Permissions::from_mode(0o755))
-                .map_err(|_| net("couldn't make the screen helper runnable"))?;
+                .map_err(|_| disk("couldn't make the screen helper runnable"))?;
         }
         let dest = self.install_dir();
         if dest.exists() {
-            std::fs::remove_dir_all(&dest).map_err(|_| net("couldn't replace an older screen helper"))?;
+            std::fs::remove_dir_all(&dest).map_err(|_| disk("couldn't replace an older screen helper"))?;
         }
-        std::fs::rename(&staging, &dest).map_err(|_| net("couldn't move the screen helper into place"))?;
+        // Counted before it can be seen, so whoever finds this helper also finds it unasked
+        self.installs.fetch_add(1, Ordering::SeqCst);
+        std::fs::rename(&staging, &dest).map_err(|_| disk("couldn't move the screen helper into place"))?;
         Ok(dest.join("cua-driver"))
+    }
+}
+
+/// The downloaded tarball read back from disk, remembering whether the disk (not the tarball's
+/// own contents) is why a read failed.
+struct FromDisk {
+    file: std::fs::File,
+    broke: Arc<AtomicBool>,
+}
+
+impl std::io::Read for FromDisk {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let r = std::io::Read::read(&mut self.file, buf);
+        if r.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::Interrupted) {
+            self.broke.store(true, Ordering::SeqCst);
+        }
+        r
     }
 }
 
@@ -277,15 +309,23 @@ impl Helper {
 /// be there.
 pub fn unpack(from: &Path, to: &Path, prefix: &str) -> Result<(), (HelperError, String)> {
     let bad = |why: &str| (HelperError::Checksum, why.to_string());
-    let disk = |why: &str| (HelperError::Network, why.to_string());
+    let disk = |why: &str| (HelperError::Disk, why.to_string());
     let _ = std::fs::remove_dir_all(to);
     std::fs::create_dir_all(to).map_err(|_| disk("couldn't make kwant's screen helper folder"))?;
     let file = std::fs::File::open(from).map_err(|_| disk("couldn't read the screen helper download"))?;
-    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let broke = Arc::new(AtomicBool::new(false));
+    let unreadable = || {
+        if broke.load(Ordering::SeqCst) {
+            disk("couldn't read the screen helper download")
+        } else {
+            bad("the screen helper download isn't a readable tarball")
+        }
+    };
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(FromDisk { file, broke: broke.clone() }));
     let mut found = [false; FILES.len()];
-    let entries = archive.entries().map_err(|_| bad("the screen helper download isn't a readable tarball"))?;
+    let entries = archive.entries().map_err(|_| unreadable())?;
     for entry in entries {
-        let mut entry = entry.map_err(|_| bad("the screen helper download isn't a readable tarball"))?;
+        let mut entry = entry.map_err(|_| unreadable())?;
         if entry.header().entry_type() != tar::EntryType::Regular {
             continue;
         }
@@ -390,6 +430,19 @@ mod tests {
         let tgz = tmp.path().join("t.tar.gz");
         std::fs::write(&tgz, b"<html>not found</html>").unwrap();
         assert_eq!(unpack(&tgz, &tmp.path().join("out"), P).unwrap_err().0, HelperError::Checksum);
+    }
+
+    #[test]
+    fn a_folder_or_file_that_cant_be_used_is_a_disk_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tgz = tmp.path().join("t.tar.gz");
+        std::fs::write(&tgz, tarball(&[(&format!("{P}/cua-driver"), b"bin", tar::EntryType::Regular)])).unwrap();
+        // the folder to unpack into can't be made: its parent is a file
+        assert_eq!(unpack(&tgz, &tgz.join("out"), P).unwrap_err().0, HelperError::Disk);
+        // the tarball isn't there, or can't be read back (a folder opens on Unix, but doesn't read)
+        assert_eq!(unpack(&tmp.path().join("gone"), &tmp.path().join("out"), P).unwrap_err().0, HelperError::Disk);
+        assert_eq!(unpack(tmp.path(), &tmp.path().join("out"), P).unwrap_err().0, HelperError::Disk);
+        assert_eq!(serde_json::to_value(HelperError::Disk).unwrap(), "disk");
     }
 
     #[test]
