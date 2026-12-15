@@ -10,10 +10,13 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
+use kwnt::db::life::AcceptOutcome;
 use kwnt::db::life_switch::LifeSettings;
 use kwnt::db::{spaces::SpaceId, Database};
 use kwnt::life::deps::{DataAnswer, DataAsk, Deps, LifeData};
+use kwnt::life::moments::{Event, State};
 use kwnt::life::nudge::{self, Push, Sent};
+use kwnt::life::runner::{self, AfterYes, Prepared};
 use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
@@ -76,6 +79,26 @@ async fn moment(pool: &Pool<Sqlite>, kind: &str, title: &str, state: &str, start
     .await
     .unwrap();
     id
+}
+
+/// The yes has run: the Moment is `done` with the yes still on it, as `runner::after_yes` leaves it.
+async fn yes_ran(pool: &Pool<Sqlite>, id: &str) {
+    sqlx::query("UPDATE life_moments SET state = 'done' WHERE id = ? AND accepted_at IS NOT NULL").bind(id).execute(pool).await.unwrap();
+}
+
+/// A source change, as S1's bump does it: a new version, the yes cleared, back to ready with
+/// "What changed".
+async fn source_moves(pool: &Pool<Sqlite>, id: &str, starts_at: DateTime<Utc>, when: DateTime<Utc>) {
+    sqlx::query(
+        "UPDATE life_moments SET version = version + 1, accepted_by = NULL, accepted_at = NULL, state = 'ready', \
+         state_at = ?, changed = 1, starts_at = ? WHERE id = ?",
+    )
+    .bind(when)
+    .bind(starts_at)
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn fact(pool: &Pool<Sqlite>, moment_id: &str, key: &str, value: &str) {
@@ -255,6 +278,7 @@ async fn seven_leaves(db: &Database, pool: &Pool<Sqlite>, now: DateTime<Utc>) {
         let arrive_by = starts - Duration::minutes(10);
         route_step(pool, &id, arrive_by, 25, now - Duration::hours(3)).await;
         arm(db, &id, "leave", arrive_by - Duration::minutes(25)).await;
+        yes_ran(pool, &id).await;
     }
 }
 
@@ -419,6 +443,7 @@ async fn dentist(db: &Database, pool: &Pool<Sqlite>) -> String {
     fact(pool, &id, "place.address", "Hauptstr. 1, Berlin").await;
     route_step(pool, &id, at(15, 20), 25, at(8, 0)).await;
     arm(db, &id, "leave", at(14, 55)).await;
+    yes_ran(pool, &id).await;
     id
 }
 
@@ -447,6 +472,9 @@ async fn leave_by_moved_6_minutes_moves_the_nudge_with_one_done_quietly_line() {
     assert_eq!(db.life_reminders(&space(), &id).await.unwrap()[0].fire_at, at(14, 49));
     assert_eq!(moved_lines(&pool).await, vec!["Leave time moved to 14:49 (was 14:55)".to_string()]);
     assert_eq!(phone.count(), 0);
+    // That lookup used up T−1d too: no second one a minute later
+    nudge::tick(&db, &deps, &phone, at(14, 1)).await.unwrap();
+    assert_eq!(map.calls.load(Ordering::SeqCst), 1);
 
     // 14:24 is T−(lead+15): looked up again, no change this time
     nudge::tick(&db, &deps, &phone, at(14, 24)).await.unwrap();
@@ -518,18 +546,8 @@ async fn a_reminder_from_a_yes_the_source_cleared_never_fires() {
     let (db, pool, _tmp) = setup().await;
     life_on(&db, 3, false).await;
     let id = dentist(&db, &pool).await;
-    // 09:00: the practice moves it to 16:00. As S1's bump does: a new version, the yes cleared,
-    // back to ready with "What changed"
-    sqlx::query(
-        "UPDATE life_moments SET version = version + 1, accepted_by = NULL, accepted_at = NULL, state = 'ready', \
-         state_at = ?, changed = 1, starts_at = ? WHERE id = ?",
-    )
-    .bind(at(9, 0))
-    .bind(at(16, 0))
-    .bind(&id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    // 09:00: the practice moves it to 16:00
+    source_moves(&pool, &id, at(16, 0), at(9, 0)).await;
     let phone = Phone::default();
     // 14:45 was the old send time: no "Time to leave" for 16:00 with a 14:55 leave
     nudge::tick(&db, &Deps::not_yet(), &phone, at(14, 45)).await.unwrap();
@@ -537,7 +555,7 @@ async fn a_reminder_from_a_yes_the_source_cleared_never_fires() {
     let old = db.life_reminders(&space(), &id).await.unwrap();
     assert!(old.iter().all(|r| r.fired_at.is_some()), "{old:?}");
 
-    // 14:50: the person says yes again, and the yes arms the new time
+    // 14:50: the person says yes again, and a reminder is armed at the new time
     sqlx::query("UPDATE life_moments SET state = 'accepted', accepted_by = 'person', accepted_at = ?, state_at = ?, changed = 0 WHERE id = ?")
         .bind(at(14, 50))
         .bind(at(14, 50))
@@ -549,6 +567,90 @@ async fn a_reminder_from_a_yes_the_source_cleared_never_fires() {
     nudge::tick(&db, &Deps::not_yet(), &phone, at(15, 15)).await.unwrap();
     let leaves: Vec<_> = phone.got.lock().unwrap().iter().filter(|s| s.title == "Time to leave").map(|s| s.body.clone()).collect();
     assert_eq!(leaves, vec!["Dentist 16:00 · leave by 15:25".to_string()]);
+}
+
+#[tokio::test]
+async fn a_real_yes_still_gets_its_recheck_and_its_leave_by_push() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 0, true).await;
+    // The real path: prepare, the person's yes, the steps after it. Those stamp the real clock, so
+    // this test starts from now
+    let starts = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap() + Duration::hours(3);
+    let id = moment(&pool, "appointment", "Dentist", "noticed", starts, Utc::now()).await;
+    fact(&pool, &id, "event.title", "Dentist").await;
+    fact(&pool, &id, "start", &starts.to_rfc3339()).await;
+    fact(&pool, &id, "place.address", "Hauptstr. 1, Berlin").await;
+    let (deps, _) = drive(25);
+    let out = runner::prepare(&db, &deps, &space(), &id, Utc::now()).await.unwrap();
+    assert!(matches!(out, Prepared::Ready { .. }), "{out:?}");
+    let v = db.life_moment(&space(), &id).await.unwrap().unwrap().version;
+    assert_eq!(db.life_accept(&space(), &id, v).await.unwrap(), AcceptOutcome::Accepted);
+    let out = runner::after_yes(&db, &deps, &space(), &id, Utc::now()).await.unwrap();
+    assert!(matches!(out, AfterYes::Done { done: 1, .. }), "{out:?}");
+    // Done hours before the appointment, with the leave reminder still to come
+    assert_eq!(db.life_moment(&space(), &id).await.unwrap().unwrap().state(), Some(State::Done));
+    let armed = db.life_reminders(&space(), &id).await.unwrap();
+    assert_eq!(armed.iter().map(|r| (r.at_key.as_str(), r.fire_at)).collect::<Vec<_>>(), vec![("leave", starts - Duration::minutes(35))]);
+
+    // T−90: the drive is 31 min now, and the reminder moves with it
+    let (deps, map) = drive(31);
+    let phone = Phone::default();
+    nudge::tick(&db, &deps, &phone, starts - Duration::minutes(90)).await.unwrap();
+    assert_eq!(map.calls.load(Ordering::SeqCst), 1);
+    let r = db.life_reminders(&space(), &id).await.unwrap();
+    assert_eq!((r[0].fire_at, r[0].fired_at), (starts - Duration::minutes(41), None));
+    assert_eq!(phone.count(), 0);
+
+    nudge::tick(&db, &deps, &phone, starts - Duration::minutes(50)).await.unwrap();
+    let got = phone.got.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0].title.as_str(), got[0].critical), ("Time to leave", Some(nudge::Critical::LeaveBy)));
+    assert!(got[0].body.contains(" · leave by "), "{got:?}");
+}
+
+#[tokio::test]
+async fn doing_it_yourself_drops_the_reminders_still_to_come() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 3, false).await;
+    let id = moment(&pool, "appointment", "Dentist", "accepted", at(15, 30), at(8, 0)).await;
+    arm(&db, &id, "leave", at(14, 55)).await;
+    assert_eq!(db.life_apply(&space(), &id, Event::PersonDone).await.unwrap(), Ok(State::Done));
+    assert!(db.life_reminders(&space(), &id).await.unwrap().is_empty());
+    // Closed without a yes: nothing about it any more, not even check-in
+    let trip = moment(&pool, "trip", "Lisbon", "ready", at(16, 0), at(8, 0)).await;
+    fact(&pool, &trip, "flight.out.checkin_closes", &at(15, 30).to_rfc3339()).await;
+    assert_eq!(db.life_apply(&space(), &trip, Event::PersonDone).await.unwrap(), Ok(State::Done));
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(14, 50)).await.unwrap();
+    assert_eq!(phone.count(), 0);
+}
+
+#[tokio::test]
+async fn a_source_change_after_the_yes_is_one_push_not_two() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 3, false).await;
+    let id = dentist(&db, &pool).await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(9, 0)).await.unwrap();
+    assert_eq!(phone.count(), 0);
+    source_moves(&pool, &id, at(16, 0), at(9, 0)).await;
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(9, 1)).await.unwrap();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(9, 2)).await.unwrap();
+    let titles: Vec<_> = phone.got.lock().unwrap().iter().map(|s| s.title.clone()).collect();
+    assert_eq!(titles, vec!["Changed today".to_string()], "no \"Ready in Today\" for the same change");
+}
+
+#[tokio::test]
+async fn a_detail_the_person_settled_isnt_announced_as_changed() {
+    let (db, pool, _tmp) = setup().await;
+    life_on(&db, 3, false).await;
+    let id = moment(&pool, "trip", "Lisbon", "accepted", at(15, 30), at(8, 0)).await;
+    fact(&pool, &id, "flight.out.gate", "B12").await;
+    let phone = Phone::default();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(9, 0)).await.unwrap();
+    sqlx::query("UPDATE life_facts SET confirmed = 1 WHERE moment_id = ?").bind(&id).execute(&pool).await.unwrap();
+    nudge::tick(&db, &Deps::not_yet(), &phone, at(9, 1)).await.unwrap();
+    assert_eq!(phone.count(), 0, "{:?}", phone.got.lock().unwrap());
 }
 
 #[tokio::test]

@@ -157,8 +157,10 @@ async fn tick_space(db: &Database, deps: &Deps, out: &dyn Push, space: &SpaceId,
     reminders(db, space, &moments, tz, now, &mut cands).await?;
     for m in &moments {
         let facts = db.life_facts(space, &m.id).await?;
-        ready(db, space, m, now, &mut cands).await?;
-        changed_today(db, space, m, &facts, tz, now, &mut cands).await?;
+        // One push per change: "Changed today" already says to look at the card again
+        if !changed_today(db, space, m, &facts, tz, now, &mut cands).await? {
+            ready(db, space, m, now, &mut cands).await?;
+        }
         checkin_closing(m, &facts, tz, now, &mut cands);
     }
 
@@ -249,14 +251,16 @@ async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMome
     if now >= nudge_at {
         return Ok(false);
     }
+    // After the yes ran, the drive matters only while a leave reminder still waits (not undone)
+    if m.state == "done" && !db.life_reminders(space, &m.id).await?.iter().any(|x| x.at_key == key && x.fired_at.is_none()) {
+        return Ok(false);
+    }
     let mut checked: Vec<String> = r.get("rechecked").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    let points = [("d1", start - Duration::days(1)), ("m90", start - Duration::minutes(90)), ("pre", nudge_at - Duration::minutes(15))];
+    let points_for = |nudge_at: DateTime<Utc>| [("d1", start - Duration::days(1)), ("m90", start - Duration::minutes(90)), ("pre", nudge_at - Duration::minutes(15))];
     // The runner's own lookup counts for every checkpoint it came after (until the first recheck,
     // which keeps its own list)
     let first = if checked.is_empty() { read("fetched_at").filter(|f| *f <= now) } else { None };
-    let due: Vec<&str> =
-        points.iter().filter(|(k, t)| now >= *t && !checked.iter().any(|c| c == k) && first.is_none_or(|f| f < *t)).map(|(k, _)| *k).collect();
-    if due.is_empty() {
+    if !points_for(nudge_at).iter().any(|(k, t)| now >= *t && !checked.iter().any(|c| c == k) && first.is_none_or(|f| f < *t)) {
         return Ok(false);
     }
     let facts = db.life_facts(space, &m.id).await?;
@@ -264,9 +268,6 @@ async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMome
     let ask = DataAsk::Route { to: place.to_string(), arrive_by, travel: "driving".into() };
     let answer = deps.data.fetch(space, &ask).await;
     report.looked_up += 1;
-    // Every due checkpoint is used up, even when the lookup failed: the old time stays
-    checked.extend(due.iter().map(|k| k.to_string()));
-    r["rechecked"] = json!(checked);
     let mut moved = None;
     if let Ok(a) = &answer {
         let minutes = a.value.get("minutes").and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0 && *n <= 24.0 * 60.0);
@@ -280,6 +281,15 @@ async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMome
             }
         }
     }
+    // This lookup uses up every checkpoint already passed (at the new leave time, when it moved),
+    // even when it failed: the old time stays
+    let nudge_at = moved.as_ref().map_or(nudge_at, |(t, _)| *t - Duration::minutes(LEAVE_LEAD_MIN));
+    for (k, t) in points_for(nudge_at) {
+        if now >= t && !checked.iter().any(|c| c == k) {
+            checked.push(k.to_string());
+        }
+    }
+    r["rechecked"] = json!(checked);
     let written = db.life_leave_recheck(space, &m.id, key, &old, &r.to_string(), moved.as_ref().map(|(t, s)| (*t, s.as_str())), now).await?;
     if written && moved.is_some() {
         report.moved += 1;
@@ -289,18 +299,18 @@ async fn recheck_leave(db: &Database, deps: &Deps, space: &SpaceId, m: &LifeMome
 
 // ---------------------------------------------------------------- what to send
 
-/// Whether the person's current yes armed this reminder. A source change clears the yes and
-/// takes the Moment back to ready (§1.3); the reminders that yes armed go with it, and a new
-/// yes arms new ones at the new time.
+/// Whether the person's current yes armed this reminder. The yes normally ends as `done` right
+/// after it ran (`runner::after_yes`), long before the reminder is due. A source change clears
+/// the yes and takes the Moment back to ready (§1.3); the reminders that yes armed go with it.
 fn armed_by_current_yes(m: &LifeMoment, r: &DueReminder) -> bool {
-    matches!(m.state.as_str(), "accepted" | "doing") && m.accepted_at.is_some_and(|yes| r.created_at >= yes)
+    matches!(m.state.as_str(), "accepted" | "doing" | "done") && m.accepted_at.is_some_and(|yes| r.created_at >= yes)
 }
 
 /// Reminders the person's yes armed. One armed at a Moment's own leave step is leave-by
 /// (critical) for appointments and flights; every other one is an ordinary nudge.
 async fn reminders(db: &Database, space: &SpaceId, moments: &[LifeMoment], tz: &str, now: DateTime<Utc>, cands: &mut Vec<Candidate>) -> Result<(), DbError> {
     for r in db.life_reminders_due(space, now + Duration::minutes(LEAVE_LEAD_MIN)).await? {
-        // Its Moment is done, gone or long over, or the yes that armed it no longer stands:
+        // Its Moment is gone, closed without a yes or long over, or the yes that armed it no longer stands:
         // nothing to send, ever
         let Some(m) = moments.iter().find(|m| m.id == r.moment_id).filter(|m| armed_by_current_yes(m, &r)) else {
             db.life_reminder_fired(space, &r.id, now).await?;
@@ -400,41 +410,48 @@ fn when_seen(m: &LifeMoment, facts: &[LifeFact]) -> String {
     parts.join("\n")
 }
 
-fn short_hash(s: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let d = Sha256::digest(s.as_bytes());
-    d.iter().take(6).map(|b| format!("{b:02x}")).collect()
+/// Whether `seen` says something `before` didn't. A fact that only went away is one the person
+/// settled themselves (`when_seen` leaves those out), not a change at the source.
+fn says_new(before: &str, seen: &str) -> bool {
+    seen.lines().any(|l| !before.lines().any(|b| b == l))
 }
 
 /// A Moment's time or gate changed at the source, for later today. Critical only when acting is
 /// needed within 2 hours (§6.2); a change further ahead is an ordinary nudge under the budget
 /// and quiet hours. What the loop saw is noted once the nudge goes out (`Candidate::watch`), so a
-/// held change is offered again, and turns critical once it is 2 hours away.
-async fn changed_today(db: &Database, space: &SpaceId, m: &LifeMoment, facts: &[LifeFact], tz: &str, now: DateTime<Utc>, cands: &mut Vec<Candidate>) -> Result<(), DbError> {
+/// held change is offered again, and turns critical once it is 2 hours away. True when this
+/// version's change is announced here, now or before (so it isn't announced as ready too).
+async fn changed_today(db: &Database, space: &SpaceId, m: &LifeMoment, facts: &[LifeFact], tz: &str, now: DateTime<Utc>, cands: &mut Vec<Candidate>) -> Result<bool, DbError> {
     // Only what the person has been shown (a source change takes an accepted Moment back to ready)
-    if !matches!(m.state.as_str(), "ready" | "accepted" | "doing") {
-        return Ok(());
+    if !matches!(m.state.as_str(), "ready" | "accepted" | "doing" | "done") {
+        return Ok(false);
     }
+    let reason = format!("changed:v{}", m.version);
     let seen = when_seen(m, facts);
     let Some(before) = db.life_watch_seen(space, &m.id).await? else {
         // The first look only notes what it saw
         db.life_watch_put(space, &m.id, &seen, now).await?;
-        return Ok(());
+        return Ok(false);
     };
     if before == seen {
-        return Ok(());
+        return Ok(m.changed && db.life_nudge_sent(space, &m.id, &reason).await?);
+    }
+    // Their yes to this version covered it, or they settled the detail themselves: only note it
+    if m.state == "done" || !says_new(&before, &seen) {
+        db.life_watch_put(space, &m.id, &seen, now).await?;
+        return Ok(false);
     }
     let when = facts.iter().filter(|f| !f.confirmed && f.key.ends_with(".departure")).find_map(|f| instant(&f.value)).unwrap_or(m.starts_at);
     // Not later today: nothing to announce, only note it
     if when <= now || today::day(tz, when) != today::day(tz, now) {
         db.life_watch_put(space, &m.id, &seen, now).await?;
-        return Ok(());
+        return Ok(false);
     }
     let critical = (when - now <= Duration::minutes(CRITICAL_WITHIN_MIN)).then_some(Critical::ChangedToday);
     let gate = facts.iter().find(|f| !f.confirmed && f.key.ends_with(".gate")).map(|f| format!(" · gate {}", line(&f.value, 12))).unwrap_or_default();
     cands.push(Candidate {
         moment_id: m.id.clone(),
-        reason: format!("changed:{}", short_hash(&seen)),
+        reason,
         critical,
         kind: KIND_NOW,
         title: "Changed today".into(),
@@ -443,7 +460,7 @@ async fn changed_today(db: &Database, space: &SpaceId, m: &LifeMoment, facts: &[
         reminder: None,
         watch: Some(seen),
     });
-    Ok(())
+    Ok(true)
 }
 
 fn checkin_closing(m: &LifeMoment, facts: &[LifeFact], tz: &str, now: DateTime<Utc>, cands: &mut Vec<Candidate>) {

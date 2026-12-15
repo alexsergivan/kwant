@@ -103,12 +103,13 @@ impl Database {
             .await?)
     }
 
-    /// The space's live Moments the loop looks at: not done, gone, never or snoozed, and not over
-    /// before `since`.
+    /// The space's live Moments the loop looks at: not gone, never or snoozed, and not over before
+    /// `since`. A yes ends as `done` long before the appointment itself (§1.3), so `done` counts
+    /// while that yes stands; a Moment the person closed without a yes doesn't.
     pub async fn life_live_moments(&self, space: &SpaceId, since: DateTime<Utc>) -> Result<Vec<LifeMoment>, DbError> {
         Ok(sqlx::query_as::<_, LifeMoment>(&format!(
             "SELECT {MOMENT_COLS} FROM life_moments WHERE space_id = ? \
-             AND state IN ('noticed','preparing','ready','accepted','doing') \
+             AND (state IN ('noticed','preparing','ready','accepted','doing') OR (state = 'done' AND accepted_at IS NOT NULL)) \
              AND COALESCE(ends_at, starts_at) >= ? ORDER BY starts_at, id"
         ))
         .bind(space.as_str())
