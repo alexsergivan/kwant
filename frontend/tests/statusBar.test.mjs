@@ -472,6 +472,8 @@ test('F6: a live turn_usage whose turn_started was missed (no re-read) still sho
 
 // ---- statusbar-picked-model: at rest the bar names the AI the bot is set to, not the one it used last time (Oleks, Dec 15) ----
 
+// The whole bar asks whether it is in the Mac app; here it is a plain browser.
+globalThis.window ??= { addEventListener: () => {}, removeEventListener: () => {} };
 const bar = await loadBundled(`
   import React from 'react';
   import { renderToStaticMarkup } from 'react-dom/server.browser';
