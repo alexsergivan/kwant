@@ -109,6 +109,10 @@ test('ChatView gives each reply the shared name from the per-space store, with n
   const chat = src('components/ChatView.tsx');
   assert.ok(/replyModelName\(msg\.meta,\s*catalogRows,\s*fallbackRows\)/.test(chat), 'ChatView names the reply from catalogRows and fallbackRows');
   assert.ok(/model=\{replyModel\}/.test(chat), 'ReplyMeta gets the name');
+  // The rows redraw only when a value in rowDeps changes (33j): the catalog arriving after idle must be one of them.
+  const deps = chat.slice(chat.indexOf('const rowDeps = ['), chat.indexOf('];', chat.indexOf('const rowDeps = [')));
+  assert.ok(/\bcatalogRows\b/.test(deps) && /\bfallbackRows\b/.test(deps), 'rowDeps lists catalogRows and fallbackRows');
+  assert.ok(/const fallbackRows = useMemo\(/.test(chat), 'fallbackRows is stable, so a keystroke does not redraw the rows');
   const meta = src('components/ReplyMeta.tsx');
   assert.ok(/ranOnWords\(ranOn,\s*account,\s*model\)/.test(meta), 'Details uses the shared name');
   assert.ok(!/loadCatalog|catalogFor\(/.test(meta), 'ReplyMeta does no catalog read');
