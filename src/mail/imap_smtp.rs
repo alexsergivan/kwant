@@ -443,9 +443,9 @@ SeLQCokfbNv0JHkup5SuUgSlNpszRI1NYofKD9JxAmwfMRdo3m/LjktM
         use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
         let certs = vec![CertificateDer::from_pem_slice(OTHER_NAME_CERT.as_bytes()).unwrap()];
+        let key = PrivateKeyDer::from_pem_slice(OTHER_NAME_KEY.as_bytes()).unwrap();
         // rustls 0.23.49 deprecates the ring provider (no post-quantum); moving to a post-quantum provider is a separate item.
         #[allow(deprecated)]
-        let key = PrivateKeyDer::from_pem_slice(OTHER_NAME_KEY.as_bytes()).unwrap();
         let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
