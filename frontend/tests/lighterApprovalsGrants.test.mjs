@@ -358,3 +358,30 @@ test('0.12.14: a prod_floor grant is listed by the server’s words and taken ba
   const g = m.grantOf({ id: 'a', tool_name: 'execute_shell', details: { grant: { kind: 'prod_floor', target: 'spc_1:destructive', label: 'deleting data' } } });
   assert.deepEqual(g, { kind: 'prod_floor', value: 'spc_1:destructive', label: 'deleting data' });
 });
+
+test('team-always-allow (Ada): Take back all says beforehand that it also ends the team grants that cover this bot', () => {
+  const team = (team_name, value) => ({
+    id: `team:t:prod_floor:${value}`, scope: 'team', team_id: 't', team_name, kind: 'prod_floor', target: value, value,
+    label: 'pushing to main in Default', tool_name: 'mcp__github__merge_pull_request', conversation: null,
+    conversation_kind: 'team', conversation_label: `every bot in ${team_name}`, created_at: '2026-12-05T11:00:00Z',
+  });
+  const bot = { scope: 'bot', kind: 'host', value: 'api.brightsky.dev', target: 'api.brightsky.dev', label: 'api.brightsky.dev in every chat', tool_name: 'Bash', conversation: null, conversation_kind: 'unknown', conversation_label: '', created_at: '2026-12-05T11:00:00Z' };
+  assert.equal(m.takeBackAllTeamNote([bot]), null);
+  assert.equal(m.takeBackAllTeamNote([bot, team('Song Studio', 'a')]), 'Also ends 1 grant that covers every bot in Song Studio.');
+  assert.equal(m.takeBackAllTeamNote([team('Song Studio', 'a'), team('Song Studio', 'b')]), 'Also ends 2 grants that cover every bot in Song Studio.');
+  assert.equal(
+    m.takeBackAllTeamNote([team('Song Studio', 'a'), team('Mix', 'b'), team('Mix', 'c')]),
+    'Also ends 1 grant that covers every bot in Song Studio and 2 that cover every bot in Mix.',
+  );
+  const rows = m.parseAlwaysAllowed([bot, team('Song Studio', 'a')]);
+  const html = m.list(rows);
+  assert.match(text(html), /Take back all also ends 1 grant that covers every bot in Song Studio\./);
+  const btn = html.match(/<button[^>]*data-take-back-all=""[^>]*>/)?.[0] ?? '';
+  const line = html.match(/<p id="([^"]+)"[^>]*data-take-back-all-team=""/);
+  assert.ok(line, 'the line is there');
+  assert.match(btn, new RegExp(`aria-describedby="${line[1]}"`), 'a screen reader hears it on the button');
+  // Bot grants only: no line, nothing described
+  const plain = m.list(m.parseAlwaysAllowed([bot, { ...bot, value: 'x.dev', target: 'x.dev', label: 'x.dev in every chat' }]));
+  assert.doesNotMatch(plain, /data-take-back-all-team/);
+  assert.doesNotMatch(plain.match(/<button[^>]*data-take-back-all=""[^>]*>/)?.[0] ?? '', /aria-describedby/);
+});

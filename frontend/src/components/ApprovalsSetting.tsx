@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { AlertTriangle, CheckCheck, Loader2, RotateCcw, ShieldCheck, ShieldOff, Undo2 } from 'lucide-react';
-import { AlwaysAllowed, alwaysAllowedApi, grantName, grantRowParts, grantText, grantWhere } from '../alwaysAllowed';
+import { AlwaysAllowed, alwaysAllowedApi, grantName, grantRowParts, grantText, grantWhere, takeBackAllTeamNote, teamGrantCounts } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
 import { relativeTime } from '../away';
 import {
@@ -329,6 +329,7 @@ export const AlwaysAllowedList: React.FC<{
     const key = one ? grantKey(one) : '*';
     const index = one && rows ? rows.findIndex((r) => grantKey(r) === key) : -1;
     const n = rows?.length ?? 0;
+    const teams = one ? [] : teamGrantCounts(rows ?? []);
     setBusy(key);
     setError(null);
     setDone(null);
@@ -342,6 +343,8 @@ export const AlwaysAllowedList: React.FC<{
             : one.scope === 'bot'
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
             : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
+          : teams.length
+          ? `All ${n} taken back, also for every bot in ${teams.map((t) => t.team).join(', ')}. ${kwantName} asks again before using any of them.`
           : `All ${n} taken back. ${kwantName} asks again before using any of them.`,
       );
       // Keep the keyboard in the list: the next row's Take back, else the heading
@@ -377,6 +380,7 @@ export const AlwaysAllowedList: React.FC<{
     );
   }
   const list = rows ?? [];
+  const teamNote = list.length >= 2 ? takeBackAllTeamNote(list) : null;
   if (list.length === 0) {
     // Nothing to list: no heading, only the word that the last one went
     return done ? (
@@ -395,12 +399,24 @@ export const AlwaysAllowedList: React.FC<{
           <span className="text-zinc-500 font-normal tabular-nums">({list.length})</span>
         </p>
         {list.length >= 2 && (
-          <button type="button" onClick={() => takeBack()} disabled={!!busy} className={takeBackCls} data-take-back-all>
+          <button
+            type="button"
+            onClick={() => takeBack()}
+            disabled={!!busy}
+            className={takeBackCls}
+            aria-describedby={teamNote ? `${headingId}-team` : undefined}
+            data-take-back-all
+          >
             {busy === '*' && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
             Take back all
           </button>
         )}
       </div>
+      {teamNote && (
+        <p id={`${headingId}-team`} className="text-meta text-zinc-400 break-words" data-take-back-all-team>
+          Take back all {teamNote.replace(/^Also/, 'also')}
+        </p>
+      )}
       <p className="text-meta text-zinc-500">
         {list.some((g) => g.scope === 'bot' || g.scope === 'team')
           ? 'You answered Always allow on these. Each one runs without a card where it says, also after kwant restarts.'

@@ -147,6 +147,37 @@ export function grantWhere(g: Pick<AlwaysAllowed, 'conversation_kind' | 'convers
   }
 }
 
+/** Team grants in a bot's list, one entry per team in list order: what Take back all ends beyond this bot. */
+export function teamGrantCounts(rows: Pick<AlwaysAllowed, 'scope' | 'team_name'>[]): { team: string; n: number }[] {
+  const out: { team: string; n: number }[] = [];
+  for (const r of rows) {
+    if (r.scope !== 'team') continue;
+    const team = r.team_name?.trim() || 'its team';
+    const hit = out.find((x) => x.team === team);
+    if (hit) hit.n += 1;
+    else out.push({ team, n: 1 });
+  }
+  return out;
+}
+
+const andList = (xs: string[]): string => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/**
+ * team-always-allow (Ada, Dec 16): Take back all also ends the team grants that cover this bot, so its teammates ask
+ * again too. Said beside the button before the press: "Also ends 1 grant that covers every bot in Song Studio." Null
+ * when the list has no team grant.
+ */
+export function takeBackAllTeamNote(rows: Pick<AlwaysAllowed, 'scope' | 'team_name'>[]): string | null {
+  const teams = teamGrantCounts(rows);
+  if (!teams.length) return null;
+  const parts = teams.map(({ team, n }, i) =>
+    i === 0
+      ? `${n} grant${n === 1 ? ' that covers' : 's that cover'} every bot in ${team}`
+      : `${n} that cover${n === 1 ? 's' : ''} every bot in ${team}`,
+  );
+  return `Also ends ${andList(parts)}.`;
+}
+
 const url = (kwantId: string) => `/api/kwants/${encodeURIComponent(kwantId)}/always-allowed`;
 
 async function errorText(res: Response, fallback: string): Promise<string> {
