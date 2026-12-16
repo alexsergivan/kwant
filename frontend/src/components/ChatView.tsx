@@ -305,6 +305,9 @@ const OTHER_BUBBLE = 'bg-transparent text-zinc-200 rounded-tl-sm border border-z
 export interface ChatViewProps {
   /** away-p1b-move-ui: a moved space's turned-off composer, shown in place of the composer. */
   movedComposer?: React.ReactNode;
+  /** archived-channel-quiet: the archived channel's line and Restore, in place of the composer. Given, the chat is
+   * read-only: no Reply, Approve, Retry or Continue, and nothing can fill a composer that isn't there. Copy stays. */
+  archivedBar?: React.ReactNode;
   /** new-look-layers 1a: the desktop status bar, drawn at the bottom of the main sheet under the chat column. */
   sheetTail?: React.ReactNode;
   /** kg5: the "?" that opens Pip about this chat (null without a guide). */
@@ -748,7 +751,8 @@ let panelHandledSolve = 0;
 let panelHandledPagePick = 0;
 
 export const ChatView: React.FC<ChatViewProps> = ({
-  movedComposer,
+  movedComposer: movedBar,
+  archivedBar,
   sheetTail,
   helpButton,
   monitor,
@@ -905,6 +909,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   deciding,
   onChangeDecision,
 }) => {
+  // archived-channel-quiet: read-only. `noRun` also covers a space where nothing can run.
+  const archived = !!archivedBar;
+  // Either one takes the composer's place.
+  const movedComposer = archivedBar ?? movedBar;
+  const noRun = canRun === false || archived;
+  const archivedRef = useRef(archived);
+  archivedRef.current = archived;
+  const toastRef = useRef(onToast);
+  toastRef.current = onToast;
   // A changed avatar look re-tints the reply bubbles, as it already redraws the avatars.
   useSyncExternalStore(subscribeBotLooks, botLooksRev, botLooksRev);
   const [internalIsVmPaneOpen, setInternalIsVmPaneOpen] = useState(false);
@@ -1217,7 +1230,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const keepBot = home?.kind === 'bot' ? home.bot?.name ?? null : null;
   const keepTarget = useMemo<KeepTarget | undefined>(() => (spaceId ? { space: spaceId, bot: keepBot } : undefined), [spaceId, keepBot]);
   const knownBots = useMemo(() => {
-    const all: Array<{ id: string; name: string }> = [...activeKwants, ...(teamMembers ?? [])];
+    const all: Array<{ id: string; name: string; avatar_sprite?: string }> = [...activeKwants, ...(teamMembers ?? [])];
     if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
     return all;
   }, [activeKwants, teamMembers, home]);
@@ -2114,8 +2127,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 22r: a 👍 that answered it counts as answered for good, across the turn-end reload.
   const approveId = useMemo(() => {
     const last = messages[messages.length - 1];
+    if (archived) return null;
     return approveRowId(last, last ? parseMetaObject(last.meta) : null, { busy: isStreaming || !!awaitingAnswer || pendingApprovals.length > 0, answered });
-  }, [messages, isStreaming, awaitingAnswer, pendingApprovals.length, answered]);
+  }, [messages, isStreaming, awaitingAnswer, pendingApprovals.length, answered, archived]);
   const approve = async (msg: ChatMessage) => {
     if (approving) return;
     setApproving(msg.id);
@@ -2185,6 +2199,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   /** Files from the picker, a drop or a paste: checked here, then uploaded right away. */
   const addFiles = (files: File[], extraNotes: string[] = []): string[] => {
     if (removed) return []; // #1814: a deleted bot's chat takes no files (drop, paste or pick).
+    if (archived) return [];
     if (!files.length) {
       if (extraNotes.length) setUploadNote(extraNotes.join(' '));
       return [];
@@ -2421,6 +2436,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const prefill = (e: Event) => {
       const text = (e as CustomEvent<{ text?: unknown }>).detail?.text;
       if (typeof text !== 'string' || !text) return;
+      if (archivedRef.current) {
+        toastRef.current?.('This channel is archived', 'Restore it to ask here.');
+        return;
+      }
       setInputVal((prev) => withPrefill(prev, text));
       // After the render that shows the new text: the caret and height need it (the event can come from any caller)
       afterRender(() => {
@@ -2445,7 +2464,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // 33j: memoized, so the message rows (MessageRows' deps) don't see a new map on every render
-  const retries = useMemo(() => retryTargets(messages), [messages]);
+  const retries = useMemo(() => (archived ? new Map<string, never>() : retryTargets(messages)), [messages, archived]);
   const retrySend = async (target: { text: string; attachments: AttachmentRef[] }) => {
     stickRef.current = true;
     if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
@@ -2748,7 +2767,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           text={msg.text}
           meta={paused}
-          onContinue={canRun === false ? undefined : chainBudgetApi.continue}
+          onContinue={noRun ? undefined : chainBudgetApi.continue}
           flash={flashId === msg.id}
         />
       );
@@ -2759,7 +2778,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           key={msg.id}
           messageId={msg.id}
           meta={capped}
-          onContinue={canRun === false ? undefined : chainBudgetApi.continue}
+          onContinue={noRun ? undefined : chainBudgetApi.continue}
           flash={flashId === msg.id}
         />
       );
@@ -2771,7 +2790,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           messageId={msg.id}
           text={msg.text}
           expired={expired}
-          onRetry={canRun === false ? undefined : awayApi.retryApproval}
+          onRetry={noRun ? undefined : awayApi.retryApproval}
           flash={flashId === msg.id}
         />
       );
@@ -2858,11 +2877,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const underReply = !isUser && filesOnly && (arranged.attached.has(msg.id) || liveShareIds.has(msg.id));
     const olderCopies = filesOnly ? arranged.earlier.get(msg.id) : undefined;
     const replyQuote = isUser ? replyRefOf(msg.reply_to) : null;
-    // Whose mood the reply header shows (Pixel's AvatarMood, drawn by ModernAvatar given a kwantId):
-    // Laya's pick, else this bot chat's bot, else the team member with that name. Unknown: no mood.
+    // Whose avatar, mood and thread colour the reply shows (Pixel's AvatarMood, drawn by ModernAvatar given a kwantId):
+    // Laya's pick, else the bot that sent it, else this bot chat's bot. Unknown everywhere: no mood.
+    // chat-avatar-fixes: the sender comes before the chat's bot, so QA's message in TechLead's chat wears QA's look.
     const replyKwantId = isUser
       ? undefined
-      : routed?.kwant_id ?? (home?.kind === 'bot' ? home.bot?.id : undefined) ?? botOf(msg.sender_id, knownBots)?.id;
+      : routed?.kwant_id ?? botOf(msg.sender_id, knownBots)?.id ?? (home?.kind === 'bot' ? home.bot?.id : undefined);
+    const replyBot = replyKwantId ? knownBots.find((b) => b.id === replyKwantId) : undefined;
+    // The style hint the avatar draws from: that bot's saved look or name, as the sidebar does; else the chat's title.
+    const replyRole = replyBot ? replyBot.avatar_sprite || replyBot.name : title;
     // kg6b: Pip's own replies (matched by GET /api/guide's id, or the router's "guide" pick) get the tag; their
     // kwant_help result adds the path, the source and Show me, or the not-sure block. Other bots' replies stay as they are.
     // The sender wins over the chat's home bot, so another bot's reply in Pip's own chat stays plain.
@@ -2874,7 +2897,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // A bot reply's creature thread takes its avatar's colour, resolved with the avatar's own args so the two always agree.
     // kg6b A.7: a not-sure answer keeps the quiet hairline rule instead (the thread's own fallback colour), same geometry.
     const replyThread =
-      isUser || onYourSide || workAhead || guideAnswer?.kind === 'notsure' ? undefined : replyThreadStyle(creatureFor(title, displayName, replyKwantId).body);
+      isUser || onYourSide || workAhead || guideAnswer?.kind === 'notsure' ? undefined : replyThreadStyle(creatureFor(replyRole, displayName, replyKwantId).body);
     return (
       <div
         key={msg.id}
@@ -2900,7 +2923,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <SenderLetter name={otherSender} />
             ) : wideRows ? (
               <ModernAvatar
-                role={isUser ? 'user' : title}
+                role={isUser ? 'user' : replyRole}
                 name={displayName}
                 size={REPLY_AVATAR}
                 kwantId={replyKwantId}
@@ -2932,7 +2955,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               tag={fromGuide ? <GuideTag /> : undefined}
               at={msg.created_at}
               sentToTelegram={sentToTelegram(parseMetaObject(msg.meta))}
-              avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={title} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
+              avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={replyRole} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
               ranOn={ranOn}
               model={replyModel}
               account={account}
@@ -3150,7 +3173,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {!phone && savedActivity && (
                 <BrowsedChip botName={displayName} steps={savedActivity.steps} live={false} onOpen={() => openBrowserFor(msg.id)} />
               )}
-              {msg.sender_role === 'kwant' && !workAhead && !msg.id.startsWith('temp-') && (
+              {msg.sender_role === 'kwant' && !workAhead && !archived && !msg.id.startsWith('temp-') && (
                 <>
                   {/* desk-host-reply-composer F1: a guest thread has no bot composer, so Reply would be a dead control */}
                   {!deskGuest && <ReplyButton botName={displayName} active={replyTo?.id === msg.id} onReply={() => startReply(msg)} />}
@@ -3254,7 +3277,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     listed, continued, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
-    deskGuest, deskBot, desk.lines, newestSetup, guideId,
+    deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,
     // reply-details-model-name: Details' Ran on names the model from these (the catalog arrives after idle).
     catalogRows, fallbackRows,
   ];
@@ -4323,7 +4346,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             // a11y-pass (#1817): a textarea can't be a combobox (axe aria-allowed-role) and a title alone isn't a
             // name (label-title-only). It is a named textbox; ARIA 1.2 lets a textbox keep aria-autocomplete,
             // aria-controls and aria-activedescendant for the @ and / lists.
-            aria-label={`Message ${title}`}
+            // composer-label-and-move-wrap: a deleted bot's read-only box says so (deleted-bot-says-so/design-check.md:109).
+            aria-label={removed ? `${removed.name} was deleted` : `Message ${title}`}
             aria-controls={isMentionOpen ? 'kw-mention-list' : slashOpen ? 'kw-slash-list' : undefined}
             aria-activedescendant={isMentionOpen ? `kw-mention-${safeSelectedIndex}` : slashOpen ? 'kw-slash-idea' : undefined}
             aria-invalid={ideaLine ? true : undefined}

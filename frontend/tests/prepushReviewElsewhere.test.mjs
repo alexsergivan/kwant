@@ -61,7 +61,7 @@ const click = async (el) => {
   await settle();
 };
 const noop = async () => {};
-const props = (c) => ({ card: c, bot: 'Quant', onRetry: noop, onOverride: noop });
+const props = (c) => ({ card: c, bot: 'Quant', onOverride: noop });
 
 /** Everything a person can see or hear: text, and every attribute except data-* hooks used for scrolling. */
 const visible = (host) => {
@@ -95,7 +95,9 @@ test('B1: a blocked card held only by a check that couldn\'t run is P7, and the 
     const host = await mount(props(c));
     assert.equal(host.querySelector('[data-prepush-phase]').getAttribute('data-prepush-phase'), 'P7', name);
     assert.doesNotMatch(text(host), /is fixing|Try \d of|\d+ to fix/, `${name}: no "fixing" with 0 findings`);
-    assert.ok(button(host, 'Run the checks again'), `${name}: the one action is to run the checks again`);
+    // prepush-bots-fix: kwant runs it again by itself; the person gets no retry button.
+    assert.ok(!button(host, 'Run the checks again'), `${name}: no Run the checks again`);
+    assert.ok(button(host, 'Push anyway'), `${name}: the quiet override stays`);
     assert.ok(!button(host, 'Ask Quant'), `${name}: the bot isn't asked to fix anything`);
     // B4: calm. Nothing amber until the person opens Push anyway.
     assert.doesNotMatch(host.innerHTML, /warn/, `${name}: no amber on a card kwant is handling`);
@@ -108,7 +110,7 @@ test('B1: P3 copy with 0 findings never says "fixing", whatever the phase', () =
     for (const tries of [1, 2])
       for (const needs_you of [false, true]) {
         const c = card({ ...raw, tries, needs_you });
-        const words = [m.footer(c, 'Quant'), m.phaseOf(c) === 'P4' ? m.needsYouLead(c, 'Quant') : '', m.retryMessage(c), m.inboxLine(c, 'Quant')].join(' ');
+        const words = [m.footer(c, 'Quant'), m.phaseOf(c) === 'P4' ? m.needsYouLead(c, 'Quant') : '', m.inboxLine(c, 'Quant')].join(' ');
         assert.doesNotMatch(words, /is fixing|Fix what|to fix them/, `${name} tries=${tries} needs_you=${needs_you}`);
       }
 });
@@ -119,7 +121,7 @@ test('the review row says it couldn\'t run in one plain line; reasons wait behin
   const now = card(fx.PP_REVIEW_COULDNT_RUN);
   assert.equal(m.phaseOf(now), 'P7');
   assert.equal(m.rowWords(now.checks[4], now).text, "Couldn't run here. Tried Iris and Builder.");
-  assert.match(m.footer(now, 'Quant'), /^The fresh-eyes review couldn't run here, so this push can't count as checked\. There's nothing for Quant to fix\./);
+  assert.equal(m.footer(now, 'Quant'), "The fresh-eyes review couldn't run yet. There's nothing for Quant to fix. kwant runs it again by itself. Nothing for you to do.");
 
   // errors-once IR-01 (mockup 01): the row says it once; the reasons live behind the card's one block's Show details.
   const host = await mount(props(now));
@@ -191,15 +193,16 @@ test('a real HIGH finding from a reviewer still holds the push and the bot fixes
   assert.equal(m.phaseOf(c), 'P3');
   assert.equal(m.openCount(c), 1);
   const host = await mount(props(c));
-  assert.match(text(host), /Quant is fixing it\./);
+  assert.match(text(host), /Quant is fixing it · check 1/);
   assert.ok(button(host, 'Push anyway'));
 });
 
-test('an old failed-review card that reached Needs you: amber, and its button runs the checks', async () => {
+test('an old failed-review card that reached Needs you: amber, no retry button, only the quiet override', async () => {
   const c = card({ ...fx.PP_REVIEW_FAILED_OLD, tries: 2, needs_you: true });
   assert.equal(m.phaseOf(c), 'P4');
   const host = await mount(props(c));
-  assert.ok(button(host, 'Run the checks again'));
+  assert.ok(!button(host, 'Run the checks again'));
+  assert.ok(button(host, 'Push anyway'));
   assert.ok(!button(host, 'Ask Quant'));
   assertClean(host, 'needs you');
 });
@@ -232,8 +235,8 @@ test('plainRowText keeps plain reasons and drops engine output', () => {
   assert.equal(m.plainRowText('held by pp_f6d31ab98b194e1da481dee7aef6b2ba'), "Didn't run.");
 });
 
-test('Run the checks again says Starting while it works (Mira FIX 2)', async () => {
+test('prepush-bots-fix: the card has no retry button at all, so no "Starting…" label either', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../src/components/dev/PrepushCard.tsx', import.meta.url), 'utf8');
-  assert.match(src, /busy === 'retry' \? 'Starting…' : 'Run the checks again'/);
-  assert.match(src, /retryLabel === 'Run the checks again' \? 'Starting…' : 'Asking…'/);
+  assert.doesNotMatch(src, />\s*Run the checks again|'Run the checks again'|to try again`/);
+  assert.doesNotMatch(src, /busy === 'retry'/);
 });

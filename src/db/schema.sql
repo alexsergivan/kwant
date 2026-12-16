@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS kwants (
     persona_prompt TEXT NOT NULL,
     soul TEXT NOT NULL DEFAULT '',
     prompt_mode TEXT NOT NULL DEFAULT 'standard',
+    memory_mode TEXT NOT NULL DEFAULT 'on',
     avatar_sprite TEXT NOT NULL,
     driver_type TEXT NOT NULL DEFAULT 'api',
     preferred_model TEXT NOT NULL DEFAULT 'auto',

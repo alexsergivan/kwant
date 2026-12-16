@@ -11,7 +11,7 @@ use kwnt::{
     broker::{ApprovalDecision, ApprovalRequest, PermissionBroker},
     config::Config,
     db::{
-        dev_prepush::BLOCKED,
+        dev_prepush::{BLOCKED, NEEDS_YOU_TRIES},
         missions::{NewTask, TaskChange},
         models::{Kwant, NewApproval, NewChannel, NewKwant, NewMessage},
         questions::QuestionPlace,
@@ -303,13 +303,21 @@ async fn needs_you_matches_the_inboxs_waiting_on_you_plus_held_pushes() {
     let c = counts(&app, &home).await;
     assert_eq!(c["needs_you"], inbox["counts"]["waiting_on_you"], "{c}");
 
-    // A push the pre-push checks blocked twice in a row holds the push for the person
+    // A push the pre-push checks keep blocking holds the push for the person once it's out of
+    // the bot's own tries (Dec 14, prepush-bots-fix: NEEDS_YOU_TRIES raised from 2 to 5, since
+    // every blocker is now the bots' own job to clear first)
     let folder = "/tmp/app";
-    let first = state.db.insert_prepush_card(home.as_str(), &lead.id, folder, "main", "aaa111", BLOCKED, None, false).await.unwrap().unwrap();
-    assert_eq!(first.tries, 1);
-    assert_eq!(needs_you(&counts(&app, &home).await), 3, "one blocked try doesn't need the person yet");
-    let second = state.db.insert_prepush_card(home.as_str(), &lead.id, folder, "main", "bbb222", BLOCKED, None, false).await.unwrap().unwrap();
-    assert_eq!(second.tries, 2);
+    let heads = ["aaa111", "bbb222", "ccc333", "ddd444", "eee555"];
+    let mut last = None;
+    for (i, head) in heads.iter().enumerate() {
+        let row = state.db.insert_prepush_card(home.as_str(), &lead.id, folder, "main", head, BLOCKED, None, false).await.unwrap().unwrap();
+        assert_eq!(row.tries, i as i64 + 1);
+        if row.tries < NEEDS_YOU_TRIES {
+            assert_eq!(needs_you(&counts(&app, &home).await), 3, "try {}: not out of the bot's tries yet", row.tries);
+        }
+        last = Some(row);
+    }
+    assert_eq!(last.unwrap().tries, NEEDS_YOU_TRIES);
     let inbox_after = get(&app, "/api/inbox").await;
     assert_eq!(inbox_after["counts"]["waiting_on_you"], 3, "not a Waiting-on-you row");
     assert_eq!(inbox_after["counts"]["badge"].as_i64().unwrap(), inbox["counts"]["badge"].as_i64().unwrap() + 1, "the badge counts it");

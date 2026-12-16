@@ -168,31 +168,45 @@ async fn space_of_row(state: &AppState, kind: RowKind, id: &str) -> Result<Optio
 /// switch can't read or change the wrong one; without `?space=` the row decides, as before. Any
 /// change (not GET/HEAD) to a row of an archived space is a 409. Unknown rows pass through to the
 /// handler, which answers as it always did.
+///
+/// Last, a hosted kwant refuses its locked routes ([`super::hosted::refused`]). That check lives
+/// here rather than in a layer of its own: `Router::layer` wraps every route separately, each with
+/// its own copy of [`AppState`], and one more layer cost about 2 MB at idle (fresh-machine heap).
 pub async fn row_guard(
     State(state): State<AppState>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let Some((kind, id)) = item_route(req.uri().path()) else {
-        return next.run(req).await;
-    };
-    let row_space = match space_of_row(&state, kind, &id).await {
-        Ok(Some(space)) => space,
-        Ok(None) => return next.run(req).await,
-        Err(_) => return internal(),
-    };
-    if let Some(want) = space_param(req.uri().query()) {
-        if want.trim() != row_space.as_str() {
-            return error(StatusCode::NOT_FOUND, "that isn't in this space");
-        }
+    // Owned, so no borrow of the request (whose body isn't Sync) is held across an await
+    let (path, query, method) = (req.uri().path().to_owned(), req.uri().query().map(str::to_owned), req.method().clone());
+    if let Err(r) = check_row(&state, &path, query.as_deref(), &method).await {
+        return r;
     }
-    let read = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
-    if !read {
-        if let Err(r) = ensure_active(&state, &row_space).await {
-            return r;
-        }
+    if let Some(r) = super::hosted::refused(&state, &req) {
+        return r;
     }
     next.run(req).await
+}
+
+async fn check_row(state: &AppState, path: &str, query: Option<&str>, method: &axum::http::Method) -> Result<(), Response> {
+    let Some((kind, id)) = item_route(path) else {
+        return Ok(());
+    };
+    let row_space = match space_of_row(state, kind, &id).await {
+        Ok(Some(space)) => space,
+        Ok(None) => return Ok(()),
+        Err(_) => return Err(internal()),
+    };
+    if let Some(want) = space_param(query) {
+        if want.trim() != row_space.as_str() {
+            return Err(error(StatusCode::NOT_FOUND, "that isn't in this space"));
+        }
+    }
+    let read = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
+    if !read {
+        ensure_active(state, &row_space).await?;
+    }
+    Ok(())
 }
 
 /// For a body that names rows instead of a path (`POST /api/chat/send`): with an explicit
@@ -214,7 +228,9 @@ pub async fn ids_guard(state: &AppState, query: Option<&str>, rows: &[(RowKind, 
     Ok(())
 }
 
-fn archived() -> Response {
+/// The one 409 for a change to something in an archived space (code `archived`). The channel
+/// restore handler answers with it too, so the screens read a single code whichever side refuses.
+pub(crate) fn archived() -> Response {
     (StatusCode::CONFLICT, Json(json!({ "error": "this space is archived; restore it first", "code": "archived" }))).into_response()
 }
 

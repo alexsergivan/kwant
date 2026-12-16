@@ -513,11 +513,17 @@ fn date_block(now: chrono::DateTime<chrono::FixedOffset>, zone: Option<&str>) ->
 /// identity and product features (schedulers, memory files, remote sessions); a bot that believes
 /// it *is* that engine makes a "routine" inside the engine, where the person can't see or manage it.
 pub fn identity_block(name: &str, with_tools: bool) -> String {
+    identity_block_with(name, with_tools, true)
+}
+
+/// [`identity_block`]; with `notes` false (memory-off-per-bot, #2055) it names no note tool.
+pub fn identity_block_with(name: &str, with_tools: bool, notes: bool) -> String {
     let own = if with_tools {
         format!(
             "Use your `{tools}` tools for these: `routine_create` for anything that should happen on its own (\"every morning\", \"remind me at 5\"), \
-            `follow_up_create` for a one-off check-in, `memory_add` for notes worth keeping.",
+            `follow_up_create` for a one-off check-in{notes}.",
             tools = crate::mcp::SELF_SERVER_NAME,
+            notes = if notes { ", `memory_add` for notes worth keeping" } else { "" },
         )
     } else {
         "You have no kwant tools this turn, so you can't create routines, reminders or notes yourself. When the person wants something \
@@ -767,7 +773,7 @@ impl TurnInput {
         if lean {
             base.push_str(&lean_identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
         } else {
-            base.push_str(&identity_block(&self.kwant.name, browser == BrowserAccess::Tools));
+            base.push_str(&identity_block_with(&self.kwant.name, browser == BrowserAccess::Tools, !self.kwant.memory_mode.is_off()));
         }
         let soul = self.kwant.soul.trim();
         if !soul.is_empty() {
@@ -1436,6 +1442,7 @@ pub(crate) mod tests {
             thread_id: "t1".into(),
             kwant: Kwant {
                 prompt_mode: Default::default(),
+                memory_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "k1".into(),
                 name: "Wren".into(),

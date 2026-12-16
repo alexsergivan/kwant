@@ -99,6 +99,8 @@ struct LiveTurn {
     tool_ids: HashSet<String>,
     /// The newest `turn_usage` sent, for `GET /api/turns`.
     last: Option<crate::drivers::events::TurnLive>,
+    /// run-cost-live: the limits read for this turn and when (see [`super::run_cost`]).
+    limit_base: Option<(std::time::Instant, super::run_cost::Base)>,
 }
 
 /// A bot's last screenshot in a turn, as the browser returned it.
@@ -372,6 +374,25 @@ impl TurnRegistry {
         Some(live)
     }
 
+    /// run-cost-live: the limits read for a running turn, and when they were read.
+    pub fn limit_base(&self, turn_id: &str) -> Option<(std::time::Instant, super::run_cost::Base)> {
+        self.lock().live.get(turn_id)?.limit_base.clone()
+    }
+
+    /// Keeps the limits read for a running turn (nothing once it ended).
+    pub fn set_limit_base(&self, turn_id: &str, at: std::time::Instant, base: super::run_cost::Base) {
+        if let Some(entry) = self.lock().live.get_mut(turn_id) {
+            entry.limit_base = Some((at, base));
+        }
+    }
+
+    /// Puts `limit` on the turn's newest `turn_usage`, so `GET /api/turns` carries it too.
+    pub fn set_live_limit(&self, turn_id: &str, limit: Option<crate::drivers::events::TurnLimit>) {
+        if let Some(last) = self.lock().live.get_mut(turn_id).and_then(|e| e.last.as_mut()) {
+            last.limit = limit;
+        }
+    }
+
     /// The newest `turn_usage` of a running turn.
     pub fn live_of(&self, turn_id: &str) -> Option<crate::drivers::events::TurnLive> {
         self.lock().live.get(turn_id)?.last.clone()
@@ -555,6 +576,11 @@ impl TurnRegistry {
         let due = m.seen.saturating_sub(m.booked);
         m.booked = m.booked.max(m.seen);
         due
+    }
+
+    /// Fresh tokens of the turn already booked to a task mid-turn (see [`Self::book_usage`]).
+    pub fn usage_booked(&self, turn_id: &str) -> u64 {
+        self.lock().meters.get(turn_id).map_or(0, |m| m.booked)
     }
 
     /// Tokens of the turn already booked mid-turn; forgets the turn's meter. At turn end only

@@ -440,6 +440,9 @@ test('afterwards: place line and its details, composer off, phone card', async (
   assert.match(box.className, /max-w-4xl/);
   assert.match(box.className, /mx-auto/);
   assert.match(box.querySelector('span').className, /text-ink2/);
+  // composer-label-and-move-wrap: two lines on phones, so "Open it there to send." isn't cut off; one line from sm up.
+  assert.match(box.querySelector('span').className, /line-clamp-2/);
+  assert.match(box.querySelector('span').className, /sm:truncate/);
   assert.match(b.host.querySelector('[data-moved-open]').parentElement.className, /max-w-4xl/);
   b.unmount();
 

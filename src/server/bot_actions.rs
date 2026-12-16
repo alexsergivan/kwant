@@ -17,7 +17,7 @@ use super::scheduler::{By, RoutinePayload};
 use super::spaces::Scope;
 use super::AppState;
 use crate::db::bot_actions::{BotAction, NewBotAction, ACTION_STATUSES, MAX_PER_TURN};
-use crate::db::models::{Kwant, MessageExtra, NewMessage, PromptMode};
+use crate::db::models::{Kwant, MemoryMode, MessageExtra, NewMessage, PromptMode};
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use crate::routines::Schedule;
@@ -192,6 +192,7 @@ pub fn tools() -> Vec<Value> {
                     "profile_id": {"type": "string", "description": "Optional account (from bot_list) for that engine"},
                     "avatar": {"type": "string", "enum": AVATARS},
                     "prompt_mode": {"type": "string", "enum": ["standard", "lean"], "description": "\"lean\" drops kwant's advisory prompt text for small or local models; default \"standard\""},
+                    "memory_mode": {"type": "string", "enum": ["on", "off"], "description": "\"off\" for a bot that keeps no notes (a one-shot helper); default \"on\""},
                     "requested_by_person": {"type": "boolean", "description": "true only when the person asked for this bot in this conversation"},
                 },
                 "required": ["name", "title", "instructions", "requested_by_person"],
@@ -213,6 +214,7 @@ pub fn tools() -> Vec<Value> {
                     "profile_id": {"type": ["string", "null"], "description": "An account from bot_list, or null for the engine's default"},
                     "avatar": {"type": "string", "enum": AVATARS},
                     "prompt_mode": {"type": "string", "enum": ["standard", "lean"]},
+                    "memory_mode": {"type": "string", "enum": ["on", "off"], "description": "\"off\": no notes in its turns; its saved notes stay"},
                     "mcp_servers": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["bot"],
@@ -621,6 +623,8 @@ impl Ctx<'_> {
                 created_at: None,
                 instructions: None,
                 space_id: self.space.to_string(),
+                archived_at: None,
+                paused_routines: 0,
             });
         }
         Err(fail(format!("There is no channel \"{reference}\" in your space; channel_list shows them.")))
@@ -1276,6 +1280,7 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
             "instructions": v.kwant.persona_prompt,
             "soul": v.kwant.soul,
             "prompt_mode": v.kwant.prompt_mode.as_str(),
+            "memory_mode": v.kwant.memory_mode.as_str(),
             "avatar": v.kwant.avatar_sprite,
             "model": v.kwant.preferred_model,
             "profile_id": v.profile_id,
@@ -1287,7 +1292,8 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
 }
 
 /// Creates a bot in `space` through the app's own handler. `spec`: `name`, `title`,
-/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`, `prompt_mode?`. Returns its view.
+/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`, `prompt_mode?`, `memory_mode?`.
+/// Returns its view.
 pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) -> Result<Value, String> {
     let mut body = json!({
         "name": spec["name"],
@@ -1303,6 +1309,9 @@ pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) 
     }
     if let Some(m) = spec.get("prompt_mode").filter(|m| !m.is_null()) {
         body["prompt_mode"] = m.clone();
+    }
+    if let Some(m) = spec.get("memory_mode").filter(|m| !m.is_null()) {
+        body["memory_mode"] = m.clone();
     }
     let payload = serde_json::from_value(body).map_err(|e| e.to_string())?;
     let resp = super::routes::create_kwant(State(state.clone()), Scope(space.clone()), Json(payload)).await.into_response();
@@ -1376,6 +1385,9 @@ impl Ctx<'_> {
         if let Err(e) = Self::check_model(&model) {
             return e;
         }
+        if super::hosted::new_bot_locked(self.state, &model, arg(args, "profile_id"), None) {
+            return fail(format!("Nothing was created: {}", super::hosted::AI_INCLUDED));
+        }
         if let Some(r) = self.guide_engine(&model, "auto").await {
             return r;
         }
@@ -1384,6 +1396,10 @@ impl Ctx<'_> {
             return fail(format!("Unknown avatar \"{avatar}\"; use one of {}.", AVATARS.join(", ")));
         }
         let prompt_mode = match PromptMode::from_json(args.get("prompt_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("Nothing was created: {e}.")),
+        };
+        let memory_mode = match MemoryMode::from_json(args.get("memory_mode")) {
             Ok(m) => m,
             Err(e) => return fail(format!("Nothing was created: {e}.")),
         };
@@ -1423,6 +1439,7 @@ impl Ctx<'_> {
             "model": model,
             "profile_id": arg(args, "profile_id"),
             "prompt_mode": prompt_mode.map(PromptMode::as_str),
+            "memory_mode": memory_mode.map(MemoryMode::as_str),
         });
         let view = match create_bot(self.state, &self.space, &spec).await {
             Ok(v) => v,
@@ -1468,6 +1485,12 @@ impl Ctx<'_> {
         if let Err(e) = Self::check_model(&model) {
             return e;
         }
+        let account = args.get("profile_id").map(Value::as_str);
+        match super::hosted::bot_edit_locked(self.state, &target.id, &model, account, None).await {
+            Ok(false) => {}
+            Ok(true) => return fail(format!("The bot was not changed: {}", super::hosted::AI_INCLUDED)),
+            Err(_) => return fail("Could not load the bot."),
+        }
         if let Some(r) = self.guide_engine(&model, &target.preferred_model).await {
             return r;
         }
@@ -1477,6 +1500,10 @@ impl Ctx<'_> {
             }
         }
         let prompt_mode = match PromptMode::from_json(args.get("prompt_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("The bot was not changed: {e}.")),
+        };
+        let memory_mode = match MemoryMode::from_json(args.get("memory_mode")) {
             Ok(m) => m,
             Err(e) => return fail(format!("The bot was not changed: {e}.")),
         };
@@ -1493,6 +1520,9 @@ impl Ctx<'_> {
         }
         if let Some(m) = prompt_mode {
             body["prompt_mode"] = json!(m.as_str());
+        }
+        if let Some(m) = memory_mode {
+            body["memory_mode"] = json!(m.as_str());
         }
         let payload = match serde_json::from_value(body) {
             Ok(p) => p,
@@ -1515,7 +1545,7 @@ impl Ctx<'_> {
             }
         }
         let after = self.bot_snapshot(&target.id).await;
-        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "prompt_mode", "avatar", "model", "profile_id", "mcp_server_ids"]
+        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "prompt_mode", "memory_mode", "avatar", "model", "profile_id", "mcp_server_ids"]
             .into_iter()
             .filter(|k| before[*k] != after[*k])
             .collect();
@@ -1724,9 +1754,10 @@ impl Ctx<'_> {
             .iter()
             .map(|c| {
                 format!(
-                    "- [{}] #{} led by {}, members: {}",
+                    "- [{}] #{}{} led by {}, members: {}",
                     c.id,
                     c.name,
+                    if c.archived_at.is_some() { " (archived, read-only)" } else { "" },
                     name_of(&c.lead_kwant_id),
                     serde_json::from_str::<Vec<String>>(&c.member_kwants).unwrap_or_default().iter().map(|m| name_of(m)).collect::<Vec<_>>().join(", ")
                 )
@@ -1855,6 +1886,9 @@ impl Ctx<'_> {
     // Accounts
 
     async fn profile_delete(&self, args: &Value) -> ToolResult {
+        if self.state.config.hosted {
+            return fail(super::hosted::AI_INCLUDED);
+        }
         let Some(id) = arg(args, "profile_id") else {
             return fail("profile_id is required (from bot_list)");
         };
@@ -2191,6 +2225,8 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 "profile_failover": before["profile_failover"],
                 // Absent from a card made before prompt modes: null leaves the mode as it is
                 "prompt_mode": before["prompt_mode"],
+                // Absent from a card made before memory_mode: null leaves it as it is
+                "memory_mode": before["memory_mode"],
             });
             let payload = serde_json::from_value(body).map_err(|_| error(StatusCode::CONFLICT, "the bot's old settings are unreadable"))?;
             ok_or_conflict(
@@ -2281,6 +2317,7 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                         gone.extend(created.channel_id.as_deref());
                     }
                     super::passwords::forget_deleted_owners(state, &gone).await;
+                    super::channel_archive::settle(state).await;
                     // pocket-orphan-bot: the removed bots' open pocket apps end with them
                     crate::pocket::end_orphans(state).await;
                     state.scheduler_wake.notify_one();
@@ -2321,6 +2358,8 @@ async fn confirm_action(state: &AppState, a: &BotAction) -> Result<(), Response>
                 .await
                 .map(|_| ())
         }
+        // Not through the route, so not through its guard
+        "profile_delete" if state.config.hosted => Err(super::hosted::refusal(super::hosted::AI_INCLUDED).into_response()),
         "profile_delete" => {
             ok_or_conflict(super::profile_routes::remove(State(state.clone()), Path(target)).await, "the account can't be removed")
                 .await

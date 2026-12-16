@@ -421,6 +421,17 @@ pub enum RuntimeEvent {
     /// Dev mode was turned on or off in a space.
     #[serde(rename = "dev_mode", alias = "DevMode")]
     DevMode { space_id: String, on: bool },
+    /// kwant Life changed in a space (spec autonomy/kwant-life/spec.md §5.3, §9). `on` is set only
+    /// when the switch itself flipped (or "Forget my Life data" turned it off), and then
+    /// `moment_id` and `state` are null; otherwise a Moment moved to `state`: refetch Today.
+    #[serde(rename = "life", alias = "Life")]
+    Life {
+        space_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+        moment_id: Option<String>,
+        state: Option<String>,
+    },
     /// A Jira ticket picked up by Dev mode changed state (jira-tickets J4–J14); refetch
     /// `GET /api/spaces/:id/dev/tickets/:key`. Carries no ticket text, only its key.
     #[serde(rename = "dev_ticket", alias = "DevTicket")]
@@ -612,6 +623,32 @@ pub struct TurnLive {
     pub output_tps: Option<f64>,
     /// Since the turn started, in ms (time it waited for a slot included).
     pub elapsed_ms: u64,
+    /// run-cost-live: the nearest limit the bot is heading for right now (its monthly budget,
+    /// today's spending stop, or the token budget of the goal its task restores), with this
+    /// turn's usage so far counted in; absent when none is set. Only shown, never a stop: see
+    /// `crate::server::run_cost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<TurnLimit>,
+}
+
+/// The `limit` of a `turn_usage` event (see [`TurnLive::limit`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TurnLimit {
+    /// "bot_month" (the bot's monthly budget), "space_day" (today's spending stop) or "goal"
+    /// (the token budget of the goal the turn's task restores).
+    pub kind: String,
+    /// Dollars used so far, this turn's estimate included; null for a goal (tokens only).
+    pub used_usd: Option<f64>,
+    /// The dollar limit; null when only a token limit is set.
+    pub cap_usd: Option<f64>,
+    /// Fresh tokens used so far, this turn's included.
+    pub used_tokens: Option<u64>,
+    /// The token limit; null when only a dollar limit is set.
+    pub cap_tokens: Option<u64>,
+    /// The higher of the set limits' percentages, rounded down (over 100 after a Continue).
+    pub pct: u8,
+    /// When the limit starts again from 0; null for a goal.
+    pub resets_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl TurnLive {
@@ -645,6 +682,7 @@ impl TurnLive {
             cost_basis: cost_usd.filter(|c| c.is_finite() && *c >= 0.0).and(cost_basis).map(str::to_string),
             output_tps: (d.generating_ms > 0 && u.output > 0).then(|| round1(u.output as f64 * 1000.0 / d.generating_ms as f64)),
             elapsed_ms,
+            limit: None,
         }
     }
 }

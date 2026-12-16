@@ -1231,6 +1231,11 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         if let Some(w) = &worked {
             // Only on a row that worked later, so every other away item stays as /api/away has it
             v["worked_later"] = worked_later_json(w);
+            // finished-sorts-by-fix: sorted by when the fix finished, as on /api/away; read or
+            // not stays the row's own
+            let name = v["kwant_name"].as_str().unwrap_or("").to_string();
+            let id = v["id"].as_str().unwrap_or("").to_string();
+            v["sort_key"] = sort_key(group, None, w.at.timestamp_millis(), unread, &name, &id);
         }
         done_items.push(v);
     }

@@ -437,7 +437,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   onLoadBackup,
   stackWhy = false,
 }) => {
-  // Dev mode's production floor has its own card: blast radius, backup row, and never "always allow".
+  // Dev mode's production floor has its own card: blast radius, backup row, and (0.12.14) Always allow for that bot,
+  // space and kind when the server offers it.
   const floor = parseProdFloor(approval.details);
   if (floor) {
     const shellCmd = localShellView(approval) ?? builtinView(approval);
@@ -450,6 +451,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         command={shellCmd?.command ?? ''}
         cwd={shellCmd?.cwd ?? null}
         disabled={disabled}
+        always={grantOf(approval)?.kind === 'prod_floor'}
         onBackup={onBackup}
         onSetCommand={onSetCommand}
         onLoadBackup={onLoadBackup}
