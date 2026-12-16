@@ -18,7 +18,7 @@
 //! items are ignored.
 
 use super::credentials::{normalize_origin, private_dir, write_private, Credential, CredentialMeta, CredentialStore, StoreError};
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use base64::{
     engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD},
     Engine,
@@ -149,7 +149,7 @@ impl SymKey {
         signed.extend_from_slice(&data);
         hmac::verify(&self.mac(), &signed, &tag).map_err(|_| CryptoFail)?;
         let dec = cbc::Decryptor::<aes::Aes256>::new_from_slices(self.enc(), &iv).map_err(|_| CryptoFail)?;
-        dec.decrypt_padded_vec_mut::<Pkcs7>(&data).map(Zeroizing::new).map_err(|_| StoreError::Crypto)
+        dec.decrypt_padded_vec::<Pkcs7>(&data).map(Zeroizing::new).map_err(|_| StoreError::Crypto)
     }
 
     pub fn decrypt_string(&self, enc_string: &str) -> Result<Zeroizing<String>, StoreError> {
@@ -161,7 +161,7 @@ impl SymKey {
         let mut iv = [0u8; 16];
         rng.fill(&mut iv).map_err(|_| CryptoFail)?;
         let enc = cbc::Encryptor::<aes::Aes256>::new_from_slices(self.enc(), &iv).map_err(|_| CryptoFail)?;
-        let data = enc.encrypt_padded_vec_mut::<Pkcs7>(plain);
+        let data = enc.encrypt_padded_vec::<Pkcs7>(plain);
         let mut signed = iv.to_vec();
         signed.extend_from_slice(&data);
         let tag = hmac::sign(&self.mac(), &signed);

@@ -53,9 +53,23 @@ pub const HASH_MAX_BYTES: u64 = super::graph::SCAN_MAX_BYTES;
 /// The sha256 and size of an open file, refused past [`HASH_MAX_BYTES`]. Blocking: call it off the
 /// async runtime.
 pub fn hash_open(file: std::fs::File) -> std::io::Result<(String, u64)> {
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha256Writer(Sha256::new());
     let n = crate::sandbox::safe_fs::copy_capped(file, &mut hasher, HASH_MAX_BYTES)?;
-    Ok((hex(&hasher.finalize()), n))
+    Ok((hex(&hasher.0.finalize()), n))
+}
+
+/// A SHA-256 that `std::io` copies can write into (sha2 0.11 no longer implements `io::Write`).
+pub struct Sha256Writer(pub Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The resolved folder and the resolved path of `rel` inside it.
