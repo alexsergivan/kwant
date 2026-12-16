@@ -31,10 +31,7 @@ Legal, by country (check the person's country, ask if unknown)
 - Italy: the VAT number (partita IVA) must be visible on the site, usually in the footer.
 - Germany and Austria: an Impressum page reachable in one click from every page.
 - Everywhere in the EU: privacy policy; non-essential cookies and trackers only after consent, with "Reject" as easy as "Accept".
-- Prices shown to consumers include VAT.
-
-Never without the person
-- Never publish, buy a domain, connect payments or change DNS. Prepare it and ask.`;
+- Prices shown to consumers include VAT.`;
 
 export const ads = `---
 name: "Plan and run an ad campaign"
@@ -60,10 +57,7 @@ Google Search
 - Group 5–15 tightly related keywords per ad group, and put the main keyword in the headline.
 - Automated bidding for a cost-per-action target works poorly with few conversions; start with manual or "maximise clicks" with a cap until about 30 conversions a month.
 
-Report weekly: spend, results, cost per result against the affordable cost, and one change to try.
-
-Never without the person
-- Never launch, raise a budget, add a payment method or accept ad-platform terms. Prepare everything as a draft with a daily cap and a total cap, and ask.`;
+Report weekly: spend, results, cost per result against the affordable cost, and one change to try.`;
 
 export const outreach = `---
 name: "Write and plan outreach"
@@ -87,10 +81,7 @@ Deliverability
 The email
 - Under 120 words. Subject 2–5 words, lowercase reads personal.
 - Line 1 is about them, with one specific, checkable detail. Then one sentence of value, then one easy question.
-- Follow-ups: 2 at most, 3 and 7 days later, each adding something new. Stop at any reply.
-
-Never without the person
-- You only write drafts. Nothing is sent unless the person approves it in a connected app.`;
+- Follow-ups: 2 at most, 3 and 7 days later, each adding something new. Stop at any reply.`;
 
 export const leads = `---
 name: "Find and score leads"

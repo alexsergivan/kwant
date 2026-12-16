@@ -3,11 +3,12 @@
 Sidebar entry "Business": a desk for starting and running a business with Otto, a lead bot that sets up specialist bots. Frontend only; every bot is an ordinary kwant bot (`POST /api/kwants`, messages via `POST /api/chat/send`), so approvals, routines and the Inbox work as usual.
 
 ## Files
-- `BusinessView.tsx`: onboarding (4 starts: idea / existing site / find an idea / idea to clarify) and the desk. Layout: top tool bar, centre icon grid, right panel 3/16 (Otto chat + team), bottom 4 widgets at 2/9 of the height (drag to reorder, menu to swap), bottom dock.
-- `otto.ts`: bot specs per tool (`SPECS`), model choice by difficulty (`pickModel`: light → Haiku-class, medium → Sonnet-class, heavy → Opus-class; Fable/Mythos never; falls back to Codex, Grok, local and other connected engines), personas, state per space in localStorage (`kwnt.business.<spaceId>`).
-- `skills.ts`: the specialist skills (website, ads, outreach, leads, pipeline, brand, social, research, idea). Plain strings, because the test bundler can't load `.md?raw`.
+- `BusinessView.tsx`: onboarding (4 starts: idea / existing site / find an idea / idea to clarify) and the desk. Layout: a top bar (business switcher, site chip, tool search, language, theme, new business), a dotted desk with the business card, Otto's chat window and a dock of tools in groups, a right rail (status, suggested tasks, activity and team) and the widgets below (drag to reorder, menu to swap). The page scrolls as one and reflows by its own width (container queries in `business.css`): under 1080 px the rail goes under the desk, under 760 px the card sits above Otto's window.
+- `DeskParts.tsx`: business card, Otto's window, right rail, dock. `TaskSheet.tsx`: handing a task to a bot. `Widgets.tsx`: the widgets. `apps.ts`: the dock's tools, shared props, `siteOf` and `suggestions`.
+- `otto.ts`: bot specs per tool (`SPECS`), model choice by difficulty (`pickModel`: light → Haiku-class, medium → Sonnet-class (the website too), heavy → Opus-class (Otto and IdeaLab); Fable/Mythos never; falls back to Codex, Grok, local and other connected engines), personas, state per space in localStorage (`kwnt.business.<spaceId>`).
+- `skills.ts`: the specialist skills (website, ads, outreach, leads, pipeline, brand, social, research, idea). Plain strings, because the test bundler can't load `.md?raw`. A bot's persona gets its skill without the front matter; what needs the person's OK is said once, in `SAFETY` (otto.ts), not in every skill. Otto doesn't carry the idea skill: IdeaLab does.
 - `styles.ts`: 27 website styles; `pickStyle` matches the brief, the person can override. Adapted from the MIT ui-ux-pro-max catalogue.
-- `i18n.ts`: it / en / de. Dictation passes `autoLang` so Whisper writes the language spoken, never translated.
+- `i18n.ts`: it / en / de, defaulting to the app's own language when one is picked (`kwnt.language`), else the browser's. The page is `translate="no"`, so the app's word swap leaves it to these. Dictation passes `autoLang` so Whisper writes the language spoken, never translated.
 - `business.css` (imported in `main.tsx`): kwant's tokens; the page's own theme switch (system / light / dark) sets `data-theme`, which picks look.css's light or dark set.
 - `art.ts`: the app tiles' colours. Art like `OttoMark.tsx` and `styles.ts`, so all three are palette files in `tests/lookBudget.test.mjs`.
 
@@ -21,6 +22,5 @@ Sidebar entry "Business": a desk for starting and running a business with Otto, 
 - Leads, website visits and campaigns widgets show labelled sample data; they need real sources (connectors, analytics).
 - Otto doesn't create bots from chat by himself: he proposes them through kwant's hiring; the app creates them when a tool is opened.
 - Effort can't be set per bot in kwant; only the model is chosen.
-- The old `skills/` folder with `.md` files is unused and can be deleted.
 
 Checks: `npx tsc --noEmit -p .` and `npm test` in `frontend` (one failure in `goals.test.mjs` was already there before this work).
