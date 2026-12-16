@@ -65,6 +65,8 @@ export interface DictationOptions {
   textareaRef: RefObject<HTMLTextAreaElement>;
   setValue: (v: string) => void;
   onToast?: (title: string) => void;
+  /** Always let Whisper hear the language itself (no browser-language hint), so speech is written as spoken, never translated. */
+  autoLang?: boolean;
 }
 
 export interface Dictation {
@@ -117,7 +119,7 @@ const supportedNow = () => (typeof window === 'undefined' ? false : browserSuppo
 const secureNow = () => typeof window === 'undefined' || window.isSecureContext !== false;
 
 export function useDictation(o: DictationOptions): Dictation {
-  const { spaceId, chatKey, phone, touch, value, textareaRef, setValue, onToast } = o;
+  const { spaceId, chatKey, phone, touch, value, textareaRef, setValue, onToast, autoLang } = o;
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const [phase, setPhaseState] = useState<DictPhase>('idle');
   const [line, setLine] = useState<DictLine | null>(null);
@@ -235,7 +237,7 @@ export function useDictation(o: DictationOptions): Dictation {
     setLine({ kind: 'transcribing', seconds });
     let r;
     try {
-      const lang = langRef.current ?? (seconds < SHORT_SECONDS ? browserLang() : null);
+      const lang = langRef.current ?? (seconds < SHORT_SECONDS && !autoLang ? browserLang() : null);
       r = await transcribe(sid, blob, lang, abort.signal);
     } catch {
       return; // cancelled

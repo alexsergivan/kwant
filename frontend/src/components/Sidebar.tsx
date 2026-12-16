@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { countsWithoutGuide, withoutGuide } from '../guide';
-import { Archive, Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid, PanelLeft, Sun } from 'lucide-react';
+import { Archive, Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid, PanelLeft, Sun, Briefcase } from 'lucide-react';
 import { channelUnread, countText, useSidebarCounts } from '../sidebarCounts';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
@@ -278,6 +278,9 @@ export interface SidebarProps {
   /** new-look 4b: the Routines page is open. */
   routinesActive?: boolean;
   onOpenPocketApps?: () => void;
+  /** Business: Otto's desk for running a business. Without the opener the row isn't drawn. */
+  businessActive?: boolean;
+  onOpenBusiness?: () => void;
   onOpenMissions?: () => void;
   /** Routines setup A (0.9.9): opens Space settings › Routines. Without it the row isn't drawn. */
   onOpenRoutines?: () => void;
@@ -450,6 +453,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pocketAppsActive = false,
   routinesActive = false,
   onOpenPocketApps,
+  businessActive = false,
+  onOpenBusiness,
   devDeskActive = false,
   onOpenDevDesk,
   onOpenMissions,
@@ -1454,6 +1459,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div ref={utilityRows} className="mt-1 space-y-0.5">
             {hasMissions && moreRow('missions')}
             {hasJar && moreRow('jar')}
+            {onOpenBusiness && (
+            <button type="button" onClick={onOpenBusiness} aria-current={businessActive ? 'page' : undefined} className={navRow(businessActive)} data-business-row>
+              <Briefcase size={15} className={businessActive ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />
+              <span className="truncate flex-1">Business</span>
+            </button>
+            )}
             {onOpenPocketApps && (
             <button
               type="button"

@@ -92,6 +92,7 @@ import { type ChatTarget, type NotifiedChat, notifiedPlace, planOpenTarget } fro
 import { ParallelPage } from './components/ParallelUniverseView';
 import { PluginsPage, type PluginsPageProps } from './components/PluginsPage';
 import { PLUGINS_NAME, usePluginCounts } from './plugins';
+import { BusinessView } from './business/BusinessView';
 import { IdeaJarView, deleteIdea, dropIdea, emitIdeaUpdated, isIdeaCommand, onIdeaUpdated, useIdeaJarBadge } from './components/ideas';
 import { ideasApi, takeArrivedText } from './ideas';
 import { IdeaDropToast, type IdeaDropToastState } from './components/IdeaDropToast';
@@ -331,7 +332,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 
 // new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
 type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today' | 'plugins';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today' | 'plugins' | 'business';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -5494,6 +5495,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             }
           : undefined
       }
+      businessActive={page === 'business'}
+      onOpenBusiness={() => {
+        showPage('business');
+        playSfx('click');
+      }}
       pocketAppsActive={page === 'pocket'}
       routinesActive={page === 'routines' && !spaceSettingsTab}
       onOpenPocketApps={() => {
@@ -6141,7 +6147,25 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenRunCard={openRunCard}
     />
   );
-  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'routines' ? routinesPage : page === 'plugins' ? pluginsPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const businessPage = (
+    <BusinessView
+      key={space.id}
+      spaceId={space.id}
+      kwants={kwants}
+      phone={isPhone}
+      onBack={backToList}
+      onBotsAdded={(bots) => setKwants((prev) => [...prev, ...bots.filter((b) => !prev.some((k) => k.id === b.id))])}
+      onOpenBot={(id) => {
+        const k = kwants.find((x) => x.id === id);
+        if (k) handleSelectKwant(k);
+        else pushToast('That bot no longer exists.');
+      }}
+      onOpenInbox={() => showPage('inbox')}
+      onOpenConnectors={() => openSpaceSettings('apps')}
+      onOpenRoutines={() => openSpaceSettings('routines')}
+    />
+  );
+  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'business' ? businessPage : page === 'routines' ? routinesPage : page === 'plugins' ? pluginsPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>

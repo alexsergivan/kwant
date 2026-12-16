@@ -1,0 +1,39 @@
+/* Business screen: its own light and dark tokens, so it follows the chosen theme on its own. */
+.biz {
+  --bz-bg: #120e26; --bz-panel: #1a1538; --bz-raised: #231d4b; --bz-line: rgb(255 255 255 / .08);
+  --bz-text: #ecebfa; --bz-muted: #a39dcc; --bz-accent: #8270f5; --bz-accent-ink: #fff; --bz-warn: #fcd34d; --bz-ok: #5eead4;
+  --bz-tile: rgb(255 255 255 / .04);
+  color-scheme: dark;
+}
+.biz[data-theme='light'] {
+  --bz-bg: #f7f6ff; --bz-panel: #ffffff; --bz-raised: #ecebfa; --bz-line: rgb(29 24 64 / .1);
+  --bz-text: #1d1840; --bz-muted: #5a5383; --bz-accent: #6c58e0; --bz-accent-ink: #fff; --bz-warn: #a16207; --bz-ok: #0f766e;
+  --bz-tile: rgb(108 88 224 / .06);
+  color-scheme: light;
+}
+.biz { background: var(--bz-bg); color: var(--bz-text); }
+.biz-panel { background: var(--bz-panel); border-color: var(--bz-line); }
+.biz-raised { background: var(--bz-raised); }
+.biz-line { border-color: var(--bz-line); }
+.biz-muted { color: var(--bz-muted); }
+.biz-accent { background: var(--bz-accent); color: var(--bz-accent-ink); }
+.biz-input { background: var(--bz-bg); border: 1px solid var(--bz-line); color: var(--bz-text); border-radius: .5rem; }
+.biz-input:focus { outline: 2px solid var(--bz-accent); outline-offset: 1px; }
+.biz button:focus-visible, .biz [tabindex]:focus-visible { outline: 2px solid var(--bz-accent); outline-offset: 2px; }
+/* Desktop: right panel 3/16 of the width, bottom panel 2/9 of the height. */
+.biz-desk { display: grid; grid-template-columns: 1fr 18.75%; grid-template-rows: auto 1fr 22.2% auto; height: 100%; min-height: 0; }
+/* Explicit places, so the right panel spans tools and widgets. */
+.biz-main { grid-column: 1; grid-row: 2; }
+.biz-side { grid-column: 2; grid-row: 2 / 4; }
+.biz-widgets { grid-column: 1; grid-row: 3; }
+.biz-app { background: var(--bz-tile); border: 1px solid var(--bz-line); transition: transform .15s ease, background .15s ease; }
+.biz-app:hover { transform: translateY(-2px); background: var(--bz-raised); }
+.biz-icon { width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; color: #fff; box-shadow: 0 6px 16px -8px rgb(0 0 0 / .5); }
+.biz-otto-busy { animation: biz-bob 1.6s ease-in-out infinite; }
+@keyframes biz-bob { 50% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .biz-otto-busy { animation: none; } .biz-app { transition: none; } .biz-app:hover { transform: none; } }
+@media (max-width: 767px) {
+  .biz-desk { grid-template-columns: 1fr; grid-template-rows: auto auto auto auto auto; height: auto; overflow-y: auto; }
+  .biz-main, .biz-side, .biz-widgets { grid-column: 1; grid-row: auto; }
+  .biz-side { border-left: 0; min-height: 420px; }
+}
