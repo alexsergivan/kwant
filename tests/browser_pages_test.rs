@@ -791,8 +791,8 @@ async fn an_idle_team_page_past_idle_blank_closes_to_make_room_when_the_real_cou
     assert!(page.is_some(), "an idle team page makes room, the same as an idle job page always did");
 
     let live: Vec<String> = state.browser_service.live_pages().await.into_iter().map(|(k, _)| k).collect();
-    for i in 0..6 {
-        assert!(!live.contains(&teams[i]), "idle team {i} should have closed to make room");
+    for (i, team) in teams.iter().take(6).enumerate() {
+        assert!(!live.contains(team), "idle team {i} should have closed to make room");
     }
     assert!(live.contains(&held_team), "a team page with an open step is kept");
     assert!(live.contains(&watched_team), "a team page with a live view is kept");
