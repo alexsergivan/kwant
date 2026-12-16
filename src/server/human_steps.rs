@@ -1437,6 +1437,14 @@ pub async fn cancel_for_turn(state: &AppState, turn_id: &str) {
     }
 }
 
+/// A channel was archived: its open steps are cancelled, as after a Stop.
+pub async fn cancel_in_channel(state: &AppState, channel_id: &str) {
+    for s in state.db.list_human_steps(Some("open"), Some(channel_id), None).await.unwrap_or_default() {
+        drop(state.human_steps.take(&s.id));
+        close(state, &s.id, "cancelled").await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,6 +15,7 @@ pub mod account_usage;
 pub mod engine_routes;
 pub mod model_catalog_routes;
 pub mod engine_login;
+pub mod hosted;
 pub mod auth;
 pub mod signin;
 pub mod continuity;
@@ -38,6 +39,7 @@ pub mod turns;
 pub mod lost_turns;
 pub mod delegation;
 pub mod continue_chat;
+pub mod channel_archive;
 pub mod keep_going;
 pub mod parked;
 pub mod attachments;
@@ -251,7 +253,21 @@ impl AppState {
         let config_data_dir = config.data_dir.clone();
         let sandbox_manager = Arc::new(SandboxManager::new());
         let browser_controllers = Arc::new(Mutex::new(HashMap::new()));
-        let profiles = Arc::new(crate::profiles::ProfileManager::new(config.data_dir.clone()));
+        let mut profiles = crate::profiles::ProfileManager::new(config.data_dir.clone());
+        let engine_login = |engine| {
+            let mut login = engine_login::EngineLogin::system(engine);
+            if config.hosted {
+                login.logins = crate::profiles::login::LoginManager::refusing(hosted::AI_INCLUDED);
+            }
+            Arc::new(login)
+        };
+        let claude_login = engine_login(crate::profiles::Engine::Claude);
+        let codex_login = engine_login(crate::profiles::Engine::Codex);
+        let grok_login = engine_login(crate::profiles::Engine::Grok);
+        if config.hosted {
+            profiles.logins = crate::profiles::login::LoginManager::refusing(hosted::AI_INCLUDED);
+        }
+        let profiles = Arc::new(profiles);
         let api_token = Arc::new(auth::ApiToken::load(&config));
         let browser_service = Arc::new(crate::sandbox::service::BrowserService::new(config.data_dir.clone(), config.browser_cdp_url.clone()));
         let agent_vm = crate::sandbox::agent_vm::AgentVm::new(&config.data_dir, config.agents_in_vm.clone(), db.clone());
@@ -286,9 +302,9 @@ impl AppState {
             questions: Default::default(),
             human_steps: Default::default(),
             job_pages: Default::default(),
-            claude_login: Default::default(),
-            codex_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Codex)),
-            grok_login: Arc::new(engine_login::EngineLogin::system(crate::profiles::Engine::Grok)),
+            claude_login,
+            codex_login,
+            grok_login,
             mcp_registry: Arc::new(crate::mcp::registry::McpRegistry::from_env()),
             // Find a tool's rows wait on disk, in the data folder, until they are a hit (perf-idle-memory A2)
             mcp_directory: Arc::new(crate::mcp::directory::Directory::new(config_data_dir.join("cache"))),
@@ -355,6 +371,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/app/update", get(app_update_routes::get_status))
         .route("/api/app/update/check", post(app_update_routes::check))
         .route("/api/app/update/install", post(app_update_routes::install))
+        .route("/api/hosted", get(hosted::get))
         .route("/api/profiles", get(profile_routes::list).post(profile_routes::create))
         .route("/api/profiles/:id", axum::routing::patch(profile_routes::update).delete(profile_routes::remove))
         .route("/api/profiles/:id/key", put(profile_routes::set_key).delete(profile_routes::delete_key))
@@ -614,6 +631,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/hire-policy", get(hires::get_policy).put(hires::put_policy))
         .route("/api/spaces/:id/transcribe", get(transcribe::status).post(transcribe::transcribe))
         .route("/api/channels/:id", get(continuity::get_channel).patch(continuity::patch_channel))
+        .route("/api/channels/:id/restore", post(channel_archive::restore))
         .route("/api/search", get(continuity::search))
         .route("/api/search/extra", get(search_extra::search_extra))
         .route("/api/kwants/:id/memories", get(continuity::list_memories).post(continuity::add_memory))
@@ -786,6 +804,7 @@ pub fn create_router(state: AppState) -> Router {
         // kwant Life S7: the .ics download and Undo (person only, 404 while Life is off)
         .merge(life_runner_routes::router())
         .fallback(crate::embedded::static_handler)
+        // Also the hosted lock (hosted::refused): no layer of its own, each one is copied per route
         .layer(axum::middleware::from_fn_with_state(state.clone(), spaces::row_guard))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
         // Outermost, so the guard's own refusals get a code too (roadmap 14d)

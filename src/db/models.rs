@@ -192,6 +192,14 @@ pub struct Channel {
     /// The space this row belongs to.
     #[serde(default = "crate::db::spaces::default_space_id")]
     pub space_id: String,
+    /// When it was archived (read-only since); `null` while it isn't. See [`crate::db::channel_archive`].
+    #[serde(default)]
+    #[sqlx(default)]
+    pub archived_at: Option<DateTime<Utc>>,
+    /// Routines its archive paused; restoring it turns them back on.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub paused_routines: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

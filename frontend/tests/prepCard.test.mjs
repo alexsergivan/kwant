@@ -32,16 +32,22 @@ const text = (e) => e.textContent.replace(/\s+/g, ' ').trim();
 
 let calls = [];
 const answer = (status, body) => async (url, init = {}) => {
-  calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+  calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null, keepalive: init.keepalive === true });
   return { ok: status < 300, status, json: async () => body, clone() { return this; } };
 };
 
+// Each mount unmounts the one before, so a test that stopped early leaves no hold or Undo timer running into the next.
+let lastRoot = null;
+test.after(() => lastRoot?.unmount());
 async function mount(card, props = {}) {
+  lastRoot?.unmount();
+  lastRoot = null;
   document.body.innerHTML = '';
   calls = [];
   const el = document.createElement('div');
   document.body.appendChild(el);
   const root = createRoot(el);
+  lastRoot = root;
   root.render(h(m.PrepCard, { card, ...props }));
   await settle();
   return { el, root, q: (x) => el.querySelector(x), qa: (x) => [...el.querySelectorAll(x)] };
@@ -300,7 +306,7 @@ test('the noticed card shows Prepare now only when Today gives the action', asyn
 
 const later = (ms) => new Promise((r) => setTimeout(r, ms));
 const slow = (ms, status, body) => async (url, init = {}) => {
-  calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+  calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null, keepalive: init.keepalive === true });
   await later(ms);
   return { ok: status < 300, status, json: async () => body, clone() { return this; } };
 };
@@ -395,4 +401,197 @@ test('Change mode: accent ring and the title without "is ready"; Change is an ed
   await click(button(el, 'Change'));
   assert.ok(q('article').className.includes('ring-accent'));
   assert.ok(!text(q('h3')).endsWith('is ready'), text(q('h3')));
+});
+
+// life-f2-hold-flush (Rigel F2 QA N1, N2, N3): a held Looks good or Not now goes out once when the page is hidden or
+// closing, with a keepalive request; the unmount path sends it once too; nothing is ever sent twice.
+let visibility = 'visible';
+Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+const hide = async (how) => {
+  if (how === 'pagehide') window.dispatchEvent(new window.Event('pagehide'));
+  else {
+    visibility = 'hidden';
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  }
+  await settle();
+};
+const show = async () => {
+  visibility = 'visible';
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  await settle();
+};
+const pickNotNow = async (el, i = 0) => {
+  await click(button(el, 'Not now'));
+  await click([...el.querySelectorAll('[role="menuitem"]')][i]);
+};
+
+for (const how of ['pagehide', 'visibilitychange']) {
+  test(`Looks good, then ${how} inside the Undo: accept goes out at once with keepalive, once`, async () => {
+    visibility = 'visible';
+    const card = clone(fx.PREP_READY_TRIP);
+    card.version = 6;
+    g.fetch = window.fetch = answer(200, { ...clone(card), version: 7, state: 'accepted', title: 'Lisbon trip is set up' });
+    const { el, root } = await mount(card, { undoMs: 300 });
+    await click(button(el, 'Looks good'));
+    assert.equal(calls.length, 0, 'nothing inside the Undo before the page hides');
+    await hide(how);
+    assert.equal(calls.length, 1, 'sent when the page hid');
+    assert.match(calls[0].url, /\/accept$/);
+    assert.deepEqual(calls[0].body, { version: 6, left_out: [] });
+    assert.equal(calls[0].keepalive, true, 'keepalive, so it survives the page closing');
+    await hide(how);
+    await show();
+    await hide(how === 'pagehide' ? 'visibilitychange' : 'pagehide');
+    await later(400);
+    await settle();
+    assert.equal(calls.length, 1, 'no second request from a second hide, the return, the timer');
+    assert.ok(text(el).includes('Lisbon trip is set up'), 'the server card shows the normal way');
+    root.unmount();
+    await settle();
+    assert.equal(calls.length, 1, 'nor from the unmount');
+    visibility = 'visible';
+  });
+
+  test(`Not now, then ${how} inside the Undo: not-now goes out at once with keepalive, once`, async () => {
+    visibility = 'visible';
+    const card = clone(fx.PREP_READY_TRIP);
+    g.fetch = window.fetch = answer(200, { ...clone(card), state: 'snoozed' });
+    let gone = 0;
+    const { el, root } = await mount(card, { undoMs: 300, onGone: () => gone++ });
+    await pickNotNow(el, 1);
+    assert.equal(calls.length, 0);
+    await hide(how);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/not-now$/);
+    assert.deepEqual(calls[0].body, { until: 'next_week' });
+    assert.equal(calls[0].keepalive, true);
+    await show();
+    await later(400);
+    await settle();
+    root.unmount();
+    await settle();
+    assert.equal(calls.length, 1, 'never twice');
+    assert.equal(gone, 1, 'onGone once');
+    visibility = 'visible';
+  });
+}
+
+test('Looks good with lines left out: the page-hide send keeps the left-out lines', async () => {
+  visibility = 'visible';
+  const card = clone(fx.PREP_READY_TRIP);
+  g.fetch = window.fetch = answer(200, { ...clone(card), state: 'accepted' });
+  const { el } = await mount(card, { undoMs: 300 });
+  await click(button(el, 'Change'));
+  const ooo = [...el.querySelectorAll('[role="checkbox"]')].find((b) => text(b).includes('Out-of-office reply'));
+  await click(ooo);
+  await click(button(el, 'Save changes'));
+  await click(button(el, 'Looks good'));
+  assert.equal(calls.length, 0);
+  await hide('pagehide');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].body.left_out, ['out_of_office'], 'the left-out line goes with it');
+  visibility = 'visible';
+});
+
+test('a quick app switch with no hold sends nothing', async () => {
+  visibility = 'visible';
+  g.fetch = window.fetch = answer(200, {});
+  const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 300 });
+  await hide('visibilitychange');
+  await show();
+  await hide('pagehide');
+  assert.equal(calls.length, 0);
+  assert.ok(button(el, 'Looks good'));
+  visibility = 'visible';
+});
+
+test('becoming visible again sends nothing; Undo after a quick switch still sends nothing', async () => {
+  visibility = 'visible';
+  g.fetch = window.fetch = answer(200, {});
+  const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 400 });
+  await click(button(el, 'Looks good'));
+  await show();
+  await click([...el.querySelectorAll('button')].find((b) => text(b).includes('Undo')));
+  await later(500);
+  await settle();
+  assert.equal(calls.length, 0);
+});
+
+test('the timer sent it: a later page hide sends nothing more', async () => {
+  visibility = 'visible';
+  g.fetch = window.fetch = answer(200, { ...clone(fx.PREP_READY_TRIP), state: 'accepted' });
+  const { el, root } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 30 });
+  await click(button(el, 'Looks good'));
+  await later(80);
+  await settle();
+  assert.equal(calls.length, 1, 'the timer sent it');
+  assert.equal(calls[0].keepalive, false, 'the timer send is a normal request');
+  await hide('pagehide');
+  await hide('visibilitychange');
+  root.unmount();
+  await settle();
+  assert.equal(calls.length, 1, 'no second request');
+  visibility = 'visible';
+});
+
+test('the timer send is in flight: a page hide does not send it again', async () => {
+  visibility = 'visible';
+  g.fetch = window.fetch = slow(150, 200, { ...clone(fx.PREP_READY_TRIP), state: 'accepted' });
+  const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 20 });
+  await click(button(el, 'Looks good'));
+  await later(50);
+  assert.equal(calls.length, 1);
+  await hide('pagehide');
+  await later(200);
+  await settle();
+  assert.equal(calls.length, 1);
+  visibility = 'visible';
+});
+
+for (const kind of ['accept', 'not_now']) {
+  test(`the card leaves the page inside the Undo: ${kind} is sent once on unmount (N2)`, async () => {
+    visibility = 'visible';
+    const card = clone(fx.PREP_READY_TRIP);
+    card.version = 2;
+    g.fetch = window.fetch = answer(200, { ...clone(card), state: kind === 'accept' ? 'accepted' : 'snoozed' });
+    const { el, root } = await mount(card, { undoMs: 300 });
+    if (kind === 'accept') await click(button(el, 'Looks good'));
+    else await pickNotNow(el, 0);
+    assert.equal(calls.length, 0);
+    root.unmount();
+    await settle();
+    assert.equal(calls.length, 1, 'sent on unmount');
+    if (kind === 'accept') assert.deepEqual(calls[0].body, { version: 2, left_out: [] });
+    else assert.deepEqual(calls[0].body, { until: 'tomorrow' });
+    await later(400);
+    await hide('pagehide');
+    assert.equal(calls.length, 1, 'once');
+    visibility = 'visible';
+  });
+}
+
+test('the Undo ring fills from the hold\'s own window, not a fixed 10 s (N3)', async () => {
+  visibility = 'visible';
+  g.fetch = window.fetch = answer(200, {});
+  const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 2000 });
+  await click(button(el, 'Looks good'));
+  const ring = [...el.querySelectorAll('span[aria-hidden="true"]')].find((s) => (s.getAttribute('style') ?? '').includes('conic-gradient'));
+  assert.ok(ring, 'the ring is drawn');
+  const pct = Number(/0 (\d+)%/.exec(ring.getAttribute('style'))?.[1]);
+  assert.ok(pct >= 90, `a fresh 2 s hold starts near full, got ${pct}%`);
+  await click([...el.querySelectorAll('button')].find((b) => text(b).includes('Undo')));
+});
+
+test('closing a tab fires visibilitychange and pagehide back to back: one request, not two', async () => {
+  visibility = 'visible';
+  g.fetch = window.fetch = answer(200, { ...clone(fx.PREP_READY_TRIP), state: 'accepted' });
+  const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 300 });
+  await click(button(el, 'Looks good'));
+  visibility = 'hidden';
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  window.dispatchEvent(new window.Event('pagehide'));
+  await settle();
+  assert.equal(calls.length, 1, 'both events in one task send once');
+  assert.equal(calls[0].keepalive, true);
+  visibility = 'visible';
 });

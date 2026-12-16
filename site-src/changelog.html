@@ -27,6 +27,25 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01215" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.15</p>
+      <h2>Bots that clear their own held pushes, Always allow for production steps in Dev mode and a Notes switch to turn a bot's notes off</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="memory-mode">Notes on or off, per bot</h3>
+        <p>Profile › More options › Notes turns a bot's notes off: it stops saving and reading them, and gets no note tools. Nothing is deleted, and turning Notes back on shows them again.</p>
+      </div>
+      <div class="frame">{{shot:v01215-notes-switch|kwant's New bot form with More options open: AI set to Auto (kwant picks), Short prompt off, and the Notes switch off with its hint: lets this bot save notes and read them later; when it's off, the bot can't see its notes, but none are deleted.}}</div>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01215" class="span3"><h3>Smaller changes in 0.12.15</h3><p>When a pre-push check holds a bot's push, kwant hands the findings back to that bot and it fixes them and pushes again, with no button to press. A finding that doesn't apply can be answered in the commit message, and another bot judges the answer on the next check; a possible secret or a package that doesn't exist clears only when it's gone. The card says the bot is fixing it and which check it's on, up to 5. If the bots get stuck, Needs you shows each stuck finding. Push anyway… is still there as a quiet option. A production step in Dev mode no longer waits for a backup. Before a deploy that changes the database, or a command that deletes data, the card still suggests one, and Back up first takes it. Allow without a backup is always there too, behind one confirm. Always allow, such as "Always allow Lin to delete data in song-studio", covers that bot, that space and that one kind of step. Anything else still asks, and you take it back in the bot's settings. Payments still always ask. A rm -rf * right after a cd into /tmp, or into a folder the same command just made, no longer asks. In Dev mode, a bot's git push to GitHub now goes with the GitHub account connected in Apps & accounts, after its one pre-push card. The whole commit goes, lock files and big files included, so bots no longer push file by file or ask you to add a token to git on the server. If the connection can't write to the repo, the bot tells you to give its token Contents: write on that repo in GitHub's token settings. A server whose own git already has a GitHub login pushes as before. When a space runs on another computer, its bots' and channels' start pages here no longer show the Try asking and For example cards. Clicking them did nothing, because the chat happens on the other computer. Everywhere else the cards are still there and work as before. When a bot has been deleted, its message box now tells screen readers so, with the same words the box shows, instead of offering to message the bot. On phones, the note in a space that moved to another computer now wraps to two lines instead of cutting off after one, so there is more room for where the space runs now and where to open it. When a bot's Notes are off, its Memory tab says the bot can't see or add to these notes, and that you can still edit them. It leaves out the nightly tidy, Tidy now and "Keep this always?", and a past tidy keeps its Undo. Bots with Notes on look as before.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-01214" class="fgroup">
   <div class="wrap">
     <div class="section-head">
