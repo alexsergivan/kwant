@@ -441,6 +441,8 @@ pub async fn bind(bind: Option<&str>, port: u16) -> Result<tokio::net::TcpListen
 /// connection carries its peer address the way `into_make_service_with_connect_info` would, so the
 /// sign-in rules see the real client (never loopback).
 pub async fn serve_tls(listener: tokio::net::TcpListener, https: Arc<Https>, app: Router, cancel: CancellationToken) {
+    // rustls 0.23.49 deprecates the ring provider (no post-quantum); moving to a post-quantum provider is a separate item.
+    #[allow(deprecated)]
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .expect("ring supports the default TLS versions")
