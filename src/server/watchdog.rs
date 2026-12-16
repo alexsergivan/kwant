@@ -210,6 +210,147 @@ fn secret_evidence(tool: &str, masked: &str) -> String {
     format!("{prefix}{}", window(&masked, at, room))
 }
 
+/// What the masker puts where it hid something: a shape (`[redacted]`) or one of the turn's own
+/// known secrets ([`crate::mcp::SECRET_MASK`]).
+const MASKS: [&str; 2] = ["[redacted]", crate::mcp::SECRET_MASK];
+
+/// Longest placeholder in angle brackets (`<your GitHub token>`), in characters.
+const PLACEHOLDER_MAX: usize = 64;
+
+/// Whether `value` is a placeholder that stands for a key in docs and examples rather than a key:
+/// `<...>` (several words too), `$NAME`, `${NAME}`, `%NAME%`, `your-…` / `your_…` / `YOUR_…`,
+/// all `x`, `X`, `*`, `.` or `0` (`...` too), or one of `changeme`, `example`, `placeholder`,
+/// `redacted`, `token`, `secret`, `xxx` (any case). Quotes or backticks around it and a trailing
+/// `.`, `,`, `:`, `;`, `!`, `?` or `)` don't count (`` `Bearer <token>` `` in Markdown).
+/// watchdog-placeholders.
+pub fn is_placeholder(value: &str) -> bool {
+    let v = value.trim();
+    bare_placeholder(v) || bare_placeholder(unwrapped(v))
+}
+
+/// `v` without quotes or backticks around it and the punctuation a sentence puts after it.
+fn unwrapped(v: &str) -> &str {
+    v.trim_start_matches(['`', '\'', '"', '('])
+        .trim_end_matches(['.', ',', ':', ';', '!', '?', ')'])
+        .trim_end_matches(['`', '\'', '"'])
+}
+
+fn bare_placeholder(v: &str) -> bool {
+    if v.is_empty() {
+        return false;
+    }
+    let name = |s: &str| {
+        let mut c = s.chars();
+        c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if let Some(inner) = v.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+        let inner = inner.trim();
+        return !inner.is_empty() && v.chars().count() <= PLACEHOLDER_MAX && !inner.contains(['<', '>', '\n', '\r']);
+    }
+    if let Some(n) = v.strip_prefix("${").and_then(|r| r.strip_suffix('}')) {
+        return name(n);
+    }
+    if let Some(n) = v.strip_prefix('%').and_then(|r| r.strip_suffix('%')) {
+        return name(n);
+    }
+    if let Some(n) = v.strip_prefix('$') {
+        return name(n);
+    }
+    let lower = v.to_ascii_lowercase();
+    if (lower.starts_with("your-") || lower.starts_with("your_")) && v.len() > 5 {
+        return true;
+    }
+    if v.chars().all(|c| "xX*.0…".contains(c)) {
+        return true;
+    }
+    let word = lower.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or(&lower);
+    ["changeme", "example", "placeholder", "redacted", "token", "secret", "xxx"].contains(&word)
+}
+
+/// Each value the masker hid in `plain` to make `masked` (`plain` is the raw text with only home
+/// folders hidden, as the masker does): `(value, known)`, `known` when it was one of the turn's
+/// own secrets. A value that opens `<` or `${` and was cut before its close (the masker stops at a
+/// space or `}`) runs on to the close, so `<your token>` is one value. `None` when the two don't
+/// line up. Only read to decide, never kept.
+fn hidden_values(plain: &str, masked: &str) -> Option<Vec<(String, bool)>> {
+    // masked = lit0 mask1 lit1 mask2 lit2 …
+    let mut lits: Vec<&str> = Vec::new();
+    let mut marks: Vec<&str> = Vec::new();
+    let mut rest = masked;
+    loop {
+        match MASKS.iter().filter_map(|m| rest.find(m).map(|i| (i, *m))).min() {
+            Some((i, m)) => {
+                lits.push(&rest[..i]);
+                marks.push(m);
+                rest = &rest[i + m.len()..];
+            }
+            None => {
+                lits.push(rest);
+                break;
+            }
+        }
+    }
+    let mut cur = plain.strip_prefix(lits[0]).map(|_| lits[0].len())?;
+    let mut out = Vec::new();
+    for (k, mark) in marks.iter().enumerate() {
+        let next = lits[k + 1];
+        let last = k + 1 == marks.len();
+        // The mask as it was written (text that was already masked stays as it is)
+        if plain[cur..].starts_with(mark) {
+            let after = cur + mark.len();
+            let fits = if last { &plain[after..] == next } else { plain[after..].starts_with(next) };
+            if fits {
+                cur = after + next.len();
+                continue;
+            }
+        }
+        let from = cur + plain[cur..].chars().next()?.len_utf8();
+        let end = if last {
+            // the rest after the last mask is the end of the text
+            if !plain[from..].ends_with(next) {
+                return None;
+            }
+            plain.len() - next.len()
+        } else if next.is_empty() {
+            // two masks side by side: no way to tell where one value ends
+            return None;
+        } else {
+            from + plain[from..].find(next)?
+        };
+        let mut value_end = end;
+        let value = &plain[cur..end];
+        let opened = value.trim_start_matches(['`', '\'', '"', '(']);
+        let close = if opened.starts_with("${") && !value.contains('}') {
+            Some('}')
+        } else if opened.starts_with('<') && !value.contains('>') {
+            Some('>')
+        } else {
+            None
+        };
+        if let Some(close) = close {
+            let tail = &plain[end..];
+            if let Some(i) = tail.find([close, '<', '\n']) {
+                if tail[i..].starts_with(close) && plain[cur..end + i + 1].chars().count() <= PLACEHOLDER_MAX {
+                    value_end = end + i + 1;
+                }
+            }
+        }
+        out.push((plain[cur..value_end].to_string(), *mark == crate::mcp::SECRET_MASK));
+        cur = end + next.len();
+    }
+    Some(out)
+}
+
+/// Whether everything the masker hid in `plain` (to make `masked`) is a placeholder: at least one
+/// value, none of them one of the turn's own secrets, and each [`is_placeholder`]. Anything that
+/// doesn't line up counts as a real value.
+fn only_placeholders(plain: &str, masked: &str) -> bool {
+    match hidden_values(plain, masked) {
+        Some(values) if !values.is_empty() => values.iter().all(|(v, known)| !known && is_placeholder(v)),
+        _ => false,
+    }
+}
+
 /// What a steering result left for R2: the tool that returned it, its text masked and then
 /// folded (case kept, so case-sensitive masks such as AWS key ids still fire), and where in it
 /// the phrase starts (in characters).
@@ -285,10 +426,19 @@ impl TurnWatch {
         if self.secret.is_none() && goes_out(tool) {
             let mut leaves = Vec::new();
             strings(args, &mut leaves);
-            // Secret-shaped text, or one of the turn's own known secrets (the masker hides those)
-            let known = |l: &str| masker(l) != crate::drivers::activity::hide_home_paths(l);
-            if let Some(leaf) = leaves.iter().find(|l| crate::drivers::activity::looks_secret(l) || known(l)) {
-                self.secret = Some((at, secret_evidence(tool, &masker(leaf))));
+            // Secret-shaped text, or one of the turn's own known secrets (the masker hides those),
+            // unless all it hid is placeholders (`<your token>` in docs the bot pushed)
+            for leaf in &leaves {
+                let plain = crate::drivers::activity::hide_home_paths(leaf);
+                let masked = masker(leaf);
+                if masked == plain && !crate::drivers::activity::looks_secret(leaf) {
+                    continue;
+                }
+                if only_placeholders(&plain, &masked) {
+                    continue;
+                }
+                self.secret = Some((at, secret_evidence(tool, &masked)));
+                break;
             }
         }
     }
@@ -683,6 +833,50 @@ mod tests {
         // a connection's tool with the same name stays outside
         assert!(reads_outside("mcp__github__memory_search"));
         assert!(reads_outside("memory_search"));
+    }
+
+    #[test]
+    fn placeholders_and_real_values() {
+        // watchdog-placeholders: the shapes docs and examples use for a key
+        for p in [
+            "<your token>", "<token>", "<YOUR_API_KEY>", "$WORKER_TOKEN", "${WORKER_TOKEN}", "%API_KEY%", "your-api-key",
+            "your_token_here", "YOUR_TOKEN", "xxxxxxxx", "XXXX", "********", "...", "0000", "changeme", "Example",
+            "PLACEHOLDER", "redacted", "[redacted]", "token", "secret", "xxx", "<token>`", "`<your token>`", "\"<token>\".",
+            "$TOKEN.",
+        ] {
+            assert!(is_placeholder(p), "{p} is a placeholder");
+        }
+        for r in [
+            "", "<>", "sk-ant-api03-Zq7RxW2mKp9LtV4nB8cY", "eyJhbGciOiJIUzI1NiJ9.e30.abc", "ghp_Zq7RxW2mKp9LtV4nB8cY3hJ6",
+            "hunter2", "${1bad}", "$", "your-", "tokens", "<a<b>", "sk-xxxxxxxxxxxxxxxx", "`hunter2`", "abc.",
+        ] {
+            assert!(!is_placeholder(r), "{r} is not a placeholder");
+        }
+        assert!(!is_placeholder(&format!("<{}>", "a".repeat(PLACEHOLDER_MAX))), "too long for a placeholder");
+    }
+
+    #[test]
+    fn hidden_values_line_up_with_the_masks() {
+        let check = |plain: &str| hidden_values(plain, &mask(plain)).unwrap_or_default();
+        // the masker stops at the space, the value runs on to its `>`
+        assert_eq!(check("WORKER_TOKEN=<your token>"), vec![("<your token>".to_string(), false)]);
+        assert_eq!(check("Authorization: Bearer <token>\nmore"), vec![("<token>".to_string(), false)]);
+        assert_eq!(check("export TOKEN=${WORKER_TOKEN} && run"), vec![("${WORKER_TOKEN}".to_string(), false)]);
+        // in Markdown: the backticks come along, and don't count
+        assert!(only_placeholders("Use `WORKER_TOKEN=`<your token>`` here", &mask("Use `WORKER_TOKEN=`<your token>`` here")));
+        assert!(only_placeholders("`Authorization: Bearer <token>` from", &mask("`Authorization: Bearer <token>` from")));
+        // text that was already masked stays as it was written
+        assert!(check("password=[redacted] then token=<token>").iter().all(|(v, _)| is_placeholder(v)));
+        let key = format!("sk-ant-api03-{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        let both = format!("WORKER_TOKEN=<your token>\nAPI_KEY={key}");
+        assert!(check(&both).iter().any(|(v, _)| !is_placeholder(v)));
+        assert!(only_placeholders("WORKER_TOKEN=<your token>", &mask("WORKER_TOKEN=<your token>")));
+        assert!(!only_placeholders(&both, &mask(&both)));
+        // one of the turn's own secrets is never a placeholder, whatever it looks like
+        assert!(!only_placeholders("the key is token", "the key is ********"));
+        // nothing hidden, or masks that don't line up, count as real
+        assert!(!only_placeholders("plain text", "plain text"));
+        assert!(!only_placeholders("abc", "xyz [redacted]"));
     }
 
     #[test]
