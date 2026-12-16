@@ -17,6 +17,7 @@ import {
   type BizState, type Business, type FnId, type Msg, type StartKind, type WidgetId,
 } from './otto';
 import { OttoMark } from './OttoMark';
+import { APP_TINTS } from './art';
 
 interface Props {
   spaceId: string;
@@ -32,18 +33,18 @@ interface Props {
 
 type AppId = FnId | 'connectors' | 'inbox' | 'routines';
 const APPS: Array<{ id: AppId; label: Key; icon: React.ElementType; color: string }> = [
-  { id: 'site', label: 'appSite', icon: Globe, color: 'linear-gradient(135deg,#6c58e0,#9d8fff)' },
-  { id: 'brand', label: 'appBrand', icon: Palette, color: 'linear-gradient(135deg,#ec4899,#f9a8d4)' },
-  { id: 'ads', label: 'appAds', icon: Megaphone, color: 'linear-gradient(135deg,#d9822b,#f5c06a)' },
-  { id: 'outreach', label: 'appOutreach', icon: Send, color: 'linear-gradient(135deg,#3a8fd6,#7cc4ff)' },
-  { id: 'leads', label: 'appLeads', icon: UserSearch, color: 'linear-gradient(135deg,#2f9e74,#86dcb5)' },
-  { id: 'pipeline', label: 'appPipeline', icon: TrendingUp, color: 'linear-gradient(135deg,#14b8a6,#5eead4)' },
-  { id: 'social', label: 'appSocial', icon: Share2, color: 'linear-gradient(135deg,#d946ef,#f0abfc)' },
-  { id: 'research', label: 'appResearch', icon: Telescope, color: 'linear-gradient(135deg,#6366f1,#a5b4fc)' },
-  { id: 'idea', label: 'appIdea', icon: Lightbulb, color: 'linear-gradient(135deg,#eab308,#fde047)' },
-  { id: 'connectors', label: 'appConnectors', icon: Plug, color: 'linear-gradient(135deg,#64748b,#cbd5e1)' },
-  { id: 'inbox', label: 'appInbox', icon: Inbox, color: 'linear-gradient(135deg,#d9485f,#f4a3b1)' },
-  { id: 'routines', label: 'appRoutines', icon: CalendarClock, color: 'linear-gradient(135deg,#5845bd,#b8adff)' },
+  { id: 'site', label: 'appSite', icon: Globe, color: APP_TINTS.site },
+  { id: 'brand', label: 'appBrand', icon: Palette, color: APP_TINTS.brand },
+  { id: 'ads', label: 'appAds', icon: Megaphone, color: APP_TINTS.ads },
+  { id: 'outreach', label: 'appOutreach', icon: Send, color: APP_TINTS.outreach },
+  { id: 'leads', label: 'appLeads', icon: UserSearch, color: APP_TINTS.leads },
+  { id: 'pipeline', label: 'appPipeline', icon: TrendingUp, color: APP_TINTS.pipeline },
+  { id: 'social', label: 'appSocial', icon: Share2, color: APP_TINTS.social },
+  { id: 'research', label: 'appResearch', icon: Telescope, color: APP_TINTS.research },
+  { id: 'idea', label: 'appIdea', icon: Lightbulb, color: APP_TINTS.idea },
+  { id: 'connectors', label: 'appConnectors', icon: Plug, color: APP_TINTS.connectors },
+  { id: 'inbox', label: 'appInbox', icon: Inbox, color: APP_TINTS.inbox },
+  { id: 'routines', label: 'appRoutines', icon: CalendarClock, color: APP_TINTS.routines },
 ];
 const isFn = (id: AppId): id is FnId => id in SPECS;
 
@@ -140,8 +141,8 @@ const Onboarding: React.FC<{ t: T; canCancel: boolean; onCancel: () => void; onC
         <div className="flex items-center gap-3">
           <OttoMark size={56} busy={busy} />
           <div>
-            <h1 className="text-2xl font-semibold">{t('welcome')}</h1>
-            <p className="biz-muted text-sm mt-1">{t('welcomeSub')}</p>
+            <h1 className="text-display font-semibold">{t('welcome')}</h1>
+            <p className="biz-muted text-ui mt-1">{t('welcomeSub')}</p>
           </div>
           {canCancel && (
             <button type="button" onClick={onCancel} className="ml-auto biz-muted p-2 rounded-lg" aria-label={t('back')}>
@@ -154,7 +155,7 @@ const Onboarding: React.FC<{ t: T; canCancel: boolean; onCancel: () => void; onC
             {START.map((s) => (
               <button key={s.id} type="button" onClick={() => setStart(s.id)} className="biz-app text-left rounded-2xl p-5">
                 <div className="font-semibold">{t(s.title)}</div>
-                <div className="biz-muted text-sm mt-1">{t(s.sub)}</div>
+                <div className="biz-muted text-ui mt-1">{t(s.sub)}</div>
               </button>
             ))}
           </div>
@@ -175,10 +176,10 @@ const Onboarding: React.FC<{ t: T; canCancel: boolean; onCancel: () => void; onC
             }}
           >
             <div className="font-semibold">{t(pick.title)}</div>
-            <label className="text-sm biz-muted" htmlFor="biz-name">{t('nameLabel')}</label>
+            <label className="text-ui biz-muted" htmlFor="biz-name">{t('nameLabel')}</label>
             <input id="biz-name" className="biz-input px-3 py-2" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('namePh')} autoFocus />
             <textarea className="biz-input px-3 py-2 min-h-[110px]" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={t(pick.ph)} aria-label={t(pick.ph)} />
-            {err && <p className="text-sm" style={{ color: 'var(--bz-warn)' }}>{err}</p>}
+            {err && <p className="text-ui" style={{ color: 'var(--bz-warn)' }}>{err}</p>}
             <div className="flex gap-2 justify-end">
               <button type="button" className="px-3 py-2 rounded-lg biz-muted" onClick={() => setStart(null)}>{t('back')}</button>
               <button type="submit" disabled={!name.trim() || busy} className="biz-accent px-4 py-2 rounded-lg font-medium disabled:opacity-50 inline-flex items-center gap-2">
@@ -226,7 +227,7 @@ const Desk: React.FC<DeskProps> = (d) => {
       <header className="col-span-full flex items-center gap-2 px-3 py-2 border-b biz-line biz-panel flex-wrap">
         <OttoMark size={28} busy={d.working.length > 0} />
         <select
-          className="biz-input px-2 py-1 text-sm font-medium max-w-[12rem]"
+          className="biz-input px-2 py-1 text-ui font-medium max-w-[12rem]"
           value={biz.id}
           onChange={(e) => update((s) => ({ ...s, activeId: e.target.value }))}
           aria-label={t('business')}
@@ -235,13 +236,13 @@ const Desk: React.FC<DeskProps> = (d) => {
             <option key={b.id} value={b.id}>{b.name}</option>
           ))}
         </select>
-        <button type="button" onClick={d.onNew} className="inline-flex items-center gap-1 text-sm px-2 py-1 rounded-lg biz-muted" title={t('newBusiness')}>
+        <button type="button" onClick={d.onNew} className="inline-flex items-center gap-1 text-ui px-2 py-1 rounded-lg biz-muted" title={t('newBusiness')}>
           <Plus size={15} /> <span className="hidden sm:inline">{t('newBusiness')}</span>
         </button>
         <div className="flex-1 min-w-[8rem] max-w-md mx-auto relative">
           <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 biz-muted" aria-hidden="true" />
           <input
-            className="biz-input w-full pl-8 pr-2 py-1.5 text-sm"
+            className="biz-input w-full pl-8 pr-2 py-1.5 text-ui"
             placeholder={t('search')}
             aria-label={t('search')}
             value={query}
@@ -252,8 +253,8 @@ const Desk: React.FC<DeskProps> = (d) => {
             }}
           />
         </div>
-        {d.working.length > 0 && <span className="text-xs px-2 py-1 rounded-full biz-raised">{t('running', { n: d.working.length })}</span>}
-        <select className="biz-input px-2 py-1 text-sm" value={d.lang} onChange={(e) => update((s) => ({ ...s, lang: e.target.value as Lang }))} aria-label={t('language')}>
+        {d.working.length > 0 && <span className="text-meta px-2 py-1 rounded-full biz-raised">{t('running', { n: d.working.length })}</span>}
+        <select className="biz-input px-2 py-1 text-ui" value={d.lang} onChange={(e) => update((s) => ({ ...s, lang: e.target.value as Lang }))} aria-label={t('language')}>
           {LANGS.map((l) => (
             <option key={l.id} value={l.id}>{l.label}</option>
           ))}
@@ -277,7 +278,7 @@ const Desk: React.FC<DeskProps> = (d) => {
               <span className="biz-icon" style={{ background: a.color }}>
                 <a.icon size={28} aria-hidden="true" />
               </span>
-              <span className="text-xs text-center font-medium leading-tight">{t(a.label)}</span>
+              <span className="text-meta text-center font-medium leading-tight">{t(a.label)}</span>
             </button>
           ))}
         </div>
@@ -351,7 +352,7 @@ const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> = (d) =
   };
 
   return (
-    <div className="fixed inset-0 z-40 grid place-items-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="biz-task-title" onKeyDown={(e) => e.key === 'Escape' && d.onClose()}>
+    <div className="fixed inset-0 z-40 grid place-items-center bg-scrim p-4" role="dialog" aria-modal="true" aria-labelledby="biz-task-title" onKeyDown={(e) => e.key === 'Escape' && d.onClose()}>
       <div className="biz-panel border rounded-2xl w-full max-w-lg p-5 flex flex-col gap-3" style={{ color: 'var(--bz-text)' }}>
         <div className="flex items-center gap-2">
           <Bot size={18} aria-hidden="true" />
@@ -360,7 +361,7 @@ const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> = (d) =
         </div>
         {done ? (
           <>
-            <p className="text-sm">{t('handed', { bot: done.name })}</p>
+            <p className="text-ui">{t('handed', { bot: done.name })}</p>
             <div className="flex justify-end gap-2">
               <button type="button" className="biz-accent px-4 py-2 rounded-lg inline-flex items-center gap-2" onClick={() => (d.onOpenBot(done.id), d.onClose())}>
                 <ExternalLink size={14} /> {t('openChat')}
@@ -369,10 +370,10 @@ const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> = (d) =
           </>
         ) : (
           <>
-            <label htmlFor="biz-brief" className="text-sm biz-muted">{t('briefLabel')}</label>
+            <label htmlFor="biz-brief" className="text-ui biz-muted">{t('briefLabel')}</label>
             <textarea id="biz-brief" className="biz-input px-3 py-2 min-h-[100px]" value={text} onChange={(e) => setText(e.target.value)} autoFocus />
             {fn === 'site' && (
-              <label className="text-sm flex flex-col gap-1">
+              <label className="text-ui flex flex-col gap-1">
                 <span className="biz-muted">{t('styleLabel')}</span>
                 <select className="biz-input px-2 py-1.5" value={styleId ?? ''} onChange={(e) => setStyleId(e.target.value || null)}>
                   <option value="">{t('styleAuto')}: {auto.name}</option>
@@ -382,19 +383,19 @@ const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> = (d) =
                 </select>
               </label>
             )}
-            <p className="text-xs biz-muted">
+            <p className="text-meta biz-muted">
               {t('modelLabel')}: {pickLabel(model, d.engines)} · {t(TIER_WORD[spec.tier])}
             </p>
             {asked && !d.state.costOk && (
-              <div className="rounded-xl p-3 text-sm border" style={{ borderColor: 'var(--bz-warn)' }} role="alert">
+              <div className="rounded-xl p-3 text-ui border" style={{ borderColor: 'var(--bz-warn)' }} role="alert">
                 <div className="font-semibold" style={{ color: 'var(--bz-warn)' }}>{t('costTitle')}</div>
                 <p className="mt-1">{t('costBody', { n: others.length })}</p>
-                <label className="mt-2 flex items-center gap-2 text-xs biz-muted">
+                <label className="mt-2 flex items-center gap-2 text-meta biz-muted">
                   <input type="checkbox" checked={never} onChange={(e) => setNever(e.target.checked)} /> {t('costNever')}
                 </label>
               </div>
             )}
-            {err && <p className="text-sm" style={{ color: 'var(--bz-warn)' }}>{err}</p>}
+            {err && <p className="text-ui" style={{ color: 'var(--bz-warn)' }}>{err}</p>}
             <div className="flex justify-end gap-2">
               <button type="button" className="px-3 py-2 rounded-lg biz-muted" onClick={d.onClose}>{asked ? t('costCancel') : t('back')}</button>
               <button type="button" onClick={go} disabled={busy} className="biz-accent px-4 py-2 rounded-lg font-medium inline-flex items-center gap-2 disabled:opacity-50">
@@ -449,7 +450,7 @@ const OttoPanel: React.FC<DeskProps> = (d) => {
         <OttoMark size={36} busy={!!otto && d.working.includes(otto.id)} />
         <div className="min-w-0 flex-1">
           <div className="font-semibold truncate">{otto?.name ?? 'Otto'}</div>
-          <div className="text-xs biz-muted truncate">{otto ? `${pickLabel(otto.preferred_model, d.engines)} · ${t(TIER_WORD[OTTO_TIER])}` : t('ottoWaking')}</div>
+          <div className="text-meta biz-muted truncate">{otto ? `${pickLabel(otto.preferred_model, d.engines)} · ${t(TIER_WORD[OTTO_TIER])}` : t('ottoWaking')}</div>
         </div>
         {otto && (
           <button type="button" className="biz-muted p-1.5 rounded" title={t('fullChat')} aria-label={t('fullChat')} onClick={() => d.onOpenBot(otto.id)}>
@@ -457,7 +458,7 @@ const OttoPanel: React.FC<DeskProps> = (d) => {
           </button>
         )}
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2 text-sm" aria-live="polite">
+      <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2 text-ui" aria-live="polite">
         {msgs.map((m) => (
           <div key={m.id} className={`rounded-xl px-3 py-2 whitespace-pre-wrap break-words ${m.sender_role === 'user' ? 'biz-raised self-end max-w-[90%]' : 'border biz-line'}`}>
             {m.text.length > 600 ? `${m.text.slice(0, 600)}…` : m.text}
@@ -465,14 +466,14 @@ const OttoPanel: React.FC<DeskProps> = (d) => {
         ))}
       </div>
       <div className="p-3 border-t biz-line">
-        <div className="text-2xs font-semibold uppercase tracking-wider biz-muted mb-1">{t('team')}</div>
+        <div className="text-meta font-semibold biz-muted mb-1">{t('team')}</div>
         {team.length === 0 ? (
-          <p className="text-xs biz-muted">{t('noTeam')}</p>
+          <p className="text-meta biz-muted">{t('noTeam')}</p>
         ) : (
           <ul className="flex flex-col gap-1 max-h-32 overflow-y-auto">
             {team.map(({ fn, k }) => (
               <li key={fn}>
-                <button type="button" onClick={() => d.onOpenBot(k!.id)} className="w-full flex items-center gap-2 text-left text-xs px-2 py-1 rounded-lg">
+                <button type="button" onClick={() => d.onOpenBot(k!.id)} className="w-full flex items-center gap-2 text-left text-meta px-2 py-1 rounded-lg">
                   <span className="w-2 h-2 rounded-full" style={{ background: d.working.includes(k!.id) ? 'var(--bz-ok)' : 'var(--bz-line)' }} aria-hidden="true" />
                   <span className="font-medium truncate flex-1">{k!.name}</span>
                   <span className="biz-muted">{t(TIER_WORD[SPECS[fn].tier])}</span>
@@ -493,7 +494,7 @@ const OttoPanel: React.FC<DeskProps> = (d) => {
           <>
             <textarea
               ref={textareaRef}
-              className="biz-input flex-1 px-2 py-1.5 text-sm resize-none"
+              className="biz-input flex-1 px-2 py-1.5 text-ui resize-none"
               rows={2}
               value={value}
               placeholder={t('ottoPh')}
@@ -514,7 +515,7 @@ const OttoPanel: React.FC<DeskProps> = (d) => {
         ) : (
           <button
             type="button"
-            className="biz-accent w-full px-3 py-2 rounded-lg text-sm"
+            className="biz-accent w-full px-3 py-2 rounded-lg text-ui"
             onClick={async () => {
               const o = await ensureOtto(biz, d.kwants, d.engines, d.lang);
               d.onBotsAdded([o]);
@@ -554,13 +555,13 @@ const Widgets: React.FC<DeskProps> = (d) => {
         >
           <div className="flex items-center gap-1 px-2 py-1 border-b biz-line">
             <GripVertical size={13} className="biz-muted cursor-grab" aria-hidden="true" />
-            <select className="bg-transparent text-xs font-semibold flex-1 min-w-0" value={w} onChange={(e) => set(i, e.target.value as WidgetId)} aria-label={t('swap')}>
+            <select className="bg-transparent text-meta font-semibold flex-1 min-w-0" value={w} onChange={(e) => set(i, e.target.value as WidgetId)} aria-label={t('swap')}>
               {ALL_WIDGETS.map((x) => (
                 <option key={x} value={x}>{t(WIDGET_WORD[x])}</option>
               ))}
             </select>
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto p-2 text-xs">
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 text-meta">
             <Widget id={w} {...d} />
           </div>
         </div>
@@ -569,7 +570,7 @@ const Widgets: React.FC<DeskProps> = (d) => {
   );
 };
 
-const Sample: React.FC<{ t: T }> = ({ t }) => <span className="inline-block text-[10px] px-1.5 rounded-full biz-raised biz-muted mb-1">{t('sample')}</span>;
+const Sample: React.FC<{ t: T }> = ({ t }) => <span className="inline-block text-meta px-1.5 rounded-full biz-raised biz-muted mb-1">{t('sample')}</span>;
 
 const Bars: React.FC<{ values: number[] }> = ({ values }) => {
   const max = Math.max(...values, 1);

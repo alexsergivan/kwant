@@ -8,7 +8,8 @@ Sidebar entry "Business": a desk for starting and running a business with Otto, 
 - `skills.ts`: the specialist skills (website, ads, outreach, leads, pipeline, brand, social, research, idea). Plain strings, because the test bundler can't load `.md?raw`.
 - `styles.ts`: 27 website styles; `pickStyle` matches the brief, the person can override. Adapted from the MIT ui-ux-pro-max catalogue.
 - `i18n.ts`: it / en / de. Dictation passes `autoLang` so Whisper writes the language spoken, never translated.
-- `business.css` (imported in `main.tsx`): own light/dark tokens; theme is system / light / dark.
+- `business.css` (imported in `main.tsx`): kwant's tokens; the page's own theme switch (system / light / dark) sets `data-theme`, which picks look.css's light or dark set.
+- `art.ts`: the app tiles' colours. Art like `OttoMark.tsx` and `styles.ts`, so all three are palette files in `tests/lookBudget.test.mjs`.
 
 ## Rules that must stay
 - Spending, sending email or messages, publishing and accepting terms always wait for the person's approval.

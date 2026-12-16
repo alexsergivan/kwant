@@ -49,6 +49,9 @@ export const KEEP_HEX = new Set([
   'components/ideas/JarArt.tsx', // the idea-jar illustration
   'spaces.ts', // the space colours a person picks; stored as hex in their data
   'dev/fixtures.ts', // dev-mode sample data
+  'business/art.ts', // Business app tiles, one colour pair per tool
+  'business/OttoMark.tsx', // Otto, the Business lead bot's drawing
+  'business/styles.ts', // the website styles Otto's site bot builds from: content for the brief, not kwant's UI
   'styles/look.json',
   'appearance.ts',
 ]);

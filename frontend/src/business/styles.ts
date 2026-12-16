@@ -24,7 +24,7 @@ export const WEB_STYLES: WebStyle[] = [
     rules: ['Hard black borders and offset shadows on every card and button', 'Flat saturated colours, no blur and no gradients', 'Bold sans at 700-900; buttons move 2px on press'] },
   { id: 'glass', name: 'Glassmorphism', fits: ['fintech', 'crypto', 'saas', 'dashboard', 'tech', 'lifestyle', 'premium', 'ai'],
     avoid: ['accessib', 'barrierefrei', 'anzian', 'senior'],
-    tokens: '--glass:rgba(255,255,255,.15); --blur:15px; --edge:1px solid rgba(255,255,255,.2); vivid gradient background',
+    tokens: '--glass: white at 15% opacity; --blur:15px; --edge: 1px solid white at 20% opacity; vivid gradient background',
     rules: ['Panels of frosted glass over a vivid gradient or photo', 'Check text contrast on the busiest part of the background (4.5:1)', 'Use glass for 2-3 layers at most; content stays on solid cards'] },
   { id: 'clay', name: 'Claymorphism (cartoon)', fits: ['bambin', 'kids', 'kinder', 'scuola', 'school', 'schule', 'gioc', 'game', 'spiel', 'pet', 'animal', 'tier', 'cartoon', 'cartoon', 'fumett', 'educa'],
     avoid: ['banca', 'bank', 'legal', 'avvocat', 'anwalt', 'medic'],

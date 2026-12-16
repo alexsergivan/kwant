@@ -1,16 +1,12 @@
-/* Business screen: its own light and dark tokens, so it follows the chosen theme on its own. */
+/* Business screen: kwant's tokens under its own theme switch (light / dark / system). */
+/* kwant's own tokens: the data-theme on .biz picks look.css's light or dark set, so the page's own theme switch still works. */
 .biz {
-  --bz-bg: #120e26; --bz-panel: #1a1538; --bz-raised: #231d4b; --bz-line: rgb(255 255 255 / .08);
-  --bz-text: #ecebfa; --bz-muted: #a39dcc; --bz-accent: #8270f5; --bz-accent-ink: #fff; --bz-warn: #fcd34d; --bz-ok: #5eead4;
-  --bz-tile: rgb(255 255 255 / .04);
-  color-scheme: dark;
+  --bz-bg: var(--kw-canvas); --bz-panel: var(--kw-panel); --bz-raised: var(--kw-raised); --bz-line: var(--kw-hairline);
+  --bz-text: var(--kw-ink); --bz-muted: var(--kw-muted); --bz-accent: var(--kw-accent); --bz-accent-ink: var(--kw-on-accent);
+  --bz-warn: var(--kw-warn); --bz-ok: var(--kw-ok); --bz-tile: var(--kw-accent-soft);
 }
-.biz[data-theme='light'] {
-  --bz-bg: #f7f6ff; --bz-panel: #ffffff; --bz-raised: #ecebfa; --bz-line: rgb(29 24 64 / .1);
-  --bz-text: #1d1840; --bz-muted: #5a5383; --bz-accent: #6c58e0; --bz-accent-ink: #fff; --bz-warn: #a16207; --bz-ok: #0f766e;
-  --bz-tile: rgb(108 88 224 / .06);
-  color-scheme: light;
-}
+.biz[data-theme='light'] { color-scheme: light; }
+.biz[data-theme='dark'] { color-scheme: dark; }
 .biz { background: var(--bz-bg); color: var(--bz-text); }
 .biz-panel { background: var(--bz-panel); border-color: var(--bz-line); }
 .biz-raised { background: var(--bz-raised); }
@@ -28,7 +24,7 @@
 .biz-widgets { grid-column: 1; grid-row: 3; }
 .biz-app { background: var(--bz-tile); border: 1px solid var(--bz-line); transition: transform .15s ease, background .15s ease; }
 .biz-app:hover { transform: translateY(-2px); background: var(--bz-raised); }
-.biz-icon { width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; color: #fff; box-shadow: 0 6px 16px -8px rgb(0 0 0 / .5); }
+.biz-icon { width: 64px; height: 64px; border-radius: 18px; display: grid; place-items: center; color: white; box-shadow: 0 6px 16px -8px rgb(0 0 0 / .5); }
 .biz-otto-busy { animation: biz-bob 1.6s ease-in-out infinite; }
 @keyframes biz-bob { 50% { transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .biz-otto-busy { animation: none; } .biz-app { transition: none; } .biz-app:hover { transform: none; } }
