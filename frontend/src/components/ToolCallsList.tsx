@@ -13,7 +13,7 @@ export const COPIED_MS = 1500;
  *  refused) for COPIED_MS, said once to a screen reader. 44 px to tap on a phone, the label row keeps its height. */
 const CopyBlockButton: React.FC<{ text: string; label: string }> = ({ text, label }) => {
   const [copied, setCopied] = React.useState<'ok' | 'failed' | null>(null);
-  const timer = React.useRef<ReturnType<typeof setTimeout>>();
+  const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   React.useEffect(() => () => clearTimeout(timer.current), []);
   const onCopy = async () => {
     const ok = await copyText(text);
@@ -29,13 +29,16 @@ const CopyBlockButton: React.FC<{ text: string; label: string }> = ({ text, labe
         aria-label={label}
         title={label}
         data-copy-block=""
-        className="-my-3 -mr-2.5 sm:my-0 sm:-mr-1 inline-flex h-11 w-11 sm:h-6 sm:w-6 flex-shrink-0 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 transition-colors duration-[120ms] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
+        className="group/copy -my-3.5 -mr-2.5 sm:-my-1 sm:-mr-1 inline-flex h-11 w-11 sm:h-6 sm:w-6 flex-shrink-0 items-center justify-center text-zinc-500 focus-visible:outline-none cursor-pointer"
       >
-        {copied === 'ok' ? (
-          <Check size={12} className="text-ok" aria-hidden="true" />
-        ) : (
-          <Copy size={12} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />
-        )}
+        {/* Mira round 1: the ring and the hover fill sit on a 24 px square; the 44 px tap area stays invisible. */}
+        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md group-hover/copy:bg-zinc-800 group-hover/copy:text-zinc-100 group-focus-visible/copy:ring-2 group-focus-visible/copy:ring-sky-400 transition-colors duration-[120ms] motion-reduce:transition-none" data-copy-face="">
+          {copied === 'ok' ? (
+            <Check size={12} className="text-ok" aria-hidden="true" />
+          ) : (
+            <Copy size={12} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />
+          )}
+        </span>
       </button>
       <span className="sr-only" aria-live="polite">
         {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : ''}

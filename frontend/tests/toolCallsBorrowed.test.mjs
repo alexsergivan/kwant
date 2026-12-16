@@ -113,7 +113,12 @@ test('copy: Input and Result each have a labelled 44 px button; a click copies t
   for (const b of [inBtn, resBtn]) {
     assert.equal(b.type, 'button');
     assert.match(b.className, /\bh-11 w-11\b/, '44 px on a phone');
-    assert.match(b.className, /\bfocus-visible:ring-2\b/, 'a visible keyboard focus ring');
+    assert.match(b.className, /\bgroup\/copy\b/);
+    assert.doesNotMatch(b.className, /\b(hover:bg-|focus-visible:ring-2|rounded-md)/, 'nothing drawn on the 44 px box (Mira round 1)');
+    const face = b.querySelector('[data-copy-face]');
+    assert.match(face.className, /\bh-6 w-6\b/);
+    assert.match(face.className, /group-focus-visible\/copy:ring-2/, 'the keyboard ring sits on the 24 px face');
+    assert.match(face.className, /group-hover\/copy:bg-zinc-800/);
   }
   const live = (b) => b.nextElementSibling;
   assert.equal(live(resBtn).getAttribute('aria-live'), 'polite');
