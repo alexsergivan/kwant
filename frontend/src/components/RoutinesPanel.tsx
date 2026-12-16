@@ -16,7 +16,7 @@ import {
   ScheduleForm,
   WEEKDAYS,
   WORK_WEEK,
-  channelLabel,
+  placeLabel,
   continuityApi,
   defaultTimeZone,
   emptyScheduleForm,
@@ -33,6 +33,7 @@ import {
 } from '../continuity';
 import { asSchedule, scheduleWords } from '../botActions';
 import type { Channel, Kwant } from './Sidebar';
+import { pickableChannels } from '../channels';
 import { playSfx } from '../audio/chiptune';
 import { SuggestedRoutines } from './SuggestedRoutines';
 import { ModernAvatar } from './ModernAvatar';
@@ -197,7 +198,7 @@ export const RoutineForm: React.FC<{
         ? 'direct chat'
         : (() => {
             const c = channels.find((ch) => ch.id === f.channelId);
-            return c ? channelLabel(c.name) : 'a deleted channel';
+            return c ? placeLabel(c) : 'a deleted channel';
           })();
   const whoWords = fixedKwantId ? `Posts in ${placeWords}` : `${who?.name ?? 'No bot picked'} · posts in ${placeWords}`;
 
@@ -470,8 +471,8 @@ export const RoutineForm: React.FC<{
               <select id={id('channel')} value={f.channelId} onChange={(e) => setF({ ...f, channelId: e.target.value })} className={inputClass}>
                 {base?.thread_id && <option value={IN_THREAD}>The thread it was set up in</option>}
                 <option value="">Direct chat with the bot</option>
-                {channels.map((c) => (
-                  <option key={c.id} value={c.id}>{channelLabel(c.name)}</option>
+                {pickableChannels(channels, base?.channel_id).map((c) => (
+                  <option key={c.id} value={c.id}>{placeLabel(c)}</option>
                 ))}
               </select>
             </div>
@@ -904,7 +905,7 @@ export const RoutinesPanel: React.FC<{
     if (r.thread_id) return 'a thread';
     if (!r.channel_id) return 'direct chat';
     const c = channels.find((ch) => ch.id === r.channel_id);
-    return c ? channelLabel(c.name) : 'a deleted channel';
+    return c ? placeLabel(c) : 'a deleted channel';
   };
   const saved = () => {
     setEditing(null);

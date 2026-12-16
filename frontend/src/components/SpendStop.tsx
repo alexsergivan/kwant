@@ -353,7 +353,7 @@ export const SpendStopFields: React.FC<{
             className={field(!!uErr)}
           />
           <p id="spend-stop-usd-hint" className={`text-meta ${uErr ? 'text-bad' : 'text-zinc-500'}`}>
-            {uErr ?? 'Like 5 or 2.50. Counts only AIs that report a cost.'}
+            {uErr ?? 'Like 5 or 2.50. Counts AIs with a known price.'}
           </p>
         </div>
       </div>

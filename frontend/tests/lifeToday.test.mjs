@@ -129,6 +129,7 @@ test('Today renders the fixture (mockup 01): greeting, live strip, Ready, Coming
   assert.match(dl.className, /flex-wrap/);
   assert.equal(dl.querySelectorAll(':scope > .whitespace-nowrap').length, 2, 'date and ready line are separate break units');
   assert.match(dl.textContent, /Dec 14 \| 3 things are ready for you/);
+  assert.match(dl.querySelectorAll(':scope > .whitespace-nowrap')[1].textContent, /^\| 3 things/, 'the bar leads line 2 on a phone (QA O1)');
 
   // Copy rules: an estimate, never live traffic; nothing sends, pays or books by itself.
   assert.doesNotMatch(all, /traffic/i);
@@ -147,6 +148,7 @@ test('desktop: Done quietly is open in the right column; the Physio strip offers
   const links = [...strip.querySelectorAll('a')].map((a) => a.textContent.trim());
   assert.ok(links.includes('Google Maps') && links.includes('Apple Maps'));
   for (const a of strip.querySelectorAll('[data-find-parking] a')) assert.match(a.className, /min-h-\[44px\]/, 'Find parking links are 44 px targets (QA D3)');
+  for (const a of strip.querySelectorAll('[data-find-parking] a')) assert.doesNotMatch(a.className, /(^| )underline( |$)/, 'the Find parking pills read as buttons, not underlined links');
   assert.match(strip.querySelector('p').className, /overflow-wrap:anywhere/, 'a long title wraps (QA D2)');
   assert.equal(v.q('header [aria-label="Menu"]'), null, 'no phone menu on desktop');
   v.root.unmount();

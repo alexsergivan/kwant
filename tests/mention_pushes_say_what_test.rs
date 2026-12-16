@@ -15,10 +15,15 @@ use axum::{
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{spaces::SpaceId, Database},
+    db::{
+        models::{MessageExtra, NewMessage},
+        questions::{QuestionPlace, QuestionReason},
+        spaces::SpaceId,
+        Database,
+    },
     drivers::events::RuntimeEvent,
     router::LayaRouter,
-    server::{continuity, create_router, AppState},
+    server::{continuity, create_router, keep_going, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -29,7 +34,8 @@ use tower::ServiceExt;
 
 /// The lead hearing its results, then a teammate's hand-off, are checked first (their prompts quote
 /// the request). `HANDON` hands Researcher a task, `NOBODY` @mentions a name nobody has, and a
-/// "hi team" is greeted with a mention; anything else is a plain answer.
+/// "hi team" is greeted with a mention; a keep-going turn hands on only when the person's message it
+/// quotes says `LATERON`; anything else is a plain answer.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
@@ -38,6 +44,7 @@ for a; do last="$a"; done
 case "$last" in
   *"finished the task you delegated"*|*"tasks you delegated have ended"*) out="Here are three caterers for the party." ;;
   *"mentioned you"*) out="Three caterers under 30 euros a head." ;;
+  *"isn't marked done"*LATERON*) out="Next step.\n@Researcher, find three caterers in Ljubljana" ;;
   *HANDON*) out="On it.\n@Researcher, find three caterers in Ljubljana" ;;
   *NOBODY*) out="On it.\n@Nobody, find three caterers in Ljubljana" ;;
   *"hi team"*) out="Hi! @Researcher is here too" ;;
@@ -181,6 +188,58 @@ impl Env {
         notes.into_iter().last().unwrap()
     }
 
+    /// An open question of the lead's in `channel` that no turn waits on (its turn gave up waiting);
+    /// with `key`, its card message carries that mark, as the "Keep going?" card does. Its id.
+    async fn lead_asks(&self, channel: &str, question: &str, choices: [&str; 2], key: Option<&str>) -> String {
+        let place = QuestionPlace { kwant_id: self.kwant_id("Lead").await, channel_id: Some(channel.into()), direct_kwant_id: None, thread_id: None, turn_id: None };
+        let card = NewMessage {
+            channel_id: Some(channel.into()),
+            direct_kwant_id: None,
+            sender_role: "kwant".into(),
+            sender_id: "Lead".into(),
+            text: question.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        let (q, _) = self
+            .state
+            .db
+            .create_question_with_card(&place, question, &choices.map(String::from), QuestionReason::default(), |q| {
+                let mut meta = json!({"kind": "ask_user", "question_id": q.id});
+                if let Some(key) = key {
+                    meta[key] = json!(true);
+                }
+                Some((card, MessageExtra { thread_id: None, meta: Some(meta) }))
+            })
+            .await
+            .unwrap();
+        q.id
+    }
+
+    /// The person answers question `id`: it starts a new turn of the lead.
+    async fn answer(&self, id: &str, text: &str) {
+        let v = ok(&self.app, "POST", &format!("/api/questions/{id}/answer"), Some(json!({"text": text}))).await;
+        assert_eq!(v["resumed"], "new_turn", "{v}");
+    }
+
+    /// The next `turn_finished` push and how long after its turn's end it came.
+    async fn push_after_turn_end(&mut self) -> (Note, Duration) {
+        let mut ended = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Ok(event)) = tokio::time::timeout(Duration::from_millis(200), self.rx.recv()).await else { continue };
+            match event.unscoped().clone() {
+                RuntimeEvent::TurnEnded { .. } => ended = Some(tokio::time::Instant::now()),
+                RuntimeEvent::Notify { kind, title, body, .. } if kind == "turn_finished" => {
+                    return (Note { kind, title, body }, ended.expect("a push before its turn ended").elapsed());
+                }
+                _ => {}
+            }
+        }
+        panic!("no turn_finished notification");
+    }
+
     async fn hand_offs_from(&self, channel: &str) -> Vec<kwnt::db::threads::Delegation> {
         let lead = self.kwant_id("Lead").await;
         let all = self.state.db.list_delegations(Some(&lead), None, 20).await.unwrap();
@@ -230,4 +289,58 @@ async fn a_lead_reply_without_a_mention_says_replied() {
     let channel = env.team_channel("plain").await;
     env.say_in(&channel, "@Lead Plan the office party").await;
     assert_eq!(env.lead_push().await, note("turn_finished", "Lead replied", "Lead finished replying in #team-plain."));
+}
+
+/// The push of a lead that handed "Find three caterers in Ljubljana" to Researcher in #team-`team`.
+fn handed_note(team: &str) -> Note {
+    note("turn_finished", "Lead handed “Find three caterers in Ljubljana” to Researcher", &format!("Results come back to #team-{team}."))
+}
+
+/// mention-pushes-more-places: the lead goes on after the person answers its question (no turn
+/// waits on it any more) and hands on with an @mention: the push said "Lead replied".
+#[tokio::test]
+async fn a_mention_after_the_persons_answer_says_who_got_the_task() {
+    let mut env = setup().await;
+    let channel = env.team_channel("answer").await;
+    let q = env.lead_asks(&channel, "Which city is the party in? HANDON", ["Ljubljana", "Maribor"], None).await;
+    env.answer(&q, "Ljubljana").await;
+    assert_eq!(env.lead_push().await, handed_note("answer"));
+    let handed = env.hand_offs_from(&channel).await;
+    assert_eq!(handed.len(), 1, "one hand-off from the mention: {handed:?}");
+}
+
+/// mention-pushes-more-places: a keep-going turn (here the one "Keep going" on the card starts)
+/// that hands on with an @mention: the push said "Lead replied".
+#[tokio::test]
+async fn a_mention_in_a_keep_going_turn_says_who_got_the_task() {
+    let mut env = setup().await;
+    let channel = env.team_channel("going").await;
+    env.say_in(&channel, "@Lead Plan the office party LATERON").await;
+    assert_eq!(env.lead_push().await, note("turn_finished", "Lead replied", "Lead finished replying in #team-going."));
+    let q = env.lead_asks(&channel, "Lead stopped before the job was done. Keep going?", [keep_going::KEEP_GOING, keep_going::ENOUGH], Some(keep_going::CARD_KEY)).await;
+    env.answer(&q, keep_going::KEEP_GOING).await;
+    assert_eq!(env.lead_push().await, handed_note("going"));
+    let handed = env.hand_offs_from(&channel).await;
+    assert_eq!(handed.len(), 1, "one hand-off from the mention: {handed:?}");
+}
+
+/// Both kinds of turn without an @mention say replied, as before, and aren't held back (a held push
+/// waits up to 20 s).
+#[tokio::test]
+async fn an_answer_or_keep_going_turn_without_a_mention_says_replied_at_once() {
+    let mut env = setup().await;
+    let channel = env.team_channel("quick").await;
+    let replied = note("turn_finished", "Lead replied", "Lead finished replying in #team-quick.");
+    let q = env.lead_asks(&channel, "Which city is the party in?", ["Ljubljana", "Maribor"], None).await;
+    env.answer(&q, "Ljubljana").await;
+    let (push, after) = env.push_after_turn_end().await;
+    assert_eq!(push, replied);
+    assert!(after < Duration::from_secs(10), "the answer turn's push was held for {after:?}");
+
+    let q = env.lead_asks(&channel, "Lead stopped before the job was done. Keep going?", [keep_going::KEEP_GOING, keep_going::ENOUGH], Some(keep_going::CARD_KEY)).await;
+    env.answer(&q, keep_going::KEEP_GOING).await;
+    let (push, after) = env.push_after_turn_end().await;
+    assert_eq!(push, replied);
+    assert!(after < Duration::from_secs(10), "the keep-going turn's push was held for {after:?}");
+    assert!(env.hand_offs_from(&channel).await.is_empty(), "nothing was handed on");
 }

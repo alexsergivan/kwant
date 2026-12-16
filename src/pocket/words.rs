@@ -211,9 +211,12 @@ fn unleet(c: char) -> char {
     }
 }
 
-/// Zero-width and direction marks: invisible, so two names that look the same stay the same.
+/// Characters that draw as nothing, so two names that look the same stay the same: kwant's one
+/// list of them ([`crate::drivers::is_format_char`]: Cf such as zero-width and direction marks and
+/// the soft hyphen, variation selectors, the grapheme joiner, Hangul fillers, tags), plus the
+/// braille blank U+2800. Shared so the lists can't drift apart again.
 fn is_format(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{00ad}')
+    crate::drivers::is_format_char(c) || c == '\u{2800}'
 }
 
 #[cfg(test)]
@@ -277,6 +280,47 @@ mod tests {
         assert_ne!(name_key("Ana"), name_key("Anna"));
         assert_ne!(name_key("Mia Rose"), name_key("MiaRose"));
         assert_eq!(name_key("\u{200B} \u{FEFF}"), "", "only invisibles is no name");
+    }
+
+    /// Rigel's list (pa12 apart-name-fold qa): characters that draw as nothing but the old list kept.
+    const MORE_INVISIBLES: &[char] = &[
+        '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{061C}', '\u{180E}', '\u{034F}', '\u{FE00}', '\u{FE0F}', '\u{3164}', '\u{FFA0}',
+        '\u{115F}', '\u{1160}', '\u{2800}', '\u{E0000}', '\u{E0001}', '\u{E0041}', '\u{E007F}',
+    ];
+
+    #[test]
+    fn more_invisible_characters_make_no_second_ana() {
+        // name-key-more-invisibles test 1: appended, inserted and leading, each is still "ana"
+        for c in MORE_INVISIBLES {
+            for same in [format!("Ana{c}"), format!("A{c}na"), format!("{c}Ana"), format!("An{c}{c}a")] {
+                assert_eq!(name_key(&same), name_key("Ana"), "{same:?}");
+                assert_eq!(clean_name(&same).unwrap(), ("Ana".to_string(), "ana".to_string()), "{same:?}");
+            }
+        }
+        let all: String = MORE_INVISIBLES.iter().collect();
+        assert_eq!(name_key(&format!("A{all}na")), "ana");
+    }
+
+    #[test]
+    fn a_name_of_only_fillers_or_braille_blanks_is_empty() {
+        // name-key-more-invisibles test 2: refused like "" and "   " are
+        for blank in ["\u{3164}", "\u{2800}", "\u{FFA0}", "\u{115F}\u{1160}", "\u{2800}\u{2800}\u{2800}", " \u{3164} \u{2800} ", "\u{2066}\u{3164}\u{2069}"] {
+            assert_eq!(clean_name(blank), Err(NameError::Empty), "{blank:?}");
+            assert_eq!(name_key(blank), "", "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn more_invisibles_still_tell_names_apart() {
+        // name-key-more-invisibles test 3: real letters and accents still differ, an emoji still joins
+        assert_ne!(name_key("Ana"), name_key("Anna"));
+        assert_ne!(name_key("Ana\u{2800}"), name_key("Anna"));
+        assert_ne!(name_key("José"), name_key("Jose"));
+        assert_ne!(name_key("Jos\u{E9}\u{3164}"), name_key("Jose"));
+        let (shown, key) = clean_name("Ana \u{2764}\u{FE0F}").unwrap();
+        assert!(!shown.is_empty() && shown.starts_with("Ana "), "{shown:?}");
+        assert_ne!(key, name_key("Ana"), "the heart still tells this name apart");
+        assert_eq!(key, name_key(&shown));
     }
 
     #[test]

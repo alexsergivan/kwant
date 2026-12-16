@@ -280,6 +280,7 @@ fn counts_of(rows: &BTreeMap<String, Vec<RowMap>>, walk: &FileWalk) -> Counts {
         channels: n("channels"),
         files: walk.entries.len() as i64,
         file_bytes: walk.bytes as i64,
+        life_moments: n("life_moments"),
     }
 }
 
@@ -591,8 +592,27 @@ enum ReadError {
 /// The sealed keys part of an archive (away P1c): absent, a box, or something that isn't one.
 type SealedPart = Option<Result<move_seal::Envelope, ()>>;
 
-/// An archive as read: header, rows by table, sealed keys part.
-type ReadArchive = (Header, BTreeMap<String, Vec<RowMap>>, SealedPart);
+/// An archive as read: header, rows by table, sealed keys part, and the row tables this kwant
+/// doesn't know (from a newer kwant), which stay unread and are named in the import report.
+type ReadArchive = (Header, BTreeMap<String, Vec<RowMap>>, SealedPart, Vec<String>);
+
+/// At most this many unknown tables are named in an import report.
+const MAX_UNKNOWN_TABLES: usize = 64;
+
+/// The row tables an archive carries that this kwant doesn't move: `rows/<name>.jsonl` entries
+/// whose name is a plain table name (lowercase, digits, `_`; never echoed otherwise), sorted.
+fn unknown_tables<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = names
+        .filter_map(|n| n.strip_prefix("rows/")?.strip_suffix(".jsonl"))
+        .filter(|t| !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+        .filter(|t| !MOVED_TABLES.contains(t))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out.truncate(MAX_UNKNOWN_TABLES);
+    out
+}
 
 /// What an archive holds, read from the saved upload: its header, rows and sealed keys part.
 /// Files come later, once the new ids are known.
@@ -656,7 +676,9 @@ fn read_archive(path: &FsPath) -> Result<ReadArchive, ReadError> {
         }
         serde_json::from_slice::<move_seal::Envelope>(&buf).map_err(|_| ())
     });
-    Ok((header, rows, sealed))
+    let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).collect();
+    let unknown = unknown_tables(names.iter().map(String::as_str));
+    Ok((header, rows, sealed, unknown))
 }
 
 /// Where a zip's `files/…` entry goes in the new space's folder, under the new bot ids.
@@ -814,7 +836,7 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
         return r;
     }
     let read_path = upload.clone();
-    let (header, mut rows, sealed) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
+    let (header, mut rows, sealed, unknown) = match tokio::task::spawn_blocking(move || read_archive(&read_path)).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return read_error(e),
         Err(e) => return internal(e),
@@ -896,7 +918,7 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
     };
     tracing::info!(space = %plan.space.as_str(), from = %header.source.space_id, keys = keys.opened_count(), "space moved in");
     let keys = keys.answer(&header.left_behind.keys);
-    (StatusCode::CREATED, Json(json!({ "space_id": plan.space.as_str(), "name": name, "counts": counts, "keys": keys }))).into_response()
+    (StatusCode::CREATED, Json(json!({ "space_id": plan.space.as_str(), "name": name, "counts": counts, "keys": keys, "unknown_tables": unknown }))).into_response()
 }
 
 /// The keys part of a move as the import found it (away P1c).
@@ -1241,5 +1263,13 @@ mod tests {
         assert!(file_target(s, "files/docs/../../etc/passwd", &plan).is_err());
         assert!(file_target(s, "files/bot-workspaces/stranger/x", &plan).is_err());
         assert!(file_target(s, "files/elsewhere/x", &plan).is_err());
+    }
+
+    #[test]
+    fn unknown_row_tables_are_named_plainly() {
+        let names = ["move.json", "rows/kwants.jsonl", "rows/life_moments.jsonl", "rows/life_wishes.jsonl", "rows/a_b.jsonl", "rows/Evil<b>.jsonl", "rows/.jsonl", "files/rows/x.jsonl", "rows/life_wishes.jsonl"];
+        assert_eq!(unknown_tables(names.into_iter()), vec!["a_b".to_string(), "life_wishes".to_string()]);
+        let many: Vec<String> = (0..200).map(|i| format!("rows/t{i}.jsonl")).collect();
+        assert_eq!(unknown_tables(many.iter().map(String::as_str)).len(), MAX_UNKNOWN_TABLES);
     }
 }

@@ -1,6 +1,7 @@
 // Spaces: separate sets of bots, teams, channels and accounts. The open space rides on every
 // `/api` call as `?space=` (added by the fetch wrapper in auth.ts) and on the event stream.
 
+import { liveChannels } from './channels';
 import { parseView, viewSegment, type SpaceView } from './nav';
 import { ROUTER_NAME, pickedLine, serverReason } from './routeReason';
 import { NeedsBitwardenError } from './approvalMode';
@@ -289,7 +290,7 @@ export function pickSpace(spaces: Space[], fromUrl: string | null, remembered: s
  * still exists, else #general, else the first channel, else the first bot. A bot target never
  * falls through to #general just because #general exists.
  */
-export function pickInitialChat<B extends { id: string }, C extends { id: string }>(
+export function pickInitialChat<B extends { id: string }, C extends { id: string; archived_at?: string | null }>(
   target: { channelId?: string | null; botId?: string | null } | null | undefined,
   bots: B[],
   channels: C[],
@@ -299,7 +300,7 @@ export function pickInitialChat<B extends { id: string }, C extends { id: string
   if (channel) return { kind: 'channel', channel };
   const bot = target?.botId ? bots.find((b) => b.id === target.botId) : undefined;
   if (bot) return { kind: 'bot', bot };
-  const fallback = channels.find((c) => c.id === generalId) ?? channels[0];
+  const fallback = channels.find((c) => c.id === generalId) ?? liveChannels(channels)[0];
   if (fallback) return { kind: 'channel', channel: fallback };
   return bots[0] ? { kind: 'bot', bot: bots[0] } : null;
 }

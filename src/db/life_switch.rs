@@ -1,0 +1,223 @@
+//! kwant Life's per-space switch and settings (spec autonomy/kwant-life/spec.md §9): the
+//! `life_spaces` row (made by [`super::life`]), the in-memory [`Database::any_life_on`] flag, and
+//! forgetting a space's Life data.
+//!
+//! Off is the default: a space without a row reads as [`LifeSettings::default`].
+
+use super::spaces::SpaceId;
+use super::{Database, DbError};
+use chrono::{DateTime, Utc};
+use crate::life::moments::MomentKind;
+use serde::Serialize;
+use sqlx::FromRow;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether any space has Life on, so the life loop (S10) returns at once on a box without it.
+/// Shared by every clone of the [`Database`], like `dev_mode::DevOn`.
+#[derive(Debug, Default)]
+pub struct LifeOn {
+    on: AtomicBool,
+    writes: tokio::sync::Mutex<()>,
+}
+
+/// One space's Life switch and settings, as `GET /api/spaces/:id/life` returns them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, FromRow)]
+pub struct LifeSettings {
+    #[sqlx(rename = "on_")]
+    pub on: bool,
+    /// Non-critical pushes per local day, 0 to 10 (§6.1).
+    pub quiet_max: i64,
+    /// Quiet hours, "HH:MM" in the person's zone.
+    pub quiet_from: String,
+    pub quiet_to: String,
+    /// Public map and weather lookups (§7).
+    pub geo_on: bool,
+    /// The bot that owns `bot.task` steps; `None` is the space's lead.
+    pub prep_bot: Option<String>,
+    /// `None` while the space has never saved its Life settings.
+    pub updated_at: Option<DateTime<Utc>>,
+    /// The person's birthday as "MM-DD" (no year is kept), for `birthday_mine` (§2, §13.3).
+    pub my_birthday: Option<String>,
+    /// What kwant prepares: every [`MomentKind`] by name, false once it is "never" (a
+    /// `life_kind_prefs.never` row, which a card's "Never prepare …" sets too).
+    #[sqlx(skip)]
+    pub kinds: BTreeMap<String, bool>,
+}
+
+impl Default for LifeSettings {
+    fn default() -> Self {
+        Self {
+            on: false,
+            quiet_max: DEFAULT_QUIET_MAX,
+            quiet_from: "22:00".into(),
+            quiet_to: "07:00".into(),
+            geo_on: true,
+            prep_bot: None,
+            updated_at: None,
+            my_birthday: None,
+            kinds: all_kinds_on(),
+        }
+    }
+}
+
+fn all_kinds_on() -> BTreeMap<String, bool> {
+    MomentKind::ALL.iter().map(|k| (k.as_str().to_string(), true)).collect()
+}
+
+pub const DEFAULT_QUIET_MAX: i64 = 3;
+pub const QUIET_MAX_LIMIT: i64 = 10;
+
+/// What "Forget my Life data" removed, per table. `secrets` is filled in by the caller, which
+/// owns the vault.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Forgot {
+    pub sources: u64,
+    pub signals: u64,
+    pub moments: u64,
+    pub facts: u64,
+    pub steps: u64,
+    pub receipts: u64,
+    pub kind_prefs: u64,
+    pub nudges: u64,
+    pub secrets: u64,
+}
+
+const SETTINGS_COLS: &str = "on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at, my_birthday";
+
+impl Database {
+    /// `life_spaces.my_birthday` (S2), added to S1's table; add-only, older binaries ignore it.
+    pub(super) async fn migrate_life_switch(&self) -> Result<(), DbError> {
+        let has: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_info('life_spaces') WHERE name = 'my_birthday')")
+            .fetch_one(&self.pool)
+            .await?;
+        if !has {
+            sqlx::query("ALTER TABLE life_spaces ADD COLUMN my_birthday TEXT").execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    /// False only when no space has Life on.
+    pub fn any_life_on(&self) -> bool {
+        self.life_on.on.load(Ordering::SeqCst)
+    }
+
+    pub(super) async fn refresh_life_on(&self) {
+        let on = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM life_spaces WHERE on_ = 1)").fetch_one(&self.pool).await;
+        // An unreadable table reads as on, so the loop looks rather than skips (as Dev mode)
+        self.life_on.on.store(on.unwrap_or(true), Ordering::SeqCst);
+    }
+
+    /// The space's Life settings, or the defaults (off) when it never saved any.
+    pub async fn life_settings(&self, space: &SpaceId) -> Result<LifeSettings, DbError> {
+        let row = sqlx::query_as::<_, LifeSettings>(&format!("SELECT {SETTINGS_COLS} FROM life_spaces WHERE space_id = ?"))
+            .bind(space.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        let mut s = row.unwrap_or_default();
+        s.kinds = all_kinds_on();
+        let never: Vec<String> = sqlx::query_scalar("SELECT kind FROM life_kind_prefs WHERE space_id = ? AND never = 1")
+            .bind(space.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        for kind in never {
+            if let Some(on) = s.kinds.get_mut(&kind) {
+                *on = false;
+            }
+        }
+        Ok(s)
+    }
+
+    /// Saves the person's checked settings (the route checks them) and returns the saved row.
+    /// `kinds` are only the kinds the person changed: each one writes its `never` flag, so a
+    /// space keeps no `life_kind_prefs` row for a kind nobody touched.
+    pub async fn set_life_settings(&self, space: &SpaceId, s: &LifeSettings, kinds: &[(MomentKind, bool)]) -> Result<LifeSettings, DbError> {
+        let _writes = self.life_on.writes.lock().await;
+        if s.on {
+            // Before the row, so the loop never misses a space that was just turned on
+            self.life_on.on.store(true, Ordering::SeqCst);
+        }
+        let done = self.write_life_settings(space, s, kinds).await;
+        self.refresh_life_on().await;
+        done?;
+        self.life_settings(space).await
+    }
+
+    async fn write_life_settings(&self, space: &SpaceId, s: &LifeSettings, kinds: &[(MomentKind, bool)]) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO life_spaces (id, space_id, on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at, my_birthday) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(space_id) DO UPDATE SET on_ = excluded.on_, quiet_max = excluded.quiet_max, \
+               quiet_from = excluded.quiet_from, quiet_to = excluded.quiet_to, geo_on = excluded.geo_on, \
+               prep_bot = excluded.prep_bot, updated_at = excluded.updated_at, my_birthday = excluded.my_birthday",
+        )
+        .bind(format!("lfs_{}", uuid::Uuid::new_v4().simple()))
+        .bind(space.as_str())
+        .bind(s.on)
+        .bind(s.quiet_max)
+        .bind(&s.quiet_from)
+        .bind(&s.quiet_to)
+        .bind(s.geo_on)
+        .bind(&s.prep_bot)
+        .bind(Utc::now())
+        .bind(&s.my_birthday)
+        .execute(&mut *tx)
+        .await?;
+        for (kind, on) in kinds {
+            sqlx::query(
+                "INSERT INTO life_kind_prefs (id, space_id, kind, never) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT(space_id, kind) DO UPDATE SET never = excluded.never",
+            )
+            .bind(format!("lpref_{}", uuid::Uuid::new_v4().simple()))
+            .bind(space.as_str())
+            .bind(kind.as_str())
+            .bind(!on)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The ids of the space's Life sources: their secrets are in the vault under these names.
+    pub async fn life_source_ids(&self, space: &SpaceId) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar("SELECT id FROM life_sources WHERE space_id = ? ORDER BY id").bind(space.as_str()).fetch_all(&self.pool).await?)
+    }
+
+    /// "Forget my Life data" (§9): every `life_*` row of the space in one transaction, the
+    /// switch's row too, so Life is off afterwards. Other spaces and `life_geo_cache` (no space,
+    /// rebuilt on demand) are left alone. The caller removes the sources' vault secrets first.
+    pub async fn life_forget(&self, space: &SpaceId) -> Result<Forgot, DbError> {
+        let _writes = self.life_on.writes.lock().await;
+        let mut tx = self.pool.begin().await?;
+        let mut forgot = Forgot::default();
+        // Children before parents, as `life_prune` does; the switch's own row last
+        for (table, count) in [
+            // S5's read log has no count of its own in the answer; it goes with the rest
+            ("life_reads", None),
+            // S4's already-read mail markers, likewise
+            ("life_mail_seen", None),
+            ("life_nudges", Some(&mut forgot.nudges)),
+            ("life_watch", None),
+            ("life_reminders", None),
+            ("life_step_retries", None),
+            ("life_receipts", Some(&mut forgot.receipts)),
+            ("life_steps", Some(&mut forgot.steps)),
+            ("life_facts", Some(&mut forgot.facts)),
+            ("life_signals", Some(&mut forgot.signals)),
+            ("life_moments", Some(&mut forgot.moments)),
+            ("life_sources", Some(&mut forgot.sources)),
+            ("life_kind_prefs", Some(&mut forgot.kind_prefs)),
+            ("life_spaces", None),
+        ] {
+            let n = sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ?")).bind(space.as_str()).execute(&mut *tx).await?.rows_affected();
+            if let Some(count) = count {
+                *count = n;
+            }
+        }
+        tx.commit().await?;
+        self.refresh_life_on().await;
+        Ok(forgot)
+    }
+}

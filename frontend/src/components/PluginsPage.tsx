@@ -316,6 +316,8 @@ export interface PluginsPageProps {
   spaceName: string;
   spaceMode?: string;
   kwants: Kwant[];
+  /** The bot list didn't load: the Connect sheet says so instead of "no bots yet" (#2238). */
+  kwantsFailed?: boolean;
   /** A phone's way back to More. */
   onBack?: () => void;
   onManageTools?: () => void;
@@ -1048,6 +1050,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
           app={sheet.app}
           composio={composio}
           kwants={p.kwants}
+          kwantsFailed={p.kwantsFailed}
           spaceName={p.spaceName}
           spaceMode={p.spaceMode}
           api={p.connectApi}
