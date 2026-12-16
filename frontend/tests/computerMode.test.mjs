@@ -153,8 +153,23 @@ test('control: an unavailable default mode is never drawn as checked, and VM nam
   assert.doesNotMatch(html, /aria-checked="true"/, 'no card claims to be in use when the default mode cannot run');
   assert.match(html, /aria-checked="false"[^>]*>.*VM/);
   assert.match(html, /VM needs Docker on this computer\. Install it, or use Local\./);
-  assert.match(html, /<code[^>]*>curl -fsSL https:\/\/get\.docker\.com \| sudo sh &amp;&amp; sudo usermod -aG docker \$USER<\/code>/);
+  assert.match(html, /<pre[^>]*aria-label="Docker install command"[^>]*>curl -fsSL https:\/\/get\.docker\.com \| sudo sh &amp;&amp; sudo usermod -aG docker \$USER<\/pre>/);
   assert.doesNotMatch(html, /Unavailable: Docker is not installed or not running/, 'the short line replaces the raw prose, not text-warn');
+});
+
+test('control: the Docker command sits outside the disabled button, where it can be selected and copied', () => {
+  const html = render(m.ComputerModeControl, ready(settings('vm', true, false, { vm: LINUX_DOCKER_REASON })));
+  const firstButtonEnd = html.indexOf('</button>');
+  const secondButtonEnd = html.indexOf('</button>', firstButtonEnd + 1);
+  const preStart = html.indexOf('<pre');
+  assert.ok(secondButtonEnd > 0 && preStart > secondButtonEnd, 'the copyable command renders after the VM button closes, not nested inside the disabled button');
+  assert.match(html, /Copy<\/button>/, 'a Copy button sits next to the command');
+});
+
+test('control: VM default without Docker still lets a keyboard user reach Local', () => {
+  const html = render(m.ComputerModeControl, ready(settings('vm', true, false, { vm: LINUX_DOCKER_REASON })));
+  assert.match(html, /tabindex="0"[^>]*>.*Local computer/, 'Local becomes reachable when the saved VM default cannot run');
+  assert.match(html, /aria-disabled="true"[^>]*tabindex="-1"[^>]*disabled=""/, 'the unavailable VM card stays out of tab order');
 });
 
 test('control: the cards top-align so one growing taller does not stretch the other', () => {

@@ -24,6 +24,7 @@ import {
   VM_NEEDS_DOCKER_LINE,
 } from '../computerMode';
 import { pollInterval } from '../claudeVm';
+import { CodeBox } from './CodingAgents';
 
 export interface ComputerModeApi {
   state: SwitchState;
@@ -168,6 +169,9 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
   const settings = state.settings;
   if (!settings) return null;
   const selected = shownMode(state);
+  // Whether the saved mode can actually run; when it can't, a keyboard user still needs a
+  // reachable radio to get to the available mode (#1799).
+  const selectedRuns = !!selected && !unavailableReason(settings, selected);
 
   const onKeyDown = (e: React.KeyboardEvent, mode: ComputerMode) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
@@ -189,55 +193,49 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
           const checked = selected === id && !reason;
           const saving = state.pending === id;
           const dockerHint = id === 'vm' && reason && needsDocker(reason) ? reason : null;
+          const dockerCommand = dockerHint ? dockerInstallCommand(dockerHint) : null;
           return (
-            <button
-              key={id}
-              ref={(el) => (refs.current[id] = el)}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              aria-disabled={!!reason || undefined}
-              aria-describedby={`computer-mode-${id}-hint`}
-              tabIndex={checked || (!selected && id === 'local') ? 0 : -1}
-              // Not disabled while saving, so keyboard focus stays put; select() ignores it.
-              disabled={!!reason}
-              aria-busy={saving || undefined}
-              onClick={() => select(id)}
-              onKeyDown={(e) => onKeyDown(e, id)}
-              className={`text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-                checked
-                  ? 'border-sky-500/60 bg-sky-500/10'
-                  : reason
-                    ? 'border-zinc-800 bg-zinc-950/40 cursor-not-allowed'
-                    : 'border-zinc-800 bg-zinc-950/60 hover:border-sky-500/40'
-              } ${state.pending && !saving ? 'opacity-60' : ''}`}
-            >
-              <span className={`flex items-center gap-2 text-meta font-medium ${reason ? 'text-zinc-500' : 'text-zinc-100'}`}>
-                {saving ? <Loader2 size={14} className="animate-spin text-sky-400" aria-hidden="true" /> : <Icon size={14} className={checked ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />}
-                {label}
-                {saving && <span className="sr-only">(switching)</span>}
-              </span>
-              <span id={`computer-mode-${id}-hint`} className="block mt-1 text-meta leading-snug">
-                <span className={reason ? 'text-zinc-500' : 'text-zinc-500'}>{hint}</span>
-                {note && (
-                  <>
-                    {' '}
-                    <span className={`block mt-1 ${reason ? 'text-zinc-500' : 'text-zinc-400'}`}>{note}</span>
-                  </>
-                )}
-                {reason && !dockerHint && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
-                {dockerHint && (
-                  <>
-                    <span className="block mt-1 text-zinc-400">{VM_NEEDS_DOCKER_LINE}</span>
-                    {dockerInstallCommand(dockerHint) && (
-                      <code className="mt-1.5 block overflow-x-auto whitespace-pre rounded-md border border-zinc-800 bg-zinc-950/70 px-2 py-1 font-mono text-meta text-zinc-300 select-text">
-                        {dockerInstallCommand(dockerHint)}
-                      </code>
-                    )}
-                  </>
-                )}
-              </span>
-            </button>
+            <div key={id} className="space-y-1.5">
+              <button
+                ref={(el) => (refs.current[id] = el)}
+                type="button"
+                role="radio"
+                aria-checked={checked}
+                aria-disabled={!!reason || undefined}
+                aria-describedby={`computer-mode-${id}-hint`}
+                tabIndex={checked || (!selectedRuns && !reason) ? 0 : -1}
+                // Not disabled while saving, so keyboard focus stays put; select() ignores it.
+                disabled={!!reason}
+                aria-busy={saving || undefined}
+                onClick={() => select(id)}
+                onKeyDown={(e) => onKeyDown(e, id)}
+                className={`text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                  checked
+                    ? 'border-sky-500/60 bg-sky-500/10'
+                    : reason
+                      ? 'border-zinc-800 bg-zinc-950/40 cursor-not-allowed'
+                      : 'border-zinc-800 bg-zinc-950/60 hover:border-sky-500/40'
+                } ${state.pending && !saving ? 'opacity-60' : ''}`}
+              >
+                <span className={`flex items-center gap-2 text-meta font-medium ${reason ? 'text-zinc-500' : 'text-zinc-100'}`}>
+                  {saving ? <Loader2 size={14} className="animate-spin text-sky-400" aria-hidden="true" /> : <Icon size={14} className={checked ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" />}
+                  {label}
+                  {saving && <span className="sr-only">(switching)</span>}
+                </span>
+                <span id={`computer-mode-${id}-hint`} className="block mt-1 text-meta leading-snug">
+                  <span className={reason ? 'text-zinc-500' : 'text-zinc-500'}>{hint}</span>
+                  {note && (
+                    <>
+                      {' '}
+                      <span className={`block mt-1 ${reason ? 'text-zinc-500' : 'text-zinc-400'}`}>{note}</span>
+                    </>
+                  )}
+                  {reason && !dockerHint && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
+                  {dockerHint && <span className="block mt-1 text-zinc-400">{VM_NEEDS_DOCKER_LINE}</span>}
+                </span>
+              </button>
+              {dockerCommand && <CodeBox text={dockerCommand} label="Docker install command" />}
+            </div>
           );
         })}
       </div>
