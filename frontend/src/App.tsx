@@ -252,7 +252,7 @@ import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
-import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
+import { GuideHelpButton, GuideLayer, PipPerch, PipRailHome, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
 import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden, withoutGuide } from './guide';
 import { latestWhatsNew } from './whatsNewContent';
@@ -723,7 +723,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   useEffect(() => {
     void loadPocketSettings();
   }, [space.id]);
-  // kg5 Pip's home: this space's guide (GET /api/guide). No guide, or removed: no nook, perch, "?" or panel.
+  // kg5 Pip's home: this space's guide (GET /api/guide). No guide, or removed: no rail "?", perch, "?" or panel.
   const [guide, setGuide] = useState<GuideInfo>(NO_GUIDE);
   const botIdsKey = kwants.map((k) => k.id).join(',');
   useEffect(() => {
@@ -5365,9 +5365,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     heldNotes[h.messageId] = node;
   }
 
-  // The nook (desktop sidebar) or the perch (phone tab bar); the peek waits while a chat runs or a dialog is open.
-  const pipHome = (where: 'nook' | 'perch') => {
-    const Home = where === 'nook' ? PipNook : PipPerch;
+  // The perch (phone tab bar), or on a computer what the rail "?" needs for its peek and mark (Pip is the rail "?"
+  // there, #2282); the peek waits while a chat runs or a dialog is open.
+  const pipHome = (where: 'rail' | 'perch') => {
+    const Home = where === 'rail' ? PipRailHome : PipPerch;
     const busy = turnsIn(turns, openCtx).length > 0 || otherDialogOpen() || guidePanelOpen() || !!spaceSettingsTab;
     return (
       <Home
@@ -5404,7 +5405,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       phone={isPhone}
       guideId={guide.id}
       pipPad={pipPad}
-      nook={!isPhone && section === 'all' ? pipHome('nook') : undefined}
       onOpenAccounts={openSettings}
       onSignInClaude={openClaudeSignIn}
       enginesRefreshKey={settingsClosedCount}
@@ -6041,7 +6041,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onChangeDecision={handleChangeDecision}
           helpButton={isPhone ? <GuideHelpButton guide={guide} phone /> : undefined}
           monitor={monitorPill}
-          guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
+          guideLiveLine={isPhone ? (pipPad ? 'I sit on the tab bar, above Space.' : null) : guide.id ? 'I’m the “?” in the rail.' : null}
           guideId={guide.id}
           {...readOnlyProps}
         />
@@ -6635,6 +6635,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       </p>
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
       <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
+      {!isPhone && pipHome('rail')}
       <GuideLayer guide={guide} phone={isPhone} screen={guideScreen} version={whatsNewLatest?.version ?? null} onOpenChat={openPipChat} onRemove={removePip} />
       <ShowMeLayer phone={isPhone} navigate={showMeNavigate} guideId={guide.id} guideName={guide.name} />
     </div>

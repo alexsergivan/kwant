@@ -1,5 +1,6 @@
 // kg5 Pip's home (autonomy/pip-home/brief.md, design autonomy/kwant-guide A.1–A.3, A.5, A.10): the guide lookup, the 5
-// states, the once-per-version peek, Hide and Stop peeking, the nook and its menu, the panel, and Show me.
+// states, the once-per-version peek, Hide (phone) and Stop peeking, the rail "?" (Pip on a computer, #2282) and Pip's
+// menu, the panel, and Show me.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -19,7 +20,8 @@ const m = await loadBundled(`
   export { createRoot } from 'react-dom/client';
   export { flushSync } from 'react-dom';
   export * from './src/guide';
-  export { PipNook, GuideLayer, GuideHelpButton, RailGuideHelp, openGuidePanel, closeGuidePanel } from './src/components/PipHome';
+  export { GuideLayer, GuideHelpButton, RailGuideHelp, PipRailHome, openGuidePanel, closeGuidePanel } from './src/components/PipHome';
+  export * as PipHomeModule from './src/components/PipHome';
   export { ShowMeLayer } from './src/components/ShowMe';
 `);
 const h = m.React.createElement;
@@ -114,51 +116,155 @@ const mount = () => {
   return { host, root, done: () => (root.unmount(), host.remove()) };
 };
 const guide = { id: 'pip1', name: 'Pip', removed: false };
-const nookProps = { guide, latest: '0.10.3', latestLine: null, busy: false, emptyScreen: null, onWhatsNew() {}, onOpenChat() {} };
+const homeProps = { guide, latest: '0.10.3', latestLine: null, busy: false, emptyScreen: null, onWhatsNew() {}, onOpenChat() {} };
 
 g.fetch = g.window.fetch = async () => ({ ok: true, json: async () => [] });
 
-test('nook: named with its state, opens the panel docked, and its menu hides Pip on this device', async () => {
+// On a computer (every band query matches); the phone is the default here (none match).
+const desktopBand = () => {
+  const was = g.window.matchMedia;
+  g.window.matchMedia = (q) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} });
+  return () => (g.window.matchMedia = was);
+};
+const desk = (extra = {}) => h('div', null, h(m.RailGuideHelp), h(m.PipRailHome, { ...homeProps, ...extra }), h(m.GuideLayer, { guide, phone: false, screen: { id: 'chat/bot', path: ['Ada'] }, version: '0.10.3', onOpenChat() {}, onRemove: async () => null }));
+
+test('rail "?" is Pip on a computer: named with its state, opens the right panel; the menu has no Hide', async () => {
   localStorage.clear();
+  const undo = desktopBand();
   const r = mount();
-  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), h(m.GuideLayer, { guide, phone: false, screen: { id: 'chat/bot', path: ['Ada'] }, version: '0.10.3', onOpenChat() {}, onRemove: async () => null }))));
-  const open = r.host.querySelector('[data-pip-open]');
-  assert.equal(open.getAttribute('aria-label'), 'Pip, your kwant guide. Open');
-  assert.match(r.host.textContent, /Ask me about kwant/);
-  m.flushSync(() => open.click());
-  await settle(5);
-  const panel = r.host.querySelector('[data-guide-panel]');
-  assert.equal(panel?.getAttribute('data-guide-panel'), 'docked');
-  assert.match(panel.textContent, /About: Ada/);
-  assert.match(panel.textContent, /Pip sees which screen you're on, nothing else\./);
-  assert.match(r.host.textContent, /Listening…/);
-  assert.equal(r.host.querySelectorAll('[data-guide-chips] button').length, 3);
-  m.flushSync(() => m.closeGuidePanel());
-  assert.equal(r.host.querySelector('[data-guide-panel]'), null);
-  // The menu: 4 items; Hide removes the nook on this device.
-  m.flushSync(() => r.host.querySelector('[aria-label="Pip menu"]').click());
-  const items = [...r.host.querySelectorAll('[data-pip-menu] [role^="menuitem"]')].map((b) => b.textContent);
-  assert.equal(items.length, 4);
-  assert.match(items[0], /Open the full chat with Pip/);
-  assert.match(items[1], /Stop peeking after updates.*What’s new still shows in Settings/);
-  assert.match(items[2], /Hide Pip from the sidebar/);
-  assert.match(items[3], /Remove Pip…/);
-  m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')][1].click());
-  await settle();
-  assert.equal(r.host.querySelector('[data-pip-nook]'), null, 'hidden: no nook');
-  assert.equal(localStorage.getItem(m.HIDDEN_KEY), '1');
-  m.setPipHidden(false);
-  r.done();
+  try {
+    m.flushSync(() => r.root.render(desk()));
+    await settle();
+    const q = r.host.querySelector('[data-rail-help]');
+    assert.ok(q.hasAttribute('data-guide-help'), 'still the [data-guide-help] for Show me and focus');
+    assert.equal(q.getAttribute('aria-label'), 'Ask Pip about kwant.');
+    assert.equal(q.getAttribute('title'), 'Ask Pip about kwant.');
+    assert.equal(r.host.querySelector('[data-rail-pip-mark]'), null, 'idle: no mark');
+    m.flushSync(() => q.click());
+    await settle(5);
+    const panel = r.host.querySelector('[data-guide-panel]');
+    assert.equal(panel?.getAttribute('data-guide-panel'), 'right');
+    assert.match(panel.textContent, /About: Ada/);
+    assert.match(panel.textContent, /Pip sees which screen you're on, nothing else\./);
+    assert.equal(q.getAttribute('aria-expanded'), 'true');
+    assert.match(q.className, /kw-rail-on/);
+    assert.equal(q.getAttribute('aria-label'), 'Ask Pip about kwant. Listening.');
+    assert.equal(r.host.querySelectorAll('[data-guide-chips] button').length, 3);
+    // The panel's menu: 3 items on a computer, no Hide (Pip is the rail "?", which always shows).
+    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
+    const items = [...r.host.querySelectorAll('[data-pip-menu] [role^="menuitem"]')].map((b) => b.textContent);
+    assert.equal(items.length, 3);
+    assert.match(items[0], /Open the full chat with Pip/);
+    assert.match(items[1], /Stop peeking after updates.*What’s new still shows in Settings/);
+    assert.match(items[2], /Remove Pip…/);
+    assert.doesNotMatch(items.join(' '), /Hide Pip|Show Pip|sidebar/);
+    m.flushSync(() => q.click());
+    assert.equal(r.host.querySelector('[data-guide-panel]'), null, 'a second press closes it');
+  } finally {
+    m.flushSync(() => m.closeGuidePanel());
+    r.done();
+    undo();
+  }
 });
 
-test('no guide: no nook, no "?" and no panel', () => {
-  const none = { id: null, name: null, removed: true };
+test('rail "?" carries Pip\'s state: a mark while it sets up or a plan is done, and the same words in its name', async () => {
+  localStorage.clear();
+  const undo = desktopBand();
   const r = mount();
-  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, { ...nookProps, guide: none }), h(m.GuideHelpButton, { guide: none, phone: false }), h(m.GuideLayer, { guide: none, phone: false, screen: { id: 'x', path: [] }, version: null, onOpenChat() {}, onRemove: async () => null }))));
+  try {
+    m.flushSync(() => r.root.render(desk({ applying: true, progress: { done: 2, total: 5 } })));
+    await settle();
+    const q = () => r.host.querySelector('[data-rail-help]');
+    assert.equal(r.host.querySelector('[data-rail-pip-mark]')?.getAttribute('data-rail-pip-mark'), 'working');
+    assert.match(r.host.querySelector('[data-rail-pip-mark]').className, /bg-sky-400/);
+    assert.equal(q().getAttribute('aria-label'), 'Ask Pip about kwant. Setting up 2 of 5.');
+    m.flushSync(() => r.root.render(desk({ planDone: true, progress: { done: 5, total: 5 } })));
+    await settle();
+    assert.equal(r.host.querySelector('[data-rail-pip-mark]')?.getAttribute('data-rail-pip-mark'), 'done');
+    assert.match(r.host.querySelector('[data-rail-pip-mark]').className, /bg-ok/);
+    assert.equal(q().getAttribute('aria-label'), 'Ask Pip about kwant. Done · 5 of 5 set up.');
+    assert.equal(q().getAttribute('title'), q().getAttribute('aria-label'), 'the tooltip says it too, never the colour alone');
+  } finally {
+    r.done();
+    undo();
+  }
+});
+
+test('red proof (#2282 rail only): the sidebar has no Pip card, and the rail "?" shows with Pip hidden and with the sidebar docked', async () => {
+  const fs = await import('node:fs');
+  const src = (f) => fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+  assert.equal('PipNook' in m.PipHomeModule, false, 'no nook component');
+  assert.doesNotMatch(src('App.tsx'), /PipNook|nook=\{/, 'the app passes the sidebar no nook');
+  assert.doesNotMatch(src('components/Sidebar.tsx'), /\{nook\}|nook\?: React/, 'the sidebar has no slot for one');
+  assert.match(src('App.tsx'), /\{!isPhone && pipHome\('rail'\)\}/, 'on a computer the app feeds the rail "?"');
+  localStorage.clear();
+  const undo = desktopBand();
+  const r = mount();
+  try {
+    // Docked: the sidebar is drawn and Pip is not hidden. The rail "?" is the one way in.
+    m.flushSync(() => r.root.render(desk()));
+    await settle();
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'docked: the rail "?"');
+    assert.equal(r.host.querySelectorAll('[data-guide-help]').length, 1, 'exactly one "?"');
+    assert.equal(r.host.querySelector('[data-pip-nook]'), null);
+    // A stored Hide Pip (from the old sidebar menu) never hides it.
+    m.flushSync(() => m.setPipHidden(true));
+    await settle();
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'hidden=true: still the rail "?"');
+    m.flushSync(() => r.host.querySelector('[data-rail-help]').click());
+    await settle(5);
+    assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
+  } finally {
+    m.flushSync(() => m.closeGuidePanel());
+    m.setPipHidden(false);
+    r.done();
+    undo();
+  }
+});
+
+test('the peek sits by the rail "?" on a computer, Pip\'s face in it; Ask Pip opens the right panel and Close comes back to the "?"', async () => {
+  localStorage.clear();
+  localStorage.setItem(m.PEEK_VERSION_KEY, '0.10.2');
+  m.setPipHidden(true); // an old Hide never stops it on a computer either
+  const undo = desktopBand();
+  const r = mount();
+  try {
+    m.flushSync(() => r.root.render(desk({ latestLine: 'Pip lives in the rail' })));
+    await settle(5);
+    const peek = r.host.querySelector('[data-pip-peek]');
+    assert.equal(peek?.getAttribute('data-pip-peek'), 'update');
+    assert.equal(peek.parentElement, r.host.querySelector('[data-rail-help]').parentElement, 'anchored beside the rail "?"');
+    assert.match(peek.className, /bottom-0 left-\[calc\(100%\+14px\)\]/);
+    assert.doesNotMatch(peek.className, /left-3 right-3/);
+    assert.match(peek.textContent, /kwant 0\.10\.3 is here\. Pip lives in the rail\./);
+    assert.ok(peek.querySelector('[class*="rotate-45"]'), 'it points at the "?"');
+    const ask = [...peek.querySelectorAll('button')].find((b) => b.textContent === 'Ask Pip');
+    ask.focus();
+    m.flushSync(() => ask.click());
+    await settle(5);
+    assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
+    assert.equal(r.host.querySelector('[data-pip-peek]'), null, 'the peek is done for this version');
+    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Close"]').click());
+    await settle(5);
+    assert.equal(document.activeElement, r.host.querySelector('[data-rail-help]'), 'the opener went with the peek: focus lands on the rail "?" (Mira)');
+  } finally {
+    m.flushSync(() => m.closeGuidePanel());
+    m.setPipHidden(false);
+    r.done();
+    undo();
+  }
+});
+
+test('no guide: no rail "?", no "?" and no panel', () => {
+  const none = { id: null, name: null, removed: true };
+  const undo = desktopBand();
+  const r = mount();
+  m.flushSync(() => r.root.render(h('div', null, h(m.RailGuideHelp), h(m.PipRailHome, { ...homeProps, guide: none }), h(m.GuideHelpButton, { guide: none, phone: false }), h(m.GuideLayer, { guide: none, phone: false, screen: { id: 'x', path: [] }, version: null, onOpenChat() {}, onRemove: async () => null }))));
   m.flushSync(() => m.openGuidePanel('help'));
   assert.equal(r.host.innerHTML, '<div></div>');
   m.flushSync(() => m.closeGuidePanel());
   r.done();
+  undo();
 });
 
 test('"?" opens the right-docked panel and is lit while it is open', async () => {
@@ -279,64 +385,86 @@ const layer = (phone = false) => h(m.GuideLayer, { guide, phone, screen: { id: '
 
 test('menu: arrows reach every item, Stop peeking included; focus is visible', async () => {
   localStorage.clear();
+  const undo = desktopBand();
   const r = mount();
-  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), layer())));
-  m.flushSync(() => r.host.querySelector('[aria-label="Pip menu"]').click());
-  await settle();
-  const menu = r.host.querySelector('[data-pip-menu]');
-  const items = [...menu.querySelectorAll('[role^="menuitem"]')];
-  assert.equal(document.activeElement, items[0]);
-  const down = () => m.flushSync(() => menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
-  down();
-  assert.equal(document.activeElement.getAttribute('role'), 'menuitemcheckbox', 'Stop peeking is not skipped');
-  down();
-  assert.match(document.activeElement.textContent, /Hide Pip/);
-  for (const b of items) assert.match(b.className, /focus-visible:outline-sky-300/);
-  assert.doesNotMatch(items[2].innerHTML, /font-semibold/);
-  assert.match(items[2].textContent, /Then it’s the “\?” in the rail/, 'desktop: Hide says where Pip goes');
-  assert.doesNotMatch(items[2].textContent, /Still behind every/);
-  m.flushSync(() => m.closeGuidePanel());
-  r.done();
+  try {
+    m.flushSync(() => r.root.render(desk()));
+    await settle();
+    m.flushSync(() => r.host.querySelector('[data-rail-help]').click());
+    await settle(5);
+    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
+    await settle();
+    const menu = r.host.querySelector('[data-pip-menu]');
+    const items = [...menu.querySelectorAll('[role^="menuitem"]')];
+    assert.equal(document.activeElement, items[0]);
+    const down = () => m.flushSync(() => menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+    down();
+    assert.equal(document.activeElement.getAttribute('role'), 'menuitemcheckbox', 'Stop peeking is not skipped');
+    down();
+    assert.match(document.activeElement.textContent, /Remove Pip/);
+    down();
+    assert.equal(document.activeElement, items[0], 'wraps');
+    for (const b of items) assert.match(b.className, /focus-visible:outline-sky-300/);
+  } finally {
+    m.flushSync(() => m.closeGuidePanel());
+    r.done();
+    undo();
+  }
 });
 
-test('Hide can be undone from the "?" panel\'s menu', async () => {
+test('phone: Hide Pip from here stays, and can be undone from the "?" panel\'s menu', async () => {
   localStorage.clear();
   const r = mount();
-  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), h(m.GuideHelpButton, { guide, phone: false }), layer())));
-  m.flushSync(() => r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]').click());
-  m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Hide Pip/.test(b.textContent)).click());
-  assert.equal(r.host.querySelector('[data-pip-nook]'), null);
+  m.flushSync(() => r.root.render(h('div', null, h(m.GuideHelpButton, { guide, phone: true }), layer(true))));
   m.flushSync(() => r.host.querySelector('[data-guide-help]').click());
   await settle(5);
   m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
-  const show = [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Show Pip in the sidebar/.test(b.textContent));
-  assert.ok(show, 'Show Pip in the sidebar is offered while hidden');
-  assert.match(show.textContent, /Back at the bottom of the sidebar/);
+  let items = [...r.host.querySelectorAll('[data-pip-menu] [role^="menuitem"]')];
+  assert.equal(items.length, 4);
+  assert.match(items[2].textContent, /Hide Pip from here.*Still behind every “\?”/);
+  m.flushSync(() => items[2].click());
+  assert.equal(localStorage.getItem(m.HIDDEN_KEY), '1');
+  if (!r.host.querySelector('[data-guide-panel]')) {
+    m.flushSync(() => r.host.querySelector('[data-guide-help]').click());
+    await settle(5);
+  }
+  m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
+  const show = [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Show Pip here/.test(b.textContent));
+  assert.ok(show, 'Show Pip here is offered while hidden');
+  assert.match(show.textContent, /Back on the tab bar/);
   m.flushSync(() => show.click());
   assert.equal(localStorage.getItem(m.HIDDEN_KEY), null);
-  assert.ok(r.host.querySelector('[data-pip-nook]'), 'the nook is back');
   m.flushSync(() => m.closeGuidePanel());
   r.done();
 });
 
-test('Remove: says chats are deleted, a real danger button, and Keep Pip returns focus to the menu button', async () => {
+test('Remove: says chats are deleted, a real danger button, and Keep Pip returns focus to the rail "?"', async () => {
   localStorage.clear();
+  const undo = desktopBand();
   const r = mount();
-  m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), layer())));
-  const menuBtn = r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]');
-  menuBtn.focus();
-  m.flushSync(() => menuBtn.click());
-  m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Remove Pip/.test(b.textContent)).click());
-  await settle(5);
-  const dlg = r.host.querySelector('[role="alertdialog"]');
-  assert.match(dlg.textContent, /It won't come back, and your chats with Pip are deleted too\./);
-  assert.doesNotMatch(dlg.textContent, /kept/);
-  assert.match(dlg.querySelector('[data-pip-remove]').className, /bg-bad/);
-  assert.equal(document.activeElement, dlg.querySelector('[data-cancel]'));
-  m.flushSync(() => dlg.querySelector('[data-cancel]').click());
-  await settle(5);
-  assert.equal(document.activeElement, r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]'));
-  r.done();
+  try {
+    m.flushSync(() => r.root.render(desk()));
+    await settle();
+    const q = r.host.querySelector('[data-rail-help]');
+    q.focus();
+    m.flushSync(() => q.click());
+    await settle(5);
+    m.flushSync(() => r.host.querySelector('[data-guide-panel] [aria-label="Pip menu"]').click());
+    m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Remove Pip/.test(b.textContent)).click());
+    await settle(5);
+    const dlg = r.host.querySelector('[role="alertdialog"]');
+    assert.match(dlg.textContent, /It won't come back, and your chats with Pip are deleted too\./);
+    assert.doesNotMatch(dlg.textContent, /kept/);
+    assert.match(dlg.querySelector('[data-pip-remove]').className, /bg-bad/);
+    assert.equal(document.activeElement, dlg.querySelector('[data-cancel]'));
+    m.flushSync(() => dlg.querySelector('[data-cancel]').click());
+    await settle(5);
+    assert.equal(document.activeElement, r.host.querySelector('[data-rail-help]'));
+  } finally {
+    m.flushSync(() => m.closeGuidePanel());
+    r.done();
+    undo();
+  }
 });
 
 test('closing a panel opened from "?" puts focus back on "?"', async () => {
@@ -437,77 +565,6 @@ test('pip-smarter P3: guide_screen fits the server contract, so a long channel n
   assert.ok(out.path[0].endsWith('…'));
   assert.deepEqual(m.guideScreenBody({ id: 'settings/app/bots', path: ['Settings', 'All spaces', 'Bots'] }), { id: 'settings/app/bots', path: ['Settings', 'All spaces', 'Bots'] });
   assert.deepEqual(m.guideScreenBody({ id: 'x', path: [' ', 'a', 'b', 'c', 'd', 'e', 'f', 'g'] }).path, ['a', 'b', 'c', 'd', 'e', 'f']);
-});
-
-// Pip in one place at a time (Oleks, Dec 16): on desktop the rail's Help shows only once Pip is hidden from the sidebar.
-const desktopBand = () => {
-  const was = g.window.matchMedia;
-  g.window.matchMedia = (q) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} });
-  return () => (g.window.matchMedia = was);
-};
-
-test('desktop rail Help: none while the nook shows; exactly one once Pip is hidden, and it opens the right panel', async () => {
-  localStorage.clear();
-  const undo = desktopBand();
-  const r = mount();
-  try {
-    m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), h(m.RailGuideHelp), h(m.GuideLayer, { guide, phone: false, screen: { id: 'chat/bot', path: ['Ada'] }, version: '0.10.3', onOpenChat() {}, onRemove: async () => null }))));
-    await settle();
-    assert.ok(r.host.querySelector('[data-pip-nook]'), 'the nook shows');
-    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 0, 'nook shown: no rail Help');
-    assert.equal(r.host.querySelectorAll('[data-guide-help]').length, 0, 'nook shown: no "?" at all');
-    m.flushSync(() => r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]').click());
-    m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Hide Pip from the sidebar/.test(b.textContent)).click());
-    await settle();
-    assert.equal(r.host.querySelector('[data-pip-nook]'), null, 'hidden: no nook');
-    const help = r.host.querySelectorAll('[data-rail-help]');
-    assert.equal(help.length, 1, 'hidden: exactly one rail Help');
-    assert.equal(r.host.querySelectorAll('[data-guide-help]').length, 1);
-    assert.equal(help[0].getAttribute('aria-label'), 'Help for this view');
-    m.flushSync(() => help[0].click());
-    await settle(5);
-    assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
-    assert.equal(help[0].getAttribute('aria-expanded'), 'true');
-    m.flushSync(() => help[0].click());
-    assert.equal(r.host.querySelector('[data-guide-panel]'), null, 'a second press closes it');
-    m.flushSync(() => m.setPipHidden(false));
-    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 0, 'shown again: the rail Help goes');
-    assert.ok(r.host.querySelector('[data-pip-nook]'));
-  } finally {
-    m.flushSync(() => m.closeGuidePanel());
-    m.setPipHidden(false);
-    r.done();
-    undo();
-  }
-});
-
-test('desktop rail Help: Pip not hidden but no nook on screen (folded sidebar, narrow band) -> exactly one (Rigel F1, #2282)', async () => {
-  localStorage.clear();
-  const undo = desktopBand();
-  const r = mount();
-  const view = (nook) => h('div', null, nook ? h(m.PipNook, nookProps) : null, h(m.RailGuideHelp), layer());
-  try {
-    // App.tsx draws the sidebar (and its nook) only while it is docked: folded means no PipNook at all.
-    m.flushSync(() => r.root.render(view(false)));
-    await settle();
-    assert.equal(localStorage.getItem(m.HIDDEN_KEY), null, 'Pip is not hidden');
-    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'folded: the rail Help is the way in');
-    m.flushSync(() => r.host.querySelector('[data-rail-help]').click());
-    await settle(5);
-    assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
-    m.flushSync(() => m.closeGuidePanel());
-    m.flushSync(() => r.root.render(view(true)));
-    await settle();
-    assert.equal(r.host.querySelectorAll('[data-pip-nook]').length, 1);
-    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 0, 'docked: never both');
-    m.flushSync(() => r.root.render(view(false)));
-    await settle();
-    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'folded again: back in the rail');
-  } finally {
-    m.flushSync(() => m.closeGuidePanel());
-    r.done();
-    undo();
-  }
 });
 
 test('phone: no rail Help even with Pip hidden, so the header "?" stays the only [data-guide-help] (Rigel F1)', async () => {

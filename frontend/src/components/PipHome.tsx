@@ -1,8 +1,7 @@
-// Pip's home (kg5, design autonomy/kwant-guide A.1–A.3, A.10): the nook at the bottom of the sidebar, the perch on the
-// phone tab bar, the once-per-version peek, Pip's menu, the "?" (the phone header's; on desktop the rail's, only while
-// the nook is not on screen: Pip hidden from the sidebar, or the sidebar folded; Pip is in one place at a time) and the
-// guide panel (Pip's own DM, docked by the nook or on the right; a bottom sheet on the phone). No guide in this space (id null, or removed) means none of it
-// renders.
+// Pip's home (kg5, design autonomy/kwant-guide A.1–A.3, A.10): on a computer Pip is the "?" in the rail (Oleks, Dec 16:
+// one place, no sidebar card); on the phone the perch on the tab bar plus the header "?". Also the once-per-version
+// peek (by the rail "?" on a computer, by the perch on the phone), Pip's menu and the guide panel (Pip's own DM, docked
+// on the right; a bottom sheet on the phone). No guide in this space (id null, or removed) means none of it renders.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CircleHelp, MoreHorizontal, X, ArrowUp, Loader2 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
@@ -23,7 +22,6 @@ import {
   peekDone,
   peekNow,
   peeksOff,
-  pipLabel,
   pipMood,
   pipName,
   pipState,
@@ -40,7 +38,7 @@ import {
 export type PanelFrom = 'nook' | 'help';
 interface GuideUi {
   panel: PanelFrom | null;
-  menu: 'nook' | 'panel' | null;
+  menu: 'panel' | null;
   confirm: boolean;
 }
 let ui: GuideUi = { panel: null, menu: null, confirm: false };
@@ -56,14 +54,14 @@ const subscribeUi = (l: () => void) => {
 export const useGuideUi = () => useSyncExternalStore(subscribeUi, () => ui, () => ui);
 
 // Where focus goes back to when the panel, menu or Remove dialog closes: what opened it, or else the menu button,
-// the nook or the "?" still on screen. Only when focus fell to <body> (the closed layer took it with it).
+// the perch or the "?" still on screen (the rail's on a computer). Only when focus fell to <body> (the closed layer took it with it).
 let panelOpener: HTMLElement | null = null;
 let confirmOpener: HTMLElement | null = null;
 const active = () => (typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null));
 export function returnFocus(...first: Array<HTMLElement | null>): void {
   if (typeof window === 'undefined') return;
   // A timer, not useFocusAfterRender: this is a plain function called from the stores, and every target is already
-  // on screen (the opener, the menu button, the nook or "?"); it only waits for the closing layer to unmount.
+  // on screen (the opener, the menu button, the perch or "?"); it only waits for the closing layer to unmount.
   window.setTimeout(() => {
     const now = active();
     if (now && now !== document.body && now.isConnected) return;
@@ -95,24 +93,6 @@ export function usePipState(guide: GuideInfo, extra: { applying?: boolean; planD
   return pipState({ mood, open: panel !== null, ...extra });
 }
 
-const LABEL_TONE: Record<PipState, string> = {
-  idle: 'text-zinc-400',
-  listening: 'text-sky-200',
-  thinking: 'text-sky-200',
-  working: 'text-sky-200',
-  done: 'text-ok',
-  needs_you: 'text-warn',
-};
-
-const NOOK_TONE: Record<PipState, string> = {
-  idle: 'bg-surface-raised border-hairline-strong',
-  listening: 'bg-sky-950 border-sky-700',
-  thinking: 'bg-sky-950 border-sky-700',
-  working: 'bg-sky-950 border-sky-700',
-  done: 'bg-surface-raised border-[color-mix(in_srgb,var(--kw-ok)_35%,transparent)]',
-  needs_you: 'bg-surface-raised border-[color-mix(in_srgb,var(--kw-warn)_40%,transparent)]',
-};
-
 const PERCH_RING: Record<PipState, string> = {
   idle: '',
   listening: 'ring-2 ring-sky-400 bg-sky-950',
@@ -120,6 +100,16 @@ const PERCH_RING: Record<PipState, string> = {
   working: '',
   done: 'ring-1 ring-[color-mix(in_srgb,var(--kw-ok)_45%,transparent)]',
   needs_you: 'ring-1 ring-[color-mix(in_srgb,var(--kw-warn)_50%,transparent)]',
+};
+
+/** The small mark on the rail "?" while Pip has something to show; the same words are in its name and tooltip. */
+const RAIL_MARK: Record<PipState, string> = {
+  idle: '',
+  listening: '',
+  thinking: 'bg-sky-400',
+  working: 'bg-sky-400',
+  done: 'bg-ok',
+  needs_you: 'bg-warn',
 };
 
 function PipFace({ guide, state, size }: { guide: GuideInfo; state: PipState; size: number }) {
@@ -155,7 +145,10 @@ export interface PeekProps {
 }
 
 function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsNew }: PeekProps) {
-  const { hidden, noPeek } = usePipPrefs();
+  const prefs = usePipPrefs();
+  const { noPeek } = prefs;
+  // Hide Pip is the phone's only: on a computer the rail "?" always shows, so an old stored choice never stops its peek.
+  const hidden = phone && prefs.hidden;
   const { panel, menu } = useGuideUi();
   const [peek, setPeek] = useState<{ kind: 'update' | 'empty'; where: string } | null>(null);
   // Decided once per version or empty screen; a busy moment only delays it, never repeats it.
@@ -180,11 +173,19 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
     <div
       role="status"
       data-pip-peek={peek.kind}
-      className={`absolute z-30 rounded-[14px] border border-sky-800 bg-surface-overlay p-3 shadow-raised ${
-        phone ? 'bottom-[60px] right-0 w-[260px]' : 'bottom-[calc(100%+8px)] left-3 right-3'
+      className={`absolute z-50 rounded-[14px] border border-sky-800 bg-surface-overlay p-3 shadow-raised ${
+        phone ? 'bottom-[60px] right-0 w-[260px]' : 'bottom-0 left-[calc(100%+14px)] w-[288px]'
       }`}
     >
+      {/* On a computer it points left at the rail "?" it came from: a small square turned 45°, on the tile's middle. */}
+      {!phone && (
+        <span
+          aria-hidden="true"
+          className="absolute -left-[6px] bottom-[14px] h-[11px] w-[11px] rotate-45 border-b border-l border-sky-800 bg-surface-overlay"
+        />
+      )}
       <div className="flex items-start gap-2">
+        {!phone && <PipFace guide={guide} state="idle" size={28} />}
         <p className="flex-1 text-ui leading-5 text-zinc-100">{line}</p>
         <button type="button" aria-label="Dismiss" onClick={done} className="-m-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100">
           <X size={16} aria-hidden="true" />
@@ -197,7 +198,7 @@ function PipPeek({ guide, phone, latest, latestLine, busy, emptyScreen, onWhatsN
           </button>
         )}
         {(!phone || peek.kind === 'empty') && (
-          <button type="button" className={`${btn} text-zinc-200 hover:bg-ink/5`} onClick={() => { done(); openGuidePanel('nook'); }}>
+          <button type="button" className={`${btn} text-zinc-200 hover:bg-ink/5`} onClick={() => { done(); openGuidePanel(phone ? 'nook' : 'help'); }}>
             Ask Pip
           </button>
         )}
@@ -245,25 +246,27 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
         <span className="text-ui text-zinc-100">{noPeek ? 'Peek after updates again' : 'Stop peeking after updates'}</span>
         <span className={sub}>{phone ? 'What’s new still shows in Space' : 'What’s new still shows in Settings'}</span>
       </button>
-      {hidden ? (
-        <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(false); onClose(); }}>
-          <span className="text-ui text-zinc-100">{phone ? 'Show Pip here' : 'Show Pip in the sidebar'}</span>
-          <span className={sub}>{phone ? 'Back on the tab bar' : 'Back at the bottom of the sidebar'}</span>
-        </button>
-      ) : (
-        <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(true); closeGuidePanel(); onClose(); }}>
-          <span className="text-ui text-zinc-100">{phone ? 'Hide Pip from here' : 'Hide Pip from the sidebar'}</span>
-          <span className={sub}>{phone ? 'Still behind every “?”' : 'Then it’s the “?” in the rail'}</span>
-        </button>
-      )}
+      {/* Phone only: on a computer Pip is the rail "?", which always shows, so there is nothing to hide. */}
+      {phone &&
+        (hidden ? (
+          <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(false); onClose(); }}>
+            <span className="text-ui text-zinc-100">Show Pip here</span>
+            <span className={sub}>Back on the tab bar</span>
+          </button>
+        ) : (
+          <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(true); closeGuidePanel(); onClose(); }}>
+            <span className="text-ui text-zinc-100">Hide Pip from here</span>
+            <span className={sub}>Still behind every “?”</span>
+          </button>
+        ))}
       <div className="my-1 h-px bg-hairline" aria-hidden="true" />
       <button
         type="button"
         role="menuitem"
         className={item}
         onClick={() => {
-          // The panel closes under the dialog: focus comes back to the nook's "…", or what opened the panel.
-          confirmOpener = ui.menu === 'nook' ? (ref.current?.parentElement?.querySelector<HTMLElement>('[data-pip-menu-button]') ?? null) : panelOpener;
+          // The panel closes under the dialog: focus comes back to what opened the panel (the rail "?" on a computer).
+          confirmOpener = panelOpener;
           onClose();
           setUi({ confirm: true, panel: null });
         }}
@@ -275,63 +278,13 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
   );
 }
 
-// ---------- the nook (desktop) ----------
+// ---------- what Pip's home needs from the app ----------
 
 export interface PipHomeProps extends Omit<PeekProps, 'phone'> {
   onOpenChat: () => void;
   progress?: PlanProgress | null;
   applying?: boolean;
   planDone?: boolean;
-}
-
-export function PipNook(props: PipHomeProps) {
-  const { guide, onOpenChat, progress, applying, planDone } = props;
-  const { hidden } = usePipPrefs();
-  const { panel, menu } = useGuideUi();
-  const state = usePipState(guide, { applying, planDone });
-  const nookRef = useRef<HTMLButtonElement>(null);
-  if (!guide.id || hidden) return null;
-  const name = guide.name ?? 'Pip';
-  const on = panel === 'nook';
-  return (
-    <div className="relative shrink-0 px-3 pb-3 pt-2" data-pip-nook={state}>
-      <NookShown />
-      <PipPeek {...props} phone={false} />
-      {menu === 'nook' && <PipMenu phone={false} onOpenChat={onOpenChat} onClose={() => setUi({ menu: null })} className="absolute bottom-[calc(100%+0px)] left-3" />}
-      <div
-        className={`flex min-h-[56px] items-center gap-2.5 rounded-[14px] border pl-2.5 pr-1.5 transition-colors duration-[160ms] ease-[var(--kw-ease)] motion-reduce:transition-none ${
-          on ? 'bg-sky-950 border-sky-700' : NOOK_TONE[state]
-        }`}
-      >
-        <button
-          ref={nookRef}
-          type="button"
-          aria-label={pipName(name, state, progress)}
-          aria-expanded={on}
-          data-pip-open
-          onClick={() => (on ? closeGuidePanel() : openGuidePanel('nook'))}
-          className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[12px] text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300"
-        >
-          <PipFace guide={guide} state={state} size={36} />
-          <span className="min-w-0">
-            <span className="block text-ui font-semibold leading-5 text-zinc-100">{name}</span>
-            <span className={`block truncate text-meta leading-4 ${LABEL_TONE[state]}`}>{pipLabel(state, progress)}</span>
-          </span>
-        </button>
-        <button
-          type="button"
-          aria-label="Pip menu"
-          aria-haspopup="menu"
-          aria-expanded={menu === 'nook'}
-          data-pip-menu-button
-          onClick={() => setUi({ menu: menu === 'nook' ? null : 'nook' })}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-ink/5 hover:text-zinc-100"
-        >
-          <MoreHorizontal size={18} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
-  );
 }
 
 // ---------- the perch (phone) ----------
@@ -360,10 +313,11 @@ export function PipPerch(props: PipHomeProps) {
   );
 }
 
-/** Bottom padding for a list that the nook or perch sits under (A.2 Lists). */
+/** Bottom padding for a list that the perch sits under (A.2 Lists): the phone only; a computer has no card under the list. */
 export const usePipPad = (guide: GuideInfo) => {
   const { hidden } = usePipPrefs();
-  return !!guide.id && !hidden;
+  const phone = useShellBand() === 'phone';
+  return phone && !!guide.id && !hidden;
 };
 
 // ---------- the "?" button ----------
@@ -388,16 +342,17 @@ export function GuideHelpButton({ guide, phone }: { guide: GuideInfo; phone: boo
   );
 }
 
-// new-look-layers 2: the rail's Help (direction.md rule 6). The rail lives outside the space, so the space's guide
-// reaches it through this one-value store, set by GuideLayer. It opens the right-docked panel for the view on screen
-// (GuideLayer's screen, e.g. settings/routines). Pip lives in one place at a time (Oleks, Dec 16): while the nook
-// is on screen, it is the way in and the rail has no Help. When it is not (Pip hidden from the sidebar, or the sidebar
-// folded: the narrow band, Hide sidebar, a mid-width Panel), this is the way in (Rigel F1 on #2282).
-let railGuide: string | null = null;
+// new-look-layers 2: the rail's Help is Pip on a computer (Oleks, Dec 16, #2282): the one way in, in every sidebar
+// state (docked, folded, hidden, the narrow band), whatever Hide Pip once stored. The rail lives outside the space,
+// so the space's guide reaches it through this one-value store, set by GuideLayer, and what the peek and the state
+// mark need through PipRailHome, rendered by the app on a computer. It opens the right-docked panel for the view on
+// screen (GuideLayer's screen, e.g. settings/routines).
+let railGuide: GuideInfo | null = null;
 const railGuideListeners = new Set<() => void>();
-const setRailGuide = (id: string | null) => {
-  if (railGuide === id) return;
-  railGuide = id;
+const setRailGuide = (g: GuideInfo | null) => {
+  const next = g?.id ? g : null;
+  if (railGuide?.id === next?.id && railGuide?.name === next?.name) return;
+  railGuide = next;
   railGuideListeners.forEach((l) => l());
 };
 const subscribeRailGuide = (l: () => void) => {
@@ -405,47 +360,70 @@ const subscribeRailGuide = (l: () => void) => {
   return () => void railGuideListeners.delete(l);
 };
 
-let nooks = 0;
-const nookListeners = new Set<() => void>();
-const subscribeNooks = (l: () => void) => {
-  nookListeners.add(l);
-  return () => void nookListeners.delete(l);
+let railHome: PipHomeProps | null = null;
+const railHomeListeners = new Set<() => void>();
+const HOME_KEYS = ['latest', 'latestLine', 'busy', 'emptyScreen', 'applying', 'planDone'] as const;
+const setRailHome = (p: PipHomeProps | null) => {
+  const prev = railHome;
+  railHome = p;
+  // The callbacks are new each render and read at click time; only a change people can see re-renders the rail.
+  const same =
+    !!prev && !!p && prev.guide.id === p.guide.id && HOME_KEYS.every((k) => prev[k] === p[k]) &&
+    prev.progress?.done === p.progress?.done && prev.progress?.total === p.progress?.total;
+  if (!same && (prev || p)) railHomeListeners.forEach((l) => l());
 };
-/** Rendered inside the nook only: counts nooks on screen, so the rail's Help knows whether the nook is the way in. */
-function NookShown() {
-  useLayoutEffect(() => {
-    nooks += 1;
-    nookListeners.forEach((l) => l());
-    return () => {
-      nooks -= 1;
-      nookListeners.forEach((l) => l());
-    };
-  }, []);
+const subscribeRailHome = (l: () => void) => {
+  railHomeListeners.add(l);
+  return () => void railHomeListeners.delete(l);
+};
+
+/** Rendered by the app on a computer: hands the rail "?" what its peek and state mark need. Draws nothing itself. */
+export function PipRailHome(props: PipHomeProps) {
+  useEffect(() => setRailHome(props));
+  useEffect(() => () => setRailHome(null), []);
   return null;
 }
 
 export function RailGuideHelp() {
-  const id = useSyncExternalStore(subscribeRailGuide, () => railGuide, () => null);
-  const { panel } = useGuideUi();
-  const nookShown = useSyncExternalStore(subscribeNooks, () => nooks > 0, () => false);
+  const guide = useSyncExternalStore(subscribeRailGuide, () => railGuide, () => null);
   const phone = useShellBand() === 'phone';
   // No rail on the phone: render nothing there, so the header "?" stays the only [data-guide-help] (Rigel F1).
-  // On desktop only while the nook is not on screen; the nook is the way in otherwise.
-  if (!id || phone || nookShown) return null;
-  const lit = panel === 'help';
+  if (!guide?.id || phone) return null;
+  return <RailPip guide={guide} />;
+}
+
+function RailPip({ guide }: { guide: GuideInfo }) {
+  const home = useSyncExternalStore(subscribeRailHome, () => railHome, () => null);
+  const { panel } = useGuideUi();
+  const state = usePipState(guide, { applying: home?.applying, planDone: home?.planDone });
+  const lit = panel !== null;
+  const name = guide.name ?? 'Pip';
+  // The name says it is Pip and, while Pip is busy or done, what: the same words as pipName, never the mark's colour alone.
+  const words = `.${pipName(name, state, home?.progress).replace(/^.*?your kwant guide\.| Open$/g, '')}`;
+  const label = `Ask ${name} about kwant${words}`;
   return (
-    <button
-      type="button"
-      aria-label="Help for this view"
-      title="Help for this view"
-      aria-expanded={lit}
-      data-guide-help
-      data-rail-help
-      onClick={() => (lit ? closeGuidePanel() : openGuidePanel('help'))}
-      className={`kw-rail-tile kw-rail-btn${lit ? ' kw-rail-on' : ''}`}
-    >
-      <CircleHelp size={20} aria-hidden="true" />
-    </button>
+    <div className="relative" data-rail-pip={state}>
+      {home && <PipPeek {...home} guide={guide} phone={false} />}
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        aria-expanded={lit}
+        data-guide-help
+        data-rail-help
+        onClick={() => (lit ? closeGuidePanel() : openGuidePanel('help'))}
+        className={`kw-rail-tile kw-rail-btn${lit ? ' kw-rail-on' : ''}`}
+      >
+        <CircleHelp size={20} aria-hidden="true" />
+        {RAIL_MARK[state] && (
+          <span
+            data-rail-pip-mark={state}
+            aria-hidden="true"
+            className={`absolute -right-[2px] -top-[2px] h-2.5 w-2.5 rounded-full shadow-[0_0_0_2px_var(--kw-rail-capsule)] ${RAIL_MARK[state]}`}
+          />
+        )}
+      </button>
+    </div>
   );
 }
 
@@ -603,7 +581,7 @@ function GuideConversation({ guide, screen, phone, version }: { guide: GuideInfo
   );
 }
 
-function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLayerProps & { from: PanelFrom }) {
+function GuidePanel({ guide, phone, screen, version, onOpenChat }: GuideLayerProps & { from: PanelFrom }) {
   const ref = useRef<HTMLDivElement>(null);
   const { menu } = useGuideUi();
   const [shown, setShown] = useState(reducedMotion());
@@ -619,9 +597,7 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLa
   const place =
     phone
       ? 'fixed inset-x-0 bottom-0 max-h-[88vh] rounded-t-[20px] border-t border-sky-800'
-      : from === 'help'
-        ? 'fixed right-0 top-0 h-full w-[380px] border-l border-sky-800'
-        : 'fixed bottom-3 left-[330px] w-[440px] max-h-[calc(100vh-72px)] rounded-2xl border border-sky-800';
+      : 'fixed right-0 top-0 h-full w-[380px] border-l border-sky-800';
   const header = (
     <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-3">
       <ModernAvatar role="guide" name={name} kwantId={guide.id ?? undefined} size={36} modelBadge={false} />
@@ -654,7 +630,7 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat, from }: GuideLa
       role="dialog"
       aria-modal={phone || undefined}
       aria-label={`${name}, your kwant guide`}
-      data-guide-panel={phone ? 'sheet' : from === 'help' ? 'right' : 'docked'}
+      data-guide-panel={phone ? 'sheet' : 'right'}
       className={`${place} z-50 flex flex-col overflow-hidden bg-surface-side shadow-raised transition-[opacity,transform] duration-[160ms] ease-[var(--kw-ease)] motion-reduce:transition-none ${
         shown ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
       }`}
@@ -719,8 +695,8 @@ export function GuideLayer(props: GuideLayerProps) {
   // No guide (or it was removed): close whatever was open.
   useEffect(() => {
     if (!props.guide.id && (ui.panel || ui.menu || ui.confirm)) setUi({ panel: null, menu: null, confirm: false });
-    setRailGuide(props.guide.id ?? null);
-  }, [props.guide.id]);
+    setRailGuide(props.guide);
+  }, [props.guide]);
   useEffect(() => () => setRailGuide(null), []);
   if (!props.guide.id) return null;
   return (
