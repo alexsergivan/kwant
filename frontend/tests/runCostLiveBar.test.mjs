@@ -167,3 +167,14 @@ test('no screen-reader spam: no live region, the detail is a description read on
   // The tokens, never a hex.
   assert.doesNotMatch(bar, /#[0-9a-fA-F]{3,6}\b/);
 });
+
+test('room on the bar: with a limit, tools and tokens give way earlier and model/status never shrink to one letter', () => {
+  const css = readFileSync(new URL('../src/styles/statusBar.css', import.meta.url), 'utf8');
+  assert.match(css, /\.kw-sb\[data-sb-limit\] \.kw-sb-w-tools, \.kw-sb\[data-sb-limit\] \.kw-sb-w-tokens \{ display: none; \}/);
+  assert.match(css, /@container \(min-width: 920px\)\s+\{ \.kw-sb\[data-sb-limit\] \.kw-sb-w-tools/);
+  assert.match(css, /@container \(min-width: 1060px\) \{ \.kw-sb\[data-sb-limit\] \.kw-sb-w-tokens/);
+  const src = readFileSync(new URL('../src/components/StatusBar.tsx', import.meta.url), 'utf8');
+  assert.match(src, /data-sb-limit=\{barLimit \? '' : undefined\}/);
+  assert.match(src, /cell\.key === 'model' \? 'min-w-\[4\.5rem\] shrink'/);
+  assert.match(src, /inline-flex min-w-\[4\.5rem\] shrink items-center gap-1\.5/);
+});

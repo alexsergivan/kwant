@@ -42,3 +42,7 @@
 @container (min-width: 640px) { .kw-sb-w-context { display: inline-flex; } }
 @container (min-width: 720px) { .kw-sb-w-tools { display: inline-flex; } }
 @container (min-width: 860px) { .kw-sb-w-tokens { display: inline-flex; } }
+/* run-cost-live-bar: the limit words take ~200 px, so tools and tokens give way earlier (context keeps 640). */
+.kw-sb[data-sb-limit] .kw-sb-w-tools, .kw-sb[data-sb-limit] .kw-sb-w-tokens { display: none; }
+@container (min-width: 920px)  { .kw-sb[data-sb-limit] .kw-sb-w-tools  { display: inline-flex; } }
+@container (min-width: 1060px) { .kw-sb[data-sb-limit] .kw-sb-w-tokens { display: inline-flex; } }

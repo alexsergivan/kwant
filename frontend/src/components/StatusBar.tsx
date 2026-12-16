@@ -186,6 +186,7 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   return (
     <div
       className="kw-sb shrink-0 border-t border-hairline text-meta"
+      data-sb-limit={barLimit ? '' : undefined}
       data-statusbar={open ? 'open' : 'closed'}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && open) {
@@ -293,7 +294,7 @@ export const BarCell: React.FC<{
     const Icon = !running ? CircleDot : waiting ? Hand : Loader2;
     const tone = !running ? 'text-muted' : waiting ? 'text-warn' : 'text-working';
     return (
-      <span className={`inline-flex min-w-0 shrink items-center gap-1.5 ${tone}`}>
+      <span className={`inline-flex min-w-[4.5rem] shrink items-center gap-1.5 ${tone}`}>
         {comma}
         <Icon size={12} aria-hidden className={`shrink-0 ${running && !waiting ? 'kw-sb-spin' : ''}`} />
         <span className="truncate">{cell.text}</span>
@@ -318,7 +319,7 @@ export const BarCell: React.FC<{
   if (cell.key === 'cost' && cell.limit) return <CostCell cell={cell as Cell & { limit: NonNullable<Cell['limit']> }} base={base} comma={comma} />;
   const Icon = ICON[cell.key];
   return (
-    <span className={`${base} ${cell.key === 'model' ? 'min-w-0 shrink' : 'shrink-0'}`}>
+    <span className={`${base} ${cell.key === 'model' ? 'min-w-[4.5rem] shrink' : 'shrink-0'}`}>
       {comma}
       {Icon && <Icon size={12} aria-hidden className="shrink-0" />}
       {cell.key === 'model' ? <span className="truncate text-ink">{cell.text}</span> : <Parts cell={cell} />}
