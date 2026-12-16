@@ -100,3 +100,13 @@ test('every Mission Board button keeps a gap between its focus ring and its fill
     assert.match(board, new RegExp(`const ${name} = \`\\$\\{actionBtn\\}`), `${name} builds on actionBtn`);
   }
 });
+
+// mission-board-card-focus-ring: the card buttons (Review, Dismiss, Try again, Send back, Cancel)
+// build on cardBtn, not actionBtn, so they need the same 2px gap. Not more than 2px: the ring then
+// reaches 4px past the button and the rows around it are gap-1.5 (6px). focusRing stays flush.
+test('the card buttons keep the same gap between their focus ring and their fill', () => {
+  const board = readFileSync(new URL('../src/components/MissionBoardView.tsx', import.meta.url), 'utf8');
+  assert.match(board, /const cardBtn =\s*\n?\s*'[^']*focus-visible:outline-offset-2[^']*'/, 'cardBtn has focus-visible:outline-offset-2');
+  assert.doesNotMatch(board, /const cardBtn =\s*\n?\s*'[^']*outline-offset-(?!2\b)[^']*'/, 'cardBtn has no other offset');
+  assert.doesNotMatch(board, /const focusRing = '[^']*outline-offset/, 'focusRing stays flush');
+});
