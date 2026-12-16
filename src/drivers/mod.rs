@@ -610,6 +610,15 @@ pub const BROWSER_SPEED: &str = "\n[Browser speed]\n\
     For the bot browser, act on the page state you already have and use the fewest browser calls: don't explore the \
     filesystem or read kwant's source code to figure out how the browser works.";
 
+/// What a bot whose owner turned its browser off reads instead of `[Bot Browser]`
+/// (prompt-blocks-scoped, #2055): no browser rules or tool names, only what to say when asked to
+/// browse and the CAPTCHA rule for the engine's own web tools, which stays on every turn.
+pub const BROWSER_OFF: &str = "\n\n[Browser off]\n\
+    Your browser is turned off in your settings. If the person asks you to browse, say so plainly and that they can turn it on \
+    in your bot settings; never claim you opened or read a page. If your own web fetch or web search meets a CAPTCHA, an \
+    \"unusual traffic\" page or another human check, never try to solve or bypass it and don't switch sites to get around it: \
+    tell the person which page asked for the check.";
+
 /// Bot Browser, both variants (22k): a file the bot can't get itself comes from the person through
 /// the chat, and the bot answers the page's picker with it. A container bot once told the person
 /// "my browser can't download or attach files" and handed them the whole page job.
@@ -815,7 +824,11 @@ impl TurnInput {
             Report browser errors honestly. Never claim a page opened unless navigation succeeded, and only describe content that appears in the returned page text. If a response has \"blocked\": true (CAPTCHA / bot check), follow its \"notice\" instead of claiming results.\n\
             On a CAPTCHA, stop and wait for the person to solve it: never try to solve, bypass or click through it yourself. Prefer sites you are already signed in to and official APIs over scraping pages that challenge bots.\n\
             CAPTCHAs anywhere else go to the person too: if your own web fetch, web search or built-in browser meets a CAPTCHA, an \"unusual traffic\" page or another human check, don't give up on the site, don't only describe the block and don't switch sites to get around it. Open that same address in this bot browser: when the check shows there, the person gets a \"Human check needed\" card to solve it and you continue after they do.";
+        // prompt-blocks-scoped (#2055): a bot whose browser is off gets one short note instead of
+        // any `[Bot Browser]` block; its browser tools are left out of the list too (continuity.rs)
+        let browser_off = self.kwant.browser_mode.is_off();
         let browser_block = match browser {
+            _ if browser_off => BROWSER_OFF.to_string(),
             BrowserAccess::Tools if lean => lean_browser_tools_block(control_rules),
             BrowserAccess::Tools => format!(
                 "\n\n[Bot Browser]\n\
@@ -864,7 +877,7 @@ impl TurnInput {
                 .to_string(),
         };
         let browser_speed = match browser {
-            _ if lean => "",
+            _ if lean || browser_off => "",
             BrowserAccess::Unavailable => "",
             BrowserAccess::Tools | BrowserAccess::Shell => BROWSER_SPEED,
         };
@@ -1468,6 +1481,7 @@ pub(crate) mod tests {
             kwant: Kwant {
                 prompt_mode: Default::default(),
                 memory_mode: Default::default(),
+                browser_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "k1".into(),
                 name: "Wren".into(),
@@ -1876,5 +1890,36 @@ pub(crate) mod tests {
         // A family emoji keeps its zero-width joiners
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
         assert!(peer_message("QA", family).contains(family));
+    }
+
+    /// prompt-blocks-scoped (#2055 point 3): a bot whose browser is off gets one short note instead
+    /// of the `[Bot Browser]` block and the browser speed rule, on every access and in both prompt
+    /// modes; nothing else in the prompt changes, and a default bot's prompt is as before.
+    #[test]
+    fn a_browser_off_bot_gets_the_short_note_instead_of_the_browser_block() {
+        use crate::db::models::{BrowserMode, PromptMode};
+        for lean in [false, true] {
+            for access in ACCESSES {
+                let mut on = input();
+                if lean {
+                    on.kwant.prompt_mode = PromptMode::Lean;
+                }
+                let mut off = on.clone();
+                off.kwant.browser_mode = BrowserMode::Off;
+                let (on, off) = (on.format_system_prompt_with(access), off.format_system_prompt_with(access));
+                assert!(on.contains("[Bot Browser]"), "lean {lean} {access:?}: on keeps the block");
+                assert!(!off.contains("[Bot Browser]"), "lean {lean} {access:?}:\n{off}");
+                assert!(!off.contains("[Browser speed]"), "lean {lean} {access:?}");
+                for gone in ["browser_open", "browser_act", "curl -sS", "/navigate"] {
+                    assert!(!off.contains(gone), "lean {lean} {access:?}: {gone}");
+                }
+                assert_eq!(off.matches(BROWSER_OFF).count(), 1, "lean {lean} {access:?}");
+                assert!(off.len() < on.len(), "lean {lean} {access:?}: shorter");
+                // Only the browser part differs: the who-you-are block is the same
+                assert_eq!(on.contains("[Who you are]"), off.contains("[Who you are]"), "lean {lean} {access:?}");
+            }
+        }
+        assert!(BROWSER_OFF.contains("CAPTCHA"), "the human-check rule stays");
+        assert!(!input().format_system_prompt().contains("[Browser off]"), "a default bot is unchanged");
     }
 }

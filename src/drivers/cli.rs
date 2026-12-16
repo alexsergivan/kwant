@@ -3042,6 +3042,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let kwant = Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Architect".into(),
@@ -3179,6 +3180,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let kwant = Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Architect".into(),
@@ -3242,6 +3244,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 kwant: Kwant {
                     prompt_mode: Default::default(),
                     memory_mode: Default::default(),
+                    browser_mode: Default::default(),
                     space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                     id: "k1".into(),
                     name: "Vega".into(),

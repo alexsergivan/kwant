@@ -111,11 +111,13 @@ pub async fn prompt_block_full(
     browser_sign_in: bool,
     lessons: &str,
 ) -> String {
-    prompt_block_memories(state, kwant, team_id, channel_id, with_tools, browser_sign_in, lessons, true).await
+    prompt_block_memories(state, kwant, team_id, channel_id, with_tools, browser_sign_in, lessons, true, true).await
 }
 
 /// [`prompt_block_full`], with `memories` false for a fresh-eyes review (B1): the person's pinned
-/// instructions and the tool notes, but none of the reviewer's own notes.
+/// instructions and the tool notes, but none of the reviewer's own notes. `pocket` false for a
+/// turn whose tool list leaves the Pocket tools out (a fresh-eyes review, a watch check): no
+/// `[Pocket apps]` note about tools it can't call (prompt-blocks-scoped, #2055).
 #[allow(clippy::too_many_arguments)]
 pub async fn prompt_block_memories(
     state: &AppState,
@@ -126,6 +128,7 @@ pub async fn prompt_block_memories(
     browser_sign_in: bool,
     lessons: &str,
     memories: bool,
+    pocket: bool,
 ) -> String {
     let db = &state.db;
     let mut out = String::new();
@@ -263,7 +266,7 @@ pub async fn prompt_block_memories(
         ));
         out.push_str(&super::hires::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
         // pocket-apps-known: which pocket apps exist and which are off, while any kit is on
-        if let Some(note) = crate::pocket::bots_note_now(&state.db).await {
+        if let Some(note) = if pocket { crate::pocket::bots_note_now(&state.db).await } else { None } {
             out.push_str(&note);
         }
     }
@@ -980,7 +983,27 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             super::missions::truth_ledger::without_notes(list);
         }
     }
+    if browser_off(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.retain(|t| !BROWSER_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+        }
+    }
     tools
+}
+
+/// kwnt's tools that drive a bot's browser, and the sign-in step that needs it: none of them is
+/// offered to, or runs for, a bot whose browser is off (prompt-blocks-scoped, #2055).
+pub const BROWSER_TOOLS: [&str; 7] =
+    [BROWSER_OPEN, BROWSER_PAGE, BROWSER_ACT, BROWSER_SCREENSHOT, BROWSER_CITE, BROWSER_UPLOAD, super::human_steps::TOOL];
+
+/// What a bot whose browser is off is told when a browser call still reaches kwnt (an old
+/// transcript, a raw MCP client, the shell's browser API).
+pub const BROWSER_OFF_TEXT: &str = "The browser is off for this bot.";
+
+/// Whether the bot's browser is off (prompt-blocks-scoped, #2055). A bot that can't be read counts
+/// as on, as before: this only ever takes tools away.
+pub async fn browser_off(state: &AppState, kwant_id: &str) -> bool {
+    matches!(state.db.get_kwant(kwant_id).await, Ok(Some(k)) if k.browser_mode.is_off())
 }
 
 /// kwnt's tools that read or write a bot's notes: none of them is offered to, or runs for, a bot
@@ -1081,6 +1104,11 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if notes_off(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
             list.retain(|t| !NOTE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+        }
+    }
+    if browser_off(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.retain(|t| !BROWSER_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -1781,6 +1809,10 @@ pub async fn self_endpoint(
             // ledger's `fact_*` tools also serve shared facts, so they keep notes out themselves
             if NOTE_TOOLS.contains(&name) && notes_off(&state, &scope.kwant_id).await {
                 return tool_text(id, NOTES_OFF_TEXT, true);
+            }
+            // prompt-blocks-scoped (#2055): a bot whose browser is off doesn't drive it
+            if BROWSER_TOOLS.contains(&name) && browser_off(&state, &scope.kwant_id).await {
+                return tool_text(id, BROWSER_OFF_TEXT, true);
             }
             // santa-public: a Santa desk's guest turn runs santa_create for that guest and nothing
             // else, whatever the guest talked the bot into (its approver allows that one call with

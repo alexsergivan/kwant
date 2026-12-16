@@ -1517,6 +1517,7 @@ mod tests {
             Kwant {
                 prompt_mode: Default::default(),
                 memory_mode: Default::default(),
+                browser_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "kwant-1".into(),
                 name: "Architect".into(),
@@ -1535,6 +1536,7 @@ mod tests {
             Kwant {
                 prompt_mode: Default::default(),
                 memory_mode: Default::default(),
+                browser_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "kwant-2".into(),
                 name: "DevOps".into(),
@@ -1775,6 +1777,7 @@ mod fit_tests {
         Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             id: id.into(),
             name: name.into(),
             title: title.into(),

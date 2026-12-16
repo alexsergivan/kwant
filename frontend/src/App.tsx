@@ -3934,6 +3934,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           ...(agentData.avoids?.length ? { avoids: agentData.avoids } : {}),
           ...(agentData.prompt_mode ? { prompt_mode: agentData.prompt_mode } : {}),
           ...(agentData.memory_mode ? { memory_mode: agentData.memory_mode } : {}),
+          ...(agentData.browser_mode ? { browser_mode: agentData.browser_mode } : {}),
         }),
       });
 

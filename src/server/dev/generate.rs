@@ -443,6 +443,7 @@ pub(super) mod stub {
         Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             id: id.into(),
             name: name.into(),
             title: String::new(),

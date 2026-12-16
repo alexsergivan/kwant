@@ -27,7 +27,7 @@ import { useEscapeLayer } from '../escape';
 import { sheetShown } from '../pwa';
 import { BrowserSites, FieldErrorKey, SITE_LIMITS, changedSites, fieldError, sitesOf, sitesSummary } from '../browserSites';
 import { useFocusAfterRender } from '../focusAfterRender';
-import { avatarForJob, hasCustomMoreOptions, readMemoryMode, readPromptMode, runsOnLocalModel, type MemoryMode, type PromptMode } from '../newBotForm';
+import { avatarForJob, hasCustomMoreOptions, readBrowserMode, readMemoryMode, readPromptMode, runsOnLocalModel, type BrowserMode, type MemoryMode, type PromptMode } from '../newBotForm';
 import { isMentionable, mentionHandle } from '../mentionHandle';
 import { MAX_NAME_CHARS, jobTitle } from '../names';
 import { NameCounter } from './NameCounter';
@@ -64,6 +64,8 @@ export interface AgentFormData {
   prompt_mode?: PromptMode;
   /** memory-off-per-bot: "off" keeps the bot from saving or reading its notes. Missing reads as on. Sent only when the server has it or it's turned off. */
   memory_mode?: MemoryMode;
+  /** prompt-blocks-scoped: "off" takes the bot's own browser away (no browser tools or browser prompt). Missing reads as on. Sent only when the server has it or it's turned off. */
+  browser_mode?: BrowserMode;
 }
 
 interface NewAgentModalProps {
@@ -117,7 +119,7 @@ interface NewAgentModalProps {
   browserUrl?: string;
 }
 
-type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string; promptMode: PromptMode; memoryMode: MemoryMode };
+type ProfileFields = { name: string; title: string; roleStyle: string; model: string; prompt: string; soul: string; profileId: string | null; failover: boolean; covers: string; avoids: string; sites: string; promptMode: PromptMode; memoryMode: MemoryMode; browserMode: BrowserMode };
 
 export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   isOpen,
@@ -160,6 +162,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const [soul, setSoul] = useState('');
   const [promptMode, setPromptMode] = useState<PromptMode>('standard');
   const [memoryMode, setMemoryMode] = useState<MemoryMode>('on');
+  const [browserMode, setBrowserMode] = useState<BrowserMode>('on');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -205,7 +208,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
   // The profile as it opened (or as a preset filled it in): Escape keeps the editor open while it differs.
   const [base, setBase] = useState<ProfileFields | null>(null);
-  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode, memoryMode };
+  const current: ProfileFields = { name, title, roleStyle: avatar, model, prompt, soul, profileId, failover, covers: covers.join('\n'), avoids: avoids.join('\n'), sites: JSON.stringify(sites), promptMode, memoryMode, browserMode };
   const unsaved = !!base && (Object.keys(base) as (keyof ProfileFields)[]).some((k) => base[k] !== current[k]);
   const rootRef = useRef<HTMLDivElement>(null);
   // The phone's install banner steps aside while this sheet is open.
@@ -236,6 +239,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       sites: JSON.stringify(sitesOf(initial)),
       promptMode: readPromptMode(initial),
       memoryMode: readMemoryMode(initial),
+      browserMode: readBrowserMode(initial),
     });
     setName(initial?.name ?? '');
     setTitle(initial?.title ?? '');
@@ -247,6 +251,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
     setSoul(initial?.soul ?? '');
     setPromptMode(readPromptMode(initial));
     setMemoryMode(readMemoryMode(initial));
+    setBrowserMode(readBrowserMode(initial));
     setSubmitting(false);
     setError(null);
     setTab(initialTab);
@@ -352,6 +357,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       prompt_mode: promptMode,
       // Left out while it's on and the server never sent it, so an older server gets nothing new.
       ...(initial?.memory_mode || memoryMode === 'off' ? { memory_mode: memoryMode } : {}),
+      ...(initial?.browser_mode || browserMode === 'off' ? { browser_mode: browserMode } : {}),
       // Editing: only once loaded, since older servers leave them out. Creating: always.
       ...(!isEdit || initial?.covers ? { covers, avoids } : {}),
       ...(isEdit && sitesBase && sites ? changedSites(sitesBase, sites) : {}),
@@ -779,6 +785,40 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                     <span className={`relative block w-9 h-5 rounded-full transition-colors motion-reduce:transition-none ${memoryMode === 'on' ? 'bg-sky-600' : 'bg-zinc-700'}`}>
                       <span
                         className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${memoryMode === 'on' ? 'translate-x-4' : ''}`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-browser-mode>
+                <div className="flex items-start gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p id="agent-browser-mode-label" className="text-meta font-medium text-zinc-200">
+                      Browser
+                    </p>
+                    <p id="agent-browser-mode-hint" className="text-meta text-zinc-500 leading-snug">
+                      Lets this bot open web pages in its own browser. When it’s off, the bot has no browser tools and its prompt is
+                      shorter.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    id="agent-browser-mode"
+                    aria-checked={browserMode === 'on'}
+                    aria-labelledby="agent-browser-mode-label"
+                    aria-describedby="agent-browser-mode-hint"
+                    disabled={submitting}
+                    onClick={() => {
+                      playSfx('click');
+                      setBrowserMode((m) => (m === 'on' ? 'off' : 'on'));
+                    }}
+                    className="group shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-wait"
+                  >
+                    <span className={`relative block w-9 h-5 rounded-full transition-colors motion-reduce:transition-none ${browserMode === 'on' ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${browserMode === 'on' ? 'translate-x-4' : ''}`}
                       />
                     </span>
                   </button>
