@@ -416,6 +416,16 @@ pub fn scrub_value(text: &str) -> (String, usize) {
 fn scrub_row(row: &mut RowMap) -> usize {
     let mut removed = 0;
     for (col, v) in row.iter_mut() {
+        // A routine's webhook secret hash never leaves in an export: the moved routine needs a new
+        // webhook anyway (its id changes). Null, not a placeholder: continuity reads any non-null
+        // value as "has a webhook".
+        if col == "webhook_sha256" {
+            if !v.is_null() {
+                *v = Value::Null;
+                removed += 1;
+            }
+            continue;
+        }
         if exact_column(col) {
             continue;
         }
@@ -1392,5 +1402,88 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.life_moments, 0);
+    }
+
+    /// space-export-webhook-hash: an export carries no routine's webhook secret hash. The column
+    /// leaves as JSON null, never a placeholder (continuity reads any non-null value as "has a
+    /// webhook"), it counts as one removed secret, every other column is unchanged, and the
+    /// routine moved in arrives with no webhook.
+    #[tokio::test]
+    async fn export_drops_a_routines_webhook_hash_as_null() {
+        use super::super::continuity::NewRoutine;
+        use super::super::models::NewKwant;
+        use super::super::spaces::NewSpace;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let space = db
+            .create_space(&NewSpace { name: "Studio".into(), icon: "box".into(), color: None, this_machine_enabled: true })
+            .await
+            .unwrap();
+        let space = SpaceId::new(&space.id);
+        let bot = NewKwant {
+            name: "Ana".into(),
+            title: "Helper".into(),
+            persona_prompt: "You are Ana.".into(),
+            soul: String::new(),
+            avatar_sprite: "fox".into(),
+            driver_type: "claude".into(),
+            preferred_model: "auto".into(),
+        };
+        let ana = db.create_kwant(&space, &bot).await.unwrap();
+        let mut ids = Vec::new();
+        for name in ["Hooked", "Plain"] {
+            let r = db
+                .create_routine(&NewRoutine {
+                    kwant_id: ana.id.clone(),
+                    name: name.into(),
+                    instructions: "Do the usual.".into(),
+                    schedule: serde_json::json!({"type": "daily", "time": "07:30", "tz": "Europe/Berlin"}).to_string(),
+                    enabled: true,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            ids.push(r.id);
+        }
+        let (before, removed_before) = db.move_rows(&space).await.unwrap();
+        let hash = "ab".repeat(32);
+        assert!(db.set_routine_webhook(&ids[0], Some(&hash)).await.unwrap());
+        let (after, removed_after) = db.move_rows(&space).await.unwrap();
+
+        let routines = &after["routines"];
+        assert_eq!(routines.len(), 2);
+        for r in routines {
+            assert_eq!(r.get("webhook_sha256"), Some(&Value::Null), "webhook_sha256 leaves as null: {r:?}");
+        }
+        assert!(!serde_json::to_string(&after).unwrap().contains(&hash), "the hash is nowhere in the export");
+        assert_eq!(removed_after, removed_before + 1, "the hash counts as exactly one removed secret");
+        assert_eq!(after, before, "every other column (ids, name, schedule, instructions) is unchanged");
+        assert_eq!(routines[0]["id"], ids[0].as_str());
+        assert_eq!(routines[0]["name"], "Hooked");
+        assert_eq!(routines[1]["name"], "Plain");
+
+        // Moved in elsewhere: neither routine has a webhook
+        let tmp2 = tempfile::tempdir().unwrap();
+        let db2 = Database::init(tmp2.path()).await.unwrap();
+        let plan = plan_ids(&after).unwrap();
+        let moved = NewMovedSpace {
+            name: "Studio".into(),
+            icon: "box".into(),
+            color: None,
+            approvals: super::super::approval_modes::NEW_SPACE.into(),
+            approvals_chosen: false,
+            source_space_id: space.as_str().into(),
+            source_version: env!("CARGO_PKG_VERSION").into(),
+            exported_at: chrono::Utc::now().to_rfc3339(),
+            counts: Counts::default(),
+        };
+        db2.import_moved_space(&moved, &after, &plan).await.unwrap();
+        let hooks: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT name, webhook_sha256 FROM routines WHERE space_id = ? ORDER BY name")
+                .bind(plan.space.as_str())
+                .fetch_all(&db2.pool)
+                .await
+                .unwrap();
+        assert_eq!(hooks, vec![("Hooked".to_string(), None), ("Plain".to_string(), None)]);
     }
 }
