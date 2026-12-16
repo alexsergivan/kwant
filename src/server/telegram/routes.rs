@@ -17,7 +17,7 @@ use crate::server::spaces::Scope;
 const REFUSAL: &str = "only the person sets up Telegram";
 /// How long Undo can bring back a pairing Unpair ended (A23).
 pub const UNDO_SECS: i64 = 10;
-const KINDS: &[&str] = &["question", "approval", "human_step", "stuck", "done"];
+const KINDS: &[&str] = &["question", "approval", "human_step", "stuck", "done", "life"];
 
 fn fail(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error": {"code": code, "message": message}}))).into_response()

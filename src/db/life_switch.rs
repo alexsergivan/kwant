@@ -197,6 +197,9 @@ impl Database {
             // S5's read log has no count of its own in the answer; it goes with the rest
             ("life_reads", None),
             ("life_nudges", Some(&mut forgot.nudges)),
+            ("life_watch", None),
+            ("life_reminders", None),
+            ("life_step_retries", None),
             ("life_receipts", Some(&mut forgot.receipts)),
             ("life_steps", Some(&mut forgot.steps)),
             ("life_facts", Some(&mut forgot.facts)),

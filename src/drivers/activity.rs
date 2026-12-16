@@ -1243,7 +1243,7 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
     // `mcp__server__tool`: kwnt's own tools read as built-ins (never "(kwnt_tools)", #1810), others
     // name their server
     let (server, tool) = match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
-        Some(("kwnt" | "kwant" | crate::mcp::SELF_SERVER_NAME, t)) => (None, t),
+        Some((s, t)) if crate::mcp::is_own_server(s) => (None, t),
         Some((s, t)) => (Some(s), t),
         None => (None, name),
     };

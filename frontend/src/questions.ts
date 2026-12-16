@@ -166,6 +166,8 @@ const enc = encodeURIComponent;
 
 export const questionsApi = {
   listOpen: () => request<Question[]>('GET', '/api/questions?status=open'),
+  /** archived-channel-quiet D1: a chat's cancelled questions, to tell the archive's close from a skip after a reload. */
+  listCancelledIn: (contextId: string) => request<Question[]>('GET', `/api/questions?status=cancelled&context_id=${enc(contextId)}`),
   get: (id: string) => request<{ question: Question; waiting: boolean }>('GET', `/api/questions/${enc(id)}`),
   answer: (id: string, a: { choice: number } | { text: string }) =>
     request<{ question: Question; resumed: 'turn' | 'new_turn' }>('POST', `/api/questions/${enc(id)}/answer`, a),

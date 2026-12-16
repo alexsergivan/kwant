@@ -411,7 +411,7 @@ export interface ModelBadge {
   key: string;
 }
 
-const familyOfRun = (r: RunsOn): Family | null => {
+export const familyOfRun = (r: RunsOn): Family | null => {
   if (r.family && FAMILIES.some((f) => f.id === r.family)) return r.family as Family;
   return FAMILY_OF[r.engine as EngineId] ?? null;
 };

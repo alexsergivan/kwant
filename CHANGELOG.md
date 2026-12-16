@@ -8,6 +8,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.16] - 2026-12-16
+
+kwant 0.12.16: smaller changes and fixes.
+
+### Added
+- Hosted mode for kwant Cloud: a kwant started with `KWNT_HOSTED=1` refuses to add AI accounts or keys, sign engines in or out, switch engines, change a bot's engine, model or account, or change the server's own settings, answering 403 `hosted_locked`, and `GET /api/hosted` tells whether it's on. Nothing changes on a kwant you run yourself, where it stays off (#2179)
+
+### Fixed
+- An archived channel is now quiet. When you delete a team, its chat moves to a closed Archived list in the sidebar and opens read-only: its routines pause, and no bot, routine or reminder posts or starts anything there. Restore brings the chat back with the routines the archive paused. Chats archived before this update go quiet too (#2187, #2188)
+- In a bot's chat, a message from another bot shows that bot's avatar and colour, and a message avatar's working ring is no longer cut off at the top and left (#2189)
+- Mission Board: action buttons such as Approve mission, Retry now and Restore show a keyboard focus ring you can see, with a gap from the fill (#2199)
+- The bar at the bottom of a chat now names the AI your bot is set to. After you switched a bot from Grok to Claude it still said Grok until the next reply; now it changes as you pick, and the last reply's AI shows only where it says "last reply" (#2207)
+- A model now has one name in a bot's Settings, on the model button under the message box and in the bar at the bottom of a chat ("Claude Opus 5.5"), while it runs and at rest, without first opening the model list (#2211)
+- A reply's Details now names its model the same way as the model button and the bar at the bottom of a chat, for example "Ran on Claude Opus 5.5, on this machine" (#2217)
+- `GET /api/ready` no longer reports a copy started with `KWNT_SCHEDULER=off` as not ready: its `scheduler` check passes and says `"off": true` instead of failing with "the scheduler is not running" (#2222)
+- In the Inbox's Done list, a failed hand-off marked Worked later now sorts by when the later try finished, not by when it first failed (#2224)
+- In a chat reply, a sequence diagram's text is now the same size as the rest of the reply, and a note's text stays inside its box (#2221)
+- Push notifications that ask for your approval, and notes in the chat, no longer show kwant's internal name "(kwnt_tools)" after one of kwant's own tools (#2230)
+
+## [Mac 0.12.15] - 2026-12-15
+
+kwant 0.12.15: bots that clear their own held pushes, Always allow for production steps in Dev mode and a Notes switch to turn a bot's notes off.
+
+### Added
+- A bot's notes can be turned off with the new Notes switch on the bot form, under More options, right after Short prompt. An off bot gets no note tools, sees none of its notes and is not asked to save any, on every engine; facts accepted for its team or space still show. Nothing is deleted, and turning Notes back on shows them again. It is on by default, and also works through the API (`memory_mode`) and moves with the bot in exports, imports and space moves (#2171, #2174)
+- When a bot's Notes are off, its Memory tab says so: the bot can't see or add to these notes, and you can still edit them. The tab then leaves out the nightly tidy, Tidy now and "Keep this always?" (#2176)
+- A readiness check for health checks and uptime monitors: `GET /api/ready` answers 200 only when the database takes writes, the scheduler is running, saved passwords open and, when `KWNT_EXPECT_VERSION` is set, the version matches it (the bare version, such as `0.12.15`). Otherwise it answers 503 naming what failed. Like `/api/health`, which is unchanged, it needs no login (#2169)
+- `kwnt snapshot --out <file>` writes everything kwant keeps into one file while it runs, and `kwnt restore <file>` puts it back into an empty folder. The file isn't encrypted and holds your saved passwords and keys, so keep it private. `KWNT_SCHEDULER=off` starts a restored copy that does nothing by itself, so you can look at it next to the original (#2185)
+
+### Changed
+- When a pre-push check holds a bot's push, the bot now clears it by itself: kwant gives it the findings, it fixes them or answers one that doesn't apply in its commit message for another bot to judge, and pushes again, up to 5 checks. The check card shows which check the bot is on and its answers, and no longer asks you to have the bot try again or to run the checks again. Push anyway… stays as a quiet option, and Needs you shows only once the bots stop trying (#2154, #2156)
+- In Dev mode, a production step no longer waits for a backup. Every card that suggests one also offers Allow without a backup, behind one confirm, and Always allow lets one bot take one kind of production step in one space without asking again, until you take it back in the bot's settings. Payments still always ask. A `rm -rf *` right after a `cd` into /tmp, or into a folder the same command just made, no longer asks (#2150)
+
+### Fixed
+- In Dev mode, a bot's `git push` to GitHub now goes with the GitHub account connected in Apps & accounts, after its one pre-push card, so bots no longer ask you to add a token to git on the server or push file by file. A server whose own git already has a GitHub login pushes as before (#2153)
+- In a space that moved off this computer, a bot's or channel's start page no longer shows starter cards that did nothing when you clicked them (#2167)
+- Screen readers now say that a deleted bot's message box belongs to a bot that was deleted, instead of offering to message it. On phones, the note in a space that moved to another computer now wraps to two lines instead of cutting off after one (#2173)
+
 ## [Mac 0.12.14] - 2026-12-15
 
 kwant 0.12.14: a light rail and Places picker in the light theme.
