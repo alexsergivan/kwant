@@ -348,6 +348,37 @@ mod tests {
         assert_eq!(open(Some(&k), &alg, "spc_a|t1").unwrap_err(), OpenError::Unknown);
     }
 
+    /// Back-compat vector (R3, the RustCrypto bump): a box sealed outside kwnt (Python
+    /// `cryptography`: X25519, HKDF-SHA256, ChaCha20-Poly1305) to a fixed key saved the way
+    /// x25519-dalek 2 builds wrote it. A newer x25519-dalek or sha2 must still load that key
+    /// and open the box, or archives made before the bump would stop opening.
+    #[test]
+    fn a_box_sealed_before_the_crypto_bump_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = serde_json::json!({
+            "alg": ALG,
+            "key_id": "mk_aaa8fff703b50b22",
+            "secret": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+            "created_at": "2026-12-16T00:00:00Z",
+        });
+        std::fs::write(dir.path().join(KEY_FILE), file.to_string()).unwrap();
+        let k = load(dir.path()).unwrap().unwrap();
+        assert_eq!(k.public().public_key, "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9/AsrhtHHw=");
+        assert_eq!(key_id_of(k.public.as_bytes()), "mk_aaa8fff703b50b22");
+        let env = Envelope {
+            format: SEALED_FORMAT.into(),
+            alg: ALG.into(),
+            key_id: "mk_aaa8fff703b50b22".into(),
+            count: 2,
+            epk: "VxR2nRFr92Q2rnS8eT0sMK0ZA8WaxSc4BcfiaYtBDDY=".into(),
+            nonce: "yMnKy8zNzs/Q0dLT".into(),
+            ciphertext: "C0Y0NdvHfX+8YrSc0lrC+tHJ5/Z3s/anjiQkUhkXMnXjPNPeQsi8Wb7AvTFIU1hGAxSrkBRY37bZ2vyExQ==".into(),
+        };
+        let plain = open(Some(&k), &env, "spc_kat|2026-12-16T00:00:00Z").unwrap();
+        assert_eq!(&plain[..], br#"{"DUMMY_KEY_A":"kat-1","DUMMY_KEY_B":"kat-2"}"#);
+        assert_eq!(open(Some(&k), &env, "spc_kat|other").unwrap_err(), OpenError::Tampered);
+    }
+
     #[test]
     fn a_public_key_must_match_its_id_and_not_be_low_order() {
         let k = MoveKey::generate().unwrap();
