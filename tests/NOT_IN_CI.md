@@ -30,6 +30,17 @@ Locally, with Docker: `scripts/ci_docker_tests.sh images && scripts/ci_docker_te
 | `a_real_run_through_the_routes_leaves_nothing_behind` | same | same |
 | `kwant_gets_serves_and_renews_its_own_certificate` | Docker, the Pebble and pebble-challtestsrv images (pulled by `scripts/ci_docker_tests.sh images`); host networking, with ports 5001-5003 free for kwnt | `cargo test --test https_pebble_test -- --ignored --nocapture` |
 
+## Run by CI's `screen-mac` job
+
+They drive the real cua-driver and TextEdit, and change the Mac's privacy database, so they run only
+on a throwaway GitHub Mac, when screen control's files change (`.github/workflows/screen-mac.yml`).
+There is no command for your own Mac: `scripts/screen_mac_ci.sh` refuses to run on it.
+
+| Test | Needs |
+|---|---|
+| `without_the_persons_permission_nothing_happens` | macOS, the pinned cua-driver, an app with no permission |
+| `with_both_permissions_a_bot_works_in_textedit_and_stop_ends_it` | macOS, the pinned cua-driver, an app with Accessibility and Screen Recording |
+
 ## Not in CI: run by hand before a release
 
 These need the open internet, a person, or something CI can't build. They are on the release
