@@ -4600,6 +4600,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   title={`${chipBot.name}’s skills`}
                   className={`kw-chip ${skillsOpen ? 'kw-chip-accent' : ''} ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
                   data-skills-chip=""
+                  data-compact={phone ? '' : undefined}
                 >
                   <Sparkles size={12} className="shrink-0" aria-hidden="true" />
                   Skills
@@ -4616,6 +4617,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   aria-label={`Model: ${modelChipLabel}. Change ${chipBot.name}’s model`}
                   className={`kw-chip min-w-0 max-w-[12rem] ${modelOpen ? 'kw-chip-accent' : ''} ${phone ? 'kws-hit h-8' : ''} cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`}
                   data-model-chip=""
+                  data-compact={phone ? '' : undefined}
                 >
                   <span className="truncate">{modelChipLabel}</span>
                   <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
