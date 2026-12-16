@@ -120,7 +120,8 @@ const RULED_HELD = /^No new fix for now: kwant can’t read an earlier fix attem
 
 export function findBareWording() {
   const hits = [];
-  for (const file of files(src)) {
+  // i18n/words.ts translates the English already checked here; its Italian and German follow other words
+  for (const file of files(src).filter((f) => !/i18n\/(words|settingsWords)\.ts$/.test(f))) {
     const sf = parse(file);
     const visit = (node) => {
       let s = null;

@@ -154,7 +154,7 @@ test('S2-S4: words for text size, one card with dividers, switches show what the
     assert.match(html, />Small<.*>Default<.*>Large</s);
     assert.match(html, /Small 90%, Default 100%, Large 115%\./);
     assert.match(html, /data-appearance-card[^>]*|class="rounded-xl border border-hairline bg-raised divide-y divide-hairline"/);
-    assert.equal((html.match(/data-setting-row/g) || []).length, 6);
+    assert.equal((html.match(/data-setting-row/g) || []).length, 7);
     assert.doesNotMatch(html.split('data-appearance-card')[1], /data-setting-row[^>]*class="[^"]*border/, 'rows have no border of their own');
     const motion = /<div[^>]*data-setting-row[^>]*data-by-system[^>]*>.*?Reduce motion.*?<\/button>/s.exec(html)?.[0] ?? '';
     assert.match(motion, /Your system already does this\./);

@@ -14,6 +14,7 @@ import {
   saveAppearance,
   themeNowLine,
 } from '../appearance';
+import { APP_LANGS, readLang, saveLang } from '../language';
 
 // Settings › All spaces › Appearance (new-look-foundation, plan.md D1/D2/D7). Every control saves at once, on this
 // device only. Native radios, so arrow keys move inside a group and Tab leaves it.
@@ -157,6 +158,14 @@ export function AppearanceSettings({ legendClass, topClass = '' }: { legendClass
         <span>Appearance</span>
       </legend>
       <div className="rounded-xl border border-hairline bg-raised divide-y divide-hairline" data-appearance-card>
+        <Segmented
+          name="kw-language"
+          label="Language"
+          hint="Menus, buttons and settings. Bots answer in the language you write in."
+          value={readLang()}
+          options={APP_LANGS}
+          onPick={saveLang}
+        />
         <Segmented name="kw-theme" label="Theme" hint={themeHint} value={theme} options={themes} onPick={pickTheme} repick />
         <Segmented
           name="kw-text-size"
