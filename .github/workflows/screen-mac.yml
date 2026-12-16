@@ -74,6 +74,9 @@ jobs:
           path: frontend/dist
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # A build takes about 18 minutes of a Mac: keep it when the test fails too
+          cache-on-failure: true
       - name: Build the test
         run: |
           set -o pipefail

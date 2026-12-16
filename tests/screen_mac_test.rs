@@ -102,7 +102,8 @@ impl Mac {
     async fn switch_on(&self) -> Value {
         let (s, v) = call(&self.env.app, "POST", "/api/screen", Some(json!({"enabled": true}))).await;
         println!("screen control: {v}");
-        assert_eq!((s, &v["available"], &v["enabled"], &v["os"]), (StatusCode::OK, &json!(true), &json!(true), &json!("macos")), "{v}");
+        // `os` names the computer only where screen control can't run
+        assert_eq!((s, &v["available"], &v["enabled"], &v["os"]), (StatusCode::OK, &json!(true), &json!(true), &Value::Null), "{v}");
         assert_eq!(v["helper"]["state"], "ready", "the app's own copy is there: {v}");
         assert_eq!(self.env.state.screen.helper.path(), Some(bundled_helper()));
         assert!(!self.env.state.screen.helper.install_dir().exists(), "nothing is downloaded");
