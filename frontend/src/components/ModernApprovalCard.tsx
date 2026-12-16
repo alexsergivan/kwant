@@ -801,7 +801,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
                   : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}
-              aria-label={grant ? `Always allow for ${grantWho(botName, grantTeam)}` : undefined}
+              // WCAG 2.5.3 (Rigel, Dec 16): the accessible name starts with the visible label, so a voice user saying
+              // "Always allow for the team" hits it; the team's name follows.
+              aria-label={grant ? (grantTeam ? `Always allow for the team (every bot in ${grantTeam})` : `Always allow for ${grantWho(botName, grantTeam)}`) : undefined}
               // B1: a long bot name ("Find SEO Growth Opportunities") must not push the button past the card. A flex item's
               // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
               // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
@@ -811,7 +813,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
               {grant ? (
                 // Mira, Dec 16: a team name never fits beside "every bot in" at 320 px, and the line above already names
-                // the team, so the visible label says "the team"; aria-label and title keep the team's name.
+                // the team, so the visible label says "the team"; aria-label (visible label first) and title keep the team's name.
                 <span className="truncate min-w-0">{grantTeam ? 'Always allow for the team' : `Always allow for ${grantWho(botName, grantTeam)}`}</span>
               ) : (
                 <span className="whitespace-nowrap">{perSession ? 'Always this session' : 'Always allow'}</span>

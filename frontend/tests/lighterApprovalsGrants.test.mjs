@@ -120,7 +120,8 @@ test('team-always-allow: a card in a team’s chat offers "Always allow for the 
   assert.doesNotMatch(t, /Always allow for Mia/);
   assert.match(t, /Always allow: every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev\./);
   assert.match(html, /title="Every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev, in any chat or routine\."/);
-  assert.match(html, /aria-label="Always allow for every bot in Song Studio"/);
+  // WCAG 2.5.3 Label in Name: the accessible name starts with the visible label, then names the team
+  assert.match(html, /aria-label="Always allow for the team \(every bot in Song Studio\)"/);
   // Mira (Dec 16): the visible label is short enough for 320 px whatever the team is called; it still truncates
   assert.match(html, /<span class="[^"]*\btruncate\b[^"]*\bmin-w-0\b[^"]*">Always allow for the team<\/span>/);
   // The line under the card gets a third line on phones so what is allowed is never cut off; two on desktop
