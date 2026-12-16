@@ -689,9 +689,11 @@ pub fn review_findings(done: &str, reply: &str) -> u32 {
     let words: Vec<&str> = low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let mut counted = false;
     let mut n = 0u32;
-    for w in words.windows(2) {
+    for (i, w) in words.windows(2).enumerate() {
+        // "3 high-level notes" names no findings to fix
+        let level = words.get(i + 2).is_some_and(|x| *x == "level");
         if let Ok(k) = w[0].parse::<u32>() {
-            if ["critical", "important", "high"].contains(&w[1]) {
+            if ["critical", "important", "high"].contains(&w[1]) && !level {
                 counted = true;
                 n = n.saturating_add(k);
             }
@@ -1390,8 +1392,22 @@ async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat]) -
     answered.iter().any(|q| {
         (q.kwant_id == c.lead_bot_id || q.kwant_id == doer)
             && q.answered_at.is_some_and(|t| t > c.updated_at)
+            && asks_approval(&q.question)
             && q.answer.as_deref().is_some_and(says_yes)
     })
+}
+
+/// A card that asks the person to sign off the step's work ("Approve the design?", "OK to move on
+/// to the plan?"), not one about a single action inside it ("Delete the old migrations?"): only
+/// the first kind's yes finishes the step.
+fn asks_approval(question: &str) -> bool {
+    let q = question.to_lowercase();
+    [
+        "approve", "approval", "sign off", "sign-off", "go ahead", "proceed", "move on", "carry on", "look good", "looks good",
+        "happy with", "ok to", "okay to", "good to go", "ready to", "start the", "go with",
+    ]
+    .iter()
+    .any(|w| q.contains(w))
 }
 
 /// An answer that agrees: the gate's approval words ([`approves`]) or a plain yes ("Yes, go with B").
@@ -1724,6 +1740,10 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
                 if let Err(e) = state.db.set_framework_change_drive(&c.change_id, &c.drive).await {
                     tracing::warn!(change = %c.change_id, "couldn't mark a change stuck: {e}");
                     continue;
+                }
+                // A Stuck row the person dismissed earlier doesn't hide this new one
+                if let Err(e) = state.db.reopen_attention("delegation", &c.change_id).await {
+                    tracing::warn!(change = %c.change_id, "couldn't show a stuck change again: {e}");
                 }
                 tracing::info!(change = %c.change_id, step = %step_id, "a Framework step stayed put after its nudges: stuck");
                 state.scheduler_wake.notify_one();
@@ -2878,6 +2898,8 @@ mod tests {
         assert_eq!(review_findings("verified add-search, 2 critical", ""), 2, "OpenSpec");
         assert_eq!(review_findings("reviewed it", "Verdict: ready after the fixes."), 1);
         assert_eq!(review_findings("reviewed it", "Verdict: ready to finish."), 0);
+        assert_eq!(review_findings("reviewed lin-x, 3 high-level notes, 0 critical", ""), 0, "high-level is no severity");
+        assert_eq!(review_findings("2 high level notes, 1 high", ""), 1);
     }
 
     /// Superpowers: a review with 1 important sends the Build back with the findings; a clean second
@@ -2949,6 +2971,13 @@ mod tests {
         }
         for no in ["No", "Not yet", "Change the colours first", "yesterday's one"] {
             assert!(!says_yes(no), "{no}");
+        }
+        // Only a card about the step's work approves it, not a yes to one action inside the step
+        for asks in ["Approve the design?", "Does the plan look good?", "OK to move on to the build?", "Shall I proceed?", "Go with option B?"] {
+            assert!(asks_approval(asks), "{asks}");
+        }
+        for action in ["Delete the old migrations?", "Which colour for the header?", "Should I rename lib.rs?"] {
+            assert!(!asks_approval(action), "{action}");
         }
     }
 }

@@ -349,6 +349,13 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// framework-runs-itself: `(kind, ref_id)` may show in Needs attention again (a change the
+    /// watchdog marked stuck after the person dismissed its earlier Stuck row).
+    pub async fn reopen_attention(&self, kind: &str, ref_id: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM attention_closed WHERE kind = ? AND ref_id = ?").bind(kind).bind(ref_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Why `(kind, ref_id)` left Needs attention, if it did through [`Self::close_attention`].
     pub async fn attention_closed_reason(&self, kind: &str, ref_id: &str) -> Result<Option<String>, DbError> {
         Ok(sqlx::query_scalar("SELECT reason FROM attention_closed WHERE kind = ? AND ref_id = ?")

@@ -1372,4 +1372,19 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(carry_ons("FwA").len(), 3);
     assert_eq!(person_messages(&env, &channel).await, 1, "the person wrote once");
+
+    // The person dismisses the row; when the change gets stuck again later, it shows again
+    env.state.db.close_attention("delegation", &change_id, None, "dismissed").await.unwrap();
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    assert!(rows.iter().all(|r| r.id != change_id), "dismissed");
+    env.state.db.set_framework_change_drive(&change_id, &Default::default()).await.unwrap();
+    for n in 1..=3usize {
+        let nudged = stage_engine::drive(&env.state, t0 + min(120 + 11 * n as i64)).await;
+        assert_eq!(nudged, [change_id.clone()], "nudge {n} after the reset");
+        wait_for("the watchdog's turn", move || async move { carry_ons("FwA").len() >= 3 + n }).await;
+        settle(&env, &channel).await;
+    }
+    assert!(stage_engine::drive(&env.state, t0 + min(164)).await.is_empty(), "stuck again");
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    assert!(rows.iter().any(|r| r.id == change_id), "the new Stuck row shows although the old one was dismissed");
 }
