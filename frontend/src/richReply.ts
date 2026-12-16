@@ -136,9 +136,16 @@ function mermaidConfig(theme: Theme): Record<string, unknown> {
     theme: 'base',
     themeVariables: Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined)),
     fontFamily: DIAGRAM_FONT,
+    // The sequence renderer copies this top-level size over its own actor/message/note sizes (mermaid's setConf,
+    // default 16), so the three sequence keys below only hold with it set too.
+    fontSize: 13,
     htmlLabels: false,
     flowchart: { htmlLabels: false },
-    sequence: { actorFontFamily: DIAGRAM_FONT, noteFontFamily: DIAGRAM_FONT, messageFontFamily: DIAGRAM_FONT },
+    // Sequence text ignores themeVariables.fontSize, so its sizes are pinned to the flowchart's 13 px here.
+    sequence: {
+      actorFontFamily: DIAGRAM_FONT, noteFontFamily: DIAGRAM_FONT, messageFontFamily: DIAGRAM_FONT,
+      actorFontSize: 13, messageFontSize: 13, noteFontSize: 13,
+    },
     suppressErrorRendering: true,
   };
 }

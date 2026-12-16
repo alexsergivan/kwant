@@ -623,6 +623,8 @@ impl Ctx<'_> {
                 created_at: None,
                 instructions: None,
                 space_id: self.space.to_string(),
+                archived_at: None,
+                paused_routines: 0,
             });
         }
         Err(fail(format!("There is no channel \"{reference}\" in your space; channel_list shows them.")))
@@ -1383,6 +1385,9 @@ impl Ctx<'_> {
         if let Err(e) = Self::check_model(&model) {
             return e;
         }
+        if super::hosted::new_bot_locked(self.state, &model, arg(args, "profile_id"), None) {
+            return fail(format!("Nothing was created: {}", super::hosted::AI_INCLUDED));
+        }
         if let Some(r) = self.guide_engine(&model, "auto").await {
             return r;
         }
@@ -1479,6 +1484,12 @@ impl Ctx<'_> {
         let model = arg(args, "model").map(str::to_string).unwrap_or_else(|| target.preferred_model.clone());
         if let Err(e) = Self::check_model(&model) {
             return e;
+        }
+        let account = args.get("profile_id").map(Value::as_str);
+        match super::hosted::bot_edit_locked(self.state, &target.id, &model, account, None).await {
+            Ok(false) => {}
+            Ok(true) => return fail(format!("The bot was not changed: {}", super::hosted::AI_INCLUDED)),
+            Err(_) => return fail("Could not load the bot."),
         }
         if let Some(r) = self.guide_engine(&model, &target.preferred_model).await {
             return r;
@@ -1743,9 +1754,10 @@ impl Ctx<'_> {
             .iter()
             .map(|c| {
                 format!(
-                    "- [{}] #{} led by {}, members: {}",
+                    "- [{}] #{}{} led by {}, members: {}",
                     c.id,
                     c.name,
+                    if c.archived_at.is_some() { " (archived, read-only)" } else { "" },
                     name_of(&c.lead_kwant_id),
                     serde_json::from_str::<Vec<String>>(&c.member_kwants).unwrap_or_default().iter().map(|m| name_of(m)).collect::<Vec<_>>().join(", ")
                 )
@@ -1874,6 +1886,9 @@ impl Ctx<'_> {
     // Accounts
 
     async fn profile_delete(&self, args: &Value) -> ToolResult {
+        if self.state.config.hosted {
+            return fail(super::hosted::AI_INCLUDED);
+        }
         let Some(id) = arg(args, "profile_id") else {
             return fail("profile_id is required (from bot_list)");
         };
@@ -2302,6 +2317,7 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                         gone.extend(created.channel_id.as_deref());
                     }
                     super::passwords::forget_deleted_owners(state, &gone).await;
+                    super::channel_archive::settle(state).await;
                     // pocket-orphan-bot: the removed bots' open pocket apps end with them
                     crate::pocket::end_orphans(state).await;
                     state.scheduler_wake.notify_one();
@@ -2342,6 +2358,8 @@ async fn confirm_action(state: &AppState, a: &BotAction) -> Result<(), Response>
                 .await
                 .map(|_| ())
         }
+        // Not through the route, so not through its guard
+        "profile_delete" if state.config.hosted => Err(super::hosted::refusal(super::hosted::AI_INCLUDED).into_response()),
         "profile_delete" => {
             ok_or_conflict(super::profile_routes::remove(State(state.clone()), Path(target)).await, "the account can't be removed")
                 .await

@@ -164,6 +164,8 @@ const FAILED_RUNS: &str = "r.status IN ('error', 'incomplete', 'needs_you')
 /// Why a failed or stuck item left Needs attention (`attention_closed.reason`).
 pub const CLOSED_LATER_REPLY: &str = "later_reply";
 pub const CLOSED_DISMISSED: &str = "dismissed";
+/// The chat it belonged to was archived (archived-channel-quiet).
+pub const CLOSED_CHANNEL_ARCHIVED: &str = "channel_archived";
 
 impl Database {
     /// Additive: partial indexes so the away queries never scan delegations or routine runs.

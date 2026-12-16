@@ -665,14 +665,19 @@ Run these focused tests:
 
 ```sh
 cargo test --lib -- server::dev:: prod_floor auth::tests::person_only zombie::github connections::tests::only_mcp
-cargo test --test dev_post_test --test dev_github_test
+cargo test --test it -- dev_post_test
+cargo test --test dev_github_test
 cargo test --lib -- db::dev_mode::tests
-cargo test --test dev_team_repos_test --test dev_autodetect_test
+cargo test --test it -- dev_team_repos_test
+cargo test --test dev_autodetect_test
 cargo test --lib -- web_guidance shell_risk
-cargo test --test dev_web_guidance_test
+cargo test --test it -- dev_web_guidance_test
 ```
 
-`tests/dev_team_repos_test.rs` covers 0.7.2's repos: two teams' repos with PR #12 in both (two cards,
+Most `dev_*` test files are modules of one test binary, `tests/it/main.rs`, so their tests run with
+`cargo test --test it -- <file name>`. The comment at the top says which files can't move there.
+
+`tests/it/dev_team_repos_test.rs` covers 0.7.2's repos: two teams' repos with PR #12 in both (two cards,
 each posted to its own repo, `?repo=` filters), a failing repo next to a working one, the 10-repo cap,
 a migrated row taken over by its team, and the routes' error codes. The 0.7.1 → 0.7.2 migration is
 tested on a 0.7.1-shaped database in `src/db/dev_mode.rs`.
@@ -680,11 +685,12 @@ tested on a 0.7.1-shaped database in `src/db/dev_mode.rs`.
 The no-tools turns have their own: `cargo test --lib -- no_tools`.
 
 The poller runs against a mock GitHub on a private `127.0.0.1` port. The shared mock is
-`tests/support/mock_github.rs` (include it with `#[path = "support/mock_github.rs"] mod mock_github;`):
+`tests/support/mock_github.rs` (include it with `#[path = "support/mock_github.rs"] mod mock_github;`, or
+`use crate::mock_github;` in `tests/it/`):
 fixtures by path with ETags and 304s, `Link: next` headers (to another host too), each GitHub
 error (401, 403, rate limits, secondary limits, 429, 5xx, slow answers, a lost base commit), and a
 log of every request. Anything but a GET fails the test, except a write the test queued with
-`accept_write` (`tests/dev_post_test.rs` queues the review posts and reads them back with `writes()`
+`accept_write` (`tests/it/dev_post_test.rs` queues the review posts and reads them back with `writes()`
 to check what was sent, the AKIA-style secret test included). `tests/dev_github_test.rs` holds the
 contract tests and the canary: a token built at runtime goes through a whole poll, failures
 included, and must appear nowhere but the vault (logs, errors, events, cards, the database, model
@@ -697,6 +703,6 @@ else is 7), read once at the first use. The daily cap counts per UTC
 day. Tests move Dev mode's clock in-process with `server::dev::set_clock_skew`
 (`tests/dev_seams_test.rs`). There are table tests for each
 floor kind in `src/mcp/prod_floor.rs`. The backup checks and the Allow refusal are tested in
-`src/server/dev/backup.rs` and `src/server/dev/floor.rs`. `tests/dev_floor_test.rs` drives the refusal
+`src/server/dev/backup.rs` and `src/server/dev/floor.rs`. `tests/it/dev_floor_test.rs` drives the refusal
 through `POST /api/approvals/:id/resolve`: a 409 with no backup or an old one, then a 200 once a
 fresh one exists, and Deny always accepted.

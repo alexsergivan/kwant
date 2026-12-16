@@ -46,7 +46,8 @@
 //! another test in the binary. `REPLYSEQ`'s planned answers stay one set per binary: the test
 //! writes them before its kwant starts, so give each test its own tag.
 //!
-//! Each test file that uses it is its own binary, because it changes PATH.
+//! It changes PATH for the whole test binary: once, and the same for every test in it, so the files
+//! in `tests/it/` share it.
 #![allow(dead_code)]
 
 mod exe;

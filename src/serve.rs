@@ -175,6 +175,8 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
 
 /// What the last run left unfinished. Not with KWNT_SCHEDULER=off: the original finishes its own.
 async fn resume_after_restart(state: &AppState) {
+    // Chats archived while nothing could stop their work (the upgrade, or a crash) go quiet first
+    crate::server::channel_archive::settle(state).await;
     crate::server::routes::interrupt_running_turns(state).await;
     // Cards that ran out of time while kwant was down tell their chat (0.9.5)
     crate::server::mcp_runtime::expire_unanswered(state).await;

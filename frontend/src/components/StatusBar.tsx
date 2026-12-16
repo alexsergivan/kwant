@@ -1,7 +1,7 @@
 // new-look-statusbar (C2): the 28 px line at the bottom of the desktop window, and its drawer. Desktop only (the phone
 // has none: screens-2 row 4, its numbers live in Panel › Bot › Usage). Formatting and the live numbers are in
 // ../statusBar.ts; this file only draws them.
-import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { ArrowDownUp, ArrowUpCircle, ChevronDown, ChevronUp, CircleDollarSign, CircleDot, Cpu, Gauge, Hand, Loader2, Timer, Wrench, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
@@ -9,7 +9,9 @@ import { AppUpdateBannerView, ViewProps as UpdateViewProps, useUpdateView } from
 import { compactTokens, formatCost, modelUsageApi } from '../modelUsage';
 import { budgetStore } from '../botBudget';
 import { lastRunOf, liveRunOf, subscribeKwant } from '../kwantActivity';
-import { RunsOn, runsOnLabel, EngineInfo } from '../engines';
+import { RunsOn, EngineInfo } from '../engines';
+import { catalogRowsOf, engineRows, modelChipLabel, runModelName, subscribeCatalogRows } from '../modelPick';
+import type { Profile } from '../profiles';
 import { ActivityStep } from '../activity';
 import {
   AttemptTag,
@@ -22,12 +24,14 @@ import {
   attemptKey,
   barCells,
   barLabelTail,
+  chatRunOf,
   contextOf,
   costNote,
   costText,
   monthLabel,
   percentText,
   readOpen,
+  restingModel,
   saveOpen,
   speedText,
   subscribeUsage,
@@ -43,6 +47,9 @@ export interface StatusBarBot {
   id: string;
   name: string;
   avatar_sprite?: string;
+  /** What the bot is set to; the bar at rest names this, never the last reply's AI (statusbar-picked-model). */
+  preferred_model?: string | null;
+  profile_id?: string | null;
   last_ran_on?: RunsOn | null;
 }
 
@@ -58,6 +65,9 @@ interface Props {
   /** The running turn's steps, for Tools by name. */
   steps: readonly ActivityStep[] | null;
   engines: EngineInfo[] | null;
+  /** The space's accounts and id: the bot's model is named in the Model chip's words. */
+  profiles?: Profile[] | null;
+  spaceId?: string | null;
 }
 
 const ICON: Partial<Record<CellKey, LucideIcon>> = {
@@ -69,12 +79,13 @@ const ICON: Partial<Record<CellKey, LucideIcon>> = {
   elapsed: Timer,
 };
 
-// Cells that give way first when the window is narrow; the drawer always has every number.
+// Cells that give way first when the bar is narrow. The bar is as wide as the chat sheet, not the window, so these
+// hide by container queries on .kw-sb (statusBar.css); the drawer always has every number.
 const NARROW: Partial<Record<CellKey, string>> = {
-  tools: 'hidden lg:inline-flex',
-  speed: 'hidden lg:inline-flex',
-  tokens: 'hidden xl:inline-flex',
-  context: 'hidden md:inline-flex',
+  tools: 'kw-sb-w-tools',
+  speed: 'kw-sb-w-tools',
+  tokens: 'kw-sb-w-tokens',
+  context: 'kw-sb-w-context',
 };
 
 const useNow = (on: boolean): number => {
@@ -89,7 +100,7 @@ const useNow = (on: boolean): number => {
 };
 
 /** Re-renders when this bot's run changes (turn_runs_on, a turn ending). */
-function useBotRun(id: string | undefined): RunsOn | null {
+function useBotRun(id: string | undefined): { live: RunsOn | null; last: RunsOn | null } {
   const sub = useCallback((l: () => void) => (id ? subscribeKwant(id, l) : () => undefined), [id]);
   const live = useSyncExternalStore(
     sub,
@@ -101,20 +112,23 @@ function useBotRun(id: string | undefined): RunsOn | null {
     () => lastRunOf(id) ?? null,
     () => lastRunOf(id) ?? null,
   );
-  return live ?? last;
+  return { live, last };
 }
 
-export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps, engines }) => {
+export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps, engines, profiles, spaceId }) => {
   const [open, setOpen] = useState(readOpen);
   const drawerId = useId();
   const toggleRef = useRef<HTMLButtonElement>(null);
   useSyncExternalStore(subscribeUsage, usageVersion, usageVersion);
   const update = useUpdateView();
-  const run = useBotRun(bot?.id);
+  const { live, last } = useBotRun(bot?.id);
+  const rowsNow = () => catalogRowsOf(spaceId);
+  const catalog = useSyncExternalStore(subscribeCatalogRows, rowsNow, rowsNow);
+  const fallbackRows = useMemo(() => engineRows(engines, profiles), [engines, profiles]);
   const running = !!turn;
   const now = useNow(running);
 
-  const ranOn = run ?? bot?.last_ran_on ?? null;
+  const ranOn = live ?? last ?? bot?.last_ran_on ?? null;
   const stored = usageForContext(contextId);
   // The numbers belong to this chat's running turn, or (resting) its last reply; a turn that sent none shows none.
   // ...to the newest turn seen running here, and to the attempt they came from: after a failover, or a later turn
@@ -125,8 +139,14 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   const usage = picked.usage;
   const since = turn?.since ? Date.parse(turn.since) : NaN;
   const elapsedMs = running ? (Number.isFinite(since) ? Math.max(0, now - since) : (usage?.elapsed_ms ?? null)) : null;
-  const ranOnLabel = ranOn ? runsOnLabel(ranOn, engines) : null;
-  const model = usage?.model_name ?? ranOnLabel;
+  // Running: what the turn really runs on, or the bot's choice until the server says (never the run before it).
+  // Resting: the bot's choice; a last reply that ran on something else keeps its numbers for the drawer.
+  // One name per model (settings-model-name-match): the chip's words for the choice, the run and the drawer.
+  const nameOf = (r: RunsOn) => runModelName(r, catalog, fallbackRows);
+  const liveLabel = live ? nameOf(live) : null;
+  const chip = modelChipLabel(bot, catalog, fallbackRows);
+  const rest = bot && !running ? restingModel({ bot, chip, last: last ?? bot.last_ran_on ?? null, here: chatRunOf(contextId), usage, name: nameOf }) : null;
+  const model = rest ? rest.model : (liveLabel ?? usage?.model_name ?? chip);
 
   const setAndSave = (next: boolean) => {
     setOpen(next);
@@ -134,7 +154,7 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   };
 
   if (!bot && !update) return null;
-  const cells = bot ? barCells({ bot: bot.name, model, action, running, usage, elapsedMs }) : [];
+  const cells = bot ? barCells({ bot: bot.name, model, action, running, usage: rest?.other ? null : usage, elapsedMs }) : [];
   const waiting = running && /^waiting for/.test(action ?? '');
 
   return (
@@ -163,8 +183,9 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
               running={running}
               elapsedMs={elapsedMs}
               steps={steps}
-              engine={ranOn?.engine ?? null}
-              fallback={ranOn?.picked_by === 'fallback' && running ? ranOnLabel : null}
+              engine={(running ? live : ranOn)?.engine ?? null}
+              fallback={live?.picked_by === 'fallback' && running ? liveLabel : null}
+              other={rest?.other ? { ranOn: rest.ranOn } : null}
             />
           )}
         </div>
@@ -259,10 +280,10 @@ export const BarCell: React.FC<{
     );
   const Icon = ICON[cell.key];
   return (
-    <span className={`${base} shrink-0`}>
+    <span className={`${base} ${cell.key === 'model' ? 'min-w-0 shrink' : 'shrink-0'}`}>
       {comma}
       {Icon && <Icon size={12} aria-hidden className="shrink-0" />}
-      {cell.key === 'model' ? <span className="text-ink">{cell.text}</span> : <Parts cell={cell} />}
+      {cell.key === 'model' ? <span className="truncate text-ink">{cell.text}</span> : <Parts cell={cell} />}
     </span>
   );
 };
@@ -357,9 +378,11 @@ export interface DrawerProps {
   engine: string | null;
   /** The model a failed-over turn moved to. */
   fallback: string | null;
+  /** Resting, when the last reply ran on something else than the bot is set to: everything it left stays under "Last reply". */
+  other?: { ranOn: string | null } | null;
 }
 
-export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, steps, engine, fallback }) => {
+export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, steps, engine, fallback, other = null }) => {
   const budgets = useSyncExternalStore(budgetStore.subscribe, budgetStore.get, budgetStore.get);
   const budget = budgets.byBot[bot.id] ?? null;
   const [today, setToday] = useState<number | null>(null);
@@ -379,11 +402,16 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
   const cost = costText(usage);
   const note = costNote(usage, engine);
   const ctx = contextOf(usage);
-  const callCount = usage?.tool_calls ?? tools.reduce((n, t) => n + t.calls, 0);
+  // What the Tools and Context sections may say: nothing of a reply that ran on another AI.
+  const now = other ? null : usage;
+  const nowCtx = other ? null : ctx;
+  const callCount = now?.tool_calls ?? tools.reduce((n, t) => n + t.calls, 0);
   const month = budget && (budget.used_usd > 0 || budget.budget_usd > 0) ? formatCost(budget.used_usd) : null;
   const todayText = formatCost(today);
   // Codex and Grok CLI never send numbers, so the drawer says that instead of promising them (Mira S2).
   const silent = !usage && engine ? (NO_USAGE_ENGINES[engine] ?? null) : null;
+  const nowSilent = other ? null : silent;
+  const ranOnLine = other?.ranOn ? <p className="mt-1 text-meta text-muted">Ran on {other.ranOn}.</p> : null;
 
   return (
     // new-look-layers 1a: four cells in a row, or 2 x 2 when the main sheet is under 760 px (a container query on .kw-sb)
@@ -400,11 +428,14 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
               {[
                 usage.cache_read_tokens > 0 ? `${compactTokens(usage.cache_read_tokens)} from the cache` : null,
                 usage.model_calls > 0 ? `${usage.model_calls} model ${usage.model_calls === 1 ? 'call' : 'calls'}` : null,
+                other && usage.tool_calls > 0 ? `${usage.tool_calls} tool ${usage.tool_calls === 1 ? 'call' : 'calls'}` : null,
+                other && usage.context_pct != null ? `context ${percentText(usage.context_pct)}${ctx ? ` (${ctx})` : ''}` : null,
                 running && elapsedMs != null ? `running ${formatElapsed(elapsedMs)}` : null,
               ]
                 .filter(Boolean)
                 .join(' · ')}
             </p>
+            {ranOnLine}
             {fallback && <p className="mt-1 text-meta text-muted">Moved to {fallback} for this reply. Tokens and cost count from the move.</p>}
           </>
         ) : (
@@ -416,6 +447,7 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
                   ? `Numbers show as soon as the engine sends them.${elapsedMs != null ? ` Running ${formatElapsed(elapsedMs)}.` : ''}`
                   : 'No numbers yet for this chat.'}
             </Quiet>
+            {ranOnLine}
             {fallback && <p className="mt-1 text-meta text-muted">Moved to {fallback} for this reply.</p>}
           </>
         )}
@@ -433,35 +465,35 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
             {tools.length > 6 && <Quiet>and {tools.length - 6} more in the reply's steps</Quiet>}
           </dl>
         ) : (
-          <Quiet>{silent ? `${silent} doesn’t list its tools here.` : running ? 'No tools used yet.' : 'Tools show here while a reply runs.'}</Quiet>
+          <Quiet>{nowSilent ? `${nowSilent} doesn’t list its tools here.` : running ? 'No tools used yet.' : 'Tools show here while a reply runs.'}</Quiet>
         )}
       </Section>
 
-      <Section title="Context" aside={ctx ?? undefined}>
-        {usage?.context_pct != null ? (
+      <Section title="Context" aside={nowCtx ?? undefined}>
+        {now?.context_pct != null ? (
           <>
-            <div className="text-body font-semibold text-ink tabular-nums">{percentText(usage.context_pct)}</div>
+            <div className="text-body font-semibold text-ink tabular-nums">{percentText(now.context_pct)}</div>
             <div
               role="meter"
               aria-label="Context used"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={Math.round(usage.context_pct)}
-              aria-valuetext={`${percentText(usage.context_pct)}${ctx ? `, ${ctx} tokens` : ''}`}
+              aria-valuenow={Math.round(now.context_pct)}
+              aria-valuetext={`${percentText(now.context_pct)}${nowCtx ? `, ${nowCtx} tokens` : ''}`}
               className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink/10"
             >
               <div
                 className="kw-sb-fill h-full w-full rounded-full bg-accent"
                 style={
                   {
-                    '--p': Math.min(100, Math.max(0, usage.context_pct)) / 100,
+                    '--p': Math.min(100, Math.max(0, now.context_pct)) / 100,
                   } as React.CSSProperties
                 }
               />
             </div>
           </>
         ) : (
-          <Quiet>{usage ? 'This model’s context size isn’t known.' : silent ? `${silent} doesn’t report its context.` : 'Shows once the engine reports its numbers.'}</Quiet>
+          <Quiet>{now ? 'This model’s context size isn’t known.' : nowSilent ? `${nowSilent} doesn’t report its context.` : 'Shows once the engine reports its numbers.'}</Quiet>
         )}
       </Section>
 
