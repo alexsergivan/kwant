@@ -56,6 +56,22 @@ kwant is bringing it back on its own: retry this step in a minute, or end your t
 /// where, never told to install it itself.
 pub const VM_NEEDS_DOCKER: &str = "VM needs Docker on this computer, and it isn't installed or running. \
 Retrying won't fix this: ask the person to open Settings › Computer and either install Docker or switch to Local.";
+/// [`VM_NEEDS_DOCKER`] in the person's own words, for their browser panel and restart/status
+/// routes (`person_reason`, computer-mode-honest F2): the same line the Settings card already
+/// shows (`VM_NEEDS_DOCKER_LINE`, frontend/src/computerMode.ts), never the bot-facing sentence
+/// above, which tells a bot who to ask rather than telling the person what to do.
+pub const VM_NEEDS_DOCKER_LINE: &str = "VM needs Docker on this computer. Install it, or use Local.";
+
+/// Whether a `docker:`-prefixed [`BrowserService::docker`] error means Docker itself is missing or
+/// stopped, as opposed to any other Docker command failing (a failed build, a taken name or port,
+/// a port lookup on an exited container): `docker()` prefixes *every* Docker failure with
+/// `docker:` (computer-mode-honest, #1799), so only these shapes may return [`VM_NEEDS_DOCKER`].
+fn docker_really_missing(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("docker:")
+        && ["no such file", "not found", "cannot connect to the docker daemon", "is the docker daemon running"]
+            .iter().any(|shape| lower.contains(shape))
+}
 
 /// How a page was put to rest by the idle sweep (see `browser_pages::rest_idle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -591,7 +607,7 @@ impl BrowserService {
                 return BROWSER_BUSY.into();
             }
             let last = self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if last.is_some_and(|reason| reason.to_ascii_lowercase().contains("docker:")) {
+            if last.is_some_and(|reason| docker_really_missing(&reason)) {
                 return VM_NEEDS_DOCKER.into();
             }
             return BROWSER_DOWN_RETRY.into();
@@ -1314,6 +1330,26 @@ mod outage_reason_tests {
         // A different unreachable cause (no Docker involved) still gets the generic message.
         *service.last_error.lock().unwrap() = Some("connection refused".into());
         assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY);
+    }
+
+    /// #2304 F1: `docker()` prefixes every Docker failure with `docker:`, not only a missing or
+    /// stopped one. A failed build, a taken container name or port, or a port lookup on an exited
+    /// container are kwant's own outages (self-heals on retry), not a reason to send a person to
+    /// install something they already have.
+    #[test]
+    fn a_docker_command_that_merely_failed_is_still_kwants_own_outage_not_a_missing_docker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = BrowserService::new(tmp.path().into(), Some("http://127.0.0.1:9".into()));
+        *service.mode.write().unwrap() = ComputerMode::Vm;
+        *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
+        for reason in [
+            "docker: container exited",
+            "docker: registry.example.com: 429 Too Many Requests",
+            "docker: no space left on device",
+        ] {
+            *service.last_error.lock().unwrap() = Some(reason.into());
+            assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY, "{reason:?} should not claim Docker is missing");
+        }
     }
 
     /// Nobody, bot or person, is ever told to fix kwant's own host (review-runs-elsewhere,
