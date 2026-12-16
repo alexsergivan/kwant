@@ -100,7 +100,7 @@ export const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> 
             {err && <p className="text-ui" style={{ color: 'var(--bz-warn)' }}>{err}</p>}
             <div className="flex justify-end gap-2">
               <button type="button" className="px-3 py-2 rounded-lg biz-muted" onClick={d.onClose}>{asked ? t('costCancel') : t('back')}</button>
-              <button type="button" onClick={go} disabled={busy} className="biz-accent px-4 py-2 rounded-lg font-medium inline-flex items-center gap-2 disabled:opacity-50">
+              <button type="button" data-magnetic data-progress={busy ? '' : undefined} onClick={go} disabled={busy} className="biz-accent px-4 py-2 rounded-lg font-medium inline-flex items-center gap-2 disabled:opacity-50">
                 {busy && <Loader2 size={14} className="animate-spin" />} {busy ? t('handing') : asked ? t('costGo') : t('hand')}
               </button>
             </div>

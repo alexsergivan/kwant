@@ -190,7 +190,7 @@ const Desk: React.FC<Omit<DeskProps, 'openTool'>> = (props) => {
             <ExternalLink size={12} aria-hidden="true" />
           </a>
         )}
-        <div className="biz-search">
+        <div className="biz-search" data-filled={query ? '' : undefined}>
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 biz-muted" aria-hidden="true" />
           <input
             className="biz-input w-full pl-8 pr-2 py-1.5 text-ui rounded-full"
@@ -219,7 +219,7 @@ const Desk: React.FC<Omit<DeskProps, 'openTool'>> = (props) => {
           >
             <ThemeIcon size={16} />
           </button>
-          <button type="button" onClick={d.onNew} className="biz-pill biz-pill-strong" title={t('newBusiness')}>
+          <button type="button" data-magnetic onClick={d.onNew} className="biz-pill biz-pill-strong" title={t('newBusiness')}>
             <Plus size={14} aria-hidden="true" /> <span className="hidden md:inline">{t('newBusiness')}</span>
           </button>
         </div>

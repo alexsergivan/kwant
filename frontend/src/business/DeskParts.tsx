@@ -1,6 +1,6 @@
 // The desk's parts: the business card, Otto's chat window, the right rail (status, suggested tasks,
 // activity) and the dock of tools.
-import React, { Fragment, useEffect, useRef, useState } from 'react';
+import React, { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CircleCheck, ExternalLink, FileText, Globe, Loader2, Pencil, RefreshCw, Send, UserPlus, X } from 'lucide-react';
 import { MicButton, useDictation } from '../components/DictationMic';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
@@ -128,7 +128,7 @@ export const OttoWindow: React.FC<DeskProps> = (d) => {
             />
             <div className="flex items-center justify-end gap-1 px-2 pb-2">
               <MicButton d={dict} phone={d.phone} />
-              <button type="submit" disabled={!value.trim() || sending} className="biz-accent w-8 h-8 rounded-full grid place-items-center disabled:opacity-50" aria-label={t('send')}>
+              <button type="submit" data-magnetic disabled={!value.trim() || sending} className="biz-accent w-8 h-8 rounded-full grid place-items-center disabled:opacity-50" aria-label={t('send')}>
                 {sending ? <Loader2 size={15} className="animate-spin" /> : <Send size={14} />}
               </button>
             </div>
@@ -160,6 +160,15 @@ const ago = (at: number, now: number) => {
 export const RightRail: React.FC<DeskProps> = (d) => {
   const { t, biz, state } = d;
   const [tab, setTab] = useState<'activity' | 'team'>('activity');
+  // The tab pill glides: its front edge moves first, the back catches up (business.css).
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [bar, setBar] = useState<{ l: number; end: number; dir: number } | null>(null);
+  useLayoutEffect(() => {
+    const on = tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!on) return;
+    const l = on.offsetLeft;
+    setBar((b) => ({ l, end: l + on.offsetWidth, dir: b && l < b.l ? -1 : 1 }));
+  }, [tab]);
   const [skip, setSkip] = useState(0);
   const now = Date.now();
   const sug = suggestions(biz, skip);
@@ -201,12 +210,13 @@ export const RightRail: React.FC<DeskProps> = (d) => {
         </div>
       )}
       <div className="min-h-0 flex flex-col">
-        <div className="flex gap-4 border-b biz-line mb-2" role="tablist">
+        <div ref={tabsRef} className="relative flex gap-4 border-b biz-line mb-2" role="tablist">
           {(['activity', 'team'] as const).map((x) => (
             <button key={x} type="button" role="tab" aria-selected={tab === x} onClick={() => setTab(x)} className={`biz-tab pb-1.5 text-ui ${tab === x ? 'biz-tab-on' : 'biz-muted'}`}>
               {t(x === 'activity' ? 'activity' : 'team')}
             </button>
           ))}
+          {bar && <span className="biz-tab-bar" data-dir={bar.dir} style={{ left: bar.l, right: `calc(100% - ${bar.end}px)` }} aria-hidden="true" />}
         </div>
         {tab === 'activity' ? (
           <ul className="flex flex-col gap-2.5">
