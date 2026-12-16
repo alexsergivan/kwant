@@ -24,6 +24,7 @@ import {
 import { plainShellTitle, readableStepTitle, shellCommandText } from '../toolLabel';
 import { RecordedToolCall, formatArgs } from '../mcp';
 import { matchStepCalls } from '../stepCalls';
+import { useMoreDetail } from '../moreDetail';
 import { ToolCallsList } from './ToolCallsList';
 import { useLiveStepsToggle, type LiveStepsKeep } from '../liveStepsKeep';
 
@@ -376,7 +377,11 @@ export const Steps: React.FC<{
   who?: string;
   /** #1810: each step's recorded call (a saved reply's `tool_calls`), by step id. */
   calls?: ReadonlyMap<string, RecordedToolCall>;
-}> = ({ steps, live, dropped = 0, id, openStep = null, who, calls }) => {
+  /** Show more detail: every row with a recorded call starts open. */
+  moreDetail?: boolean;
+}> = ({ steps, live, dropped = 0, id, openStep = null, who, calls, moreDetail = false }) => {
+  // Read once per list, like ToolCallsList: switching the setting never opens or closes a row under the reader.
+  const [startOpen] = useState(moreDetail);
   const now = useNow(steps.some(isOpenStep));
   // 28s: one row per answer. A settled card folds into its command row; draw time only.
   const { rows, answers, foldedInto, reasons } = useMemo(() => foldAnswers(steps), [steps]);
@@ -392,7 +397,7 @@ export const Steps: React.FC<{
           live={live}
           now={now}
           listId={id}
-          opened={s.id === opened}
+          opened={s.id === opened || (startOpen && !!calls?.get(s.id))}
           answer={answers.get(s.id)}
           reason={reasons.get(s.id)}
           retried={retried.has(s.id)}
@@ -580,11 +585,17 @@ export const SavedActivityList: React.FC<{
 }> = ({ activity, idBase, children, openRequest, focusStep = null, defaultOpen = false, who, toolCalls }) => {
   const [open, setOpen] = useState(defaultOpen);
   const [asked, setAsked] = useState<string | null>(defaultOpen ? focusStep : null);
+  const moreDetail = useMoreDetail();
   const listId = `${idBase}-steps`;
   useEffect(() => {
     if (!openRequest) return;
     setOpen(true);
     setAsked(focusStep);
+    // A row that started open (Show more detail) and was closed by hand has no `open` change for React to make.
+    const row = focusStep && document.getElementById(`${listId}-${foldAnswers(activity.steps).foldedInto.get(focusStep) ?? focusStep}`)?.querySelector('details');
+    if (row) row.open = true;
+    // Only a new ask opens it: a later draw of the same steps must not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest, focusStep]);
   useEffect(() => {
     if (!openRequest || !focusStep) return;
@@ -618,7 +629,7 @@ export const SavedActivityList: React.FC<{
       </button>
       {open && (
         <div className={STEPS_ROW_LIST}>
-          <Steps steps={activity.steps} dropped={activity.dropped} id={listId} openStep={asked} who={who} calls={calls.byStep} />
+          <Steps steps={activity.steps} dropped={activity.dropped} id={listId} openStep={asked} who={who} calls={calls.byStep} moreDetail={moreDetail} />
           {calls.rest.length > 0 && (
             <div className="border-t border-zinc-800/60 p-2">
               <ToolCallsList raw={calls.rest} />
