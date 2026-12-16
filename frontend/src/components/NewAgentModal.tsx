@@ -798,8 +798,8 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                       Browser
                     </p>
                     <p id="agent-browser-mode-hint" className="text-meta text-zinc-500 leading-snug">
-                      Lets this bot open web pages in its own browser. When it’s off, the bot has no browser tools and its prompt is
-                      shorter.
+                      Lets this bot use its own browser to open sites, click and sign in. When it’s off, its prompt is shorter, and it
+                      can still search the web if its model can.
                     </p>
                   </div>
                   <button
@@ -853,11 +853,16 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                     <Globe size={13} className="flex-shrink-0 text-zinc-500" aria-hidden="true" />
                     <span className="text-meta font-medium text-zinc-400">Browser sites</span>
                     <span className="min-w-0 flex-1 truncate text-meta text-zinc-500" data-sites-summary>
-                      · {sitesSummary(sites)}
+                      · {browserMode === 'off' ? 'Not used while Browser is off' : sitesSummary(sites)}
                     </span>
                     <ChevronRight size={13} className="flex-shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true" />
                   </summary>
                   <div className="space-y-3 px-3 pb-3 pt-1">
+                    {browserMode === 'off' && (
+                      <p className="text-meta text-zinc-400 leading-snug" data-sites-browser-off>
+                        Browser is off for this bot, so these sites are kept but not used.
+                      </p>
+                    )}
                     <p className="text-meta text-zinc-500 leading-snug">
                       Which sites this bot's own browser may open. <span className="font-mono text-zinc-400">example.com</span> includes
                       its subdomains; <span className="font-mono text-zinc-400">*.example.com</span> only the subdomains. Your own

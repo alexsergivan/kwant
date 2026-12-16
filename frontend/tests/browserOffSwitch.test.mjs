@@ -103,7 +103,7 @@ test('Browser sits right after Notes, on by default, labelled, and says what off
   assert.equal(document.getElementById(s.getAttribute('aria-labelledby')).textContent.trim(), 'Browser');
   assert.equal(
     document.getElementById(s.getAttribute('aria-describedby')).textContent.replace(/\s+/g, ' ').trim(),
-    'Lets this bot open web pages in its own browser. When it’s off, the bot has no browser tools and its prompt is shorter.',
+    'Lets this bot use its own browser to open sites, click and sign in. When it’s off, its prompt is shorter, and it can still search the web if its model can.',
   );
   v.done();
 });
@@ -205,4 +205,24 @@ test('App sends browser_mode on create and passes it through on edit', () => {
   assert.match(create, /agentData\.browser_mode \? \{ browser_mode: agentData\.browser_mode \}/);
   const update = app.slice(app.indexOf('const handleUpdateAgent'), app.indexOf('const setBotModel'));
   assert.match(update, /const \{ mcp_server_ids, \.\.\.kwantData \} = agentData;[\s\S]*JSON\.stringify\(kwantData\)/, 'the whole form goes to PUT');
+});
+
+test('Browser sites stay editable but say they are not used while Browser is off', async () => {
+  const sites = { browser_allowed_sites: ['wikipedia.org'], browser_blocked_sites: [], browser_block_private_network: false };
+  const v = await open({ initial: bot({ ...sites }), kwantId: 'k4' });
+  const summary = () => v.$('[data-sites-summary]').textContent.replace(/\s+/g, ' ').trim();
+  const offLine = () => v.$('[data-browser-sites] [data-sites-browser-off]');
+  assert.doesNotMatch(summary(), /Not used/, 'on: the usual summary');
+  assert.equal(offLine(), null);
+  await act(async () => v.toggle().click());
+  await act(async () => sw(v).click());
+  assert.equal(summary(), '· Not used while Browser is off');
+  assert.equal(offLine().textContent.replace(/\s+/g, ' ').trim(), 'Browser is off for this bot, so these sites are kept but not used.');
+  assert.match(offLine().className, /text-zinc-400/, 'not dimmed');
+  const fields = [...v.$('[data-browser-sites]').querySelectorAll('input, button')];
+  assert.ok(fields.length > 0 && fields.every((el) => !el.disabled), 'still editable');
+  await act(async () => sw(v).click());
+  assert.doesNotMatch(summary(), /Not used/);
+  assert.equal(offLine(), null);
+  v.done();
 });
