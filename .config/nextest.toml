@@ -31,3 +31,9 @@ serial = { max-threads = 1 }
 [[profile.ci.overrides]]
 filter = 'binary(lean_bot_prompt_test)'
 success-output = "final"
+
+# run-cost-live prints the cost per turn_usage event (one read of the limits, then arithmetic); show it when it
+# passes too, so the CI log has the numbers (autonomy/run-cost-live/impl.md)
+[[profile.ci.overrides]]
+filter = 'binary(bot_budget_test) and test(run_cost_live_reads_a_goals_budget_and_measures_the_cost_per_event)'
+success-output = "final"

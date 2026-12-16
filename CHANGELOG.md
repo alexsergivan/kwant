@@ -8,6 +8,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.15] - 2026-12-15
+
+kwant 0.12.15: bots that clear their own held pushes, Always allow for production steps in Dev mode and a Notes switch to turn a bot's notes off.
+
+### Added
+- A bot's notes can be turned off with the new Notes switch on the bot form, under More options, right after Short prompt. An off bot gets no note tools, sees none of its notes and is not asked to save any, on every engine; facts accepted for its team or space still show. Nothing is deleted, and turning Notes back on shows them again. It is on by default, and also works through the API (`memory_mode`) and moves with the bot in exports, imports and space moves (#2171, #2174)
+- When a bot's Notes are off, its Memory tab says so: the bot can't see or add to these notes, and you can still edit them. The tab then leaves out the nightly tidy, Tidy now and "Keep this always?" (#2176)
+- A readiness check for health checks and uptime monitors: `GET /api/ready` answers 200 only when the database takes writes, the scheduler is running, saved passwords open and, when `KWNT_EXPECT_VERSION` is set, the version matches it (the bare version, such as `0.12.15`). Otherwise it answers 503 naming what failed. Like `/api/health`, which is unchanged, it needs no login (#2169)
+- `kwnt snapshot --out <file>` writes everything kwant keeps into one file while it runs, and `kwnt restore <file>` puts it back into an empty folder. The file isn't encrypted and holds your saved passwords and keys, so keep it private. `KWNT_SCHEDULER=off` starts a restored copy that does nothing by itself, so you can look at it next to the original (#2185)
+
+### Changed
+- When a pre-push check holds a bot's push, the bot now clears it by itself: kwant gives it the findings, it fixes them or answers one that doesn't apply in its commit message for another bot to judge, and pushes again, up to 5 checks. The check card shows which check the bot is on and its answers, and no longer asks you to have the bot try again or to run the checks again. Push anyway… stays as a quiet option, and Needs you shows only once the bots stop trying (#2154, #2156)
+- In Dev mode, a production step no longer waits for a backup. Every card that suggests one also offers Allow without a backup, behind one confirm, and Always allow lets one bot take one kind of production step in one space without asking again, until you take it back in the bot's settings. Payments still always ask. A `rm -rf *` right after a `cd` into /tmp, or into a folder the same command just made, no longer asks (#2150)
+
+### Fixed
+- In Dev mode, a bot's `git push` to GitHub now goes with the GitHub account connected in Apps & accounts, after its one pre-push card, so bots no longer ask you to add a token to git on the server or push file by file. A server whose own git already has a GitHub login pushes as before (#2153)
+- In a space that moved off this computer, a bot's or channel's start page no longer shows starter cards that did nothing when you clicked them (#2167)
+- Screen readers now say that a deleted bot's message box belongs to a bot that was deleted, instead of offering to message it. On phones, the note in a space that moved to another computer now wraps to two lines instead of cutting off after one (#2173)
+
+## [Mac 0.12.14] - 2026-12-15
+
+kwant 0.12.14: a light rail and Places picker in the light theme.
+
+### Added
+- Dev mode's pre-push card has an optional Code structure tile: it lists only the structure problems a push adds (a new import cycle, a dependency loop between folders, a new hub, a new big file or a function that got harder to follow), each with a fix in plain words, and never holds the push. It covers JS/TS, Python and Java, using Archify's Code Analysis (MIT), fetched once from a pinned, checksummed copy (#2107)
+
+### Changed
+- In the light theme, the left rail and the Mac app's Places picker are now light, to match the rest of the window. The dark theme is unchanged (#2130)
+
+### Fixed
+- Deleting a bot now ends its pocket apps, so an app whose bot is gone no longer shows under Running now. Apps left behind by bots deleted earlier end on their own (#2129)
+- Choose bots on an added tool server, such as GitHub, now opens a list where you tick the bots that can use it, in Apps & accounts and in Find a tool. Before, it only scrolled the page (#2149)
+- The pre-push check no longer calls a package such as `@types/react` "one letter off" a popular name like preact, so it no longer holds a bot's push for that. Real look-alike names still get flagged (#2151)
+
 ## [Mac 0.12.13] - 2026-12-14
 
 kwant 0.12.13: a new look for the sidebar, panes rounded at every corner and a short prompt for small models.

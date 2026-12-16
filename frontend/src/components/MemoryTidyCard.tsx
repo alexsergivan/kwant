@@ -243,9 +243,11 @@ export const MemoryTidyCard: React.FC<{
   onOpenDispute?: (disputeId: string) => void;
   /** Opens Settings › All spaces › Bots at the tidy switch. */
   onOpenSetting?: () => void;
+  /** The bot's notes are off: the nightly tidy skips it and the server refuses Tidy now, but a past tidy can be undone. */
+  notesOff?: boolean;
   /** Tests: a fixed "now" for the last night / today words. */
   now?: Date;
-}> = ({ kwantId, kwantName, notes = null, onShowNote, onOpenDispute, onOpenSetting, now }) => {
+}> = ({ kwantId, kwantName, notes = null, onShowNote, onOpenDispute, onOpenSetting, notesOff = false, now }) => {
   const uid = useId();
   const [state, setState] = useState<TidyState | null>(null);
   const [open, setOpen] = useState(false);
@@ -364,7 +366,7 @@ export const MemoryTidyCard: React.FC<{
   };
 
   const tidyNowBtn = (extra = '') =>
-    state?.enabled ? (
+    state?.enabled && !notesOff ? (
       <button
         type="button"
         className={`${quietBtn} ${extra}`}
@@ -408,6 +410,8 @@ export const MemoryTidyCard: React.FC<{
     );
 
   if (draw === 'nothing' || !state) return null;
+  // Notes off: no "Each night…" promise. A tidy already under way still says so.
+  if (notesOff && draw === 'quiet' && !running) return null;
 
   if (draw === 'quiet' || !run) {
     return (
@@ -441,6 +445,8 @@ export const MemoryTidyCard: React.FC<{
   const titleId = `${uid}-title`;
   const hasLists = look !== 'failed' && merged.length + removed.length + disagreeing.length > 0;
   const earlier = state.runs.slice(1);
+  // Notes off leaves no Tidy now, so a failed tidy can have nothing for its footer.
+  const noFooter = notesOff && !canUndo && !hasLists && earlier.length === 0;
 
   const title =
     look === 'undone'
@@ -549,6 +555,8 @@ export const MemoryTidyCard: React.FC<{
             </div>
           </div>
         </div>
+      ) : noFooter ? (
+        <div className="h-3" />
       ) : (
         <div className="mt-3 px-3 py-2 border-t border-hairline flex flex-wrap sm:flex-nowrap items-center gap-2" data-tidy-footer>
           {(hasLists || earlier.length > 0) && (
@@ -564,7 +572,7 @@ export const MemoryTidyCard: React.FC<{
               {look === 'failed' || !hasLists ? (open ? 'Hide earlier tidies' : 'Show earlier tidies') : open ? 'Hide changes' : 'Show changes'}
             </button>
           )}
-          <span className="sm:ml-auto flex gap-2 max-sm:w-full">
+          <span className={`sm:ml-auto flex gap-2 max-sm:w-full${notesOff ? ' empty:hidden' : ''}`}>
             {canUndo && (
               <button
                 ref={undoRef}

@@ -85,7 +85,7 @@ async fn off_by_default_and_the_token_never_comes_back() {
     let v = status(&env).await;
     assert_eq!(v["state"], "off");
     assert_eq!(v["allow_approvals"], false);
-    assert_eq!(v["kinds"], json!({"question": true, "approval": true, "human_step": true, "stuck": true, "done": false}), "A20: done is off");
+    assert_eq!(v["kinds"], json!({"question": true, "approval": true, "human_step": true, "stuck": true, "done": false, "life": true}), "A20: done is off");
     assert!(tg.strays().is_empty());
 
     let mut events = env.state.event_sender.subscribe();

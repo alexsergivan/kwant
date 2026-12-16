@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { countsWithoutGuide, withoutGuide } from '../guide';
-import { Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid, PanelLeft, Sun } from 'lucide-react';
+import { Archive, Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, Users, ChevronDown, Settings, Settings2, X, UserPlus, Pencil, Search, Split, Hand, MoreHorizontal, UserMinus, MessageSquare, KanbanSquare, CalendarClock, Boxes, LayoutGrid, PanelLeft, Sun } from 'lucide-react';
 import { channelUnread, countText, useSidebarCounts } from '../sidebarCounts';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
@@ -22,7 +22,7 @@ import { isMac } from './LayaStatus';
 import { ApprovalsOffBadge } from './ApprovalsSetting';
 import { approvalsOff } from '../approvalMode';
 import { teamChannelOf } from '../teamChannel';
-import { layaRoutes } from '../channels';
+import { isArchivedChannel, layaRoutes, liveChannels } from '../channels';
 import { PhoneAppTip } from './PhoneAppTip';
 import { useMoreBelow } from './ScrollRow';
 import { trapFocusTarget } from '../imports';
@@ -84,6 +84,8 @@ export interface Kwant {
   browser_block_private_network?: boolean;
   /** lean-bot-prompt: "lean" sends only its own instructions and kwant's safety rules; absent on older servers (standard). */
   prompt_mode?: 'standard' | 'lean';
+  /** memory-off-per-bot: "off" keeps it from saving or reading its notes (they're kept); absent on older servers (on). */
+  memory_mode?: 'on' | 'off';
 }
 
 export interface Channel {
@@ -97,6 +99,10 @@ export interface Channel {
   instructions?: string | null;
   /** new-look-layers 3 (#2064): bot messages after the person's read marker; absent on older servers, null on a read error. */
   unread?: number | null;
+  /** archived-channel-quiet: when it was archived, null when it wasn't; absent on older servers. */
+  archived_at?: string | null;
+  /** Routines the archive paused; Restore turns them back on. */
+  paused_routines?: number;
 }
 
 export interface Team {
@@ -536,9 +542,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
 
   // Channels to display: hide auto-created team channels to avoid duplication with Teams section
-  const displayChannels = channels.filter(
+  const displayChannels = liveChannels(channels).filter(
     (c) => !teams.some((t) => teamChannelOf(channels, t)?.id === c.id)
   );
+  // archived-channel-quiet: archived ones sit in one closed row under the list, with no count and no ring.
+  const archivedChannels = channels.filter(isArchivedChannel);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  // Opening one (a link, search) opens the row, so the list still shows where you are; it can be closed again.
+  const archivedHere = isChannel && onChat && !phone && archivedChannels.some((c) => c.id === selectedId);
+  useEffect(() => {
+    if (archivedHere) setArchivedOpen(true);
+  }, [archivedHere]);
 
   const isTeamActive = (team: Team) => {
     if (phone || !onChat) return false;
@@ -1546,6 +1560,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
             })}
             {displayChannels.length === 0 && (
               <div className="px-2.5 py-1.5 text-meta text-zinc-500">#general opens once {space.name} has a bot.</div>
+            )}
+            {archivedChannels.length > 0 && (
+              <div data-archived-channels>
+                <button
+                  type="button"
+                  onClick={() => setArchivedOpen((o) => !o)}
+                  aria-expanded={archivedOpen}
+                  aria-controls="kw-archived-channels"
+                  className={navRow(false)}
+                  data-archived-toggle
+                >
+                  <Archive size={15} className="text-zinc-500" aria-hidden="true" />
+                  <span className="truncate flex-1">Archived</span>
+                  <ChevronDown size={14} className={`shrink-0 text-zinc-500 transition-transform motion-reduce:transition-none ${archivedOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+                </button>
+                <div id="kw-archived-channels" hidden={!archivedOpen} className="mt-0.5 space-y-0.5 pl-3">
+                  {archivedOpen &&
+                    archivedChannels.map((c) => {
+                      const active = isChannelActive(c);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => onSelectChannel(c)}
+                          aria-current={active ? 'page' : undefined}
+                          className={navRow(active)}
+                        >
+                          <Hash size={15} className={active ? undefined : 'text-zinc-500'} aria-hidden="true" />
+                          <span className="truncate flex-1">{c.name}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
             )}
           </div>
         </div>

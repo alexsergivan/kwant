@@ -778,6 +778,10 @@ async fn retry_routine(state: &AppState, a: &Attempt, failed: &Task) {
         return;
     };
     let routine_id = routine.id.clone();
+    if crate::server::channel_archive::read_archived(state, routine.channel_id.as_deref()).await == Some(true) {
+        let _ = state.db.move_attempt(a, "running", "failed", Some("the routine's channel is archived")).await;
+        return;
+    }
     let Some(run) = crate::server::scheduler::start_run(state, routine, crate::server::scheduler::RETRY).await else {
         let _ = state.db.move_attempt(a, "running", "failed", Some("the routine run couldn't start")).await;
         return;

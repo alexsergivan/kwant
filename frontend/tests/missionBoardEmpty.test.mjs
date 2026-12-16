@@ -89,3 +89,14 @@ test('the app wires the action through the board page to a team chat', () => {
   assert.match(app, /<MissionBoardPage[\s\S]{0,4000}?onGiveTask=\{/, 'App passes onGiveTask');
   assert.match(board, /<MissionBoardView[\s\S]{0,6000}?onGiveTask=\{onGiveTask\}/, 'the page hands it to the view');
 });
+
+// mission-board-focus-ring (Mira's f4, mission-board-empty/design-check.md:55): every board button
+// builds on actionBtn, and its 2px ring sits flush against filled buttons (about 1.2:1) unless it has
+// an offset. The gap goes on actionBtn once, so all of them get a ring you can see.
+test('every Mission Board button keeps a gap between its focus ring and its fill', () => {
+  const board = readFileSync(new URL('../src/components/MissionBoardView.tsx', import.meta.url), 'utf8');
+  assert.match(board, /const actionBtn =\s*\n?\s*'[^']*focus-visible:outline-offset-2[^']*'/, 'actionBtn has focus-visible:outline-offset-2');
+  for (const name of ['quietBtn', 'subtleBtn', 'mainBtn', 'goodBtn', 'reviewBtn', 'dangerBtn']) {
+    assert.match(board, new RegExp(`const ${name} = \`\\$\\{actionBtn\\}`), `${name} builds on actionBtn`);
+  }
+});

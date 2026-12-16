@@ -80,6 +80,9 @@ pub enum GitError {
     RepoTooBig,
     /// kwant refused the input before running git (a URL or ref it won't pass on).
     Refused,
+    /// A push the host turned down because its branch has commits the push doesn't
+    /// (non-fast-forward, fetch first).
+    Rejected,
     Failed,
 }
 
@@ -95,6 +98,7 @@ impl std::fmt::Display for GitError {
             GitError::TooBig => "This repo is too big for Dev mode to read.",
             GitError::RepoTooBig => "This repo is too big for Dev mode to read (over 1 GB).",
             GitError::Refused => "Dev mode can’t use this repo address or branch name.",
+            GitError::Rejected => "The branch on the repo’s host has commits this push doesn’t have.",
             GitError::Failed => "Couldn’t read this repo.",
         })
     }
@@ -128,6 +132,8 @@ fn classify(stderr: &[u8]) -> GitError {
         "access denied",
     ]) {
         GitError::Auth
+    } else if any(&["[rejected]", "(non-fast-forward)", "(fetch first)"]) {
+        GitError::Rejected
     } else if any(&["not found", "does not appear to be a git repository", "couldn't find remote ref", "not a valid", "unknown revision", "bad revision", "invalid object name", "not a git repository", "returned error: 404"]) {
         GitError::NotFound
     } else if any(&["could not resolve host", "connection refused", "connection timed out", "network is unreachable", "failed to connect", "could not connect", "ssl", "tls", "no route to host", "connection reset"]) {
@@ -1928,6 +1934,156 @@ fn match_patches(files: &mut [FileDiff], sections: Vec<Section>) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// A bot's push, sent by kwant with a connection's token (git-push-connection)
+
+/// How long a push kwant sends for a bot may take.
+pub const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A remote's name as a bot writes it in `git push <remote>`: no flag, no path, no URL.
+fn ok_remote(r: &str) -> bool {
+    !r.is_empty() && r.len() <= 64 && !r.starts_with('-') && !r.starts_with('.') && r.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+impl Repo {
+    /// The address `git push <remote>` sends to from this team folder's repo, as git works it out
+    /// (`remote get-url --push`: `pushurl` over `url`, the repo's `insteadOf` rules applied). The
+    /// caller decides whether it is one kwant may send a token to.
+    pub async fn push_url(&self, remote: &str) -> Result<String, GitError> {
+        if !ok_remote(remote) {
+            return Err(GitError::Refused);
+        }
+        let out = self.text(&["remote", "get-url", "--push", remote]).await?;
+        let url = out.trim_end_matches(['\n', '\r']);
+        if url.is_empty() || url.contains(['\n', '\r']) {
+            return Err(GitError::NotFound);
+        }
+        Ok(url.to_string())
+    }
+
+    /// After kwant pushed `sha` to `branch` for this repo ([`push_as`]): `refs/remotes/<remote>/<branch>`
+    /// moves to it, as after git's own push, when the remote's fetch rule keeps branches there.
+    pub async fn note_pushed(&self, remote: &str, branch: &str, sha: &str) -> Result<(), GitError> {
+        if !ok_remote(remote) || !ok_branch(branch) || !is_sha(sha) {
+            return Err(GitError::Refused);
+        }
+        let rules = self.text(&["config", "--get-all", &format!("remote.{remote}.fetch")]).await.unwrap_or_default();
+        let into = format!(":refs/remotes/{remote}/*");
+        if !rules.lines().any(|l| l.trim().ends_with(&into)) {
+            return Ok(());
+        }
+        self.git(&["update-ref", "-m", "push", "--", &format!("refs/remotes/{remote}/{branch}"), sha]).await.map(|_| ())
+    }
+}
+
+/// [`check_remote`] with this server's resolver and git, for a push's address.
+pub async fn checked_push_remote(url: &str) -> Result<Vec<String>, GitError> {
+    checked(url).await
+}
+
+/// Pushes commit `sha` to `refs/heads/<branch>` at `url` with `auth`, from a throwaway bare repo
+/// under `<data>/dev/pushes/` that borrows the bot's objects (`objects/info/alternates` →
+/// `<common>/objects`, and its `shallow` list). git never runs in the bot's repo here, so nothing
+/// the bot can write steers where the token goes: not its `.git/config` (`http.proxy`,
+/// `http.sslVerify`, `insteadOf`, credential helpers), not its hooks. The call is [`run`]'s safe
+/// one with the person's own config left out too (`isolated`), the header scoped to `url`'s origin
+/// through the environment, no redirect, and `pin` (from [`checked_push_remote`]) holding git to
+/// the addresses checked. The throwaway repo is deleted when the push ends.
+pub async fn push_as(common: &Path, data_dir: &Path, url: &str, sha: &str, branch: &str, auth: &Auth, pin: &[String]) -> Result<(), GitError> {
+    push_with("git", common, data_dir, url, sha, branch, auth, pin).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn push_with(bin: &str, common: &Path, data_dir: &Path, url: &str, sha: &str, branch: &str, auth: &Auth, pin: &[String]) -> Result<(), GitError> {
+    if !is_sha(sha) || !ok_branch(branch) || fetch_url(url).as_deref() != Some(url) {
+        return Err(GitError::Refused);
+    }
+    let objects = std::fs::canonicalize(common.join("objects")).map_err(|_| GitError::NotFound)?;
+    let objects = objects.to_str().filter(|o| !o.contains(['\n', '\r'])).ok_or(GitError::Refused)?.to_string();
+    let root = data_dir.join("dev").join("pushes");
+    tokio::fs::create_dir_all(&root).await.map_err(|_| GitError::Failed)?;
+    let tmp = PushDir(root.join(format!("push-{}", uuid::Uuid::new_v4().simple())));
+    let dir = tmp.path().to_str().ok_or(GitError::Refused)?;
+    run(bin, None, &["init", "--bare", "--quiet", "--template=", "--", dir], Opts::read()).await?;
+    let info = tmp.path().join("objects").join("info");
+    tokio::fs::create_dir_all(&info).await.map_err(|_| GitError::Failed)?;
+    tokio::fs::write(info.join("alternates"), format!("{objects}\n")).await.map_err(|_| GitError::Failed)?;
+    if let Ok(list) = tokio::fs::read(common.join("shallow")).await {
+        tokio::fs::write(tmp.path().join("shallow"), list).await.map_err(|_| GitError::Failed)?;
+    }
+    let spec = format!("{sha}:refs/heads/{branch}");
+    let o = Opts { timeout: PUSH_TIMEOUT, max_out: MAX_OUT, auth: Some(auth), file: false, pin, fsize: None, isolated: true };
+    run(bin, Some(tmp.path()), &["push", "--quiet", "--no-verify", "--", url, &spec], o).await.map(|_| ())
+}
+
+/// [`push_with`]'s throwaway repo, deleted when the push ends however it ends.
+struct PushDir(PathBuf);
+
+impl PushDir {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PushDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether the server's own git already has a login for `url` (an https address): the person's
+/// own credential helpers, global and system (never a repo's: git runs outside any repo), are asked with no prompt
+/// (`credential fill`, `GIT_TERMINAL_PROMPT=0`, no askpass, its own session). The answer is read
+/// for a non-empty `password=` and dropped (wiped), never kept or logged. A push to such a remote
+/// runs as the bot wrote it, the way it always has.
+pub async fn server_has_login(url: &str) -> bool {
+    has_login_with("git", url).await
+}
+
+async fn has_login_with(bin: &str, url: &str) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let Ok(u) = url::Url::parse(url) else { return false };
+    let Some(host) = u.host_str() else { return false };
+    let host = match u.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    };
+    let path = u.path().trim_start_matches('/');
+    let ask = format!("protocol={}\nhost={host}\npath={path}\n\n", u.scheme());
+    // Three lines and the blank one that ends the ask: four newlines, so nothing in the host or
+    // path can add a line of its own (#2153: this said 5, so no login was ever found)
+    if ask.matches('\n').count() != 4 {
+        return false;
+    }
+    let mut cmd = host_git_command(bin);
+    cmd.args(["-c", "credential.interactive=false", "credential", "fill"]);
+    // The system config too, as the bot's own git reads it: macOS keeps git's keychain helper there
+    cmd.env_remove("GIT_CONFIG_NOSYSTEM");
+    cmd.env_remove("SSH_ASKPASS").env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never").env("LC_ALL", "C");
+    cmd.current_dir("/");
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    #[cfg(unix)]
+    // SAFETY: setsid(2) is async-signal-safe and touches no memory of this process
+    unsafe {
+        cmd.pre_exec(|| {
+            // No controlling terminal for a helper to prompt on
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let work = async {
+        if let Some(mut stdin) = stdin {
+            stdin.write_all(ask.as_bytes()).await.ok()?;
+        }
+        let out = Zeroizing::new(read_capped(stdout, 64 * 1024).await.ok()?);
+        let status = child.wait().await.ok()?;
+        Some(status.success() && out.split(|b| *b == b'\n').any(|l| l.len() > 9 && l.starts_with(b"password=")))
+    };
+    tokio::time::timeout(LOOKUP_TIMEOUT, work).await.ok().flatten().unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2309,6 +2465,84 @@ mod tests {
         assert!(Auth::header("ssh://git@github.com/o/n.git", Zeroizing::new("Basic x".into())).is_none());
         assert!(Auth::header("https://github.com/o/n.git", Zeroizing::new("Basic x\r\nX-Evil: 1".into())).is_none(), "one header line");
         assert!(Auth::header("http://127.0.0.1:9/o/n.git", Zeroizing::new("Basic x".into())).is_some(), "a test server on this machine");
+    }
+
+    /// git-push-connection: the connected push runs in a throwaway repo that borrows the bot's
+    /// objects, with the token in git's environment only, and leaves nothing behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_connected_push_runs_outside_the_bots_repo_with_the_token_in_env_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bot = tmp.path().join("bot");
+        std::fs::create_dir_all(&bot).unwrap();
+        sh(&bot, &["init", "--quiet"]);
+        let common = bot.join(".git");
+        std::fs::write(common.join("shallow"), "a".repeat(40) + "\n").unwrap();
+        let data = tmp.path().join("data");
+        let fake = tmp.path().join("git");
+        let seen = tmp.path().join("seen");
+        // Real git sets the throwaway repo up; the push itself is recorded, never sent
+        exe(
+            &fake,
+            &format!(
+                "#!/bin/sh\ncase \" $* \" in *\" push \"*) printf '%s\\n' \"$@\" > {0}.argv; env | sort > {0}.env; pwd > {0}.cwd; cat objects/info/alternates > {0}.alt; cat shallow > {0}.shallow ;; *) exec git \"$@\" ;; esac\n",
+                seen.display()
+            ),
+        );
+        let token = format!("{}{}", ["github", "_pat_"].concat(), "c4n4ry".repeat(8));
+        let url = "https://github.com/demo-org/demo-app.git";
+        let auth = Auth::header(url, Zeroizing::new(format!("Basic {token}"))).unwrap();
+        let sha = "b".repeat(40);
+        push_with(fake.to_str().unwrap(), &common, &data, url, &sha, "juno-x", &auth, &[]).await.unwrap();
+        let read = |ext: &str| std::fs::read_to_string(seen.with_extension(ext)).unwrap();
+        let (argv, env, cwd) = (read("argv"), read("env"), read("cwd"));
+        assert!(!argv.contains(&token), "argv: {argv}");
+        assert!(argv.ends_with(&format!("push\n--quiet\n--no-verify\n--\n{url}\n{sha}:refs/heads/juno-x\n")), "argv: {argv}");
+        assert!(argv.contains("http.followRedirects=false") && argv.contains("credential.helper="), "argv: {argv}");
+        assert!(env.contains("GIT_CONFIG_KEY_0=http.https://github.com/.extraheader\n"), "only GitHub's origin gets the header");
+        assert_eq!(env.matches(&token).count(), 1, "the token is in the one header variable only");
+        assert!(env.contains("GIT_CONFIG_GLOBAL=/dev/null\n") && env.contains("HOME=/dev/null\n"), "isolated: {env}");
+        assert!(cwd.starts_with(data.join("dev").join("pushes").to_str().unwrap()), "never the bot's repo: {cwd}");
+        assert_eq!(read("alt").trim(), std::fs::canonicalize(common.join("objects")).unwrap().to_str().unwrap());
+        assert_eq!(read("shallow"), "a".repeat(40) + "\n");
+        assert_eq!(std::fs::read_dir(data.join("dev").join("pushes")).unwrap().count(), 0, "the throwaway repo is gone");
+
+        // Anything off the pinned shape never reaches git
+        let refuse = [("https://github.com/demo-org/demo-app.git", "nope", "juno-x"), (url, &sha[..], "-f"), (url, &sha[..], "a..b")];
+        for (u, s, b) in refuse {
+            assert!(matches!(push_with(fake.to_str().unwrap(), &common, &data, u, s, b, &auth, &[]).await, Err(GitError::Refused)), "{s} {b}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_servers_own_login_is_asked_without_a_prompt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let seen = tmp.path().join("seen");
+        let with = tmp.path().join("with");
+        let without = tmp.path().join("without");
+        let body = |answer: &str| {
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {0}.argv\ncat > {0}.in\nenv | sort > {0}.env\n{answer}\n", seen.display())
+        };
+        exe(&with, &body("printf 'protocol=https\\nhost=github.com\\nusername=x\\npassword=s3cret\\n'"));
+        exe(&without, &body("printf 'protocol=https\\nhost=github.com\\n'; exit 128"));
+        let url = "https://github.com/demo-org/demo-app.git";
+        assert!(has_login_with(with.to_str().unwrap(), url).await);
+        let read = |ext: &str| std::fs::read_to_string(seen.with_extension(ext)).unwrap();
+        assert_eq!(read("in"), "protocol=https\nhost=github.com\npath=demo-org/demo-app.git\n\n");
+        assert!(read("argv").ends_with("credential.interactive=false\ncredential\nfill\n"), "{}", read("argv"));
+        let env = read("env");
+        assert!(env.contains("GIT_TERMINAL_PROMPT=0\n") && env.contains("GCM_INTERACTIVE=never\n"), "{env}");
+        assert!(!env.contains("GIT_CONFIG_NOSYSTEM="), "the system config's helper counts (macOS keychain)");
+        assert!(!has_login_with(without.to_str().unwrap(), url).await);
+        assert!(!has_login_with("/nonexistent/git", url).await);
+    }
+
+    #[test]
+    fn a_rejected_push_is_its_own_error() {
+        for err in [" ! [rejected]        juno-x -> juno-x (non-fast-forward)", " ! [rejected] juno-x -> juno-x (fetch first)"] {
+            assert!(matches!(classify(err.as_bytes()), GitError::Rejected), "{err}");
+        }
     }
 
     /// A resolver with fixed answers that remembers what it was asked (no network).

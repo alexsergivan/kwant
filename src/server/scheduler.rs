@@ -25,6 +25,21 @@ use serde_json::json;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// `KWNT_SCHEDULER=off` (kwant Cloud O1): this kwant is a copy to look at, such as a restored
+/// snapshot, so it never acts for the person by itself: no routines, notifications, mail or
+/// Telegram polling, and nothing a restart would pick up again. The person's own chats and Run now
+/// still work. Any other value, or none, is the usual kwant.
+pub const SCHEDULER_ENV: &str = "KWNT_SCHEDULER";
+
+/// What a routine's history says when something other than the person would have started it.
+const OFF_REASON: &str = "this kwant was started with its scheduler off";
+
+/// Whether [`SCHEDULER_ENV`] is `off`. Read once: it can't change while kwant runs.
+pub fn off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var(SCHEDULER_ENV).is_ok_and(|v| v == "off"))
+}
+
 /// Longest the scheduler sleeps between checks.
 pub const MAX_SLEEP: Duration = Duration::from_secs(30);
 const MAX_NAME_CHARS: usize = 100;
@@ -37,10 +52,13 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
-/// A routine whose agent and channel are in different spaces is a 400; anything else is a 500.
+/// A routine whose agent and channel are in different spaces is a 400, an enabled one for an
+/// archived channel a 409; anything else is a 500.
 fn db_error(e: crate::db::DbError) -> Response {
     match e {
         crate::db::DbError::OtherSpace(m) => (StatusCode::BAD_REQUEST, m).into_response(),
+        // The channel was archived after `build` looked
+        crate::db::DbError::Conflict(m) => super::channel_archive::conflict(&m),
         _ => internal(),
     }
 }
@@ -317,6 +335,10 @@ pub(crate) async fn build(
     schedule.validate().map_err(|m| bad(&m))?;
     let schedule = schedule.canonical();
     let enabled = p.enabled.or(existing.map(|e| e.enabled)).unwrap_or(true);
+    // Pausing, editing or moving one away from an archived channel still works
+    if enabled && super::channel_archive::is_archived(state, channel_id.as_deref()).await {
+        return Err(super::channel_archive::conflict(crate::db::channel_archive::ROUTINE_CHANNEL_ARCHIVED));
+    }
     let next_run_at = if enabled {
         schedule.next_after(Utc::now(), existing.and_then(|e| e.last_run_at))
     } else {
@@ -512,6 +534,9 @@ pub async fn run_now(State(state): State<AppState>, Path(id): Path<String>) -> R
     if let Err(r) = super::spaces::ensure_active(&state, &crate::db::spaces::SpaceId::new(&routine.space_id)).await {
         return r;
     }
+    if let Err(r) = super::channel_archive::ensure_open(&state, routine.channel_id.as_deref()).await {
+        return r;
+    }
     match start_run(&state, routine, "manual").await {
         Some(run) => (StatusCode::ACCEPTED, Json(run)).into_response(),
         None => internal(),
@@ -541,6 +566,9 @@ pub async fn start_run_noted(state: &AppState, routine: RoutineRow, trigger: &st
     start_run_with_event(state, routine, trigger, note, None).await
 }
 
+/// A run whose channel was archived while it ran (it is recorded as skipped).
+pub const CHANNEL_ARCHIVED_RUN: &str = "the channel was archived";
+
 /// [`start_run_noted`] with what an outside app sent (cb2a: a webhook call's body; cb2b: a new
 /// mail, with trigger [`MAIL`]). The run's turn gets it after the routine's instructions, fenced as
 /// outside data ([`event_block`], [`mail_block`]); the chat
@@ -553,6 +581,23 @@ pub async fn start_run_with_event(
     note: Option<&str>,
     event: Option<String>,
 ) -> Option<RoutineRun> {
+    // Nothing runs in an archived channel. An outside call or mail still gets its answer in the
+    // history; a slot or a retry leaves no trace, as for any paused routine
+    if super::channel_archive::is_archived(state, routine.channel_id.as_deref()).await {
+        if !matches!(trigger, WEBHOOK | MAIL | "manual") {
+            return None;
+        }
+        let why = crate::db::channel_archive::CHANNEL_ARCHIVED;
+        let run = state.db.start_routine_run(&routine.id, trigger, "skipped", Some(why)).await.ok()?;
+        send_run_event(state, &run);
+        return Some(run);
+    }
+    // A webhook call or a retry is no press of the person's; Run now is
+    if trigger != "manual" && off() {
+        let run = state.db.start_routine_run(&routine.id, trigger, "skipped", Some(OFF_REASON)).await.ok()?;
+        send_run_event(state, &run);
+        return Some(run);
+    }
     // Today's spending stop holds new turns: the run is skipped, not failed (no AutoFix retry)
     if let Some(why) = super::spend_stop::held(state, &routine.space_id).await {
         let run = state.db.start_routine_run(&routine.id, trigger, "skipped", Some(&why)).await.ok()?;
@@ -630,6 +675,16 @@ pub async fn start_run_with_event(
             // The stop came down while the run was starting: a skip, like one caught above
             Err(e) if super::spend_stop::is_stop_error(&e) => ("skipped", Some(e), None),
             Err(e) => ("error", Some(e), None),
+        };
+        // Its channel was archived while it ran (the archive stopped it, or `execute` refused):
+        // a skip, so no AutoFix retry, no notice and no Needs-you item for a chat that is over
+        let (status, err) = match status {
+            "error" | "incomplete"
+                if super::channel_archive::read_archived(&state, routine.channel_id.as_deref()).await == Some(true) =>
+            {
+                ("skipped", Some(CHANNEL_ARCHIVED_RUN.to_string()))
+            }
+            _ => (status, err),
         };
         let err = err.as_deref();
         // browser-outage-cause: a run that ended not-ok while its last browser call found the
@@ -1087,6 +1142,9 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Op
             .ok_or_else(|| "the routine's channel no longer exists".to_string())?;
         if channel.space_id != routine.space_id {
             return Err("the routine's channel is in another space, so it was not run".into());
+        }
+        if channel.archived_at.is_some() {
+            return Err("the routine's channel is archived, so it was not run".into());
         }
     }
     if let Some(t) = &routine.thread_id {
@@ -1597,13 +1655,22 @@ fn spawn_heartbeat_watch(state: AppState, shutdown: CancellationToken) {
     });
 }
 
-/// Starts the scheduler and the notifier.
+/// Starts the scheduler and the notifier. With the scheduler [`off`], only what serves the person's
+/// own screen and chats.
 pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
+    if off() {
+        super::bot_status::spawn_watcher(state.clone());
+        state.mcp_directory.arm(state.mcp_registry.clone(), shutdown);
+        // The one startup step of the loop that the person's own chats need
+        tokio::spawn(async move { super::routes::load_turn_limits(&state).await });
+        return;
+    }
     super::continuity::spawn_notifier(state.clone());
     super::bot_status::spawn_watcher(state.clone());
     super::lost_turns::spawn(state.clone(), shutdown.clone());
     crate::zombie::hunt::spawn(state.clone(), shutdown.clone());
     crate::documents::reminders::spawn(state.clone(), shutdown.clone());
+    crate::life::spawn(state.clone(), shutdown.clone());
     super::missions::listener::spawn(state.clone(), shutdown.clone());
     super::memory_recall::spawn(state.clone(), shutdown.clone());
     super::memory_tidy::spawn(state.clone(), shutdown.clone());

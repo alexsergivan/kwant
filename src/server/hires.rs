@@ -715,6 +715,7 @@ async fn accept(state: &AppState, h: &Hire, auto: bool) -> Result<Hire, (StatusC
         };
         match state.db.create_team(&space, &new_team).await {
             Ok(team) => {
+                super::channel_archive::settle(state).await;
                 let channel = state.db.team_channel(&space, &team.name).await.ok().flatten();
                 made_team = Some(json!({"id": team.id, "name": team.name, "channel_id": channel}));
             }
@@ -786,6 +787,7 @@ pub(super) async fn remove_made(state: &AppState, ids: &[String], made_team: Opt
         }
         if let Some(t) = t["id"].as_str() {
             let _ = state.db.delete_team(t).await;
+            super::channel_archive::settle(state).await;
         }
     }
     for id in ids {

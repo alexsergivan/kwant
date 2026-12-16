@@ -443,8 +443,9 @@ impl BrokerApprover {
             None => self.tier_gate(&req).await,
         };
         // The production floor (plan §3.5): in a Dev mode space, a step that can reach production
-        // (a deploy, a push to the watched branch, a migration, a marked connection) always asks,
-        // and "always allow" covers just that call.
+        // (a deploy, a push to the watched branch, a migration, a marked connection) asks, unless
+        // the person chose Always allow for that kind of step from this bot in this space
+        // (0.12.14, `floor_grant` below).
         let floor = super::dev::floor::for_call(&self.db, &req).await;
         // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
         // always asks, in every mode, and "always allow" covers just that call
@@ -553,6 +554,15 @@ impl BrokerApprover {
         if let Some(key) = &bot_wide {
             details["grant"] = key.details();
         }
+        // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
+        // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
+        let floor_grant = floor
+            .as_ref()
+            .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
+            .and_then(|(_, card)| super::dev::floor::grant_key(card));
+        if let Some(key) = &floor_grant {
+            details["grant"] = key.details();
+        }
         let record = NewApproval {
             turn_id: req.turn_id.clone(),
             kwant_id: req.kwant_id.clone(),
@@ -595,6 +605,17 @@ impl BrokerApprover {
         if payment.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, reason = ?payment, "a payment: asking whatever the approvals say");
         } else if let Some((f, _)) = &floor {
+            if let Some(key) = &floor_grant {
+                if self.broker.is_allowed_bot_wide(&req.kwant_id, key).await {
+                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %key.target, "ran without a card: production step always allowed for this bot in this space");
+                    let mut record = record.clone();
+                    record.parameters["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
+                    if let Err(e) = self.db.save_auto_allowed(&record).await {
+                        tracing::warn!(error = %e, "could not record a production step that ran on its grant");
+                    }
+                    return (ApprovalOutcome::Allowed, "allowed", None);
+                }
+            }
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, "can reach production: asking whatever the approvals say");
         } else if home {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
@@ -697,8 +718,13 @@ impl BrokerApprover {
             Ok(Ok(ApprovalDecision::AllowOnce)) => ApprovalOutcome::Allowed,
             // A payment's "always allow" covers this one call: nothing is remembered
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if payment.is_some() => ApprovalOutcome::Allowed,
-            // So does a production step's
-            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if floor.is_some() => ApprovalOutcome::Allowed,
+            // So does a production step's, unless its card offered the floor's own grant (0.12.14)
+            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if floor.is_some() => {
+                if let Some(key) = &floor_grant {
+                    self.broker.allow_bot_wide(&req.kwant_id, key, &req.tool_name).await;
+                }
+                ApprovalOutcome::Allowed
+            }
             // And a lock's, a door's or an alarm's (26f)
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if home => ApprovalOutcome::Allowed,
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
@@ -944,6 +970,17 @@ pub async fn keep_cards_after_restart(state: &AppState) -> u64 {
     }
 }
 
+/// A channel was archived: the cards that still waited there for a late answer expire, unsaid.
+pub async fn close_cards_in_channel(state: &AppState, channel_id: &str) {
+    let closed = state.db.expire_channel_approvals(channel_id).await.unwrap_or_default();
+    for id in &closed {
+        let _ = state.event_sender.send(RuntimeEvent::approval_withdrawn(id, "expired", None));
+    }
+    if !closed.is_empty() {
+        super::missions::listener::refresh_needs_you(state).await;
+    }
+}
+
 /// A late answer to a card whose turn stopped waiting (`waiting`). Deny just closes it. Allow
 /// lets that one call run once without a new card and starts a turn in the card's chat telling
 /// the bot to make it again; "always allow" also remembers the tool for that conversation.
@@ -979,19 +1016,17 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let conversation = thread_id.clone().or_else(|| channel_id.clone()).or_else(|| chat["direct_kwant_id"].as_str().map(str::to_string)).unwrap_or_else(|| kwant.id.clone());
     state.broker.grant_once(&kwant.id, &conversation, &approval.tool_name, &arguments).await;
     let mut grant_saved: Option<Value> = None;
-    // A payment's "always allow" covers the one call (the payment floor, D8). So does a production step's (plan §3.5)
-    if decision == ApprovalDecision::AlwaysAllowSession
-        && details.get("payment_reason").is_none()
-        && details.get("prod_floor").is_none()
-        && details.get("home_always_ask").is_none()
-    {
+    // A payment's "always allow" covers the one call (the payment floor, D8). So does a production
+    // step's (plan §3.5) unless its card offered the floor's own grant (0.12.14)
+    if decision == ApprovalDecision::AlwaysAllowSession && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
         match card_grant(&details) {
             Some(key) => {
                 state.broker.allow_bot_wide(&kwant.id, &key, &approval.tool_name).await;
                 grant_saved = Some(key.details());
             }
-            None => state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await,
+            None if details.get("prod_floor").is_none() => state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await,
+            None => {}
         }
     }
     let with_grant = |reply: Option<Value>| {
@@ -1029,13 +1064,21 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
 }
 
-/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the floors
-/// (a payment, a production step, a lock: their "always allow" covers the one call).
+/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment
+/// or home floors (their "always allow" covers the one call). A production step's card may offer
+/// the floor's own grant ([`super::dev::floor::grant_key`]).
 pub(crate) fn card_grant(details: &Value) -> Option<crate::mcp::risk_key::RiskKey> {
-    if details.get("payment_reason").is_some() || details.get("prod_floor").is_some() || details.get("home_always_ask").is_some() {
+    if details.get("payment_reason").is_some() || details.get("home_always_ask").is_some() {
         return None;
     }
-    details.get("grant").and_then(crate::mcp::risk_key::RiskKey::from_details)
+    let offered = details.get("grant").and_then(crate::mcp::risk_key::RiskKey::from_details);
+    // 0.12.14: a production step's card offers its own floor grant (that bot, that space, that
+    // kind), only when the card said so, and only the key its own floor makes
+    if let Some(f) = details.get("prod_floor") {
+        let key = super::dev::floor::grant_key(f)?;
+        return (offered? == key).then_some(key);
+    }
+    offered
 }
 
 /// Cards nobody answered within [`crate::db::approval_modes::WAITING_APPROVAL_HOURS`] expire
@@ -1781,9 +1824,16 @@ pub async fn permission_endpoint(
                             held();
                             decision = json!({"behavior": "deny", "message": why});
                         } else {
-                            if let (Some(pinned), Some(input)) = (pass.pinned, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
+                            // git-push-connection: kwant sends the checked commit with the bot's GitHub
+                            // connection, and the bot's command only prints how it went
+                            let sent = match &pass.push {
+                                Some(push) => super::dev::connected_push::send(&state, &session.kwant_id, push).await,
+                                None => None,
+                            };
+                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(pass.pinned);
+                            if let (Some(command), Some(input)) = (command, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
                                 // What goes is the commit kwant checked, even if a parallel call commits
-                                input.insert("command".into(), Value::String(pinned));
+                                input.insert("command".into(), Value::String(command));
                             }
                             // 0.11: the card's design findings reach the bot once the push has run
                             if let (Some(note), Some(call)) = (pass.note, call) {
