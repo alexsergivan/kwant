@@ -8,6 +8,8 @@ import { AGENT_PRESETS, AgentPreset, PRESET_GROUPS, PresetGroup, uniqueAgentName
 import { playSfx } from '../audio/chiptune';
 import { KwantToolsPicker } from './KwantToolsPicker';
 import { ModelPicker } from './ModelPicker';
+import { preloadCatalog } from '../modelPick';
+import { getCurrentSpace } from '../spaces';
 import { useEngines } from '../useEngines';
 import { McpServer, defaultKwantServerIds } from '../mcp';
 import { ENGINES, Profile, engineOfModel, profileStatus, profilesForEngine } from '../profiles';
@@ -181,6 +183,11 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const isEdit = !!initial;
   const engines = useEngines(isOpen);
   const { reload: reloadEngines } = engines;
+  // settings-model-name-match: the Model list names each model as the chip does ("Claude Opus 5.5").
+  const spaceId = getCurrentSpace();
+  useEffect(() => {
+    if (isOpen) void preloadCatalog(spaceId);
+  }, [isOpen, spaceId]);
   useEffect(() => {
     if (isOpen && enginesRefreshKey) reloadEngines();
   }, [isOpen, enginesRefreshKey, reloadEngines]);
@@ -649,6 +656,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 value={model}
                 onChange={setModel}
                 engines={engines.engines}
+                spaceId={spaceId}
                 onOpenSettings={onOpenSettings}
                 onSignInClaude={onSignInClaude}
                 profiles={profiles}

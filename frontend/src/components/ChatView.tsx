@@ -162,9 +162,9 @@ import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
-import { customModels, rowFor, rowsFromEngines, type PickerRow } from '../modelPick';
-import { familyLabel, type EngineInfo } from '../engines';
-import { readyCustomAccounts, type Profile } from '../profiles';
+import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
+import { type EngineInfo } from '../engines';
+import { type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
 
 // new-look-pickers (F, ui-perf budget): the big model picker (with the catalog) and the Skills sheet load on first
@@ -985,7 +985,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Once opened, each stays mounted (closed), so it keeps its state and the catalog is read once.
   const [modelSeen, setModelSeen] = useState(false);
   const [skillsSeen, setSkillsSeen] = useState(false);
-  const [catalogRows, setCatalogRows] = useState<PickerRow[] | null>(null);
+  // Kept per space outside this view: the status bar names the bot's model from the same rows.
+  const catalogRows = useSyncExternalStore(subscribeCatalogRows, () => catalogRowsOf(spaceId), () => null);
+  // Declared up here and kept stable: renderMessage (Details' Ran on) reads it as well as the Model chip, and it is in rowDeps.
+  const fallbackRows = useMemo(() => engineRows(enginesProp, profilesProp), [enginesProp, profilesProp]);
+  // settings-model-name-match: the catalog's names reach the chip and the bar before the big picker is opened.
+  // Read once per space, after first paint (ui-perf budget); without it the engines' names stay.
+  useEffect(() => whenIdle(() => void preloadCatalog(spaceId)), [spaceId]);
   const focusAfterRender = useFocusAfterRender();
   // Phone (spec A1): keyboard mode while the composer has focus on a touch screen; the composer is two
   // rows while in use. Desktop never changes.
@@ -2831,6 +2837,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const savedActivity = !isUser && msg.meta ? parseActivityMeta(msg.meta) : null;
     const outcome = replyOutcome(savedActivity?.steps);
     const ranOn = isUser ? null : ranOnLabel(msg.meta);
+    // reply-details-model-name: Details names the model like the chip and the bar (per-space store, no fetch).
+    const replyModel = isUser ? null : replyModelName(msg.meta, catalogRows, fallbackRows);
     const account = isUser ? null : ranOnAccount(msg.meta);
     const tokens = isUser ? null : replyTokens(msg.tokens_used, msg.meta);
     const cost = isUser ? null : replyCostWords(msg.meta);
@@ -2950,6 +2958,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               sentToTelegram={sentToTelegram(parseMetaObject(msg.meta))}
               avatar={wideRows ? undefined : <span className={routed && freshTrack.current.fresh.has(msg.id) ? 'kws-handoff inline-flex' : 'inline-flex'} style={{ ['--kw-avatar-cut' as string]: 'var(--kw-surface-main)' }}><ModernAvatar role={replyRole} name={displayName} size={REPLY_AVATAR_PHONE} kwantId={replyKwantId} modelBadge={false} face={newestReplies.has(msg.id) ? 'mood' : 'plain'} land={landHop} /></span>}
               ranOn={ranOn}
+              model={replyModel}
               account={account}
               effort={effortWords(msg.reasoning_content)}
               tokens={tokens}
@@ -3270,6 +3279,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
     deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,
+    // reply-details-model-name: Details' Ran on names the model from these (the catalog arrives after idle).
+    catalogRows, fallbackRows,
   ];
   const drawRows = () => (
     <>
@@ -3477,14 +3488,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chip = answersChip({ who: target.kind === 'laya' ? target.label : target.label.replace(/^@/, ''), lead: lead?.name });
   // new-look-pickers (F): the Model and Skills chips, when one bot is who answers (its own chat, or an @mention).
   const chipBot = mentionedBot ?? (home?.kind === 'bot' && home.bot ? activeKwants.find((k) => k.id === home.bot?.id) : undefined);
-  const customAccounts = readyCustomAccounts(profilesProp);
-  const fallbackRows = enginesProp ? rowsFromEngines(enginesProp, customAccounts.map((p) => ({ id: p.id, name: p.name, models: customModels(p) }))) : null;
   const botModel = chipBot?.preferred_model || 'auto';
-  const botModelPick = parsePick(botModel);
-  const modelChipLabel =
-    botModel === 'auto'
-      ? 'Auto'
-      : rowFor(catalogRows ?? fallbackRows ?? [], botModel, chipBot?.profile_id)?.name ?? botModelPick.model ?? (botModelPick.family && botModelPick.family !== 'auto' ? familyLabel(botModelPick.family) : botModel);
+  const modelChipLabel = chipLabelOf(chipBot, catalogRows, fallbackRows);
   // H2: on kwant Cloud the model is picked for each job, so no model chip under the composer.
   const { hosted } = useHosted();
   const showModelChip = !hosted && !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
@@ -4182,7 +4187,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={botModel}
             profileId={chipBot.profile_id}
             fallbackRows={fallbackRows}
-            onCatalogRows={setCatalogRows}
+            spaceId={spaceId}
             phone={phone}
             onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
             onClose={() => setModelOpen(false)}
