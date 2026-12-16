@@ -74,20 +74,33 @@ failed=0
 phase without_the_persons_permission_nothing_happens || failed=1
 
 # What a person does in System Settings: Accessibility and Screen Recording for this app, nothing
-# else. Bound to its signature, as macOS binds a real grant.
+# else. Bound to its signature, as macOS binds a real grant. The rows are the ones the S3a proof
+# (run 49615577756 attempt 4) wrote and took a real picture with: Accessibility's event-posting
+# row (PostEvent) too, and macOS 15's screen-capture approval. Without that approval run
+# 49679478816 read the window's controls but got no picture.
 codesign -d -r- "$APP" 2>&1 | sed -n 's/^\(# \)\{0,1\}designated => //p' > "$work/req.txt"
 test -s "$work/req.txt"
 csreq -r "$work/req.txt" -b "$work/req.bin"
 hex="$(xxd -p "$work/req.bin" | tr -d '\n')"
-for service in kTCCServiceAccessibility kTCCServiceScreenCapture; do
+for service in kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServicePostEvent; do
   sudo sqlite3 -cmd ".timeout 30000" "$TCC" "INSERT OR REPLACE INTO access
     (service,client,client_type,auth_value,auth_reason,auth_version,csreq,flags,indirect_object_identifier_type,indirect_object_identifier,last_modified)
     VALUES('$service','$ID',0,2,4,1,X'$hex',0,0,'UNUSED',strftime('%s','now'));"
 done
 sudo sqlite3 "$TCC" "SELECT service,client,auth_value FROM access WHERE client='$ID';" | tee "$OUT/tcc.txt"
+# macOS 15 asks again about screen capture per app, apart from TCC: this is the person's "Allow"
+approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+mkdir -p "$(dirname "$approvals")"
+defaults write "$approvals" "$ID" -dict kScreenCaptureApprovalLastAlerted -date "3024-01-01 00:00:00 +0000" \
+  kScreenCaptureApprovalLastUsed -date "3024-01-01 00:00:00 +0000"
+killall -HUP replayd 2>/dev/null || true
 sudo killall tccd || true
 killall tccd || true
 sleep 2
 
 phase with_both_permissions_a_bot_works_in_textedit_and_stop_ends_it || failed=1
+# What macOS said about this app's access, for a run that fails on it
+log show --last 10m --style compact \
+  --predicate "subsystem == \"com.apple.TCC\" OR process == \"replayd\" OR eventMessage CONTAINS \"$ID\"" \
+  2>/dev/null | grep -i -E "screentest|ScreenCapture|PostEvent|replayd" | tail -300 > "$OUT/macos-access.log" || true
 exit "$failed"
