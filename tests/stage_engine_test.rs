@@ -1348,7 +1348,7 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
     assert!(stage_engine::drive(&env.state, t0 + min(9)).await.is_empty(), "not idle for 10 minutes yet");
     for n in 1..=3usize {
         let nudged = stage_engine::drive(&env.state, t0 + min(11 * n as i64)).await;
-        assert_eq!(nudged, [change_id.clone()], "nudge {n}");
+        assert_eq!(nudged, std::slice::from_ref(&change_id), "nudge {n}");
         wait_for("the watchdog's turn", move || async move { carry_ons("FwA").len() >= n }).await;
         settle(&env, &channel).await;
     }
@@ -1380,7 +1380,7 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
     env.state.db.set_framework_change_drive(&change_id, &Default::default()).await.unwrap();
     for n in 1..=3usize {
         let nudged = stage_engine::drive(&env.state, t0 + min(120 + 11 * n as i64)).await;
-        assert_eq!(nudged, [change_id.clone()], "nudge {n} after the reset");
+        assert_eq!(nudged, std::slice::from_ref(&change_id), "nudge {n} after the reset");
         wait_for("the watchdog's turn", move || async move { carry_ons("FwA").len() >= 3 + n }).await;
         settle(&env, &channel).await;
     }
