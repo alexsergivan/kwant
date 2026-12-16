@@ -6041,7 +6041,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onChangeDecision={handleChangeDecision}
           helpButton={isPhone ? <GuideHelpButton guide={guide} phone /> : undefined}
           monitor={monitorPill}
-          guideLiveLine={isPhone ? (pipPad ? 'I sit on the tab bar, above Space.' : null) : guide.id ? 'I’m the “?” in the rail.' : null}
+          guideLiveLine={isPhone ? (pipPad ? 'I sit on the tab bar, above Space.' : null) : guide.id ? 'I’m the face in the rail.' : null}
           guideId={guide.id}
           {...readOnlyProps}
         />

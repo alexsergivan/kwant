@@ -1,5 +1,5 @@
-// Pip's home (kg5, design autonomy/kwant-guide A.1–A.3, A.10): on a computer Pip is the "?" in the rail (Oleks, Dec 16:
-// one place, no sidebar card); on the phone the perch on the tab bar plus the header "?". Also the once-per-version
+// Pip's home (kg5, design autonomy/kwant-guide A.1–A.3, A.10): on a computer Pip is its own face in the rail's help
+// tile, with its mood (Oleks, Dec 16: one place, no sidebar card; "more cute, not just "?""); on the phone the perch on the tab bar plus the header "?". Also the once-per-version
 // peek (by the rail "?" on a computer, by the perch on the phone), Pip's menu and the guide panel (Pip's own DM, docked
 // on the right; a bottom sheet on the phone). No guide in this space (id null, or removed) means none of it renders.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -102,7 +102,7 @@ const PERCH_RING: Record<PipState, string> = {
   needs_you: 'ring-1 ring-[color-mix(in_srgb,var(--kw-warn)_50%,transparent)]',
 };
 
-/** The small mark on the rail "?" while Pip has something to show; the same words are in its name and tooltip. */
+/** The small dot on Pip's rail face while Pip has something to show; the same words are in its name and tooltip. */
 const RAIL_MARK: Record<PipState, string> = {
   idle: '',
   listening: '',
@@ -414,7 +414,10 @@ function RailPip({ guide }: { guide: GuideInfo }) {
         onClick={() => (lit ? closeGuidePanel() : openGuidePanel('help'))}
         className={`kw-rail-tile kw-rail-btn${lit ? ' kw-rail-on' : ''}`}
       >
-        <CircleHelp size={20} aria-hidden="true" />
+        {/* Pip's own face with its mood (Oleks: "more cute, not just "?""); the phone header keeps the "?" glyph. */}
+        <span aria-hidden="true" className="pointer-events-none grid place-items-center" data-rail-pip-face>
+          <PipFace guide={guide} state={state} size={28} />
+        </span>
         {RAIL_MARK[state] && (
           <span
             data-rail-pip-mark={state}

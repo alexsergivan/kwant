@@ -316,7 +316,7 @@ export interface ChatViewProps {
   helpButton?: React.ReactNode;
   /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
   monitor?: React.ReactNode;
-  /** kg5: the line under Pip's welcome: where Pip lives ("I’m the “?” in the rail." on a computer, the perch on the phone). */
+  /** kg5: the line under Pip's welcome: where Pip lives ("I’m the face in the rail." on a computer, the perch on the phone). */
   guideLiveLine?: string | null;
   /** kg6b: this space's guide (Pip) from GET /api/guide, for its tag, routing line and answer pieces. Null without one. */
   guideId?: string | null;

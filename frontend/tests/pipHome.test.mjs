@@ -140,6 +140,12 @@ test('rail "?" is Pip on a computer: named with its state, opens the right panel
     assert.equal(q.getAttribute('aria-label'), 'Ask Pip about kwant.');
     assert.equal(q.getAttribute('title'), 'Ask Pip about kwant.');
     assert.equal(r.host.querySelector('[data-rail-pip-mark]'), null, 'idle: no mark');
+    // Pip's face, not a "?" glyph (Oleks: "more cute, not just "?""); hidden from the reader, the name says it.
+    const face = q.querySelector('[data-rail-pip-face]');
+    assert.ok(face, 'the tile draws Pip\'s face');
+    assert.equal(face.getAttribute('aria-hidden'), 'true');
+    assert.ok(face.firstElementChild, 'a ModernAvatar inside');
+    assert.equal(q.querySelector('svg.lucide-circle-help, svg.lucide-help-circle'), null, 'no "?" glyph');
     m.flushSync(() => q.click());
     await settle(5);
     const panel = r.host.querySelector('[data-guide-panel]');
@@ -178,6 +184,7 @@ test('rail "?" carries Pip\'s state: a mark while it sets up or a plan is done, 
     assert.equal(r.host.querySelector('[data-rail-pip-mark]')?.getAttribute('data-rail-pip-mark'), 'working');
     assert.match(r.host.querySelector('[data-rail-pip-mark]').className, /bg-sky-400/);
     assert.equal(q().getAttribute('aria-label'), 'Ask Pip about kwant. Setting up 2 of 5.');
+    assert.equal(q().querySelector('[data-mood]')?.getAttribute('data-mood'), 'working', 'the face moves with Pip\'s mood');
     m.flushSync(() => r.root.render(desk({ planDone: true, progress: { done: 5, total: 5 } })));
     await settle();
     assert.equal(r.host.querySelector('[data-rail-pip-mark]')?.getAttribute('data-rail-pip-mark'), 'done');
