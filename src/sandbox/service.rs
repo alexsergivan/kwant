@@ -49,6 +49,20 @@ pub const BROWSER_UNREACHABLE_VIEW: &str = "This browser stopped answering. kwan
 /// Docker or ask the person to restart the host).
 pub const BROWSER_DOWN_RETRY: &str = "kwant's own browser is down right now, not yours to fix. \
 kwant is bringing it back on its own: retry this step in a minute, or end your turn.";
+/// What a bot and the person are told when VM mode can't run at all because Docker is missing or
+/// stopped and no browser service is set (#1799). Unlike [`BROWSER_DOWN_RETRY`] this is the
+/// setup, not an outage kwant heals by itself, so it names the one-click fix.
+pub const VM_NEEDS_DOCKER: &str = "Web pages can't open: VM mode needs Docker, and Docker isn't running on this computer. \
+Switch to Local computer in Settings › General › Computer for browsing and commands, or start Docker. Retrying won't help until then.";
+
+/// Whether a failed VM start says Docker itself is missing or stopped (not the browser).
+fn docker_missing(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("docker:")
+        && ["no such file", "not found", "cannot connect to the docker daemon", "is the docker daemon running"]
+            .iter()
+            .any(|m| e.contains(m))
+}
 
 /// How a page was put to rest by the idle sweep (see `browser_pages::rest_idle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -580,6 +594,10 @@ impl BrowserService {
     /// be reached at all gets [`BROWSER_DOWN_RETRY`] (kwant's own problem, never the person's).
     pub fn unavailable_reason(&self) -> String {
         if self.mode() != ComputerMode::Local {
+            let last = self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if !self.has_endpoint() && last.as_deref().is_some_and(docker_missing) {
+                return VM_NEEDS_DOCKER.into();
+            }
             if self.last_outage() == Some(Outage::Busy) {
                 return BROWSER_BUSY.into();
             }
@@ -1269,7 +1287,29 @@ mod image_tests {
 
 #[cfg(test)]
 mod outage_reason_tests {
-    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY, BROWSER_DOWN_RETRY};
+    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY, BROWSER_DOWN_RETRY, VM_NEEDS_DOCKER};
+
+    /// #1799: VM mode with no Docker and no browser service says so, with the fix, instead of
+    /// "kwant is bringing it back" (it never would). With a browser service set it stays an outage.
+    #[test]
+    fn vm_without_docker_names_the_fix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = BrowserService::new(tmp.path().into(), None);
+        *service.mode.write().unwrap() = ComputerMode::Vm;
+        *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
+        for missing in ["docker: No such file or directory (os error 2)",
+            "docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"] {
+            *service.last_error.lock().unwrap() = Some(missing.into());
+            assert_eq!(service.unavailable_reason(), VM_NEEDS_DOCKER, "{missing}");
+        }
+        *service.last_error.lock().unwrap() = Some("docker: container exited".into());
+        assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY, "a Docker that runs is an outage");
+        let with_service = BrowserService::new(tmp.path().into(), Some("http://127.0.0.1:9".into()));
+        *with_service.mode.write().unwrap() = ComputerMode::Vm;
+        *with_service.last_error.lock().unwrap() = Some("docker: No such file or directory (os error 2)".into());
+        assert_eq!(with_service.unavailable_reason(), BROWSER_DOWN_RETRY);
+        assert!(VM_NEEDS_DOCKER.contains("Local computer"));
+    }
 
     #[test]
     fn a_busy_browser_says_retry_and_an_unreachable_one_is_kwants_own_problem() {

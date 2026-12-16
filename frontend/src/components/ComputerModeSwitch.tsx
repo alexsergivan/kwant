@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { AlertTriangle, AppWindow, Box, Laptop, Loader2, PanelRight, X } from 'lucide-react';
+import { AlertTriangle, AppWindow, Box, Check, Copy, Laptop, Loader2, PanelRight, X } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
 import {
   COMPUTER_MODE_EVENT,
@@ -17,6 +17,8 @@ import {
   saveLocalWindow,
   showsLocalWindow,
   shownMode,
+  splitReason,
+  stuckOnUnavailable,
   switchReducer,
   unavailableReason,
 } from '../computerMode';
@@ -158,13 +160,46 @@ export const ComputerModeError: React.FC<{ error: string; onDismiss?: () => void
   </div>
 );
 
+/** A shell command in a code block, with a Copy button. */
+const CopyCommand: React.FC<{ command: string }> = ({ command }) => {
+  const [copied, setCopied] = useState(false);
+  const copy = () =>
+    navigator.clipboard?.writeText(command).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      },
+      () => {},
+    );
+  return (
+    <div className="flex items-start gap-2 mt-1.5 px-2.5 py-2 rounded-lg border border-zinc-800 bg-zinc-950">
+      <code className="flex-1 min-w-0 break-all font-mono text-meta text-zinc-200">{command}</code>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={copied ? 'Copied' : 'Copy command'}
+        className="shrink-0 flex items-center gap-1 text-meta text-zinc-400 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded"
+      >
+        {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  );
+};
+
 /** Two-option control for the Settings screen. Renders nothing until the setting is loaded. */
 export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api }) => {
   const { state, select, dismissError } = api;
   const refs = useRef<Partial<Record<ComputerMode, HTMLButtonElement | null>>>({});
   const settings = state.settings;
   if (!settings) return null;
-  const selected = shownMode(state);
+  // A mode that can't run here is never drawn as selected (#1799).
+  const shown = shownMode(state);
+  const selected = shown && !unavailableReason(settings, shown) ? shown : null;
+  const switchTo = state.pending ? null : stuckOnUnavailable(settings);
+  const blocked = computerModes(settings)
+    .map((m) => ({ ...m, reason: unavailableReason(settings, m.id) }))
+    .filter((m): m is typeof m & { reason: string } => !!m.reason && !!splitReason(m.reason).more);
 
   const onKeyDown = (e: React.KeyboardEvent, mode: ComputerMode) => {
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
@@ -192,13 +227,13 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
               aria-checked={checked}
               aria-disabled={!!reason || undefined}
               aria-describedby={`computer-mode-${id}-hint`}
-              tabIndex={checked || (!selected && id === 'local') ? 0 : -1}
+              tabIndex={checked || (!selected && !reason) ? 0 : -1}
               // Not disabled while saving, so keyboard focus stays put; select() ignores it.
               disabled={!!reason}
               aria-busy={saving || undefined}
               onClick={() => select(id)}
               onKeyDown={(e) => onKeyDown(e, id)}
-              className={`text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+              className={`flex flex-col justify-start text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                 checked
                   ? 'border-sky-500/60 bg-sky-500/10'
                   : reason
@@ -219,12 +254,32 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
                     <span className={`block mt-1 ${reason ? 'text-zinc-500' : 'text-zinc-400'}`}>{note}</span>
                   </>
                 )}
-                {reason && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
+                {reason && <span className="block mt-1 text-warn/90">Unavailable: {splitReason(reason).line}</span>}
               </span>
             </button>
           );
         })}
       </div>
+      {switchTo && (
+        <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 rounded-lg border border-warn/30 bg-warn-soft/40 text-meta text-warn">
+          <span>
+            {modeLabel(settings.mode, settings)} can't run here, so bots can't open web pages. {modeLabel(switchTo, settings)} works now.
+          </span>
+          <button type="button" onClick={() => select(switchTo)} className="font-semibold underline underline-offset-2 hover:text-ink">
+            Use {modeLabel(switchTo, settings)}
+          </button>
+        </div>
+      )}
+      {blocked.map(({ id, short, reason }) => {
+        const { more, command } = splitReason(reason);
+        return (
+          <details key={id} className="text-meta text-zinc-400">
+            <summary className="cursor-pointer select-none text-zinc-300 hover:text-zinc-100">How to turn on {short}</summary>
+            <p className="mt-1.5 leading-snug">{command ? more!.replace(command, 'the command below').replace(/\s{2,}/g, ' ') : more}</p>
+            {command && <CopyCommand command={command} />}
+          </details>
+        );
+      })}
       {state.error && <ComputerModeError error={state.error} onDismiss={dismissError} />}
     </div>
   );

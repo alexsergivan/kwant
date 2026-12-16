@@ -1369,7 +1369,11 @@ async fn serve(mut socket: WebSocket, state: AppState, id: String, bots_page: bo
                 PageRefusal::Busy => crate::sandbox::service::BROWSER_RECONNECTING.to_string(),
                 PageRefusal::PagesFull => super::browser_pages::pages_full_message(),
                 PageRefusal::BrowserFull => super::browser_pages::browser_full_message(),
-                PageRefusal::Unavailable => crate::sandbox::service::BROWSER_UNREACHABLE_VIEW.to_string(),
+                PageRefusal::Unavailable => match state.browser_service.unavailable_reason() {
+                    // no Docker for VM mode is the setup, not an outage that heals itself (#1799)
+                    r if r == crate::sandbox::service::VM_NEEDS_DOCKER => r,
+                    _ => crate::sandbox::service::BROWSER_UNREACHABLE_VIEW.to_string(),
+                },
             };
             let _ = socket.send(Message::Text(json!({"type":"error","error":error}).to_string())).await;
             return Ok(());

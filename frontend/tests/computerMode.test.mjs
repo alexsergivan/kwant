@@ -223,3 +223,31 @@ test('a sign-in Google refuses gets one line, and on the desktop one button that
     globalThis.fetch = realFetch;
   }
 });
+
+// #1799: VM saved on a computer without Docker.
+const LINUX_REASON =
+  'Docker is not installed or not running. Docker is optional: only VM mode (a browser of its own for each bot) needs it, and Local mode works without it. To use VM mode, install Docker: curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER   (then log in again), or set KWNT_BROWSER_CDP_URL to a private Chromium';
+
+test('splitReason: first sentence on the card, the rest and its command behind "How to turn on"', () => {
+  const r = m.splitReason(LINUX_REASON);
+  assert.equal(r.line, 'Docker is not installed or not running.');
+  assert.match(r.more, /^Docker is optional/);
+  assert.equal(r.command, 'curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER');
+  assert.deepEqual(m.splitReason('No Chrome found'), { line: 'No Chrome found', more: null, command: null });
+});
+
+test('control: a saved mode that cannot run is never shown as selected, and Local is offered', () => {
+  const s = settings('vm', true, false, { vm: LINUX_REASON });
+  assert.equal(m.stuckOnUnavailable(s), 'local');
+  assert.equal(m.stuckOnUnavailable(settings('vm')), null);
+  const html = render(m.ComputerModeControl, ready(s));
+  assert.doesNotMatch(html, /aria-checked="true"/, 'nothing selected');
+  assert.match(html, /role="status"[^>]*>.*can&#x27;t run here, so bots can&#x27;t open web pages/);
+  assert.match(html, />Use Local computer</);
+  assert.match(html, /Unavailable: Docker is not installed or not running\.</, 'one line on the card');
+  assert.match(html, /<summary[^>]*>How to turn on VM</);
+  assert.match(html, /<code[^>]*>curl -fsSL https:\/\/get.docker.com \| sudo sh &amp;&amp; sudo usermod -aG docker \$USER<\/code>/);
+  assert.match(html, /aria-label="Copy command"/);
+  // both cards' contents start at the top
+  assert.equal((html.match(/role="radio"[^>]*class="flex flex-col justify-start/g) ?? []).length, 2);
+});
