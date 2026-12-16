@@ -416,6 +416,16 @@ pub fn scrub_value(text: &str) -> (String, usize) {
 fn scrub_row(row: &mut RowMap) -> usize {
     let mut removed = 0;
     for (col, v) in row.iter_mut() {
+        // A routine's webhook secret hash never leaves in an export: the moved routine needs a new
+        // webhook anyway (its id changes). Null, not a placeholder: continuity reads any non-null
+        // value as "has a webhook".
+        if col == "webhook_sha256" {
+            if !v.is_null() {
+                *v = Value::Null;
+                removed += 1;
+            }
+            continue;
+        }
         if exact_column(col) {
             continue;
         }
