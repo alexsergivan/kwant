@@ -129,6 +129,39 @@ test('control: one unavailable is disabled and says why', () => {
   assert.match(html, /Unavailable: Docker is not installed/);
 });
 
+const LINUX_DOCKER_REASON =
+  'Docker is not installed or not running. Docker is optional: only VM mode (a browser of its own for each bot) ' +
+  'needs it, and Local mode works without it. To use VM mode, install Docker: curl -fsSL https://get.docker.com | ' +
+  'sudo sh && sudo usermod -aG docker $USER   (then log in again), or set KWNT_BROWSER_CDP_URL to a private Chromium';
+
+const MAC_DOCKER_REASON =
+  'Docker is not installed or not running. Docker is optional: only VM mode (a browser of its own for each bot) ' +
+  'needs it, and Local mode works without it. To use VM mode, install and open Docker Desktop: brew install --cask docker, ' +
+  'or download it from https://www.docker.com/products/docker-desktop/';
+
+test('needsDocker and dockerInstallCommand read the server reason, not any other unavailable reason', () => {
+  assert.equal(m.needsDocker(LINUX_DOCKER_REASON), true);
+  assert.equal(m.needsDocker(MAC_DOCKER_REASON), true);
+  assert.equal(m.needsDocker('No browser service is set for this container.'), false);
+  assert.equal(m.needsDocker(null), false);
+  assert.equal(m.dockerInstallCommand(LINUX_DOCKER_REASON), 'curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER');
+  assert.equal(m.dockerInstallCommand(MAC_DOCKER_REASON), 'brew install --cask docker');
+});
+
+test('control: an unavailable default mode is never drawn as checked, and VM names Docker with a copyable command', () => {
+  const html = render(m.ComputerModeControl, ready(settings('vm', true, false, { vm: LINUX_DOCKER_REASON })));
+  assert.doesNotMatch(html, /aria-checked="true"/, 'no card claims to be in use when the default mode cannot run');
+  assert.match(html, /aria-checked="false"[^>]*>.*VM/);
+  assert.match(html, /VM needs Docker on this computer\. Install it, or use Local\./);
+  assert.match(html, /<code[^>]*>curl -fsSL https:\/\/get\.docker\.com \| sudo sh &amp;&amp; sudo usermod -aG docker \$USER<\/code>/);
+  assert.doesNotMatch(html, /Unavailable: Docker is not installed or not running/, 'the short line replaces the raw prose, not text-warn');
+});
+
+test('control: the cards top-align so one growing taller does not stretch the other', () => {
+  const html = render(m.ComputerModeControl, ready(settings('local')));
+  assert.match(html, /role="radiogroup"[^>]*class="[^"]*items-start/);
+});
+
 test('control: PUT failed shows the error inline on the saved mode', () => {
   const html = render(m.ComputerModeControl, { settings: settings('local'), pending: null, error: 'Docker is not running' });
   assert.match(html, /role="alert"[^>]*>.*Docker is not running/);

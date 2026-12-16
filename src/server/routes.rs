@@ -8703,6 +8703,10 @@ pub async fn execute_tool(
 
     let runner = match controller {
         Some(ctrl) => state.tools.clone().with_browser(ctrl),
+        // #1799: say the real reason (e.g. Docker missing) in the step, not always the generic
+        // "kwant is bringing it back on its own" retry message.
+        None if tool_name.starts_with("browser_") => state.tools.clone()
+            .with_browser_unavailable_reason(state.browser_service.unavailable_reason()),
         None => state.tools.clone(),
     };
 

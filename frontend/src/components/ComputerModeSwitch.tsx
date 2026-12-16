@@ -8,9 +8,11 @@ import {
   ComputerSettings,
   SwitchState,
   computerModes,
+  dockerInstallCommand,
   fetchComputerSettings,
   initialSwitchState,
   modeLabel,
+  needsDocker,
   otherMode,
   saveComputerMode,
   saveIsolateClaude,
@@ -19,6 +21,7 @@ import {
   shownMode,
   switchReducer,
   unavailableReason,
+  VM_NEEDS_DOCKER_LINE,
 } from '../computerMode';
 import { pollInterval } from '../claudeVm';
 
@@ -177,12 +180,15 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
 
   return (
     <div className="space-y-2">
-      <div role="radiogroup" aria-labelledby="computer-mode-label" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div role="radiogroup" aria-labelledby="computer-mode-label" className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-start">
         {computerModes(settings).map(({ id, label, hint, note }) => {
           const Icon = ICONS[id];
           const reason = unavailableReason(settings, id);
-          const checked = selected === id;
+          // Never draw a mode as selected when it can't actually run (#1799): the default mode
+          // (VM on Linux) stays the setting even without Docker, but no card claims it is in use.
+          const checked = selected === id && !reason;
           const saving = state.pending === id;
+          const dockerHint = id === 'vm' && reason && needsDocker(reason) ? reason : null;
           return (
             <button
               key={id}
@@ -219,7 +225,17 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
                     <span className={`block mt-1 ${reason ? 'text-zinc-500' : 'text-zinc-400'}`}>{note}</span>
                   </>
                 )}
-                {reason && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
+                {reason && !dockerHint && <span className="block mt-1 text-warn/90">Unavailable: {reason}</span>}
+                {dockerHint && (
+                  <>
+                    <span className="block mt-1 text-zinc-400">{VM_NEEDS_DOCKER_LINE}</span>
+                    {dockerInstallCommand(dockerHint) && (
+                      <code className="mt-1.5 block overflow-x-auto whitespace-pre rounded-md border border-zinc-800 bg-zinc-950/70 px-2 py-1 font-mono text-meta text-zinc-300 select-text">
+                        {dockerInstallCommand(dockerHint)}
+                      </code>
+                    )}
+                  </>
+                )}
               </span>
             </button>
           );

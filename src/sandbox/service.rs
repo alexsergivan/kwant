@@ -49,6 +49,13 @@ pub const BROWSER_UNREACHABLE_VIEW: &str = "This browser stopped answering. kwan
 /// Docker or ask the person to restart the host).
 pub const BROWSER_DOWN_RETRY: &str = "kwant's own browser is down right now, not yours to fix. \
 kwant is bringing it back on its own: retry this step in a minute, or end your turn.";
+/// What a bot (and `require_browser` in `tools/sandbox.rs`) is told when VM mode can't reach a
+/// browser because Docker itself isn't installed or running: unlike [`BROWSER_DOWN_RETRY`], this
+/// won't fix itself on retry, so the message points at a person instead (computer-mode-honest,
+/// #1799): installing Docker is a person's call, not a bot's, so the bot is told who to ask and
+/// where, never told to install it itself.
+pub const VM_NEEDS_DOCKER: &str = "VM needs Docker on this computer, and it isn't installed or running. \
+Retrying won't fix this: ask the person to open Settings › Computer and either install Docker or switch to Local.";
 
 /// How a page was put to rest by the idle sweep (see `browser_pages::rest_idle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -582,6 +589,10 @@ impl BrowserService {
         if self.mode() != ComputerMode::Local {
             if self.last_outage() == Some(Outage::Busy) {
                 return BROWSER_BUSY.into();
+            }
+            let last = self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if last.is_some_and(|reason| reason.to_ascii_lowercase().contains("docker:")) {
+                return VM_NEEDS_DOCKER.into();
             }
             return BROWSER_DOWN_RETRY.into();
         }
@@ -1269,7 +1280,7 @@ mod image_tests {
 
 #[cfg(test)]
 mod outage_reason_tests {
-    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY, BROWSER_DOWN_RETRY};
+    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY, BROWSER_DOWN_RETRY, VM_NEEDS_DOCKER};
 
     #[test]
     fn a_busy_browser_says_retry_and_an_unreachable_one_is_kwants_own_problem() {
@@ -1281,6 +1292,27 @@ mod outage_reason_tests {
         *service.last_outage.lock().unwrap() = Some(Outage::Busy);
         assert_eq!(service.unavailable_reason(), BROWSER_BUSY);
         *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
+        assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY);
+    }
+
+    /// #1799: Docker missing or not running doesn't self-heal like a busy or momentarily
+    /// unreachable browser does, so it gets its own message pointing at a person instead of
+    /// telling a bot to retry (computer-mode-honest). Only a `last_error` that actually names
+    /// Docker triggers it: an unreachable outage from some other cause (a bad `KWNT_BROWSER_CDP_URL`,
+    /// say) keeps the generic message, as the test above checks.
+    #[test]
+    fn docker_missing_in_vm_mode_points_at_a_person_not_a_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = BrowserService::new(tmp.path().into(), Some("http://127.0.0.1:9".into()));
+        *service.mode.write().unwrap() = ComputerMode::Vm;
+        *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
+        *service.last_error.lock().unwrap() = Some("docker: No such file or directory (os error 2)".into());
+        assert_eq!(service.unavailable_reason(), VM_NEEDS_DOCKER);
+        *service.last_error.lock().unwrap() =
+            Some("Protocol error: docker: Cannot connect to the Docker daemon".into());
+        assert_eq!(service.unavailable_reason(), VM_NEEDS_DOCKER);
+        // A different unreachable cause (no Docker involved) still gets the generic message.
+        *service.last_error.lock().unwrap() = Some("connection refused".into());
         assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY);
     }
 

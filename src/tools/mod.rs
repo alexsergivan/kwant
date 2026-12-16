@@ -31,6 +31,9 @@ pub struct ToolRunner {
     pub workspace_dir: PathBuf,
     pub sandbox_manager: Option<Arc<crate::sandbox::SandboxManager>>,
     pub browser_controller: Option<crate::sandbox::BrowserController>,
+    /// Why there is no [`Self::browser_controller`], said in a browser step's own failure instead
+    /// of the generic fallback (computer-mode-honest, #1799). `None` keeps the fallback.
+    pub browser_unavailable_reason: Option<String>,
 }
 
 impl ToolRunner {
@@ -40,6 +43,7 @@ impl ToolRunner {
             workspace_dir,
             sandbox_manager: None,
             browser_controller: None,
+            browser_unavailable_reason: None,
         }
     }
 
@@ -50,6 +54,11 @@ impl ToolRunner {
 
     pub fn with_browser(mut self, controller: crate::sandbox::BrowserController) -> Self {
         self.browser_controller = Some(controller);
+        self
+    }
+
+    pub fn with_browser_unavailable_reason(mut self, reason: String) -> Self {
+        self.browser_unavailable_reason = Some(reason);
         self
     }
 
@@ -64,11 +73,11 @@ impl ToolRunner {
             "list_dir" => file_ops::list_dir(target_dir, args),
             "execute_shell" => shell::execute_shell(target_dir, args).await,
             "web_fetch" => web::web_fetch(args).await,
-            "browser_navigate" => sandbox::browser_navigate_with_controller(self.browser_controller.as_ref(), args).await,
-            "browser_screenshot" => sandbox::browser_screenshot_with_controller(self.browser_controller.as_ref(), args).await,
-            "browser_extract" => sandbox::browser_extract_with_controller(self.browser_controller.as_ref(), args).await,
-            "browser_click" => sandbox::browser_click_with_controller(self.browser_controller.as_ref(), args).await,
-            "browser_type" => sandbox::browser_type_with_controller(self.browser_controller.as_ref(), args).await,
+            "browser_navigate" => sandbox::browser_navigate_with_controller(self.browser_controller.as_ref(), self.browser_unavailable_reason.as_deref(), args).await,
+            "browser_screenshot" => sandbox::browser_screenshot_with_controller(self.browser_controller.as_ref(), self.browser_unavailable_reason.as_deref(), args).await,
+            "browser_extract" => sandbox::browser_extract_with_controller(self.browser_controller.as_ref(), self.browser_unavailable_reason.as_deref(), args).await,
+            "browser_click" => sandbox::browser_click_with_controller(self.browser_controller.as_ref(), self.browser_unavailable_reason.as_deref(), args).await,
+            "browser_type" => sandbox::browser_type_with_controller(self.browser_controller.as_ref(), self.browser_unavailable_reason.as_deref(), args).await,
             other => Err(ToolError::UnknownTool(other.to_string())),
         }
     }
