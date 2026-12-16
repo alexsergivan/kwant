@@ -613,6 +613,7 @@ pub async fn accept_at(state: &AppState, query: Option<&str>, id: &str, body: Ac
         Ok(Decided::NotOffered(s)) => Err(not_offered(&s)),
         Ok(Decided::Done(..) | Decided::Missing) => Err(not_found("suggestion")),
         Err(DbError::OtherSpace(m)) => Err(bad(m)),
+        Err(DbError::Conflict(m)) => Err(crate::server::channel_archive::conflict(&m)),
         Err(e) => Err(internal(e)),
     }
 }

@@ -16,6 +16,7 @@ pub mod questions;
 pub mod skills;
 pub mod away;
 pub mod spaces;
+pub mod channel_archive;
 pub mod space_move;
 pub mod custom_api;
 pub mod mcp_suggestions;
@@ -80,6 +81,7 @@ pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
 pub mod life;
+pub mod life_nudge;
 pub mod life_runner;
 pub mod life_switch;
 pub mod life_reads;
@@ -111,6 +113,7 @@ pub const FIRST_VERSION_SETTING: &str = "first_version";
 /// upgrade whose true first version we never recorded is treated as established, not fresh.
 const FIRST_VERSION_UNKNOWN: &str = "0.0.0";
 
+use channel_archive::CHANNEL_SELECT;
 use models::*;
 use spaces::SpaceId;
 use sqlx::{
@@ -309,6 +312,8 @@ impl Database {
         if spaces {
             let migration = db.migrate_spaces(data_dir, fresh).await?;
             db.require_spaces_schema(&migration).await?;
+            // Before anything reads a `Channel`, after the rebuild that could drop its columns
+            db.migrate_channel_archive().await?;
             db.ensure_one_general().await?;
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
@@ -419,6 +424,7 @@ impl Database {
         db.migrate_life_reads().await?;
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
+        db.migrate_life_nudge().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -771,7 +777,7 @@ impl Database {
     }
 
     pub async fn list_channels(&self, space: &SpaceId) -> Result<Vec<Channel>, DbError> {
-        let rows = sqlx::query_as::<_, Channel>("SELECT * FROM channels WHERE space_id = ? ORDER BY created_at ASC")
+        let rows = sqlx::query_as::<_, Channel>(&format!("{CHANNEL_SELECT} WHERE c.space_id = ? ORDER BY c.created_at ASC"))
             .bind(space.as_str())
             .fetch_all(&self.pool)
             .await?;
@@ -780,9 +786,9 @@ impl Database {
 
     /// The space's #general (the oldest, if an old database has several).
     pub async fn general_channel(&self, space: &SpaceId) -> Result<Option<Channel>, DbError> {
-        Ok(sqlx::query_as::<_, Channel>(
-            "SELECT * FROM channels WHERE space_id = ? AND name = 'general' ORDER BY created_at ASC, rowid ASC LIMIT 1",
-        )
+        Ok(sqlx::query_as::<_, Channel>(&format!(
+            "{CHANNEL_SELECT} WHERE c.space_id = ? AND c.name = 'general' ORDER BY c.created_at ASC, c.rowid ASC LIMIT 1"
+        ))
         .bind(space.as_str())
         .fetch_optional(&self.pool)
         .await?)
@@ -799,7 +805,7 @@ impl Database {
     }
 
     pub async fn get_channel(&self, id: &str) -> Result<Option<Channel>, DbError> {
-        let row = sqlx::query_as::<_, Channel>("SELECT * FROM channels WHERE id = ?")
+        let row = sqlx::query_as::<_, Channel>(&format!("{CHANNEL_SELECT} WHERE c.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -1145,7 +1151,7 @@ impl Database {
         team_channel_id(&self.pool, space, team_name).await
     }
 
-    /// Deletes the team and keeps its chat, history and all, as an ordinary channel renamed to
+    /// Deletes the team and keeps its chat, history and all, as an archived channel renamed to
     /// `archived-team-<name>` (see [`archive_team_chat`]), in the same transaction.
     pub async fn delete_team(&self, id: &str) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
@@ -1477,7 +1483,8 @@ pub(crate) async fn insert_message_on(
 }
 
 /// [`insert_message_on`] with the attachments directory, so a shared file's card can get a
-/// preview. Without it a file card has no block.
+/// preview. Without it a file card has no block. An archived channel takes no message, whoever
+/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]).
 async fn insert_message_core(
     conn: &mut sqlx::SqliteConnection,
     id: Option<&str>,
@@ -1492,10 +1499,12 @@ async fn insert_message_core(
         .map(serde_json::to_string)
         .transpose()?;
 
-    sqlx::query(
+    // Checked by the insert itself, so a channel archived meanwhile is never written to
+    let added = sqlx::query(
         r#"
         INSERT INTO messages (id, channel_id, direct_kwant_id, sender_role, sender_id, text, reasoning_content, tool_calls, tokens_used, thread_id, meta)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+        WHERE NOT EXISTS (SELECT 1 FROM channels WHERE id = ?2 AND archived_at IS NOT NULL)
         "#,
     )
     .bind(&id)
@@ -1511,6 +1520,9 @@ async fn insert_message_core(
     .bind(extra.meta.as_ref().map(|m| m.to_string()))
     .execute(&mut *conn)
     .await?;
+    if added.rows_affected() == 0 {
+        return Err(DbError::Conflict(channel_archive::CHANNEL_ARCHIVED.into()));
+    }
 
     let mut msg = sqlx::query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
         .bind(&id)
@@ -1521,8 +1533,9 @@ async fn insert_message_core(
 }
 
 /// Renames chat `chat`, now called `chat_name` (`team-<name>`), to [`archived_chat_name`].
-/// No team answers to an `archived-` name, so it becomes an ordinary channel; its messages, lead
-/// and members stay. Returns the new name.
+/// No team answers to an `archived-` name, so it belongs to none; its messages, lead and members
+/// stay. It is archived from then on and its routines pause (see [`channel_archive`]); the caller
+/// runs `server::channel_archive::settle` after the commit. Returns the new name.
 async fn archive_team_chat(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     space: &SpaceId,
@@ -1531,6 +1544,7 @@ async fn archive_team_chat(
 ) -> Result<String, DbError> {
     let name = archived_chat_name(tx, space.as_str(), chat_name).await?;
     sqlx::query("UPDATE channels SET name = ? WHERE id = ?").bind(&name).bind(chat).execute(&mut **tx).await?;
+    channel_archive::archive_on(tx, chat).await?;
     Ok(name)
 }
 

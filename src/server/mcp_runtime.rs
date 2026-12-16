@@ -970,6 +970,17 @@ pub async fn keep_cards_after_restart(state: &AppState) -> u64 {
     }
 }
 
+/// A channel was archived: the cards that still waited there for a late answer expire, unsaid.
+pub async fn close_cards_in_channel(state: &AppState, channel_id: &str) {
+    let closed = state.db.expire_channel_approvals(channel_id).await.unwrap_or_default();
+    for id in &closed {
+        let _ = state.event_sender.send(RuntimeEvent::approval_withdrawn(id, "expired", None));
+    }
+    if !closed.is_empty() {
+        super::missions::listener::refresh_needs_you(state).await;
+    }
+}
+
 /// A late answer to a card whose turn stopped waiting (`waiting`). Deny just closes it. Allow
 /// lets that one call run once without a new card and starts a turn in the card's chat telling
 /// the bot to make it again; "always allow" also remembers the tool for that conversation.

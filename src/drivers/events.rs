@@ -623,6 +623,32 @@ pub struct TurnLive {
     pub output_tps: Option<f64>,
     /// Since the turn started, in ms (time it waited for a slot included).
     pub elapsed_ms: u64,
+    /// run-cost-live: the nearest limit the bot is heading for right now (its monthly budget,
+    /// today's spending stop, or the token budget of the goal its task restores), with this
+    /// turn's usage so far counted in; absent when none is set. Only shown, never a stop: see
+    /// `crate::server::run_cost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<TurnLimit>,
+}
+
+/// The `limit` of a `turn_usage` event (see [`TurnLive::limit`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TurnLimit {
+    /// "bot_month" (the bot's monthly budget), "space_day" (today's spending stop) or "goal"
+    /// (the token budget of the goal the turn's task restores).
+    pub kind: String,
+    /// Dollars used so far, this turn's estimate included; null for a goal (tokens only).
+    pub used_usd: Option<f64>,
+    /// The dollar limit; null when only a token limit is set.
+    pub cap_usd: Option<f64>,
+    /// Fresh tokens used so far, this turn's included.
+    pub used_tokens: Option<u64>,
+    /// The token limit; null when only a dollar limit is set.
+    pub cap_tokens: Option<u64>,
+    /// The higher of the set limits' percentages, rounded down (over 100 after a Continue).
+    pub pct: u8,
+    /// When the limit starts again from 0; null for a goal.
+    pub resets_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl TurnLive {
@@ -656,6 +682,7 @@ impl TurnLive {
             cost_basis: cost_usd.filter(|c| c.is_finite() && *c >= 0.0).and(cost_basis).map(str::to_string),
             output_tps: (d.generating_ms > 0 && u.output > 0).then(|| round1(u.output as f64 * 1000.0 / d.generating_ms as f64)),
             elapsed_ms,
+            limit: None,
         }
     }
 }

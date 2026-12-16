@@ -87,6 +87,10 @@ pub async fn run_mission(state: &AppState, mission: &Mission, max: usize) -> (Ve
         skip_for_spend(state, mission, &why).await;
         return (Vec::new(), Some(why));
     }
+    // Its chat is archived: nothing is claimed either, so restoring the channel carries on
+    if crate::server::channel_archive::is_archived(state, mission.channel_id.as_deref()).await {
+        return (Vec::new(), Some(crate::db::channel_archive::CHANNEL_ARCHIVED.into()));
+    }
     let slot = match Slot::take(&state.mission_runs, &mission.id) {
         Ok(s) => s,
         Err(why) => return (Vec::new(), Some(why.into())),

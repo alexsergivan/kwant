@@ -14,6 +14,7 @@ pub mod event_ics;
 pub mod geo;
 pub mod ics;
 pub mod moments;
+pub mod nudge;
 pub mod playbook;
 pub mod runner;
 pub mod reader;
@@ -24,3 +25,9 @@ pub mod vcard;
 /// The vault owner a Life source's secret (a calendar link, a mailbox password) is saved under,
 /// with the source's id as its user name. "Forget my Life data" removes them by that name.
 pub const VAULT_OWNER: &str = "kwnt-life";
+
+/// The life loop (spec §5.4): nudges and leave-by, a 60-second tick that returns at once while no
+/// space has Life on. Registered in `spawn_background` next to the documents reminders.
+pub fn spawn(state: crate::server::AppState, shutdown: tokio_util::sync::CancellationToken) {
+    nudge::spawn(state, shutdown)
+}

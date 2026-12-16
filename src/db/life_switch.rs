@@ -199,6 +199,9 @@ impl Database {
             // S4's already-read mail markers, likewise
             ("life_mail_seen", None),
             ("life_nudges", Some(&mut forgot.nudges)),
+            ("life_watch", None),
+            ("life_reminders", None),
+            ("life_step_retries", None),
             ("life_receipts", Some(&mut forgot.receipts)),
             ("life_steps", Some(&mut forgot.steps)),
             ("life_facts", Some(&mut forgot.facts)),
