@@ -18,6 +18,12 @@ pub struct Kwant {
     #[serde(default)]
     #[sqlx(default, try_from = "String")]
     pub prompt_mode: PromptMode,
+    /// Whether this bot keeps notes: `on` (default) or `off`, where its turns get no `memory_*`
+    /// tools, no notes block and no rule to save notes; its saved notes stay. A row from before the
+    /// column, or an unknown stored value, reads as `on` (memory-off-per-bot, #2055).
+    #[serde(default)]
+    #[sqlx(default, try_from = "String")]
+    pub memory_mode: MemoryMode,
     pub avatar_sprite: String,
     pub driver_type: String,
     pub preferred_model: String,
@@ -83,6 +89,58 @@ impl From<String> for PromptMode {
     }
 }
 
+/// Whether a bot keeps notes (memory-off-per-bot, #2055). `On` is today's behaviour; `Off` takes
+/// the notes, the memory tools and the rule to save notes out of its turns and keeps the notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryMode {
+    #[default]
+    On,
+    Off,
+}
+
+impl MemoryMode {
+    pub const VALUES: [&'static str; 2] = ["on", "off"];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemoryMode::On => "on",
+            MemoryMode::Off => "off",
+        }
+    }
+
+    pub fn is_off(self) -> bool {
+        self == MemoryMode::Off
+    }
+
+    /// Strict parse for anything a person or a bot sends: only the two names, exactly.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "on" => Ok(MemoryMode::On),
+            "off" => Ok(MemoryMode::Off),
+            _ => Err("memory_mode must be \"on\" or \"off\"".to_string()),
+        }
+    }
+
+    /// Strict parse of a JSON value from a request body: `None` when absent or null (no change),
+    /// an error with a plain reason for anything other than the two names.
+    pub fn from_json(value: Option<&serde_json::Value>) -> Result<Option<Self>, String> {
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Self::parse(s).map(Some),
+            Some(_) => Self::parse("").map(Some),
+        }
+    }
+}
+
+/// Lenient read of a stored value: whatever is not `off` is `on`, so a row can never fail to load
+/// over this column and a bad value never hides notes.
+impl From<String> for MemoryMode {
+    fn from(value: String) -> Self {
+        if value == "off" { MemoryMode::Off } else { MemoryMode::On }
+    }
+}
+
 impl Kwant {
     /// "Remy (Support lead)", or just "Remy" for a bot without a title: a new bot's title comes
     /// from its job's first line, so a bot made without a job has none (names-and-handles, #1806).
@@ -134,6 +192,14 @@ pub struct Channel {
     /// The space this row belongs to.
     #[serde(default = "crate::db::spaces::default_space_id")]
     pub space_id: String,
+    /// When it was archived (read-only since); `null` while it isn't. See [`crate::db::channel_archive`].
+    #[serde(default)]
+    #[sqlx(default)]
+    pub archived_at: Option<DateTime<Utc>>,
+    /// Routines its archive paused; restoring it turns them back on.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub paused_routines: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -543,5 +609,34 @@ mod prompt_mode_tests {
         assert_eq!(PromptMode::default(), PromptMode::Standard);
         assert_eq!(PromptMode::VALUES.map(|v| PromptMode::parse(v).unwrap().as_str()), PromptMode::VALUES);
         assert_eq!(serde_json::to_value(PromptMode::Lean).unwrap(), json!("lean"));
+    }
+}
+
+#[cfg(test)]
+mod memory_mode_tests {
+    use super::MemoryMode;
+    use serde_json::json;
+
+    /// memory-off-per-bot (#2055): requests are strict, stored values are lenient and read as on.
+    #[test]
+    fn requests_take_only_the_two_names_and_stored_values_fall_back_to_on() {
+        assert_eq!(MemoryMode::parse("off"), Ok(MemoryMode::Off));
+        assert_eq!(MemoryMode::parse("on"), Ok(MemoryMode::On));
+        for bad in ["Off", " off", "", "false", "no"] {
+            assert_eq!(MemoryMode::parse(bad), Err("memory_mode must be \"on\" or \"off\"".to_string()), "{bad}");
+        }
+        assert_eq!(MemoryMode::from_json(None), Ok(None));
+        assert_eq!(MemoryMode::from_json(Some(&json!(null))), Ok(None));
+        assert_eq!(MemoryMode::from_json(Some(&json!("off"))), Ok(Some(MemoryMode::Off)));
+        for bad in [json!(false), json!(0), json!(["off"]), json!({"memory": "off"}), json!("OFF")] {
+            assert!(MemoryMode::from_json(Some(&bad)).is_err(), "{bad}");
+        }
+        assert_eq!(MemoryMode::from("off".to_string()), MemoryMode::Off);
+        for stored in ["on", "", "OFF", "false"] {
+            assert_eq!(MemoryMode::from(stored.to_string()), MemoryMode::On, "{stored}");
+        }
+        assert_eq!(MemoryMode::default(), MemoryMode::On);
+        assert_eq!(MemoryMode::VALUES.map(|v| MemoryMode::parse(v).unwrap().as_str()), MemoryMode::VALUES);
+        assert_eq!(serde_json::to_value(MemoryMode::Off).unwrap(), json!("off"));
     }
 }

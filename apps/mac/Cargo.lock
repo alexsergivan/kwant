@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "kwant"
-version = "0.12.13"
+version = "0.12.15"
 dependencies = [
  "dirs 5.0.1",
  "kwnt",
@@ -2841,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "kwnt"
-version = "0.12.13"
+version = "0.12.15"
 dependencies = [
  "aes",
  "argon2",
@@ -2861,6 +2861,7 @@ dependencies = [
  "image",
  "lettre",
  "libc",
+ "libsqlite3-sys",
  "mail-parser",
  "mime_guess",
  "pdf-extract",
@@ -2874,6 +2875,7 @@ dependencies = [
  "serde_norway",
  "sha2 0.10.9",
  "sqlx",
+ "tar",
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",

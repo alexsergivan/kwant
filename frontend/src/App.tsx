@@ -56,26 +56,27 @@ import {
   openStepsByKwant,
   turnsAwaitingStep,
   withToolsFix,
+  humanStepView,
 } from './humanSteps';
 import { noteTitle, notifyBrowserPages, pageTeam, stepPage } from './browserPages';
 import { AUTO_CLOSE_DELAY_MS, PANE_EXIT_MS, PHONE_PANE_QUERY, type PaneOpener, shouldAutoClose, shouldAutoOpen } from './browserPanel';
 import { McpSuggestionCard, type SuggestionSignInResult } from './components/McpSuggestionCard';
 import { ConnectionSuggestionCard } from './components/ConnectionSuggestionCard';
 import { connectSheetFor, type ConnectionSuggestionMeta } from './connectionSuggestions';
-import { Suggestion, SuggestionMeta, applySuggestion, suggestionsApi } from './mcpSuggestions';
+import { Suggestion, SuggestionMeta, applySuggestion, suggestionView, suggestionsApi } from './mcpSuggestions';
 import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestionServerState } from './suggestionServerState';
 import { removedBotOf, sendFoundBotGone, type RemovedBot } from './botRemoved';
-import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionsApi, changesBots, decisionError, hiresApi, parseBotActionMeta } from './botActions';
+import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionView, botActionsApi, changesBots, decisionError, hireView, hiresApi, parseBotActionMeta } from './botActions';
 import { Reloader, debouncedReload, reloadListsFor } from './liveLists';
 import { BotActionCard, type BotActionDecision } from './components/BotActionCard';
 import { PlanCard, type PlanAct, type PlanActOutcome } from './components/PlanCard';
-import { BotPlanMeta, applyBotPlan, botPlansApi, isUndoConflict, planOf, planResults } from './botPlans';
+import { BotPlanMeta, applyBotPlan, botPlanView, botPlansApi, isUndoConflict, planOf, planResults } from './botPlans';
 import { askAbout } from './components/results/SmartResult';
 import { useHosted } from './hosted';
 import { HostedFirstAnswer } from './components/HostedBits';
 import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
-import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice } from './routeChoice';
+import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice, routeChoiceView } from './routeChoice';
 import type { RoutineFocus } from './components/RoutinesPanel';
 import { failedRoutineToastAction, openFailedRoutine, openRoutineHistory, runAgain } from './routineRunAgain';
 import { InboxNew } from './components/InboxNew';
@@ -99,6 +100,7 @@ import { NewMenu } from './components/NewMenu';
 import { PhoneMore, PhonePinned } from './components/PhoneTabs';
 import { TodayPage } from './components/life/TodayPage';
 import { lifeEventOf, lifeStore, useLifeOn } from './life/lifeStore';
+import { lifeApi } from './life/settings';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction, grantOf } from './components/ModernApprovalCard';
 import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
@@ -109,7 +111,8 @@ import { SpaceReadyCard } from './components/SpaceReadyCard';
 import { afterNewBot, generalOf, phoneFirstView } from './firstBot';
 import { NewChannelModal } from './components/NewChannelModal';
 import type { NewChannelBody } from './channels';
-import { channelBotIds, channelSubtitle } from './channels';
+import { archivedSubtitle, archivesChats, channelBotIds, channelSubtitle, closedByArchive, isArchivedChannel, liveChannels, sendFoundChannelArchived } from './channels';
+import { ArchivedAsk, ArchivedBar } from './components/ArchivedChannel';
 import { ManageTeamModal } from './components/ManageTeamModal';
 import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
@@ -195,6 +198,7 @@ import {
   latestOpenQuestion,
   questionsApi,
   turnsAwaitingAnswer,
+  questionView,
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
@@ -216,7 +220,7 @@ import { PersonCancelledError, personFetch } from './auth';
 import { ContinueError, continueChatApi, continueErrorLine, continuedLine, forkOf } from './continueChat';
 import { OPEN_ADD_TOOL_EVENT, type OpenAddTool, signInToServer } from './mcp';
 import type { McpServerFocus } from './components/McpServersModal';
-import { teamChannelOf, teamOfChannel } from './teamChannel';
+import { isTeamChannel, teamChannelOf, teamOfChannel } from './teamChannel';
 import { PromptContext, suggestedPrompts } from './suggestedPrompts';
 import { isNotificationOpen, placeOfNotification, showDeviceNotification } from './push';
 import { requestSpendStopFocus } from './spendStop';
@@ -246,7 +250,7 @@ import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/Ti
 import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar } from './components/ModernAvatar';
-import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, retryMessage, type PrepushCard as PrepushCardData } from './dev/prepush';
+import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
 import { GuideHelpButton, GuideLayer, PipNook, PipPerch, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
@@ -1406,6 +1410,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       rereadTurnsRef.current(true).catch(() => undefined);
       // #1814: a bot deleted in another tab while this one slept.
       refreshRoster();
+      // D2: and a team deleted elsewhere: its chat is archived now.
+      liveListsRef.current?.channels.schedule();
     };
     window.addEventListener('focus', onBack);
     document.addEventListener('visibilitychange', onBack);
@@ -2676,6 +2682,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       } else {
         if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');
       }
+      // D2: archived meanwhile: the channel list catches up and the chat turns read-only, with Restore.
+      if (isTargetChannel && sendFoundChannelArchived(err)) liveListsRef.current?.channels.schedule();
       if (turnsIn(turnsRef.current, targetId).length === 0) clearLive(targetId);
       if (streamingContextIdRef.current === targetId) {
         setRoutingState(null);
@@ -2743,19 +2751,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       const res = await fetch(`/api/approvals/${ticketId}/resolve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // 22f: the person's own "Allow without a backup" on a deploy kwant only guessed changes the database.
+        // The person's own "Allow without a backup" (any floor card since 0.12.14), or Always allow without one.
         // 29p: a Deny with words from "Say why" carries them as `reason`.
         body: JSON.stringify(resolveBody(decision, opts)),
       });
-      // Production floor (Dev mode): Allow without a fresh backup is refused and the card stays waiting.
+      // Production floor (Dev mode): a plain Allow with no fresh backup is sent back, so skipping one is always the
+      // person's explicit "Allow without a backup". The card stays waiting with that button on it.
       if (res.status === 409) {
         const body = await res.clone().json().catch(() => null);
         if (body && typeof body === 'object' && (body as { status?: unknown }).status === 'needs_backup') {
           haptic('warning');
-          const b = body as { code?: unknown; error?: unknown };
-          // 22f: `without_backup` refused (a destructive step, a known database change, or a card from before 22f).
-          if (b.code === 'backup_required' && typeof b.error === 'string' && b.error) pushToast('Needs a fresh backup', b.error, 'warn', 'backup-required');
-          else pushToast('Needs a fresh backup', 'This step needs a backup from the last 10 minutes. Take one on the card, then Allow.', 'warn', 'backup-required');
+          pushToast('No fresh backup', 'A backup is suggested, not required. On the card, back up first or press Allow without a backup.', 'warn', 'backup-required');
           return;
         }
       }
@@ -3185,7 +3191,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     if (sent !== true) throw new DevModeError(prepushMessageNotSent(kwantNames[c.kwant_id] || 'the bot'), 0, 'message_not_sent', message);
   };
-  const prepushRetry = (c: PrepushCardData) => prepushAct(c, () => prepushApi.retry(c.id), retryMessage(c));
   const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage(c));
 
   const openDirectChat = () => {
@@ -3315,7 +3320,31 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return `Couldn't skip it: ${errText(err)}`;
     }
   };
+  // archived-channel-quiet: an ask still open in an archived channel reads as closed, with nothing to press.
+  const openChannel = isChannel ? channels.find((c) => c.id === selectedId) : undefined;
+  const readOnlyChat = isArchivedChannel(openChannel);
+  // D1: after a reload only open questions are loaded, so an archived chat reads its cancelled ones (with when they
+  // closed) to tell the archive's close from a skip.
+  const archivedOpenId = readOnlyChat ? openChannel?.id : undefined;
+  useEffect(() => {
+    if (!archivedOpenId) return;
+    let live = true;
+    questionsApi.listCancelledIn(archivedOpenId).then((list) => {
+      if (live) setQuestions((prev) => list.reduce(applyQuestion, prev));
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [archivedOpenId]);
+  const closedAsk = (msg: ChatMessage, flash: boolean, text: string) => (
+    <ArchivedAsk messageId={msg.id} from={kwantName(msg.sender_id) ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : 'kwant')} text={text} flash={flash} />
+  );
   const renderQuestion = (msg: ChatMessage, meta: QuestionMeta, flash: boolean) => {
+    if (readOnlyChat) {
+      // D1: open, or cancelled by the archive itself, it reads "Closed when the channel was archived", never "skipped".
+      const q = questionView(meta, questions[meta.question_id]);
+      if (q.status === 'open' || closedByArchive(openChannel, q.status, questions[meta.question_id]?.answered_at)) return closedAsk(msg, flash, meta.question);
+    }
     const live = questions[meta.question_id];
     const turnId = live?.turn_id;
     const name = live ? kwantName(live.kwant_id) : undefined;
@@ -3355,6 +3384,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
   const renderHumanStep = (msg: ChatMessage, meta: HumanStepMeta, flash: boolean) => {
+    if (readOnlyChat && humanStepView(meta, humanSteps[meta.human_step_id]).status === 'open') return closedAsk(msg, flash, msg.text);
     const st = humanSteps[meta.human_step_id];
     const turnId = st?.turn_id;
     const name = st ? kwantName(st.kwant_id) : undefined;
@@ -3420,6 +3450,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       .catch(() => {});
   }, [hasInstalledMcpCard, openCtx, settingsClosedCount, needsSignIn]);
   const renderMcpSuggestion = (msg: ChatMessage, meta: SuggestionMeta, flash: boolean) => {
+    if (readOnlyChat && ['pending', 'installing'].includes(suggestionView(meta, suggestions[meta.suggestion_id]).status)) return closedAsk(msg, flash, msg.text);
     const live = suggestions[meta.suggestion_id];
     const owner = live?.kwant_id ?? meta.kwant_id ?? undefined;
     const name = kwantName(owner);
@@ -3441,6 +3472,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
 
   const renderConnectionSuggestion = (msg: ChatMessage, meta: ConnectionSuggestionMeta, flash: boolean) => {
+    if (readOnlyChat) return closedAsk(msg, flash, msg.text);
     const name = kwantName(meta.kwant_id ?? undefined);
     return (
       <ConnectionSuggestionCard
@@ -3591,6 +3623,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const renderBotAction = (msg: ChatMessage, meta: BotActionMeta, flash: boolean) => {
+    if (readOnlyChat && botActionView(meta, botActions[meta.action_id]).status === 'pending') return closedAsk(msg, flash, msg.text);
     const owner = meta.kwant_id ?? undefined;
     return (
       <BotActionCard
@@ -3607,6 +3640,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     );
   };
   const renderBotPlan = (msg: ChatMessage, meta: BotPlanMeta, flash: boolean) => {
+    if (readOnlyChat && botPlanView(meta, botPlans[meta.plan_id]).status === 'proposed') return closedAsk(msg, flash, msg.text);
     const owner = meta.kwant_id ?? undefined;
     return (
       <PlanCard
@@ -3623,6 +3657,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     );
   };
   const renderHire = (msg: ChatMessage, meta: HireMeta, flash: boolean) => {
+    if (readOnlyChat && hireView(meta, hires[meta.hire_id]).status === 'pending') return closedAsk(msg, flash, msg.text);
     const owner = meta.kwant_id ?? undefined;
     return (
       <HireCard
@@ -3638,7 +3673,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     );
   };
 
-  const renderRouteChoice = (msg: ChatMessage, meta: RouteChoiceMeta, flash: boolean, question?: string) => (
+  const renderRouteChoice = (msg: ChatMessage, meta: RouteChoiceMeta, flash: boolean, question?: string) =>
+    readOnlyChat && routeChoiceView(meta, routeChoices[meta.route_choice_id]).status === 'open' ? closedAsk(msg, flash, msg.text) : (
     <RouteChoiceCard
       meta={meta}
       messageId={msg.id}
@@ -3893,6 +3929,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           ...(agentData.covers?.length ? { covers: agentData.covers } : {}),
           ...(agentData.avoids?.length ? { avoids: agentData.avoids } : {}),
           ...(agentData.prompt_mode ? { prompt_mode: agentData.prompt_mode } : {}),
+          ...(agentData.memory_mode ? { memory_mode: agentData.memory_mode } : {}),
         }),
       });
 
@@ -4113,10 +4150,17 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const applyFreshChannels = (fresh: Channel[]) => {
     const ids = new Set(fresh.map((c) => c.id));
     const gone = new Set(channelsRef.current.filter((c) => !ids.has(c.id)).map((c) => c.id));
+    // D2: a team deleted elsewhere (another tab, device or a bot): its chat comes back archived. Its team is gone, so
+    // the open team view becomes the archived chat's read-only view with Restore, and the team leaves the list.
+    const nowArchived = channelsRef.current.filter((c) => !isArchivedChannel(c) && isArchivedChannel(fresh.find((f) => f.id === c.id)));
     setChannels(fresh);
     channelsRef.current = fresh;
     for (const id of gone) delete messagesCacheRef.current[id];
     if (gone.size) leaveRemovedChat(gone);
+    if (nowArchived.length) {
+      setTeams((prev) => prev.filter((t) => !nowArchived.some((c) => isTeamChannel(c, t))));
+      if (isChannelRef.current && nowArchived.some((c) => c.id === selectedIdRef.current)) setSelectedTeamId(null);
+    }
   };
   applyFreshChannelsRef.current = applyFreshChannels;
   const syncChannelsAfterUndo = async () => {
@@ -4125,6 +4169,29 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     } catch {
       /* the next load brings it */
     }
+  };
+  /** archived-channel-quiet: Restore. The channel stays open under its plain name; answers with a plain line when it failed. */
+  const handleRestoreChannel = async (channel: Channel): Promise<string | void> => {
+    haptic('tap');
+    try {
+      const res = await fetch(`/api/channels/${encodeURIComponent(channel.id)}/restore`, { method: 'POST' });
+      if (!res.ok) throw new Error((await serverError(res)) ?? `HTTP ${res.status}`);
+    } catch (err) {
+      haptic('warning');
+      return `Couldn’t restore it: ${errText(err)}`;
+    }
+    playSfx('click');
+    let fresh: Channel[];
+    try {
+      fresh = await fetchChannelList();
+    } catch {
+      return 'It’s restored, but the channel list didn’t load. Reload the page to use it.';
+    }
+    applyFreshChannels(fresh);
+    const name = fresh.find((c) => c.id === channel.id)?.name ?? channel.name;
+    pushToast(`Restored as #${name}`, channel.paused_routines ? `${channel.paused_routines === 1 ? 'Its routine is' : `Its ${channel.paused_routines} routines are`} back on.` : undefined, 'ok');
+    // Restore is gone with its bar, so keyboard focus goes to the composer that took its place (a phone would pop its keyboard).
+    if (!isPhone && selectedIdRef.current === channel.id) setFocusComposerKey((n) => n + 1);
   };
   const handleTeamUndone = (team: { id: string; name: string }) => {
     const chan = teamChannelOf(channelsRef.current, team);
@@ -4241,8 +4308,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setTeams((prev) => prev.filter((t) => t.id !== id));
     if (selectedTeamId === id) {
       setSelectedTeamId(null);
-      if (channels.length > 0) {
-        setSelectedId(channels[0].id);
+      const next = liveChannels(channels)[0];
+      if (next) {
+        setSelectedId(next.id);
         setIsChannel(true);
       }
     }
@@ -4361,7 +4429,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       : currentTeam
         ? currentTeam.description || `A team in ${space.name}`
         : // #1805 / D2: a channel is never called a team; what it's for lives in its home
-          channelSubtitle(currentChannel ? channelBotIds(currentChannel).length : 0);
+          readOnlyChat && currentChannel
+          ? archivedSubtitle(channelBotIds(currentChannel).length)
+          : channelSubtitle(currentChannel ? channelBotIds(currentChannel).length : 0);
 
   // "Suggested:" prompts from who is in this chat, so a kitchen team isn't offered developer prompts
   const idsOf = (v: string[] | string | undefined): string[] => {
@@ -5705,6 +5775,25 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   );
   const chatStatusBar = isPhone ? null : sheetStatusBar(true);
   const pageStatusBar = isPhone ? null : sheetStatusBar(false);
+  // archived-channel-quiet: read-only, so everything that asks, sends or reacts is left out. Spread last, so it wins.
+  const readOnlyProps: Partial<React.ComponentProps<typeof ChatView>> =
+    readOnlyChat && currentChannel
+      ? {
+          archivedBar: <ArchivedBar key={currentChannel.id} paused={currentChannel.paused_routines} onRestore={() => handleRestoreChannel(currentChannel)} />,
+          dropOff: true,
+          home: undefined,
+          pendingApprovals: [],
+          approvalsTip: undefined,
+          prepush: undefined,
+          suggestions: [],
+          onReact: undefined,
+          onEditInstructions: undefined,
+          onChangeDecision: undefined,
+          onSendToOtherBot: undefined,
+          needsYouStrip: undefined,
+          needsYouOpen: false,
+        }
+      : {};
   const chat = (
         <ChatView
           spaceId={space.id}
@@ -5738,7 +5827,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 all={prepush.cards}
                 bot={currentKwant.name}
                 live={prepush.live}
-                onRetry={prepushRetry}
                 onOverride={prepushOverride}
                 onSendAgain={(text) => handleSendMessage(text, [], { quiet: true }).then((r) => r === true, () => false)}
                 approvals={approvalsHere}
@@ -5955,6 +6043,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           monitor={monitorPill}
           guideLiveLine={pipPad ? (isPhone ? 'I sit on the tab bar, above Space.' : 'I live at the bottom of the sidebar.') : null}
           guideId={guide.id}
+          {...readOnlyProps}
         />
   );
   // The view on screen, for the address bar; and views asked for from outside (the rail's gear,
@@ -6023,7 +6112,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }}
     />
   );
-  const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings('general')} />;
+  const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings(lifeApi.ready ? 'life' : 'general')} />;
   const routinesPage = (
     <RoutinesPage
       key={space.id}
@@ -6366,6 +6455,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         onClose={() => setEditingTeam(null)}
         onUpdateTeam={handleUpdateTeam}
         onDeleteTeam={handleDeleteTeam}
+        archivedChatId={editingTeam && archivesChats(channels) ? teamChannelOf(channels, editingTeam)?.id ?? null : null}
         focusWorkspace={editingTeamFocusWs}
       />
 

@@ -170,7 +170,6 @@ export const PrepushThread: React.FC<{
   cards: Card[];
   bot: string;
   live: ReadonlySet<string>;
-  onRetry?: (c: Card) => Promise<void>;
   onOverride?: (c: Card, reason: string) => Promise<void>;
   /** 0.9.7: every card of the space, so a pressed card can follow the new push its retry led to. */
   all?: Card[];
@@ -179,7 +178,7 @@ export const PrepushThread: React.FC<{
   onOpenApproval?: (id: string) => void;
   /** errors-once IR-03: a card's "Send again" for the chat message to the bot that didn't go. */
   onSendAgain?: (message: string) => Promise<boolean>;
-}> = ({ cards, bot, live, onRetry, onOverride, all, approvals = [], onOpenApproval, onSendAgain }) => {
+}> = ({ cards, bot, live, onOverride, all, approvals = [], onOpenApproval, onSendAgain }) => {
   if (cards.length === 0) return null;
   const every = all ?? cards;
   return (
@@ -201,7 +200,6 @@ export const PrepushThread: React.FC<{
               card={c}
               bot={bot}
               live={live.has(c.id)}
-              onRetry={onRetry}
               onOverride={onOverride}
               onSendAgain={onSendAgain}
               story={story}

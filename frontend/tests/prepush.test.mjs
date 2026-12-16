@@ -74,6 +74,17 @@ const click = async (el) => {
   el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   await settle();
 };
+// prepush-bots-fix: the only press left on a held card is the person's quiet override.
+const pushAnyway = async (host, reason = 'the key is a revoked test key') => {
+  await click(button(host, 'Push anyway…'));
+  const area = host.querySelector('[data-override-form] textarea');
+  const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+  set.call(area, reason);
+  area.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await settle();
+  host.querySelector('[data-override-form]').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+};
 const type = async (el, value) => {
   const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
   set.call(el, value);
@@ -114,7 +125,7 @@ test('status chip: plain while checking, ok when clear, rose while the bot fixes
   assert.equal(chip('PP_NO_CHANGE'), null);
   assert.deepEqual(chip('PP_CHECKING'), { tone: 'plain', text: 'Checking', led: 'run' });
   assert.deepEqual(chip('PP_CLEAR'), { tone: 'ok', text: 'Clear', led: null });
-  assert.deepEqual(chip('PP_BLOCKED'), { tone: 'bad', text: '1 to fix', led: null });
+  assert.deepEqual(chip('PP_BLOCKED'), { tone: 'plain', text: 'Fixing', led: 'run' }, 'prepush-bots-fix: the bot owns it, calm');
   assert.deepEqual(chip('PP_NEEDS_YOU'), { tone: 'warn', text: 'Needs you', led: null });
   assert.deepEqual(chip('PP_FAILED_NEEDS_YOU'), { tone: 'warn', text: 'Needs you', led: null });
   assert.equal(chip('PP_FAILED').tone, 'plain');
@@ -123,6 +134,7 @@ test('status chip: plain while checking, ok when clear, rose while the bot fixes
   for (const k of Object.keys(fx.PP_ALL)) {
     const c = chip(k);
     if (c?.tone === 'warn') assert.equal(m.phaseOf(card(fx[k])), 'P4', `${k}: amber only in P4`);
+    if (m.botOwns(card(fx[k]))) assert.notEqual(c?.tone, 'bad', `${k}: never red while the bot owns it`);
   }
 });
 
@@ -191,40 +203,39 @@ test('P2 clear: a card seen live shows Clear, then folds to P2b after about 2 s;
   assert.equal(hist.host.querySelectorAll('[data-check]').length, 8);
 });
 
-test('P3 blocked: rose chip, the bot is fixing, a plain Push anyway, no amber', () => {
-  const out = html(m.PrepushCard, { card: card(fx.PP_BLOCKED), bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
-  assert.match(out, /kw-chip kw-chip-bad[^"]*"[^>]*>1 to fix/);
-  assert.match(out, /Pixel is fixing it\./, 'one blocker reads it (#475 Mira Later 1)');
-  assert.match(out, /Try 1 of 2\./);
+test('P3 blocked: the bot is fixing it, check N, a quiet Push anyway, no amber, no try again', () => {
+  const out = html(m.PrepushCard, { card: card(fx.PP_BLOCKED), bot: 'Pixel', onOverride: async () => {} });
+  assert.match(out, /data-prepush-chip="true"[^>]*class="kw-chip shrink-0[^"]*"><span aria-hidden="true" data-s="run"[^>]*><\/span>Fixing</, 'a plain chip with a running light');
+  assert.match(out, /Pixel is fixing it · check 1</, 'an old card without max_tries says only the number');
+  assert.match(out, /Nothing for you to do\./);
   assert.match(out, />Push anyway…</);
-  assert.doesNotMatch(out, /amber/);
+  assert.doesNotMatch(out, /amber|warn/);
   assert.doesNotMatch(out, /role="alert"/);
-  assert.doesNotMatch(out, /always|skip this check/i);
+  assert.doesNotMatch(out, /try again|Run the checks again|always|skip this check/i);
 });
 
-test('P4 needs you: amber box with role=alert, retry first, amber-outline Push anyway', async () => {
-  const calls = [];
-  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onRetry: async (c) => calls.push(['retry', c.id]), onOverride: async () => {} });
+test('P4 needs you (an old card from before the hand-off rule): amber box, no try again, a quiet Push anyway', async () => {
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onOverride: async () => {} });
   const box = host.querySelector('[data-needs-you]');
   assert.equal(box.getAttribute('role'), null, 'a card that mounts in P4 does not re-announce (Mira Later 5)');
-  assert.match(text(box), /Pixel couldn't clear 1 finding after 2 tries\. The push is waiting for you\. It's also in your Inbox\./);
+  assert.match(text(box), /Pixel couldn’t clear 1 finding after 2 checks\. The bots stopped trying, so the push is waiting for you\. It’s also in your Inbox\./);
   const btns = [...box.querySelectorAll('button')].map(text);
-  assert.deepEqual(btns, ['Ask Pixel to try again', 'Push anyway…']);
-  assert.match(box.querySelectorAll('button')[1].className, /border-warn/);
-  for (const b of box.querySelectorAll('button')) assert.match(b.className, /min-h-11/, '44 px on phone');
-  await click(button(host, 'Ask Pixel to try again'));
-  assert.deepEqual(calls, [['retry', 'pp_needs']]);
+  assert.deepEqual(btns, ['Push anyway…']);
+  assert.doesNotMatch(box.querySelector('button').className, /warn/, 'never amber: the override is not the ask');
+  assert.match(box.querySelector('button').className, /min-h-11/, '44 px on phone');
+  assert.equal(box.querySelectorAll('[data-open-finding]').length, 1, 'one line per stuck finding');
+  assert.doesNotMatch(text(host), /try again|Run the checks again/i);
 });
 
-test('P4 after failed checks: the primary is Run the checks again', () => {
-  const out = html(m.PrepushCard, { card: card(fx.PP_FAILED_NEEDS_YOU), bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
-  assert.match(out, /Pixel&#x27;s push couldn&#x27;t be checked after 2 tries\.<\/strong> The push is waiting for you\./);
-  assert.match(out, />Run the checks again</);
+test('P4 after failed checks: no Run the checks again', () => {
+  const out = html(m.PrepushCard, { card: card(fx.PP_FAILED_NEEDS_YOU), bot: 'Pixel', onOverride: async () => {} });
+  assert.match(out, /Pixel&#x27;s push couldn&#x27;t be checked after 2 checks\.<\/strong> The bots stopped trying/);
+  assert.doesNotMatch(out, /Run the checks again|try again/);
 });
 
 test('P5 push anyway: required, autofocused, labelled; disabled under 10 characters; Cancel goes back', async () => {
   const sent = [];
-  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onRetry: async () => {}, onOverride: async (c, r) => sent.push([c.id, r]) });
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onOverride: async (c, r) => sent.push([c.id, r]) });
   await click(button(host, 'Push anyway…'));
   const form = host.querySelector('[data-override-form]');
   assert.ok(form);
@@ -267,7 +278,7 @@ test('P5 shows the server\'s refusal and keeps the reason', async () => {
 });
 
 test('P6 pushed anyway: neutral chip, the time and the quoted reason; open findings stay rose; no actions', () => {
-  const out = html(m.PrepushCard, { card: card(fx.PP_OVERRIDDEN), bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
+  const out = html(m.PrepushCard, { card: card(fx.PP_OVERRIDDEN), bot: 'Pixel', onOverride: async () => {} });
   assert.match(out, /class="kw-chip shrink-0[^"]*"[^>]*>Pushed anyway/);
   assert.match(out, /You let this push go at 2:09\u00a0PM with 1 finding open\./);
   assert.match(out, /<blockquote[^>]*>.*The key is a revoked test key/);
@@ -276,54 +287,43 @@ test('P6 pushed anyway: neutral chip, the time and the quoted reason; open findi
   assert.doesNotMatch(out, /Ask Pixel/);
 });
 
-test('P7 a check could not run: plain buttons, Run the checks again', async () => {
-  const calls = [];
-  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_FAILED), bot: 'Pixel', onRetry: async (c) => calls.push(c.id), onOverride: async () => {} });
+test('P7 a check could not run: kwant runs it again by itself, nothing to press but the quiet override', async () => {
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_FAILED), bot: 'Pixel', onOverride: async () => {} });
   assert.match(text(host), /Couldn't check/);
-  assert.match(text(host), /A check couldn't run, so this push can't count as checked\./);
+  assert.match(text(host), /A check couldn't run yet\. kwant runs it again by itself\. Nothing for you to do\./);
   assert.ok(!host.innerHTML.includes('amber'));
-  await click(button(host, 'Run the checks again'));
-  assert.deepEqual(calls, ['pp_failed']);
+  assert.deepEqual([...host.querySelectorAll('button')].map(text).filter((t) => !/^Show|^Hide/.test(t)), ['Push anyway…']);
 });
 
-// prepush-couldnt-said-once (Rigel F4): a failed "Run the checks again" on the review-couldn't-run block is said inside
-// that one block, with its one button, never as a second red block under it.
-test('P7 review could not run, the retry fails: one red block, one Run the checks again', async () => {
-  for (const over of [{}, { needs_you: true }]) {
-    const c = card({ ...fx.PP_REVIEW_COULDNT_RUN, ...over });
-    const { host } = await mount(m.PrepushCard, {
-      card: c, bot: 'Pixel', onOverride: async () => {},
-      onRetry: async () => { throw new m.DevModeError('Internal Server Error', 500, 'internal'); },
-    });
-    await click(button(host, 'Run the checks again'));
-    const bad = [...host.querySelectorAll('.kw-msg')].filter((el) => el.dataset.tone === 'bad');
-    assert.equal(bad.length, 1, `one red block, got ${bad.map((el) => el.dataset.problem).join(', ')}`);
-    assert.equal(host.querySelectorAll('[role="alert"]').length, 1, 'one alert');
-    assert.equal(bad[0].dataset.problem, 'prepush-review-couldnt-run');
-    assert.equal(host.querySelector('[data-prepush-error]'), null, 'no second block');
-    assert.match(text(bad[0]), /Couldn’t run the checks again\. kwant hit an error\./, 'the failed press is said in the block');
-    assert.match(text(bad[0]), /Nothing was found in Pixel’s code\./, 'the block still says why');
-    assert.equal([...host.querySelectorAll('button')].filter((b) => text(b) === 'Run the checks again').length, 1, 'one retry');
-    // The raw server text is behind Show details, never on screen.
-    const more = [...bad[0].querySelectorAll('details')].find((d) => /Show details/.test(text(d.querySelector('summary'))));
-    assert.ok(more && /Internal Server Error/.test(more.querySelector('ul').textContent));
+// prepush-bots-fix: the review-couldn't-run block has no button. Calm news while kwant re-runs it (P7), red only once
+// kwant handed it off (P4). Never a "Run the checks again".
+test('review could not run: no button in the block; info while kwant re-runs it, red after the hand-off', async () => {
+  for (const [over, tone] of [[{}, 'info'], [{ needs_you: true }, 'bad']]) {
+    const { host } = await mount(m.PrepushCard, { card: card({ ...fx.PP_REVIEW_COULDNT_RUN, ...over }), bot: 'Pixel', onOverride: async () => {} });
+    const block = host.querySelector('[data-problem="prepush-review-couldnt-run"]');
+    assert.equal(block.dataset.tone, tone);
+    assert.equal(block.querySelectorAll('button').length, 0, 'no button in the block');
+    assert.match(text(block), /Nothing was found in Pixel’s code\./);
+    if (tone === 'info') assert.match(text(block), /kwant runs it again by itself/);
+    // review_reason is the server's own words; the card adds no retry of its own.
+    assert.doesNotMatch(host.innerHTML, /<button[^>]*>[^<]*(Run the checks again|try again)/i);
+    assert.ok(button(host, 'Push anyway…'));
   }
 });
 
-test('P7 review could not run: not sent, 409 and kwant restarting stay their own line', async () => {
+test('review could not run: a failed Push anyway (not sent, 409, 503) is its own line under the block', async () => {
   const cases = [
-    [new m.DevModeError(m.messageNotSent('Pixel'), 0, 'message_not_sent', 'Run the checks again, please.'), '[data-not-sent]'],
+    [new m.DevModeError(m.messageNotSent('Pixel'), 0, 'message_not_sent', 'Run the same push again.'), '[data-not-sent]'],
     [new m.DevModeError('This card moved on in the meantime. It shows where it is now.', 409, 'conflict'), '[data-prepush-error]'],
     [new m.DevModeError('Service Unavailable', 503, 'unavailable'), '[data-prepush-error]'],
   ];
   for (const [err, sel] of cases) {
     const { host } = await mount(m.PrepushCard, {
-      card: card(fx.PP_REVIEW_COULDNT_RUN), bot: 'Pixel', onOverride: async () => {}, onSendAgain: async () => {},
-      onRetry: async () => { throw err; },
+      card: card(fx.PP_REVIEW_COULDNT_RUN), bot: 'Pixel', onSendAgain: async () => {},
+      onOverride: async () => { throw err; },
     });
-    await click(button(host, 'Run the checks again'));
+    await pushAnyway(host);
     assert.ok(host.querySelector(sel), `${err.status} keeps ${sel}`);
-    assert.doesNotMatch(text(host.querySelector('[data-problem="prepush-review-couldnt-run"]')), /Couldn’t run the checks again/);
   }
 });
 
@@ -337,6 +337,7 @@ test('read-only cards (no handlers) show no buttons', () => {
   for (const k of ['PP_BLOCKED', 'PP_NEEDS_YOU', 'PP_FAILED']) {
     const out = html(m.PrepushCard, { card: card(fx[k]), bot: 'Pixel' });
     assert.doesNotMatch(out, /<button[^>]*>(Push anyway…|Ask Pixel|Run the checks again)/, k);
+    assert.doesNotMatch(out, /try again|Run the checks again/i, `${k}: never asks for a retry`);
   }
 });
 
@@ -459,8 +460,9 @@ test('API: override trims the reason; 400 reason_needed and 409 read plainly', a
     assert.deepEqual(JSON.parse(sent[0][2]), { reason: 'the key is revoked' });
     respond.push([400, { error: 'too short', code: 'reason_needed' }]);
     await assert.rejects(m.prepushApi.override('pp_needs', 'short'), /at least 10 characters/);
-    respond.push([409, { error: 'only a blocked or failed card can be checked again', code: 'conflict' }]);
-    await assert.rejects(m.prepushApi.retry('pp_clear'), /moved on/);
+    respond.push([409, { error: 'only a blocked or failed card can be overridden', code: 'conflict' }]);
+    await assert.rejects(m.prepushApi.override('pp_clear', 'the key is revoked'), /moved on/);
+    assert.equal(m.prepushApi.retry, undefined, 'prepush-bots-fix: no retry from the page; kwant resumes the bot itself');
     respond.push([200, { cards: [fx.PP_CLEAR] }]);
     assert.equal((await m.prepushApi.list('s demo')).length, 1);
     assert.equal(sent.at(-1)[0], '/api/spaces/s%20demo/dev/prepush');
@@ -579,8 +581,8 @@ test('semgrep tile: the real run, not installed is optional, and no more "in 0.7
 // #458 follow-ups (Ada review-458 Later 1–9, Mira ui-check-458 Later 1–6, Rigel qa-458 1–2)
 
 test('Mira 5: role=alert only on the move into P4, not on mount or after Cancel', async () => {
-  const { host, rerender } = await mount(m.PrepushCard, { card: card(fx.PP_BLOCKED), bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
-  await rerender({ card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
+  const { host, rerender } = await mount(m.PrepushCard, { card: card(fx.PP_BLOCKED), bot: 'Pixel', onOverride: async () => {} });
+  await rerender({ card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onOverride: async () => {} });
   assert.equal(host.querySelector('[data-needs-you]').getAttribute('role'), 'alert');
   await click(button(host, 'Push anyway'));
   await click(button(host, 'Cancel'));
@@ -588,7 +590,7 @@ test('Mira 5: role=alert only on the move into P4, not on mount or after Cancel'
 });
 
 test('Ada 3: Cancel and Esc put focus back on the Push anyway button that opened the form', async () => {
-  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU), bot: 'Pixel', onOverride: async () => {} });
   await click(button(host, 'Push anyway'));
   await click(button(host, 'Cancel'));
   assert.equal(document.activeElement, button(host, 'Push anyway'));
@@ -612,7 +614,7 @@ test('Ada 2: an unknown status shows as a read-only grey line, never dropped or 
   assert.equal(m.canOverride(c), false);
   assert.equal(c.needs_you, false);
   assert.equal(m.parsePrepushList({ cards: [{ ...fx.PP_CLEAR, status: 'merged_later' }] }).length, 1);
-  const out = html(m.PrepushCard, { card: c, bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
+  const out = html(m.PrepushCard, { card: c, bot: 'Pixel', onOverride: async () => {} });
   assert.match(out, /data-prepush-phase="UN"/);
   assert.match(out, /can&#x27;t show where it is yet/);
   assert.doesNotMatch(out, /<button/);
@@ -685,7 +687,6 @@ test('Ada 7: when only the chat message failed, the card says the change applied
   const { host } = await mount(m.PrepushCard, {
     card: card(fx.PP_NEEDS_YOU),
     bot: 'Pixel',
-    onRetry: async () => {},
     onOverride: async () => {
       throw Object.assign(new Error(m.messageNotSent('Pixel')), { status: 0, code: 'message_not_sent' });
     },
@@ -732,13 +733,12 @@ test('#475 review 1: a 409 line survives the refetch and goes on the next change
   const props = (c) => ({
     card: card(c),
     bot: 'Pixel',
-    onRetry: async () => {
+    onOverride: async () => {
       throw new m.DevModeError(moved, 409, 'conflict');
     },
-    onOverride: async () => {},
   });
   const { host, rerender } = await mount(m.PrepushCard, props(fx.PP_NEEDS_YOU));
-  await click(button(host, 'Ask Pixel to try again'));
+  await pushAnyway(host);
   assert.equal(text(host.querySelector('[data-prepush-error] .kw-msg-head')), moved);
   await rerender(props({ ...fx.PP_NEEDS_YOU, status: 'overridden', override: fx.PP_OVERRIDDEN.override }));
   assert.equal(text(host.querySelector('[data-prepush-error] .kw-msg-head')), moved, 'still there after the refetch');
@@ -753,15 +753,14 @@ test('#475 review 1: a 409 after the card already moved, and message_not_sent, k
   const { host, rerender } = await mount(m.PrepushCard, {
     card: card(fx.PP_NEEDS_YOU),
     bot: 'Pixel',
-    onRetry: async () => {
+    onOverride: async () => {
       await r(card({ ...fx.PP_NEEDS_YOU, status: 'overridden', override: fx.PP_OVERRIDDEN.override }));
       throw new m.DevModeError('This card moved on in the meantime. It shows where it is now.', 409, 'conflict');
     },
-    onOverride: async () => {},
   });
-  r = (c) => rerender({ card: c, bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
-  await click(button(host, 'Ask Pixel to try again'));
-  await settle(); // onRetry's own rerender settles in parallel with click's; wait for the throw too
+  r = (c) => rerender({ card: c, bot: 'Pixel', onOverride: async () => {} });
+  await pushAnyway(host);
+  await settle(); // onOverride's own rerender settles in parallel with click's; wait for the throw too
   assert.match(text(host.querySelector('[data-prepush-error] .kw-msg-head')), /moved on/);
   await r(card({ ...fx.PP_CHECKING, id: fx.PP_NEEDS_YOU.id }));
   assert.equal(host.querySelector('[data-prepush-error] .kw-msg-head'), null);
@@ -770,27 +769,25 @@ test('#475 review 1: a 409 after the card already moved, and message_not_sent, k
   assert.match(src, /e\.code === 'message_not_sent' \? e\.resend : null/, 'message_not_sent is kept only with the message to send again');
 });
 
-test('#475 review 2: a retry that applied but whose message failed shows the alert on the retried line', async () => {
+test('#475 review 2: a Push anyway that applied but whose message failed shows the alert on the pushed-anyway card', async () => {
   let r;
   const { host, rerender } = await mount(m.PrepushCard, {
     card: card(fx.PP_NEEDS_YOU),
     bot: 'Pixel',
-    onRetry: async () => {
-      await r(card(fx.PP_RETRIED));
+    onOverride: async () => {
+      await r(card(fx.PP_OVERRIDDEN));
       throw new m.DevModeError(m.messageNotSent('Pixel'), 0, 'message_not_sent');
     },
-    onOverride: async () => {},
   });
-  r = (c) => rerender({ card: c, bot: 'Pixel', onRetry: async () => {}, onOverride: async () => {} });
-  await click(button(host, 'Ask Pixel to try again'));
-  await settle(); // onRetry's own rerender settles in parallel with click's; wait for the throw too
-  assert.ok(host.querySelector('[data-prepush-phase="RT"]'), 'the card is the retried line');
-  // errors-once IR-02: Pixel's shared block, red with role=alert, the server's own sentence as its headline.
-  const alert = host.querySelector('[data-prepush-phase="RT"] [role="alert"]');
-  assert.ok(alert, 'alert under the RT line');
+  r = (c) => rerender({ card: c, bot: 'Pixel', onOverride: async () => {} });
+  await pushAnyway(host);
+  await settle(); // onOverride's own rerender settles in parallel with the submit's; wait for the throw too
+  assert.ok(host.querySelector('[data-prepush-phase="P6"]'), 'the card is the pushed-anyway card');
+  const alert = host.querySelector('[data-prepush-phase="P6"] [role="alert"]');
+  assert.ok(alert, 'alert on the card');
   assert.equal(text(alert.querySelector('.kw-msg-head')), "Done, but the message to Pixel didn't send. Tell Pixel in the chat.");
   assert.ok(alert.classList.contains('kw-msg--bad'));
-  await r(card({ ...fx.PP_CHECKING, id: fx.PP_RETRIED.id }));
+  await r(card({ ...fx.PP_CHECKING, id: fx.PP_OVERRIDDEN.id }));
   assert.equal(host.querySelector('[role="alert"]'), null, 'cleared by the next change');
 });
 
@@ -804,9 +801,10 @@ test('#475 Mira must-fix 1: the branch on one-line cards wraps; "fixing it" with
   assert.match(css, /\.dv-sha\.dv-sha-wrap \{ display: inline; height: auto; white-space: normal; overflow-wrap: anywhere;/);
   const one = card({ ...fx.PP_BLOCKED, blockers: fx.PP_BLOCKED.blockers.slice(0, 1) });
   assert.equal(m.openCount(one), 1);
-  assert.match(html(m.PrepushCard, { card: one, bot: 'Pixel' }), /Pixel is fixing it\./);
-  const many = card(fx.PP_MANY);
-  if (m.openCount(many) > 1) assert.match(html(m.PrepushCard, { card: many, bot: 'Pixel' }), /Pixel is fixing them\./);
+  assert.match(html(m.PrepushCard, { card: one, bot: 'Pixel' }), /Pixel is fixing it · check 1/);
+  const many = card(fx.PP_FIXING);
+  assert.equal(m.openCount(many), 2);
+  assert.match(html(m.PrepushCard, { card: many, bot: 'Pixel' }), /Pixel is fixing it · check 1 of 5/, 'one wording, whatever the count (brief)');
 });
 
 test('19d: Pushed · the time today, with the date on another day (localClock), and plain Pushed with no time', () => {
@@ -835,7 +833,7 @@ test('review Show: findings that hold the push come first and tagged; the rest u
   assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep' }), false, 'an open high semgrep finding never holds: semgrep is optional');
   assert.equal(m.findingHolds(c, 'semgrep', { ...g.holds[0], source: 'semgrep', severity: 'low' }), false, 'a low one not in blockers does not');
   assert.equal(m.findingHolds(c, 'risk', g.holds[0]), false, 'risk never holds');
-  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onOverride: async () => {} });
   const row = host.querySelector('[data-check="review"]');
   const items = [...row.querySelectorAll('[data-finding]')];
   assert.deepEqual(items.map((li) => li.dataset.finding), ['holds', 'holds', 'noted', 'noted']);
@@ -873,7 +871,7 @@ test('review Show: the row count and the tagged list agree', async () => {
 });
 
 test('P4: the review findings start open, Hide still works; P3 starts closed and opens on the move to P4', async () => {
-  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU_REVIEW), bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  const { host } = await mount(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU_REVIEW), bot: 'Quant', onOverride: async () => {} });
   const show = host.querySelector('[data-check="review"] button');
   assert.equal(show.getAttribute('aria-expanded'), 'true');
   assert.ok(document.getElementById(show.getAttribute('aria-controls')), 'aria-controls names the open list');
@@ -893,14 +891,14 @@ test('P4: the review findings start open, Hide still works; P3 starts closed and
   assert.equal(h3.querySelector('[data-check="secrets"] button').getAttribute('aria-expanded'), 'true');
 });
 
-test('P4 footer: which button fits which finding, only when there are findings', () => {
-  const out = html(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU_REVIEW), bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
-  assert.match(out, /Quant couldn&#x27;t clear 2 findings after 2 tries\./);
-  assert.match(
-    m.footer(card(fx.PP_NEEDS_YOU_REVIEW), 'Quant'),
-    /It's also in your Inbox\. If a commit can fix a finding, ask Quant to try again\. If it's about something already live, or it's a decision, use Push anyway and give your reason\.$/,
-  );
-  assert.equal(m.footer(card(fx.PP_FAILED_NEEDS_YOU), 'Pixel'), "The push is waiting for you. It's also in your Inbox.", 'checks that could not run: no findings to weigh');
+test('P4 footer: no button advice, only that the bots stopped trying', () => {
+  const out = html(m.PrepushCard, { card: card(fx.PP_NEEDS_YOU_REVIEW), bot: 'Quant', onOverride: async () => {} });
+  assert.match(out, /Quant couldn’t clear 2 findings after 2 checks\./);
+  for (const k of ['PP_NEEDS_YOU_REVIEW', 'PP_FAILED_NEEDS_YOU', 'PP_HANDED_OFF']) {
+    const f = m.footer(card(fx[k]), 'Quant');
+    assert.equal(f, "The bots stopped trying, so the push is waiting for you. It’s also in your Inbox.", k);
+    assert.doesNotMatch(f, /try again|Push anyway|override|ask the person/i, k);
+  }
 });
 
 // prepush-last-try F (Ada, Dec 3): in P4 every row with a finding that holds the push starts open.
@@ -909,7 +907,7 @@ const expanded = (host, key) => host.querySelector(`[data-check="${key}"] button
 test('P4: a gitleaks blocker and a review blocker both start open; a noted-only row stays closed', async () => {
   const c = card(fx.PP_NEEDS_YOU_SECRETS);
   assert.equal(m.phaseOf(c), 'P4');
-  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onRetry: async () => {}, onOverride: async () => {} });
+  const { host } = await mount(m.PrepushCard, { card: c, bot: 'Quant', onOverride: async () => {} });
   assert.equal(expanded(host, 'secrets'), 'true', 'secrets holds: open');
   assert.equal(expanded(host, 'review'), 'true', 'review holds: open');
   assert.equal(expanded(host, 'tests'), 'false', 'tests only notes: closed');

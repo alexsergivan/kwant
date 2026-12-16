@@ -116,6 +116,26 @@ pub enum Commands {
         bare: bool,
     },
 
+    /// Write everything kwant keeps (the database, chats, bots' files, settings) into one tar file.
+    /// Works while kwant runs. The file is not encrypted and holds your saved passwords and keys
+    /// with the key that opens them, so keep it private. Needs room for one more copy of the database
+    Snapshot {
+        /// The file to write (readable only by you), or - for stdout
+        #[arg(long)]
+        out: String,
+        /// The file's format
+        #[arg(long, default_value = "tar", value_parser = ["tar"])]
+        format: String,
+    },
+
+    /// Put a file from `kwnt snapshot` back into an empty or missing data folder (--data-dir or
+    /// KWNT_DATA_DIR). Never writes over anything. Start the copy with KWNT_SCHEDULER=off to look
+    /// at it while the original still runs
+    Restore {
+        /// The file `kwnt snapshot` wrote
+        file: PathBuf,
+    },
+
     /// Business packs: ready-made teams as folders (pack.json, skills/*.md, README.md)
     Pack {
         #[command(subcommand)]
@@ -180,7 +200,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(if ok { 0 } else { 1 });
     }
     kwnt::harden_process();
-    tracing_subscriber::fmt::init();
+    if matches!(cli.command, Some(Commands::Snapshot { .. } | Commands::Restore { .. })) {
+        // `snapshot --out -` writes the tar to stdout, where a log line would break it
+        tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
+    } else {
+        tracing_subscriber::fmt::init();
+    }
     if let Some(Commands::McpOauthMockServer { host, port, expires_in }) = &cli.command {
         let listener = tokio::net::TcpListener::bind((host.as_str(), *port)).await?;
         println!("mock OAuth MCP server: http://{}/mcp", listener.local_addr()?);
@@ -311,6 +336,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         }
+        Some(Commands::Snapshot { out, format: _ }) => match kwnt::snapshot::snapshot(&config.data_dir, &out).await {
+            Ok(objects) => {
+                eprintln!("SNAPSHOT integrity=ok objects={objects}");
+                // Nothing may be logged after that line
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("kwnt snapshot: {}", e.replace('\n', " "));
+                std::process::exit(1);
+            }
+        },
+        Some(Commands::Restore { file }) => match kwnt::snapshot::restore(&config.data_dir, &file).await {
+            Ok(r) => {
+                let dir = config.data_dir.display();
+                println!("Restored kwant {}'s data from {} into {dir} ({} files).", r.kwant_version, r.created_at, r.files);
+                println!("If the original still runs, start this copy with KWNT_SCHEDULER=off, so it does nothing by itself.");
+            }
+            Err(e) => {
+                eprintln!("kwnt restore: {}", e.replace('\n', " "));
+                std::process::exit(1);
+            }
+        },
         Some(Commands::McpEchoServer { .. }) => unreachable!("handled before config loading"),
         Some(Commands::McpOauthMockServer { .. }) => unreachable!("handled before config loading"),
         Some(Commands::Pack { .. }) => unreachable!("handled before config loading"),
