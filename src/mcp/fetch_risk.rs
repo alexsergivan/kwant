@@ -284,4 +284,42 @@ mod tests {
         assert_eq!(host, "example.com");
         assert_eq!(addrs, vec!["93.184.216.34:443".parse().unwrap()]);
     }
+
+    /// Reserved, benchmarking and multicast ranges, and v6 spellings that carry a private v4.
+    const MORE_PRIVATE: [&str; 8] =
+        ["192.0.0.8", "198.18.0.1", "198.19.255.254", "224.0.0.251", "239.1.2.3", "240.0.0.1", "[ff02::1]", "[2002:a00:1::]"];
+    /// v6 spellings of 127.0.0.1 that the guard used to miss: SIIT (`::ffff:0:a.b.c.d`) and 6to4.
+    const MORE_THIS_COMPUTER: [&str; 2] = ["[::ffff:0:7f00:1]", "[2002:7f00:1::]"];
+
+    #[test]
+    fn reserved_multicast_6to4_and_siit_addresses_are_not_public() {
+        for host in MORE_PRIVATE {
+            let err = public_only_with(&format!("http://{host}/"), &fake).expect_err(host);
+            assert!(err.contains("private"), "{host}: {err}");
+        }
+        for host in MORE_THIS_COMPUTER {
+            let err = public_only_with(&format!("http://{host}/"), &fake).expect_err(host);
+            assert!(err.contains("this computer"), "{host}: {err}");
+        }
+    }
+
+    #[test]
+    fn reserved_multicast_6to4_and_siit_urls_ask_on_kwnts_port() {
+        super::super::shell_risk::set_serve_port(8799);
+        for host in MORE_PRIVATE.iter().chain(MORE_THIS_COMPUTER.iter()) {
+            let url = format!("http://{host}:8799/");
+            assert!(asks(&url), "{url} should ask");
+        }
+    }
+
+    /// The edges just outside each new range, and a 6to4 address carrying a public v4, stay public.
+    #[test]
+    fn addresses_next_to_the_new_ranges_stay_public() {
+        super::super::shell_risk::set_serve_port(8799);
+        for host in ["93.184.216.34", "[2002:5db8:d822::]", "198.17.255.255", "198.20.0.1", "223.255.255.255", "192.0.1.1"] {
+            let url = format!("http://{host}/");
+            assert!(public_only_with(&url, &fake).is_ok(), "{url} should stay public");
+            assert_eq!(fetch_risk_with(&url, &fake), None, "{url} should run");
+        }
+    }
 }
