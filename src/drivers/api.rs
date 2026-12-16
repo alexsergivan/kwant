@@ -365,6 +365,94 @@ fn hosted_alias(input: &TurnInput) -> &'static str {
     }
 }
 
+/// The prompt budget of a call to the hosted account (AI4, spec §7.2 "How hosted kwant stays under
+/// 100k"), in estimated tokens: past `fold` the older tool results are trimmed and the
+/// conversation folded to its newest [`KEEP_RECENT`] messages; past `shorten` after that, the
+/// latest round's results are cut to [`LATEST_KEEP_CHARS`]; past `refuse` the call isn't sent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Budget {
+    fold: usize,
+    shorten: usize,
+    refuse: usize,
+}
+
+/// A normal month: under the gateway's 100k, with room for its more cautious estimate.
+const BUDGET: Budget = Budget { fold: 80_000, shorten: 90_000, refuse: 95_000 };
+/// A light month (the gateway caps the prompt at 32k): compacted past 28k, not sent past 32k.
+const LIGHT_BUDGET: Budget = Budget { fold: 28_000, shorten: 28_000, refuse: 32_000 };
+/// How much of each of the latest round's results the budget's second step keeps.
+const LATEST_KEEP_CHARS: usize = 2_000;
+/// The reply to a call that is too long to send even after compacting (spec §7.2).
+const TOO_LONG_TO_SEND: &str =
+    "This conversation got too long for one answer. Start a new thread, or ask me to summarise it first.";
+
+impl Budget {
+    /// This month's budget, as the gateway last said.
+    fn now() -> Self {
+        if crate::server::hosted_ai::light() {
+            LIGHT_BUDGET
+        } else {
+            BUDGET
+        }
+    }
+
+    /// After the gateway refused a call as too long: every step at once, still not sending past
+    /// `refuse`.
+    fn compact(self) -> Self {
+        Self { fold: 0, shorten: 0, ..self }
+    }
+}
+
+/// The estimated prompt of a call with `messages` and `tools`: characters ÷ 3.5, rounding up.
+fn prompt_estimate(messages: &[Value], tools: &[Value]) -> usize {
+    let chars: usize = messages.iter().chain(tools).map(|v| v.to_string().chars().count()).sum();
+    (chars * 2).div_ceil(7)
+}
+
+/// Folds the conversation in `messages[history]` down to its newest [`KEEP_RECENT`] messages (the
+/// summary before it stays). Returns how many it took out.
+fn fold_history(messages: &mut Vec<Value>, history: &mut std::ops::Range<usize>, results: &mut TurnResults) -> usize {
+    let end = history.end.min(messages.len());
+    let drop = end.saturating_sub(history.start).saturating_sub(KEEP_RECENT);
+    if drop == 0 {
+        return 0;
+    }
+    messages.drain(history.start..history.start + drop);
+    history.end = end - drop;
+    results.shift(history.start, drop);
+    drop
+}
+
+/// Keeps a hosted call within `budget`. Returns whether it may be sent.
+fn fit_budget(
+    messages: &mut Vec<Value>,
+    tools: &[Value],
+    history: &mut std::ops::Range<usize>,
+    results: &mut TurnResults,
+    budget: Budget,
+) -> bool {
+    let before = prompt_estimate(messages, tools);
+    if before <= budget.fold {
+        return true;
+    }
+    let trimmed = results.trim_older(messages);
+    let folded = fold_history(messages, history, results);
+    let mut after = prompt_estimate(messages, tools);
+    let mut shortened = 0;
+    if after > budget.shorten {
+        shortened = results.shorten_latest(messages, LATEST_KEEP_CHARS);
+        after = prompt_estimate(messages, tools);
+    }
+    let fits = after <= budget.refuse;
+    tracing::info!(before, after, trimmed, folded, shortened, fits, "kwant AI: compacted the prompt to fit its budget");
+    fits
+}
+
+/// Whether `e` is the gateway refusing a call as too long (413 `kwant_ai_too_long`).
+fn too_long(e: &ApiError) -> bool {
+    e.status == Some(413) && e.message.starts_with("kwant_ai_too_long")
+}
+
 /// A failed model call: HTTP status when there was a response, and a short redacted message.
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -954,16 +1042,18 @@ const STUB_HEAD_CHARS: usize = 300;
 /// only lands on an earlier request's breakpoint, so after a batch the whole turn since the
 /// system breakpoint is written again at the cache-write price, which costs more than the batch
 /// saves. OpenAI-style endpoints reuse any earlier prefix, and engines without a prompt cache
-/// gain the most.
-fn ages_tool_results(url: &str) -> bool {
-    !is_anthropic(url)
+/// gain the most. Always on for the hosted "kwant AI" account (AI4, spec §8.1): its gateway speaks
+/// the Anthropic protocol, but one cache rewrite per batch costs far less than the 5× price of a
+/// prompt past 100k.
+fn ages_tool_results(url: &str, hosted: bool) -> bool {
+    hosted || !is_anthropic(url)
 }
 
 /// The tools a turn to `url` offers: `upfront`, plus `READ_RESULT` when the turn trims results.
 /// Fixed for the whole turn, so the tool list (the start of the cached prefix) never changes.
-fn turn_tools(upfront: &[Value], url: &str) -> Vec<Value> {
+fn turn_tools(upfront: &[Value], url: &str, hosted: bool) -> Vec<Value> {
     let mut tools = upfront.to_vec();
-    if !tools.is_empty() && ages_tool_results(url) {
+    if !tools.is_empty() && ages_tool_results(url, hosted) {
         tools.push(read_result_tool());
     }
     tools
@@ -1011,8 +1101,8 @@ struct TurnResults {
 }
 
 impl TurnResults {
-    fn for_url(url: &str) -> Self {
-        Self { kept: Vec::new(), enabled: ages_tool_results(url), round_start: 0 }
+    fn for_url(url: &str, hosted: bool) -> Self {
+        Self { kept: Vec::new(), enabled: ages_tool_results(url, hosted), round_start: 0 }
     }
 
     /// Marks the start of a new round: the results pushed from now on are the latest round.
@@ -1059,15 +1149,58 @@ impl TurnResults {
         }
         let (mut count, mut saved) = (0, 0);
         for kept in older.iter_mut().filter(|k| k.can_trim && !k.trimmed) {
-            let stub = Self::stub(kept);
-            saved += kept.text.len().saturating_sub(stub.len());
-            if let Some(m) = messages.get_mut(kept.index) {
-                m["content"] = json!(stub);
-            }
-            kept.trimmed = true;
+            saved += Self::trim(kept, messages, Self::stub(kept));
             count += 1;
         }
         (count, saved)
+    }
+
+    /// Puts `stub` in place of `kept`'s result in `messages`; the bytes saved.
+    fn trim(kept: &mut KeptResult, messages: &mut [Value], stub: String) -> usize {
+        let saved = kept.text.len().saturating_sub(stub.len());
+        if let Some(m) = messages.get_mut(kept.index) {
+            m["content"] = json!(stub);
+        }
+        kept.trimmed = true;
+        saved
+    }
+
+    /// The prompt budget's first step (AI4, spec §7.2): trims every result before the latest
+    /// round that can be, however little the older ones add up to. Returns how many.
+    fn trim_older(&mut self, messages: &mut [Value]) -> usize {
+        let older = self.round_start.min(self.kept.len());
+        let mut count = 0;
+        for kept in self.kept[..older].iter_mut().filter(|k| k.can_trim && !k.trimmed) {
+            Self::trim(kept, messages, Self::stub(kept));
+            count += 1;
+        }
+        count
+    }
+
+    /// The prompt budget's second step: shortens each result of the latest round to its first
+    /// `keep` characters, with a note saying so. Returns how many.
+    fn shorten_latest(&mut self, messages: &mut [Value], keep: usize) -> usize {
+        let latest = self.round_start.min(self.kept.len());
+        let mut count = 0;
+        for kept in self.kept[latest..].iter_mut().filter(|k| !k.trimmed && k.text.chars().count() > keep) {
+            let head: String = kept.text.chars().take(keep).collect();
+            let note = format!(
+                "{head}…\n[Result of {} trimmed to its first {keep} of {} chars to fit this answer. Call {READ_RESULT} with id \"{}\" for the full text.]",
+                kept.tool,
+                kept.text.chars().count(),
+                kept.id
+            );
+            Self::trim(kept, messages, note);
+            count += 1;
+        }
+        count
+    }
+
+    /// `removed` messages were taken out of the list at `from`: the results after them moved up.
+    fn shift(&mut self, from: usize, removed: usize) {
+        for kept in self.kept.iter_mut().filter(|k| k.index >= from) {
+            kept.index = kept.index.saturating_sub(removed);
+        }
     }
 
     /// `READ_RESULT`: the full text of a result from this turn, by call id.
@@ -1325,6 +1458,81 @@ fn with_cost_header(reply: &mut Value, cost: Option<f64>) {
     }
 }
 
+/// The body of a streamed call with `messages`.
+fn stream_body(request: &ChatRequest<'_>, messages: &[Value], asked: &Asked) -> Value {
+    let mut body = if is_anthropic(request.url) {
+        anthropic_body(request.model, messages, asked.max_tokens)
+    } else {
+        json!({
+            "model": request.model,
+            "messages": messages,
+            "temperature": request.temperature,
+            "max_tokens": asked.max_tokens,
+        })
+    };
+    body["stream"] = json!(true);
+    if let Some((field, value)) = &asked.effort {
+        body[*field] = value.clone();
+    }
+    body
+}
+
+/// What a round's call offers besides its messages.
+struct RoundShape<'a> {
+    tools: &'a [Value],
+    /// The turn went round in circles: this call may only write.
+    last_word: bool,
+    /// Mistral takes no user message right after a tool's result.
+    strict_roles: bool,
+}
+
+/// The body of one round's call (not streamed) with `messages`.
+fn round_body(
+    request: &ChatRequest<'_>,
+    messages: &[Value],
+    shape: &RoundShape<'_>,
+    asked: &Asked,
+    wire_ids: &mut Option<WireIds>,
+) -> Value {
+    let tools = shape.tools;
+    let mut body = if is_anthropic(request.url) {
+        let mut body = anthropic_body(request.model, messages, asked.max_tokens);
+        if !tools.is_empty() {
+            body["tools"] = json!(anthropic_tools(tools));
+        }
+        body
+    } else {
+        let mut body = json!({
+            "model": request.model,
+            "messages": messages,
+            "stream": false,
+            "temperature": request.temperature,
+            "max_tokens": asked.max_tokens,
+        });
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
+        }
+        if let Some(wire) = wire_ids.as_mut() {
+            wire.apply(&mut body["messages"]);
+        }
+        body
+    };
+    if shape.last_word && !tools.is_empty() {
+        if is_anthropic(request.url) {
+            body["tool_choice"] = json!({"type": "none"});
+        } else if shape.strict_roles {
+            body["tool_choice"] = json!("none");
+        } else if let Some(body) = body.as_object_mut() {
+            // Not "none": with the tools still listed a model on llama-server wrote its call as text
+            body.remove("tools");
+        }
+    }
+    if let Some((field, value)) = &asked.effort {
+        body[*field] = value.clone();
+    }
+    body
+}
+
 /// What a reply with no text says.
 const NO_CONTENT: &str = "No response content";
 
@@ -1430,6 +1638,9 @@ async fn stream_reply(
 
 struct ChatRequest<'a> {
     url: &'a str,
+    /// Where the conversation before the prompt is in the turn's messages, for the hosted
+    /// account's prompt budget to fold (empty: nothing to fold).
+    history: std::ops::Range<usize>,
     api_key: Option<&'a str>,
     model: &'a str,
     /// The built-in Ollama engine (not a Custom API account): its models are local and free
@@ -1716,6 +1927,9 @@ impl ApiDriver {
             ApiError { status: None, message, retry_after: None, unreachable }
         })?;
         let status = resp.status();
+        if request.hosted {
+            crate::server::hosted_ai::note_state(resp.headers());
+        }
         if !status.is_success() {
             let retry_after = resp
                 .headers()
@@ -1859,8 +2073,12 @@ impl ApiDriver {
         if !menu.deferred.is_empty() {
             say_where_the_rest_is(&mut messages);
         }
-        let tools = &turn_tools(&menu.upfront, request.url);
-        let mut results = TurnResults::for_url(request.url);
+        let tools = &turn_tools(&menu.upfront, request.url, request.hosted);
+        let mut results = TurnResults::for_url(request.url, request.hosted);
+        // The hosted account's prompt budget (AI4): where the conversation is, and whether a call
+        // refused as too long was compacted already (once a turn)
+        let mut history = request.history.clone();
+        let mut compacted = false;
         let mut wire_ids = WireIds::for_request(request.url, request.model);
         let max_calls = request.max_calls.max(1);
         let mut tokens = 0usize;
@@ -1871,22 +2089,21 @@ impl ApiDriver {
         let mut asked = Asked { effort: request.effort.clone(), max_tokens: request.max_tokens, own: request.own_max_tokens };
         let mut told_to_write = false;
         if request.stream && tools.is_empty() {
-            let mut body = if is_anthropic(request.url) {
-                anthropic_body(request.model, &messages, request.max_tokens)
-            } else {
-                json!({
-                    "model": request.model,
-                    "messages": messages,
-                    "temperature": request.temperature,
-                    "max_tokens": request.max_tokens,
-                })
-            };
-            body["stream"] = json!(true);
-            if let Some((field, value)) = &asked.effort {
-                body[*field] = value.clone();
+            if request.hosted && !fit_budget(&mut messages, &[], &mut history, &mut results, Budget::now()) {
+                return Ok((TOO_LONG_TO_SEND.into(), 0, false));
             }
+            let mut body = stream_body(request, &messages, &asked);
             let mut sent = self.with_retry(|| self.send_chat(request, &body)).await;
             while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
+                sent = self.with_retry(|| self.send_chat(request, &body)).await;
+            }
+            // Too long for the gateway after all: compacted once, sent once more
+            if request.hosted && sent.as_ref().is_err_and(too_long) {
+                compacted = true;
+                if !fit_budget(&mut messages, &[], &mut history, &mut results, Budget::now().compact()) {
+                    return Ok((TOO_LONG_TO_SEND.into(), 0, false));
+                }
+                body = stream_body(request, &messages, &asked);
                 sent = self.with_retry(|| self.send_chat(request, &body)).await;
             }
             let resp = sent?;
@@ -1911,43 +2128,22 @@ impl ApiDriver {
             if trimmed > 0 {
                 tracing::info!("API turn: trimmed {trimmed} older tool results ({saved} bytes) before model call {}", round + 1);
             }
-            let mut body = if is_anthropic(request.url) {
-                let mut body = anthropic_body(request.model, &messages, asked.max_tokens);
-                if !tools.is_empty() {
-                    body["tools"] = json!(anthropic_tools(tools));
-                }
-                body
-            } else {
-                let mut body = json!({
-                    "model": request.model,
-                    "messages": messages,
-                    "stream": false,
-                    "temperature": request.temperature,
-                    "max_tokens": asked.max_tokens,
-                });
-                if !tools.is_empty() {
-                    body["tools"] = json!(tools);
-                }
-                if let Some(wire) = wire_ids.as_mut() {
-                    wire.apply(&mut body["messages"]);
-                }
-                body
-            };
-            if last_word && !tools.is_empty() {
-                if is_anthropic(request.url) {
-                    body["tool_choice"] = json!({"type": "none"});
-                } else if strict_roles {
-                    body["tool_choice"] = json!("none");
-                } else if let Some(body) = body.as_object_mut() {
-                    // Not "none": with the tools still listed a model on llama-server wrote its call as text
-                    body.remove("tools");
-                }
+            if request.hosted && !fit_budget(&mut messages, tools, &mut history, &mut results, Budget::now()) {
+                return Ok((TOO_LONG_TO_SEND.into(), tokens, false));
             }
-            if let Some((field, value)) = &asked.effort {
-                body[*field] = value.clone();
-            }
+            let shape = RoundShape { tools, last_word, strict_roles };
+            let mut body = round_body(request, &messages, &shape, &asked, &mut wire_ids);
             let mut sent = self.post_with_retry(request, &body).await;
             while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
+                sent = self.post_with_retry(request, &body).await;
+            }
+            // Too long for the gateway after all: compacted once a turn, sent once more
+            if request.hosted && !compacted && sent.as_ref().is_err_and(too_long) {
+                compacted = true;
+                if !fit_budget(&mut messages, tools, &mut history, &mut results, Budget::now().compact()) {
+                    return Ok((TOO_LONG_TO_SEND.into(), tokens, false));
+                }
+                body = round_body(request, &messages, &shape, &asked, &mut wire_ids);
                 sent = self.post_with_retry(request, &body).await;
             }
             let reply = match sent {
@@ -2180,7 +2376,7 @@ impl Driver for ApiDriver {
             };
             let parts = input.system_prompt_parts(browser);
             let mcp = input.mcp.as_ref();
-            let request = ChatRequest {
+            let mut request = ChatRequest {
                 url: &url,
                 api_key: api_key.as_deref(),
                 model: &model,
@@ -2198,6 +2394,7 @@ impl Driver for ApiDriver {
                     .then(|| lean_core_tools(!input.teammates.is_empty() || input.team_context.is_some())),
                 stream: custom,
                 hosted: self.hosted_ai,
+                history: 0..0,
                 record: input.store.as_ref().filter(|_| !input.thread_id.is_empty()).map(|db| UsageSink {
                     db,
                     kwant_id: &input.kwant.id,
@@ -2228,6 +2425,7 @@ impl Driver for ApiDriver {
                 if let Some(summary) = &history.summary {
                     messages.push(json!({"role": "user", "content": format!("{SUMMARY_HEADING}\n{summary}")}));
                 }
+                request.history = messages.len()..messages.len() + history.messages.len();
                 for msg in &history.messages {
                     let (role, content) = match msg.sender_role.as_str() {
                         "kwant" if msg.sender_id == input.kwant.name => ("assistant", msg.text.clone()),
@@ -2273,7 +2471,7 @@ impl Driver for ApiDriver {
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
             let (text, tokens, streamed, is_error) = match outcome {
                 Ok((text, tokens, streamed)) => {
-                    let failed = text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT;
+                    let failed = text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
                     (text, tokens, streamed, failed)
                 }
                 // The hosted account is the only one: its pause, a prompt too long and an outage
@@ -2565,6 +2763,7 @@ mod tests {
             lean_core: None,
             stream: false,
             hosted: false,
+            history: 0..0,
             record: None,
             turn_usage: Default::default(),
             tally: Default::default(),
@@ -2816,6 +3015,70 @@ mod tests {
         assert_eq!(gateway_sentence(&e("kwant_ai_paused:   ")), None);
         assert_eq!(gateway_sentence(&e("overloaded_error: Overloaded")), None);
         assert_eq!(gateway_sentence(&e("kwant_ai_pausedx: nope")), None);
+    }
+
+    /// The hosted prompt budget (AI4b): past `fold` the conversation keeps its newest
+    /// `KEEP_RECENT` messages; under it nothing changes.
+    #[test]
+    fn the_prompt_budget_folds_a_long_conversation() {
+        let mut messages = vec![json!({"role": "system", "content": "s"})];
+        for i in 0..12 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            messages.push(json!({"role": role, "content": format!("H{i:02} {}", "x".repeat(350))}));
+        }
+        messages.push(json!({"role": "user", "content": "the prompt"}));
+        let mut history = 1..13;
+        let mut results = TurnResults::for_url(ANTHROPIC_URL, true);
+        let budget = Budget { fold: 1_000, shorten: 2_000, refuse: 3_000 };
+        assert!(prompt_estimate(&messages, &[]) > 1_000);
+        assert!(fit_budget(&mut messages, &[], &mut history, &mut results, budget));
+        assert_eq!(messages.len(), 1 + KEEP_RECENT + 1);
+        assert_eq!(history, 1..1 + KEEP_RECENT);
+        assert!(messages[1]["content"].as_str().unwrap().starts_with("H04 "), "{}", messages[1]);
+        assert_eq!(messages.last().unwrap()["content"], "the prompt");
+        let before = messages.clone();
+        assert!(fit_budget(&mut messages, &[], &mut history, &mut results, BUDGET));
+        assert_eq!(messages, before, "a call under the budget is sent as it is");
+    }
+
+    /// The budget trims older results whole, cuts the latest round's to 2,000 chars, keeps them
+    /// readable in full, and refuses what is still too long.
+    #[test]
+    fn the_prompt_budget_trims_results_then_refuses() {
+        let mut messages = vec![json!({"role": "system", "content": "s"})];
+        for i in 0..10 {
+            messages.push(json!({"role": "user", "content": format!("H{i:02}")}));
+        }
+        let mut history = 1..11;
+        let mut results = TurnResults::for_url(ANTHROPIC_URL, true);
+        results.push(&mut messages, "old", "read_file", "o".repeat(20_000), true);
+        results.start_round();
+        results.push(&mut messages, "new", "read_file", "n".repeat(20_000), true);
+        let budget = Budget { fold: 5_000, shorten: 5_000, refuse: 6_000 };
+        assert!(fit_budget(&mut messages, &[], &mut history, &mut results, budget));
+        assert_eq!(messages.len(), 1 + KEEP_RECENT + 2, "two older messages folded");
+        let old = messages[1 + KEEP_RECENT]["content"].as_str().unwrap();
+        assert!(old.starts_with("[Earlier result of read_file"), "{old}");
+        let new = messages[2 + KEEP_RECENT]["content"].as_str().unwrap();
+        assert!(new.starts_with(&"n".repeat(2_000)) && !new.starts_with(&"n".repeat(2_001)), "kept more than 2,000 chars");
+        assert!(new.contains("trimmed to its first 2000 of 20000 chars") && new.contains(READ_RESULT), "{new}");
+        assert_eq!(results.read(r#"{"id": "new"}"#), "n".repeat(20_000));
+        assert_eq!(results.read(r#"{"id": "old"}"#), "o".repeat(20_000));
+
+        let mut huge = vec![json!({"role": "user", "content": "z".repeat(40_000)})];
+        let mut none = TurnResults::for_url(ANTHROPIC_URL, true);
+        assert!(!fit_budget(&mut huge, &[], &mut (0..0), &mut none, budget));
+        assert_eq!(BUDGET.compact(), Budget { fold: 0, shorten: 0, refuse: 95_000 });
+        assert_eq!(LIGHT_BUDGET.refuse, 32_000);
+    }
+
+    /// Only the gateway's 413 `kwant_ai_too_long` is compacted and sent again.
+    #[test]
+    fn only_the_gateways_too_long_is_retried_compacted() {
+        let e = |status: u16, m: &str| ApiError { status: Some(status), message: m.into(), retry_after: None, unreachable: None };
+        assert!(too_long(&e(413, "kwant_ai_too_long: This conversation got too long")));
+        assert!(!too_long(&e(413, "request_too_large: Request exceeds the maximum size")));
+        assert!(!too_long(&e(402, "kwant_ai_paused: paused")));
     }
 
     /// A code change, a plan that hands work to teammates and an xhigh/max planning turn ask for
@@ -3761,7 +4024,7 @@ mod tests {
         let tools = json!((0..12).map(|i| fake_tool(&format!("mcp__t__tool{i}"), "A tool", 900)).collect::<Vec<_>>());
         let sizes: Vec<usize> = (0..30).map(|i| 2048 + (i * 7919 % 30) * 18 * 1024 / 29).collect();
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         let mut calls = Vec::new();
         let mut previous = String::new();
         for round in 0..=sizes.len() {
@@ -3807,7 +4070,7 @@ mod tests {
     #[test]
     fn below_the_threshold_tool_results_are_left_whole() {
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         for n in 0..8 {
             tool_round(&mut results, &mut messages, n, 4000, true);
         }
@@ -3820,7 +4083,7 @@ mod tests {
     #[test]
     fn above_the_threshold_older_results_become_stubs_in_one_batch() {
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         for n in 0..10 {
             tool_round(&mut results, &mut messages, n, 5000, true);
         }
@@ -3844,7 +4107,7 @@ mod tests {
     #[test]
     fn a_second_batch_never_rewrites_the_first() {
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         // The previous request's messages
         let mut sent: Vec<Value> = Vec::new();
         let mut batches = 0;
@@ -3880,7 +4143,7 @@ mod tests {
     #[test]
     fn read_tool_result_returns_the_full_text_or_says_the_id_is_unknown() {
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         for n in 0..10 {
             tool_round(&mut results, &mut messages, n, 6000, true);
         }
@@ -3900,7 +4163,7 @@ mod tests {
     #[test]
     fn errors_and_tiny_results_are_never_trimmed() {
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         tool_round(&mut results, &mut messages, 0, 9000, false);
         tool_round(&mut results, &mut messages, 1, 1023, true);
         for n in 2..12 {
@@ -3917,7 +4180,7 @@ mod tests {
         // 10 results: the 6 older ones add up to exactly 24576 bytes, then to one byte more
         for (last_older, trims) in [(4096, 0), (4097, 6)] {
             let mut messages = start();
-            let mut results = TurnResults::for_url(OPENAI_URL);
+            let mut results = TurnResults::for_url(OPENAI_URL, false);
             for n in 0..10 {
                 tool_round(&mut results, &mut messages, n, if n == 5 { last_older } else { 4096 }, true);
             }
@@ -3932,7 +4195,7 @@ mod tests {
 
         // One round of 6 calls of 13 KB: by count the oldest 2 (26 KB) would be "older"
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         parallel_round(&mut results, &mut messages, 0, &[13_000; 6], true);
         let sent = messages.clone();
         assert_eq!(results.age(&mut messages), (0, 0), "nothing of the latest round is trimmed");
@@ -3940,7 +4203,7 @@ mod tests {
 
         // After 6 single rounds, a round of 6 parallel calls: the 6 earlier results are trimmed, none of the new ones
         let mut messages = start();
-        let mut results = TurnResults::for_url(OPENAI_URL);
+        let mut results = TurnResults::for_url(OPENAI_URL, false);
         for n in 0..6 {
             tool_round(&mut results, &mut messages, n, 5000, true);
         }
@@ -3972,7 +4235,7 @@ mod tests {
     #[test]
     fn an_anthropic_turn_is_never_trimmed() {
         let mut messages = start();
-        let mut results = TurnResults::for_url(ANTHROPIC_URL);
+        let mut results = TurnResults::for_url(ANTHROPIC_URL, false);
         for n in 0..20 {
             tool_round(&mut results, &mut messages, n, 20_000, true);
         }
@@ -3997,10 +4260,14 @@ mod tests {
 
         // The read-back tool is offered only where results are trimmed
         let upfront = vec![fake_tool("mcp__echo__echo", "Echo", 10)];
-        let names = |url: &str| turn_tools(&upfront, url).iter().map(tool_name).map(str::to_string).collect::<Vec<_>>();
+        let names = |url: &str| turn_tools(&upfront, url, false).iter().map(tool_name).map(str::to_string).collect::<Vec<_>>();
         assert_eq!(names(ANTHROPIC_URL), ["mcp__echo__echo"]);
         assert_eq!(names(OPENAI_URL), ["mcp__echo__echo", READ_RESULT]);
-        assert!(turn_tools(&[], OPENAI_URL).is_empty(), "a turn without tools gets no read-back tool");
+        assert!(turn_tools(&[], OPENAI_URL, false).is_empty(), "a turn without tools gets no read-back tool");
+        // The hosted kwant AI account speaks the Anthropic protocol and still trims (AI4)
+        let hosted: Vec<_> = turn_tools(&upfront, ANTHROPIC_URL, true).iter().map(tool_name).map(str::to_string).collect();
+        assert_eq!(hosted, ["mcp__echo__echo", READ_RESULT]);
+        assert!(TurnResults::for_url(ANTHROPIC_URL, true).enabled);
     }
 
     #[test]
