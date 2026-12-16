@@ -255,4 +255,37 @@ mod tests {
         assert_eq!(claimed_home_change("The front door is locked."), None);
         assert_eq!(claimed_home_change("I can't unlock the front door."), None);
     }
+
+    /// home-claims-more-verbs (sweep 58): mute/unmute, raise/lower, activate and toggle are
+    /// changes too.
+    #[test]
+    fn more_home_verbs_are_claims() {
+        for reply in [
+            "Muting the TV now.",
+            "I've muted the living room speaker.",
+            "I've lowered the blinds.",
+            "Raising the bedroom shades now.",
+            "Activated movie night.",
+            "Activating the Good night scene.",
+            "I toggled the hallway light.",
+            "Unmuted the kitchen speaker.",
+        ] {
+            assert_eq!(claimed_change(reply).as_deref(), Some(reply), "{reply}");
+        }
+    }
+
+    /// Raise and lower need something in the home after them; guards still win for every new verb.
+    #[test]
+    fn raise_and_lower_need_a_home_thing() {
+        for reply in [
+            "I raised the question with you earlier.",
+            "I've lowered the price estimate.",
+            "Lowering expectations here.",
+            "I can't mute the TV.",
+            "Shall I lower the blinds?",
+            "I'll activate the scene once you approve the card.",
+        ] {
+            assert_eq!(claimed_change(reply), None, "{reply}");
+        }
+    }
 }
