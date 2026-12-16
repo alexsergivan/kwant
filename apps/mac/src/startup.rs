@@ -177,6 +177,25 @@ pub fn appimage_can_play_media(appdir: Option<&Path>) -> bool {
         && ["libgstpulseaudio.so", "libgstpipewire.so", "libgstalsa.so"].iter().any(|p| has(p))
 }
 
+/// GStreamer keeps one plugin registry per user (`~/.cache/gstreamer-1.0`), keyed by each plugin's
+/// path. An AppImage is mounted at a new `/tmp/.mount_kwantXXXXXX` at every start, so every start
+/// found all its ~260 plugins new and scanned them again (seconds, at the first sound or dictation),
+/// and the system's own GStreamer apps then scanned theirs again too. This aims a fixed link in
+/// `cache` at this start's plugins and gives kwant its own registry next to it: one AppImage's
+/// plugins keep their sizes and times, so they are scanned once per version. Returns the link and
+/// the registry file.
+#[cfg(target_os = "linux")]
+pub fn stable_gst_plugins(appdir: &Path, cache: &Path) -> std::io::Result<(std::path::PathBuf, std::path::PathBuf)> {
+    std::fs::create_dir_all(cache)?;
+    let link = cache.join("gst-plugins");
+    let next = cache.join(format!("gst-plugins.{}", std::process::id()));
+    let _ = std::fs::remove_file(&next);
+    std::os::unix::fs::symlink(appdir.join("usr/lib/gstreamer-1.0"), &next)?;
+    // rename replaces the old link in one step, so a reader never finds it missing
+    std::fs::rename(&next, &link)?;
+    Ok((link, cache.join("gst-registry.bin")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +366,21 @@ mod tests {
         let _ports = ports();
         let port = free_port().unwrap();
         assert_eq!(choose_port(port).unwrap(), PortChoice::Serve(port));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gst_plugins_link_follows_each_mount() {
+        let cache = std::env::temp_dir().join(format!("kwant-gst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let first = appdir_with("gst-a", &["libgstautodetect.so"]);
+        let second = appdir_with("gst-b", &["libgstautodetect.so"]);
+        let (link, registry) = stable_gst_plugins(&first, &cache).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), first.join("usr/lib/gstreamer-1.0"));
+        let (again, _) = stable_gst_plugins(&second, &cache).unwrap();
+        assert_eq!(again, link, "the path GStreamer sees stays the same");
+        assert_eq!(std::fs::read_link(&link).unwrap(), second.join("usr/lib/gstreamer-1.0"));
+        assert!(link.join("libgstautodetect.so").is_file());
+        assert_eq!(registry, cache.join("gst-registry.bin"));
     }
 }

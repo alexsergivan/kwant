@@ -353,6 +353,8 @@ fn main() {
     fix_path();
     #[cfg(target_os = "linux")]
     fix_nvidia_wayland();
+    #[cfg(target_os = "linux")]
+    fix_gstreamer_registry();
     if std::env::args().any(|a| a == "--check") {
         std::process::exit(check());
     }
@@ -570,6 +572,25 @@ fn fix_nvidia_wayland() {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
     if wayland && std::path::Path::new("/proc/driver/nvidia/version").exists() && std::env::var_os(VAR).is_none() {
         std::env::set_var(VAR, "1");
+    }
+}
+
+/// In an AppImage, GStreamer finds its plugins through a fixed link and keeps its own registry, so
+/// they aren't scanned again at every start ([`startup::stable_gst_plugins`]). Runs before any thread
+/// exists, like [`fix_path`]. A registry the person set stays; a .deb or a build from source uses
+/// the system's GStreamer and is left alone.
+#[cfg(target_os = "linux")]
+fn fix_gstreamer_registry() {
+    let Some(appdir) = std::env::var_os("APPIMAGE").and(std::env::var_os("APPDIR")).map(PathBuf::from) else { return };
+    if std::env::var_os("GST_REGISTRY_1_0").is_some() || std::env::var_os("GST_REGISTRY").is_some() {
+        return;
+    }
+    let Some(cache) = dirs::cache_dir() else { return };
+    // On failure AppRun's settings stay: slower, but sound still works
+    if let Ok((plugins, registry)) = startup::stable_gst_plugins(&appdir, &cache.join("kwant")) {
+        std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", &plugins);
+        std::env::set_var("GST_PLUGIN_PATH_1_0", &plugins);
+        std::env::set_var("GST_REGISTRY_1_0", &registry);
     }
 }
 
