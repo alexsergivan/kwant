@@ -194,10 +194,14 @@ test('rail "?" carries Pip\'s state: a mark while it sets up or a plan is done, 
     assert.match(r.host.querySelector('[data-rail-pip-mark]').className, /bg-sky-400/);
     assert.equal(q().getAttribute('aria-label'), 'Ask Pip about kwant. Setting up 2 of 5.');
     assert.equal(q().querySelector('[data-mood]')?.getAttribute('data-mood'), 'working', 'the face moves with Pip\'s mood');
+    // Mira round 3: 24 px and bare, so the 10 px dot is the only state mark (no avatar ring on top of it).
+    assert.equal(q().querySelector('[data-rail-pip-face] .kw-avatar')?.style.width, '24px', 'the face is 24 px in the 40 px tile');
+    assert.equal(q().querySelector('[data-rail-pip-face] [data-state]'), null, 'working: no avatar ring, only the dot');
     m.flushSync(() => r.root.render(desk({ planDone: true, progress: { done: 5, total: 5 } })));
     await settle();
     assert.equal(r.host.querySelector('[data-rail-pip-mark]')?.getAttribute('data-rail-pip-mark'), 'done');
     assert.match(r.host.querySelector('[data-rail-pip-mark]').className, /bg-ok/);
+    assert.equal(q().querySelector('[data-rail-pip-face] [data-state]'), null, 'done: no holo ring, only the dot');
     assert.equal(q().getAttribute('aria-label'), 'Ask Pip about kwant. Done · 5 of 5 set up.');
     assert.equal(q().getAttribute('title'), q().getAttribute('aria-label'), 'the tooltip says it too, never the colour alone');
   } finally {

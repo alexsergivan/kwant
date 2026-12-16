@@ -112,7 +112,8 @@ const RAIL_MARK: Record<PipState, string> = {
   needs_you: 'bg-warn',
 };
 
-function PipFace({ guide, state, size }: { guide: GuideInfo; state: PipState; size: number }) {
+/** bare: no avatar ring (the rail tile's 10 px dot is its only state mark, and Pip finishing an answer earns no holo). */
+function PipFace({ guide, state, size, bare }: { guide: GuideInfo; state: PipState; size: number; bare?: boolean }) {
   return (
     <ModernAvatar
       role="guide"
@@ -122,6 +123,7 @@ function PipFace({ guide, state, size }: { guide: GuideInfo; state: PipState; si
       mood={pipMood(state)}
       moodText=""
       modelBadge={false}
+      {...(bare ? { lineKind: 'none' as const } : {})}
     />
   );
 }
@@ -416,7 +418,7 @@ function RailPip({ guide }: { guide: GuideInfo }) {
       >
         {/* Pip's own face with its mood (Oleks: "more cute, not just "?""); the phone header keeps the "?" glyph. */}
         <span aria-hidden="true" className="pointer-events-none grid place-items-center" data-rail-pip-face>
-          <PipFace guide={guide} state={state} size={28} />
+          <PipFace guide={guide} state={state} size={24} bare />
         </span>
         {RAIL_MARK[state] && (
           <span
