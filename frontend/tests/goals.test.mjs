@@ -625,7 +625,7 @@ test('D1/D3: Not now calls the route once, silently; the goal then reads Failing
   const server = goal({ id: 'g1', status: 'needs_you', status_reason: 'declined', checks: [failedCheck()], open_mission: incident().open_mission });
   assert.equal(b.displayStatus(server, [], NOW), 'not_met');
   assert.equal(b.goalDecision(server, [], NOW).kind, 'declined');
-  assert.equal(b.declinedText(minsAgo(0), NOW), 'You chose Not now at ' + new Date(NOW).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(/[\u202f ](AM|PM)/, '\u00a0$1') + '. The fix waits; it’s dropped if this recovers.');
+  assert.equal(b.declinedText(minsAgo(0), NOW), 'You chose Not now at ' + new Date(NOW).toLocaleTimeString([], { timeStyle: 'short' }).replace(/[\u202f ](AM|PM)/, '\u00a0$1') + '. The fix waits; it’s dropped if this recovers.');
   assert.match(b.declinedText(null, NOW), /^Not now\./);
   // 18d: a Not now from another day says its day, "on Nov 1 at 9:40 AM", never "at Nov 1, 9:40 AM".
   const day = new Date(NOW - 26 * 3600_000);
