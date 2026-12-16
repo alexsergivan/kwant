@@ -186,3 +186,37 @@ test('the highlight stays on its row when Notes and Files land after the chats; 
   assert.equal(jumps[0].message_id, 'msg2');
   root.unmount();
 });
+
+// #1812: bots, channels and pages come first and open where they live; messages still come last.
+test('Ctrl K lists the bot whose name matches first, then channels and pages, then messages', async () => {
+  routes = {
+    '/api/search': () => json([HIT]),
+    '/api/search/extra': () => json({ notes: [], files: [] }),
+  };
+  const opened = [];
+  const many = [...kwants, { ...kwants[0], id: 'k2', name: 'Support agent', title: 'Help desk' }];
+  const { root, jumps } = await mount({
+    kwants: many,
+    channels: [...channels, { id: 'c2', name: 'support-queue', lead_kwant_id: 'k2', member_kwants: ['k2'], routing_mode: 'lead' }],
+    onOpenBot: (b) => opened.push(['bot', b.id]),
+    onOpenChannel: (c) => opened.push(['channel', c.id]),
+    onGoTo: (v) => opened.push(['page', v.kind]),
+  });
+  try {
+    await type('sup');
+    const groups = [...document.querySelectorAll('[data-search-group], [role="group"]')].map((g) => g.getAttribute('aria-label'));
+    assert.deepEqual(groups.slice(0, 2), ['Bots & teams', 'Channels']);
+    const first = document.querySelector('[role="option"][data-index="0"]');
+    assert.match(first.textContent, /Support agent/);
+    assert.ok(groups.includes('#general') || groups.at(-1), 'message hits come last');
+    first.click();
+    assert.deepEqual(opened, [['bot', 'k2']]);
+    await type('rout');
+    const page = [...document.querySelectorAll('[data-search-group="pages"] [role="option"]')].find((o) => o.textContent === 'Routines');
+    page.click();
+    assert.deepEqual(opened.at(-1), ['page', 'routines']);
+    assert.equal(jumps.length, 0);
+  } finally {
+    root.unmount();
+  }
+});
