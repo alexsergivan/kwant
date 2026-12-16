@@ -422,6 +422,21 @@ impl BrowserService {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// browser-full: the container's real process and thread count right now — the same counter
+    /// `--pids-limit` caps — read with `docker stats` (its `PIDs` column), so
+    /// [`crate::server::browser_pages::make_browser_room`] can refuse on what the browser
+    /// actually holds instead of only ever on its page-count estimate. `None` for an external
+    /// `KWNT_BROWSER_CDP_URL` browser (there's no container of kwant's own to name), in local
+    /// mode, or when docker doesn't answer in time: callers fall back to the estimate, the same
+    /// as they would on a real failure.
+    pub async fn real_pids(&self) -> Option<u64> {
+        if self.mode() != ComputerMode::Vm || self.endpoint.is_some() {
+            return None;
+        }
+        let name = managed_container_name(&self.root);
+        Self::docker(&["stats", "--no-stream", "--format", "{{.PIDs}}", &name], 5).await.ok()?.trim().parse().ok()
+    }
+
     async fn managed_endpoint(&self) -> Result<String, BrowserError> {
         let name = managed_container_name(&self.root);
         let found = Self::docker(&["inspect", "--format",
@@ -936,6 +951,13 @@ impl BrowserService {
         self.page_use.lock().unwrap_or_else(|e| e.into_inner()).get(key).copied()
     }
 
+    /// Tests only: backdates a page's last use so idle-based behaviour (how long it's rested, or
+    /// the browser's process budget) can be tested without waiting for real time to pass.
+    pub fn set_page_used_at(&self, key: &str, ago: Duration) {
+        let at = std::time::Instant::now().checked_sub(ago).unwrap_or_else(std::time::Instant::now);
+        self.page_use.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), at);
+    }
+
     /// The team's job pages that are open (or kept from an earlier run), each with when it was
     /// last used, oldest first. A kept page this run hasn't used yet counts as used now.
     pub async fn job_pages(&self, team: &str) -> Vec<(String, std::time::Instant)> {
@@ -984,6 +1006,32 @@ impl BrowserService {
             state.controllers.remove(key);
             if let Some(session) = state.sessions.remove(key) {
                 let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
+                self.save_sessions(&state.sessions).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// browser-full: closes a team's page and disposes its browser context, for a team whose
+    /// chats have been idle for hours and have no job page open (so nothing else uses the
+    /// context). Its sign-ins are already on disk by the time this is called (the caller persists
+    /// cookies first, as [`Self::close_page`]'s caller does); the team's next browser call opens
+    /// a fresh context and page, restoring them (`open_session`'s `fresh_context` path). A job key
+    /// is a no-op, like [`Self::close_page`] is for a team key.
+    pub async fn close_team_page(&self, key: &str) -> Result<(), BrowserError> {
+        if is_job_page(key) { return Ok(()); }
+        self.page_use.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.rested.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.pages_seen.forget(key);
+        let mut lock = self.state.lock().await;
+        if let Some(state) = lock.as_mut() {
+            state.controllers.remove(key);
+            if let Some(session) = state.sessions.remove(key) {
+                Self::close_popups(&state.browser, &session.target).await;
+                let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
+                if !session.context.is_empty() {
+                    let _ = state.browser.send_cdp_command("Target.disposeBrowserContext", json!({"browserContextId": session.context})).await;
+                }
                 self.save_sessions(&state.sessions).await?;
             }
         }

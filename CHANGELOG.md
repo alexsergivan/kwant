@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- The browser no longer tells a bot it's full just because many teams' panels sat open and idle: it now checks the container's real process count first, and closes an idle team page to make room when there's no room otherwise
+
 ## [Mac 0.12.17] - 2026-12-16
 
 kwant 0.12.17: smaller changes and fixes.
