@@ -25,6 +25,7 @@ import { plainShellTitle, readableStepTitle, shellCommandText } from '../toolLab
 import { RecordedToolCall, formatArgs } from '../mcp';
 import { matchStepCalls } from '../stepCalls';
 import { ToolCallsList } from './ToolCallsList';
+import { useLiveStepsToggle, type LiveStepsKeep } from '../liveStepsKeep';
 
 /** "Running `cargo test`" with the quoted part in mono. */
 const Title: React.FC<{ text: string }> = ({ text }) => (
@@ -433,9 +434,11 @@ export const LiveActivityList: React.FC<{
   lead?: React.ReactNode;
   /** 36a: the bot doing the work, for a retried step's title ("…so Quant tried again"). */
   who?: string;
-}> = ({ live, idBase, compact = false, folded = false, lead, who }) => {
+  /** live-steps-keep-open: the turn's Steps toggle as ChatView keeps it, so it outlives this row. */
+  keep?: LiveStepsKeep;
+}> = ({ live, idBase, compact = false, folded = false, lead, who, keep }) => {
   const { steps } = live;
-  const [open, setOpen] = useState(false);
+  const { open, toggle, ref: toggleRef } = useLiveStepsToggle(keep);
   const [noteOpen, setNoteOpen] = useState(false);
   if (steps.length === 0) return null;
   const work = shownStepCount(steps);
@@ -459,7 +462,8 @@ export const LiveActivityList: React.FC<{
         <div className="flex items-center">
           <button
             type="button"
-            onClick={() => setOpen((o) => !o)}
+            ref={toggleRef}
+            onClick={toggle}
             aria-expanded={open}
             aria-controls={open ? listId : undefined}
             disabled={work === 0}
@@ -514,7 +518,7 @@ export const LiveActivityList: React.FC<{
     return (
       <section aria-label="What the bot is doing" data-steps-folded="" className="mt-2 max-w-full">
         <div className="flex max-w-full min-w-0 items-center gap-2">
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={open ? listId : undefined} className={STEPS_ROW_BUTTON}>
+          <button type="button" ref={toggleRef} onClick={toggle} aria-expanded={open} aria-controls={open ? listId : undefined} className={STEPS_ROW_BUTTON}>
             <ListTree size={13} className="flex-shrink-0 text-sky-400/80" aria-hidden="true" />
             {/* No time while running, as in the card */}
             <span className="truncate min-w-0">
