@@ -6,8 +6,8 @@
 //!
 //! Both mirror `frontend/src/toolLabel.ts`: [`VERBS`] is its `VERBS` table ([`doing`] is form 0,
 //! `toolLabel`; [`action`] is form 1, `toolAction`), [`SERVERS`] its `SERVERS`, and a tool it
-//! doesn't know falls back to "using {spaced name}" (+ " ({server})"), as there. Keep them in step
-//! so the in-app card and strip, the phone push, Telegram and the chat's notes say the same thing.
+//! doesn't know falls back to "using {spaced name}" (+ " ({server})", never kwant's own), as there.
+//! Keep them in step so the in-app card and strip, the phone push, Telegram and the chat's notes say the same thing.
 //! `tests/fixtures/tool_words.json` is the one list of names and words both sides are tested on (33u):
 //! the test below and `frontend/tests/toolWordsAgree.test.mjs`.
 //! [`action`] covers built-in tools only: an MCP tool's ask keeps naming itself and its server.
@@ -227,7 +227,8 @@ fn words(tool: &str, server: Option<&str>, base: bool) -> String {
         n if n.is_empty() => "a tool".to_string(),
         n => n,
     };
-    match server.map(|s| plain(s, false)).filter(|s| !s.is_empty()) {
+    // kwant's own server is never named, "(kwnt_tools)" means nothing to the person (#1810)
+    match server.filter(|s| !crate::mcp::is_own_server(s)).map(|s| plain(s, false)).filter(|s| !s.is_empty()) {
         Some(s) => format!("{head} {name} ({s})"),
         None => format!("{head} {name}"),
     }
@@ -357,6 +358,18 @@ mod tests {
             assert!(words.starts_with("using "), "{tool} → {words}");
         }
         assert_eq!(doing("mcp__x__`rm -rf`", None), "using rm rf (x)");
+    }
+
+    /// own-tool-approval-words: an ask for one of kwant's own tools never names kwant's server.
+    #[test]
+    fn an_ask_for_kwants_own_tool_never_names_its_server() {
+        assert_eq!(wants_to("memory_add", Some("kwnt_tools")), "use memory add");
+    }
+
+    /// own-tool-approval-words: nor does the note that says what a bot was doing.
+    #[test]
+    fn doing_kwants_own_tool_never_names_its_server() {
+        assert_eq!(doing("memory_add", Some("kwnt_tools")), "using memory add");
     }
 
     /// 33u: the one list of names and words that `frontend/tests/toolWordsAgree.test.mjs` walks

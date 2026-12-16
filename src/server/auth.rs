@@ -353,11 +353,12 @@ fn is_loopback_host(host: &str) -> bool {
         || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Paths that never need the token: health, the login endpoints themselves, the OAuth redirect
+/// Paths that never need the token: health and readiness (kwant Cloud O2), the login endpoints themselves, the OAuth redirect
 /// (the provider's page sends the browser there), the OAuth client document and the MCP endpoints, which carry their own
 /// per-turn tokens.
 fn exempt(path: &str) -> bool {
     path == "/api/health"
+        || path == "/api/ready"
         || path.starts_with("/api/auth/")
         || path == "/api/mcp/oauth/callback"
         // The client ID metadata document authorization servers fetch (public by design)
@@ -390,6 +391,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,
+        // kwant Life (S7): Undo, Undo all and the calendar file act on what the person said yes
+        // to; a bot never undoes or downloads them
+        ["", "api", "life", ..] => true,
         // cb2a: a routine's webhook secret starts it from outside; only the person turns it on,
         // rotates it (the one time it is shown) or turns it off
         ["", "api", "routines", _, "webhook"] => true,
@@ -483,6 +487,10 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Dev mode (0.7): the watched repo, its cards, Fix it and Dismiss, release notes and the
         // backup command are the person's; bots never read the desk either (D3)
         ["", "api", "spaces", _, "dev_mode" | "dev", ..] => true,
+        // kwant Life (spec autonomy/kwant-life/spec.md §5, §9): the switch, its settings, Today, its
+        // actions and forgetting the data are the person's. A bot never turns Life on, reads what
+        // it noticed or says yes for the person
+        ["", "api", "spaces", _, "life", ..] => true,
         // A space's documents are what its bots quote as fact (10c): only the person adds or
         // removes them, so a bot can't write the words it then cites; the list, cite and page
         // reads stay open
@@ -510,6 +518,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "channels", _] => *method == Method::PATCH,
         // new-look-layers-counts: only the person reads a channel; a bot never clears their unread count
         ["", "api", "channels", _, "read"] => true,
+        // archived-channel-quiet: restoring turns its routines back on
+        ["", "api", "channels", _, "restore"] => true,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
         ["", "api", "kwants", _, "always-allowed"] => true,
@@ -1085,6 +1095,9 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
+        assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
+        assert!(person_only(&get, "/api/life/moments/lmom_a/event.ics"));
         assert!(person_only(&post, "/api/spaces/move/import"));
         assert!(person_only(&Method::GET, "/api/spaces/move/key"));
         assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
@@ -1100,6 +1113,11 @@ mod tests {
         assert!(person_only(&post, "/api/spaces/spc_a/move/stop"));
         assert!(person_only(&get, "/api/spaces/spc_a/move/status"));
         assert!(!person_only(&get, "/api/spaces/spc_a"));
+        // kwant Life (S2): the switch, its settings, forgetting and Today are the person's
+        assert!(person_only(&get, "/api/spaces/spc_a/life"));
+        assert!(person_only(&put, "/api/spaces/spc_a/life"));
+        assert!(person_only(&del, "/api/spaces/spc_a/life/data"));
+        assert!(person_only(&get, "/api/life/today"));
         // cb2a: only the person turns a routine's webhook on, rotates or turns it off
         assert!(person_only(&post, "/api/routines/r1/webhook"));
         assert!(person_only(&del, "/api/routines/r1/webhook"));
@@ -1247,6 +1265,9 @@ mod tests {
         assert!(!exempt("/api/routines/r1/webhook"));
         assert!(!exempt("/api/routines/r1/run"));
         assert!(!exempt("/api/hooks"));
+        // kwant Cloud O2: readiness is public like health, and nothing under it
+        assert!(exempt("/api/ready"));
+        assert!(!exempt("/api/ready/x"));
         assert!(person_only(&post, "/api/messages/m1/decisions/0/change"));
         assert!(person_only(&put, "/api/messages/m1/reaction"));
         assert!(person_only(&post, "/api/messages/m1/reaction"));
@@ -1392,6 +1413,7 @@ mod tests {
         assert!(person_only(&patch, "/api/channels/c1"));
         assert!(!person_only(&get, "/api/channels/c1"));
         assert!(person_only(&post, "/api/channels/c1/read"));
+        assert!(person_only(&post, "/api/channels/c1/restore"));
         assert!(!person_only(&get, "/api/channels/c1/messages"));
         assert!(person_only(&post, "/api/kwants/k1/memories"));
         assert!(person_only(&patch, "/api/kwants/k1/memories/m1"));

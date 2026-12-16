@@ -37,6 +37,15 @@ esac
 for a; do last="$a"; done
 # Only this turn's request counts: earlier NOCOST messages are in the history part of the prompt
 req="${last##*Current User Request:}"
+# run-cost-live: two model calls of Claude Opus 5.5 at 5,000 output tokens each, $0.10 apiece at
+# list price, then the result ($0.20); LIVESLOW waits 3 s between the calls and the result
+case "$req" in *LIVE*)
+  echo '{"type":"assistant","message":{"id":"msg_live_1","model":"claude-opus-5-5","usage":{"input_tokens":0,"output_tokens":5000}}}'
+  echo '{"type":"assistant","message":{"id":"msg_live_2","model":"claude-opus-5-5","usage":{"input_tokens":0,"output_tokens":5000}}}'
+  case "$req" in *LIVESLOW*) sleep 3 ;; esac
+  echo '{"type":"result","is_error":false,"num_turns":2,"result":"answer","total_cost_usd":0.2,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":10000},"modelUsage":{"claude-opus-5-5":{"outputTokens":10000}}}'
+  exit 0 ;;
+esac
 cost=',"total_cost_usd":0.42'
 case "$req" in *NOCOST*) cost="" ;; esac
 echo "{\"type\":\"result\",\"is_error\":false,\"num_turns\":1,\"result\":\"answer\"$cost,\"usage\":{\"input_tokens\":12,\"cache_creation_input_tokens\":8211,\"cache_read_input_tokens\":83544,\"output_tokens\":487},\"modelUsage\":{\"claude-opus-5-5\":{\"outputTokens\":487}}}"
@@ -568,4 +577,157 @@ async fn a_codex_bots_budget_is_shown_as_estimated_and_still_holds_it() {
     // Ann, on Claude, reports usage: not estimated
     env.turn("hi").await;
     assert_eq!(env.budget(&env.ann).await["estimated"], false);
+}
+
+/// run-cost-live: Ann's `turn_usage` events during one turn with "LIVE" in it, as JSON.
+async fn live_events(env: &Env, prompt: &str) -> Vec<Value> {
+    use kwnt::drivers::events::RuntimeEvent;
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut rx = env.state.event_sender.subscribe();
+    env.turn(prompt).await;
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(RuntimeEvent::TurnLive(l)) if l.kwant_id == env.ann => out.push(serde_json::to_value(&*l).unwrap()),
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// run-cost-live: while a turn runs, `turn_usage` says how close the bot is to its nearest limit,
+/// with the turn's cost so far counted once: a $1.00 month at $0.60 reads 80% after two calls of
+/// $0.10; today's spending stop when that is nearer; no `limit` at all when none is set. A page
+/// that loads mid-turn gets the same from `GET /api/turns`.
+#[tokio::test]
+async fn run_cost_live_turn_usage_says_how_close_the_nearest_limit_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = setup(tmp.path()).await;
+    env.state.spend.set(Some(at("2026-11-06T12:00:00Z")));
+
+    // No limit set: the events are as before, with no `limit` key
+    let live = live_events(&env, "LIVE none").await;
+    assert_eq!(live.len(), 2, "one turn_usage per model call: {live:?}");
+    assert!((live[1]["cost_usd"].as_f64().unwrap() - 0.2).abs() < 1e-9, "{}", live[1]);
+    assert!(live.iter().all(|l| l.get("limit").is_none()), "{live:?}");
+
+    // $1.00 a month, $0.60 used before the turn (the first turn booked $0.20)
+    kwnt::server::spend_stop::book_turn(&env.state, &env.ann, 0, Some(0.40), true).await;
+    env.set_budget(&env.ann, json!({"budget_usd": 1.0})).await;
+    assert!((env.budget(&env.ann).await["used_usd"].as_f64().unwrap() - 0.60).abs() < 1e-9);
+    let live = live_events(&env, "LIVE month").await;
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert_eq!((live[0]["limit"]["kind"].as_str(), live[0]["limit"]["pct"].as_u64()), (Some("bot_month"), Some(70)), "{}", live[0]);
+    let l = &live[1]["limit"];
+    assert_eq!((l["kind"].as_str(), l["pct"].as_u64()), (Some("bot_month"), Some(80)), "{}", live[1]);
+    assert!((l["used_usd"].as_f64().unwrap() - 0.8).abs() < 1e-9, "{l}");
+    assert_eq!((l["cap_usd"].as_f64(), l["cap_tokens"].clone(), l["used_tokens"].as_u64()), (Some(1.0), Value::Null, Some(20_000)), "{l}");
+    assert_eq!(l["resets_at"], "2026-12-01T00:00:00Z");
+    // Booked once at the end: the month is $0.80, not $1.00
+    assert!((env.budget(&env.ann).await["used_usd"].as_f64().unwrap() - 0.8).abs() < 1e-9);
+
+    // Today's spending stop nearer: $1.10 today with $0.80 used, against a $2.00 month
+    env.set_budget(&env.ann, json!({"budget_usd": 2.0})).await;
+    ok(&env.app, "POST", "/api/settings", Some(json!({"daily_spend_stop_usd": 1.1}))).await;
+    let live = live_events(&env, "LIVE day").await;
+    let l = &live[1]["limit"];
+    assert_eq!((l["kind"].as_str(), l["pct"].as_u64(), l["cap_usd"].as_f64()), (Some("space_day"), Some(90), Some(1.1)), "{}", live[1]);
+    assert!((l["used_usd"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{l}");
+    assert_eq!(l["resets_at"], "2026-11-07T00:00:00Z");
+
+    // Mid-turn, GET /api/turns carries the same limit on `live`
+    ok(&env.app, "POST", "/api/settings", Some(json!({"daily_spend_stop_usd": 0}))).await;
+    let before = env.replies("Ann").await;
+    env.say("@Ann LIVESLOW turns").await;
+    let mut seen = Value::Null;
+    for _ in 0..100 {
+        let turns = ok(&env.app, "GET", "/api/turns", None).await;
+        let ann = turns["turns"].as_array().unwrap().iter().find(|t| t["kwant_id"] == env.ann.as_str()).cloned();
+        if let Some(t) = ann.filter(|t| t["live"]["model_calls"] == 2) {
+            seen = t["live"].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((seen["limit"]["kind"].as_str(), seen["limit"]["pct"].as_u64()), (Some("bot_month"), Some(60)), "$1.20 of $2.00: {seen}");
+    env.wait_reply("Ann", before, "LIVESLOW").await;
+}
+
+/// run-cost-live: a turn whose task restores a goal reads the goal's token budget (what the goal's
+/// missions spent so far), and the cost per `turn_usage` event: one read of the limits, then only
+/// arithmetic until it is read again. CI prints the numbers (.config/nextest.toml).
+#[tokio::test]
+async fn run_cost_live_reads_a_goals_budget_and_measures_the_cost_per_event() {
+    use kwnt::db::{
+        goal_missions::NewLink,
+        goals::{Created, NewGoal},
+        missions::{NewMission, NewTask},
+        spaces::SpaceId,
+    };
+    use kwnt::server::run_cost;
+    let tmp = tempfile::tempdir().unwrap();
+    let env = setup(tmp.path()).await;
+    let db = &env.state.db;
+    let space = SpaceId::default_space();
+    let goal = NewGoal {
+        space_id: space.as_str().into(),
+        title: "Site up".into(),
+        description: String::new(),
+        kwant_id: env.ann.clone(),
+        folder: tmp.path().to_string_lossy().into_owned(),
+        mode: "fix".into(),
+        interval_minutes: 60,
+        confirm_failures: 2,
+        budget_tokens: 100_000,
+        max_fixes_per_day: 3,
+        priority: 2,
+        created_by: "person".into(),
+        draft: false,
+        checks: vec![],
+    };
+    let Created::Goal(goal) = db.create_goal(&goal, Utc::now().timestamp_millis()).await.unwrap() else { panic!("draft") };
+    let mission = NewMission { title: "Restore: Site up".into(), status: "active".into(), lead_kwant_id: env.ann.clone(), created_by: "kwant".into(), ..Default::default() };
+    let mission = db.create_mission(&space, &mission).await.unwrap();
+    let task = NewTask { mission_id: Some(mission.id.clone()), title: "Fix: Site up".into(), state: "ready".into(), max_attempts: 2, source_kind: "mission".into(), created_by: "kwant".into(), ..Default::default() };
+    let task = db.create_task(&space, &task).await.unwrap();
+    let link = NewLink { goal_id: goal.id.clone(), mission_id: mission.id.clone(), investigate_task_id: task.id.clone(), fix_task_id: task.id.clone(), reason: "not_met".into(), attempt: 1, incident_at: 0 };
+    db.open_goal_link(&link, Utc::now().timestamp_millis()).await.unwrap().expect("linked");
+    db.spend_on_task(&task.id, 30_000).await.unwrap();
+    db.claim_task(&task.id, &env.ann, Some("turn-goal"), None, 600_000, false, &env.ann).await.unwrap().expect("claimed");
+    let ann = db.get_kwant(&env.ann).await.unwrap().unwrap();
+
+    let base = run_cost::base(&env.state, &ann, "turn-goal").await;
+    assert_eq!(base.goal, Some(run_cost::GoalBudget { spent_tokens: 30_000, cap_tokens: 100_000, booked_tokens: 0 }));
+    assert_eq!((base.bot_month.clone(), base.space_day.clone()), (None, None));
+    let l = run_cost::nearest(&base, 20_000, Some(0.5)).unwrap();
+    assert_eq!((l.kind.as_str(), l.pct, l.used_tokens, l.cap_tokens, l.used_usd), ("goal", 50, Some(50_000), Some(100_000), None));
+    // A turn with no task has no goal
+    assert_eq!(run_cost::base(&env.state, &env.state.db.get_kwant(&env.bob).await.unwrap().unwrap(), "turn-bob").await.goal, None);
+
+    // The cost per event, with every limit set
+    env.set_budget(&env.ann, json!({"budget_usd": 5.0, "budget_tokens": 1_000_000})).await;
+    ok(&env.app, "POST", "/api/settings", Some(json!({"daily_spend_stop_usd": 10.0}))).await;
+    let reads = 200u32;
+    let t = std::time::Instant::now();
+    for _ in 0..reads {
+        std::hint::black_box(run_cost::base(&env.state, &ann, "turn-goal").await);
+    }
+    let read = t.elapsed() / reads;
+    let base = run_cost::base(&env.state, &ann, "turn-goal").await;
+    assert!(base.bot_month.is_some() && base.space_day.is_some() && base.goal.is_some(), "{base:?}");
+    let calls = 100_000u32;
+    let t = std::time::Instant::now();
+    for i in 0..calls {
+        std::hint::black_box(run_cost::nearest(std::hint::black_box(&base), u64::from(i), Some(0.1)));
+    }
+    let cached = t.elapsed() / calls;
+    println!(
+        "run-cost-live cost per turn_usage event: reading the limits (a turn's first event, then at most every {} s): {} µs; every other event: {} ns, no database read",
+        run_cost::REFRESH.as_secs(),
+        read.as_micros(),
+        cached.as_nanos()
+    );
+    // Generous: a CI runner can be slow; this catches a read gone badly wrong, not a speed
+    assert!(read < Duration::from_millis(250), "{read:?}");
 }

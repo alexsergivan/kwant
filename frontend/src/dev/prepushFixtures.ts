@@ -341,3 +341,66 @@ export const PP_REVIEW_FAILED_RETRIED = {
   ...PP_REVIEW_FAILED_OLD, id: 'pp_review_retried', status: 'retried', updated_at: PP_T0 + 4 * min,
   grant: { kind: 'retry', at: PP_T0 + 4 * min, expires_at: PP_T0 + 124 * min, used_at: null, card_id: 'pp_review_retried', next_card_id: null },
 };
+
+// ---------------------------------------------------------------------------------------------
+// prepush-bots-fix (Oleks, Dec 14): the bot fixes every blocker itself. Kit's PR B fields: `fixing`, `try`,
+// `max_tries`, `answers` (finding, answer, verdict, why, reviewer). The two findings are the ones on his screenshot.
+
+const PKG_FINDING = {
+  id: 'p1', source: 'packages', severity: 'high', title: 'New npm package `@types/react` is one letter off the popular preact',
+  file: 'web/package.json', line: 18, detail: null, state: 'open',
+};
+const AUTH_FINDING = {
+  id: 'r9', source: 'review', severity: 'high', title: 'Band DELETE has no auth', file: 'web/src/app/api/bands/[id]/route.ts', line: 14,
+  detail: 'Anyone with a band id can delete it.', state: 'open',
+};
+const pkgBlocker = { source: 'packages', severity: 'high', title: PKG_FINDING.title, file: PKG_FINDING.file, line: PKG_FINDING.line };
+const authBlocker = { source: 'review', severity: 'high', title: AUTH_FINDING.title, file: AUTH_FINDING.file, line: AUTH_FINDING.line };
+const FIX_ROWS = [
+  pass('secrets', 'No keys or tokens in the diff'),
+  row('pkgs', 'hit', '1 new package to look at'),
+  pass('tests', 'No tests removed, skipped or weakened'),
+  pass('risk', 'Low risk'),
+  row('review', 'hit', '1 finding to fix'),
+  row('semgrep', 'not_installed', 'Not installed. Optional, never blocks a push.'),
+];
+const PKG_ANSWER = '@types/react is the type package for react itself, not a copy of preact.';
+
+/** Check 1 of 5: two findings, the bot is fixing them. No answers yet. */
+export const PP_FIXING = {
+  ...base, id: 'pp_fixing', status: 'blocked', checks: FIX_ROWS, blockers: [pkgBlocker, authBlocker],
+  fixing: true, try: 1, max_tries: 5, answers: [],
+  card: inner([PKG_FINDING, AUTH_FINDING]),
+};
+
+/** Check 2 of 5: the auth finding is still open after a fix; the package finding was answered and the next check reviews it. */
+export const PP_FIXING_ANSWERED = {
+  ...PP_FIXING, id: 'pp_fixing2', tries: 2, try: 2, created_at: PP_T0 + 4 * min, updated_at: PP_T0 + 6 * min,
+  answers: [{ finding: PKG_FINDING.title, answer: PKG_ANSWER, verdict: null, why: null }],
+};
+
+/** Check 3 of 5: the reviewer cleared the answer, so only the auth finding still holds the push. */
+export const PP_FIXING_CLEARED = {
+  ...PP_FIXING, id: 'pp_fixing3', tries: 3, try: 3, created_at: PP_T0 + 8 * min, updated_at: PP_T0 + 10 * min,
+  checks: [FIX_ROWS[0], pass('pkgs', "No new package that doesn't exist"), ...FIX_ROWS.slice(2)],
+  blockers: [authBlocker],
+  card: inner([AUTH_FINDING]),
+  answers: [{ finding: PKG_FINDING.title, answer: PKG_ANSWER, verdict: 'cleared', why: 'It is the official react types package.', reviewer: { name: 'Iris' } }],
+};
+
+/** kwant handed it off: the same finding open two checks in a row. One line per stuck finding, no try-again. */
+export const PP_HANDED_OFF = {
+  ...PP_FIXING_CLEARED, id: 'pp_handed', status: 'blocked', tries: 4, try: 4, needs_you: true, fixing: false,
+  created_at: PP_T0 + 12 * min, updated_at: PP_T0 + 14 * min,
+  answers: [
+    ...PP_FIXING_CLEARED.answers,
+    { finding: AUTH_FINDING.title, answer: 'The route sits behind the admin middleware.', verdict: 'open', why: 'The middleware matcher skips /api/bands, so the route is public.', reviewer: { name: 'Iris' } },
+  ],
+};
+
+/** A check couldn't run and kwant runs it again by itself (PR B step 4): calm, nothing to press. */
+export const PP_RECHECKING = { ...PP_FAILED, id: 'pp_recheck', fixing: true, try: 1, max_tries: 5 };
+/** The review couldn't run and kwant re-runs it with another reviewer. */
+export const PP_REVIEW_RECHECKING = { ...PP_REVIEW_COULDNT_RUN, id: 'pp_review_recheck', fixing: true, try: 1, max_tries: 5 };
+/** A server that says fixing but also needs_you: the bot still owns it, so no Needs you. */
+export const PP_FIXING_SAYS_NEEDS = { ...PP_FIXING, id: 'pp_fixing_needs', needs_you: true };

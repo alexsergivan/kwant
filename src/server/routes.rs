@@ -204,6 +204,10 @@ pub struct CreateKwantRequest {
     /// bot starts standard). Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     prompt_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (memory-off-per-bot, #2055); absent or null leaves it as it is (a new bot
+    /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    memory_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: NewKwant,
     #[serde(flatten)]
@@ -220,6 +224,10 @@ pub struct UpdateKwantRequest {
     /// Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     prompt_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (memory-off-per-bot, #2055); absent or null leaves it as it is (a new bot
+    /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    memory_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: UpdateKwant,
     #[serde(flatten)]
@@ -339,6 +347,7 @@ pub async fn create_kwant(
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
     let account = payload.binding.profile_id.as_ref().and_then(Option::as_deref);
@@ -363,6 +372,9 @@ pub async fn create_kwant(
     }
     if let Some(mode) = prompt_mode.filter(|m| m.is_lean()) {
         state.db.set_prompt_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = memory_mode.filter(|m| m.is_off()) {
+        state.db.set_memory_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     ensure_general(&state, &space, &kwant.id).await;
     kwant_view_json(&state, &kwant.id).await.map_err(IntoResponse::into_response)
@@ -411,6 +423,7 @@ pub async fn update_kwant(
         return Err(api_error(StatusCode::BAD_REQUEST, &msg));
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let space = state
         .db
@@ -447,6 +460,9 @@ pub async fn update_kwant(
     }
     if let Some(mode) = prompt_mode {
         state.db.set_prompt_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = memory_mode {
+        state.db.set_memory_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     // #1814: other open tabs of the space show the new name without a reload
     let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
@@ -718,6 +734,8 @@ pub async fn create_team(
         .create_team(&space, &payload)
         .await
         .map_err(|e| db_error(&e, &team_clash(&payload.name)))?;
+    // A chat an older team of this name left behind is archived with it
+    super::channel_archive::settle(&state).await;
     // Dev mode watches each team's repo (team-repos.md T3)
     super::dev::repo::reconcile_soon(&state, &space);
     super::frameworks::view(&state, team).await.map(Json)
@@ -787,6 +805,7 @@ pub async fn delete_team(
     let space = state.db.space_of_team(&id).await.ok().flatten();
     match state.db.delete_team(&id).await {
         Ok(true) => {
+            super::channel_archive::settle(&state).await;
             super::passwords::forget_deleted_owners(&state, &[&id]).await;
             if let Some(space) = &space {
                 super::dev::repo::reconcile_soon(&state, space);
@@ -2875,6 +2894,17 @@ async fn try_kwant_turn_once(
     }
 }
 
+/// No turn runs in an archived channel, whatever asked for it. Boxed: turn_once's future is part
+/// of every turn's.
+fn channel_gate(scope: &TurnScope) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    Box::pin(async move {
+        match super::channel_archive::is_archived(&scope.state, scope.channel_id.as_deref()).await {
+            true => Err(crate::db::channel_archive::CHANNEL_ARCHIVED.into()),
+            false => Ok(()),
+        }
+    })
+}
+
 /// One turn, without the decide-first gate.
 pub(super) async fn turn_once(
     scope: &TurnScope,
@@ -2899,6 +2929,7 @@ pub(super) async fn turn_once(
     if person_turn {
         super::mcp_runtime::person_wrote(&scope.state.broker, &target_kwant.id, tag.thread_id.clone(), tag.context_id.clone());
     }
+    channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     // Then the bot's own monthly budget (G2): daily stop, mission budget (checked by the mission
     // runner before it asks for a turn), bot budget; the first one hit holds the turn. A turn that
@@ -2953,6 +2984,7 @@ pub(super) async fn turn_once(
             None => return Err("stopped by the user".into()),
         },
     };
+    channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
     turns.set_turn(super::turns::ActiveTurn {
@@ -3130,7 +3162,7 @@ pub(super) async fn restart_asks(state: &AppState, t: &crate::db::continuity::Ru
 /// isn't continued: not a person's chat, already a continuation, no message recorded, or a card
 /// or browser step of that turn still waits on the person (answering it resumes the work).
 async fn continue_after_restart(state: &AppState, t: &crate::db::continuity::RunningTurn) -> bool {
-    if !restart_asks(state, t).await {
+    if !restart_asks(state, t).await || super::channel_archive::is_archived(state, t.channel_id.as_deref()).await {
         return false;
     }
     let Some(prompt) = super::restart_resume::prompt(t) else {
@@ -4338,8 +4370,11 @@ async fn run_kwant_turn_inner(
                             // Lets a task handed in during the turn pay for it then (see `super::missions::spend_at_hand_in`)
                             Some(RuntimeEvent::UsageSoFar { fresh }) => state.turns.saw_usage(&tag.turn_id, fresh),
                             // The status bar's live numbers: placed like `turn_started`, kept for `GET /api/turns`
+                            // run-cost-live: with the nearest limit the bot is heading for (only shown, never a stop)
                             Some(RuntimeEvent::UsageDetail(detail)) => {
-                                if let Some(live) = state.turns.live_usage(tag, &detail) {
+                                if let Some(mut live) = state.turns.live_usage(tag, &detail) {
+                                    live.limit = super::run_cost::limit_of(state, target_kwant, &tag.turn_id, detail.so_far.fresh(), live.cost_usd).await;
+                                    state.turns.set_live_limit(&tag.turn_id, live.limit.clone());
                                     let _ = state.event_sender.send(RuntimeEvent::TurnLive(Box::new(live)));
                                 }
                             }
@@ -5075,6 +5110,12 @@ pub async fn send_chat(
         Ok(true) => return bot_gone_response(),
         Err(e) => return db_error(&e, ""),
     }
+    // An archived channel takes no message from anyone; said before anything is saved
+    if payload.thread_id.is_none() {
+        if let Err(r) = super::channel_archive::ensure_open(&state, payload.channel_id.as_deref()).await {
+            return r;
+        }
+    }
     let from_person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
     // 22q: a bot's message is saved with the name and id of the bot whose turn token sent it, so
     // its frame names that bot, not the `sender_id` it passed (often "user"). Both save paths
@@ -5097,8 +5138,15 @@ pub async fn send_chat(
         return r;
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
-    match send_chat_inner(state, payload, from_person).await {
+    let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());
+    match send_chat_inner(state.clone(), payload, from_person).await {
         Ok(json) => json.into_response(),
+        // Archived while this send was on its way: said as the check above says it
+        Err(StatusCode::CONFLICT)
+            if super::channel_archive::read_archived(&state, channel.as_deref()).await == Some(true) =>
+        {
+            super::channel_archive::conflict(crate::db::channel_archive::CHANNEL_ARCHIVED)
+        }
         // Deleted while this send was on its way (the check above passed)
         Err(StatusCode::NOT_FOUND) if direct => bot_gone_response(),
         Err(status) => status.into_response(),
@@ -5490,7 +5538,8 @@ async fn send_chat_routed(
         .db
         .insert_message_as(payload.message_id.as_deref(), &user_msg, &user_extra)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        // Archived after the check above: the insert refused it
+        .map_err(|e| if matches!(e, DbError::Conflict(_)) { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR })?;
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
@@ -6158,8 +6207,10 @@ pub async fn retry_expired_approval(State(state): State<AppState>, Path(ticket_i
 /// is recorded as the card's `answered_via`). Same checks either way: the production floor, and
 /// only a card still waiting (or one kwant kept over a restart) can be answered.
 ///
-/// `without_backup` is the person's "Allow without a backup" (22f): only the app's route, which is
-/// person-only, ever passes `true`; see [`super::dev::floor::allow_check`] for which cards take it.
+/// `without_backup` is the person's "Allow without a backup": only the app's route, which is
+/// person-only, ever passes `true`; every production floor card takes it (0.12.14, see
+/// [`super::dev::floor::allow_check`]). So does a floor card's Always allow (`always_allow`), which
+/// saves that card's floor grant (this bot, this space, this kind of step).
 ///
 /// `reason` is the person's reason on a Deny (29o, the app's route only): the waiting call
 /// hears it; a late answer drops it.
@@ -6177,9 +6228,10 @@ pub(crate) async fn resolve_approval_inner(
         ApprovalDecision::Deny => "denied",
     };
 
-    // The production floor (plan §3.5): Allow on a step that needs a backup is refused here,
-    // not only greyed out on the card, until the space has an ok backup at most 10 minutes old
-    // (or the person allows a guessed migration without one, 22f)
+    // The production floor (plan §3.5): a plain Allow on a step that suggests a backup is refused
+    // here while the space has no ok backup at most 10 minutes old, so going without one is the
+    // person's explicit "Allow without a backup", which every floor card offers and which is
+    // recorded (0.12.14)
     let mut skipped_backup: Option<serde_json::Value> = None;
     if decision != ApprovalDecision::Deny {
         let details = state
@@ -8604,9 +8656,25 @@ pub async fn execute_tool(
         if let Some(why) = super::dev::prepush::use_up(state, &pass).await {
             return Err(crate::tools::ToolError::Execution(why));
         }
-        let mut args = args.clone();
-        args["command"] = serde_json::Value::String(command);
-        let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+        // git-push-connection: kwant sends the checked commit with the bot's GitHub connection
+        let sent = match &pass.push {
+            Some(push) => super::dev::connected_push::send(state, team_id.unwrap_or("default"), push).await,
+            None => None,
+        };
+        let mut out = match sent {
+            Some(sent) => serde_json::json!({
+                "command": command,
+                "stdout": if sent.ok { format!("{}\n", sent.text) } else { String::new() },
+                "stderr": if sent.ok { String::new() } else { format!("{}\n", sent.text) },
+                "exit_code": if sent.ok { 0 } else { 1 },
+                "success": sent.ok,
+            }),
+            None => {
+                let mut args = args.clone();
+                args["command"] = serde_json::Value::String(command);
+                crate::tools::shell::execute_shell(&workspace, &args).await?
+            }
+        };
         // 0.11: the push went with design findings on its card: the bot hears about them once
         if let Some(note) = pass.note.as_ref().filter(|_| out["success"] == serde_json::json!(true)).and_then(super::dev::prepush::deliver_note) {
             out["kwant_note"] = serde_json::Value::String(note);

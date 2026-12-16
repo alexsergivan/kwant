@@ -64,9 +64,9 @@
       "main": 49712
     },
     "guestAllGz": {
-      "max": 211742,
-      "main": 201659,
-      "why": "santa-public v2: Santa desk card, organizer page and end card, lazy chunks, never in first load (#1527)"
+      "max": 232182,
+      "main": 221126,
+      "why": "F4 wishlist guest and host pages (#2146): one lazy JS chunk (7.4 KB gz) plus wish.css (2.1 KB gz), never in first load. PROVISIONAL from ui-perf job 151970345246; re-set from the CI build on main once merged. Before: santa-public v2 lazy chunks (#1527)"
     }
   },
   "dropped": {

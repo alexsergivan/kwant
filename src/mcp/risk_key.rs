@@ -8,9 +8,13 @@
 //!
 //! A step that has no such key (a compound command, a write outside the folder, kwant's own tools,
 //! a shell, an interpreter or a wrapper that can run anything, `rm`, kwnt itself) gets none: its
-//! "Always allow" stays the old one, for that tool in that one chat. The floors (payments, the
-//! production floor, home locks, Flight School, customer turns) never get one either: the caller
-//! doesn't ask for a key there.
+//! "Always allow" stays the old one, for that tool in that one chat. The floors (payments, home
+//! locks, Flight School, customer turns) never get one either: the caller doesn't ask for a key
+//! there.
+//!
+//! - `prod_floor`: the production floor's own (0.12.14): one floor kind in one space, target
+//!   `<space_id>:<kind>` (`spc_1:destructive`). Only a floor card offers it
+//!   (`crate::server::dev::floor::grant_key`); [`risk_key`] never returns it.
 
 use serde_json::Value;
 
@@ -64,6 +68,7 @@ impl RiskKey {
         match self.kind {
             "host" => format!("going online to {}", self.target),
             "program" => format!("running {}", self.target),
+            PROD_FLOOR => floor_words(self.target.split_once(':').map_or("", |(_, k)| k)).to_string(),
             _ => match app_tool_words(&self.target) {
                 Some(words) => format!("using {words}"),
                 None => format!("using {}", self.target),
@@ -89,8 +94,26 @@ impl RiskKey {
     }
 }
 
+/// The production floor's grant kind.
+pub const PROD_FLOOR: &str = "prod_floor";
+
 /// Kinds a person may take back one by one.
-pub const KINDS: &[&str] = &["host", "program", "app_tool"];
+pub const KINDS: &[&str] = &["host", "program", "app_tool", PROD_FLOOR];
+
+/// What a floor kind does, in the words that finish "won't ask again before …" (the app adds the
+/// space's name: "… in song-studio").
+fn floor_words(kind: &str) -> &'static str {
+    match kind {
+        "destructive" => "deleting data",
+        "push_main" => "pushing to the watched branch",
+        "force_push" => "force-pushing a protected branch",
+        "delete_ref" => "deleting a protected branch or tag",
+        "deploy" => "deploying",
+        "deploy_migration" => "deploying a database change",
+        "prod_key" => "using a production connection",
+        _ => "a production step",
+    }
+}
 
 /// Programs a bot-wide grant never covers: each can run anything, act as someone else, or undo
 /// nothing it destroys.
@@ -260,7 +283,10 @@ mod tests {
         assert_eq!(composio.label(), "using Composio: search tools");
         let odd = RiskKey { kind: "app_tool", target: "search_pages".into() };
         assert_eq!(odd.label(), "using search_pages");
-        for k in [host, program, app, gh, composio, odd] {
+        let floor = RiskKey::new(PROD_FLOOR, "spc_1:destructive").unwrap();
+        assert_eq!(floor.label(), "deleting data");
+        assert_eq!(RiskKey::from_details(&floor.details()), Some(floor.clone()));
+        for k in [host, program, app, gh, composio, odd, floor] {
             let label = k.label();
             assert!(!label.contains("every chat") && !label.contains("routine"), "{label}");
         }

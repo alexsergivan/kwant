@@ -1,6 +1,6 @@
 [package]
 name = "kwnt"
-version = "0.12.13"
+version = "0.12.15"
 edition = "2021"
 description = "A self-hosted team of AI bots: spaces, multiple accounts, handoffs, approvals and routines, in one binary"
 license = "AGPL-3.0-only"
@@ -58,6 +58,10 @@ base64 = "0.22"
 url = "2"
 tz-rs = "0.7"
 percent-encoding = "2"
+# `kwnt snapshot` (src/snapshot.rs): SQLite's online backup, through the same build of SQLite that sqlx
+# brings (keep the version sqlx asks for), and the tar it writes
+libsqlite3-sys = { version = "0.30", default-features = false }
+tar = { version = "0.4", default-features = false }
 flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # pa14b: small previews of wall photos for the best-30 pick (decode + resize + JPEG, pure Rust, in memory only)

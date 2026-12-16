@@ -163,12 +163,66 @@ A bot with a shell here could call them with a bare `curl`, but it could also re
 
 `KWNT_REQUIRE_TOKEN=always` requires the token for local requests too, person-only routes included
 (the strict setup; `kwnt serve` then prints the sign-in link on loopback too); `never` turns the check
-off (only behind your own authentication). Always open: `/api/health`, `/api/auth/*`, the MCP
+off (only behind your own authentication). Always open: `/api/health`, `/api/ready`, `/api/auth/*`, the MCP
 OAuth callback and the MCP endpoints, which carry their own per-turn tokens.
+
+## Back up and restore
+
+Everything kwant keeps is in its data folder (`--data-dir`, `KWNT_DATA_DIR` or `~/.kwnt`). `kwnt snapshot` writes all of it into one tar file while kwant runs; `kwnt restore` puts that file back into an empty folder. Run both as the user that runs `kwnt serve`.
+
+```bash
+kwnt snapshot --out kwant.tar                      # or --out - for stdout
+KWNT_DATA_DIR=/srv/kwant-copy kwnt restore kwant.tar
+KWNT_DATA_DIR=/srv/kwant-copy KWNT_PORT=8899 KWNT_SCHEDULER=off kwnt serve   # look at the copy
+
+docker compose exec -T kwnt kwnt snapshot --out - > kwant.tar   # kwant in Docker
+```
+
+**Keep the file private.** It isn't encrypted, and it holds your saved passwords and keys together with the key that opens them. `--out <file>` makes it readable only by you; a file your shell makes (`> kwant.tar`) gets your usual permissions, so run `umask 077` first.
+
+`kwnt snapshot`:
+
+- needs free room for one more copy of the database, next to the output file (in the temp folder for `--out -`), besides the snapshot itself;
+- ends with `SNAPSHOT integrity=ok objects=N` on stderr and exit code 0 only when the database copy passed SQLite's `integrity_check`. Anything else is a failed snapshot: with `--out <file>` there is no new file, and what reached stdout has no end mark, so `kwnt restore` refuses it;
+- leaves out sockets and pipes, and whatever lives outside the data folder: folders you connected elsewhere on the disk, and the sign-ins the engines' own apps keep in your home folder (`/home/kwnt` in Docker). A link is stored as a link.
+
+`kwnt restore <file>`:
+
+- only writes into an empty or missing folder. Otherwise it stops with `not_empty` and changes nothing;
+- refuses a file that isn't a kwant snapshot, is cut short or damaged, or comes from a newer kwant, and leaves the folder as empty as it was. If it is killed half way, empty the folder yourself before trying again;
+- keeps the files' permissions, not their owner. A `config.toml` in the snapshot that sets `data_dir` still names the old folder, so pass the new one as above.
+
+**`KWNT_SCHEDULER=off`** starts a kwant that never acts by itself, so a copy can run next to the original without doing its work twice: no routines (a webhook call is recorded as skipped), follow-ups, missions or resumed work, no notifications, no Telegram or bot email polling, no pocket apps listener. Your own chats and **Run now** still work, and so do sign-in, the update check (`KWNT_UPDATE_CHECK`) and HTTPS for your own domain. kwant says so once at startup. Any other value, or none, is the usual kwant.
 
 ## API reference
 
 Errors are `{"error": "<message>"}`. Bodies with unknown fields are refused.
+
+### Health and readiness
+
+- `GET /api/health` → always `200` with `{"status": "ok", "app": "kwnt", "version", "laya_url", "laya", "scheduler"}`. It only says kwnt answers; `scheduler.stale` is reported, never acted on.
+- `GET /api/ready` → `200` only when this kwant really works, else `503` with the same body (kwant Cloud O2). Public like `/api/health`, `Cache-Control: no-store`. Use it for a health check that should restart or roll back a kwant that answers but doesn't work. Give that check a start period: it is `503` until the scheduler's first pass ends. A restart doesn't fix a failed `vault` or `version`:
+  - `db`: the database takes a write (one upsert of the single `ready_heartbeat` row);
+  - `scheduler`: the background loop (routines, follow-ups, missions…) is running and finished a pass in the last 90 s. It wakes at least every 30 s, so 90 s is two missed wake-ups plus a slow pass. Not ready before its first pass ends either. A kwant started with `KWNT_SCHEDULER=off` never runs that loop on purpose, so there it passes as `{ "ok": true, "off": true }`;
+  - `version`: equals `KWNT_EXPECT_VERSION` when that is set and not empty; unset, it passes and reports the version;
+  - `vault`: the built-in password store opens with its key (`kwnt-vault.key` decrypts at least one saved-password file, when there are any). A locked Bitwarden vault is not a failure.
+
+  The `db` and `vault` results are reused for 1 s, so polling costs at most one write a second. Reasons are plain sentences; database and vault errors go to the log, not the answer.
+
+```jsonc
+// GET /api/ready → 503
+{
+  "ready": false,
+  "version": "0.12.14",
+  "failed": ["scheduler"],               // names of failed checks; [] when ready
+  "checks": {
+    "db":        { "ok": true },
+    "scheduler": { "ok": false, "reason": "the scheduler has not finished a pass in 214 s (limit 90 s, running missions)" },
+    "version":   { "ok": true, "expected": null },   // expected: KWNT_EXPECT_VERSION, or null
+    "vault":     { "ok": true }
+  }
+}
+```
 
 ### Auth
 

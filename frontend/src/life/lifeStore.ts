@@ -5,6 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { personFetch } from '../auth';
 import type { LifeEvent, LifeTodayResponse } from './types';
+import { lifeApi, lifeSettingsSource } from './settings';
 
 type Listener = () => void;
 
@@ -12,9 +13,9 @@ const switches = new Map<string, boolean>();
 const switchListeners = new Set<Listener>();
 const eventListeners = new Set<(e: LifeEvent) => void>();
 
-/** Where the switch comes from. S2 (GET /api/spaces/:id/life) replaces the body; until then Life is off. */
+/** Where the switch comes from: S2's GET /api/spaces/:id/life once `lifeApi.ready` (F3); until then Life is off, no call. */
 export const lifeSwitchSource = {
-  get: async (_space: string): Promise<{ on: boolean }> => ({ on: false }),
+  get: async (space: string): Promise<{ on: boolean }> => (lifeApi.ready ? { on: (await lifeSettingsSource.get(space)).on } : { on: false }),
 };
 
 /** Where the Today read comes from (spec §5.1). */

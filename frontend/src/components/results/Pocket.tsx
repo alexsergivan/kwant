@@ -309,7 +309,7 @@ export function withCard(b: PocketBlock, c: DraftCard): PocketBlock {
 const NUM = new Intl.NumberFormat('en');
 const num = (n: number) => NUM.format(n);
 const usd = (n: number) => `$${n < 0.01 && n > 0 ? '0.01' : n.toFixed(2)}`;
-const KIT_LABEL: Record<string, string> = { quiz: 'Quiz', santa: 'Secret Santa', wall: 'Photo wall', gather: 'Sign-up', desk: 'Guest Guide', queue: 'Queue ticket', split: 'Split costs' };
+const KIT_LABEL: Record<string, string> = { quiz: 'Quiz', santa: 'Secret Santa', wall: 'Photo wall', gather: 'Sign-up', desk: 'Guest Guide', queue: 'Queue ticket', split: 'Split costs', wishlist: 'Wishlist' };
 export const kitLabel = (kit: string, mode?: string) => (kit === 'desk' && mode === 'booking' ? 'Booking Desk' : null) ?? KIT_LABEL[kit] ?? kit.charAt(0).toUpperCase() + kit.slice(1).replace(/_/g, ' ');
 
 export function budgetLine(b: PocketBlock): string {
