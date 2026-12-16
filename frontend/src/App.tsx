@@ -18,6 +18,8 @@ import { useShellBand } from './shellBand';
 import { useSettingsCover } from './settingsFocus';
 import { WhatsNewHost } from './components/WhatsNewSheet';
 import { GetStarted, GetStartedBanner } from './components/GetStarted';
+import { OfflineBar } from './components/OfflineBar';
+import { connectionDropped, connectionOpen } from './connection';
 import { focusPhoneApp } from './components/PhoneAppTip';
 import { focusDevSettings } from './firstScreen';
 import { dismiss as dismissGetStarted, isDismissed as getStartedDismissed, shortNameList, showCard as showGetStarted, showSetupBanner, wasStarted as getStartedWasStarted } from './gettingStarted';
@@ -1830,10 +1832,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
     sse.onerror = () => {
       dropped = true;
+      connectionDropped();
     };
     // First connect and every reconnect: running turns from the server. After a drop, also
     // whatever changed meanwhile in the open chat, the open bot's conversations and open hand-offs.
     sse.onopen = () => {
+      connectionOpen();
       hydrateFromServer();
       if (dropped) {
         refreshContext(openCtxRef.current);
@@ -2474,6 +2478,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
     return () => {
       sse.close();
+      connectionOpen();
       clearAllTurns();
       clearMoods();
     };
@@ -6025,6 +6030,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             ) : null
           }
           queued={queuedHere}
+          turnSince={barTurn?.since ?? null}
           queuedBeside={queuedBeside}
           renderDelegation={renderDelegation}
           switchNotes={switchNotes}
@@ -6256,6 +6262,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     {/* overflow: clip, not just hidden: a hidden box can still be scrolled from script (scrollIntoView), which
         once slid the whole chat under its header (P1-7). Browsers without clip keep hidden. */}
     <div className="relative flex-1 min-w-0 h-full flex flex-col max-md:bg-surface-main text-zinc-100 overflow-hidden [overflow:clip]" data-space={space.id}>
+      <OfflineBar />
       {/* new-look-layers 1a: on desktop the sidebar and the main sheet float on the canvas, the shell gap between them.
           overflow stays visible on desktop so the panes' shadows aren't cut at the gap. */}
       <div ref={contentRef} className={`flex-1 min-h-0 flex ${isPhone ? 'flex-col' : 'kw-space-row'}`}>

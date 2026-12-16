@@ -86,9 +86,10 @@ export function liveBubble(s: WorkingState): LiveBubble {
 /** The strip's clock; the saved card header uses the same one. */
 export const formatElapsed = formatClock;
 
-/** When the turn began: the earliest step start, else the moment the strip appeared. */
-export function turnStart(live: LiveActivity | null | undefined, mountedAt: number): number {
-  let start = mountedAt;
+/** When the turn began: the server's start time (#1815) or the earliest step start, else the moment the strip appeared. */
+export function turnStart(live: LiveActivity | null | undefined, mountedAt: number, since?: string | null): number {
+  const t0 = since ? Date.parse(since) : NaN;
+  let start = Number.isFinite(t0) && t0 < mountedAt ? t0 : mountedAt;
   for (const s of live?.steps ?? []) {
     const t = Date.parse(s.started_at);
     if (Number.isFinite(t) && t < start) start = t;
@@ -99,8 +100,8 @@ export function turnStart(live: LiveActivity | null | undefined, mountedAt: numb
 /** #1278: the live row's start time. `shownAt` is when the row started working; a step only moves it back when it
  *  began at least 30 s earlier (the chat was opened mid-turn), so a few seconds of clock drift between the server
  *  and this device never flips the minute while the person watches. */
-export function liveTurnStart(live: LiveActivity | null | undefined, shownAt: number): number {
-  const first = turnStart(live, shownAt);
+export function liveTurnStart(live: LiveActivity | null | undefined, shownAt: number, since?: string | null): number {
+  const first = turnStart(live, shownAt, since);
   return shownAt - first >= 30_000 ? first : shownAt;
 }
 
