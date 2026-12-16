@@ -113,16 +113,20 @@ test('a grant brings "Always allow for <bot>" to a command on your computer too 
   assert.doesNotMatch(text(m.card(old)), /Always allow/, 'no grant: never remembered, as today');
 });
 
-test('team-always-allow: a card in a team’s chat offers "Always allow for every bot in <team>" and says so on its line and title', () => {
+test('team-always-allow: a card in a team’s chat offers "Always allow for the team", names the team on its line, title and aria-label', () => {
   const html = m.card(bashCard({ always_allow: host, grant_team: { id: 't1', name: 'Song Studio' } }));
   const t = text(html);
-  assert.match(t, /Always allow for every bot in Song Studio/);
+  assert.match(t, /Always allow for the team/);
   assert.doesNotMatch(t, /Always allow for Mia/);
   assert.match(t, /Always allow: every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev\./);
   assert.match(html, /title="Every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev, in any chat or routine\."/);
   assert.match(html, /aria-label="Always allow for every bot in Song Studio"/);
-  // The label stays one line that shortens, as for a long bot name (320 px, always-allow-fits-320)
-  assert.match(html, /<span class="[^"]*\btruncate\b[^"]*\bmin-w-0\b[^"]*">Always allow for every bot in Song Studio<\/span>/);
+  // Mira (Dec 16): the visible label is short enough for 320 px whatever the team is called; it still truncates
+  assert.match(html, /<span class="[^"]*\btruncate\b[^"]*\bmin-w-0\b[^"]*">Always allow for the team<\/span>/);
+  // The line under the card gets a third line on phones so what is allowed is never cut off; two on desktop
+  assert.match(html, /<p[^>]*class="[^"]*\bline-clamp-3 sm:line-clamp-2\b[^"]*"[^>]*data-approval-always-line=""/);
+  // A direct chat keeps the bot's name on the button
+  assert.match(m.card(bashCard({ always_allow: host })), /">Always allow for Mia<\/span>/);
   // No grant: a team never widens a per-chat Always this session
   assert.match(text(m.card(bashCard({ grant_team: { id: 't1', name: 'Song Studio' } }))), /Always this session/);
   assert.equal(m.grantWho('Mia', null), 'Mia');
@@ -376,12 +380,19 @@ test('team-always-allow (Ada): Take back all says beforehand that it also ends t
   const rows = m.parseAlwaysAllowed([bot, team('Song Studio', 'a')]);
   const html = m.list(rows);
   assert.match(text(html), /Take back all also ends 1 grant that covers every bot in Song Studio\./);
-  const btn = html.match(/<button[^>]*data-take-back-all=""[^>]*>/)?.[0] ?? '';
-  const line = html.match(/<p id="([^"]+)"[^>]*data-take-back-all-team=""/);
+  // renderToStaticMarkup writes a bare data-* prop as ="true" (Rigel, Dec 16)
+  const btn = html.match(/<button[^>]*data-take-back-all="true"[^>]*>/)?.[0] ?? '';
+  assert.ok(btn, 'the button is there');
+  const line = html.match(/<p id="([^"]+)"[^>]*data-take-back-all-team="true"/);
   assert.ok(line, 'the line is there');
   assert.match(btn, new RegExp(`aria-describedby="${line[1]}"`), 'a screen reader hears it on the button');
   // Bot grants only: no line, nothing described
   const plain = m.list(m.parseAlwaysAllowed([bot, { ...bot, value: 'x.dev', target: 'x.dev', label: 'x.dev in every chat' }]));
   assert.doesNotMatch(plain, /data-take-back-all-team/);
-  assert.doesNotMatch(plain.match(/<button[^>]*data-take-back-all=""[^>]*>/)?.[0] ?? '', /aria-describedby/);
+  const plainBtn = plain.match(/<button[^>]*data-take-back-all="true"[^>]*>/)?.[0] ?? '';
+  assert.ok(plainBtn, 'Take back all is still there with two bot grants');
+  assert.doesNotMatch(plainBtn, /aria-describedby/);
+  // Two teams read as a list in the done message too (Mira)
+  assert.equal(m.andList(['Song Studio', 'Mix']), 'Song Studio and Mix');
+  assert.equal(m.andList(['A', 'B', 'C']), 'A, B and C');
 });

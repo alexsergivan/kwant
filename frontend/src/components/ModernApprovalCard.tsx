@@ -759,7 +759,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
       {offerAlways && grant && (
         <p
-          className="mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-2"
+          className="mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-3 sm:line-clamp-2"
           title={alwaysAllowTitle(botName, grant, grantTeam)}
           data-approval-always-line=""
         >
@@ -810,7 +810,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             >
               <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
               {grant ? (
-                <span className="truncate min-w-0">{`Always allow for ${grantWho(botName, grantTeam)}`}</span>
+                // Mira, Dec 16: a team name never fits beside "every bot in" at 320 px, and the line above already names
+                // the team, so the visible label says "the team"; aria-label and title keep the team's name.
+                <span className="truncate min-w-0">{grantTeam ? 'Always allow for the team' : `Always allow for ${grantWho(botName, grantTeam)}`}</span>
               ) : (
                 <span className="whitespace-nowrap">{perSession ? 'Always this session' : 'Always allow'}</span>
               )}

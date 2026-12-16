@@ -160,7 +160,7 @@ export function teamGrantCounts(rows: Pick<AlwaysAllowed, 'scope' | 'team_name'>
   return out;
 }
 
-const andList = (xs: string[]): string => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+export const andList = (xs: string[]): string => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
 /**
  * team-always-allow (Ada, Dec 16): Take back all also ends the team grants that cover this bot, so its teammates ask

@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { AlertTriangle, CheckCheck, Loader2, RotateCcw, ShieldCheck, ShieldOff, Undo2 } from 'lucide-react';
-import { AlwaysAllowed, alwaysAllowedApi, grantName, grantRowParts, grantText, grantWhere, takeBackAllTeamNote, teamGrantCounts } from '../alwaysAllowed';
+import { AlwaysAllowed, alwaysAllowedApi, andList, grantName, grantRowParts, grantText, grantWhere, takeBackAllTeamNote, teamGrantCounts } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
 import { relativeTime } from '../away';
 import {
@@ -344,7 +344,7 @@ export const AlwaysAllowedList: React.FC<{
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
             : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
           : teams.length
-          ? `All ${n} taken back, also for every bot in ${teams.map((t) => t.team).join(', ')}. ${kwantName} asks again before using any of them.`
+          ? `All ${n} taken back, also for every bot in ${andList(teams.map((t) => t.team))}. ${kwantName} asks again before using any of them.`
           : `All ${n} taken back. ${kwantName} asks again before using any of them.`,
       );
       // Keep the keyboard in the list: the next row's Take back, else the heading
