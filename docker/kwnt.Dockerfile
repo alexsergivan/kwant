@@ -4,7 +4,7 @@
 # Needs BuildKit (the default in Docker 23+ and Compose v2). The last stage builds kwnt from source;
 # the `prebuilt` stage is the published ghcr.io image, made from the release's own binaries
 # (dist/docker/<amd64|arm64>/kwnt, unpacked from kwnt-linux-<arch>.tar.gz by the workflow).
-FROM node:20-bookworm-slim AS web
+FROM node:26-trixie-slim AS web
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -13,7 +13,7 @@ COPY frontend/ ./
 COPY CHANGELOG.md /app/CHANGELOG.md
 RUN npm run build
 
-FROM rust:1-bookworm AS build
+FROM rust:1-trixie AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY build.rs build_manual.rs ./
@@ -28,7 +28,7 @@ COPY --from=web /app/frontend/dist frontend/dist
 RUN cargo build --release --locked --bin kwnt
 
 # The CLIs asked for in KWNT_CLIS, with Node only if one of them needs it. Empty when none.
-FROM node:24-bookworm-slim AS clis
+FROM node:26-trixie-slim AS clis
 ARG KWNT_CLIS=""
 RUN set -eu; mkdir -p /opt/clis/bin; \
     want() { case ",$(echo "$KWNT_CLIS" | tr -d ' ')," in *",$1,"*) return 0;; *) return 1;; esac; }; \
@@ -56,7 +56,7 @@ RUN set -eu; mkdir -p /opt/clis/bin; \
 # QEMU; a cross build still installs the native gcc, which configure uses as host_cc for its build-time
 # tools ("Host compiler lacks C11 support" without it). Debian's own `ffmpeg --no-install-recommends`
 # would add 186 packages, 387 MB (Nov 29 2026).
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS ffmpeg
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS ffmpeg
 ARG TARGETARCH
 ARG BUILDARCH
 RUN set -eu; \
@@ -73,7 +73,7 @@ RUN set -eu; \
 COPY packaging/ffmpeg /src/ffmpeg
 RUN /src/ffmpeg/build.sh "linux-$TARGETARCH" /opt/ffmpeg
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 ARG KWNT_CLIS=""
 # kwnt needs CA certificates, and git (2.31+) with ssh for Dev mode, which reads every watched repo
 # with git; the CLIs' own tools want a few more basics. tini is PID 1 (see ENTRYPOINT).

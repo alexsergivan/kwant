@@ -41,8 +41,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # Desktop notifications for the nudge over D-Bus (already in the tree via the single-instance plugin)
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
-# Turns WebKit's media off in an AppImage without GStreamer plugins (already in the tree via wry)
-webkit2gtk = { version = "2.0", features = ["v2_40"] }
+# Turns WebKit's media off in an AppImage without GStreamer plugins (already in the tree via wry).
+# Bumped to 3, following wry: tauri-runtime-wry 2.14+ moves to wry 0.58, which needs webkit2gtk-sys 3.
+# Cargo links one webkit2gtk-sys per binary, so this must track wry's; the system package stays
+# libwebkit2gtk-4.1-dev (webkit2gtk 3.x still targets that pkg-config name) and SettingsExt/WebViewExt
+# (set_enable_media/webaudio/media_stream, settings()) are unchanged, so main.rs needs no changes.
+webkit2gtk = { version = "3", features = ["v2_40"] }
 
 # tauri::test (a mock app with the real access control) for the IPC scope test
 [dev-dependencies]

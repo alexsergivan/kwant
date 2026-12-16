@@ -9,7 +9,7 @@ fn test_docker_packaging_files_exist_and_valid() {
     assert!(entrypoint.exists(), "docker/entrypoint.sh must exist");
 
     let df_content = std::fs::read_to_string(dockerfile).unwrap();
-    assert!(df_content.contains("FROM debian:bookworm-slim"));
+    assert!(df_content.contains("FROM debian:trixie-slim"));
     assert!(df_content.contains("chromium"));
     assert!(df_content.contains("EXPOSE 9222"));
 

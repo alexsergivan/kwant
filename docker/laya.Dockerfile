@@ -1,5 +1,5 @@
 # Laya routing sidecar with model weights baked in, so it starts offline.
-FROM python:3.12-slim
+FROM python:3.15-slim-trixie
 
 ARG LAYA_VERSION=0.4.8
 ARG LAYA_MODELS=english
