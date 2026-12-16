@@ -1,6 +1,8 @@
 // The New bot form asks for a name and a job first (36g new-bot-name-first). These two helpers pick the
 // avatar from the job until the person picks one, and say when editing a bot should open "More options".
 import type { AgentFormData } from './components/NewAgentModal';
+import { jobTitle } from './names';
+import { parsePick } from './engines';
 
 /**
  * Words in a job that point at one of AVATAR_STYLES, from ModernAvatar's own name rules plus a few plain
@@ -57,7 +59,8 @@ export function hasCustomMoreOptions(bot: AgentFormData | null | undefined): boo
   if (!bot) return false;
   const title = (bot.title ?? '').trim();
   return (
-    (title !== '' && title !== 'AI Specialist') ||
+    // "AI Specialist" was the default before names-and-handles; now the default is the job's first line
+    (title !== '' && title !== 'AI Specialist' && title !== jobTitle(bot.persona_prompt ?? '')) ||
     (!!bot.preferred_model && bot.preferred_model !== 'auto') ||
     !!(bot.soul ?? '').trim() ||
     !!bot.profile_id ||
@@ -66,6 +69,30 @@ export function hasCustomMoreOptions(bot: AgentFormData | null | undefined): boo
     !!bot.avoids?.length ||
     !!bot.browser_allowed_sites?.length ||
     !!bot.browser_blocked_sites?.length ||
-    !!bot.browser_block_private_network
+    !!bot.browser_block_private_network ||
+    readPromptMode(bot) === 'lean' ||
+    readMemoryMode(bot) === 'off'
   );
+}
+
+/** lean-bot-prompt: how much kwant puts in the bot's system prompt. */
+export type PromptMode = 'standard' | 'lean';
+
+/** The bot's prompt mode; a missing or unknown value reads as standard, like the server. */
+export function readPromptMode(bot: { prompt_mode?: string | null } | null | undefined): PromptMode {
+  return bot?.prompt_mode === 'lean' ? 'lean' : 'standard';
+}
+
+/** memory-off-per-bot: whether the bot saves and reads its notes. */
+export type MemoryMode = 'on' | 'off';
+
+/** The bot's notes setting; a missing or unknown value reads as on, like the server. */
+export function readMemoryMode(bot: { memory_mode?: string | null } | null | undefined): MemoryMode {
+  return bot?.memory_mode === 'off' ? 'off' : 'on';
+}
+
+/** Whether the model runs on Ollama or a Custom API (llama.cpp, LM Studio, vLLM and other OpenAI-compatible servers). */
+export function runsOnLocalModel(model: string | null | undefined): boolean {
+  const family = parsePick(model).family;
+  return family === 'ollama' || family === 'custom';
 }

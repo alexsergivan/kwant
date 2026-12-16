@@ -1,15 +1,16 @@
-// Settings › This space › Apps & accounts (0.9.5): app tiles first, then Another app, the AI
-// accounts the bots think with, and a closed Advanced (tool servers, Telegram, notes from bots).
-// Connecting an app is one sheet with three steps; the bots picked in step 3 get it, turned on.
+// Settings › This space › Apps & accounts (0.9.5): the AI accounts the bots think with, under one line that opens
+// Plugins & MCPs (components/PluginsPage.tsx), where the apps, tool servers and Telegram are since plugins-page.
+// The Connect sheet is here too: three steps, and the bots picked in step 3 get the app, turned on.
 
+import { KWANT_AI_LABEL, useHosted } from '../hosted';
+import { ManagedByCloud } from './HostedBits';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Check, ChevronRight, ExternalLink, Eye, EyeOff, Info, Loader2, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, ExternalLink, Eye, EyeOff, Loader2, RefreshCw, X } from 'lucide-react';
 import { scrollInScroller } from '../scrollInScroller';
 import { PERSON_SIGNED_IN_EVENT, requestPersonToken } from '../auth';
 import { CatalogEntry, Connection, ConnectionsError, ConnectionsList, composioErrorText, connectionsApi } from '../connections';
 import {
-  APP_TILES,
   AppTile,
   AppsSection,
   GiveError,
@@ -20,7 +21,6 @@ import {
   giveServerTo,
   listNames,
   serverIdOf,
-  tileFor,
 } from '../appsAccounts';
 import { inDesktopApp } from '../externalLinks';
 import { useEscapeLayer } from '../escape';
@@ -31,11 +31,10 @@ import { accountGroups, failoverOrder } from '../failover';
 import { AccountPriority } from './AccountPriority';
 import { Profile, cardOf } from '../profiles';
 import type { Kwant } from './Sidebar';
-import { FindTool, FindToolApi } from './FindTool';
-import { OPEN_ADD_TOOL_EVENT, OpenAddTool } from '../mcp';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
 import { useAfterRender } from '../focusAfterRender';
+import { BotChips } from './ServerBotsSheet';
 
 /** The tile mark: plain initials on the overlay colour, never a brand logo. */
 const TILE_BG = 'rgb(var(--kw-zinc-800))';
@@ -88,6 +87,8 @@ export interface ConnectSheetProps {
   /** Composio's catalogue entry: added or not, and what kwant can do with it. */
   composio: CatalogEntry;
   kwants: Kwant[];
+  /** The bot list didn't load: an empty `kwants` is then not "no bots yet". */
+  kwantsFailed?: boolean;
   spaceName: string;
   spaceMode?: string;
   onClose: () => void;
@@ -136,7 +137,7 @@ const Step: React.FC<{ n: 1 | 2 | 3; label?: number | null; title: string; done:
   </li>
 );
 
-export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwants, spaceName, spaceMode, onClose, onDone, api = defaultConnectApi, phone, initial = {} }) => {
+export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwants, kwantsFailed, spaceName, spaceMode, onClose, onDone, api = defaultConnectApi, phone, initial = {} }) => {
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const phoneLayout = usePhoneLayout();
@@ -165,6 +166,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
   }, [allIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
   // With 2 or more bots, a first connect folds the chips behind "Choose bots".
   const fold = !ready && kwants.length > 1;
+  const notLoaded = !!kwantsFailed && kwants.length === 0;
   const [choosing, setChoosing] = useState(!!initial.choosing);
   const [pickedLoaded, setPickedLoaded] = useState(!ready || !!initial.picked);
   const [error, setError] = useState<{ step: 1 | 2 | 3; text: string } | null>(initial.error ? { step: 1, text: initial.error } : null);
@@ -224,7 +226,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
       setError({
         step: signInStep,
         text: keyRefused
-          ? `Composio didn’t accept your saved key, so the ${app.name} sign-in can’t start. Replace the key on the Composio tile under Advanced.`
+          ? `Composio didn’t accept your saved key, so the ${app.name} sign-in can’t start. Replace the key in Plugins & MCPs, under Composio.`
           : `Composio couldn’t be reached, so the ${app.name} sign-in didn’t open. Try again in a minute.`,
       });
     } finally {
@@ -245,7 +247,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
       const r = await api.addComposio({ api_key: key.trim(), enabled: false });
       const sid = serverIdOf(r.connection_id);
       if (!sid) {
-        setError({ step: 1, text: 'Composio was added, but kwant didn’t say which server it is. Open Advanced to finish there.' });
+        setError({ step: 1, text: 'Composio was added, but kwant didn’t say which server it is. Find it in the Connected list.' });
         return null;
       }
       setServerId(sid);
@@ -292,31 +294,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
     : 'absolute right-0 top-0 h-full w-full max-w-[460px] border-l';
 
   // The bot chips: shown as they are, or behind "Choose bots" on a first connect.
-  const chips = (
-    <fieldset>
-      <legend className="sr-only">Bots in {spaceName}</legend>
-      <div className="flex flex-wrap gap-2">
-        {kwants.map((k) => {
-          const on = picked.includes(k.id);
-          return (
-            <label
-              key={k.id}
-              data-sheet-bot={k.id}
-              className={`inline-flex items-center gap-2 min-h-[44px] sm:min-h-[32px] px-3 rounded-full bg-raised text-meta cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-sky-500 ${
-                on ? 'border-sky-500/60 bg-sky-500/15 text-zinc-100' : 'border-zinc-700 bg-zinc-800/60 text-zinc-300 hover:border-zinc-600'
-              }`}
-            >
-              <input type="checkbox" className="accent-sky-500" checked={on} onChange={() => toggle(k.id)} />
-              <span aria-hidden="true" className="inline-flex">
-                <ModernAvatar role={k.avatar_sprite} name={k.name} size={20} kwantId={k.id} />
-              </span>
-              {k.name}
-            </label>
-          );
-        })}
-      </div>
-    </fieldset>
-  );
+  const chips = <BotChips kwants={kwants} picked={picked} onToggle={toggle} legend={`Bots in ${spaceName}`} />;
 
   const sheet = (
     <div className="fixed inset-0 z-[60]" data-connect-sheet={app?.slug ?? 'composio'}>
@@ -438,7 +416,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                         <a href={keyUrl} target="_blank" rel="noopener noreferrer" className="text-sky-300 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded">
                           your Composio dashboard ↗
                         </a>
-                        . To sign in from here instead, add your Composio API key on the Composio tile under Advanced.
+                        . To sign in from here instead, add your Composio API key under Composio on this page.
                       </p>
                     )}
                 </Step>
@@ -448,6 +426,8 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                   <p className="flex items-center gap-2 text-meta text-zinc-400">
                     <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Checking which bots have it…
                   </p>
+                ) : notLoaded ? (
+                  <p role="status" className="text-meta text-zinc-400">Couldn’t load bots.</p>
                 ) : kwants.length === 0 ? (
                   <p className="text-meta text-zinc-400">{spaceName} has no bots yet. Make one first, then come back.</p>
                 ) : fold ? (
@@ -486,7 +466,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                 ) : (
                   chips
                 )}
-                {!fold && <p className="text-meta text-zinc-400">{whoLine}</p>}
+                {!fold && !notLoaded && <p className="text-meta text-zinc-400">{whoLine}</p>}
                 <p className="text-meta text-zinc-300" data-sheet-one-connection>
                   Composio is one connection: the bots that get it can use every app on it{app ? `, not only ${app.name}` : ''}.
                 </p>
@@ -515,44 +495,40 @@ export interface AppsAccountsProps {
   spaceName: string;
   spaceMode?: string;
   kwants: Kwant[];
-  /** Where to open: the top, AI accounts, or with Advanced open. */
+  /** The bot list didn't load (see ConnectSheetProps). */
+  kwantsFailed?: boolean;
+  /** Where to open: the top, or AI accounts. */
   section?: AppsSection;
   /** Changes when the same section is asked for again, to scroll there again. */
   sectionSeq?: number;
+  /** With section 'accounts': the account (profile id) to scroll to and focus, e.g. from a gave-up notice's Update key. */
+  focusAccount?: string;
   /** Bumped to open "Sign in with Claude" (it's inside Manage AI accounts). */
   focusClaudeSignIn?: number;
-  /** Opens Advanced (a bot's tool note was asked for). */
-  openAdvanced?: boolean;
   /** Sign-ins and settings: each AI's sign-in, install and API keys (the old Accounts tab, without its order).
    * Gets the page's own engines and accounts, so both stay in step. */
   manageAccounts: (shared: { engines: EnginesApi; accounts: ProfilesState }) => React.ReactNode;
   /** Every fresh accounts list, so bot pickers stay current. */
   onProfilesChanged?: (profiles: Profile[]) => void;
-  /** Advanced: tool servers, Telegram and notes from bots (the old Connections list); gets Composio's "Choose bots". */
-  advanced: (chooseComposioBots: () => void) => React.ReactNode;
-  onNewBot?: () => void;
+  /** The line that opens Plugins & MCPs. */
+  pluginsLine?: React.ReactNode;
   /** Tests and screenshots. */
   data?: ConnectionsList | null;
   profiles?: Profile[] | null;
   engines?: EngineInfo[] | null;
-  connectApi?: ConnectApi;
-  /** Tests: whether Composio has a sign-in for an app (default: ask Composio). */
-  appStatus?: (slug: string) => Promise<{ connected: boolean }>;
-  initialSheet?: { slug: string | null; name?: string; initial?: ConnectSheetProps['initial'] };
-  phone?: boolean;
-  /** Tests and shots: Find a tool's data and text already typed, and where Add a tool goes. */
-  findApi?: FindToolApi;
-  initialFindQuery?: string;
-  onAddTool?: (detail: OpenAddTool) => void;
 }
 
 // An older server (or an empty reply) may leave out a list; treat it as empty rather than crash.
-const tidyList = (d: Partial<ConnectionsList> | null | undefined): ConnectionsList =>
+export const tidyList = (d: Partial<ConnectionsList> | null | undefined): ConnectionsList =>
   ({ ...(d && !Array.isArray(d) ? d : {}), connections: Array.isArray(d?.connections) ? d!.connections : [], catalog: Array.isArray(d?.catalog) ? d!.catalog : [] }) as ConnectionsList;
+
+/** An account whose key is replaced in its own card (Replace key): an API key, or a custom server's key. */
+export const hasReplaceableKey = (a: Pick<Profile, 'kind' | 'has_key'>): boolean => a.has_key && (a.kind === 'api_key' || a.kind === 'custom_api');
 
 type Load = { state: 'loading' } | { state: 'error'; text: string } | { state: 'token' } | { state: 'ok'; data: ConnectionsList };
 
 export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
+  const { hosted } = useHosted();
   const [load, setLoad] = useState<Load>(p.data ? { state: 'ok', data: tidyList(p.data) } : { state: 'loading' });
   const profilesHook = useProfiles(p.profiles === undefined, p.onProfilesChanged);
   const profiles = p.profiles !== undefined ? p.profiles : profilesHook.profiles;
@@ -560,17 +536,9 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
   const engines = p.engines !== undefined ? p.engines : enginesHook.engines;
   const accountsState: ProfilesState = p.profiles !== undefined ? { profiles: p.profiles, error: null, reload: async () => {} } : profilesHook;
   const enginesState: EnginesApi = p.engines !== undefined ? { ...enginesHook, engines: p.engines } : enginesHook;
-  const [sheet, setSheet] = useState<{ app: AppTile | null; initial?: ConnectSheetProps['initial'] } | null>(
-    p.initialSheet ? { app: p.initialSheet.slug ? tileFor(APP_TILES.find((t) => t.slug === p.initialSheet!.slug) ?? { slug: p.initialSheet.slug, name: p.initialSheet.name || p.initialSheet.slug }) : null, initial: p.initialSheet.initial } : null,
-  );
-  // ok: earned (the app is signed in). info: true but not the whole story yet (neutral, not green).
-  const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'info' } | null>(null);
   const [manageOpen, setManageOpen] = useState(!!p.focusClaudeSignIn);
-  const [advancedOpen, setAdvancedOpen] = useState(p.section === 'advanced' || !!p.openAdvanced);
-  const [connectedApps, setConnectedApps] = useState<Record<string, boolean>>({});
   const accountsRef = useRef<HTMLElement>(null);
   const manageRef = useRef<HTMLDetailsElement>(null);
-  const advancedRef = useRef<HTMLDetailsElement>(null);
   const alive = useRef(true);
   const fixed = p.data !== undefined;
 
@@ -600,13 +568,19 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
 
   // Opened at a section: scroll there once it's drawn.
   useEffect(() => {
-    if (p.section === 'accounts' && accountsRef.current) scrollInScroller(accountsRef.current, 'start');
-    if (p.section === 'advanced' || p.openAdvanced) {
-      setAdvancedOpen(true);
-      // A lit connection row (34h) has already scrolled itself into the middle: leave it there.
-      if (advancedRef.current && !advancedRef.current.querySelector('[data-flash]')) scrollInScroller(advancedRef.current, 'start');
+    // An account whose key needs replacing (a gave-up notice's Update key): its key is only in
+    // "Sign-ins and settings", so open that and land on the account's Replace key (#1798, QA 1).
+    const target = p.section === 'accounts' && p.focusAccount ? profiles?.find((a) => a.id === p.focusAccount) : undefined;
+    if (target && hasReplaceableKey(target)) {
+      openManageAt(target.id);
+      return;
     }
-  }, [p.section, p.sectionSeq, p.openAdvanced, load.state === 'ok']); // eslint-disable-line react-hooks/exhaustive-deps
+    const row = p.focusAccount ? accountsRef.current?.querySelector<HTMLElement>(`[data-account="${CSS.escape(p.focusAccount)}"]`) : null;
+    if (p.section === 'accounts' && row) {
+      scrollInScroller(row, 'center');
+      row.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true });
+    } else if (p.section === 'accounts' && accountsRef.current) scrollInScroller(accountsRef.current, 'start');
+  }, [p.section, p.sectionSeq, p.focusAccount, load.state === 'ok', !!profiles]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!p.focusClaudeSignIn) return;
@@ -615,22 +589,6 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
   }, [p.focusClaudeSignIn]);
 
   const data = load.state === 'ok' ? load.data : null;
-  const composio = data?.catalog.find((e) => e.id === 'composio');
-
-  // Which tiles are signed in on Composio: only when kwant can ask (the link names a user).
-  useEffect(() => {
-    if (fixed || !composio?.added || !composio.can_connect) return;
-    let live = true;
-    APP_TILES.forEach((t) =>
-      connectionsApi.composioAppStatus(t.slug).then(
-        (r) => live && setConnectedApps((m) => ({ ...m, [t.slug]: r.connected })),
-        () => undefined,
-      ),
-    );
-    return () => {
-      live = false;
-    };
-  }, [fixed, composio?.added, composio?.can_connect]);
 
   // The server names bots on auto on every engine's main account; `pinnedOnly` keeps the bots pinned to an engine.
   const usedByOf = (profileId: string, pinnedOnly = false) =>
@@ -641,9 +599,11 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       })
       .map((u) => u.name);
   // Only accounts a bot relies on: used and broken, pinned, or anything broken when nothing is used (31a).
-  const usedIds = profiles ? accountGroups(failoverOrder(profiles), (a) => engines?.find((e) => e.id === cardOf(a))).used.map((a) => a.id) : [];
+  const split = profiles ? accountGroups(failoverOrder(profiles), (a) => engines?.find((e) => e.id === cardOf(a))) : null;
+  const usedIds = split ? split.used.map((a) => a.id) : [];
+  const notSetUpIds = split ? split.notUsed.filter((x) => x.reason === 'not_installed').map((x) => x.p.id) : [];
   const pinnedIds = (profiles ?? []).filter((a) => usedByOf(a.id, true).length > 0).map((a) => a.id);
-  const needs = data ? accountsNeedingYou(data.connections, usedIds, pinnedIds) : 0;
+  const needs = data ? accountsNeedingYou(data.connections, usedIds, pinnedIds, notSetUpIds) : 0;
   /** Opens "Sign-ins and settings", at one AI's card when given: its existing sign-in or set-up. */
   const afterRender = useAfterRender();
   const openManage = (engineCard?: string) => {
@@ -655,73 +615,30 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       card?.querySelector<HTMLElement>('button:not([disabled]), a[href]')?.focus({ preventScroll: true });
     });
   };
+  /** Opens "Sign-ins and settings" at one account's card and focuses its key button (Replace key). */
+  const openManageAt = (profileId: string) => {
+    setManageOpen(true);
+    afterRender(() => {
+      const card = manageRef.current?.querySelector<HTMLElement>(`[data-profile-id="${CSS.escape(profileId)}"]`);
+      if (!card) return manageRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      scrollInScroller(card, 'center');
+      (card.querySelector<HTMLElement>('[data-key-button]:not([disabled])') ?? card.querySelector<HTMLElement>('button:not([disabled])'))?.focus({ preventScroll: true });
+    });
+  };
   const reloadAccounts = async () => {
     await Promise.all([accountsState.reload(), enginesState.reload(), reload()]);
   };
 
-  /** What to say after a connect: only "Gmail is on for Ann." once Composio confirms a Gmail sign-in (F1). */
-  const doneNotice = async (app: AppTile | null, who: string[]) => {
-    const fresh = await reload();
-    if (!alive.current) return;
-    if (!who.length) return setNotice({ text: 'No bot has Composio now.', tone: 'info' });
-    const names = listNames(who);
-    if (!app) return setNotice({ text: `Composio is on for ${names}.`, tone: 'info' });
-    const entry = fresh?.catalog.find((e) => e.id === 'composio') ?? composio;
-    let signedIn = false;
-    if (entry?.can_connect) {
-      try {
-        signedIn = (await (p.appStatus ?? connectionsApi.composioAppStatus)(app.slug)).connected;
-        if (alive.current) setConnectedApps((m) => ({ ...m, [app.slug]: signedIn }));
-      } catch {
-        signedIn = false;
-      }
-    }
-    if (!alive.current) return;
-    const user = who.length === 1 ? names : 'They';
-    setNotice(
-      signedIn
-        ? { text: `${app.name} is on for ${names}.`, tone: 'ok' }
-        : { text: `Composio is on for ${names}. ${user} can use ${app.name} once you’ve signed in to ${app.name} on Composio.`, tone: 'info' },
-    );
-  };
-
-  const openApp = (app: AppTile | null) => {
-    setNotice(null);
-    setSheet({ app });
-  };
-
-  /** Add a tool, opened on a built-in tool's form, a directory listing's form or Add by address. */
-  const openAddTool = (detail: OpenAddTool) => (p.onAddTool ?? ((d: OpenAddTool) => window.dispatchEvent(new CustomEvent(OPEN_ADD_TOOL_EVENT, { detail: d }))))(detail);
-  /** A tool server's bots: its card under Advanced says who has it. */
-  const openServerBots = () => {
-    setAdvancedOpen(true);
-    window.setTimeout(() => advancedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
-  };
-
   return (
     <div className="space-y-6" data-apps-accounts>
-      <p className="text-meta text-zinc-400">
-        The apps your bots can use, and the AI they think with.
-      </p>
+      <p className="text-meta text-zinc-400">{hosted ? 'The AI your bots think with.' : 'The AI your bots think with, and dictation.'}</p>
 
-      <div role="status" aria-live="polite">
-        {notice && (
-          <p
-            className={`flex items-start gap-2 px-3 py-2 rounded-lg border text-meta ${
-              notice.tone === 'ok' ? 'border-ok/30 bg-ok/10 text-ok' : 'border-zinc-700 bg-zinc-900/60 text-zinc-200'
-            }`}
-            data-apps-notice={notice.tone}
-          >
-            {notice.tone === 'ok' ? <Check size={14} className="mt-px shrink-0" aria-hidden="true" /> : <Info size={14} className="mt-px shrink-0 text-zinc-400" aria-hidden="true" />}
-            {notice.text}
-          </p>
-        )}
-      </div>
+      {p.pluginsLine}
 
       {load.state === 'error' && (
         <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2.5 rounded-xl border border-bad/30 bg-bad/10 text-meta text-bad" data-apps-error>
           <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
-          <span className="flex-1 min-w-0">Couldn’t load your apps and accounts. {load.text}</span>
+          <span className="flex-1 min-w-0">Couldn’t load your accounts. {load.text}</span>
           <button type="button" className={quietBtn} onClick={() => (setLoad({ state: 'loading' }), reload())}>
             <RefreshCw size={12} aria-hidden="true" /> Try again
           </button>
@@ -729,79 +646,22 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
       )}
       {load.state === 'token' && (
         <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 rounded-xl border border-warn/30 bg-warn/10 text-meta text-warn" data-apps-token>
-          <span className="flex-1 min-w-0">Only you can see apps and accounts. Confirm it’s you to see them.</span>
+          <span className="flex-1 min-w-0">Only you can see accounts. Confirm it’s you to see them.</span>
           <button type="button" className={quietBtn} onClick={requestPersonToken}>
             Confirm it’s you
           </button>
         </div>
       )}
 
-      {/* Apps */}
-      <section aria-labelledby="apps-title" className="space-y-3" data-apps-tiles>
-        <div className="flex items-baseline justify-between gap-2">
-          <h3 id="apps-title" className={sectionTitle}>
-            Apps
-          </h3>
-          {composio?.added && <span className="text-meta text-zinc-500">Through Composio</span>}
-        </div>
-        <ul className="grid grid-cols-2 sm:grid-cols-3 gap-2" aria-busy={load.state === 'loading'}>
-          {APP_TILES.map((t) => {
-            const connected = connectedApps[t.slug];
-            // Composio is added but kwant can't ask it (no key or no user_id): it may be signed in, we can't tell.
-            const unknowable = !connected && !!composio?.added && !composio.can_connect;
-            return (
-              <li key={t.slug}>
-                <button
-                  type="button"
-                  data-app-tile={t.slug}
-                  disabled={!composio}
-                  onClick={() => openApp(t)}
-                  className="w-full h-full min-h-[88px] flex flex-col items-start gap-2 p-3 rounded-xl border border-zinc-800 bg-zinc-900/60 text-left hover:border-zinc-600 hover:bg-zinc-900 transition-colors disabled:opacity-60 disabled:cursor-default focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
-                >
-                  <span className="flex items-center gap-2 w-full min-w-0">
-                    <AppMark name={t.name} size={30} tint={t.tint} />
-                    <span className="min-w-0">
-                      <span className="block text-meta font-medium text-zinc-100 truncate">{t.name}</span>
-                      <span className="block text-meta text-zinc-500 line-clamp-2" title={t.blurb}>{t.blurb}</span>
-                    </span>
-                  </span>
-                  <span className={`mt-auto text-meta font-medium ${connected ? 'text-ok' : unknowable ? 'text-zinc-300' : 'text-sky-300'}`} data-tile-state={connected ? 'connected' : unknowable ? 'unknown' : 'connect'}>
-                    {load.state === 'loading' ? 'Checking…' : connected ? '✓ Connected · Choose bots' : unknowable ? 'Sign in or choose bots' : 'Connect'}
-                    <span className="sr-only"> {t.name}</span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        {data && !composio && <p className="text-meta text-zinc-400">This server can’t connect apps yet. Update kwant to connect them here.</p>}
+      {/* AI accounts; on kwant Cloud the AI is the service's (H2): no accounts, keys or sign-ins. */}
+      {hosted ? (
+      <section ref={accountsRef} aria-labelledby="apps-ai" className="space-y-2 scroll-mt-4" data-ai-accounts data-hosted-ai>
+        <h3 id="apps-ai" className={sectionTitle}>
+          {KWANT_AI_LABEL}
+        </h3>
+        <ManagedByCloud what="The AI is included in your plan, with nothing to sign in to. Settings › All spaces › kwant AI says how it works." />
       </section>
-
-      {/* Another app: built in, through Composio and the public list, one row per app */}
-      {data && (
-        <section aria-labelledby="apps-find" className="space-y-2" data-apps-search>
-          <h3 id="apps-find" className={sectionTitle}>
-            Another app
-          </h3>
-          <FindTool
-            browseWhenEmpty={false}
-            label="Find any app"
-            placeholder="Search any app, like ElevenLabs, Stripe or Airtable"
-            data={data}
-            api={p.findApi}
-            phone={p.phone}
-            initialQuery={p.initialFindQuery}
-            onChanged={() => reload()}
-            onAddPreset={(preset) => openAddTool({ preset: preset.id })}
-            onAddDirectory={(entry) => openAddTool({ directory: entry })}
-            onAddByAddress={() => openAddTool({ address: true })}
-            onChooseBots={(t) => (t.kind === 'composio' ? openApp(tileFor({ slug: t.slug, name: t.name })) : openServerBots())}
-            onComposioElsewhere={(slug, name) => openApp(tileFor({ slug, name }))}
-          />
-        </section>
-      )}
-
-      {/* AI accounts */}
+      ) : (
       <section ref={accountsRef} aria-labelledby="apps-ai" className="space-y-2 scroll-mt-4" data-ai-accounts>
         <div className="flex items-baseline justify-between gap-2">
           <h3 id="apps-ai" className={sectionTitle}>
@@ -849,42 +709,8 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
           {manageOpen && <div className="px-3 pb-3 space-y-3">{p.manageAccounts({ engines: enginesState, accounts: accountsState })}</div>}
         </details>
       </section>
-
-      {/* Advanced */}
-      <details
-        ref={advancedRef}
-        open={advancedOpen}
-        onToggle={(e) => setAdvancedOpen((e.target as HTMLDetailsElement).open)}
-        className="group rounded-xl border border-zinc-800 scroll-mt-4"
-        data-apps-advanced
-      >
-        <summary className="flex items-center gap-2 min-h-[44px] px-3 cursor-pointer list-none rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
-          <ChevronRight size={14} className="shrink-0 text-zinc-400 transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
-          <span className="min-w-0">
-            <span className="block text-meta font-medium text-zinc-200">Advanced</span>
-            <span className="block text-meta text-zinc-500">Tool servers (MCP), Telegram, notes from bots, and where logins are kept</span>
-          </span>
-        </summary>
-        {advancedOpen && <div className="px-1 sm:px-3 pb-3" data-settings-connections>{p.advanced(() => void reload().then(() => openApp(null)))}</div>}
-      </details>
-
-      {sheet && composio && (
-        <ConnectSheet
-          app={sheet.app}
-          composio={composio}
-          kwants={p.kwants}
-          spaceName={p.spaceName}
-          spaceMode={p.spaceMode}
-          api={p.connectApi}
-          phone={p.phone}
-          initial={sheet.initial}
-          onClose={() => setSheet(null)}
-          onDone={({ app, who }) => {
-            setSheet(null);
-            void doneNotice(app, who);
-          }}
-        />
       )}
+
     </div>
   );
 };

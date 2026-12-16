@@ -58,6 +58,10 @@ pub struct AwayRow {
     pub job_title: Option<String>,
     #[sqlx(default)]
     pub job_lead: Option<String>,
+    /// browser-outage-cause, routine runs only: why the run stopped, from an error kwnt saw
+    /// (`browser_down`), never from text. Other queries don't select it.
+    #[sqlx(default)]
+    pub cause: Option<String>,
 }
 
 /// The hand-off: the asker's own in that thread, else any; live before ended, then newest.
@@ -122,7 +126,8 @@ const ROUTINE_RUNS_ENDED: &str = "
            rt.channel_id,
            CASE WHEN rt.channel_id IS NULL THEN rt.kwant_id END AS direct_kwant_id, NULL AS choices,
            r.routine_id,
-           CASE WHEN r.status IN ('error', 'incomplete') AND m.text IS NOT NULL THEN r.error END AS fallback
+           CASE WHEN r.status IN ('error', 'incomplete') AND m.text IS NOT NULL THEN r.error END AS fallback,
+           r.cause
     FROM routine_runs r
     JOIN routines rt ON rt.id = r.routine_id
     LEFT JOIN kwants k ON k.id = rt.kwant_id
@@ -159,6 +164,8 @@ const FAILED_RUNS: &str = "r.status IN ('error', 'incomplete', 'needs_you')
 /// Why a failed or stuck item left Needs attention (`attention_closed.reason`).
 pub const CLOSED_LATER_REPLY: &str = "later_reply";
 pub const CLOSED_DISMISSED: &str = "dismissed";
+/// The chat it belonged to was archived (archived-channel-quiet).
+pub const CLOSED_CHANNEL_ARCHIVED: &str = "channel_archived";
 
 impl Database {
     /// Additive: partial indexes so the away queries never scan delegations or routine runs.
@@ -402,7 +409,9 @@ impl Database {
     }
 
     /// 22i: a reply of `kwant_id` finished in this chat, so its failed items there are over: a
-    /// failed hand-off in this thread, a failed run of its routine that posts here. Records each
+    /// failed hand-off in this thread, a failed run of its routine that posts here (this thread, or
+    /// with no thread its channel's main chat or its direct chat, for a routine with no live thread
+    /// of its own: direct-chat-close-own-run). Records each
     /// in `attention_closed` and returns them as `(kind, id)`.
     pub async fn close_failed_in_chat(
         &self,
@@ -422,12 +431,26 @@ impl Database {
             .fetch_all(&self.pool)
             .await?;
             found.extend(ids.into_iter().map(|id| ("delegation".to_string(), id)));
+            // A routine of this bot that posts in this thread
+            let ids: Vec<String> = sqlx::query_scalar(
+                "SELECT r.id FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id
+                 WHERE rt.kwant_id = ? AND rt.thread_id = ? AND r.status IN ('error', 'incomplete', 'needs_you')
+                   AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'routine_run' AND x.ref_id = r.id)",
+            )
+            .bind(kwant_id)
+            .bind(t)
+            .fetch_all(&self.pool)
+            .await?;
+            found.extend(ids.into_iter().map(|id| ("routine_run".to_string(), id)));
         } else {
-            // A routine posts in its channel's main chat, or its bot's direct chat when it has none
+            // A routine posts in its channel's main chat, or its bot's direct chat when it has none,
+            // unless it posts in one of its bot's threads (direct-chat-close-own-run; while that
+            // thread exists, as ROUTINE_RUNS_ENDED says)
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT r.id FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id
                  WHERE rt.kwant_id = ?1 AND r.status IN ('error', 'incomplete', 'needs_you')
                    AND ((?2 IS NOT NULL AND rt.channel_id = ?2) OR (?2 IS NULL AND rt.channel_id IS NULL AND ?3 = ?1))
+                   AND NOT EXISTS (SELECT 1 FROM threads th WHERE th.id = rt.thread_id)
                    AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'routine_run' AND x.ref_id = r.id)",
             )
             .bind(kwant_id)
@@ -623,6 +646,131 @@ fn newest(mut rows: Vec<AwayRow>, limit: i64) -> Vec<AwayRow> {
     rows.truncate(limit.max(0) as usize);
     rows
 }
+
+// ---- needs-you-one-count: the review window (R3) and "worked later" (R4) ----
+
+/// When a task last moved to review, as a julianday: its newest event into review, else its
+/// last update (the SQL twin of the Inbox's `review_since`). Timestamps here are written both as
+/// sqlx RFC 3339 and as SQLite's `CURRENT_TIMESTAMP` text, so they are compared as julianday.
+const REVIEW_SINCE: &str = "COALESCE((SELECT julianday(e.created_at) FROM task_events e
+          WHERE e.task_id = t.id AND e.to_state = 'review' ORDER BY e.id DESC LIMIT 1), julianday(t.updated_at))";
+
+/// A later finish of the same bot that answers a failed hand-off ([`Database::later_finish`]).
+#[derive(Debug, Clone, FromRow, PartialEq)]
+pub struct LaterFinish {
+    /// `delegation` (a finished hand-off), `routine_run` (a run that ended ok) or `task` (the
+    /// hand-off's own board task, retried and now in review or verified).
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    pub at: DateTime<Utc>,
+    pub thread_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub direct_kwant_id: Option<String>,
+}
+
+impl Database {
+    /// needs-you-one-count R3: the space's tasks in review that moved there at or after `cutoff`
+    /// (`older` false, in the board's order) or before it (`older` true, newest first), at most
+    /// `limit`, with how many match in all.
+    pub async fn review_tasks_by_age(
+        &self,
+        space: &SpaceId,
+        cutoff: DateTime<Utc>,
+        older: bool,
+        limit: i64,
+    ) -> Result<(Vec<super::missions::Task>, i64), DbError> {
+        let (cmp, order) = match older {
+            false => (">=", "t.priority DESC, t.created_at, t.rowid"),
+            true => ("<", "since DESC, t.rowid DESC"),
+        };
+        let filter = format!("t.space_id = ?1 AND t.state = 'review' AND {REVIEW_SINCE} {cmp} julianday(?2)");
+        let tasks = sqlx::query_as::<_, super::missions::Task>(&format!(
+            "SELECT t.*, {REVIEW_SINCE} AS since FROM tasks t WHERE {filter} ORDER BY {order} LIMIT ?3"
+        ))
+        .bind(space.as_str())
+        .bind(cutoff)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(&self.pool)
+        .await?;
+        let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM tasks t WHERE {filter}"))
+            .bind(space.as_str())
+            .bind(cutoff)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((tasks, total))
+    }
+
+    /// needs-you-one-count R4: the first finish after `after` that answers failed hand-off
+    /// `delegation_id` of bot `kwant_id`, if any:
+    /// - its own board task (`source_kind = 'delegation'`) was retried and is now in review or
+    ///   verified, having got there after `after` (its newest move into that state, else its last
+    ///   update): a task already in review before the failure answers nothing;
+    /// - the same bot finished a later hand-off in the same thread (`thread_id`);
+    /// - only when `any_run`: the same bot finished any later hand-off, or a routine run of its
+    ///   ended ok.
+    ///
+    /// Read-only. The earliest of these wins; the board task counts first when it finished.
+    pub async fn later_finish(
+        &self,
+        delegation_id: &str,
+        kwant_id: &str,
+        thread_id: Option<&str>,
+        after: DateTime<Utc>,
+        any_run: bool,
+    ) -> Result<Option<LaterFinish>, DbError> {
+        let task: Option<LaterFinish> = sqlx::query_as(
+            "SELECT 'task' AS kind, t.id, t.title, COALESCE(t.finished_at, t.updated_at) AS at, t.thread_id, t.channel_id,
+                    t.direct_kwant_id
+             FROM tasks t WHERE t.source_kind = 'delegation' AND t.source_id = ?1 AND t.state IN ('review', 'verified')
+               AND COALESCE((SELECT julianday(e.created_at) FROM task_events e
+                             WHERE e.task_id = t.id AND e.to_state = t.state ORDER BY e.id DESC LIMIT 1),
+                            julianday(t.updated_at)) > julianday(?2)
+             ORDER BY t.updated_at DESC LIMIT 1",
+        )
+        .bind(delegation_id)
+        .bind(after)
+        .fetch_optional(&self.pool)
+        .await?;
+        if task.is_some() {
+            return Ok(task);
+        }
+        let hand_off: Option<LaterFinish> = sqlx::query_as(
+            "SELECT 'delegation' AS kind, d.id, d.title, d.ended_at AS at, d.thread_id, NULL AS channel_id, NULL AS direct_kwant_id
+             FROM delegations d
+             WHERE d.specialist_kwant_id = ?1 AND d.status = 'completed' AND d.id != ?2
+               AND julianday(d.ended_at) > julianday(?3) AND (?4 = 1 OR d.thread_id = ?5)
+             ORDER BY julianday(d.ended_at), d.rowid LIMIT 1",
+        )
+        .bind(kwant_id)
+        .bind(delegation_id)
+        .bind(after)
+        .bind(any_run)
+        .bind(thread_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if !any_run {
+            return Ok(hand_off);
+        }
+        let run: Option<LaterFinish> = sqlx::query_as(
+            "SELECT 'routine_run' AS kind, r.id, rt.name AS title, r.ended_at AS at,
+                    CASE WHEN EXISTS (SELECT 1 FROM threads th WHERE th.id = rt.thread_id) THEN rt.thread_id END AS thread_id,
+                    rt.channel_id, CASE WHEN rt.channel_id IS NULL THEN rt.kwant_id END AS direct_kwant_id
+             FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id
+             WHERE rt.kwant_id = ?1 AND r.status = 'ok' AND julianday(r.ended_at) > julianday(?2)
+             ORDER BY julianday(r.ended_at), r.rowid LIMIT 1",
+        )
+        .bind(kwant_id)
+        .bind(after)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match (hand_off, run) {
+            (Some(a), Some(b)) => Some(if b.at < a.at { b } else { a }),
+            (a, b) => a.or(b),
+        })
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -846,6 +994,96 @@ mod tests {
         sqlx::query("DELETE FROM kwants WHERE id = 'k2'").execute(&db.pool).await.unwrap();
         assert!(failed_ids(&db).await.is_empty());
         assert_eq!(db.attention_item_owner("routine_run", "r2b").await.unwrap(), None, "only a failed run is dismissable");
+    }
+
+    /// away-thread-routine-close (22i): a failed run of a routine that posts in a thread closes
+    /// once its own bot replies in that thread; another thread or another bot's routine stays.
+    #[tokio::test]
+    async fn a_failed_thread_routine_run_closes_on_its_bots_reply_in_that_thread() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        bot(&db, "k1").await;
+        bot(&db, "k2").await;
+        let t = db.create_thread("k1", "Shop digest", "chat", None, "user").await.unwrap().id;
+        let t2 = db.create_thread("k1", "Other", "chat", None, "user").await.unwrap().id;
+        for (id, kwant, thread) in [("rt1", "k1", Some(t.as_str())), ("rt2", "k2", Some(t.as_str())), ("rt3", "k1", None)] {
+            sqlx::query("INSERT INTO routines (id, kwant_id, name, instructions, schedule, space_id, thread_id) VALUES (?, ?, ?, 'do it', '0 9 * * *', 'spc_default', ?)")
+                .bind(id)
+                .bind(kwant)
+                .bind(format!("routine {id}"))
+                .bind(thread)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        run(&db, "r1", "rt1", "error", 60).await;
+        run(&db, "r2", "rt2", "error", 60).await;
+        run(&db, "r3", "rt3", "error", 60).await;
+        assert_eq!(failed_ids(&db).await, vec!["r1", "r2", "r3"]);
+        // A reply of k1 in another thread closes nothing
+        assert!(db.close_failed_in_chat("k1", None, None, Some(&t2)).await.unwrap().is_empty());
+        // k1's reply in the routine's thread closes k1's run there, not k2's, not k1's direct-chat routine
+        let closed = db.close_failed_in_chat("k1", None, None, Some(&t)).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r1".to_string())]);
+        assert_eq!(db.attention_closed_reason("routine_run", "r1").await.unwrap().as_deref(), Some(CLOSED_LATER_REPLY));
+        assert_eq!(failed_ids(&db).await, vec!["r2", "r3"]);
+        // Closes once
+        assert!(db.close_failed_in_chat("k1", None, None, Some(&t)).await.unwrap().is_empty());
+        // k2's own reply there closes its run
+        let closed = db.close_failed_in_chat("k2", None, None, Some(&t)).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r2".to_string())]);
+        assert_eq!(failed_ids(&db).await, vec!["r3"]);
+    }
+
+    /// direct-chat-close-own-run (22i): a reply in the direct chat or a channel's main chat closes
+    /// only the failed runs of routines that post there. A routine that posts in one of its bot's
+    /// threads stays until its bot replies in that thread, or until the thread is gone (then it
+    /// posts in its channel or direct chat again, as ROUTINE_RUNS_ENDED says).
+    #[tokio::test]
+    async fn a_reply_in_the_direct_chat_leaves_a_thread_routines_failed_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        bot(&db, "k1").await;
+        let t = db.create_thread("k1", "Shop digest", "chat", None, "user").await.unwrap().id;
+        let t2 = db.create_thread("k1", "Team digest", "chat", None, "user").await.unwrap().id;
+        // Away hides a routine's runs once its channel is gone, so c1 has to exist
+        sqlx::query("INSERT INTO channels (id, name, description, lead_kwant_id, member_kwants, routing_mode, space_id) VALUES ('c1', 'ops', '', 'k1', '[\"k1\"]', 'auto', 'spc_default')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        // rt1 posts in thread t; rt2 in k1's direct chat; rt3 in thread t2 of channel c1; rt4 in c1's main chat
+        for (id, channel, thread) in
+            [("rt1", None, Some(t.as_str())), ("rt2", None, None), ("rt3", Some("c1"), Some(t2.as_str())), ("rt4", Some("c1"), None)]
+        {
+            sqlx::query("INSERT INTO routines (id, kwant_id, name, instructions, schedule, space_id, channel_id, thread_id) VALUES (?, 'k1', ?, 'do it', '0 9 * * *', 'spc_default', ?, ?)")
+                .bind(id)
+                .bind(format!("routine {id}"))
+                .bind(channel)
+                .bind(thread)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        run(&db, "r1", "rt1", "error", 60).await;
+        run(&db, "r2", "rt2", "error", 60).await;
+        run(&db, "r3", "rt3", "error", 60).await;
+        run(&db, "r4", "rt4", "error", 60).await;
+        assert_eq!(failed_ids(&db).await, vec!["r1", "r2", "r3", "r4"]);
+        // k1's reply in its direct chat closes only the direct-chat routine's run
+        let closed = db.close_failed_in_chat("k1", None, Some("k1"), None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r2".to_string())]);
+        assert_eq!(failed_ids(&db).await, vec!["r1", "r3", "r4"]);
+        // k1's reply in c1's main chat closes only the main-chat routine's run
+        let closed = db.close_failed_in_chat("k1", Some("c1"), None, None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r4".to_string())]);
+        assert_eq!(failed_ids(&db).await, vec!["r1", "r3"]);
+        // Once their threads are deleted, those routines post in the direct chat / c1 again
+        sqlx::query("DELETE FROM threads WHERE id IN (?, ?)").bind(&t).bind(&t2).execute(&db.pool).await.unwrap();
+        let closed = db.close_failed_in_chat("k1", None, Some("k1"), None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r1".to_string())]);
+        let closed = db.close_failed_in_chat("k1", Some("c1"), None, None).await.unwrap();
+        assert_eq!(closed, vec![("routine_run".to_string(), "r3".to_string())]);
+        assert!(failed_ids(&db).await.is_empty());
     }
 
     /// routine-inbox-tidy (Minor g): a routine that posts in one of its bot's threads links its

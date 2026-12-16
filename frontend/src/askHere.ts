@@ -2,13 +2,16 @@
 // one action that resolves it, and which open asks belong in the chat on screen (the "Needs you"
 // strip above the composer). Pure, so the node tests cover them without a DOM.
 import { awayTarget, type AwayItem } from './away';
+import { OUTAGE_STOPPED_HINT, stoppedByOutage } from './browserOutage';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
-import { retryTargets, type RetryTarget } from './interruptions';
+import { parseInterruption, retryTargets, type RetryTarget } from './interruptions';
 import { runAgainId } from './routineRunAgain';
+import { phaseOf, type PrepushCard } from './dev/prepush';
+import { plainError, plainLine, type PlainError } from './plainWords';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
-export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply';
+export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
 
 /** The start of a reply that ended blocked on the person (`BLOCKED_PREFIX` in src/server/waiting.rs). */
 const BLOCKED_PREFIX = /^Blocked:\s/;
@@ -19,8 +22,9 @@ const BLOCKED_PREFIX = /^Blocked:\s/;
  * again only gets the same answer: the person has to write back. A restart, a stall, an expired approval,
  * a paused chain or a browser step is not one of these and keeps its own button.
  */
-export function isBlockedOnPerson(item: { kind: string; retry?: unknown; human_step_id?: string | null; title?: string | null; summary?: string | null }): boolean {
-  if (item.kind !== 'stopped' || item.human_step_id) return false;
+export function isBlockedOnPerson(item: { kind: string; retry?: unknown; human_step_id?: string | null; title?: string | null; summary?: string | null; prepush_hold?: unknown }): boolean {
+  // A hold its pre-push card already shows is chosen on the card, not answered in the message box (errors-said-once B3).
+  if (item.kind !== 'stopped' || item.human_step_id || item.prepush_hold) return false;
   if (item.retry && typeof item.retry === 'object' && (item.retry as { type?: unknown }).type) return false;
   return BLOCKED_PREFIX.test((item.summary ?? '').trim()) || BLOCKED_PREFIX.test((item.title ?? '').trim());
 }
@@ -50,8 +54,10 @@ export const onStrip = (item: Pick<AwayItem, 'kind'>): boolean => item.kind !== 
  * browser step it waits on, or Retry (resend the person's message).
  */
 export function askAction(
-  item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null; status?: string; routine_id?: unknown; fix_in?: unknown; title?: string | null; summary?: string | null },
+  item: Pick<AwayItem, 'kind' | 'retry' | 'human_step_id'> & { action?: unknown; task_id?: string | null; status?: string; routine_id?: unknown; fix_in?: unknown; title?: string | null; summary?: string | null; prepush_hold?: unknown },
 ): AskAction | null {
+  // errors-said-once B3: the hold is decided on its pre-push card, so the one button goes there.
+  if (item.prepush_hold) return 'check';
   // 0.9.55 (#1262): a step whose fix is in Tools › MCP servers (the bot's tools for the site can't connect) opens Tools, never the browser
   if (item.kind === 'stopped' && item.human_step_id && item.fix_in === 'tools') return 'tools';
   // routine-run-again: a failed routine run that names its routine starts it again, whatever the server's `action`.
@@ -95,6 +101,7 @@ export const ACTION_LABEL: Record<AskAction, string> = {
   run_again: 'Run again',
   // The strip shows "Answer <bot>" (actionName); this is the word without a name.
   reply: 'Answer',
+  check: 'Open the check',
 };
 
 /** The pressed button's words while its request runs (only the actions that resolve the ask). */
@@ -106,7 +113,9 @@ export const RESOLVES: ReadonlySet<AskAction> = new Set(['retry', 'continue', 'a
 const failed = (item: Pick<AwayItem, 'status'>) => item.status === 'failed' || item.status === 'interrupted' || item.status === 'error';
 
 /** The strip's kind word, the same words as the sidebar tooltip (design.md §2, §4). */
-export function askKind(item: Pick<AwayItem, 'kind' | 'status'>, action: AskAction | null): string {
+export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause'>>, action: AskAction | null): string {
+  // BR-03: a run the browser outage stopped is "Stopped", never Stuck or Failed (it reaches the strip only once it's back).
+  if (stoppedByOutage(item)) return 'Stopped';
   switch (action) {
     case 'retry':
       return failed(item) ? 'Failed' : 'Stopped';
@@ -124,21 +133,25 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return 'Tools step';
     case 'reply':
       return 'Waiting for your answer';
+    case 'check':
+      return 'Push on hold';
   }
   return failed(item) ? 'Failed' : 'Stuck';
 }
 
 /** The strip's hint under the line: what the button does, so pressing it is never a guess. */
-export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskAction | null, bot: string, clearable = true): string {
+export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold'>>, action: AskAction | null, bot: string, clearable = true): string {
+  // BR-03 (design 02): the browser is back and kwant didn't resume the run; Run again can work now.
+  if (action === 'run_again' && stoppedByOutage(item)) return OUTAGE_STOPPED_HINT;
   // No button and nothing to clear it with: it clears on its own once handled (Mira's fix 4).
   if (!action && !clearable) return `Write to ${bot} in the chat. This clears once it’s handled.`;
   // design.md §2 "no action", for a hand-off: the bot is asked again where the strip shows (its thread, else its chat).
   // A failed routine run never lives in a thread, and asking the bot again doesn't re-run it (Mira, round 2).
-  if (!action && item.kind === 'routine_run' && failed(item)) return 'There’s no button for this one. Press Run now on it in Routines, or clear it once it’s handled.';
-  if (!action && isHandOff(item) && failed(item)) return `There’s no button for this one. Ask ${bot} again here, or clear it once it’s handled.`;
+  if (!action && item.kind === 'routine_run' && failed(item)) return 'There’s no button for this one. Press Run now on it in Routines, or mark it handled once it’s done.';
+  if (!action && isHandOff(item) && failed(item)) return `There’s no button for this one. Ask ${bot} again here, or mark it handled once it’s done.`;
   switch (action) {
     case 'run_again':
-      return clearable ? 'Run it again here, or clear it once it’s handled.' : 'Run again starts the routine again now.';
+      return clearable ? 'Run it again here, or mark it handled once it’s done.' : 'Run again starts the routine again now.';
     case 'retry':
       return failed(item) ? 'Retry runs it again from the start.' : `Retry sends your last message to ${bot} again.`;
     case 'continue':
@@ -155,12 +168,14 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'>, action: AskActi
       return 'Fix it in Tools, then press Done on its card in the chat.';
     case 'reply':
       return `Write it in the message box and send it. ${bot} carries on from there.`;
+    case 'check':
+      return holdHint(item.prepush_hold?.choices ?? null, bot);
   }
-  return `There’s no button for this one. Write to ${bot}, or clear it once it’s handled.`;
+  return `There’s no button for this one. Write to ${bot}, or mark it handled once it’s done.`;
 }
 
 /** Run again while the routine is still running: nothing new started, and that is not an error (Mira's design check). */
-export const RUN_AGAIN_SKIPPED = 'It’s already running, so nothing new started. Clear this once that run is done.';
+export const RUN_AGAIN_SKIPPED = 'It’s already running, so nothing new started. Mark this handled once that run is done.';
 
 /** The action button's accessible name: its words plus whose ask it is (design.md §5). */
 export function actionName(action: AskAction, bot: string): string {
@@ -183,19 +198,34 @@ export function actionName(action: AskAction, bot: string): string {
       return `Run ${bot}’s routine again`;
     case 'reply':
       return `Answer ${bot}`;
+    case 'check':
+      return `Open the check on ${bot}’s push`;
   }
 }
 
-/** A failed press, in the server's own words when it gave some (design.md §2, error lines). */
-export function failLine(what: AskAction | 'dismiss', reason: string | null, bot: string): string {
-  const why = (reason ?? '').trim().replace(/[.\s]+$/, '');
-  if (what === 'dismiss') return why ? `Couldn’t clear it: ${why}.` : 'Couldn’t clear it.';
-  const verb = what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
-  return why ? `Couldn’t ${verb}: ${why}. Try again, or write to ${bot}.` : `Couldn’t ${verb}. Try again, or write to ${bot}.`;
+/**
+ * A failed press in plain words (errors-once IR-04/IR-18): plainError() picks the headline, a server sentence written
+ * for people stays as the reason, and raw text ("database is locked", HTTP codes) goes behind Show details. The
+ * strip's own button is the one retry, so the words never name a second one.
+ */
+export function failPlain(what: AskAction | 'dismiss', err: unknown, bot: string): PlainError {
+  const verb =
+    what === 'dismiss' ? 'mark it handled' : what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
+  const p = plainError(err ?? '', { what: verb });
+  if (what === 'dismiss' || p.tone !== 'bad') return p;
+  const tail = `If it keeps failing, write to ${bot}.`;
+  return { ...p, why: p.why ? `${p.why} ${tail}` : tail };
+}
+
+/** failPlain() as one line (headline and reason), for a title or a test. */
+export function failLine(what: AskAction | 'dismiss', err: unknown, bot: string): string {
+  return plainLine(failPlain(what, err, bot));
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
-export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question'>): string {
+export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>): string {
+  // errors-said-once B3: the card says what holds the push; this only points there (no card id, no engine text).
+  if (item.prepush_hold) return holdLine(item.kwant_name, item.prepush_hold.branch);
   const t = (s?: string | null) => (s ?? '').trim();
   const title = t(item.title);
   const summary = t(item.summary);
@@ -216,7 +246,7 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
 const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
 
 /** The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d). */
-export function bandLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question'>, action: AskAction | null): string {
+export function bandLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>, action: AskAction | null): string {
   const line = askLine(item);
   if (action !== 'retry') return line;
   const cut = line.replace(RETRY_IN_CHAT, '');
@@ -416,8 +446,29 @@ export const onlyLiveApproval = (asks: Parameters<typeof askAction>[0][]): boole
  * aside through the first 80 px of a slow scroll up: bringing it back there would shrink the chat, the follow pin
  * would snap to the bottom and hide it again, and the reader could not leave the bottom (Rigel, QA round 1).
  */
-export const stripStepsAside = (s: { strip: boolean; onlyApproval: boolean; cardInView: boolean; followingCard: boolean }): boolean =>
-  s.strip && s.onlyApproval && (s.cardInView || s.followingCard);
+export const stripStepsAside = (s: {
+  strip: boolean;
+  onlyApproval: boolean;
+  cardInView: boolean;
+  followingCard: boolean;
+  /** errors-said-once B3 (Mira, fix 1): its one ask is a held push, and that card's button row is on screen, or followed. */
+  onlyHold?: boolean;
+  holdInView?: boolean;
+  followingHold?: boolean;
+}): boolean => s.strip && ((s.onlyApproval && (s.cardInView || s.followingCard)) || (!!s.onlyHold && (!!s.holdInView || !!s.followingHold)));
+
+/**
+ * #1798 (errors-said-once): the strip's one ask is a stopped turn whose notice in this chat is a gave-up notice with
+ * its own Update key and Retry. The notice says it once, where it happened, so the strip steps aside while it's loaded.
+ */
+export const stripOnlyGaveUpNotice = (
+  asks: Array<Pick<AwayItem, 'kind'> & { message_id?: string | null }>,
+  messages: ChatMessage[],
+): boolean => {
+  if (asks.length !== 1 || asks[0].kind !== 'stopped' || !asks[0].message_id) return false;
+  const notice = messages.find((m) => m.id === asks[0].message_id);
+  return !!notice && !!parseInterruption(notice)?.account;
+};
 
 
 /**
@@ -434,3 +485,95 @@ export const stripHasLiveApproval = (asks: Parameters<typeof askAction>[0][]): b
  */
 export const approvalPillShows = (s: { offscreen: boolean; waiting: number; phoneAnswerUp: boolean; stripHasApproval: boolean }): boolean =>
   s.offscreen && s.waiting > 0 && !s.phoneAnswerUp && !s.stripHasApproval;
+
+/** errors-said-once B3: the strip's one line for an ask whose pre-push card already shows the hold. */
+export const holdLine = (bot: string, branch: string): string =>
+  `${bot.trim() || 'The bot'}’s push of ${branch} is waiting on its checks.`;
+
+/** The clear button's words when the ask points at a card: "Done, clear it" read as "clear the hold" (Mira, IR-01 d). */
+export const MARK_HANDLED = 'Mark handled';
+/** errors-once IR-01/IR-19: every ask's clear button; `push` for a push its pre-push card holds. */
+export const markHandledName = (bot: string, push = true): string => `Mark handled. Hides this, doesn’t answer ${bot}${push ? ' or push' : ''}.`;
+/** The button's visible hint (its title): what pressing it does not do. */
+export const markHandledHint = (bot: string, push = false): string => `Hides this. Doesn’t answer ${bot}${push ? ' or push' : ''}.`;
+
+/**
+ * errors-once IR-18: the strip here shows a failed routine run with its one Run again, so the chat notices about the
+ * same failure don't add a second Retry, and its routine_failed toast isn't shown in this chat.
+ */
+export const stripOwnsRetry = (asks: readonly AwayItem[]): boolean => asks.some((a) => askAction(a) === 'run_again');
+
+type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'> & Partial<Pick<PrepushCard, 'fixing'>>;
+
+/**
+ * What the held card is doing, from its phase. prepush-bots-fix (Oleks, Dec 14): the card has no "try again" or "run the
+ * checks again" any more. `fixing`: the bot owns it (P3, or P7 while kwant re-runs a check); `stuck`: kwant handed it
+ * to the person (P4). The hint never asks the person to push anyway or to have the bot try again.
+ */
+export type HoldChoices = 'fixing' | 'stuck' | null;
+export const holdChoices = (c: HoldCard): HoldChoices => {
+  const p = phaseOf(c as PrepushCard);
+  if (p === 'P4') return 'stuck';
+  if (p === 'P3' || p === 'P7') return 'fixing';
+  return null;
+};
+
+/** The strip's hint for a held push: says what is happening, never names a button the person has to press. */
+export const holdHint = (choices: HoldChoices, bot: string): string =>
+  choices === 'fixing'
+    ? `${bot.trim() || 'The bot'} is fixing it, and the checks run again by themselves. Nothing to do here.`
+    : choices === 'stuck'
+      ? 'The bots couldn’t clear it. Its check card says what is stuck.'
+      : 'See it on its check card.';
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The branch as a whole name in the text (Rigel F1): "main" is not in "remains", and "feat/x" is not in "feat/x-2".
+ * A trailing full stop still ends it. A branch only counts when the text is about a push at all.
+ */
+export const namesBranch = (text: string, branch: string): boolean =>
+  branch.length >= 3 &&
+  /\bpush/i.test(text) &&
+  new RegExp(`(?<![\\w./-])${escapeRe(branch)}(?![\\w/-]|\\.[\\w-])`).test(text);
+
+/**
+ * errors-said-once B3 (review-runs-elsewhere brief, Oleks Dec 7): the pre-push card an ask is about, when that card is
+ * holding the push (blocked or failed) and so already says it. The bot's own "Blocked: the push of <branch> is held by
+ * pre-push card pp_…" is then a second copy. It matches the bot's card that the ask names by id or branch; an ask that
+ * only says "pre-push" matches when the bot has exactly one held card. Newest first.
+ */
+export function prepushHoldFor(item: Pick<AwayItem, 'kind' | 'kwant_id' | 'title' | 'summary'>, cards: readonly HoldCard[]): { card: string; branch: string; choices: HoldChoices } | null {
+  if (item.kind !== 'stopped' && item.kind !== 'question') return null;
+  const held = cards
+    .filter((c) => c.kwant_id === item.kwant_id && (c.status === 'blocked' || c.status === 'failed'))
+    .slice()
+    .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
+  if (!held.length) return null;
+  const text = `${item.title ?? ''}\n${item.summary ?? ''}`;
+  const named = held.find((c) => text.includes(c.id) || namesBranch(text, c.branch));
+  const card = named ?? (held.length === 1 && /\bpre-?push\b/i.test(text) ? held[0] : null);
+  return card ? { card: card.id, branch: card.branch, choices: holdChoices(card) } : null;
+}
+
+/** The one ask on the strip is a held push: its card's buttons can stand in for the strip (fix 1). */
+export const onlyHeldPush = (asks: Pick<AwayItem, 'prepush_hold'>[]): string | null => (asks.length === 1 ? asks[0].prepush_hold?.card ?? null : null);
+
+/**
+ * The asks with their held pre-push card marked; the same objects when none is about one.
+ * prepush-bots-fix: an ask about a card the server says the bot still owns (`fixing: true`) is dropped. The bot is
+ * fixing it and kwant resumes it by itself, so it is not the person's to handle: no strip row, no Needs you.
+ */
+export const markHolds = (asks: AwayItem[], cards: readonly HoldCard[]): AwayItem[] => {
+  let dropped = false;
+  const out: AwayItem[] = [];
+  for (const a of asks) {
+    const hold = prepushHoldFor(a, cards);
+    if (hold && cards.find((c) => c.id === hold.card)?.fixing === true) {
+      dropped = true;
+      continue;
+    }
+    out.push(hold ? { ...a, prepush_hold: hold } : a);
+  }
+  return dropped || out.some((a, i) => a !== asks[i]) ? out : asks;
+};

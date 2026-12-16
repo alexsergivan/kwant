@@ -192,7 +192,7 @@ async fn inbox_joins_away_and_review_tasks_with_fallbacks() {
     let v = get(&app, "/api/inbox").await;
     assert_eq!(v["items"], json!([]));
     assert_eq!(v["batch"], Value::Null);
-    assert_eq!(v["counts"], json!({"waiting_on_you": 0, "failed_or_stuck": 0, "to_review": 0, "finished": 0, "badge": 0}));
+    assert_eq!(v["counts"], json!({"waiting_on_you": 0, "failed_or_stuck": 0, "to_review": 0, "to_review_older": 0, "finished": 0, "needs_you": 0, "badge": 0}));
     assert_eq!(v["last_seen"], Value::Null);
 
     // Today's away items: a question, a finished and a failed delegation
@@ -319,16 +319,18 @@ async fn inbox_joins_away_and_review_tasks_with_fallbacks() {
             assert_eq!(&i, a);
         }
     }
-    // Badge: today's unseen.total plus the three open review items
+    // needs-you-one-count decision A (0.12.6), changed on purpose (badge was 6: today's
+    // unseen.total 3 plus the three open review items). Needs you, and the badge, is the rows
+    // the Needs you list shows: the 2 Waiting on you rows (the question, the 3rd send-back), the
+    // failed hand-off (401: R4 doesn't clear it) and the 2 review rows listed
     assert_eq!(away["unseen"]["total"], 3);
-    assert_eq!(v["counts"], json!({"waiting_on_you": 2, "failed_or_stuck": 1, "to_review": 2, "finished": 1, "badge": 6}));
+    assert_eq!(v["counts"], json!({"waiting_on_you": 2, "failed_or_stuck": 1, "to_review": 2, "to_review_older": 0, "finished": 1, "needs_you": 5, "badge": 5}));
     assert_eq!(v["batch"], Value::Null);
 
     // GET /api/away is byte for byte what it was before review tasks and the inbox existed
     assert_eq!(away_bytes(&app).await, away_before);
 
-    // Marking seen only clears unread (0.9.5 B): finished and failed stay for 7 days, and the
-    // badge counts unread ones
+    // Marking seen only clears unread (0.9.5 B): finished and failed stay for 7 days
     let (s, _) = raw(&app, "POST", "/api/away/seen").await;
     assert_eq!(s, StatusCode::OK);
     let v = get(&app, "/api/inbox").await;
@@ -338,7 +340,8 @@ async fn inbox_joins_away_and_review_tasks_with_fallbacks() {
     }
     assert_eq!(find(&v, &done)["unread"], false, "{v}");
     assert_eq!(find(&v, &failed)["unread"], false, "{v}");
-    assert_eq!(v["counts"]["badge"], 4, "1 question + 3 review items: {v}");
+    // Changed on purpose (was 4: 1 question + 3 review items): seen doesn't change Needs you
+    assert_eq!((v["counts"]["needs_you"].clone(), v["counts"]["badge"].clone()), (json!(5), json!(5)), "{v}");
 
     // since must parse
     let (s, body) = raw(&app, "GET", "/api/inbox?since=yesterday").await;
@@ -518,6 +521,48 @@ async fn review_items_read_the_verifiers_verdict_of_this_round() {
     let a = find(&v, &again);
     assert_eq!((a["verdict"]["result"].as_str(), a["verdict"]["id"].clone(), a["one_tap"].clone()), (Some("none"), Value::Null, json!(false)), "an earlier round's pass: {a}");
     assert_eq!(a["risk"]["level"], Value::Null);
+}
+
+/// approve-clears-itself: while kwant re-checks a task by itself (its pending verifier hold is a
+/// re-check's), the item keeps the old verdict on screen but says `rechecking: true`, with no one
+/// tap and no batching. A first check, or a pass with no hold, has no `rechecking` field.
+#[tokio::test]
+async fn a_task_kwant_rechecks_by_itself_says_so_and_offers_no_one_tap() {
+    let (app, state, _tmp) = setup().await;
+    let space = SpaceId::default_space();
+    let kwants = state.db.list_kwants(&space).await.unwrap();
+    let (lead, spec) = (kwants[0].clone(), kwants[1].clone());
+    let chan = state
+        .db
+        .create_channel(&space, &NewChannel {
+            name: "ops".into(),
+            description: None,
+            lead_kwant_id: lead.id.clone(),
+            member_kwants: vec![lead.id.clone(), spec.id.clone()],
+            routing_mode: "auto".into(),
+        })
+        .await
+        .unwrap();
+
+    let re = review_task(&state, &spec.id, "Rechecked", "- Works", &chan.id, 0).await;
+    let old = verdict(&state, &re, "pass", "high", "low", None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    hold(&state, &re, "verifier", json!({"verifier": true, "recheck": "approve", "note": "kwant is checking it again"})).await;
+    let plain = review_task(&state, &spec.id, "Plain pass", "- Works", &chan.id, 0).await;
+    verdict(&state, &plain, "pass", "high", "low", None).await;
+    let first = review_task(&state, &spec.id, "First check", "- Works", &chan.id, 0).await;
+    hold(&state, &first, "verifier", json!({"verifier": true})).await;
+
+    let v = get(&app, "/api/inbox").await;
+    let r = find(&v, &re);
+    assert_eq!((r["rechecking"].clone(), r["being_checked"].clone(), r["group"].as_str()), (json!(true), json!(true), Some("to_review")), "{r}");
+    assert_eq!((r["one_tap"].clone(), r["batchable"].clone()), (json!(false), json!(false)), "{r}");
+    assert_eq!(r["verdict"]["id"].as_str(), Some(old.as_str()), "the old verdict stays on screen: {r}");
+    let p = find(&v, &plain);
+    assert_eq!((p.get("rechecking"), p["one_tap"].clone()), (None, json!(true)), "{p}");
+    let f = find(&v, &first);
+    assert_eq!((f.get("rechecking"), f["being_checked"].clone()), (None, json!(true)), "{f}");
+    assert_eq!(v["batch"], Value::Null, "{}", v["batch"]);
 }
 
 /// M3: "What done looks like" reads the task's contract and this round's verdict. Pixel's shot had

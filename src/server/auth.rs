@@ -66,12 +66,15 @@ impl ApiToken {
             "never" | "0" | "false" => Require::Never,
             _ => Require::Auto,
         };
-        let extra_origins = std::env::var("KWNT_ALLOWED_ORIGINS")
-            .unwrap_or_default()
-            .split(',')
-            .map(|o| o.trim().trim_end_matches('/').to_string())
-            .filter(|o| !o.is_empty())
-            .collect();
+        // With --domain (cb6) kwant's own https://<domain> comes first: allowed without
+        // KWNT_ALLOWED_ORIGINS, and the address sign-in links use
+        let mut extra_origins: Vec<String> = crate::https::public_origin(config.domain.as_deref()).into_iter().collect();
+        for o in std::env::var("KWNT_ALLOWED_ORIGINS").unwrap_or_default().split(',') {
+            let o = o.trim().trim_end_matches('/').to_string();
+            if !o.is_empty() && !extra_origins.contains(&o) {
+                extra_origins.push(o);
+            }
+        }
         let token = env_token().unwrap_or_else(|| load_or_create(&config.data_dir));
         let raw_hint = std::env::var("KWNT_SIGNIN_HINT").ok();
         let signin_hint = signin_hint_from(raw_hint.as_deref(), &token);
@@ -334,7 +337,7 @@ pub(crate) fn write_private(path: &Path, contents: &str) -> std::io::Result<()> 
     Ok(())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -350,11 +353,12 @@ fn is_loopback_host(host: &str) -> bool {
         || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Paths that never need the token: health, the login endpoints themselves, the OAuth redirect
+/// Paths that never need the token: health and readiness (kwant Cloud O2), the login endpoints themselves, the OAuth redirect
 /// (the provider's page sends the browser there), the OAuth client document and the MCP endpoints, which carry their own
 /// per-turn tokens.
 fn exempt(path: &str) -> bool {
     path == "/api/health"
+        || path == "/api/ready"
         || path.starts_with("/api/auth/")
         || path == "/api/mcp/oauth/callback"
         // The client ID metadata document authorization servers fetch (public by design)
@@ -364,6 +368,8 @@ fn exempt(path: &str) -> bool {
         || path == "/api/mcp/self"
         // Connected coding agents: the handler checks its own `kag_` bearer on every call
         || path == super::agents_connect::ENDPOINT
+        // cb2a: another app starting a routine; the handler checks the routine's own secret
+        || path.starts_with(super::routine_hooks::PATH_PREFIX)
 }
 
 /// Routes only the person may call: saved passwords and the password vault (Bitwarden), changing app-wide settings, what bots wait on the person for, answering an approval card, Loose ends, Connections and Parallel Universe, the
@@ -380,9 +386,24 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // P5 tool notes: bots file them with `note_tool`; only the person reads, edits, fixes or
         // deletes them, and their text is what every bot with the tool sees
         ["", "api", "tool-notes", ..] => true,
+        // cb5a: the watchdog's findings and mutes are the person's to read and change
+        ["", "api", "watchdog", ..] => true,
+        // kwant Life S4: a source's link or mailbox password is a secret, and Tell confirms facts
+        // in the person's name
+        ["", "api", "life", "sources", ..] => true,
+        ["", "api", "life", "tell"] => true,
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,
+        // kwant Life (S7): Undo, Undo all and the calendar file act on what the person said yes
+        // to; a bot never undoes or downloads them
+        ["", "api", "life", ..] => true,
+        // cb2a: a routine's webhook secret starts it from outside; only the person turns it on,
+        // rotates it (the one time it is shown) or turns it off
+        ["", "api", "routines", _, "webhook"] => true,
+        // routine-draft-from-sentence: a draft spends a bot's engine on the person's sentence; only the
+        // person asks for one (a bot makes its own routines with its routine tools)
+        ["", "api", "routines", "draft"] => true,
         // pa12 L8: saved kits and kit files are the person's own; a bot never saves, imports,
         // exports or deletes one, nor makes a pocket from one
         ["", "api", "pocket-kits", ..] => true,
@@ -393,6 +414,11 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // skip the payment floor, which reads the element under a label (bots use /act)
         ["", "api", "sandbox", _, "interact"] => true,
         ["", "api", "passwords", ..] => true,
+        // Away P1a: only the person moves a space in, out or back, or deletes a half copy; the
+        // archive, finish and back routes are this computer only on top of that
+        ["", "api", "spaces", "move", ..] | ["", "api", "spaces", _, "move", ..] => true,
+        // Away P1b: the servers this Mac signed in to hold the person's sessions there
+        ["", "api", "move", "servers", ..] => true,
         // Connected coding agents (0.7.4): only the person creates, lists and revokes their tokens
         ["", "api", "agent-connections", ..] => true,
         // Loose ends read the person's mail: bots never see or change them
@@ -465,6 +491,10 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Dev mode (0.7): the watched repo, its cards, Fix it and Dismiss, release notes and the
         // backup command are the person's; bots never read the desk either (D3)
         ["", "api", "spaces", _, "dev_mode" | "dev", ..] => true,
+        // kwant Life (spec autonomy/kwant-life/spec.md §5, §9): the switch, its settings, Today, its
+        // actions and forgetting the data are the person's. A bot never turns Life on, reads what
+        // it noticed or says yes for the person
+        ["", "api", "spaces", _, "life", ..] => true,
         // A space's documents are what its bots quote as fact (10c): only the person adds or
         // removes them, so a bot can't write the words it then cites; the list, cite and page
         // reads stay open
@@ -490,12 +520,19 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // df3b: only the person approves a step or asks for changes at a gate
         ["", "api", "teams", _, "changes", _, "gate"] => true,
         ["", "api", "channels", _] => *method == Method::PATCH,
+        // new-look-layers-counts: only the person reads a channel; a bot never clears their unread count
+        ["", "api", "channels", _, "read"] => true,
+        // archived-channel-quiet: restoring turns its routines back on
+        ["", "api", "channels", _, "restore"] => true,
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
         ["", "api", "kwants", _, "always-allowed"] => true,
         // A bot's lessons (its failures and the person's send-backs): the person reads them; bots
         // never read their own record, any method
         ["", "api", "kwants", _, "lessons", ..] => true,
+        // cb1: a bot's tidy runs (each holds a copy of its notes), tidy now and Undo are the
+        // person's; a bot never tidies or un-tidies itself through the API
+        ["", "api", "kwants", _, "memory-tidy", ..] => true,
         // A note written here is saved as the person's ("written by the person"), for any bot:
         // bots keep their own notes with the memory tools
         ["", "api", "kwants", _, "memories", ..] => *method != Method::GET && *method != Method::HEAD,
@@ -945,6 +982,31 @@ mod tests {
         h
     }
 
+    /// cb6 F1: a sign-in on 443 (`kwnt serve --domain`) sets a `Secure` cookie, so the browser
+    /// never sends it to port 80 in clear, even when the request claims http.
+    #[test]
+    fn a_sign_in_over_kwants_own_https_gets_a_secure_cookie() {
+        let cookie_for = |req: &axum::http::Request<()>| {
+            let resp = with_session_cookie(StatusCode::NO_CONTENT.into_response(), "s3cret", req.headers());
+            resp.headers()[header::SET_COOKIE].to_str().unwrap().to_string()
+        };
+        let request = || {
+            axum::http::Request::post("/api/auth/session")
+                .header("host", "kwant.example.com")
+                .header("x-forwarded-proto", "http")
+                .body(())
+                .unwrap()
+        };
+        let peer: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+        let tls = crate::https::from_tls(request(), peer);
+        let cookie = cookie_for(&tls);
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+        assert!(!is_local(tls.headers(), Some(peer.ip())), "a peer on 443 is not this machine");
+        // The plain listener (no TLS, no proxy) keeps its cookie as it was
+        assert!(!cookie_for(&request()).contains("Secure"));
+    }
+
     #[test]
     fn local_needs_loopback_peer_and_host_and_no_proxy() {
         let lo: Option<IpAddr> = Some("127.0.0.1".parse().unwrap());
@@ -1037,6 +1099,39 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
+        assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
+        assert!(person_only(&get, "/api/life/moments/lmom_a/event.ics"));
+        assert!(person_only(&post, "/api/spaces/move/import"));
+        assert!(person_only(&Method::GET, "/api/spaces/move/key"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/archive"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/finish"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/back"));
+        assert!(person_only(&del, "/api/spaces/spc_a/move"));
+        assert!(person_only(&get, "/api/move/servers"));
+        assert!(person_only(&post, "/api/move/servers"));
+        assert!(person_only(&del, "/api/move/servers/srv_a"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/preview"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/start"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/now"));
+        assert!(person_only(&post, "/api/spaces/spc_a/move/stop"));
+        assert!(person_only(&get, "/api/spaces/spc_a/move/status"));
+        assert!(!person_only(&get, "/api/spaces/spc_a"));
+        // kwant Life (S2): the switch, its settings, forgetting and Today are the person's
+        assert!(person_only(&get, "/api/spaces/spc_a/life"));
+        assert!(person_only(&put, "/api/spaces/spc_a/life"));
+        assert!(person_only(&del, "/api/spaces/spc_a/life/data"));
+        assert!(person_only(&get, "/api/life/today"));
+        // cb2a: only the person turns a routine's webhook on, rotates or turns it off
+        assert!(person_only(&post, "/api/routines/r1/webhook"));
+        assert!(person_only(&del, "/api/routines/r1/webhook"));
+        assert!(!person_only(&post, "/api/routines/r1/run"));
+        assert!(person_only(&post, "/api/routines/draft"));
+        assert!(!person_only(&post, "/api/routines"));
+        assert!(!person_only(&post, "/api/hooks/routines/r1"));
+        assert!(person_only(&get, "/api/watchdog/findings"));
+        assert!(person_only(&post, "/api/watchdog/findings/1/dismiss"));
+        assert!(person_only(&post, "/api/watchdog/mute"));
         // Pocket apps (pa1): bots never list, make, end or delete pockets
         assert!(person_only(&get, "/api/pockets"));
         assert!(person_only(&post, "/api/pockets"));
@@ -1088,9 +1183,12 @@ mod tests {
         assert!(person_only(&post, "/api/engines/claude/login/login_1/code"));
         assert!(person_only(&post, "/api/engines/claude/logout"));
         assert!(!person_only(&get, "/api/engines"));
+        assert!(!person_only(&get, "/api/models/catalog"), "read-only, like /api/engines");
         assert!(!person_only(&post, "/api/engines/recheck"));
         assert!(person_only(&post, "/api/sandbox/t1/passwords/c1/reveal"));
         assert!(person_only(&del, "/api/sandbox/t1/passwords/c1"));
+        // cb7: importing a browser's password export
+        assert!(person_only(&post, "/api/sandbox/t1/passwords/import"));
         assert!(person_only(&post, "/api/sandbox/t1/interact"));
         assert!(!person_only(&post, "/api/sandbox/t1/act"));
         assert!(person_only(&get, "/api/passwords/store"));
@@ -1137,6 +1235,10 @@ mod tests {
             // project-map-server: the map and its Draw button
             (&get, "/api/spaces/s1/dev/map?repo=r1"),
             (&post, "/api/spaces/s1/dev/map/draw?repo=r1"),
+            // project-map-linked: Add to this project and Remove
+            (&post, "/api/spaces/s1/dev/map/linked?repo=r1"),
+            (&Method::DELETE, "/api/spaces/s1/dev/map/linked/engine-core?repo=r1"),
+            (&post, "/api/spaces/s1/dev/map/updates/mu_1/undo?repo=r1"),
             (&get, "/api/dev/cards/dvc_1"),
             (&post, "/api/dev/cards/dvc_1/findings/f1"),
             (&post, "/api/dev/cards/dvc_1/post"),
@@ -1162,6 +1264,14 @@ mod tests {
         assert!(person_only(&get, "/api/agent-connections/agc_1/activity"));
         assert!(!person_only(&post, "/api/mcp/agents"));
         assert!(exempt("/api/mcp/agents"));
+        // cb2a: a routine's webhook carries its own secret; the rest of routines still needs the token
+        assert!(exempt("/api/hooks/routines/r1"));
+        assert!(!exempt("/api/routines/r1/webhook"));
+        assert!(!exempt("/api/routines/r1/run"));
+        assert!(!exempt("/api/hooks"));
+        // kwant Cloud O2: readiness is public like health, and nothing under it
+        assert!(exempt("/api/ready"));
+        assert!(!exempt("/api/ready/x"));
         assert!(person_only(&post, "/api/messages/m1/decisions/0/change"));
         assert!(person_only(&put, "/api/messages/m1/reaction"));
         assert!(person_only(&post, "/api/messages/m1/reaction"));
@@ -1185,6 +1295,10 @@ mod tests {
         assert!(person_only(&Method::HEAD, "/api/kwants/k1/lessons"));
         assert!(person_only(&post, "/api/kwants/k1/lessons"));
         assert!(person_only(&del, "/api/kwants/k1/lessons/x"));
+        assert!(person_only(&get, "/api/kwants/k1/memory-tidy"));
+        assert!(person_only(&Method::HEAD, "/api/kwants/k1/memory-tidy"));
+        assert!(person_only(&post, "/api/kwants/k1/memory-tidy/run"));
+        assert!(person_only(&post, "/api/kwants/k1/memory-tidy/mt_1/undo"));
         assert!(!person_only(&get, "/api/kwants/k1/memories"));
         assert!(person_only(&post, "/api/skills/foundry/k1~release/draft"));
         assert!(person_only(&get, "/api/skills/s1/foundry"));
@@ -1302,6 +1416,9 @@ mod tests {
         assert!(person_only(&put, "/api/teams/t1"));
         assert!(person_only(&patch, "/api/channels/c1"));
         assert!(!person_only(&get, "/api/channels/c1"));
+        assert!(person_only(&post, "/api/channels/c1/read"));
+        assert!(person_only(&post, "/api/channels/c1/restore"));
+        assert!(!person_only(&get, "/api/channels/c1/messages"));
         assert!(person_only(&post, "/api/kwants/k1/memories"));
         assert!(person_only(&patch, "/api/kwants/k1/memories/m1"));
         assert!(person_only(&del, "/api/kwants/k1/memories/m1"));

@@ -681,3 +681,13 @@ export function limitError(key: TurnLimitKey, raw: string): string | null {
   if (n < min || n > max) return `Use ${min}–${max}.`;
   return null;
 }
+
+/**
+ * team-needs-you-lands: the team whose browser a thread's turns use. The server runs a thread with a `team_id`
+ * (a lead's hand-off to a member) in that team's sandbox, so its browser steps and pages are the team's, not the
+ * bot's own. Null for a plain thread, or when the team is gone (the server then falls back to the bot's browser).
+ */
+export function sandboxTeamOfThread<T extends { id: string }>(teams: readonly T[], thread: Pick<Thread, 'team_id'> | null | undefined): T | null {
+  const id = thread?.team_id;
+  return (id && teams.find((t) => t.id === id)) || null;
+}

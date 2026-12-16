@@ -1,11 +1,11 @@
-import React, { useId } from 'react';
+import React, { useId, useSyncExternalStore } from 'react';
 import { AlertTriangle, ChevronRight, Loader2 } from 'lucide-react';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { Profile, readyCustomAccounts } from '../profiles';
+import { catalogRowsOf, customModels, followsNewVersions, plainModelName, rowFor, subscribeCatalogRows, type PickerRow } from '../modelPick';
 import {
   CustomSource,
   EngineInfo,
-  EngineModel,
   FAMILIES,
   Family,
   FamilyOption,
@@ -32,14 +32,19 @@ interface ModelPickerProps {
   /** The bot's pinned account, and how to change it, so a Custom API model picks its account too. */
   profileId?: string | null;
   onPickAccount?: (profileId: string | null) => void;
+  /** The space whose catalog names the models, as the Model chip does (settings-model-name-match). */
+  spaceId?: string | null;
 }
 
-/** A ready Custom API account's models, with its own model first when its server doesn't list it. */
-const customModels = (p: Profile): EngineModel[] => {
-  const listed: EngineModel[] = (p.custom?.models ?? []).map((m) => ({ id: m.id, label: m.label, tier: m.tier, default: m.default }));
-  const own = p.custom?.model;
-  return own && !listed.some((m) => m.id === own) ? [{ id: own, label: own, default: true }, ...listed] : listed;
-};
+/**
+ * A model's option: the chip's words for it, then what kind of choice it is in one bracket:
+ * "Claude Opus 5.5 (latest, default)", "Grok · grok-4.7-build-fast (default)".
+ */
+export function modelOptionText(family: Family, m: { id: string; label: string; default: boolean }, catalog: PickerRow[] | null): string {
+  const name = plainModelName(family, rowFor(catalog ?? [], encodePick(family, m.id))?.name ?? m.label);
+  const notes = [followsNewVersions(m) ? 'latest' : '', m.default ? 'default' : ''].filter(Boolean);
+  return notes.length ? `${name} (${notes.join(', ')})` : name;
+}
 
 /** A Custom API option's value: the account and the model, so the same model on two servers stays apart. */
 const SEP = '\n';
@@ -48,8 +53,10 @@ const SELECT =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors disabled:opacity-50';
 
 /** One Engine → Model choice used wherever a kwant's model is set. Only engines that can run are offered. */
-export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount }) => {
+export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount, spaceId }) => {
   const id = useId();
+  const rowsNow = () => catalogRowsOf(spaceId);
+  const catalog = useSyncExternalStore(subscribeCatalogRows, rowsNow, rowsNow);
   const pick = parsePick(value);
   const customAccounts = readyCustomAccounts(profiles);
   const custom: CustomSource[] = customAccounts.map((p) => ({ name: p.name, models: customModels(p) }));
@@ -149,7 +156,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
               <optgroup key={g.label} label={g.label}>
                 {g.models.map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.default ? `${m.label} (default)` : m.label}
+                    {family && family !== 'auto' ? modelOptionText(family, m, catalog) : m.label}
                   </option>
                 ))}
               </optgroup>

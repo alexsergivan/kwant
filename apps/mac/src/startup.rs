@@ -152,9 +152,84 @@ pub fn http_get(port: u16, path: &str, timeout: Duration) -> Option<(u16, String
     Some((status, body.to_string()))
 }
 
+/// Whether WebKit can play sound and video here, decided before a page tries.
+///
+/// In an AppImage, WebKitGTK uses the GStreamer the AppImage carries, and the AppImage's AppRun
+/// points GStreamer only at `$APPDIR/usr/lib/gstreamer-1.0` (the host's plugins are a newer
+/// GStreamer and wouldn't load anyway). With no audio sink there, the first `<audio>`, `<video>` or
+/// microphone use ends WebKitWebProcess: MediaPlayerPrivateGStreamer's audio sink comes back NULL
+/// ("g_signal_connect_data: assertion 'G_TYPE_CHECK_INSTANCE (instance)' failed") and a
+/// RELEASE_ASSERT aborts (SIGABRT), so the window goes blank. Outside an AppImage (`appdir` is
+/// `None`) the system's GStreamer and its plugins are used, and this says yes.
+///
+/// A sink is autodetect's `autoaudiosink` plus one real output (PulseAudio, which PipeWire also
+/// serves, PipeWire or ALSA). An AppImage built on Fedora can carry them and still play nothing:
+/// there `/usr/lib` holds the 32-bit plugins, and GStreamer's helpers aren't where the bundler
+/// looks, so with no `gst-plugin-scanner` (AppRun names it) no plugin loads.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn appimage_can_play_media(appdir: Option<&Path>) -> bool {
+    let Some(appdir) = appdir else { return true };
+    let plugins = appdir.join("usr/lib/gstreamer-1.0");
+    // A 64-bit ELF: byte 4 of its header is 2
+    let has = |name: &str| std::fs::read(plugins.join(name)).is_ok_and(|b| b.starts_with(b"\x7fELF") && b.get(4) == Some(&2));
+    appdir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner").is_file()
+        && has("libgstautodetect.so")
+        && ["libgstpulseaudio.so", "libgstpipewire.so", "libgstalsa.so"].iter().any(|p| has(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ELF64: &[u8] = b"\x7fELF\x02\x01\x01";
+
+        fn appdir_with(name: &str, plugins: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kwant-media-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let gst = dir.join("usr/lib/gstreamer-1.0");
+        std::fs::create_dir_all(&gst).unwrap();
+        for p in plugins {
+            std::fs::write(gst.join(p), ELF64).unwrap();
+        }
+        let helpers = dir.join("usr/lib/gstreamer1.0/gstreamer-1.0");
+        std::fs::create_dir_all(&helpers).unwrap();
+        std::fs::write(helpers.join("gst-plugin-scanner"), b"").unwrap();
+        dir
+    }
+
+    #[test]
+    fn outside_an_appimage_media_is_left_to_the_system() {
+        assert!(appimage_can_play_media(None));
+    }
+
+    #[test]
+    fn an_appimage_without_gstreamer_plugins_cannot_play_media() {
+        let dir = appdir_with("none", &[]);
+        assert!(!appimage_can_play_media(Some(&dir)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autoaudiosink_without_an_output_is_not_enough() {
+        let dir = appdir_with("auto-only", &["libgstautodetect.so"]);
+        assert!(!appimage_can_play_media(Some(&dir)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_appimage_with_autoaudiosink_and_pulseaudio_plays_media() {
+        let dir = appdir_with("pulse", &["libgstautodetect.so", "libgstpulseaudio.so"]);
+        assert!(appimage_can_play_media(Some(&dir)));
+        // Built on Fedora: 32-bit plugins from /usr/lib, or no plugin scanner
+        let gst = dir.join("usr/lib/gstreamer-1.0");
+        std::fs::write(gst.join("libgstpulseaudio.so"), b"\x7fELF\x01\x01\x01").unwrap();
+        assert!(!appimage_can_play_media(Some(&dir)));
+        std::fs::write(gst.join("libgstpulseaudio.so"), ELF64).unwrap();
+        std::fs::remove_file(dir.join("usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner")).unwrap();
+        assert!(!appimage_can_play_media(Some(&dir)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use std::path::PathBuf;
     use std::sync::Mutex;
 

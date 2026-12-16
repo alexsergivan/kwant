@@ -25,6 +25,8 @@ function pwaServiceWorker(): Plugin {
       const shell = new Set<string>();
       for (const [name, chunk] of Object.entries(bundle)) {
         if (name.endsWith('.map')) continue;
+        // cb4: diagrams and math are fetched the first time a reply has them, never pre-stored on every device
+        if (name.startsWith(RICH_DIR)) continue;
         shell.add(`/${name}`);
         hash.update(name).update(chunk.type === 'chunk' ? chunk.code : chunk.source);
       }
@@ -44,6 +46,44 @@ function pwaServiceWorker(): Plugin {
     },
   };
 }
+
+/** cb4 diagrams-and-math-in-chat: mermaid, KaTeX and their fonts, built into assets/rich/ (see richChunks). */
+export const RICH_DIR = 'assets/rich/';
+// The lazy roots: every dynamic import in src/richReply.ts (src/richMath.ts and mermaid).
+const RICH_FROM = '/src/richReply.ts';
+const richOnly = new Set<string>();
+
+/**
+ * Finds the modules only diagrams and math use: everything the app reaches from its entry without going through
+ * src/richReply.ts's dynamic imports is the app's; the rest is rich. Their chunks go to assets/rich/, so the service
+ * worker leaves them out and ui_budget.mjs counts them on their own line (appRichGz) instead of in appAllGz.
+ */
+function richChunks(): Plugin {
+  return {
+    name: 'kwnt-rich-chunks',
+    apply: 'build',
+    buildEnd() {
+      richOnly.clear();
+      const ids = [...this.getModuleIds()];
+      const seen = new Set<string>();
+      const stack = ids.filter((id) => this.getModuleInfo(id)?.isEntry);
+      while (stack.length) {
+        const id = stack.pop() as string;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const info = this.getModuleInfo(id);
+        if (!info) continue;
+        stack.push(...info.importedIds);
+        if (!id.endsWith(RICH_FROM)) stack.push(...info.dynamicallyImportedIds);
+      }
+      for (const id of ids) if (!seen.has(id)) richOnly.add(id);
+    },
+  };
+}
+const isRichChunk = (moduleIds: readonly string[]) => moduleIds.length > 0 && moduleIds.every((id) => richOnly.has(id));
+// KaTeX's fonts, and the CSS of src/richMath.ts's chunk (KaTeX's stylesheet).
+const isRichAsset = (a: { names?: readonly string[]; originalFileNames?: readonly string[] }) =>
+  !!a.originalFileNames?.some((f) => f.includes('node_modules/katex/')) || !!a.names?.some((n) => n.startsWith('richMath'));
 
 const WHATS_NEW = 'virtual:kwant-whatsnew';
 
@@ -72,7 +112,7 @@ function whatsNewContent(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), whatsNewContent(), pwaServiceWorker()],
+  plugins: [react(), whatsNewContent(), richChunks(), pwaServiceWorker()],
   server: {
     port: 5199,
     proxy: {
@@ -86,5 +126,11 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        chunkFileNames: (c) => (isRichChunk(c.moduleIds) ? `${RICH_DIR}[name]-[hash].js` : 'assets/[name]-[hash].js'),
+        assetFileNames: (a) => (isRichAsset(a) ? `${RICH_DIR}[name]-[hash][extname]` : 'assets/[name]-[hash][extname]'),
+      },
+    },
   },
 });

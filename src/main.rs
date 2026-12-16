@@ -11,14 +11,14 @@ pub struct Cli {
     #[arg(short, long, help = "Path to config file")]
     pub config: Option<PathBuf>,
 
-    /// Path to the Kwants data directory. Available on every subcommand.
+    /// Path to the kwant data directory. Available on every subcommand.
     #[arg(long, global = true)]
     pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Start the Kwants HTTP/SSE server and embedded web UI
+    /// Start the kwant HTTP/SSE server and embedded web UI
     Serve {
         #[arg(long, help = "Server host interface to bind")]
         host: Option<String>,
@@ -31,6 +31,11 @@ pub enum Commands {
 
         #[arg(long, help = "Do not install or start a local Laya router")]
         no_laya: bool,
+
+        /// Serve HTTPS for this domain on ports 443 and 80, with a Let's Encrypt certificate kwant
+        /// gets and renews by itself (env: KWNT_DOMAIN). Point the domain's DNS at this server first
+        #[arg(long)]
+        domain: Option<String>,
     },
 
     /// Print the resolved config and whether local data files exist
@@ -40,9 +45,9 @@ pub enum Commands {
     /// the command that fixes each missing part on this platform. Exits 1 if a required part is missing
     Doctor,
 
-    /// Install what kwant needs on this Mac or Linux machine: Laya, a browser and an AI CLI
-    /// (Claude Code unless you pick with --clis). Asks before each part; never runs sudo (it
-    /// prints those commands for you). Safe to run again
+    /// Install what kwant needs on this Mac, Linux or Windows computer: Laya, a browser and an AI
+    /// CLI (Claude Code unless you pick with --clis; the Grok CLI isn't on Windows yet). Asks before
+    /// each part; never runs sudo (it prints those commands for you). Safe to run again
     Setup {
         /// Install without asking
         #[arg(long, short = 'y')]
@@ -61,7 +66,7 @@ pub enum Commands {
         dry_run: bool,
     },
 
-    /// List kwants stored in the local database
+    /// List bots stored in the local database
     Agents,
 
     /// List teams stored in the local database
@@ -109,6 +114,26 @@ pub enum Commands {
         /// Only the link and its QR code, indented (install.sh prints its own sentences around them)
         #[arg(long, hide = true)]
         bare: bool,
+    },
+
+    /// Write everything kwant keeps (the database, chats, bots' files, settings) into one tar file.
+    /// Works while kwant runs. The file is not encrypted and holds your saved passwords and keys
+    /// with the key that opens them, so keep it private. Needs room for one more copy of the database
+    Snapshot {
+        /// The file to write (readable only by you), or - for stdout
+        #[arg(long)]
+        out: String,
+        /// The file's format
+        #[arg(long, default_value = "tar", value_parser = ["tar"])]
+        format: String,
+    },
+
+    /// Put a file from `kwnt snapshot` back into an empty or missing data folder (--data-dir or
+    /// KWNT_DATA_DIR). Never writes over anything. Start the copy with KWNT_SCHEDULER=off to look
+    /// at it while the original still runs
+    Restore {
+        /// The file `kwnt snapshot` wrote
+        file: PathBuf,
     },
 
     /// Business packs: ready-made teams as folders (pack.json, skills/*.md, README.md)
@@ -175,7 +200,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(if ok { 0 } else { 1 });
     }
     kwnt::harden_process();
-    tracing_subscriber::fmt::init();
+    if matches!(cli.command, Some(Commands::Snapshot { .. } | Commands::Restore { .. })) {
+        // `snapshot --out -` writes the tar to stdout, where a log line would break it
+        tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
+    } else {
+        tracing_subscriber::fmt::init();
+    }
     if let Some(Commands::McpOauthMockServer { host, port, expires_in }) = &cli.command {
         let listener = tokio::net::TcpListener::bind((host.as_str(), *port)).await?;
         println!("mock OAuth MCP server: http://{}/mcp", listener.local_addr()?);
@@ -184,7 +214,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut config = match cli.config {
-        Some(path) => Config::from_file(path)?,
+        Some(path) => {
+            let mut config = Config::from_file(path)?;
+            // A named file leaves the other variables out, but never the lock (or the token around)
+            config.take_cloud_env();
+            config
+        }
         None => Config::load()?,
     };
 
@@ -198,7 +233,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             port,
             laya_url,
             no_laya,
+            domain,
         }) => {
+            if let Some(d) = domain {
+                config.domain = Some(d);
+            }
+            // With a domain, an explicit --host also picks where 443 and 80 listen
+            kwnt::serve::set_public_bind(host.clone());
             if let Some(h) = host {
                 config.host = h;
             }
@@ -212,9 +253,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 config.laya_managed = false;
             }
 
-            kwnt::serve::run(config, shutdown_signal())
-                .await
-                .map_err(|e| e as Box<dyn std::error::Error>)?;
+            if let Err(e) = kwnt::serve::run(config, shutdown_signal()).await {
+                // --domain problems are one plain line with the fix, not a debug dump
+                if let Some(plain) = e.downcast_ref::<kwnt::https::StartError>() {
+                    eprintln!("kwnt serve: {plain}");
+                    std::process::exit(1);
+                }
+                return Err(e as Box<dyn std::error::Error>);
+            }
         }
         Some(Commands::Status) => print_status(&config),
         Some(Commands::Doctor) => {
@@ -290,6 +336,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         }
+        Some(Commands::Snapshot { out, format: _ }) => match kwnt::snapshot::snapshot(&config.data_dir, &out).await {
+            Ok(objects) => {
+                eprintln!("SNAPSHOT integrity=ok objects={objects}");
+                // Nothing may be logged after that line
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("kwnt snapshot: {}", e.replace('\n', " "));
+                std::process::exit(1);
+            }
+        },
+        Some(Commands::Restore { file }) => match kwnt::snapshot::restore(&config.data_dir, &file).await {
+            Ok(r) => {
+                let dir = config.data_dir.display();
+                println!("Restored kwant {}'s data from {} into {dir} ({} files).", r.kwant_version, r.created_at, r.files);
+                println!("If the original still runs, start this copy with KWNT_SCHEDULER=off, so it does nothing by itself.");
+            }
+            Err(e) => {
+                eprintln!("kwnt restore: {}", e.replace('\n', " "));
+                std::process::exit(1);
+            }
+        },
         Some(Commands::McpEchoServer { .. }) => unreachable!("handled before config loading"),
         Some(Commands::McpOauthMockServer { .. }) => unreachable!("handled before config loading"),
         Some(Commands::Pack { .. }) => unreachable!("handled before config loading"),

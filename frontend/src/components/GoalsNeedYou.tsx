@@ -17,10 +17,12 @@ export function goalNeedsYouReason(g: Goal): string | null {
  */
 export const GoalsNeedYou: React.FC<{
   onOpen: (id: string) => void;
+  /** How many rows wait on the person, for the page's Needs you count. */
+  onWaiting?: (n: number) => void;
   refreshKey?: unknown;
   now?: number;
   api?: Pick<typeof goalsApi, 'list'>;
-}> = ({ onOpen, refreshKey, now, api = goalsApi }) => {
+}> = ({ onOpen, onWaiting, refreshKey, now, api = goalsApi }) => {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [seq, setSeq] = useState(0);
   const alive = useRef(true);
@@ -56,12 +58,19 @@ export const GoalsNeedYou: React.FC<{
     };
   }, []);
 
+  const waitingN = goals.length;
+  // M1 (Mira): the Needs you count includes this strip's rows. A cleanup reports 0 when it unmounts.
+  useEffect(() => {
+    onWaiting?.(waitingN);
+    return () => onWaiting?.(0);
+  }, [waitingN, onWaiting]);
+
   if (goals.length === 0) return null;
   return (
     <section aria-labelledby="needs-goals-h" data-needs-goals data-needs-you>
-      <h3 id="needs-goals-h" className="mb-2 flex items-center gap-1.5 text-meta font-semibold text-zinc-500">
-        <Target size={12} aria-hidden="true" />
-        Needs you
+      {/* E1: a row of the Needs you list, so the heading is for screen readers only. */}
+      <h3 id="needs-goals-h" className="sr-only">
+        Needs you: goals
       </h3>
       <ul role="list" className="space-y-2">
         {goals.map((g) => {
@@ -72,19 +81,22 @@ export const GoalsNeedYou: React.FC<{
               type="button"
               data-needs-goal={g.id}
               onClick={() => onOpen(g.id)}
-              className="flex min-h-11 w-full items-center gap-2.5 rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 text-left text-ui text-zinc-200 outline-none hover:bg-warn-soft/30 focus-visible:ring-2 focus-visible:ring-sky-400 sm:px-4"
+              className="kw-card-interactive flex min-h-11 w-full items-start gap-3 p-4 text-left"
             >
-              <span className="kw-chip kw-chip-warn shrink-0">Needs you</span>
+              <span aria-hidden="true" className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-warn-soft text-warn">
+                <Target size={16} />
+              </span>
               <span className="min-w-0 flex-1">
-                <span className="block [overflow-wrap:anywhere]">
-                  <span className="sr-only">Goal: </span>
-                  {g.title}
-                </span>
+                <span className="block text-meta font-semibold text-zinc-300">Goal</span>
                 {why && (
-                  <span className="mt-0.5 block text-meta text-warn/70 [overflow-wrap:anywhere]" data-needs-goal-why>
+                  <span className="mt-0.5 block text-meta text-warn [overflow-wrap:anywhere]" data-needs-goal-why>
                     {why}
                   </span>
                 )}
+                <span className="mt-1.5 block text-ui text-zinc-100 [overflow-wrap:anywhere]" data-row-sentence>
+                  <span className="sr-only">Goal: </span>
+                  {g.title}
+                </span>
               </span>
             </button>
           </li>

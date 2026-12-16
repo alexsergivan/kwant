@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { PlainMessage } from './Message';
+import { plainError, type PlainError } from '../plainWords';
 import { X, Users, Trash2, Check, AlertTriangle, ShieldCheck, Folder, GitBranch, FolderSearch } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { Team, Kwant, memberIdsOf } from './Sidebar';
 import { FolderBrowserModal } from './FolderBrowserModal';
 import { playSfx } from '../audio/chiptune';
 import { InstructionsField } from './Instructions';
-import { MAX_INSTRUCTIONS } from '../continuity';
+import { MAX_INSTRUCTIONS, continuityApi } from '../continuity';
 import { teamNameToSave } from '../teamChannel';
+import { deleteTeamLine } from '../channels';
 import { TeamRepoDevLine } from './TeamRepoDevLine';
 import { useEscapeLayer } from '../escape';
 import { SuggestMembersButton } from './ReadyTeamsEntry';
@@ -43,6 +46,8 @@ interface ManageTeamModalProps {
     }
   ) => Promise<void>;
   onDeleteTeam: (id: string) => Promise<void>;
+  /** archived-channel-quiet: the team's chat, when deleting the team archives it; null on older servers, which say nothing. */
+  archivedChatId?: string | null;
   /** A8 ("Pick a repo"): open with the Team Workspace group in view and its input focused.
    *  'folder' (an isolation notice's Change folder): the same, but a team with no workspace yet
    *  lands on Local Path, not Git Repo. */
@@ -74,6 +79,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
   onClose,
   onUpdateTeam,
   onDeleteTeam,
+  archivedChatId = null,
   focusWorkspace = false,
 }) => {
   const devModeOn = useDevModeOn();
@@ -89,10 +95,29 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [isDeleting, setIsDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // archived-channel-quiet: how many routines the delete pauses. Read when the dialog opens, so the line is whole by the
+  // first click; null (still loading, or it failed) says "any routines" instead of a number.
+  const [postsThere, setPostsThere] = useState<number | null>(null);
+  useEffect(() => {
+    setPostsThere(null);
+    if (!isOpen || !archivedChatId) return;
+    let live = true;
+    continuityApi.routines().then(
+      (all) => live && setPostsThere(all.filter((r) => r.enabled && r.channel_id === archivedChatId).length),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [isOpen, archivedChatId]);
   const [isSaving, setIsSaving] = useState(false);
   // D1: hidden (not unmounted) while the suggestion sheet is open.
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A string is a check before saving (a person's sentence); anything else is the server's failure, in plain words.
+  const [error, setError] = useState<unknown>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const saveFail: PlainError | null =
+    error == null ? null : typeof error === 'string' ? { kind: 'other', tone: 'bad', head: error, retry: false } : plainError(error, { what: 'save the team', unchanged: 'Nothing was saved.' });
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const handleBrowseFolder = async () => {
@@ -246,7 +271,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
       onClose();
     } catch (err) {
       setIsSaving(false);
-      setError(err instanceof Error && err.message ? err.message : 'Couldn’t save the team. Try again.');
+      setError(err ?? 'save failed');
     }
   };
 
@@ -297,14 +322,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
           </button>
         </div>
 
-        {error && (
-          <div role="alert" className="p-2.5 bg-bad/10 border border-bad/20 rounded-xl text-meta text-bad flex items-center gap-2">
-            <AlertTriangle size={14} className="flex-shrink-0 text-bad" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSave} className="space-y-4">
+        <form ref={formRef} onSubmit={handleSave} className="space-y-4">
           {/* Team Name */}
           <div>
             <label className="block text-meta font-medium text-zinc-400 mb-1">Team Handle</label>
@@ -410,6 +428,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                     type="button"
                     onClick={handleBrowseFolder}
                     disabled={isBrowsing}
+                    data-folder-browse
                     className="flex items-center gap-1.5 px-3 py-2 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-200 border border-zinc-700 rounded-lg text-meta font-medium transition-colors shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
                     title="Open native folder chooser"
                   >
@@ -591,10 +610,19 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
             </p>
           )}
 
-          {/* Action Buttons & Danger Zone */}
-          <div className="pt-2 border-t border-zinc-800 flex items-center justify-between gap-3">
+          {/* Action Buttons & Danger Zone. PX-07: the footer sticks to the panel's bottom, and a failed Save says so
+              right above Save, in view, once (it used to sit at the top, scrolled out of sight). */}
+          <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 -mb-4 sm:-mb-6 px-4 sm:px-6 pt-3 pb-4 sm:pb-6 bg-zinc-900 border-t border-zinc-800" data-form-footer>
+          {saveFail && <PlainMessage error={saveFail} problem="team-save" className="mb-3" />}
+          {confirmDelete && archivedChatId && (
+            <p id="team-delete-effect" role="status" data-team-delete-effect className="mb-3 text-meta text-zinc-300 [text-wrap:pretty]">
+              {deleteTeamLine(postsThere)}
+            </p>
+          )}
+          <div className="flex items-center justify-between gap-3">
             <button
               type="button"
+              aria-describedby={confirmDelete && archivedChatId ? 'team-delete-effect' : undefined}
               onClick={handleDelete}
               disabled={isDeleting}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium border transition-all ${
@@ -627,6 +655,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
                 <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
               </button>
             </div>
+          </div>
           </div>
 
           <DeleteNote text={deleteError} />

@@ -171,6 +171,8 @@ export interface RoutineRun {
   message_id: string | null;
   /** routine-answered-later: the run ended waiting on a question the person answered later (absent on older servers). */
   answered_later?: boolean;
+  /** Why the run was late or skipped, in the person's words, e.g. "Ran late: kwant wasn't running at 9:00 (…)." (absent on older servers). */
+  note?: string | null;
 }
 
 export interface RoutineInput {
@@ -426,6 +428,9 @@ export function jumpRoute(hit: Pick<SearchHit, 'message_id' | 'channel_id' | 'kw
 }
 
 export const channelLabel = (name: string) => (name.startsWith('team-') ? `@${name.slice(5)}` : `#${name}`);
+
+/** Where a routine posts, in a form or a row: an archived channel says so. */
+export const placeLabel = (c: { name: string; archived_at?: string | null }) => (c.archived_at ? `${channelLabel(c.name)} (archived)` : channelLabel(c.name));
 
 // ---------------------------------------------------------------------------
 // Routine schedules

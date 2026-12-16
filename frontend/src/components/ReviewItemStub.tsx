@@ -9,13 +9,16 @@ import { ReviewItem, VERDICT_WORD, approveState } from '../api/inbox';
 // Same shapes as Iris's reviewItem.ts (PR #503), so the inbox mounts ReviewItemView directly.
 export type ReviewEntry = 'inbox' | 'board' | 'dev';
 export interface ReviewDone {
-  kind: 'approved' | 'sent_back' | 'rolled_back' | 'stale';
+  /** refresh (approve-clears-itself): nothing happened here; the server has a newer word, so reload quietly. */
+  kind: 'approved' | 'sent_back' | 'rolled_back' | 'stale' | 'refresh';
   text: string;
   task_id: string;
   undo_checkpoint_id?: string | null;
   copy_task_id?: string | null;
   /** stale (409): what changed since the verdict. */
   paths?: string[];
+  /** stale (409): kwant is already checking again by itself (approve-clears-itself). */
+  rechecking?: boolean;
 }
 
 export interface ReviewItemViewProps {

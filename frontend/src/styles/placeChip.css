@@ -4,13 +4,15 @@
   --pc-row: var(--kw-surface-side, rgb(var(--kw-zinc-50)));
   --pc-bg: var(--kw-surface-raised, rgb(var(--kw-ink-rgb)));
   --pc-ring: var(--kw-hairline-strong, rgb(255 255 255 / .14));
-  --pc-hover: rgb(var(--kw-ink-rgb));
+  /* One step up from the chip, as in light (sky-900 is that step in both themes). Not ink: in the Lantern dark
+     theme ink is the near-white text colour, so a hover filled with it hid the name (Dec 6). */
+  --pc-hover: rgb(var(--kw-sky-900));
   --pc-text: theme('colors.zinc.200');
   --pc-text-hi: theme('colors.zinc.50');
-  --pc-glyph: rgb(var(--kw-zinc-700));
+  --pc-glyph: var(--kw-accent-ink);
   --pc-chev: theme('colors.zinc.400');
   --pc-amber: rgb(var(--kw-warn-rgb));
-  --pc-amber-ink: rgb(var(--kw-ink-rgb));
+  --pc-amber-ink: var(--kw-on-accent);
   --pc-amber-rim: transparent;
   --pc-focus: rgb(var(--kw-sky-500));
   --pc-line: theme('colors.zinc.800 / 60%');

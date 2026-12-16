@@ -34,7 +34,7 @@ const AGENT_SEARCH_LIMIT: i64 = 20;
 /// Longest notification body.
 pub const NOTIFY_BODY_CHARS: usize = 200;
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
-pub const NOTIFY_KINDS: [&str; 21] = [
+pub const NOTIFY_KINDS: [&str; 23] = [
     "turn_finished",
     "approval_needed",
     "routine_failed",
@@ -58,6 +58,9 @@ pub const NOTIFY_KINDS: [&str; 21] = [
     "turn_stopped",
     // pa7: a pocket app's reminder the evening before, and its results
     "pocket_app",
+    // kwant Life (S10): a Moment is ready in Today; a reminder, leave-by or a critical change
+    "life_ready",
+    "life_now",
 ];
 const MASK: &str = "••••••••";
 
@@ -144,7 +147,11 @@ pub async fn prompt_block_memories(
             text.trim()
         ));
     }
-    if memories {
+    // memory-off-per-bot (#2055): a bot with notes off sees none of them (they stay saved), only
+    // what the person accepted for its team and space
+    if memories && kwant.memory_mode.is_off() {
+        out.push_str(&super::missions::truth_ledger::team_prompt(state, kwant).await);
+    } else if memories {
         let memories = db.list_memories(&kwant.id).await.unwrap_or_default();
         match super::missions::truth_ledger::memory_prompt(state, kwant, &memories, with_tools).await {
             Some(block) => out.push_str(&block),
@@ -152,6 +159,17 @@ pub async fn prompt_block_memories(
         }
     }
     out.push_str(lessons);
+    // lean-bot-prompt (#2055): the bot's own notes and lessons stay; the tool bullets become one
+    // line (the marker stays, so a turn whose tools fail still swaps it for NO_APP_TOOLS_NOTE),
+    // and the advisory blocks below ([How to work], [Choices you made], hires, pocket apps,
+    // decisions) are left out
+    if kwant.prompt_mode.is_lean() {
+        if with_tools {
+            out.push_str(crate::drivers::APP_TOOLS_MARKER);
+            out.push_str(&lean_tools_line());
+        }
+        return out;
+    }
     if with_tools {
         out.push_str(crate::drivers::APP_TOOLS_MARKER);
         let sign_in = if browser_sign_in {
@@ -160,14 +178,28 @@ pub async fn prompt_block_memories(
         } else {
             String::new()
         };
+        // memory-off-per-bot (#2055): no notes bullet and no rule to save notes for a bot with notes off
+        let notes_on = !kwant.memory_mode.is_off();
+        let notes = if notes_on {
+            "- `memory_add`, `memory_update` and `memory_remove` keep your notes. Save only durable facts worth knowing in later chats \
+            (preferences, decisions, names), one short fact per note, never secrets or passwords. When a fact changes, \
+            update its note instead of adding another. Pin (`pinned`) only the few notes that must never drop out of view. \
+            `memory_search` finds any saved note, including ones not shown above. They never need the user's approval.\n"
+        } else {
+            ""
+        };
+        let save_notes = if notes_on {
+            "- When the person reveals a lasting preference or fact (diet, goals, schedule), or corrects how you did something in \
+            a way that would apply again (\"use a table\", \"always cc Sam\"), save it with `memory_add` without asking, and apply \
+            your notes unasked later.\n"
+        } else {
+            ""
+        };
         out.push_str(&format!(
             "\n\
             If you have the `{SELF_SERVER_NAME}` tools:\n\
             - `search_history` finds earlier messages in chats you can see; use it when the user refers to something said before that isn't in this conversation.\n\
-            - `memory_add`, `memory_update` and `memory_remove` keep your notes. Save only durable facts worth knowing in later chats \
-            (preferences, decisions, names), one short fact per note, never secrets or passwords. When a fact changes, \
-            update its note instead of adding another. Pin (`pinned`) only the few notes that must never drop out of view. \
-            `memory_search` finds any saved note, including ones not shown above. They never need the user's approval.\n\
+            {notes}\
             - When a request needs a capability you don't have (a service, an app, live data), `mcp_search` looks for an MCP server \
             that adds it and `mcp_suggest` offers one to the user as a one-click install card. You can't install anything yourself: \
             suggest at most one or two good matches, then carry on with your reply as best you can without them. \
@@ -209,9 +241,7 @@ pub async fn prompt_block_memories(
             [How to work]\n\
             - Never tell the person to do what your tools can do; do it now. Hand over only the rest.\n\
             - Check with the list or search tools before stating what exists or was done. Never claim an action you didn't take.\n\
-            - When the person reveals a lasting preference or fact (diet, goals, schedule), or corrects how you did something in \
-            a way that would apply again (\"use a table\", \"always cc Sam\"), save it with `memory_add` without asking, and apply \
-            your notes unasked later.\n\
+            {save_notes}\
             - Be proactive: after the asked work, do the obvious next step. Add one concrete extra the person would \
             clearly want: a shopping list with a meal plan; with a new routine, a sample of what it will send (a \
             motivation, the reminder's checklist); a monthly routine that sends a report you wrote. When a plan has \
@@ -238,7 +268,16 @@ pub async fn prompt_block_memories(
         }
     }
     out.push_str(&super::decide::prompt_block(state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await);
+    // git-push-connection: in Dev mode, `git push` goes with the connected GitHub account
+    if let Some(note) = super::dev::connected_push::prompt_note(state, &kwant.id).await {
+        out.push_str(note);
+    }
     out
+}
+
+/// What a lean bot's prompt says about kwnt's tools instead of the long bullets.
+pub fn lean_tools_line() -> String {
+    format!("\nYour `{SELF_SERVER_NAME}` tools and their descriptions are attached; use them when the request needs one.")
 }
 
 /// Whether `scope`'s turns get the bot browser and `request_human_step` together (see
@@ -619,6 +658,28 @@ pub(crate) const READ_ONLY_SELF_TOOLS: &[&str] = &[
     crate::pocket::wall_pick::TOOL_PHOTOS,
 ];
 
+/// lighter-approvals (rule 6): kwant's own tools that only record something inside kwant for the
+/// person to see, answer or close (an audit challenge, a fact or skill proposal, a memory, a
+/// question), and change nothing outside it: free in a turn kwant started on its own too, unless
+/// it is strict. kwant's tools that send, post, delete, click on a page or change the bot's or
+/// space's settings, bots or routines keep asking there.
+pub(crate) const KWANT_RECORD_TOOLS: &[&str] = &[
+    "audit_challenge",
+    "audit_rebut",
+    "ask_user",
+    "fact_propose",
+    "skill_propose",
+    "memory_add",
+    "memory_update",
+    "task_cite_fact",
+    "mcp_suggest",
+    "propose_hire",
+    "get_reply",
+    "list_bots",
+    "list_threads",
+    "browser_page",
+];
+
 #[async_trait]
 impl ToolApprover for SelfToolsApprover {
     async fn approve(&self, req: ToolApprovalRequest) -> bool {
@@ -649,9 +710,11 @@ impl ToolApprover for SelfToolsApprover {
             self.inner.note(&req, "allowed", None).await;
             return crate::mcp::ApprovalOutcome::Allowed;
         }
-        // The corrected retry of an audit call the person allowed and the tool refused: one card
-        // for one challenge (see `auditor::take_retry`)
-        let free = !self.always_ask
+        // lighter-approvals (rule 6): in a turn kwant started on its own, kwant's own tools that
+        // only record something in kwant for the person, or wait for them, don't ask for being
+        // kwant's tools. A strict turn still asks.
+        let record_tool = KWANT_RECORD_TOOLS.contains(&req.tool.as_str()) && !self.inner.strict_turn();
+        let free_before = !self.always_ask
             || READ_ONLY_SELF_TOOLS.contains(&req.tool.as_str())
             // P5: a note changes nothing outside kwant and the person checks every one
             || req.tool == super::tool_notes::TOOL
@@ -661,10 +724,18 @@ impl ToolApprover for SelfToolsApprover {
             || req.tool == super::goals::tool::TOOL
             // pa14b: the best-30 proposal only waits for the host, who shows it or not
             || req.tool == crate::pocket::wall_pick::TOOL_PROPOSE
-            || super::missions::auditor::take_retry(&req.kwant_id, &req.tool, &req.arguments);
-        if req.server == SELF_SERVER_NAME && free {
+            // The corrected retry of an audit call the person allowed and the tool refused: one
+            // card for one challenge (see `auditor::take_retry`). A rule-6 call needs no pass, so
+            // it doesn't use one up
+            || (!record_tool && super::missions::auditor::take_retry(&req.kwant_id, &req.tool, &req.arguments));
+        if req.server == SELF_SERVER_NAME && (free_before || record_tool) {
             // Flight School: a tier below act cards kwant's own tools that change things
             if self.inner.tier_gate(&req).await.is_some() {
+                return self.inner.decide(req).await;
+            }
+            // With approvals off a rule-6 call runs as before rule 6: through the approver, which
+            // keeps it on record as `auto_allowed` (the audit calls' "no card, both on record")
+            if !free_before && self.inner.approvals_off(&req).await {
                 return self.inner.decide(req).await;
             }
             self.inner.note(&req, "allowed", None).await;
@@ -675,6 +746,14 @@ impl ToolApprover for SelfToolsApprover {
 
     async fn note(&self, req: &ToolApprovalRequest, decision: &'static str, approval_id: Option<&str>) {
         self.inner.note(req, decision, approval_id).await
+    }
+
+    fn strict_turn(&self) -> bool {
+        self.inner.strict_turn()
+    }
+
+    async fn approvals_off(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.approvals_off(req).await
     }
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
@@ -895,7 +974,27 @@ async fn offered_tools(state: &AppState, scope: &SelfScope) -> Value {
             list.push(super::missions::foundry::tool());
         }
     }
+    if notes_off(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.retain(|t| !NOTE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+            super::missions::truth_ledger::without_notes(list);
+        }
+    }
     tools
+}
+
+/// kwnt's tools that read or write a bot's notes: none of them is offered to, or runs for, a bot
+/// with notes off (memory-off-per-bot, #2055).
+pub const NOTE_TOOLS: [&str; 4] = ["memory_add", "memory_update", "memory_remove", "memory_search"];
+
+/// What a bot with notes off is told when a note call still reaches kwnt (an old transcript, a
+/// raw MCP client).
+pub const NOTES_OFF_TEXT: &str = "Notes are off for this bot.";
+
+/// Whether the bot's notes are off (memory-off-per-bot, #2055). A bot that can't be read counts as
+/// on, as before: this only ever takes tools away.
+pub async fn notes_off(state: &AppState, kwant_id: &str) -> bool {
+    matches!(state.db.get_kwant(kwant_id).await, Ok(Some(k)) if k.memory_mode.is_off())
 }
 
 /// The names of the kwant tools `scope`'s turns are offered (without `skill_draft`).
@@ -977,6 +1076,11 @@ pub(crate) async fn self_tool_names(state: &AppState, scope: &SelfScope) -> Vec<
     if super::bot_actions::plans_offered(state, &scope.kwant_id).await {
         if let Some(list) = tools.as_array_mut() {
             list.extend(super::bot_actions::guide_tools());
+        }
+    }
+    if notes_off(state, &scope.kwant_id).await {
+        if let Some(list) = tools.as_array_mut() {
+            list.retain(|t| !NOTE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
         }
     }
     tools.as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()).unwrap_or_default()
@@ -1154,7 +1258,9 @@ pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope,
         Value::Bool(b) => *b,
         _ => return (text("share must be true or false"), true),
     };
-    let ctrl = match super::routes::open_page_steady(state, target, state.job_pages.wait()).await {
+    let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
+    note_browser_down(state, scope, &opened);
+    let ctrl = match opened {
         Ok(ctrl) => ctrl,
         Err(refusal) => return (text(&page_refusal_text(state, refusal)), true),
     };
@@ -1214,6 +1320,15 @@ pub fn screenshot_name(url: &str) -> String {
     }
 }
 
+/// browser-outage-cause: how the turn's browser call found the browser, for the run it works for
+/// ([`super::browser_down`]): down when its page was refused as unavailable while nothing answers
+/// at the browser's address (the error, never the text); any other answer means it is there.
+fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, super::routes::PageRefusal>) {
+    let Some(turn) = scope.turn_id.as_deref() else { return };
+    let down = matches!(opened, Err(super::routes::PageRefusal::Unavailable)) && state.browser_service.down_since().is_some();
+    super::browser_down::note(turn, down);
+}
+
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
@@ -1232,6 +1347,7 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     // A browser that doesn't answer is retried here for up to a minute (VM mode), so the tool
     // below doesn't wait all over again
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
+    note_browser_down(state, scope, &opened);
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
@@ -1421,7 +1537,7 @@ fn delegation_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "to": {"type": "string", "description": "The agent's name"},
-                    "task": {"type": "string", "description": "What to do and what to report back (max 8000 characters)"},
+                    "task": {"type": "string", "description": "What to do and what to report back (max 8000 characters). It can start with the model and effort it needs: (fast, high) for simple, clear work, (balanced, medium), or (deep, low) for hard work you planned"},
                     "title": {"type": "string", "description": "A short title for the task"},
                 },
                 "required": ["to", "task"],
@@ -1661,6 +1777,11 @@ pub async fn self_endpoint(
             if super::fresh_eyes::refuses(scope.turn_id.as_deref(), name) {
                 return tool_text(id, super::fresh_eyes::REFUSED_TEXT, true);
             }
+            // memory-off-per-bot (#2055): a bot with notes off neither reads nor writes them. The
+            // ledger's `fact_*` tools also serve shared facts, so they keep notes out themselves
+            if NOTE_TOOLS.contains(&name) && notes_off(&state, &scope.kwant_id).await {
+                return tool_text(id, NOTES_OFF_TEXT, true);
+            }
             // santa-public: a Santa desk's guest turn runs santa_create for that guest and nothing
             // else, whatever the guest talked the bot into (its approver allows that one call with
             // no card, so it carries no every-call pass)
@@ -1724,6 +1845,10 @@ pub async fn self_endpoint(
                 (json!([{"type": "text", "text": text}]), is_error)
             };
             scope.repeats.after(&repeat_key, if is_error { "error" } else { "ok" }, &content_text(&content));
+            // cb5a: the watchdog notes a result that tries to steer the bot (it never changes it)
+            if let Some(turn_id) = scope.turn_id.as_deref() {
+                super::watchdog::saw_result(turn_id, name, &content_text(&content));
+            }
             // 22t: an own tool that worked and doesn't only read (READ_ONLY_SELF_TOOLS, a browser
             // look) gives the stopped calls their tries again
             if !is_error && !super::restart_resume::read_only(name) {
@@ -2195,6 +2320,8 @@ async fn kwant_exists(state: &AppState, id: &str) -> Result<(), Response> {
     }
 }
 
+/// `GET /api/kwants/:id/memories`: the bot's memories, with whether each one is pinned and whether
+/// its "pin this?" hint is off. 404 for an unknown bot.
 pub async fn list_memories(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -2208,6 +2335,8 @@ pub async fn list_memories(
     }
 }
 
+/// `POST /api/kwants/:id/memories {text, pinned?}`: a memory the person wrote. 201 with the memory, and a
+/// `MemoryChanged` event so open pages show it.
 pub async fn add_memory(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -2227,6 +2356,9 @@ pub async fn add_memory(
     }
 }
 
+/// `PATCH /api/kwants/:id/memories/:mid {text?, pinned?, pin_hint?: "off"}`: edits the text, pins or unpins
+/// (as the person), or turns the "pin this?" hint off, in that order; one failing stops the rest. 400
+/// when none is given. Sends `MemoryChanged`.
 pub async fn update_memory(
     State(state): State<AppState>,
     Path((kwant_id, id)): Path<(String, String)>,
@@ -2260,6 +2392,7 @@ pub async fn update_memory(
     }
 }
 
+/// `DELETE /api/kwants/:id/memories/:mid`: 204, and `MemoryChanged`; 404 when the bot has no such memory.
 pub async fn delete_memory(
     State(state): State<AppState>,
     Path((kwant_id, id)): Path<(String, String)>,
@@ -2303,9 +2436,9 @@ pub const NOTIFY_KNOWN_SETTING: &str = "notify_known";
 /// Kinds added after `notify_on` lists were first saved but before `notify_known` existed: a list
 /// saved without `notify_known` was chosen from every kind but these.
 /// Every kind added since then belongs here too, or such a list reads it as unticked.
-const KINDS_SINCE_FIRST_LIST: [&str; 10] = [
+const KINDS_SINCE_FIRST_LIST: [&str; 12] = [
     "app_update", "work_ahead", "automation_suggested", "tier_proposed", "fact_disputed", "fact_proposed", "goal_alert",
-    "idea_ready", "spend_stopped", "pocket_app",
+    "idea_ready", "spend_stopped", "pocket_app", "life_ready", "life_now",
 ];
 
 /// Kinds the user wants to hear about; all of them unless set. A kind added after the list was
@@ -2345,10 +2478,11 @@ pub fn effective_kinds(saved: &[String], known: &[String]) -> Vec<String> {
 /// them out of a save, which must not read as the person turning them off.
 /// `pocket_app` (pa7) too, until the web app's settings offer it.
 fn unavailable_kinds(state: &AppState) -> Vec<&'static str> {
+    // The settings page doesn't offer pocket_app or the Life kinds yet: a save keeps them as they were
     if state.app_update.status().can_install {
-        vec!["pocket_app"]
+        vec!["pocket_app", "life_ready", "life_now"]
     } else {
-        vec!["app_update", "pocket_app"]
+        vec!["app_update", "pocket_app", "life_ready", "life_now"]
     }
 }
 
@@ -2485,7 +2619,15 @@ pub async fn notify_goal(state: &AppState, n: Notification, goal_id: &str) {
 }
 
 async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, goal_id: Option<String>) {
+    // A copy of a running kwant would tell the person everything twice
+    if super::scheduler::off() {
+        return;
+    }
     if !notify_on(state).await.iter().any(|k| k == n.kind) {
+        return;
+    }
+    // Nobody is told about an archived channel
+    if super::channel_archive::is_archived(state, n.channel_id.as_deref()).await {
         return;
     }
     let body = clip(&n.body, NOTIFY_BODY_CHARS);
@@ -3169,7 +3311,7 @@ mod tests {
         assert_eq!(body("mcp__kwnt_tools__browser_open", &kwnt("browser_open", json!({"url": "https://x"}))), format!("Writer wants to open a page{open}"));
         assert_eq!(body("mcp__kwnt_tools__ask_user", &kwnt("ask_user", json!({}))), format!("Writer wants to ask you a question{open}"));
         let other = body("mcp__kwnt_tools__memory_add", &kwnt("memory_add", json!({"text": "x"})));
-        assert_eq!(other, format!("Writer wants to use memory add (kwnt_tools){open}"));
+        assert_eq!(other, format!("Writer wants to use memory add{open}"));
 
         // Another server's tools: the card's words, the arguments never
         let mcp = |server: &str, tool: &str, arguments: serde_json::Value| {

@@ -7,7 +7,8 @@
 //!   as `GET /api/teams/:id` does, plus `previous` for Undo.
 //! - `GET`/`PUT /api/spaces/:id/framework {default_framework_id}`: the PUT is the person's.
 //!
-//! Every team payload carries `framework_id`, `stop_mode`, `hats` and `missing_roles` ([`TeamView`]).
+//! Every team payload carries `framework_id`, `stop_mode`, `hats`, `missing_roles` and
+//! `walks_framework_steps` ([`TeamView`]).
 //! Changing a Framework writes only the team's setting: nothing a team already started changes.
 
 use super::spaces::active_space;
@@ -49,6 +50,9 @@ pub struct TeamView {
     pub hats: Vec<Hat>,
     /// Roles no bot of the team was made for; the lead covers them.
     pub missing_roles: Vec<MissingRole>,
+    /// Whether the team's requests walk Framework steps, by the stage engine's own rule
+    /// ([`super::stage_engine::takes_part`]): what Settings › Frameworks calls a coding team (#1786).
+    pub walks_framework_steps: bool,
 }
 
 fn member_ids(team: &Team) -> Vec<String> {
@@ -73,10 +77,19 @@ pub async fn views(state: &AppState, teams: Vec<Team>, settings: &HashMap<String
         }
     }
     let titles: HashMap<String, String> = state.db.bot_titles(&all_ids).await.map_err(|_| internal())?.into_iter().collect();
+    // The template each team was made from, read the way the stage engine's `team_in` reads it.
+    let mut templates: HashMap<String, Option<String>> = HashMap::new();
+    for t in &teams {
+        let template = state.db.team_creation_for_team(&t.id).await.ok().flatten().and_then(|c| c.template_id);
+        templates.insert(t.id.clone(), template);
+    }
     Ok(teams
         .into_iter()
         .map(|team| {
             let setting = settings.get(&team.id).cloned().unwrap_or_default();
+            let template = templates.get(&team.id).cloned().flatten();
+            let walks_framework_steps =
+                super::stage_engine::takes_part(&setting.framework_id, template.as_deref(), team.instructions.as_deref());
             let (hats, missing_roles) = match methods::get(&setting.framework_id).filter(|m| m.available) {
                 Some(method) => {
                     let members: Vec<(String, String)> =
@@ -85,7 +98,7 @@ pub async fn views(state: &AppState, teams: Vec<Team>, settings: &HashMap<String
                 }
                 None => (Vec::new(), Vec::new()),
             };
-            TeamView { team, framework_id: setting.framework_id, stop_mode: setting.stop_mode, hats, missing_roles }
+            TeamView { team, framework_id: setting.framework_id, stop_mode: setting.stop_mode, hats, missing_roles, walks_framework_steps }
         })
         .collect())
 }

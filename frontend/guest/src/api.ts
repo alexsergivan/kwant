@@ -1,5 +1,5 @@
 // The guest side of pa1's guest port, Pocket API v1 (pa1/impl.md): GET /p/<code> serves this page and
-// /api/pocket/<code>/* is all it talks to. state (?since=<version> gives 204 when nothing changed; the kp_<code> cookie
+// /api/pocket/<code>/* is all it talks to. state (?since=<version>&seen=<tag> gives 204 when nothing this page sees changed; the kp_<code> cookie
 // is the seat, 401 signed_out without one), info (public facts, before joining), join {name, avatar, team}, rejoin
 // {name} (by name, for "That's me"), action {name, body}, ws (`{type:"state", ...}` pushes, `signed_out`, `gone`, `removed`;
 // without WebSocket the page polls state every 2 s). Same origin only: the CSP allows nothing else.
@@ -12,6 +12,8 @@ export interface Env {
   setTimeout: (f: () => void, ms: number) => number;
   clearTimeout: (id: number) => void;
   location: { pathname: string; protocol: string; host: string };
+  /** pocket-telegram: in the relay frame, a box image (Wall photos) is fetched with the stored key (tg/key.ts). */
+  img?: (img: HTMLImageElement, url: string) => void;
 }
 
 /**
@@ -224,6 +226,8 @@ export class Api<V = GuestView> {
   readonly base: string;
   /** The last state version seen, for `state?since=`. */
   version: number | undefined;
+  /** pa12 SE4: the last state's `seen` tag, sent with `since` so a change this page can't see answers 204 too. */
+  seen: string | undefined;
   /** The quiz's public facts from the last `info` (team colours); see QuizMemo. */
   memo: QuizMemo = {};
   /** The last quiz state named a team whose colour isn't known yet: ask `info` again. */
@@ -234,6 +238,8 @@ export class Api<V = GuestView> {
   statePath = 'state';
   /** The box's `made_with` strip from the last envelope that had one (madewith.ts). */
   madeWith: MadeWith | undefined;
+  /** tg-mini-app: `/info`'s `telegram.bot` (Lin's `pocket_telegram_bot`), when the box has one. */
+  tgBot: string | undefined;
   wsPath = 'ws';
   constructor(private env: Env, readonly code: string, private parse: Parse<V> = fromState as unknown as Parse<V>) {
     this.base = `/api/pocket/${encodeURIComponent(code)}`;
@@ -274,9 +280,13 @@ export class Api<V = GuestView> {
     // santa-public v2: a box with `made_with` on sends it in every envelope; a 204 or a reply without it keeps the last.
     const mw = madeWithFrom(json);
     if (mw) this.madeWith = mw;
+    const tb = obj(obj(json)?.telegram)?.bot;
+    if (typeof tb === 'string' && /^[A-Za-z][A-Za-z0-9_]{1,28}[Bb]ot$/.test(tb)) this.tgBot = tb;
     const s = this.parse(json, this.memo);
     if (s?.version !== undefined && this.version !== undefined && s.version < this.version) return undefined;
     if (s?.version !== undefined) this.version = s.version;
+    const seen = str(obj(json)?.seen);
+    if (s && seen) this.seen = seen;
     const v = s?.view as (GuestView & { team_max?: number; rounds?: number }) | undefined;
     if (Array.isArray(v?.teams)) this.memo = { teams: v.teams, team_max: v.team_max, rounds: v.rounds };
     else if (s) {
@@ -291,9 +301,13 @@ export class Api<V = GuestView> {
     return this.last === undefined ? undefined : this.parse(this.last, this.memo)?.view;
   }
 
-  /** Full state, or with `changed` only what is newer than the last version (204 gives no view). */
+  /** Full state, or with `changed` only what is newer than the last version and `seen` tag (204 gives no view). */
   state = (changed = false) =>
-    this.call(changed && this.version !== undefined ? `${this.statePath}${this.statePath.includes('?') ? '&' : '?'}since=${this.version}` : this.statePath);
+    this.call(
+      changed && this.version !== undefined
+        ? `${this.statePath}${this.statePath.includes('?') ? '&' : '?'}since=${this.version}${this.seen ? `&seen=${encodeURIComponent(this.seen)}` : ''}`
+        : this.statePath,
+    );
   info = () => this.call('info');
   rejoin = (name: string) => this.call('rejoin', { name });
   join = (body: { name: string; avatar: string; team?: string; pin?: string }) => this.call('join', body);

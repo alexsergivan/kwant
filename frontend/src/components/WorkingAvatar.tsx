@@ -1,4 +1,5 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useId, useRef } from 'react';
+import { useLiveStepsToggle, type LiveStepsKeep } from '../liveStepsKeep';
 import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import { useCreatureFor, renderCreature, quirkOf } from './ModernAvatar';
 import { useLife } from '../avatarLife';
@@ -43,14 +44,16 @@ export interface WorkingAvatarProps {
   idBase?: string;
   /** The streaming words (B · writing): under the scene, behind a hairline. */
   children?: React.ReactNode;
+  /** live-steps-keep-open: the turn's Steps toggle as ChatView keeps it, so it outlives this scene. */
+  keep?: LiveStepsKeep;
 }
 
 const Dot = () => <span className="text-zinc-500" aria-hidden="true">·</span>;
 
-export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live, writing = false, phone = false, footer, lead, who, onWatch, idBase, children }) => {
+export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live, writing = false, phone = false, footer, lead, who, onWatch, idBase, children, keep }) => {
   // Same role and name as the row's avatar, so the bot at the laptop is the bot in the portrait.
   const c = useCreatureFor(name, name);
-  const [open, setOpen] = useState(false);
+  const { open, toggle, ref: toggleRef } = useLiveStepsToggle(keep);
   // Living avatars (Ada's "one bot on screen while it works"): the bot at the laptop is the row's only bot, so it gets
   // the working face and the chat header's lighter blink rate on the shared clock. Reduced motion: nothing registers.
   const stageRef = useRef<HTMLDivElement>(null);
@@ -139,7 +142,8 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
               <Dot />
               <button
                 type="button"
-                onClick={() => setOpen((o) => !o)}
+                ref={toggleRef}
+                onClick={toggle}
                 aria-expanded={open}
                 aria-controls={listId}
                 aria-label={stepsName}

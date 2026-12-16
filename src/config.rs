@@ -56,6 +56,27 @@ pub fn default_data_dir() -> PathBuf {
         })
 }
 
+/// The environment variable that carries [`Config::cloud_token`].
+pub const CLOUD_TOKEN_ENV: &str = "KWNT_CLOUD_TOKEN";
+
+/// What a hosted kwant shows kwant Cloud to prove which one it is. Never prints its value, and is
+/// never written to `config.toml` or sent in an answer.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CloudToken(String);
+
+impl CloudToken {
+    /// The value, for the one request header it belongs in.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for CloudToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CloudToken(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Config {
     #[serde(default = "default_host")]
@@ -93,6 +114,29 @@ pub struct Config {
     /// Nothing listens there unless the `pocket_apps` setting is on (the default) and a pocket exists.
     #[serde(default)]
     pub pocket_port: Option<u16>,
+
+    /// `kwnt serve --domain`: kwant gets and renews its own Let's Encrypt certificate for this name
+    /// and serves HTTPS on 443 (and the redirect on 80). Env: `KWNT_DOMAIN`. Unset: plain HTTP only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+
+    /// kwant Cloud runs this kwant: the AI is included and the server is the service's, so both
+    /// are locked (`server::hosted`). Server reads (letters, loose ends, kwant Life) then go to
+    /// [`Config::ai_url`] with the "kwant AI" key. Env: `KWNT_HOSTED`, on only for `1` or `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hosted: bool,
+
+    /// kwant Cloud's AI gateway (`https://ai.kwant.si/v1`). Env: `KWNT_AI_URL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_url: Option<String>,
+
+    /// Where the person manages their kwant Cloud account. Env: `KWNT_CLOUD_URL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_url: Option<String>,
+
+    /// Env only: `KWNT_CLOUD_TOKEN`.
+    #[serde(skip)]
+    pub cloud_token: Option<CloudToken>,
 }
 
 /// Server limits for isolated Claude replies. Env overrides: `KWNT_AGENT_REQUEST_LIMIT`,
@@ -138,6 +182,11 @@ impl Default for Config {
             browser_cdp_url: None,
             agents_in_vm: AgentsInVmConfig::default(),
             pocket_port: None,
+            domain: None,
+            hosted: false,
+            ai_url: None,
+            cloud_url: None,
+            cloud_token: None,
         }
     }
 }
@@ -208,6 +257,12 @@ impl Config {
                 self.pocket_port = Some(port);
             }
         }
+        if let Ok(domain) = std::env::var("KWNT_DOMAIN") {
+            let domain = domain.trim();
+            if !domain.is_empty() {
+                self.domain = Some(domain.to_string());
+            }
+        }
         if let Ok(dir) = std::env::var("KWNT_DATA_DIR") {
             if !dir.is_empty() {
                 self.data_dir = PathBuf::from(dir);
@@ -236,6 +291,10 @@ impl Config {
         if let Some(v) = num("KWNT_AGENT_MAX_TURNS") {
             self.agents_in_vm.max_turns = v.min(1024) as usize;
         }
+        if let Ok(url) = std::env::var("KWNT_AI_URL") {
+            let url = url.trim();
+            self.ai_url = (!url.is_empty()).then(|| url.to_string());
+        }
         if let Ok(model) = std::env::var("KWNT_DEFAULT_FALLBACK_MODEL")
             .or_else(|_| std::env::var("DEFAULT_FALLBACK_MODEL"))
         {
@@ -243,5 +302,80 @@ impl Config {
                 self.default_fallback_model = model;
             }
         }
+        self.take_cloud_env();
+    }
+
+    /// Reads the kwant Cloud variables, and takes the token out of this process's environment:
+    /// the CLIs, shells and git hooks kwant starts inherit it, and the token isn't theirs.
+    /// Call it at startup, before anything else runs.
+    pub fn take_cloud_env(&mut self) {
+        self.apply_cloud_vars(|k| std::env::var(k).ok());
+        std::env::remove_var(CLOUD_TOKEN_ENV);
+    }
+
+    fn apply_cloud_vars(&mut self, var: impl Fn(&str) -> Option<String>) {
+        if let Some(v) = var("KWNT_HOSTED") {
+            let v = v.trim();
+            self.hosted = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        let text = |k: &str| var(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        if let Some(url) = text("KWNT_CLOUD_URL") {
+            self.cloud_url = Some(url);
+        }
+        if let Some(token) = text(CLOUD_TOKEN_ENV) {
+            self.cloud_token = Some(CloudToken(token));
+        }
+    }
+}
+
+#[cfg(test)]
+mod cloud_tests {
+    use super::*;
+
+    fn with(vars: &[(&str, &str)], mut cfg: Config) -> Config {
+        cfg.apply_cloud_vars(|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()));
+        cfg
+    }
+
+    #[test]
+    fn hosted_is_on_only_for_1_or_true() {
+        for on in ["1", "true", "TRUE", " 1 "] {
+            assert!(with(&[("KWNT_HOSTED", on)], Config::default()).hosted, "{on:?}");
+        }
+        for off in ["", "0", "false", "no", "off", "yes", "on", "2"] {
+            assert!(!with(&[("KWNT_HOSTED", off)], Config::default()).hosted, "{off:?}");
+        }
+        assert_eq!(with(&[], Config::default()), Config::default());
+        // Set, the variable decides over the file
+        let file = Config { hosted: true, ..Config::default() };
+        assert!(with(&[], file.clone()).hosted);
+        assert!(!with(&[("KWNT_HOSTED", "0")], file).hosted);
+    }
+
+    #[test]
+    fn the_cloud_token_is_never_printed_or_saved() {
+        let cfg = with(&[("KWNT_HOSTED", "1"), ("KWNT_CLOUD_URL", "https://cloud.example.net"), (CLOUD_TOKEN_ENV, "kct_SECRET")], Config::default());
+        assert_eq!(cfg.cloud_token.as_ref().map(CloudToken::expose), Some("kct_SECRET"));
+        assert_eq!(cfg.cloud_url.as_deref(), Some("https://cloud.example.net"));
+        let shown = format!("{cfg:?} {cfg:#?}");
+        assert!(shown.contains("<redacted>") && !shown.contains("SECRET"), "{shown}");
+        let saved = toml::to_string_pretty(&cfg).unwrap();
+        assert!(saved.contains("hosted = true") && !saved.contains("SECRET") && !saved.contains("cloud_token"), "{saved}");
+        // Nor read from the file, where it would lie in the clear
+        let read: Config = toml::from_str("cloud_token = \"kct_SECRET\"").unwrap();
+        assert_eq!(read.cloud_token, None);
+        // A kwant you run yourself saves the same file as before
+        let own = toml::to_string_pretty(&Config::default()).unwrap();
+        assert!(!own.contains("hosted") && !own.contains("cloud"), "{own}");
+    }
+
+    /// What kwant starts inherits its environment, so the token must be gone from it.
+    #[test]
+    fn reading_the_cloud_token_takes_it_out_of_the_environment() {
+        std::env::set_var(CLOUD_TOKEN_ENV, "kct_SECRET");
+        let mut cfg = Config::default();
+        cfg.take_cloud_env();
+        assert_eq!(cfg.cloud_token.as_ref().map(CloudToken::expose), Some("kct_SECRET"));
+        assert!(std::env::var_os(CLOUD_TOKEN_ENV).is_none());
     }
 }

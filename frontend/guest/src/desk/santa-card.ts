@@ -8,6 +8,7 @@ import { clock, day } from '../app';
 import type { DeskIcon } from './look';
 import type { SantaCard } from './view';
 import type { Store } from './outbox';
+import type { Tg } from '../tg/launch';
 
 export interface CardEnv {
   /** navigator.share and navigator.clipboard, when the browser has them. */
@@ -18,6 +19,9 @@ export interface CardEnv {
   /** The desk's icons and Santa's 28 px face, handed in so this chunk shares no module with the desk (look.ts). */
   icon: (name: DeskIcon) => SVGSVGElement;
   face: () => HTMLElement;
+  /** tg-mini-app: the Telegram bridge (only when Telegram launched the page) and `/info.telegram.bot`. */
+  tg?: Tg;
+  bot?: string;
 }
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -115,6 +119,12 @@ export function santaCard(c: SantaCard, env: CardEnv): HTMLElement {
   const said = h('p', { class: 'vh', role: 'status', 'aria-live': 'polite' });
   const pill = (...k: (Node | string)[]) => h('li', null, ...k);
   const share = env.nav?.share;
+  // tg-mini-app: inside Telegram, with a bot on the box, Telegram's own chat picker is the first way to invite. Its link
+  // is t.me/<bot>?startapp=<join code>, built from join_url only: the organizer link never goes near it.
+  const tgPath = env.tg && env.bot ? env.tg.invite(env.bot, c.join_url, title) : undefined;
+  const tgSend = tgPath
+    ? btn('pri sc-tg', 'Send in Telegram', () => env.tg?.open(tgPath))
+    : null;
   return h(
     'section',
     { class: 'scard', 'data-santa-card': c.code, 'aria-label': `Your Secret Santa is ready: ${title}` },
@@ -131,11 +141,14 @@ export function santaCard(c: SantaCard, env: CardEnv): HTMLElement {
     lab(c.organizer_url ? '2' : '•', 'Invite your group', 'one QR for everyone'),
     qrBox(c.join_url, title),
     h('p', { class: 'sc-url' }, bare(c.join_url), h('small', null, 'Friends scan it or open the link. No app, no sign-up.')),
+    tgSend,
     h(
       'div',
       { class: 'sc-row' },
-      btn('pri', 'Copy invite', (b) => copy(env, said, b, c.join_url, 'Copy invite')),
-      btn('', 'Share', (b) => (share ? void share({ title, url: c.join_url }).catch(() => undefined) : copy(env, said, b, c.join_url, 'Share'))),
+      btn(tgSend ? '' : 'pri', 'Copy invite', (b) => copy(env, said, b, c.join_url, 'Copy invite')),
+      // Inside Telegram (Ada, #1912) Share goes: next to Send in Telegram it is a second share that does nearly the same,
+      // and Telegram's Android WebView mostly has no navigator.share. Outside Telegram it stays as it was.
+      env.tg ? null : btn('', 'Share', (b) => (share ? void share({ title, url: c.join_url }).catch(() => undefined) : copy(env, said, b, c.join_url, 'Share'))),
     ),
     h('a', { class: 'sc-b quiet', href: c.join_url, target: '_blank', rel: 'noopener noreferrer' }, 'Join yourself'),
     keepLine(c),

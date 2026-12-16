@@ -287,6 +287,29 @@ test('Esc and the X close the sheet; phone is a bottom sheet', async () => {
   assert.equal(closed, 2);
 });
 
+test('Esc still closes the sheet after editing the invite, with focus on a button', async () => {
+  let closed = 0;
+  await mount(sheet({}, { onClose: () => closed++ }));
+  const d = $('[data-share-sheet]');
+  const ta = $('[data-invite]');
+  ta.focus();
+  await typeIn(ta, 'Come play!');
+  $('[aria-label="Close"]').focus();
+  await key(d, 'Escape');
+  assert.equal(closed, 1, 'the invite is a throwaway template, so an edit never holds Esc');
+});
+
+test('Esc still closes the sheet with focus in the edited invite', async () => {
+  let closed = 0;
+  await mount(sheet({}, { onClose: () => closed++, phone: true }));
+  const ta = $('[data-invite]');
+  ta.focus();
+  await typeIn(ta, 'Come play!');
+  assert.equal(document.activeElement, ta);
+  await key(ta, 'Escape');
+  assert.equal(closed, 1);
+});
+
 // ---------------------------------------------------------------------------------------------------
 // Try as a guest
 
@@ -329,6 +352,50 @@ test('the guest preview on desktop: a phone frame; Esc closes', async () => {
   assert.equal(closed, 1);
 });
 
+// guest-preview-tab-trap: Tab and Shift+Tab stay inside the preview. jsdom has no layout, so offsetParent is stubbed
+// (each element's parent); without it the trap's filter leaves only the focused element and the test proves nothing.
+async function withLayout(fn) {
+  const proto = dom.window.HTMLElement.prototype;
+  const real = Object.getOwnPropertyDescriptor(proto, 'offsetParent');
+  Object.defineProperty(proto, 'offsetParent', { configurable: true, get() { return this.parentElement; } });
+  try {
+    await fn();
+  } finally {
+    Object.defineProperty(proto, 'offsetParent', real);
+  }
+}
+const focusName = () => {
+  const a = document.activeElement;
+  return a ? a.getAttribute('aria-label') || a.textContent.trim() || a.tagName : null;
+};
+const tab = async (shift = false) => {
+  const ev = new dom.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: shift, bubbles: true, cancelable: true });
+  window.dispatchEvent(ev);
+  await settle();
+  return ev;
+};
+for (const [phone, want] of [[false, 'Close the guest preview'], [true, 'Back to my card']]) {
+  test(`the guest preview (${phone ? 'phone' : 'desktop'}): Tab from Back to my card stays inside`, () =>
+    withLayout(async () => {
+      await mount(h(m.PocketGuestPreview, { pocket: POCKET, onClose: () => {}, phone }));
+      const d = $('[data-guest-preview]');
+      $('[data-action="back-to-card"]').focus();
+      const ev = await tab();
+      assert.equal(ev.defaultPrevented, true, 'the trap handled Tab');
+      assert.ok(d.contains(document.activeElement), 'focus is still in the preview');
+      assert.equal(focusName(), want);
+    }));
+}
+test('the guest preview (desktop): Shift+Tab from Close wraps to Back to my card', () =>
+  withLayout(async () => {
+    await mount(h(m.PocketGuestPreview, { pocket: POCKET, onClose: () => {}, phone: false }));
+    $('[aria-label="Close the guest preview"]').focus();
+    const ev = await tab(true);
+    assert.equal(ev.defaultPrevented, true, 'the trap handled Shift+Tab');
+    assert.ok($('[data-guest-preview]').contains(document.activeElement), 'focus is still in the preview');
+    assert.equal(focusName(), 'Back to my card');
+  }));
+
 // ---------------------------------------------------------------------------------------------------
 // The entry buttons
 
@@ -355,4 +422,74 @@ test('the chat card’s join box carries Share and Try as a guest', async () => 
   assert.ok(entry.querySelector('[data-action="try-as-guest"]'));
   await click(entry.querySelector('[data-action="share"]'));
   assert.match(document.getElementById($('[data-share-sheet]').getAttribute('aria-labelledby')).textContent, /^Share /);
+});
+
+// quiz-share-reads-draft: before pocket_open there is no box, and the card's code is the quiz draft's id (qd_…).
+// Share must not read /api/pockets/qd_… (a 404) and must not show "Couldn't read the link from your box.".
+const readyCard = async (over) => {
+  const F = m.POCKET_FIXTURES;
+  const block = { ...structuredClone(F.ready.results.blocks[0]), ...over };
+  return mount(h(m.MarkdownRenderer, { content: F.ready.reply, results: { version: 1, blocks: [block] }, messageId: 'm-ready-qd' }));
+};
+
+test('quiz-share-reads-draft: Share on a Ready quiz with no box yet says when the link comes, reads nothing, no error', async () => {
+  const asked = [];
+  g.fetch = async (url) => {
+    asked.push(String(url));
+    return { ok: false, status: 404, json: async () => ({ error: 'not_found' }) };
+  };
+  const v = await readyCard({ code: 'qd_fq7k2m', draft: 'qd_fq7k2m', join: null });
+  asked.length = 0;
+  await click(v.host.querySelector('[data-share-entry] [data-action="share"]'));
+  const d = $('[data-share-sheet]');
+  assert.ok(d, 'the sheet opens');
+  assert.ok(!$('[data-share-failed]'), 'no "Couldn\'t read the link" alert');
+  assert.ok(!d.querySelector('[role="alert"]'), 'no alert at all');
+  assert.deepEqual(asked.filter((u) => u.includes('/api/pockets/')), [], 'no read of /api/pockets/qd_…');
+  assert.equal(d.dataset.shareSheet, 'no-box');
+  assert.match($('[data-share-no-box]')?.textContent ?? '(no [data-share-no-box])', /The link is made when you open the quiz/);
+  assert.ok(!$('[data-action="copy-invite"]'), 'nothing to copy yet');
+  // Try as a guest draws the guest page here and needs no box: it still opens, and still reads nothing.
+  await key(d, 'Escape');
+  await click(v.host.querySelector('[data-share-entry] [data-action="try-as-guest"]'));
+  assert.ok($('[data-guest-preview]'));
+  assert.deepEqual(asked.filter((u) => u.includes('/api/pockets/')), []);
+});
+
+test('quiz-share-reads-draft: a real box whose read fails still shows the alert with Try again', async () => {
+  g.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) });
+  const v = await readyCard({ code: 'fq7k2m', draft: 'qd_fq7k2m', join: null });
+  await click(v.host.querySelector('[data-share-entry] [data-action="share"]'));
+  assert.equal($('[data-share-sheet]').dataset.shareSheet, 'failed');
+  assert.match($('[data-share-failed]').textContent, /Couldn't read the link from your box\./);
+  assert.ok([...$('[data-share-failed]').querySelectorAll('button')].find((b) => b.textContent === 'Try again'));
+  assert.ok(!$('[data-share-no-box]'), 'no no-box line on a real box');
+});
+
+// no-link-yet-says-when (#2011's design check): before pocket_open the quiz card's join box says *when* the Wi-Fi
+// address comes. Opening makes the box, the card's code turns into the box's own and its first read carries
+// wifi_url (src/pocket/address.rs join). Once there is a box, "when you open the quiz" would be wrong, so a real box
+// with no address yet, the Share sheet (it only shows NoLinkYet when there is a box) and other kits keep the old line.
+const WAIT_LINE = "Your box hasn't said its Wi-Fi address yet. It shows here as soon as it does.";
+const QUIZ_WHEN_LINE = "Your box hasn't said its Wi-Fi address yet. It shows here when you open the quiz.";
+
+test('no-link-yet-says-when: a Ready quiz with no box yet says the address shows when you open the quiz', async () => {
+  g.fetch = async () => ({ ok: false, status: 404, json: async () => ({ error: 'not_found' }) });
+  const v = await readyCard({ code: 'qd_fq7k2m', draft: 'qd_fq7k2m', join: null });
+  const line = v.host.querySelector('[data-join="full"] [data-no-link]');
+  assert.ok(line, 'the join box has a no-link line');
+  assert.equal(line.textContent, QUIZ_WHEN_LINE);
+});
+
+test('no-link-yet-says-when: a quiz that already has a box keeps "as soon as it does"', async () => {
+  g.fetch = async () => {
+    throw new Error('offline');
+  };
+  const v = await readyCard({ code: 'fq7k2m', draft: 'qd_fq7k2m', join: null });
+  assert.equal(v.host.querySelector('[data-join="full"] [data-no-link]').textContent, WAIT_LINE);
+});
+
+test('no-link-yet-says-when: the Share sheet with a box and no address keeps "as soon as it does"', async () => {
+  await mount(sheet({ join: { mode: 'none', anywhere_url: null, wifi_url: null } }));
+  assert.equal($('[data-share-no-link] [data-no-link]').textContent, WAIT_LINE);
 });

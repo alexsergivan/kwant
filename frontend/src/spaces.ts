@@ -1,15 +1,19 @@
 // Spaces: separate sets of bots, teams, channels and accounts. The open space rides on every
 // `/api` call as `?space=` (added by the fetch wrapper in auth.ts) and on the event stream.
 
+import { liveChannels } from './channels';
 import { parseView, viewSegment, type SpaceView } from './nav';
 import { ROUTER_NAME, pickedLine, serverReason } from './routeReason';
 import { NeedsBitwardenError } from './approvalMode';
 import { needsBitwardenFrom } from './passwordStore';
+import { hostedStore } from './hosted';
 
 export interface SpaceCounts {
   bots: number;
   ready_accounts: number;
   unread: number;
+  /** Approvals, questions and held pushes waiting on the person (the rail's needs-you count). Older servers leave it out. */
+  needs_you?: number;
 }
 
 export interface Space {
@@ -28,6 +32,14 @@ export interface Space {
   paused_routines?: number;
   /** The approvals switch; older servers leave it out ("ask"). */
   approvals?: 'ask' | 'smart' | 'off';
+  /** away-p1a: on the Mac, the space now runs on the person's own server (the copy here is paused). */
+  moved?: { server_url: string; server_space_id: string; moved_at: string } | null;
+  /** away-p1b: on the server, the space came here from a Mac. */
+  moved_in?: { moved_at: string; source_version: string } | null;
+  /** The version this install first started at; null or missing on an older server. */
+  first_version?: string | null;
+  /** False when nobody ever chose (a space from before smart became the default); older servers leave it out. */
+  approvals_chosen?: boolean;
 }
 
 export interface NewSpace {
@@ -110,17 +122,20 @@ export function spaceNameError(name: string, taken: string[]): string | null {
 }
 
 /** "6 bots · 2 accounts" under the space name: short enough for the sidebar header (QA b). */
-export function spaceSummary(c: SpaceCounts | undefined): string {
+export function spaceSummary(c: SpaceCounts | undefined, hosted = hostedStore.get().hosted): string {
   if (!c) return '';
   const bots = `${c.bots} ${c.bots === 1 ? 'bot' : 'bots'}`;
-  const accounts = c.ready_accounts === 0 ? 'no account yet' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'}`;
+  // H2: on kwant Cloud there are no AI accounts to count.
+  if (hosted) return bots;
+  const accounts = c.ready_accounts === 0 ? 'no account' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'}`;
   return `${bots} · ${accounts}`;
 }
 
 /** The long form, for the subtitle's tooltip. */
-export function spaceSummaryTitle(c: SpaceCounts | undefined): string {
+export function spaceSummaryTitle(c: SpaceCounts | undefined, hosted = hostedStore.get().hosted): string {
   if (!c) return '';
   const bots = `${c.bots} ${c.bots === 1 ? 'bot' : 'bots'}`;
+  if (hosted) return bots;
   const accounts = c.ready_accounts === 0 ? 'no account signed in yet' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'} ready to use`;
   return `${bots} · ${accounts}`;
 }
@@ -147,6 +162,8 @@ const GLOBAL_PREFIXES = [
   '/api/mcp/permission',
   '/api/mcp/gateway',
   '/api/mcp/self',
+  // away-p1b: the servers this Mac signed in to are the Mac's, not a space's
+  '/api/move',
 ];
 
 /** Adds `space=<id>` to a same-origin `/api` URL that's space-scoped and doesn't already name one. */
@@ -273,7 +290,7 @@ export function pickSpace(spaces: Space[], fromUrl: string | null, remembered: s
  * still exists, else #general, else the first channel, else the first bot. A bot target never
  * falls through to #general just because #general exists.
  */
-export function pickInitialChat<B extends { id: string }, C extends { id: string }>(
+export function pickInitialChat<B extends { id: string }, C extends { id: string; archived_at?: string | null }>(
   target: { channelId?: string | null; botId?: string | null } | null | undefined,
   bots: B[],
   channels: C[],
@@ -283,7 +300,7 @@ export function pickInitialChat<B extends { id: string }, C extends { id: string
   if (channel) return { kind: 'channel', channel };
   const bot = target?.botId ? bots.find((b) => b.id === target.botId) : undefined;
   if (bot) return { kind: 'bot', bot };
-  const fallback = channels.find((c) => c.id === generalId) ?? channels[0];
+  const fallback = channels.find((c) => c.id === generalId) ?? liveChannels(channels)[0];
   if (fallback) return { kind: 'channel', channel: fallback };
   return bots[0] ? { kind: 'bot', bot: bots[0] } : null;
 }

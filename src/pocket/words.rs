@@ -44,21 +44,39 @@ const WHOLE: &[&str] = &[
     "anus", "tits", "boobs", "dildo", "nazis", "kkk",
 ];
 
-/// The name as shown (NFC, trimmed, inner spaces collapsed) and its key (lower case, NFKC) that
+/// The name as shown (NFC, trimmed, inner spaces collapsed) and its key ([`name_key`]) that
 /// must be unique in a pocket.
 pub fn clean_name(raw: &str) -> Result<(String, String), NameError> {
-    let shown: String = raw.nfc().filter(|c| !c.is_control() && !is_format(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = shown_name(raw);
     if shown.is_empty() {
         return Err(NameError::Empty);
     }
     if shown.chars().count() > NAME_MAX {
         return Err(NameError::TooLong);
     }
-    let key: String = shown.nfkc().collect::<String>().to_lowercase();
+    let key = key_of(&shown);
     if blocked(&key) {
         return Err(NameError::NotAllowed);
     }
     Ok((shown, key))
+}
+
+/// The key two names are the same person by: NFC, control and invisible characters dropped,
+/// inner spaces collapsed and trimmed, then NFKC and lower case. So "Ａｎａ", "Ana\u{200B}",
+/// "ANA" and " Ana " are all "ana". A pocket's name uniqueness ([`clean_name`]) and a made app's
+/// `apart` pairs (pa12 SE8) both match names by it; no length or word check.
+pub fn name_key(raw: &str) -> String {
+    key_of(&shown_name(raw))
+}
+
+/// NFC, control and invisible characters dropped, inner spaces collapsed, trimmed.
+fn shown_name(raw: &str) -> String {
+    raw.nfc().filter(|c| !c.is_control() && !is_format(*c)).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The key of a name already shown by [`shown_name`]: NFKC, then lower case.
+fn key_of(shown: &str) -> String {
+    shown.nfkc().collect::<String>().to_lowercase()
 }
 
 /// Digits in a name from which it reads as a phone number (a nickname like "Kid2012" has 4).
@@ -193,9 +211,12 @@ fn unleet(c: char) -> char {
     }
 }
 
-/// Zero-width and direction marks: invisible, so two names that look the same stay the same.
+/// Characters that draw as nothing, so two names that look the same stay the same: kwant's one
+/// list of them ([`crate::drivers::is_format_char`]: Cf such as zero-width and direction marks and
+/// the soft hyphen, variation selectors, the grapheme joiner, Hangul fillers, tags), plus the
+/// braille blank U+2800. Shared so the lists can't drift apart again.
 fn is_format(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{00ad}')
+    crate::drivers::is_format_char(c) || c == '\u{2800}'
 }
 
 #[cfg(test)]
@@ -239,6 +260,75 @@ mod tests {
         assert_eq!(clean_name("a\u{0}b").unwrap().0, "ab");
         for ok in ["Dickens", "Scunthorpe", "Cockburn", "Jonas", "Priya", "Team Sexton", "Analyst"] {
             assert!(clean_name(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_name_key_folds_width_invisibles_spaces_case_and_accents() {
+        // pa12 SE8: full-width, a zero-width space, a doubled inner space, case, NFC vs NFD
+        assert_eq!(name_key("Ana"), "ana");
+        for same in ["Ａｎａ", "Ana\u{200B}", "A\u{200B}na", "\u{FEFF}Ana\u{200D}", "ANA", "aNa", "  Ana  ", "Ana\u{0}", "\u{00AD}Ana"] {
+            assert_eq!(name_key(same), "ana", "{same:?}");
+        }
+        assert_eq!(name_key("Mia  Rose"), name_key("Mia Rose"));
+        assert_eq!(name_key("Mia\u{3000}Rose"), "mia rose", "an ideographic space is a space");
+        assert_eq!(name_key("Ｍｉａ　Ｒｏｓｅ"), "mia rose");
+        assert_eq!(name_key("Jos\u{E9}"), name_key("Jose\u{301}"), "NFC and NFD José are one name");
+        assert_eq!(name_key("JOSÉ"), "josé");
+        // Accents and other letters still tell names apart
+        assert_ne!(name_key("José"), name_key("Jose"));
+        assert_ne!(name_key("Ana"), name_key("Anna"));
+        assert_ne!(name_key("Mia Rose"), name_key("MiaRose"));
+        assert_eq!(name_key("\u{200B} \u{FEFF}"), "", "only invisibles is no name");
+    }
+
+    /// Rigel's list (pa12 apart-name-fold qa): characters that draw as nothing but the old list kept.
+    const MORE_INVISIBLES: &[char] = &[
+        '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{061C}', '\u{180E}', '\u{034F}', '\u{FE00}', '\u{FE0F}', '\u{3164}', '\u{FFA0}',
+        '\u{115F}', '\u{1160}', '\u{2800}', '\u{E0000}', '\u{E0001}', '\u{E0041}', '\u{E007F}',
+    ];
+
+    #[test]
+    fn more_invisible_characters_make_no_second_ana() {
+        // name-key-more-invisibles test 1: appended, inserted and leading, each is still "ana"
+        for c in MORE_INVISIBLES {
+            for same in [format!("Ana{c}"), format!("A{c}na"), format!("{c}Ana"), format!("An{c}{c}a")] {
+                assert_eq!(name_key(&same), name_key("Ana"), "{same:?}");
+                assert_eq!(clean_name(&same).unwrap(), ("Ana".to_string(), "ana".to_string()), "{same:?}");
+            }
+        }
+        let all: String = MORE_INVISIBLES.iter().collect();
+        assert_eq!(name_key(&format!("A{all}na")), "ana");
+    }
+
+    #[test]
+    fn a_name_of_only_fillers_or_braille_blanks_is_empty() {
+        // name-key-more-invisibles test 2: refused like "" and "   " are
+        for blank in ["\u{3164}", "\u{2800}", "\u{FFA0}", "\u{115F}\u{1160}", "\u{2800}\u{2800}\u{2800}", " \u{3164} \u{2800} ", "\u{2066}\u{3164}\u{2069}"] {
+            assert_eq!(clean_name(blank), Err(NameError::Empty), "{blank:?}");
+            assert_eq!(name_key(blank), "", "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn more_invisibles_still_tell_names_apart() {
+        // name-key-more-invisibles test 3: real letters and accents still differ, an emoji still joins
+        assert_ne!(name_key("Ana"), name_key("Anna"));
+        assert_ne!(name_key("Ana\u{2800}"), name_key("Anna"));
+        assert_ne!(name_key("José"), name_key("Jose"));
+        assert_ne!(name_key("Jos\u{E9}\u{3164}"), name_key("Jose"));
+        let (shown, key) = clean_name("Ana \u{2764}\u{FE0F}").unwrap();
+        assert!(!shown.is_empty() && shown.starts_with("Ana "), "{shown:?}");
+        assert_ne!(key, name_key("Ana"), "the heart still tells this name apart");
+        assert_eq!(key, name_key(&shown));
+    }
+
+    #[test]
+    fn clean_names_key_is_name_key() {
+        for raw in ["Ａｎａ", " Mi\u{200b}a  Rose ", "José", "Jose\u{301}", "ＭＩＡ", "Žofia", "李小龙", "Kid２０１２"] {
+            let (shown, key) = clean_name(raw).unwrap();
+            assert_eq!(key, name_key(raw), "{raw:?}");
+            assert_eq!(key, name_key(&shown), "{raw:?}: the shown name keys the same");
         }
     }
 

@@ -1,0 +1,46 @@
+{
+  "version": "0.12.11",
+  "date": "2026-12-14",
+  "highlights": [
+    {
+      "id": "ready-card-no-box",
+      "title": "Ready quiz cards show only what works",
+      "text": "A Ready quiz with no box yet no longer offers Big screen or Stop. You see Try it as a player and Edit questions, and the buttons fill the row on a phone.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "copy-stays-folded",
+      "title": "Copy code without unfolding the message",
+      "text": "In a long message, clicking Copy on code you can already see keeps the message folded, so the page no longer jumps under your pointer.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "code-line-fade",
+      "title": "Long code lines show there is more",
+      "text": "A long command or link in a code block now fades at the right edge, like wide tables do, so you know to scroll. The fade goes away at the end of the line.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "new-look-layers",
+      "title": "A new look: floating panels",
+      "text": "The rail, sidebar, chat and Panel now float as rounded sheets, and the status bar sits inside the main view. On narrower windows the sidebar folds away and Show sidebar opens it as a drawer.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Find a tool no longer suggests the wrong tool server when its saved copy of the directory is damaged; it searches live instead.",
+    "Pocket invites go to a WhatsApp chat in one tap, and pocket cards say this computer instead of this Mac on Linux and Windows.",
+    "A guest whose name looks like code can make a Secret Santa again; it just shows no host name.",
+    "A failed routine that posts in a thread now leaves the Inbox once its bot replies in that thread.",
+    "kwant now keeps count of unread bot replies in each channel and of open missions, so the sidebar can show real numbers.",
+    "A space you move to another kwant keeps your approvals choice, so the one-time approvals tip doesn't show again.",
+    "The watchdog no longer flags a bot's message as steered just because the bot looked at its own notes or tasks first.",
+    "kwant can now turn one sentence into a routine's name, instructions and schedule, ready for the new Routines page.",
+    "After a crash, Dev mode now puts back a linked copy whose name contains \".part-\" instead of clearing it away.",
+    "From 768 to 1279 px wide the sidebar folds away so the Panel has room, and Show sidebar opens it as a drawer."
+  ]
+}

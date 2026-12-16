@@ -1,6 +1,7 @@
 // "While you were away" (batch 3): what agents need from you, finished and failed since you last
 // looked. Pure helpers, so the page and the node tests share them; the API calls are at the bottom.
 
+import { BROWSER_DOWN_CAUSE, withoutBrowserWaits } from './browserOutage';
 export type AwayKind = 'question' | 'approval' | 'delegation' | 'routine_run' | 'watch' | 'stopped' | 'connection';
 export type AwaySection = 'waiting' | 'finished' | 'failed';
 export type ApprovalDecision = 'allow_once' | 'always_allow' | 'deny';
@@ -35,6 +36,8 @@ export interface AwayItem {
   /** Approvals only, from servers that send them: the tool and the card's details. */
   tool_name?: string;
   details?: Record<string, unknown>;
+  /** Lighter approvals part 3, approvals only: until when a `waiting` card can still be answered (newer servers). */
+  expires_at?: string;
   /** Approvals only: set when the payment floor asked, also on servers that send no details. */
   payment_reason?: string;
   /**
@@ -57,10 +60,18 @@ export interface AwayItem {
   /** 33m, stopped items in the Inbox only: `title` is the person's request the job was working on,
    * and `summary` the reason it stopped. Absent when the title is the reason (no request found). */
   title_is_request?: boolean;
+  /**
+   * errors-said-once B3, set by the app (never by the server): the pre-push card in this chat that already
+   * shows the hold this ask is about. The Needs-you strip then points at that card instead of repeating it.
+   */
+  prepush_hold?: { card: string; branch: string; choices?: 'fixing' | 'stuck' | null } | null;
   /** 0.9.5, connection items only (Inbox): a sign-in only the person can redo, and its fix button. */
   connection?: string;
-  /** "sign_in" or "reconnect" (an app to connect again); older servers may leave it out. */
+  /** "sign_in" or "reconnect" (an app to connect again); older servers may leave it out.
+   * BR-03: "browser_down" on a routine run, hand-off or stop that ended because the bot browser was down. */
   cause?: string;
+  /** BR-03 (Lin's browser-outage-cause): when the browser went down (RFC3339), null once it answers again. */
+  browser_down_since?: string | null;
   fix?: { label: string; opens?: string; connection_id?: string | null } | null;
   /** 22i (Lin's server part): what resolves the item. Older servers leave it out; `askAction` infers it. */
   action?: 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | null;
@@ -93,6 +104,8 @@ export interface AwayResponse {
   finished: AwayItem[];
   failed: AwayItem[];
   unseen: AwayCounts;
+  /** BR-03, filled by the client (browserOutage.ts): items held back while the browser is down. */
+  browser_waiting?: AwayItem[];
 }
 
 export const AWAY_SECTIONS: { key: AwaySection; label: string; empty: string }[] = [
@@ -178,8 +191,11 @@ export function itemLabel(item: Pick<AwayItem, 'kind' | 'status' | 'cause'> & Pa
       // 34h: the state, not the action (the button says what to do): Composio with no active account, else a sign-in.
       return item.cause === 'reconnect' ? { label: 'Disconnected', tone: 'amber' } : { label: 'Needs sign-in', tone: 'amber' };
     case 'routine_run':
+      // BR-03: stopped by a browser outage that's over now: a plain "Stopped", never red (nobody broke anything).
+      if (item.cause === BROWSER_DOWN_CAUSE && item.status !== 'ok') return { label: 'Stopped', tone: 'amber' };
       return item.status === 'ok' ? { label: 'Routine ran', tone: 'emerald' } : { label: 'Routine failed', tone: 'rose' };
     case 'delegation':
+      if (item.cause === BROWSER_DOWN_CAUSE && item.status !== 'completed') return { label: 'Stopped', tone: 'amber' };
       switch (item.status) {
         case 'completed':
           return { label: 'Handoff done', tone: 'emerald' };
@@ -237,7 +253,8 @@ export function normalizeAwayItem(raw: AwayItem): AwayItem {
 
 export function normalizeAway(r: AwayResponse): AwayResponse {
   const fix = (l: AwayItem[] | undefined) => (Array.isArray(l) ? l.map(normalizeAwayItem) : []);
-  return { ...r, waiting: fix(r.waiting), finished: fix(r.finished), failed: fix(r.failed) };
+  // BR-03: a stop the browser outage caused waits out of sight until the browser is back.
+  return withoutBrowserWaits({ ...r, waiting: fix(r.waiting), finished: fix(r.finished), failed: fix(r.failed) });
 }
 
 /** Drops an acted-on item right away, before the refresh confirms it. */
@@ -342,15 +359,15 @@ const enc = encodeURIComponent;
 export const DENY_REASON_MAX = 500;
 
 /**
- * The body of `POST /api/approvals/:id/resolve`, for the chat card and the Inbox alike. `without_backup` only
- * with Allow once (22f); `reason` only with a Deny that has text (29p, trimmed, cut to 500). Every other answer
+ * The body of `POST /api/approvals/:id/resolve`, for the chat card and the Inbox alike. `without_backup` with Allow
+ * once or Always allow on a floor card (22f, 0.12.14); `reason` only with a Deny that has text (29p, trimmed, cut to 500). Every other answer
  * sends just `{ decision }`, as before.
  */
 export function resolveBody(
   decision: ApprovalDecision,
   opts: { withoutBackup?: boolean; reason?: string } = {},
 ): { decision: ApprovalDecision; without_backup?: true; reason?: string } {
-  if (opts.withoutBackup && decision === 'allow_once') return { decision, without_backup: true };
+  if (opts.withoutBackup && decision !== 'deny') return { decision, without_backup: true };
   const reason = decision === 'deny' && typeof opts.reason === 'string' ? opts.reason.trim().slice(0, DENY_REASON_MAX).trim() : '';
   return reason ? { decision, reason } : { decision };
 }
@@ -419,7 +436,7 @@ const AWAY_EVENTS = new Set([
   'question_updated', 'QuestionUpdated',
   'delegation_updated', 'DelegationUpdated',
   'routine_run', 'RoutineRun',
-  'ApprovalRequired', 'ApprovalWithdrawn',
+  'ApprovalRequired', 'ApprovalWithdrawn', 'ApprovalWaiting',
   // 22i: a stopped item closes when a later reply there ends, a browser step when it is done, and
   // any item when it is cleared; each refreshes Needs attention and the strip without a reload.
   'turn_ended', 'TurnEnded',

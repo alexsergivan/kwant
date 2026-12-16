@@ -22,13 +22,14 @@ const m = await loadBundled(`
   export { SpaceSettings } from './src/components/SpaceSettings';
   export { SPACE_SETTINGS_TABS, APP_SETTINGS_PAGES, settingsScreen, viewSegment, parseView } from './src/nav';
   export { guideScreenBody } from './src/guide';
+  export { lifeApi } from './src/life/settings';
 `);
 const noop = () => {};
 const space = { id: 'spc_default', name: 'Default', icon: '💼', color: '#f59e0b', sort: 0, is_default: true, archived_at: null,
   created_at: '', general_channel_id: null, counts: { bots: 0, ready_accounts: 0, unread: 0 } };
 const props = (over) => ({
   space, spaces: [space], scope: 'space', onScope: noop, tab: 'general', onTab: noop, onClose: noop,
-  connections: () => null, appSettings: () => null, onOpenArchived: noop, kwants: [], channels: [], teams: [],
+  onOpenPlugins: noop, pluginCounts: null, appSettings: () => null, onOpenArchived: noop, kwants: [], channels: [], teams: [],
   onSpaceSaved: noop, onArchived: noop, onNewBot: noop, onEditBot: noop, onOpenSkills: noop, onNewTeam: noop, onManageTeam: noop, onOpenTools: noop,
   ...over,
 });
@@ -45,9 +46,12 @@ const seen = (host) => ({
 });
 
 test('every This space tab: Pip is told the scope and tab names shown on screen', () => {
-  assert.equal(m.SPACE_SETTINGS_TABS.length, 8);
+  assert.equal(m.SPACE_SETTINGS_TABS.length, 9);
   for (const tab of m.SPACE_SETTINGS_TABS) {
+    // Life only shows once S2 is live (kwant-life F3); with it on, its tab is labelled like the rest.
+    m.lifeApi.ready = tab === 'life';
     const shown = seen(render({ scope: 'space', tab }));
+    m.lifeApi.ready = false;
     const s = m.settingsScreen('space', tab, 'general');
     assert.equal(s.id, `settings/${tab}`);
     assert.deepEqual(s.path, ['Settings', shown.scope, shown.nav], tab);

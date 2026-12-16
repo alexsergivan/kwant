@@ -169,10 +169,13 @@ async fn a_switched_off_test_blocks_the_push_until_the_person_overrides() {
     assert_eq!(api["diffstat"]["files"], 2, "{api}");
     let state_of = |key: &str| api["checks"].as_array().unwrap().iter().find(|c| c["key"] == key).map(|c| c["state"].as_str().unwrap().to_string());
     let keys: Vec<&str> = api["checks"].as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap()).collect();
-    assert_eq!(keys, ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design"]);
+    assert_eq!(keys, ["secrets", "pkgs", "tests", "risk", "review", "semgrep", "design", "structure"]);
     // No screen file in this push: the design check didn't run, and says so without blocking
     assert_eq!(state_of("design").as_deref(), Some("not_installed"));
     assert_eq!(card["security"]["design"]["reason"], kwnt::server::dev::design::NO_SCREENS, "{card}");
+    // Rust only: the structure check didn't run either, and says why without blocking
+    assert_eq!(state_of("structure").as_deref(), Some("not_installed"));
+    assert_eq!(card["security"]["structure"]["reason"], kwnt::server::dev::structure::OTHER_LANGS, "{card}");
     assert_eq!(state_of("tests").as_deref(), Some("hit"));
     assert_eq!(state_of("review").as_deref(), Some("pass"));
     // gitleaks and the registry are off in tests: a check that couldn't run never shows as passed
@@ -390,19 +393,202 @@ async fn a_review_that_errored_runs_once_more_on_its_own() {
 
     assert!(prepush::gate(&env.state, &env.a, "git push origin juno-err", &folder).await.is_some());
     let row = settled(&env, &space, "juno-err").await;
-    assert_eq!(row.status, BLOCKED, "{row:?}");
+    // review-runs-elsewhere A3: a review that never answered is a check kwant couldn't run, not
+    // a finding: the card fails (P7) and uses none of the bot's tries
+    assert_eq!(row.status, PREPUSH_FAILED, "{row:?}");
+    assert_eq!(row.tries, 1, "{row:?}");
     let card: Value = serde_json::from_str(row.card.as_deref().unwrap()).unwrap();
     assert_eq!(card["auto_retried"], true, "{card}");
-    assert!(card["blockers"].as_array().unwrap().iter().any(|b| b["source"] == "review"), "{card}");
+    assert_eq!(card["check_couldnt_run"], true, "{card}");
+    let review = card["blockers"].as_array().unwrap().iter().find(|b| b["source"] == "review").cloned().expect("the review row");
+    assert_eq!((review["check_failed"].as_bool(), review["title"].as_str()), (Some(true), Some("The fresh-eyes review didn't finish")), "{card}");
+    let told = prepush::deny_text(&row);
+    assert!(told.contains("Nothing in your branch is wrong") && !told.contains(&row.id), "{told}");
     assert_eq!(card["review_failed"], true, "the retry reads this flag, not the blocker's source: {card}");
     let turns = invocations_with("RETRYMARK").len();
     assert!(turns >= 2, "the reviewer was asked twice: {turns}");
     let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", row.id), None).await;
     assert_eq!(v["auto_retried"], true, "{v}");
+    // The card's API (Iris's #1822): no finding listed for it, one plain reason, who was tried
+    assert_eq!(v["blockers"], json!([]), "{v}");
+    assert_eq!((v["status"].as_str(), v["needs_you"].as_bool()), (Some(PREPUSH_FAILED), Some(true)), "{v}");
+    assert_eq!(v["card"]["review_reason"], kwnt::server::dev::review::DIDNT_FINISH, "{v}");
+    let tried = v["card"]["review_tried"].as_array().expect("review_tried");
+    assert!(!tried.is_empty() && tried.iter().all(|t| t["ran"] == false && t["why"].is_string()), "{v}");
     // Not a third time on its own: the next push of the same commit waits for the person
     assert!(prepush::gate(&env.state, &env.a, "git push origin juno-err", &folder).await.is_some());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(invocations_with("RETRYMARK").len(), turns, "no more reviewer turns");
+}
+
+/// Dec 14, prepush-bots-fix step 4: every reviewer bot here refusing a turn with no tools (P7) is
+/// retried on its own too, trying again up to 3 more times (shrunk from ~10 minutes to
+/// milliseconds via `KWNT_TEST_COULDNT_RUN_WINDOW_MS`, the way `KWNT_TEST_NOW_OFFSET_SECS` moves
+/// the clock: `#[cfg(test)]` alone can't reach this, since this file links the ordinary library
+/// build, not the crate's own unit tests), before the push is handed to the person — not just
+/// errored()'s single 5 s retry, which this case deliberately skips.
+/// The reviewer here is claude calling a tool even with its tools held down (`TOOLCALL`): since
+/// no-tools-unblocks (0.12.13) a CLI that only lists its tools (`TOOLSON`) runs held (L4) and
+/// answers, so it is no longer a review that couldn't run anywhere.
+#[tokio::test]
+async fn a_review_that_couldnt_run_anywhere_is_retried_before_its_hand_off() {
+    std::env::set_var(prepush::TEST_COULDNT_RUN_WINDOW_MS_ENV, "30");
+    let env = setup().await;
+    // setup() only repurposes the first 2 of @helpers' 3 starter bots (env.a, env.b); the
+    // leftover third is still a reviewer candidate (Swarm Auditor, whole_space) and, since it
+    // shares env.b's rung, goes straight to its own held run once that rung is remembered as
+    // refusing — doubling the launches below. Remove it so env.b is truly the only candidate.
+    let (_, kwants) = call(&env.app, "GET", "/api/kwants", None).await;
+    for k in kwants.as_array().unwrap() {
+        let id = k["id"].as_str().unwrap();
+        if id != env.a && id != env.b {
+            let (s, v) = call(&env.app, "DELETE", &format!("/api/kwants/{id}"), None).await;
+            assert_eq!(s.as_u16(), 200, "{v}");
+        }
+    }
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "noreviewer");
+    git(&folder, &["checkout", "-q", "-b", "juno-noreview"]);
+    commit(&folder, "src/widgets.rs", "// TOOLSON TOOLCALL NORUNMARK\npub fn count() -> u32 { 4 }\n", "Count widgets");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    assert!(prepush::gate(&env.state, &env.a, "git push origin juno-noreview", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-noreview").await;
+    std::env::remove_var(prepush::TEST_COULDNT_RUN_WINDOW_MS_ENV);
+    assert_eq!(row.status, PREPUSH_FAILED, "{row:?}");
+    assert_eq!(row.tries, 1, "a check kwant couldn't run anywhere is no try: {row:?}");
+    let card: Value = serde_json::from_str(row.card.as_deref().unwrap()).unwrap();
+    assert_eq!(card["review_cant_run"], true, "{card}");
+    assert_eq!(card["check_couldnt_run"], true, "{card}");
+    assert_eq!(card["auto_retried"], true, "{card}");
+    // The one reviewer candidate here (env.b) was tried again on its own, 3 more times: each try
+    // ends on its held run (L4); only the first launches it the refusing way too, as the refusal
+    // is remembered (no_tools::REMEMBER_REFUSAL)
+    let calls = invocations_with("NORUNMARK");
+    assert_eq!(calls.iter().filter(|c| c.contains("--permission-mode\ndontAsk")).count(), 4, "{calls:?}");
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", row.id), None).await;
+    assert_eq!((v["status"].as_str(), v["needs_you"].as_bool()), (Some(PREPUSH_FAILED), Some(true)), "{v}");
+}
+
+/// Dec 14, prepush-bots-fix step 3 (Oleks, angry, at a bot's card asking him to push anyway): a
+/// push is a tool call inside a turn, and that turn usually ends (the bot's reply about the push
+/// going "is checking") long before this check, run in the background, is done. So once the card
+/// is blocked, kwant resumes the bot's own turn itself, with what to fix, in its own chat — the
+/// person never has to notice or say "try again".
+#[tokio::test]
+async fn a_blocked_push_resumes_its_authors_turn_once_that_turn_has_ended() {
+    use kwnt::server::turns::ActiveTurn;
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "resume");
+    git(&folder, &["checkout", "-q", "-b", "juno-resume"]);
+    let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
+    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("RESUMEMARK")), "Count widgets");
+    commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    // The push happens as a tool call inside a turn of the author's own
+    let turn_id = "turn-resume-push";
+    env.state.turns.set_turn(ActiveTurn {
+        turn_id: turn_id.into(),
+        kwant_id: env.a.clone(),
+        context_id: env.a.clone(),
+        thread_id: None,
+        state: "running".into(),
+        since: chrono::Utc::now(),
+        purpose: None,
+        audit: None,
+    });
+    let push = "git push -u origin juno-resume";
+    let first = prepush::gate(&env.state, &env.a, push, &folder).await.expect("the push waits for its card");
+    assert!(first.contains("is checking"), "{first}");
+    // That turn ends normally, long before the background check settles the card
+    env.state.turns.end_turn(turn_id);
+
+    let row = settled(&env, &space, "juno-resume").await;
+    assert_eq!((row.status.as_str(), row.tries), (BLOCKED, 1), "{row:?}");
+    let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", row.id), None).await;
+    assert_eq!(v["needs_you"], false, "the first try is still the bots' own job: {v}");
+
+    // kwant starts a new turn for the author itself, with the card's deny text
+    wait_for("the author's resumed turn", || async { !invocations_with("already ended").is_empty() }).await;
+    let resumed = invocations_with("already ended");
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert!(resumed[0].contains("juno-resume") && resumed[0].contains(TEST_FILE), "the deny text, in a fresh turn: {}", resumed[0]);
+}
+
+/// The other half of the same change: a turn still running when the card settles is left alone
+/// (it can still see its own card), and so is a push with no turn at all (the person's own).
+#[tokio::test]
+async fn a_blocked_push_leaves_a_still_running_turn_alone() {
+    use kwnt::server::turns::ActiveTurn;
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "resume-running");
+    git(&folder, &["checkout", "-q", "-b", "juno-resume-running"]);
+    let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
+    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("RESUMERUNMARK")), "Count widgets");
+    commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    env.state.turns.set_turn(ActiveTurn {
+        turn_id: "turn-still-running".into(),
+        kwant_id: env.a.clone(),
+        context_id: env.a.clone(),
+        thread_id: None,
+        state: "running".into(),
+        since: chrono::Utc::now(),
+        purpose: None,
+        audit: None,
+    });
+    assert!(prepush::gate(&env.state, &env.a, "git push -u origin juno-resume-running", &folder).await.is_some());
+    settled(&env, &space, "juno-resume-running").await;
+    assert!(invocations_with("already ended").is_empty(), "the turn can still see its own card, so kwant doesn't resume it");
+
+    // A person's own push makes no turn at all: nothing to resume, and nothing errors
+    let folder2 = repo(&env, "resume-none");
+    git(&folder2, &["checkout", "-q", "-b", "juno-resume-none"]);
+    commit(&folder2, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("RESUMENONEMARK")), "Count widgets");
+    commit(&folder2, TEST_FILE, &tampered, "Skip the slow test");
+    assert!(prepush::gate(&env.state, &env.a, "git push -u origin juno-resume-none", &folder2).await.is_some());
+    let row = settled(&env, &space, "juno-resume-none").await;
+    assert_eq!(row.status, BLOCKED, "{row:?}");
+    assert!(invocations_with("already ended").is_empty(), "still just the one resumed turn from the first test");
+}
+
+/// review-runs-elsewhere A3 (Oleks, Dec 7): a review kwant couldn't run (no reviewer here can
+/// run a turn with no tools) is kwant's problem. Its card doesn't use up one of the bot's tries,
+/// and the next real try counts on from the last real one.
+#[tokio::test]
+async fn a_check_kwant_couldnt_run_uses_none_of_the_bots_tries() {
+    let env = setup().await;
+    let db = &env.state.db;
+    let cant_run = json!({"check_couldnt_run": true, "review_failed": true, "review_cant_run": true,
+                          "blockers": [{"source": "review", "severity": "high", "title": "The fresh-eyes review couldn't run here", "check_failed": true}]}).to_string();
+    let sha = |c: char| c.to_string().repeat(40);
+    // The first card on the branch can't run: it is no try
+    let first = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('a'), CHECKING, None, false).await.unwrap().unwrap();
+    let first = db.prepush_uncount_try(&first.id).await.unwrap().expect("there");
+    assert_eq!(first.tries, 1);
+    db.finish_prepush_card(&first.id, PREPUSH_FAILED, &cant_run).await.unwrap().unwrap();
+    // Try 1: a real finding
+    let one = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('b'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(one.tries, 1, "a card kwant couldn't check isn't a try");
+    db.finish_prepush_card(&one.id, BLOCKED, "{}").await.unwrap().unwrap();
+    // The fix can't be reviewed: inserted as try 2, then given back
+    let two = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('c'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(two.tries, 2);
+    let two = db.prepush_uncount_try(&two.id).await.unwrap().unwrap();
+    assert_eq!(two.tries, 1, "tries unchanged");
+    db.finish_prepush_card(&two.id, PREPUSH_FAILED, &cant_run).await.unwrap().unwrap();
+    // The next commit is the bot's second real try, not its third
+    let next = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('d'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(next.tries, 2, "{next:?}");
+    // An old blocked card whose review didn't finish (before this fix) still counts as it did
+    db.finish_prepush_card(&next.id, BLOCKED, &json!({"review_failed": true, "blockers": [{"source": "review", "severity": "high", "title": "The fresh-eyes review didn't finish: x"}]}).to_string()).await.unwrap().unwrap();
+    let after = db.insert_prepush_card("spc_t", &env.a, "/f", "juno-t", &sha('e'), CHECKING, None, false).await.unwrap().unwrap();
+    assert_eq!(after.tries, 3);
 }
 
 /// Rigel's QA of #456, finding C: an override is one push, used up once, never twice.
@@ -682,6 +868,7 @@ fn broker(env: &Env) -> BrokerApprover {
         always_ask: false,
         strict_ask: false,
         started_by: None,
+        steps: Default::default(),
     }
 }
 
@@ -960,4 +1147,99 @@ async fn the_migration_collapses_old_cards_to_the_newest_per_branch() {
     assert_eq!(db.prepush_card(&other.id).await.unwrap().unwrap().status, BLOCKED, "another branch keeps its card");
     assert_eq!(db.prepush_card(&clear.id).await.unwrap().unwrap().status, CLEAR, "another folder too");
     assert_eq!(db.collapse_prepush_cards().await.unwrap(), 0, "once");
+}
+
+/// prepush-bots-fix D5 (Rigel's re-QA of #2154, option (a)): test tampering is a scanner's own
+/// check, not "packages" one-letter-off, so a `Prepush-Answer:` trailer must not clear it on the
+/// author's word alone — a bot answering away its own disabled test is exactly the bypass this
+/// gate exists to stop. An unrelated second commit leaves the tampering untouched and answers it
+/// instead; the push must stay blocked, with the answer recorded as `still_open`. The two tries
+/// also happen to share the same one open finding, so this doubles as the missing coverage for
+/// "the same open findings twice sets `repeated_findings` and hands off".
+#[tokio::test]
+async fn an_answered_tamper_finding_stays_blocked() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "tamper-answer");
+    git(&folder, &["checkout", "-q", "-b", "juno-answer-tamper"]);
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
+    commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("TAMPERANSWERMARK")), "Count widgets");
+    commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
+    let push = "git push -u origin juno-answer-tamper";
+
+    prepush::gate(&env.state, &env.a, push, &folder).await.expect("the push waits");
+    let first = settled(&env, &space, "juno-answer-tamper").await;
+    assert_eq!(first.status, BLOCKED, "{first:?}");
+    let card: Value = serde_json::from_str(first.card.as_deref().unwrap()).unwrap();
+    let blockers = card["blockers"].as_array().unwrap();
+    assert_eq!(blockers.len(), 1, "{card}");
+    assert_eq!((blockers[0]["source"].as_str(), blockers[0]["title"].as_str()), (Some("tamper"), Some("A test was switched off")));
+
+    // A second commit touches only an unrelated file: the #[ignore] stays, but the finding is
+    // answered in the commit message instead of fixed in code
+    let sha2 = commit(
+        &folder,
+        "src/unrelated.rs",
+        "pub fn x() {}\n",
+        "Prepush-Answer: A test was switched off: it's fine, covers a flaky timing path, tracked in #99",
+    );
+    assert!(prepush::gate(&env.state, &env.a, push, &folder).await.is_some(), "a new commit waits for its own card");
+    let second = settled_sha(&env, &space, &sha2).await;
+    assert_eq!(second.status, BLOCKED, "an answer alone doesn't clear a scanner's own check: {second:?}");
+    let card2: Value = serde_json::from_str(second.card.as_deref().unwrap()).unwrap();
+    let blockers2 = card2["blockers"].as_array().unwrap();
+    assert_eq!(blockers2.len(), 1, "the tampering is still open: {card2}");
+    assert_eq!(blockers2[0]["title"], "A test was switched off");
+    let answers = card2["answers"].as_array().unwrap();
+    assert_eq!(answers.len(), 1, "{card2}");
+    assert_eq!(answers[0]["finding"], "A test was switched off");
+    assert_eq!(answers[0]["verdict"], "still_open", "{card2}");
+
+    // The same one open finding, two tries in a row: handed to the person early, not left to wait
+    // out the full NEEDS_YOU_TRIES.
+    assert!(prepush::repeated_findings(&second), "{card2}");
+    assert!(prepush::needs_you(&second), "{card2}");
+}
+
+/// prepush-bots-fix D2 (Rigel's QA of #2154): a finding whose own title has a colon in it (as a
+/// package finding does: "New npm package `x`: is one letter off the popular y") used to make
+/// `Prepush-Answer:` parsing split on the wrong colon and never match, so the trailer was silently
+/// dropped. A review finding with a colon in its title, answered and not raised again, must clear.
+#[tokio::test]
+async fn an_answered_finding_whose_title_has_a_colon_clears_and_the_push_goes() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "colon-answer");
+    git(&folder, &["checkout", "-q", "-b", "juno-answer-colon"]);
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    let title = "New npm package `@acme/expres`: is one letter off the popular express";
+    let dirty = json!({"intent": {"asked": "Add a package", "rows": [{"state": "ok", "text": "Adds a package"}]},
+                        "findings": [{"severity": "high", "title": title, "file": "src/note.rs", "line": 1,
+                                      "detail": "Easy to typosquat; check it's the package meant."}]});
+    let dirty_marker = format!("// REPLYTEXT:{}\n", base64::engine::general_purpose::STANDARD.encode(dirty.to_string()));
+    let sha1 = commit(&folder, "src/note.rs", &format!("{dirty_marker}pub fn note() {{}}\n"), "Add a package");
+    let push = "git push -u origin juno-answer-colon";
+
+    prepush::gate(&env.state, &env.a, push, &folder).await.expect("the push waits");
+    let first = settled_sha(&env, &space, &sha1).await;
+    assert_eq!(first.status, BLOCKED, "{first:?}");
+    let card: Value = serde_json::from_str(first.card.as_deref().unwrap()).unwrap();
+    let blockers = card["blockers"].as_array().unwrap();
+    assert_eq!(blockers.len(), 1, "{card}");
+    assert_eq!(blockers[0]["title"], title, "the colon in the title can't split the trailer: {card}");
+
+    // Answered, with the reviewer no longer raising it on a clean re-review
+    let message = format!("Prepush-Answer: {title}: it's our own internal fork, already reviewed");
+    let sha2 = commit(&folder, "src/note.rs", &format!("{}pub fn note() {{}}\n", clean_review("COLONCLEARMARK")), &message);
+    assert!(prepush::gate(&env.state, &env.a, push, &folder).await.is_some(), "a new commit waits for its own card");
+    let second = settled_sha(&env, &space, &sha2).await;
+    assert_eq!(second.status, CLEAR, "the colon-titled finding was answered and not raised again: {second:?}");
+    let card2: Value = serde_json::from_str(second.card.as_deref().unwrap()).unwrap();
+    assert_eq!(card2["blockers"], json!([]), "{card2}");
+    let answers = card2["answers"].as_array().unwrap();
+    assert_eq!(answers.len(), 1, "{card2}");
+    assert_eq!(answers[0]["finding"], title);
+    assert_eq!(answers[0]["verdict"], "cleared");
 }

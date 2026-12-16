@@ -339,7 +339,7 @@ const RepoGroup: React.FC<{ space: string; repo: WorktreeRepo; home: string | nu
           </button>
         </EmptyTerm>
       ) : (
-        <ul className="rounded-[14px] border border-hairline bg-surface-raised divide-y divide-[color:var(--kw-hairline)]">{children}</ul>
+        <ul className="kw-card divide-y divide-[color:var(--kw-hairline)]">{children}</ul>
       )}
     </section>
   );
@@ -386,7 +386,7 @@ const IconBtn: React.FC<{ label: string; title?: string; disabled?: boolean; des
         aria-describedby={describe ? descId : undefined}
         onClick={(e) => (disabled ? e.preventDefault() : onClick(e))}
         data-wt-act={data}
-        className={`w-[30px] h-[30px] inline-flex items-center justify-center rounded-lg text-zinc-400 ${disabled ? 'opacity-40 cursor-not-allowed' : 'hover:text-zinc-100 hover:bg-ink/[0.06]'} ${ring}`}
+        className={`w-[30px] h-[30px] max-sm:w-11 max-sm:h-11 inline-flex items-center justify-center rounded-lg text-zinc-400 ${disabled ? 'opacity-40 cursor-not-allowed' : 'hover:text-zinc-100 hover:bg-ink/[0.06]'} ${ring}`}
       >
         {children}
       </button>
@@ -550,7 +550,8 @@ const Branch: React.FC<{ name: string }> = ({ name }) => (
 );
 
 const P3Line: React.FC<{ p: P3; w: Worktree; busy: boolean; keep: (w: Worktree, on: boolean) => void; clean: (w: Worktree) => void }> = ({ p, w, busy, keep, clean }) => {
-  const link = `rounded px-0.5 font-medium text-sky-300 hover:underline disabled:opacity-60 ${ring}`;
+  // On a phone the hit area grows to 44 px tall without moving the sentence around it.
+  const link = `relative max-sm:after:absolute max-sm:after:inset-x-0 max-sm:after:-inset-y-[13px] max-sm:after:content-[''] rounded px-0.5 font-medium text-sky-300 hover:underline disabled:opacity-60 ${ring}`;
   const notes = p.kind === 'cleaned' ? keptNotes(w) : [];
   const Icon = p.kind === 'due' || p.kind === 'kept' ? Clock : p.kind === 'cleaning' ? Loader2 : p.kind === 'cleaned' ? Eraser : AlertTriangle;
   return (
@@ -629,7 +630,7 @@ const EmptyTerm: React.FC<{ out: string; title: string; line: string; data: stri
 // ---------------------------------------------------------------------------
 // Dialogs: a centred 520 px box on desktop, a bottom sheet on the phone. Focus is trapped; Esc closes.
 
-const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data }) => {
+export const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data }) => {
   const box = useRef<HTMLDivElement>(null);
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {

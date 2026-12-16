@@ -1,12 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { TeamRepoDevLine } from './TeamRepoDevLine';
 import { X, Users, AlertCircle, Folder, GitBranch, FolderSearch } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { Kwant, Team } from './Sidebar';
+import { RetryLine, useRetryFocus } from './Sidebar';
 import { FolderBrowserModal } from './FolderBrowserModal';
 import { playSfx } from '../audio/chiptune';
 import { ReadyTeamsTiles, SuggestMembersButton } from './ReadyTeamsEntry';
 import { TeamNeedBox } from './TeamNeedBox';
+import { useEscapeLayer } from '../escape';
+import { MAX_NAME_CHARS } from '../names';
+import { NameCounter } from './NameCounter';
 
 export interface NewTeamModalProps {
   isOpen: boolean;
@@ -22,6 +26,10 @@ export interface NewTeamModalProps {
     icon?: string;
   }) => Promise<void> | void;
   onTeamCreated?: (team: Team) => void;
+  /** The bot list failed to load (first-load-retry): the members list says so with Retry, never "No bots to add yet." */
+  kwantsFailed?: boolean;
+  kwantsRetrying?: boolean;
+  onRetryKwants?: () => void;
 }
 
 export const NewTeamModal: React.FC<NewTeamModalProps> = ({
@@ -30,6 +38,9 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
   kwants,
   onCreateTeam,
   onTeamCreated,
+  kwantsFailed = false,
+  kwantsRetrying = false,
+  onRetryKwants,
 }) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -44,6 +55,8 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   // While the preview sheet is open the dialog hides but stays mounted, so Esc there returns the fields.
   const [hidden, setHidden] = useState(false);
+  // After a Retry that loads the bots, focus goes on to the Team lead picker instead of dropping to the page.
+  const retryKwantsRef = useRetryFocus(kwantsFailed, '[data-new-team-lead]', 'body');
 
   const handleBrowseFolder = async () => {
     playSfx('click');
@@ -88,6 +101,21 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
       }
     }
   }, [isOpen, kwants]);
+
+  // A dialog like every other: focus moves in, Tab stays inside, Escape closes it and focus goes back to the opener.
+  // Off while the preview sheet covers it (that sheet is its own layer); the folder picker over it is a layer too, so
+  // it takes Escape and Tab first. Typed fields count as unsaved, so Escape never throws them away.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useEscapeLayer(panelRef, isOpen && !hidden, onClose, {
+    modal: true,
+    unsaved: !!(name || description || workspacePath || repoUrl),
+    // Opened from the + New menu, which has gone: back to the sidebar New button, or the composer.
+    fallback: () =>
+      ['[data-new-menu-opener]', '[data-composer]']
+        .flatMap((sel) => [...document.querySelectorAll<HTMLElement>(sel)])
+        .find((el) => !el.closest('[inert]')),
+  });
 
   if (!isOpen) return null;
 
@@ -194,20 +222,27 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
       hidden={hidden}
       aria-hidden={hidden || undefined}
     >
-      <div className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-md w-full max-h-[94vh] overflow-y-auto p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-5">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="kw-dialog-panel outline-none bg-zinc-900 border border-zinc-800 rounded-2xl max-w-md w-full max-h-[94vh] overflow-y-auto p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-5">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
               <Users size={15} />
             </div>
-            <h3 className="text-ui font-semibold text-zinc-100">Create New Team</h3>
+            <h3 id={titleId} className="text-ui font-semibold text-zinc-100">Create New Team</h3>
           </div>
           <button
             onClick={() => {
               playSfx('click');
               onClose();
             }}
+            aria-label="Close"
             className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
           >
             <X size={17} />
@@ -249,12 +284,18 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Team Name */}
           <div>
-            <label className="block text-meta font-medium text-zinc-400 mb-1">
-              Team Name
-            </label>
+            <div className="flex items-baseline justify-between gap-2 mb-1">
+              <label htmlFor="team-name" className="block text-meta font-medium text-zinc-400">
+                Team Name
+              </label>
+              <NameCounter id="team-name-count" name={name} />
+            </div>
             <input
+              id="team-name"
               type="text"
               required
+              maxLength={MAX_NAME_CHARS}
+              aria-describedby="team-name-count"
               value={name}
               onChange={handleNameChange}
               placeholder="e.g. core-engineering, qa-squad"
@@ -348,6 +389,7 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
                     type="button"
                     onClick={handleBrowseFolder}
                     disabled={isBrowsing}
+                    data-folder-browse
                     className="flex items-center gap-1.5 px-3 py-2 bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-200 border border-zinc-700 rounded-lg text-meta font-medium transition-colors shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
                     title="Open native folder chooser"
                   >
@@ -451,6 +493,7 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
             <select
               value={leadKwantId}
               onChange={handleLeadChange}
+              data-new-team-lead
               className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
             >
               {kwants.map((k) => (
@@ -511,7 +554,12 @@ export const NewTeamModal: React.FC<NewTeamModalProps> = ({
                   </div>
                 );
               })}
-              {kwants.length === 0 && (
+              {kwants.length === 0 && kwantsFailed && (
+                <div className="p-1.5 text-center">
+                  <RetryLine what="bots" data-bots-failed buttonRef={retryKwantsRef} retrying={kwantsRetrying} onRetry={onRetryKwants} />
+                </div>
+              )}
+              {kwants.length === 0 && !kwantsFailed && (
                 <div className="p-3 text-center text-meta text-zinc-500">
                   No bots to add yet.
                 </div>

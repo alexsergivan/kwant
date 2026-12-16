@@ -46,6 +46,7 @@ import {
   serverTarget,
   splitCommandLine,
   validateMcpForm,
+  MAX_TIMEOUT_SECS,
   loadStatuses,
   saveStatuses,
   toStoredStatus,
@@ -64,12 +65,16 @@ import { NewTag } from './NewTag';
 import { openHomeAssistant } from './HomeAssistantSheet';
 import { HA_CHANGED_EVENT, isHaServer } from '../homeAssistant';
 import { DirectoryEntry, connectionsApi } from '../connections';
+import { ServerBotsApi, ServerBotsSheet, serverIdFrom } from './ServerBotsSheet';
+import { listNames } from '../appsAccounts';
 
 interface McpServersModalProps {
   isOpen: boolean;
   onClose: () => void;
   /** For "Off for: …" on each card. */
-  kwants?: Array<{ id: string; name: string }>;
+  kwants?: Array<{ id: string; name: string; avatar_sprite?: string }>;
+  /** Tests: the Choose bots sheet's calls (default: the bot editor's and Tools' own). */
+  serverBotsApi?: ServerBotsApi;
   /** Opens the Connections page, where Composio is added (for apps that go through it). */
   onOpenConnections?: () => void;
   /** Opens straight on "Add a tool server" instead of the list. */
@@ -77,7 +82,7 @@ interface McpServersModalProps {
   /** Tests and shots: Find a tool's data, and text already typed. */
   findApi?: FindToolApi;
   initialQuery?: string;
-  /** Opened from Apps & accounts' Find a tool: straight on this tool's form. */
+  /** Opened from Plugins & MCPs' search: straight on this tool's form. */
   startWith?: OpenAddTool | null;
   /** 0.9.55 (#1262): opened from a Tools step's "Open Tools": on this server's row (lit, its Edit focused). */
   focusServer?: McpServerFocus | null;
@@ -358,7 +363,7 @@ export const AddToolPicker: React.FC<{
   onPick: (preset: McpPreset) => void;
   onCustom: () => void;
   onDirectory: (entry: DirectoryEntry) => void;
-  onChooseBots: (target: ChooseBotsTarget) => void;
+  onChooseBots: (target: ChooseBotsTarget, reload: () => Promise<void>) => void;
   onOpenConnections?: () => void;
   autoFocus?: boolean;
   findApi?: FindToolApi;
@@ -393,7 +398,7 @@ export const AddToolPicker: React.FC<{
   </div>
 );
 
-export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClose, kwants = [], onOpenConnections, startAdding = false, findApi, initialQuery, startWith, focusServer, onFocusShown }) => {
+export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClose, kwants = [], onOpenConnections, startAdding = false, findApi, initialQuery, startWith, focusServer, onFocusShown, serverBotsApi }) => {
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, StoredStatus>>({});
@@ -581,6 +586,15 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
   const formDirty = editing !== null && JSON.stringify(form) !== JSON.stringify(formStart);
   useEscapeLayer(rootRef, isOpen, () => (editing ? setEditing(null) : picking ? setPicking(false) : onClose()), { modal: true, unsaved: formDirty });
 
+  const [serverSheet, setServerSheet] = useState<{ serverId: string; name: string; reload?: () => Promise<void> } | null>(null);
+  const [botsNotice, setBotsNotice] = useState<{ text: string; ok: boolean } | null>(null);
+  // A "GitHub is on for …" line belongs to this visit to Tools; drop it once Tools closes.
+  useEffect(() => {
+    if (!isOpen) {
+      setBotsNotice(null);
+      setServerSheet(null);
+    }
+  }, [isOpen]);
   if (!isOpen) return null;
 
   const connect = async (server: McpServer) => {
@@ -735,12 +749,11 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
     setFormStart(start);
   };
 
-  /** "Choose bots" from Find a tool: a tool server's card shows who has it; Composio's bots are on Apps & accounts. */
-  const chooseBots = (target: ChooseBotsTarget) => {
+  /** "Choose bots" from Find a tool: a tool server opens its bot picker; Composio's bots are on Plugins & MCPs. */
+  const chooseBots = (target: ChooseBotsTarget, reload?: () => Promise<void>) => {
     if (target.kind === 'composio') return onOpenConnections?.();
-    setPicking(false);
-    setEditing(null);
-    window.setTimeout(() => document.querySelector<HTMLElement>(`[data-server-card="${CSS.escape(target.connectionId.replace(/^mcp:/, ''))}"]`)?.scrollIntoView({ block: 'nearest' }), 50);
+    setBotsNotice(null);
+    setServerSheet({ serverId: serverIdFrom(target.connectionId), name: target.name, reload });
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -1253,7 +1266,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <input
                 type="number"
                 min={1}
-                max={600}
+                max={MAX_TIMEOUT_SECS}
                 value={form.timeout_secs}
                 onChange={(e) => setForm((f) => ({ ...f, timeout_secs: Number(e.target.value) }))}
                 className={`${inputCls} w-20`}
@@ -1361,8 +1374,33 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
           </p>
         )}
 
+        <div role="status" aria-live="polite">
+          {botsNotice && !editing && (
+            <p className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-meta ${botsNotice.ok ? 'border-ok/30 bg-ok/10 text-ok' : 'border-zinc-700 bg-zinc-900/60 text-zinc-200'}`} data-bots-notice={botsNotice.ok ? 'ok' : 'info'}>
+              {botsNotice.ok && <CheckCircle2 size={13} aria-hidden="true" />}
+              {botsNotice.text}
+            </p>
+          )}
+        </div>
+
         {editing ? renderForm() : picking ? renderPicker() : renderList()}
       </div>
+      {serverSheet && (
+        <ServerBotsSheet
+          serverId={serverSheet.serverId}
+          name={serverSheet.name}
+          kwants={kwants}
+          api={serverBotsApi}
+          onClose={() => setServerSheet(null)}
+          onDone={(who) => {
+            const { name, reload } = serverSheet;
+            setServerSheet(null);
+            setBotsNotice(who.length ? { text: `${name} is on for ${listNames(who)}.`, ok: true } : { text: `No bot has ${name} now.`, ok: false });
+            void refresh();
+            void reload?.();
+          }}
+        />
+      )}
     </div>
   );
 };

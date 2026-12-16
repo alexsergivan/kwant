@@ -31,6 +31,15 @@ Both routes are **person-only**, because the list names saved logins:
 `connections` is ordered by kind (MCP servers, accounts, logins, then Loose ends sources) in the
 order each list comes from. Sort or group it on the client.
 
+### `GET /api/connections?stored=1&space=`: what the sidebar counts
+
+`{ "connections": [...], "catalog": [...], "stored": true }`, from what kwant has kept. Only MCP
+servers and Loose ends sources are listed. It never calls Composio or an MCP server, never opens
+the login store and never checks an account, so drawing the sidebar's "Plugins & MCPs" row costs
+nothing. `apps_connected` is the last list Composio gave, saved per space (no key in it) and
+forgotten when the key or the Composio server changes. `apps_known: false` on the Composio entry
+means kwant can't tell which apps are connected: no key, no user in a pasted link, or not asked yet.
+
 ### Connection
 
 ```json

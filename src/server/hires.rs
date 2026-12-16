@@ -277,7 +277,7 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
     if let Some(k) = ["env", "headers", "api_key", "password", "token", "mcp_env", "profile_id"].iter().find(|k| args.get(**k).is_some()) {
         return fail(format!(
             "Nothing was proposed: {k} is not something you can give a new bot. A new bot gets no keys or accounts; the person adds \
-            them in Settings › This space › Accounts or Tools."
+            them in Settings › This space › Apps & accounts or Tools."
         ));
     }
     if let Some(t) = &scope.turn_id {
@@ -301,6 +301,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
     if name.chars().any(char::is_whitespace) {
         return fail("Nothing was proposed: name must be one word, e.g. Chef.");
     }
+    if name.chars().count() > crate::db::models::MAX_NAME_CHARS {
+        return fail(format!("Nothing was proposed: a bot name is at most {} characters.", crate::db::models::MAX_NAME_CHARS));
+    }
     let evidence = match check_evidence(state, space, &args["evidence"]).await {
         Ok(v) => v,
         Err(e) => return fail(format!("Nothing was proposed. {e}")),
@@ -308,6 +311,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
     let model = arg(args, "model").unwrap_or("auto").to_string();
     if let Err(e) = super::bot_actions::check_model(&model) {
         return fail(format!("Nothing was proposed. {e}"));
+    }
+    if super::hosted::new_bot_locked(state, &model, None, None) {
+        return fail(format!("Nothing was proposed. {} Leave model out.", super::hosted::AI_INCLUDED));
     }
     let tools = match resolve_tools(state, space, args.get("tools")).await {
         Ok(t) => t,
@@ -358,6 +364,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
                 if mname.chars().any(char::is_whitespace) {
                     return fail(format!("Nothing was proposed: member name \"{mname}\" must be one word."));
                 }
+                if mname.chars().count() > crate::db::models::MAX_NAME_CHARS {
+                    return fail(format!("Nothing was proposed: a bot name is at most {} characters.", crate::db::models::MAX_NAME_CHARS));
+                }
                 if names.contains(&mname.to_lowercase()) {
                     return fail(format!("Nothing was proposed: two bots in the proposal are called {mname}; give each its own name."));
                 }
@@ -369,6 +378,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
                 let mmodel = arg(m, "model").unwrap_or("auto").to_string();
                 if let Err(e) = super::bot_actions::check_model(&mmodel) {
                     return fail(format!("Nothing was proposed ({mname}). {e}"));
+                }
+                if super::hosted::new_bot_locked(state, &mmodel, None, None) {
+                    return fail(format!("Nothing was proposed ({mname}). {} Leave model out.", super::hosted::AI_INCLUDED));
                 }
                 let mtools = match resolve_tools(state, space, m.get("tools")).await {
                     Ok(t) => t,
@@ -386,6 +398,9 @@ async fn propose(state: &AppState, scope: &SelfScope, space: &SpaceId, args: &Va
             let Some(tname) = arg(t, "name") else {
                 return fail("Nothing was proposed: new_team needs a name.");
             };
+            if tname.chars().count() > crate::db::models::MAX_NAME_CHARS {
+                return fail(format!("Nothing was proposed: a team name is at most {} characters.", crate::db::models::MAX_NAME_CHARS));
+            }
             if arg(args, "team").is_some() {
                 return fail("Nothing was proposed: give either team (join one) or new_team (create one), not both.");
             }
@@ -700,6 +715,7 @@ async fn accept(state: &AppState, h: &Hire, auto: bool) -> Result<Hire, (StatusC
         };
         match state.db.create_team(&space, &new_team).await {
             Ok(team) => {
+                super::channel_archive::settle(state).await;
                 let channel = state.db.team_channel(&space, &team.name).await.ok().flatten();
                 made_team = Some(json!({"id": team.id, "name": team.name, "channel_id": channel}));
             }
@@ -748,11 +764,13 @@ async fn accept(state: &AppState, h: &Hire, auto: bool) -> Result<Hire, (StatusC
 }
 
 /// Removes bots (and the team and channel) a hire made: a failed accept, or the person's Undo.
-/// Refuses, removing nothing, when any of them already has history.
+/// Refuses, removing nothing, when any of them already has history or leads anything but the
+/// team and channel the hire made.
 pub(super) async fn remove_made(state: &AppState, ids: &[String], made_team: Option<&Value>) -> Result<(), String> {
+    let team_id = made_team.and_then(|t| t["id"].as_str());
+    let channel_id = made_team.and_then(|t| t["channel_id"].as_str());
     for id in ids {
-        match state.db.kwant_in_use(id).await {
-            Ok(None) | Ok(Some("it leads a channel")) | Ok(Some("it leads a team")) if made_team.is_some() => {}
+        match state.db.kwant_in_use_except(id, team_id, channel_id).await {
             Ok(None) => {}
             Ok(Some(why)) => {
                 let name = state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_else(|| "a bot".into());
@@ -769,6 +787,7 @@ pub(super) async fn remove_made(state: &AppState, ids: &[String], made_team: Opt
         }
         if let Some(t) = t["id"].as_str() {
             let _ = state.db.delete_team(t).await;
+            super::channel_archive::settle(state).await;
         }
     }
     for id in ids {

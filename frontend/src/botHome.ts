@@ -33,6 +33,22 @@ export interface ChatHome {
   onOpenRecent?: (id: string) => void;
   /** The team, for a team's chat: all of it from App's state, no new request. */
   team?: HomeTeam;
+  /** A channel (not #general, not a team's chat): its name, purpose and bots, from App's state (#1805, D2). */
+  channel?: HomeChannel;
+}
+
+/** What a channel's empty chat shows (Mira D2). */
+export interface HomeChannel {
+  name: string;
+  /** "What it's for"; blank shows nothing. */
+  purpose?: string;
+  leadId?: string;
+  /** Lead first. */
+  members: HomeBot[];
+  /** Opens that bot's own chat. */
+  onOpenBot?: (id: string) => void;
+  /** Opens the picker in edit mode. */
+  onAddBot?: () => void;
 }
 
 /** What a team's empty chat shows: its name, purpose, lead and members (lead first). */

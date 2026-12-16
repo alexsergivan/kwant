@@ -20,10 +20,13 @@ import {
   Palette,
   Settings2,
   Sparkles,
+  Sun,
   Users,
   X,
 } from 'lucide-react';
 import { ScrollRow } from './ScrollRow';
+import { LifeSettings, LifeSwitchCard } from './life/LifeSettings';
+import { lifeApi } from '../life/settings';
 import { playSfx } from '../audio/chiptune';
 import { SPACE_COLORS, SPACE_ICONS, Space, spaceColor, spaceNameError, spacesApi } from '../spaces';
 import type { EnginesApi } from '../useEngines';
@@ -49,7 +52,10 @@ import { SpaceDocsTab } from './SpaceDocsTab';
 import type { AppSettingsPage, AppsSection, SettingsScope, SpaceSettingsTab } from '../nav';
 import { APP_SETTINGS_PAGE_LABELS, SETTINGS_SCOPE_LABELS, SPACE_SETTINGS_TAB_LABELS } from '../nav';
 import { filterSettingRows } from '../settingsFilter';
+import { KWANT_AI_LABEL, useHosted } from '../hosted';
 import { AppsAccounts } from './AppsAccounts';
+import { PluginsLine } from './PluginsRow';
+import type { PluginCounts } from '../plugins';
 import { PhoneAppCard } from './PhoneAppCard';
 import { editorProps, useEscapeLayer } from '../escape';
 import { devTeamRefs } from '../devMode';
@@ -67,8 +73,16 @@ export const APP_PAGES: Array<{ id: AppSettingsPage; label: string; icon: React.
   { id: 'notifications', label: APP_SETTINGS_PAGE_LABELS.notifications, icon: <Bell size={15} /> },
 ];
 
+/** kwant Cloud (H2, M0c note 12): the Usage page is "kwant AI"; your own kwant keeps every page as it is. */
+export function appPagesFor(hosted: boolean): typeof APP_PAGES {
+  if (!hosted) return APP_PAGES;
+  return APP_PAGES.map((x) => (x.id === 'usage' ? { ...x, label: KWANT_AI_LABEL } : x));
+}
+
 const TABS: Array<{ id: SpaceSettingsTab; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: SPACE_SETTINGS_TAB_LABELS.general, icon: <Settings2 size={15} /> },
+  // kwant Life F3: shown once the S2 switch API is live (lifeApi.ready).
+  { id: 'life', label: SPACE_SETTINGS_TAB_LABELS.life, icon: <Sun size={15} /> },
   { id: 'apps', label: SPACE_SETTINGS_TAB_LABELS.apps, icon: <LayoutGrid size={15} /> },
   { id: 'bots', label: SPACE_SETTINGS_TAB_LABELS.bots, icon: <Bot size={15} /> },
   { id: 'teams', label: SPACE_SETTINGS_TAB_LABELS.teams, icon: <Users size={15} /> },
@@ -88,14 +102,12 @@ interface Props {
   tab: SpaceSettingsTab;
   onTab: (tab: SpaceSettingsTab) => void;
   onClose: () => void;
-  /** Apps & accounts › Advanced: tool servers, Telegram and notes from bots; gets Composio's "Choose bots". */
-  connections: (chooseComposioBots: () => void) => React.ReactNode;
+  /** Opens Plugins & MCPs: the apps, tool servers and Telegram are on their own page. */
+  onOpenPlugins: () => void;
+  /** What the line that opens it says ("4 on"); null while unknown. */
+  pluginCounts: PluginCounts | null;
   /** Apps & accounts opens at this section (seq changes to scroll there again). */
-  appsSection?: { section: AppsSection; seq: number } | null;
-  /** A bot's tool note was asked for: Advanced opens on it. */
-  toolNoteOpen?: boolean;
-  /** A bot's "suggests a connection" card: Apps & accounts opens the Connect <App> sheet with these bots ticked (seq: a fresh sheet per press). */
-  connectApp?: { slug: string; name?: string; initial: { picked: string[] }; seq: number } | null;
+  appsSection?: { section: AppsSection; seq: number; account?: string } | null;
   /** All spaces: the app-wide settings, given the page to show (null while "Find a setting" has words: every page). */
   appSettings: React.ReactNode | ((page: AppSettingsPage | null) => React.ReactNode);
   /** All spaces: the open page (General when not given) and a way to change it (it shows in the address). */
@@ -103,6 +115,8 @@ interface Props {
   onAppPage?: (page: AppSettingsPage) => void;
   onOpenArchived: () => void;
   kwants: Kwant[];
+  /** The bot list didn't load: an empty `kwants` is then not "no bots yet". */
+  kwantsFailed?: boolean;
   channels: Channel[];
   teams: Team[];
   /** Changes to focus "Sign in with Claude" in Apps & accounts. */
@@ -144,7 +158,9 @@ const primaryBtn =
 
 /** Settings, in one place: "This space" (only the open space) and "All spaces" (the app). */
 export const SpaceSettings: React.FC<Props> = (p) => {
-  const { space, tab, onTab, onClose, scope, onScope } = p;
+  const { space, onTab, onClose, scope, onScope } = p;
+  // Until S2 is live the Life tab doesn't exist, so a settings/life link lands on General (nav, heading and body agree).
+  const tab: SpaceSettingsTab = p.tab === 'life' && !lifeApi.ready ? 'general' : p.tab;
   const toApp = () => {
     playSfx('click');
     onScope('app');
@@ -167,6 +183,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
   // Phone: the tab strip scrolls sideways, so bring the open tab into view (from the sidebar's
   // Routines row it would sit off the right edge; scroll-mx-6 keeps it clear of the edge fade). Instant: no motion.
   const currentTabRef = useRef<HTMLButtonElement>(null);
+  const { hosted } = useHosted();
   const appPage = p.appPage ?? 'general';
   useEffect(() => {
     currentTabRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -181,10 +198,11 @@ export const SpaceSettings: React.FC<Props> = (p) => {
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
-    const n = filterSettingRows(el, finding ? find : '');
+    const n = filterSettingRows(el, finding ? find : '', hosted);
     setFound((prev) => (finding ? (prev === n ? prev : n) : null));
   });
-  const pageLabel = APP_PAGES.find((x) => x.id === appPage)?.label ?? 'General';
+  const appPages = appPagesFor(hosted);
+  const pageLabel = appPages.find((x) => x.id === appPage)?.label ?? 'General';
   const appBody = typeof p.appSettings === 'function' ? p.appSettings(finding ? null : appPage) : p.appSettings;
   const showGeneral = finding || appPage === 'general';
 
@@ -237,7 +255,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
         </div>
         {scope === 'space' && (
           <ScrollRow as="nav" aria-label={`${space.name} settings`} className="kw-scroll-row flex md:flex-col gap-1 px-3 pb-3 md:px-2 overflow-x-auto md:overflow-visible">
-            {TABS.map((t) => (
+            {TABS.filter((t) => t.id !== 'life' || lifeApi.ready).map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -298,7 +316,7 @@ export const SpaceSettings: React.FC<Props> = (p) => {
               )}
             </div>
             <ScrollRow as="nav" aria-label="All spaces settings" className="kw-scroll-row flex flex-wrap md:flex-col gap-1 px-3 pb-3 md:px-2" data-app-settings-nav>
-              {APP_PAGES.map((t) => {
+              {appPages.map((t) => {
                 const on = !finding && appPage === t.id;
                 return (
                   <button
@@ -367,28 +385,30 @@ export const SpaceSettings: React.FC<Props> = (p) => {
           ) : (
             <>
               {tab === 'general' && <GeneralTab {...p} />}
+              {tab === 'life' && <LifeSettings key={space.id} spaceId={space.id} phone={!!p.isPhone} onOpenExport={() => onTab('import')} />}
               {tab === 'apps' && (
                 <AppsAccounts
-                  key={`${space.id}:${p.connectApp?.seq ?? 0}`}
+                  // Not the bare id: the dictation setting next to it has that key, and React then keeps old copies.
+                  key={`accounts-${space.id}`}
                   spaceName={space.name}
                   spaceMode={space.approvals}
                   kwants={p.kwants}
+                  kwantsFailed={p.kwantsFailed}
                   section={p.appsSection?.section}
                   sectionSeq={p.appsSection?.seq}
+                  focusAccount={p.appsSection?.account}
                   focusClaudeSignIn={p.focusClaudeSignIn}
-                  openAdvanced={p.toolNoteOpen}
-                  initialSheet={p.connectApp ? { slug: p.connectApp.slug, name: p.connectApp.name, initial: p.connectApp.initial } : undefined}
                   onProfilesChanged={p.onProfilesChanged}
                   manageAccounts={(shared) => <AccountsTab {...p} {...shared} />}
-                  advanced={p.connections}
+                  pluginsLine={<PluginsLine spaceName={space.name} counts={p.pluginCounts} onOpen={p.onOpenPlugins} />}
                 />
               )}
-              {tab === 'apps' && <LocalDictationSetting key={space.id} spaceId={space.id} />}
+              {tab === 'apps' && !hosted && <LocalDictationSetting key={space.id} spaceId={space.id} />}
               {tab === 'bots' && <BotsTab {...tp} />}
               {tab === 'teams' && <TeamsTab {...p} />}
               {tab === 'docs' && <SpaceDocsTab key={space.id} spaceId={space.id} spaceName={space.name} isPhone={p.isPhone} focusAdd={p.docsFocusAdd} />}
               {tab === 'skills' && <SkillsTab {...p} />}
-              {tab === 'routines' && <RoutinesPanel kwants={p.kwants} channels={p.channels} focus={p.routineFocus} onOpenSettings={toApp} onOpenRunResult={p.onOpenRunResult} onOpenRunCard={p.onOpenRunCard} />}
+              {tab === 'routines' && <RoutinesPanel kwants={p.kwants} channels={p.channels} focus={p.routineFocus} onOpenSettings={toApp} onOpenRunResult={p.onOpenRunResult} onOpenRunCard={p.onOpenRunCard} space={p.space} />}
               {tab === 'import' && <ImportTab {...tp} />}
             </>
           )}
@@ -504,7 +524,7 @@ const ImportTab: React.FC<TabProps> = ({ space, kwants, onOpenImport, onImported
   );
 };
 
-const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam }) => {
+const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSaved, onArchived, onApprovalsChanged, onNewTeam, onTab, isPhone }) => {
   const [name, setName] = useState(space.name);
   const [icon, setIcon] = useState(space.icon);
   // "amber" from the server shows as its swatch.
@@ -557,6 +577,8 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
     <>
       {/* First: the one setting here that changes what the bots do (name and icon are set once). */}
       <DevModeSettings key={`dev-${space.id}`} spaceId={space.id} spaceName={space.name} approvals={space.approvals} teams={devTeamRefs(teams, kwants)} />
+      {/* kwant Life F3 (spec §9): the space's Life switch sits next to Dev mode; the rest is in the Life tab. */}
+      {lifeApi.ready && <LifeSwitchCard key={`life-${space.id}`} spaceId={space.id} phone={!!isPhone} onOpen={() => onTab('life')} />}
       {/* df6a: how each coding team builds, under Dev mode and only while it is on. */}
       <FrameworkSettings key={`fw-${space.id}`} spaceId={space.id} teams={teams} bots={kwants} onNewTeam={onNewTeam} />
 
@@ -692,14 +714,20 @@ const AccountsTab: React.FC<Props & { engines: EnginesApi; accounts: ProfilesSta
   );
 };
 
-const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpenImport }) => {
+const BotsTab: React.FC<TabProps> = ({ space, kwants, kwantsFailed, onNewBot, onEditBot, onOpenImport }) => {
   const exp = useExport();
+  const notLoaded = !!kwantsFailed && kwants.length === 0;
   return (
   <div className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="text-meta text-zinc-400">
-        {kwants.length} {kwants.length === 1 ? 'bot' : 'bots'} in {space.name}. Only these can be picked to answer.
-      </p>
+      {notLoaded ? (
+        // In place of the count: "0 bots" would be as wrong as "No bots yet".
+        <p role="status" className="text-meta text-zinc-400">Couldn’t load bots.</p>
+      ) : (
+        <p className="text-meta text-zinc-400">
+          {kwants.length} {kwants.length === 1 ? 'bot' : 'bots'} in {space.name}. Only these can be picked to answer.
+        </p>
+      )}
       <div className="flex gap-2">
         <button type="button" onClick={onOpenImport} className={rowBtn}>
           <FileUp size={13} /> Import bots
@@ -728,7 +756,7 @@ const BotsTab: React.FC<TabProps> = ({ space, kwants, onNewBot, onEditBot, onOpe
         </li>
       ))}
     </ul>
-    {kwants.length === 0 && <p className="text-meta text-zinc-500">No bots yet. New spaces start empty. Make one, or import bots from another app.</p>}
+    {kwants.length === 0 && !notLoaded && <p className="text-meta text-zinc-500">No bots yet. New spaces start empty. Make one, or import bots from another app.</p>}
     <HirePolicyPanel key={space.id} spaceId={space.id} spaceName={space.name} />
   </div>
   );

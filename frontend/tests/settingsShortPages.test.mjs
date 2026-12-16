@@ -238,7 +238,7 @@ const shell = (props = {}) =>
     tab: 'general',
     onTab: noop,
     onClose: noop,
-    connections: () => null,
+    onOpenPlugins: noop, pluginCounts: null,
     appSettings: (page) => app(page),
     onOpenArchived: noop,
     kwants: [],

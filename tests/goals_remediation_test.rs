@@ -1300,6 +1300,38 @@ async fn lapse_7_deleted_and_paused_goals_are_left_out_and_rows_are_newest_first
     assert_eq!(titles(e.state.db.goal_lapses_of_bot(&e.bot, 0, 10).await.unwrap()), ["First site"]);
 }
 
+#[tokio::test]
+async fn lapse_8_a_task_finished_in_a_seconds_last_half_millisecond_still_lapses() {
+    // tasks.finished_at is RFC 3339 text with up to nine fraction digits. A finish at 03.9996 s
+    // read through strftime('%f') (three places, rounded: "04.000") on top of '%S' (03) came out
+    // a whole second late, so a lapse confirmed within that second was no lapse: lessons_test's
+    // goal test failed about 1 run in 2,000 (Dec 5, #1587 and #1713). Here the finish is pinned
+    // to that last half millisecond and the lapse lands 1 ms to 1 s after it, every run.
+    let e = setup().await;
+    let (task_id, g) = kept_task(&e, &e.bot, "Publish the site").await;
+    lapse(&e, &g).await;
+    let ev = e.state.db.goal_events(&g.id, 100).await.unwrap().into_iter().filter(|ev| ev.kind == "not_met").max_by_key(|ev| ev.id).unwrap();
+    // The whole second at or before the lapse, less 0.4 ms: the lapse is 0.4 ms to 1000.4 ms on
+    let second = (ev.created_at - 1).div_euclid(1000) * 1000;
+    let finished = chrono::DateTime::from_timestamp_millis(second).unwrap() - chrono::Duration::microseconds(400);
+    let text = finished.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false);
+    assert!(text.contains(".9996"), "{text}");
+    let set = format!("UPDATE tasks SET finished_at = '{text}' WHERE id = '{task_id}'");
+    assert_eq!(e.state.db.exec_raw_for_test(&set).await.unwrap(), 1);
+    assert_eq!(task(&e, &task_id).await.finished_at, Some(finished), "sqlx reads it back as written");
+
+    let lapses = e.state.db.goal_lapses_of_bot(&e.bot, 0, 10).await.unwrap();
+    assert_eq!(lapses.len(), 1, "finished {text}, lapsed at {}", ev.created_at);
+    assert_eq!(lapses[0].task_finished_at, second, "to the nearest millisecond, not a second late");
+    assert_eq!(lapses[0].lapsed_at, ev.created_at);
+    // And the same in the other second of the minute where '%f' stops at 59.999
+    let minute = (ev.created_at - 1).div_euclid(60_000) * 60_000;
+    let late = chrono::DateTime::from_timestamp_millis(minute).unwrap() - chrono::Duration::microseconds(400);
+    let set = format!("UPDATE tasks SET finished_at = '{}' WHERE id = '{task_id}'", late.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false));
+    e.state.db.exec_raw_for_test(&set).await.unwrap();
+    assert_eq!(e.state.db.goal_lapses_of_bot(&e.bot, 0, 10).await.unwrap()[0].task_finished_at, minute);
+}
+
 // 33w: a Fix task checks what the goal checks (Mira's UX pass at 0.9.40, item 1)
 
 /// A site on 127.0.0.1 whose /sitemap.xml answers 200 with `body`.

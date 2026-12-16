@@ -1,8 +1,6 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Copy, Check, ChevronDown, Terminal } from 'lucide-react';
-import { playSfx } from '../audio/chiptune';
 import { HastNode, blockAt, hastText, rehypeSmartIndex, rehypeSmartSection, resultBlocks, sectionBlock } from '../smartResults';
 import type { ReplyPart, ReplySource } from './results/registry';
 import { SmartResult } from './results/SmartResult';
@@ -10,120 +8,50 @@ import { ReplyText } from './results/ReplyText';
 import { inlineCodeClass, linkClass } from './markdownInline';
 import { DOC_SCHEME } from '../spaceDocs';
 import { DocQuoteChip } from './DocQuoteChip';
-import { copyText } from '../copyText';
+import { CodeBlock } from './CodeBlock';
+import { DiagramBlock } from './DiagramBlock';
+import { useMath } from '../richReply';
 import { ScrollTable } from './ScrollTable';
+import { GuessChip } from './ContinuedPart';
+import { splitGuess } from '../workingGroup';
+import { PlainText } from './PlainText';
 
 /** react-markdown drops unknown schemes; a space document's address is kept for its quote chip. */
 const urlTransform = (url: string) => (url.startsWith(DOC_SCHEME) ? url : defaultUrlTransform(url));
 
-interface CodeBlockProps {
-  language?: string;
-  value: string;
-}
-
-/** A block over FOLD_AFTER lines shows its first 16 (max-h-80: 320 px at text-meta leading-relaxed) until opened. */
-const FOLD_AFTER = 20;
-
-const CodeBlock: React.FC<CodeBlockProps> = ({ language, value }) => {
-  const [copied, setCopied] = useState(false);
-  const [open, setOpen] = useState(false);
-  const lineCount = value.split('\n').length;
-  const long = lineCount > FOLD_AFTER;
-  const folded = long && !open;
-  // Folding a log you read to its end removes ~1,000 px above the toggle; bring the toggle back into view.
-  const toggleRef = useRef<HTMLButtonElement>(null);
-  const folding = useRef(false);
-  useLayoutEffect(() => {
-    if (!folding.current) return;
-    folding.current = false;
-    toggleRef.current?.scrollIntoView?.({ block: 'nearest' });
-  }, [open]);
-
-  // 31s: "copied" is the 2 s result window; copyFailed says the clipboard refused (or there is none).
-  const [copyFailed, setCopyFailed] = useState(false);
-  // 31u: one 2 s window per block. A new click restarts it, and unmount clears it.
-  const copyTimer = React.useRef<ReturnType<typeof setTimeout>>();
-  React.useEffect(() => () => clearTimeout(copyTimer.current), []);
-  const handleCopy = async () => {
-    const ok = await copyText(value);
-    setCopyFailed(!ok);
-    setCopied(true);
-    if (ok) playSfx('click');
-    clearTimeout(copyTimer.current);
-    copyTimer.current = setTimeout(() => setCopied(false), 2000);
-  };
-
-  return (
-    <div className="my-3.5 rounded-xl border border-zinc-800 bg-zinc-950 overflow-hidden shadow-md">
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-zinc-900/90 border-b border-zinc-800 text-meta font-mono text-zinc-400 select-none">
-        <div className="flex items-center gap-1.5">
-          <Terminal size={12} className="text-zinc-500" />
-          <span>{language || 'text'}</span>
-        </div>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 px-2 py-0.5 sm:py-1.5 sm:-my-1 rounded text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
-          title="Copy code"
-        >
-          {copied && !copyFailed ? (
-            <>
-              <Check size={12} className="text-ok" />
-              <span className="text-ok">Copied</span>
-            </>
-          ) : copied ? (
-            <>
-              <Copy size={12} className="text-bad" />
-              <span className="text-bad">Couldn’t copy</span>
-            </>
-          ) : (
-            <>
-              <Copy size={12} />
-              <span>Copy</span>
-            </>
-          )}
-        </button>
-        <span className="sr-only" aria-live="polite">
-          {copied ? (copyFailed ? 'Couldn’t copy' : 'Copied') : ''}
+// one-ask-one-reply F3 (#1809): a "[check]" mark becomes a "Guess · check this" chip; the words it marks (since the
+// last stop or comma) are wrapped so the chip can select them. Mentions are formatted inside each piece as before.
+const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
+  if (typeof content !== 'string') return content;
+  const parts = splitGuess(content);
+  if (parts.length === 1) return formatMentions(content);
+  return parts.map((part, i) => {
+    if (part === null) {
+      // The stop or comma right after the chip stays on its line ("check this," never wraps to ", and").
+      const next = parts[i + 1];
+      const glue = typeof next === 'string' ? (next.match(/^[.,;:!?)\]”’"']+/)?.[0] ?? '') : '';
+      if (!glue) return <GuessChip key={i} />;
+      parts[i + 1] = (next as string).slice(glue.length);
+      return (
+        <span key={i} className="whitespace-nowrap">
+          <GuessChip />
+          {glue}
         </span>
-      </div>
-      <div className="relative">
-        <pre
-          tabIndex={0}
-          role="region"
-          aria-label={`Code, ${lineCount} line${lineCount === 1 ? '' : 's'}`}
-          className={`p-3.5 overflow-x-auto text-meta font-mono text-zinc-200 leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400${folded ? ' max-h-80 overflow-y-hidden' : ''}`}
-        >
-          <code>{value}</code>
-        </pre>
-        {folded && (
-          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-zinc-950" />
-        )}
-      </div>
-      {long && (
-        <button
-          type="button"
-          ref={toggleRef}
-          aria-expanded={open}
-          onClick={() => {
-            folding.current = open;
-            setOpen(!open);
-          }}
-          className="flex w-full min-h-[44px] sm:min-h-[32px] items-center justify-center gap-1.5 border-t border-zinc-800 text-meta font-mono text-zinc-300 hover:bg-zinc-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400"
-        >
-          <ChevronDown size={12} aria-hidden="true" className={open ? 'rotate-180' : undefined} />
-          {open ? 'Show less' : `Show all ${lineCount} lines`}
-        </button>
-      )}
-    </div>
-  );
+      );
+    }
+    if (parts[i + 1] !== null) return <React.Fragment key={i}>{formatMentions(part)}</React.Fragment>;
+    const cut = Math.max(0, ...[...part.matchAll(/[.!?;:,]\s+/g)].map((m) => (m.index ?? 0) + m[0].length));
+    return (
+      <React.Fragment key={i}>
+        {cut > 0 && formatMentions(part.slice(0, cut))}
+        <span data-guess="">{formatMentions(part.slice(cut))}</span>
+      </React.Fragment>
+    );
+  });
 };
 
 // Formats mentions inside string text nodes
-const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
-  if (typeof content !== 'string') {
-    return content;
-  }
+const formatMentions = (content: string): React.ReactNode => {
   const parts = content.split(/(@[a-zA-Z0-9_-]+)/g);
   if (parts.length === 1) {
     return content;
@@ -152,6 +80,9 @@ interface MarkdownRendererProps {
   /** The message's `results` (Smart Results). Only for a final bot reply. */
   results?: unknown;
   messageId?: string;
+  /** #1811: what a person typed. Only code fences, `code`, links and @mentions; the rest stays as typed. No
+   *  diagrams, math or Smart Results. */
+  plain?: boolean;
 }
 
 // Smart Results: hand the reply's own rendered cells or items to the block, which checks them against
@@ -166,6 +97,17 @@ const hasClass = (n: HastNode | undefined, c: string) => {
   return Array.isArray(cls) ? cls.includes(c) : cls === c;
 };
 const isTaskItem = (n: HastNode | undefined) => hasClass(n, 'task-list-item');
+
+// #1811: each paragraph, item, heading and cell takes its direction from its own words (unicode-bidi: plaintext,
+// what dir="auto" does per block; text-align start follows it), so an Arabic or Hebrew line in an English reply
+// reads right to left and aligns right. Not dir="auto" on the whole reply: a reply opening in Arabic would flip its
+// English paragraphs and its table's column order. Code blocks stay left to right (CodeBlock).
+const BIDI = '[&_:is(p,li,h1,h2,h3,h4,th,td,blockquote)]:[unicode-bidi:plaintext]';
+
+// rtl-list-markers: BIDI turns an item's words, but the bullet or number follows the list's own direction. With
+// dir="auto" that is the list's first strong letter, so an Arabic or Hebrew list has its markers on the right. What
+// sits inside still reads left to right: a formula would come out mirrored, a table's columns reversed.
+const MARKER_SIDE = 'list-outside ps-5 [&_:is(.katex,.kw-wide)]:[direction:ltr]';
 
 const checkClass = 'mt-[5px] h-3.5 w-3.5 shrink-0 rounded-sm accent-sky-500';
 
@@ -260,12 +202,29 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   cursor = isStreaming,
   results,
   messageId,
+  plain = false,
 }: MarkdownRendererProps) {
+  if (plain) return <PlainText content={content} className={className} />;
+  return <RichMarkdown content={content} className={className} isStreaming={isStreaming} cursor={cursor} results={results} messageId={messageId} />;
+});
+
+function RichMarkdown({ content, className = '', isStreaming = false, cursor = isStreaming, results, messageId }: MarkdownRendererProps) {
   // Never while streaming: the block appears when the final message arrives.
   const smart = !isStreaming && !!messageId && resultBlocks(results).length > 0;
   const slot = smart ? blockAt(results, { kind: 'slot' }) : null;
   // A recipe stands for a stretch of the reply: rehypeSmartSection cuts it out and leaves a placeholder.
   const section = smart ? sectionBlock(results) : null;
+  // cb4: diagrams and math only in a finished reply; while it streams, the code block and the text stay as they are.
+  // No math in a reply with Smart results: KaTeX's tree would no longer match the server's item text and the
+  // block would fall back to a plain list (QA D1). Such a reply shows its formulas as text, exactly as before cb4.
+  const math = useMath(content, !isStreaming && !smart);
+  const smartPlugins = smart
+    ? [rehypeSmartIndex as never, ...(section ? [rehypeSmartSection(content, results) as never] : [])]
+    : cursor
+      ? [rehypeCursor as never]
+      : [];
+  // KaTeX first, then the Smart Results / cursor plugins in their usual order.
+  const rehypePlugins = math ? [...math.rehype, ...smartPlugins] : smartPlugins.length ? smartPlugins : undefined;
 
   const listView = (node: HastNode | undefined, children: React.ReactNode, plain: React.ReactElement) => {
     if (!smart || !node || node.data?.smartTop !== true || typeof node.data.smartIndex !== 'number') return plain;
@@ -276,17 +235,11 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
 
   return (
     <ReplyText.Provider value={content}>
-    <div className={`markdown-content text-ui leading-relaxed text-zinc-200 ${className}`}>
+    <div className={`markdown-content ${BIDI} text-ui leading-relaxed text-zinc-200 ${className}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={math ? [remarkGfm, ...math.remark] : [remarkGfm]}
         urlTransform={urlTransform}
-        rehypePlugins={
-          smart
-            ? [rehypeSmartIndex as never, ...(section ? [rehypeSmartSection(content, results) as never] : [])]
-            : cursor
-              ? [rehypeCursor as never]
-              : undefined
-        }
+        rehypePlugins={rehypePlugins}
         components={{
           // Pre element pass-through to let CodeBlock handle layout
           pre: ({ children }) => <>{children}</>,
@@ -299,6 +252,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
             const strVal = String(children).replace(/\n$/, '');
             const isMultiLine = strVal.includes('\n');
 
+            if (match?.[1] === 'mermaid' && !isStreaming) return <DiagramBlock value={strVal} />;
             if (match || isMultiLine) {
               return (
                 <CodeBlock
@@ -332,7 +286,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
           table: ({ node, children }) => {
             const plain = (
               <ScrollTable>
-                <table className="w-full text-left border-collapse text-meta font-sans">
+                <table className="w-full text-start border-collapse text-meta font-sans">
                   {children}
                 </table>
               </ScrollTable>
@@ -358,12 +312,12 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
             </tr>
           ),
           th: ({ children }) => (
-            <th className="px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap">
+            <th className="min-w-[120px] sm:min-w-0 text-start px-3.5 py-2.5 text-meta font-semibold text-zinc-200 whitespace-nowrap">
               {React.Children.map(children, formatTextMentions)}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top">
+            <td className="min-w-[120px] sm:min-w-0 text-start px-3.5 py-2.5 text-meta text-zinc-300 leading-relaxed align-top">
               {React.Children.map(children, formatTextMentions)}
             </td>
           ),
@@ -412,7 +366,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
           ul: ({ node, children }) => {
             const task = hasClass(node as HastNode | undefined, 'contains-task-list');
             const plain = (
-              <ul className={`${task ? 'list-none pl-1' : 'list-disc list-outside pl-5'} my-2.5 space-y-1 text-zinc-300`}>
+              <ul className={`${task ? 'list-none pl-1' : `list-disc ${MARKER_SIDE}`} my-2.5 space-y-1 text-zinc-300`} dir={task ? undefined : 'auto'}>
                 {children}
               </ul>
             );
@@ -421,7 +375,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
           ol: ({ node, children, start }) => {
             const task = hasClass(node as HastNode | undefined, 'contains-task-list');
             const plain = (
-              <ol start={start} className={`${task ? 'list-none pl-1' : 'list-decimal list-outside pl-5'} my-2.5 space-y-1 text-zinc-300`}>
+              <ol start={start} className={`${task ? 'list-none pl-1' : `list-decimal ${MARKER_SIDE}`} my-2.5 space-y-1 text-zinc-300`} dir={task ? undefined : 'auto'}>
                 {children}
               </ol>
             );
@@ -434,7 +388,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
                 <span className="min-w-0 [overflow-wrap:anywhere]">{React.Children.map(taskContent(children), formatTextMentions)}</span>
               </li>
             ) : (
-              <li className="leading-relaxed pl-0.5">
+              <li className="leading-relaxed ps-0.5">
                 {React.Children.map(children, formatTextMentions)}
               </li>
             ),
@@ -447,7 +401,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
 
           // Quotes & Dividers
           blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-sky-500/70 pl-3.5 my-3 text-zinc-400 italic bg-sky-950/15 py-1.5 rounded-r-lg">
+            <blockquote className="border-s-2 border-sky-500/70 ps-3.5 my-3 text-zinc-400 italic bg-sky-950/15 py-1.5 rounded-e-lg">
               {children}
             </blockquote>
           ),
@@ -484,4 +438,4 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
     </div>
     </ReplyText.Provider>
   );
-});
+}

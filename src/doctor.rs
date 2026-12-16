@@ -53,8 +53,11 @@ pub fn chrome_fix(p: Platform) -> &'static str {
 /// How to make VM mode's browser available.
 pub fn vm_fix(p: Platform) -> &'static str {
     match p {
-        Platform::Mac => "Install and open Docker Desktop: brew install --cask docker",
-        Platform::Linux => "Install Docker: curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER   (then log in again), or set KWNT_BROWSER_CDP_URL to a private Chromium",
+        Platform::Mac => "Docker is optional: only VM mode (a browser of its own for each bot) needs it, and Local mode works without it. \
+                          To use VM mode, install and open Docker Desktop: brew install --cask docker, or download it from https://www.docker.com/products/docker-desktop/",
+        Platform::Linux => "Docker is optional: only VM mode (a browser of its own for each bot) needs it, and Local mode works without it. \
+                            To use VM mode, install Docker: curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER   (then log in again), \
+                            or set KWNT_BROWSER_CDP_URL to a private Chromium",
         Platform::Docker => "Set KWNT_BROWSER_CDP_URL=http://browser:9222 for kwnt and start the compose browser service: docker compose up -d browser",
     }
 }
@@ -76,8 +79,8 @@ pub fn cli_install_fix(engine: Engine, p: Platform) -> &'static str {
         (Engine::Codex, Platform::Mac) => "kwnt setup --clis codex   (or: brew install --cask codex, or npm install -g @openai/codex)",
         (Engine::Codex, _) => "kwnt setup --clis codex   (or: npm install -g @openai/codex; needs Node.js 18+)",
         (Engine::Grok, _) => "kwnt setup --clis grok   (or: curl -fsSL https://x.ai/cli/install.sh | bash)",
-        (Engine::Custom, _) => "Add a Custom API account in the app: Settings › This space › Accounts",
-        (Engine::Mistral, _) => "Add a Mistral API key in the app: Settings › This space › Accounts (or set MISTRAL_API_KEY)",
+        (Engine::Custom, _) => "Add a Custom API account in the app: Settings › This space › Apps & accounts",
+        (Engine::Mistral, _) => "Add a Mistral API key in the app: Settings › This space › Apps & accounts (or set MISTRAL_API_KEY)",
     }
 }
 
@@ -93,7 +96,7 @@ pub fn cli_sign_in_fix(engine: Engine, p: Platform) -> String {
         Platform::Docker => format!("docker compose exec kwnt {cmd}"),
         _ => cmd.to_string(),
     };
-    format!("{run}   (or set {key}, or use Sign in / an API key in the app: Settings › This space › Accounts)")
+    format!("{run}   (or set {key}, or use Sign in / an API key in the app: {})", crate::server::profile_turn::ACCOUNTS_PAGE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +281,7 @@ pub fn checks(f: &Facts, p: Platform) -> Vec<Check> {
             "AI account",
             Status::Warn,
             "no CLI is signed in here (API keys added in the app aren't checked by doctor)",
-            Some("Sign one CLI in (see above) or add an API key in the app: Settings › This space › Accounts".into()),
+            Some("Sign one CLI in (see above) or add an API key in the app: Settings › This space › Apps & accounts".into()),
         ));
     }
 
@@ -301,7 +304,7 @@ pub fn checks(f: &Facts, p: Platform) -> Vec<Check> {
             "Access",
             Status::Warn,
             "token set, but no HTTPS origin: don't open kwant to the internet over plain http",
-            Some("Put HTTPS in front, e.g. Caddy: `your.domain { reverse_proxy 127.0.0.1:8799 }`, and set KWNT_ALLOWED_ORIGINS=https://your.domain".into()),
+            Some("Run `kwnt serve --domain your.domain` (kwant gets its own certificate), or put HTTPS in front, e.g. Caddy: `your.domain { reverse_proxy 127.0.0.1:8799 }`, and set KWNT_ALLOWED_ORIGINS=https://your.domain".into()),
         )
     });
     out
@@ -383,9 +386,12 @@ pub async fn gather(config: &Config) -> Facts {
         && crate::router::sidecar::local_port(&laya_url).is_some()
         && (crate::setup::laya_serve_bin(&config.data_dir).is_file()
             || std::env::var("KWNT_LAYA_SERVE_BIN").is_ok_and(|b| !b.is_empty()));
-    let https_origin = std::env::var("KWNT_ALLOWED_ORIGINS")
-        .ok()
-        .and_then(|v| v.split(',').map(str::trim).find(|o| o.starts_with("https://")).map(String::from));
+    // `kwnt serve --domain` (KWNT_DOMAIN) is kwant's own HTTPS, else a proxy's in KWNT_ALLOWED_ORIGINS
+    let https_origin = crate::https::public_origin(config.domain.as_deref()).or_else(|| {
+        std::env::var("KWNT_ALLOWED_ORIGINS")
+            .ok()
+            .and_then(|v| v.split(',').map(str::trim).find(|o| o.starts_with("https://")).map(String::from))
+    });
     let proxy = match crate::sandbox::browser_proxy::BrowserProxy::from_env() {
         Ok(None) => ProxyState::Unset,
         Ok(Some(p)) => ProxyState::Probed(crate::sandbox::browser_proxy::probe(&p).await),
@@ -447,6 +453,65 @@ pub fn render(checks: &[Check], p: Platform) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_platform_comes_from_the_os_and_docker() {
+        assert_eq!(Platform::from_parts("macos", false), Platform::Mac);
+        assert_eq!(Platform::from_parts("linux", false), Platform::Linux);
+        // Any other OS gets Linux's fixes, and a container wins over the OS
+        assert_eq!(Platform::from_parts("freebsd", false), Platform::Linux);
+        assert_eq!(Platform::from_parts("macos", true), Platform::Docker);
+        assert_eq!(Platform::from_parts("linux", true), Platform::Docker);
+        assert_eq!([Platform::Mac, Platform::Linux, Platform::Docker].map(Platform::label), ["Mac", "Linux", "Docker container"]);
+    }
+
+    #[test]
+    fn chrome_fix_differs_per_platform() {
+        assert!(chrome_fix(Platform::Mac).contains("brew install --cask google-chrome"));
+        assert!(chrome_fix(Platform::Linux).contains("apt-get install -y chromium") && !chrome_fix(Platform::Linux).contains("brew"));
+        assert!(chrome_fix(Platform::Docker).contains("docker compose up -d browser"));
+        for p in [Platform::Mac, Platform::Linux] {
+            assert!(chrome_fix(p).starts_with("kwnt setup --only browser"), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn docker_is_said_to_be_optional_where_it_can_be_missing() {
+        for p in [Platform::Mac, Platform::Linux] {
+            let fix = vm_fix(p);
+            assert!(fix.contains("optional") && fix.contains("Local mode"), "{p:?}: {fix}");
+        }
+        assert!(vm_fix(Platform::Mac).contains("docker.com"), "a way without Homebrew");
+        assert!(!vm_fix(Platform::Docker).contains("optional"), "inside the compose stack it's the browser service");
+    }
+
+    #[test]
+    fn cli_install_fix_names_each_engine_and_matches_setup() {
+        let engines = [Engine::Claude, Engine::Codex, Engine::Grok, Engine::Custom, Engine::Mistral];
+        for p in [Platform::Mac, Platform::Linux] {
+            for e in engines {
+                assert!(!cli_install_fix(e, p).is_empty(), "{e:?} {p:?}");
+            }
+        }
+        // The commands are the ones kwnt setup runs
+        assert!(cli_install_fix(Engine::Claude, Platform::Linux).contains("https://claude.ai/install.sh"));
+        assert!(cli_install_fix(Engine::Grok, Platform::Mac).contains("https://x.ai/cli/install.sh"));
+        assert!(cli_install_fix(Engine::Codex, Platform::Linux).contains(crate::setup::CODEX_NPM));
+        assert!(cli_install_fix(Engine::Codex, Platform::Mac).contains("brew install --cask codex"));
+        assert!(!cli_install_fix(Engine::Codex, Platform::Linux).contains("brew"));
+        // In a container every CLI comes from the image
+        for e in [Engine::Claude, Engine::Codex, Engine::Grok] {
+            assert!(cli_install_fix(e, Platform::Docker).contains("docker compose up -d --build"), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn cli_sign_in_fix_runs_in_the_container_there() {
+        assert!(cli_sign_in_fix(Engine::Claude, Platform::Linux).starts_with("claude auth login"));
+        assert!(cli_sign_in_fix(Engine::Codex, Platform::Docker).starts_with("docker compose exec kwnt codex login"));
+        assert!(cli_sign_in_fix(Engine::Grok, Platform::Mac).contains("XAI_API_KEY"));
+        assert_eq!(cli_sign_in_fix(Engine::Mistral, Platform::Mac), cli_install_fix(Engine::Mistral, Platform::Mac));
+    }
 
     fn healthy() -> Facts {
         Facts {

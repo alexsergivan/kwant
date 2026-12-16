@@ -164,7 +164,7 @@ test('D1: the gear gone while Settings was open (a space switch): focus goes to 
 test('D1: switching space from the rail keeps focus on the rail; Ctrl/⌘ 1–9 and the rail gear move it into Settings', async () => {
   const props = {
     space, spaces: [space], scope: 'space', onScope: noop, tab: 'general', onTab: noop, onClose: noop,
-    connections: 'C', appSettings: 'A', onOpenArchived: noop, kwants, channels: [], teams: [team],
+    onOpenPlugins: noop, pluginCounts: null, appSettings: 'A', onOpenArchived: noop, kwants, channels: [], teams: [team],
     onSpaceSaved: noop, onArchived: noop, onNewBot: noop, onEditBot: noop, onOpenSkills: noop, onNewTeam: noop, onManageTeam: noop, onOpenTools: noop,
   };
   const rail = document.createElement('nav');

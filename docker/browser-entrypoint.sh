@@ -42,13 +42,39 @@ shutting_down=0
 on_signal() { shutting_down=1; kill "$chrome_pid" "$proxy_pid" 2>/dev/null || true; }
 trap on_signal INT TERM
 
+# Chromium and socat can both stay up and answering while the cgroup's pids cap is hit: it isn't
+# Chromium or socat forking, it's Chromium's own zygote forking a new renderer for a tab, and that
+# fork is what gets refused. Nothing here dies, so the liveness poll below never notices - 9222
+# keeps answering Browser.getVersion while every new page hangs on Page.enable forever. pids.events
+# counts every refusal since the cgroup was created, so a rise from this container's own starting
+# value means a fork was refused during this run (cgroup v2 only; skipped if the file isn't there).
+# KWNT_PIDS_EVENTS_FILE is a test seam only (tests/browser_entrypoint_stall_test.rs): unset in the
+# image, so production always reads the real cgroup file.
+pids_events=${KWNT_PIDS_EVENTS_FILE:-/sys/fs/cgroup/pids.events}
+pids_max_at_start=0
+if [ -r "$pids_events" ]; then
+  pids_max_at_start=$(awk '$1 == "max" { print $2 }' "$pids_events" 2>/dev/null) || pids_max_at_start=
+  case "$pids_max_at_start" in '' | *[!0-9]*) pids_max_at_start=0 ;; esac
+fi
+
+stalled=0
 while kill -0 "$chrome_pid" 2>/dev/null && kill -0 "$proxy_pid" 2>/dev/null; do
+  if [ -r "$pids_events" ]; then
+    pids_max_now=$(awk '$1 == "max" { print $2 }' "$pids_events" 2>/dev/null) || pids_max_now=
+    case "$pids_max_now" in '' | *[!0-9]*) pids_max_now=0 ;; esac
+    if [ "$pids_max_now" -gt "$pids_max_at_start" ]; then
+      stalled=1
+      break
+    fi
+  fi
   sleep 1
 done
 kill "$chrome_pid" "$proxy_pid" 2>/dev/null || true
 
 [ "$shutting_down" -eq 1 ] && exit 0
-if kill -0 "$chrome_pid" 2>/dev/null; then
+if [ "$stalled" -eq 1 ]; then
+  echo "browser-entrypoint: pids.max was hit ($pids_max_at_start -> $pids_max_now); a fork stalled (likely the zygote starting a renderer) even though chromium and the 9222 bridge are still up; exiting so Docker restarts the container" >&2
+elif kill -0 "$chrome_pid" 2>/dev/null; then
   echo "browser-entrypoint: the 9222 bridge (socat) died; exiting so Docker restarts the container" >&2
 else
   echo "browser-entrypoint: chromium died; exiting so Docker restarts the container" >&2

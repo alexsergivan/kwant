@@ -6,7 +6,6 @@ nav: dev-mode
 card: Plain-words cards for every merge, a second bot's review on every pull request, and a floor under production.
 card_art: avatar:devops
 ---
-<p class="kicker">Docs</p>
 <h1>Dev mode: code review and a safety floor for your repo</h1>
 <p class="intro">Dev mode watches the repo of every team in a space, on GitHub or any git server. kwant reads each repo and writes a card for every merge, and for every open pull request or merge request on GitHub, GitLab, Gitea and Forgejo, in plain words. A bot that didn't write the code reviews it. In the same space, anything that can reach production asks you first. kwant writes to GitHub only when you press <strong>Post to GitHub</strong> on a review.</p>
 <figure>
@@ -93,13 +92,13 @@ card_art: avatar:devops
 <p>Since 0.8.0, Dev mode reviews and the Swarm Auditor run in a fresh turn with no chat history and no reviewer memories. The reviewer sees the change, the task and the checks, not the conversation that produced them, so it judges the work on its own. Each review shows a <strong>Checked with fresh eyes</strong> chip.</p>
 
 <h2 id="pre-push">The pre-push card</h2>
-<p>Before a bot's <code>git push</code>, or a GitHub tool that writes files to a branch, kwant shows a pre-push card and runs the checks: a found secret, a new package the project doesn't list, and a weakened test. The push goes ahead only when they're clear.</p>
+<p>Before a bot's <code>git push</code>, or a GitHub tool that writes files to a branch, kwant shows a pre-push card and runs the checks: a found secret, a new package the project doesn't list, and a weakened test. The push goes ahead only when they're clear. With a GitHub account connected in Apps &amp; accounts, the bot's <code>git push</code> then goes with that account, the whole commit at once, so nobody adds a token to git on the server.</p>
 <figure>
   <div class="frame">{{shot:v080-prepush-card|In Ann's chat, a Before Ann pushes card for branch fix/fitting-button (2 files, +9 −6) with every check green: secrets, new packages, tests, risk rules, a fresh-eyes review by Cody on Codex and code patterns. All clear, Ann can push now.|(max-width: 640px) 100vw, 720px}}</div>
   <figcaption>The pre-push card waits in the chat and in Needs you.</figcaption>
 </figure>
 <ul>
-  <li><strong>Run the checks again</strong> re-runs them after the bot fixes what they found.</li>
+  <li><strong>The bot fixes what the checks found</strong> and pushes again by itself, up to 5 checks, and the card says which check it's on. A finding that doesn't apply can be answered in the commit message, and another bot judges the answer on the next check. Needs you shows a finding only if the bots get stuck.</li>
   <li><strong>Push anyway</strong> needs your reason (at least 10 characters). It covers that one push only, and the reason is saved on the card.</li>
   <li>A GitHub file write must name its branch, so the card always says where the change goes.</li>
 </ul>
@@ -119,9 +118,9 @@ card_art: avatar:devops
 </ul>
 
 <h2 id="floor">The production floor</h2>
-<p>In a space with Dev mode on, these steps always show an approval card first, whatever the space's or the bot's approvals say, and even after "always allow":</p>
+<p>In a space with Dev mode on, these steps always show an approval card first, whatever the space's or the bot's approvals say. The one exception is the floor's own <strong>Always allow</strong> for one bot, one space and one kind of step (below). A backup is suggested for some of them, never required:</p>
 <div class="table-wrap"><table>
-  <thead><tr><th>Step</th><th>For example</th><th>Needs a backup</th></tr></thead>
+  <thead><tr><th>Step</th><th>For example</th><th>Suggests a backup</th></tr></thead>
   <tbody>
     <tr><td>Push to the watched or a protected branch</td><td><code>git push</code> to main, master, production and the like, or <code>gh pr merge</code></td><td>No</td></tr>
     <tr><td>Force push</td><td><code>git push --force</code> to a protected branch</td><td>No</td></tr>
@@ -133,13 +132,17 @@ card_art: avatar:devops
   </tbody>
 </table></div>
 <figure>
-  <div class="frame">{{shot:v07-floor|A production floor card: Ben wants to run deploy.sh, a deploy script. It says the deploy changes the database, so it needs a backup from the last 10 minutes first, shows the blast radius and No backup yet, and offers only Back up first and Deny.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v01215-floor-always|kwant's Production floor card in Ben's chat: Ben wants to deploy a database change with ./deploy.sh and a Rails migration. The card says this deploy changes the database, so it suggests a backup first. It shows the blast radius (the app rolls back on its own, the database only from a backup), a 'No backup yet' notice, and the buttons Back up first, Allow without a backup, Always allow and Deny.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>The card says what the step does and where it lands, in one sentence.</figcaption>
 </figure>
+<figure>
+  <div class="phone">{{shot:phone-v01215-floor-always|The same Production floor card on a phone: the database deploy command, the blast radius, 'No backup yet', a note that Always allow covers Ben deploying database changes in Trailhead Outfitters and can be taken back in the bot's settings, and four full-width buttons: Back up first, Allow without a backup, Always allow, Deny.|300px}}</div>
+  <figcaption>The same card on a phone.</figcaption>
+</figure>
 <ul>
-  <li><strong>No "always allow".</strong> Allowing a floor card covers that one call, and the next one asks again.</li>
-  <li><strong>Back up first.</strong> A step that can change production data can't be allowed until the space has a backup from the last 10 minutes. The card's <strong>Back up first</strong> runs the space's backup command, and kwant checks that it wrote a new backup file.</li>
-  <li><strong>Mark a connection production</strong> in Apps &amp; accounts › Advanced to make every one of its tools ask, such as a GitHub app that could write to main directly.</li>
+  <li><strong>Allow</strong> covers that one call, and the next one asks again. <strong>Always allow</strong>, such as "Always allow Ben to deploy database changes in Trailhead Outfitters", covers that bot, that space and that one kind of step. Anything else still asks, it's listed in the bot's settings and you take it back there, and payments still always ask.</li>
+  <li><strong>Back up first.</strong> Before a deploy that changes the database, or a command that deletes data, the card suggests a backup. <strong>Back up first</strong> runs the space's backup command, and kwant checks that it wrote a new backup file. <strong>Allow without a backup</strong> is on every card that suggests one, behind one confirm.</li>
+  <li><strong>Mark a connection production</strong> in Plugins &amp; MCPs to make every one of its tools ask, such as a GitHub app that could write to main directly.</li>
 </ul>
 <p>The floor reads commands and tool calls, never what a bot says about them. It can't see inside a script with a harmless name, a command built from variables, or a deploy done through a provider's API from code. When a connection can reach production, mark it production.</p>
 

@@ -1,0 +1,21 @@
+{
+  "version": "0.12.15",
+  "date": "2026-12-15",
+  "highlights": [
+    {
+      "id": "memory-mode",
+      "title": "Turn a bot's notes off",
+      "text": "A Notes switch under More options in a bot's settings. Off, the bot stops saving and reading notes, and none are deleted. Good for one-shot helpers and small models.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A push held by a pre-push check is now the bots' job: the bot fixes it and pushes again, with no try-again button for you.",
+    "A production step in Dev mode no longer waits for a backup, and you can always allow one bot one kind of production step in one space.",
+    "A bot's git push to GitHub in Dev mode now uses the GitHub account connected in Apps & accounts, so bots no longer ask you for a token.",
+    "In a space that moved off this computer, a bot's or channel's start page no longer shows starter cards that did nothing.",
+    "Screen readers now say when a message box belongs to a deleted bot, and on phones a moved space's note wraps to two lines.",
+    "With Notes off, a bot's Memory tab says it can't see these notes, and leaves out the nightly tidy."
+  ]
+}

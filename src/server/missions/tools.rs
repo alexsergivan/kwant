@@ -616,7 +616,7 @@ async fn review(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
     // V3: with a stored contract, a pass needs every criterion met with evidence (a claim bounces)
     if verdict == "pass" {
         if let Some((c, _, _)) = super::contract::load(state, &task.id).await {
-            let ev: Vec<String> = on_task.iter().map(|e| e.id.clone()).collect();
+            let ev = super::contract::on_task(&on_task);
             if let Some(why) = super::contract::pass_blocker(&c, &ev) {
                 return fail(why);
             }

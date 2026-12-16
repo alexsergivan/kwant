@@ -6,7 +6,6 @@ nav: install
 card: On your own computer, on a VPS with systemd, or with Docker Compose.
 card_art: avatar:devops
 ---
-<p class="kicker">Docs</p>
 <h1>Install &amp; run on a laptop, VPS or Docker</h1>
 <p class="intro"><code>kwnt</code> is one self-contained binary with the web app and SQLite built in. Build it once, then run it on your own computer or on a server. New to this? Read <a href="../self-hosted-ai-agents.html">what self-hosting an AI agent team involves</a>.</p>
 <p class="note">We earn commissions when you shop through the links below.</p>
@@ -103,6 +102,7 @@ card_art: avatar:devops
 <pre><code>http://127.0.0.1:8799</code></pre>
   </li>
 </ol>
+<p><strong>Health checks and backups.</strong> For a Docker health check or an uptime monitor, use <code>GET /api/ready</code>: it answers 200 only when kwant is ready (its database, scheduler and saved passwords, and the version when <code>KWNT_EXPECT_VERSION</code> is set), and 503 naming what failed, so give the check a start period. <code>kwnt snapshot --out kwant.tar</code> backs up everything kwant keeps while it runs, and <code>kwnt restore kwant.tar</code> puts it back into an empty data folder. The file isn't encrypted and holds your saved passwords and keys, so keep it private. <code>KWNT_SCHEDULER=off</code> starts a restored copy that does nothing by itself.</p>
 
 <h2 id="one-line">A Linux server in one line</h2>
 <p>New in 0.7.6. On Ubuntu 22.04 or newer, or Debian 12 or newer, on x86_64 or arm64, one command installs kwant and starts it. Run it as the user that should run kwant:</p>

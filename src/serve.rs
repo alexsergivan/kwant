@@ -14,9 +14,18 @@ use crate::{
     tools::ToolRunner,
 };
 use std::future::Future;
+use std::sync::OnceLock;
 use tokio_util::sync::CancellationToken;
 
 pub type ServeError = Box<dyn std::error::Error + Send + Sync>;
+
+static PUBLIC_BIND: OnceLock<Option<String>> = OnceLock::new();
+
+/// `kwnt serve --host`, when given: with a domain it also picks where 443 and 80 listen (else
+/// every address). Only the CLI sets it; `KWNT_HOST` alone keeps those on every address.
+pub fn set_public_bind(host: Option<String>) {
+    let _ = PUBLIC_BIND.set(host);
+}
 
 /// Runs the server on `config.host:config.port` until `shutdown` resolves, then stops the
 /// background jobs, stops kwant's browser container and gives the Laya sidecar up to 5 s to exit.
@@ -29,6 +38,18 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     }
     // Claude turns on a Mac deny this folder's secrets to the bot's tools: name the one in use
     crate::drivers::mac_local::set_data_dir(&config.data_dir);
+    // --domain (cb6): checked and 80/443 bound before anything starts, so a typo or a refused
+    // port stops kwant with one plain line
+    let public = match config.domain.as_deref() {
+        None => None,
+        Some(domain) => {
+            let bind = PUBLIC_BIND.get().cloned().flatten();
+            let opts = crate::https::Options::from_env(domain, bind).map_err(crate::https::StartError)?;
+            let listeners = crate::https::bind_public(&opts).await?;
+            config.domain = Some(opts.domain.clone());
+            Some((opts, listeners))
+        }
+    };
     let db = Database::init(&config.data_dir).await?;
     restrict_data_dir(&config.data_dir);
     let tools = ToolRunner::new(config.data_dir.join("workspace"));
@@ -71,35 +92,30 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     // Before anything can start a turn: cards the last run waited on stay answerable, and the
     // chats say which replies it cut off
     crate::server::mcp_runtime::keep_cards_after_restart(&state).await;
-    crate::server::routes::interrupt_running_turns(&state).await;
-    // Cards that ran out of time while kwant was down tell their chat (0.9.5)
-    crate::server::mcp_runtime::expire_unanswered(&state).await;
-    // Audits that were waiting their turn when kwant stopped run now (the cut-off ones ended)
-    crate::server::missions::auditor::resume_after_restart(&state).await;
-    crate::server::missions::watch::resume_after_restart(&state).await;
-    crate::server::missions::verifier::resume_after_restart(&state).await;
-    crate::server::missions::foundry::resume_after_restart(&state).await;
+    // KWNT_SCHEDULER=off: a copy of a kwant that may still run (a restored snapshot). It starts
+    // nothing by itself, and leaves alone what the original may be using. docs/llm-profiles.md,
+    // "Back up and restore", lists what is off
+    let acts = !crate::server::scheduler::off();
+    if acts {
+        resume_after_restart(&state).await;
+    } else {
+        println!("⏸ KWNT_SCHEDULER=off: kwant starts nothing by itself (no routines, notifications, Telegram or email); your own chats work");
+    }
     crate::server::scheduler::spawn_background(state.clone(), cancel.clone());
     // Show it once: stop recordings a restart cut off, then purge steps and expire recordings
     crate::server::show_once::spawn_sweeper(state.clone(), cancel.clone());
-    // kg4: Pip, the kwant guide, is made once per space when its first AI account works (or on upgrade)
-    crate::server::guide::spawn_sweep(state.clone(), cancel.clone());
     // pa12 DS8: before any check can start, a version a restart cut off mid-check becomes failed
     crate::pocket::made::versions::fail_interrupted(&state).await;
-    // Pocket apps (pa1): the guest listener, expiry sweeper and kit timers, only while switched on
-    crate::pocket::listener::spawn(state.clone(), cancel.clone());
     // pa3b: the Quizmaster opens, moves and closes pockets through the core (every use checks the switch)
     crate::server::quizmaster_tools::register_pocket_core(std::sync::Arc::new(crate::server::quizmaster_live::CoreAdapter));
-    crate::server::engine_routes::spawn_startup_check(state.clone());
-    crate::server::parallel_routes::spawn_startup_sweep(state.clone());
-    crate::server::app_update_routes::spawn_notifier(state.clone());
+    if acts {
+        spawn_own_jobs(&state, &cancel);
+    }
     // Off the desktop app: look for a newer release, so Settings can say "latest" or how to update
     crate::app_update::start_release_check(state.app_update.clone());
     // browser containers left by this or another kwant: remove orphans, stop idle ones
     let browser = state.browser_service.clone();
     browser.clone().spawn_reaper(cancel.clone());
-    // each job's own browser page: closed once idle past its limit (never one a step holds)
-    crate::server::browser_pages::spawn_sweeper(state.clone(), cancel.clone());
     // Claude's VM containers: remove ones a previous run left, then idle ones (Linux only)
     if crate::sandbox::agent_vm::supported_os().is_ok() {
         state.agent_vm.start_reaper();
@@ -119,12 +135,23 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
         laya_url = %config.laya_url,
         "Starting Kwant..."
     );
-    println!(
-        "⚡ kwant: your team of super-intelligent bots, listening at http://{}",
-        addr
-    );
-    // stdout only: a one-time link, never the API token
-    if crate::server::auth::startup_link_needed(&config.host, api_token.require) {
+    let public_origin = public.as_ref().map(|(opts, _)| opts.origin());
+    match &public_origin {
+        None => println!(
+            "⚡ kwant: your team of super-intelligent bots, listening at http://{}",
+            addr
+        ),
+        Some(origin) => println!(
+            "⚡ kwant: your team of super-intelligent bots, listening at {origin} (and http://{addr} on this machine)"
+        ),
+    }
+    if let Some((opts, listeners)) = public {
+        crate::https::start(opts, listeners, &config.data_dir, app.clone(), cancel.clone())?;
+    }
+    // stdout only: a one-time link, never the API token. With a domain kwant is reachable from
+    // anywhere, so the link is printed whatever --host is.
+    let link_bind = if public_origin.is_some() { "0.0.0.0" } else { config.host.as_str() };
+    if crate::server::auth::startup_link_needed(link_bind, api_token.require) {
         let code = api_token.signin.create_link(crate::server::signin::LINK_TTL);
         let link = crate::server::auth::one_time_link(&config.host, config.port, api_token.public_base(), &code);
         for line in crate::server::auth::one_time_notice(&link, true) {
@@ -144,6 +171,50 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     browser.shutdown().await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sidecar).await;
     Ok(())
+}
+
+/// What the last run left unfinished. Not with KWNT_SCHEDULER=off: the original finishes its own.
+async fn resume_after_restart(state: &AppState) {
+    // Chats archived while nothing could stop their work (the upgrade, or a crash) go quiet first
+    crate::server::channel_archive::settle(state).await;
+    crate::server::routes::interrupt_running_turns(state).await;
+    // Cards that ran out of time while kwant was down tell their chat (0.9.5)
+    crate::server::mcp_runtime::expire_unanswered(state).await;
+    // signin-clears-siblings 3: sign-in asks an older kwant left open after the same sign-in was
+    // done in their browser close, with why
+    let healed = crate::server::human_steps::heal_left_behind_sign_ins(state).await;
+    if healed > 0 {
+        tracing::info!(count = healed, "closed sign-in steps left open after the same sign-in was done");
+    }
+    // Audits that were waiting their turn when kwant stopped run now (the cut-off ones ended)
+    crate::server::missions::auditor::resume_after_restart(state).await;
+    crate::server::missions::watch::resume_after_restart(state).await;
+    crate::server::missions::verifier::resume_after_restart(state).await;
+    crate::server::missions::foundry::resume_after_restart(state).await;
+    // Away P1b: a move this kwant was running when it stopped lifts its hold before routines run
+    crate::server::space_move_relay::recover_after_restart(state).await;
+}
+
+/// The jobs outside [`spawn_background`](crate::server::scheduler::spawn_background) that act
+/// without anyone asking. Not with KWNT_SCHEDULER=off: they make bots, open ports, refresh
+/// logins, or tidy containers and browser pages the original may be using.
+fn spawn_own_jobs(state: &AppState, cancel: &CancellationToken) {
+    // kg4: Pip, the kwant guide, is made once per space when its first AI account works (or on upgrade)
+    crate::server::guide::spawn_sweep(state.clone(), cancel.clone());
+    // Pocket apps (pa1): the guest listener, expiry sweeper and kit timers, only while switched on
+    crate::pocket::listener::spawn(state.clone(), cancel.clone());
+    crate::server::engine_routes::spawn_startup_check(state.clone());
+    crate::server::parallel_routes::spawn_startup_sweep(state.clone());
+    crate::server::app_update_routes::spawn_notifier(state.clone());
+    // each job's own browser page: closed once idle past its limit (never one a step holds)
+    crate::server::browser_pages::spawn_sweeper(state.clone(), cancel.clone());
+    // an external sidecar's CDP pages left by an earlier kwant process (no-op otherwise): close
+    // them once now, the idle sweep repeats this (browser-outage-self-heals)
+    let orphans = state.browser_service.clone();
+    tokio::spawn(async move {
+        let closed = orphans.close_orphans().await;
+        if closed > 0 { tracing::info!("browser: closed {closed} orphan browser page(s) left by an earlier kwant"); }
+    });
 }
 
 /// The data dir holds the database (keys, MCP tokens) and profile logins: owner only.

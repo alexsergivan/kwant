@@ -83,7 +83,7 @@ const ui = await loadBundled(`
     render(p);
     return { host, render, unmount: () => root.unmount() };
   };
-`);
+`, { liveStickers: ['0.6.9'] });
 
 const props = (isStreaming) => ({
   title: "Dev",

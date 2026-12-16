@@ -101,6 +101,7 @@ install_linux() {
   cp "$TMP/x/kwnt" "$bindir/.kwnt.new" && chmod 755 "$bindir/.kwnt.new" && mv -f "$bindir/.kwnt.new" "$bindir/kwnt" ||
     fail "Couldn't write $bindir/kwnt."
   run_path="$bindir:$HOME/.grok/bin:/usr/local/bin:/usr/bin:/bin"
+  ask_domain
 
   # A kwnt this installer didn't start (no pidfile, no service) keeps running the old version
   port=$("$bindir/kwnt" status </dev/null 2>/dev/null | awk '$1 == "port" {print $2; exit}')
@@ -138,6 +139,9 @@ install_linux() {
     tries=$((tries + 1))
     if [ "$tries" -ge 60 ]; then
       if [ "$mode" = service ]; then logs="journalctl --user -u kwnt"; else logs="tail $data/kwnt.log"; fi
+      if [ -n "$domain" ] && [ -n "$setcap_cmd" ]; then
+        fail "kwant was installed but didn't start. For HTTPS on $domain it needs ports 80 and 443: run $setcap_cmd, then run this again. See what it says with: $logs"
+      fi
       fail "kwant was installed but didn't answer on port $port within a minute. See what it says with: $logs. When it's up, run: $bindir/kwnt signin-link"
     fi
     sleep 1
@@ -164,7 +168,11 @@ install_linux() {
     say "  To start it after a reboot too, someone with admin rights runs once: $linger_cmd"
   else
     say "✓ Runs in the background (this system has no user services)"
-    say "  After a reboot, start it again with: nohup $bindir/kwnt serve >> $data/kwnt.log 2>&1 &"
+    if [ -n "$domain" ]; then
+      say "  After a reboot, start it again with: KWNT_DOMAIN=$domain nohup $bindir/kwnt serve >> $data/kwnt.log 2>&1 &"
+    else
+      say "  After a reboot, start it again with: nohup $bindir/kwnt serve >> $data/kwnt.log 2>&1 &"
+    fi
   fi
   say "✓ Laya and a browser for the bots are getting ready in the background"
   say ""
@@ -267,8 +275,55 @@ start_background() {
         ;;
     esac
   fi
-  PATH="$run_path" nohup "$bindir/kwnt" serve >>"$data/kwnt.log" 2>&1 </dev/null &
+  if [ -n "$domain" ]; then
+    KWNT_DOMAIN=$domain PATH="$run_path" nohup "$bindir/kwnt" serve >>"$data/kwnt.log" 2>&1 </dev/null &
+  else
+    PATH="$run_path" nohup "$bindir/kwnt" serve >>"$data/kwnt.log" 2>&1 </dev/null &
+  fi
   echo $! >"$pidfile"
+}
+
+# ask_domain: HTTPS by itself. Someone at the keyboard (never `curl … | sh`, whose input is the
+# script) may give a domain; it goes into ~/.kwnt/kwnt.env as KWNT_DOMAIN, which the service reads.
+# Enter skips and changes nothing. With a domain (new or from an earlier install) it prints the
+# one admin command that lets kwnt use ports 80 and 443; an update replaces the program, so every
+# run prints it again.
+ask_domain() {
+  envfile="$data/kwnt.env"
+  setcap_cmd=""
+  domain=$(sed -n 's/^KWNT_DOMAIN=//p' "$envfile" 2>/dev/null | tail -n 1 | tr -d '[:space:]"'"'")
+  if [ -z "$domain" ] && [ -t 0 ]; then
+    printf 'Your domain for HTTPS (Enter skips): '
+    read -r answer || answer=""
+    answer=$(printf '%s' "$answer" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+    case "$answer" in
+      "") ;;
+      *[!A-Za-z0-9.-]* | .* | -* | *..* | *. | *-) say "\"$answer\" isn't a domain name like kwant.example.com, so kwant stays on http for now. Run this again to set one." ;;
+      *.*)
+        # An all-digit last label (an IP address, example.123) is no name Let's Encrypt can issue for
+        case "${answer##*.}" in
+          *[!0-9]*)
+            (umask 077 && printf 'KWNT_DOMAIN=%s\n' "$answer" >>"$envfile") || fail "Couldn't write $envfile."
+            domain=$answer
+            ;;
+          *) say "\"$answer\" isn't a domain name like kwant.example.com, so kwant stays on http for now. Run this again to set one." ;;
+        esac
+        ;;
+      *) say "\"$answer\" isn't a domain name like kwant.example.com, so kwant stays on http for now. Run this again to set one." ;;
+    esac
+  fi
+  [ -n "$domain" ] || return 0
+  say "kwant will serve https://$domain itself, with a free Let's Encrypt certificate."
+  say "  $domain's DNS A/AAAA record must point at this server, and ports 80 and 443 must be open."
+  if [ "$(id -u)" != 0 ]; then
+    setcap_cmd="sudo setcap cap_net_bind_service=+ep $bindir/kwnt"
+    say "  To let kwnt use ports 80 and 443, someone with admin rights runs (again after every update):"
+    say "  $setcap_cmd"
+    if [ -t 0 ]; then
+      printf 'Press Enter once that has run: '
+      read -r _ || true
+    fi
+  fi
 }
 
 install_mac() {

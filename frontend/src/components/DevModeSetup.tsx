@@ -23,7 +23,7 @@ export interface DevModeSetupProps {
 const ROWS = [
   { icon: GitMerge, title: 'What landed', line: 'Each merge to main becomes a short card in plain words. Checked every 5 minutes.' },
   { icon: Eye, title: 'Second pair of eyes', line: 'Each open PR is reviewed by a bot that didn’t write it, on a different engine.' },
-  { icon: ShieldAlert, title: 'Production floor', line: 'Deploys, pushes to main and destructive commands always ask you, even with approvals off.' },
+  { icon: ShieldAlert, title: 'Production floor', line: 'Deploys, pushes to main and destructive commands ask you, even with approvals off. A backup is suggested, not required, and you can choose Always allow.' },
 ];
 
 const chipTone: Record<string, string> = { ok: 'kw-chip-ok', warn: 'kw-chip-warn', bad: 'kw-chip-bad', info: 'kw-chip-info' };
@@ -184,7 +184,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
                 <span className="text-zinc-500">None found</span>
               )}
             </Tile>
-            <Tile label="Production keys" hint={!onOpenConnections && !productionCount ? 'Mark them in Connections' : undefined}>
+            <Tile label="Production keys" hint={!onOpenConnections && !productionCount ? 'Mark them in Plugins & MCPs' : undefined}>
               <span className={productionCount ? '' : 'text-zinc-500'}>{productionCount ? `${productionCount} marked` : 'None marked'}</span>
               {onOpenConnections ? (
                 <button type="button" onClick={(e) => onOpenConnections(e.currentTarget)} className="ml-1.5 text-meta font-medium text-sky-300 hover:text-sky-200">

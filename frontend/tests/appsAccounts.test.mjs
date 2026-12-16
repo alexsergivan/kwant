@@ -1,6 +1,6 @@
-// Settings › Apps & accounts (0.9.5, autonomy/apps-accounts/brief.md): app tiles first, a 3-step
-// Connect sheet where picking bots turns the app on, AI accounts named by engine with who uses
-// them (an unused account never "needs you"), Advanced closed, and old addresses landing here.
+// Settings › Apps & accounts (0.9.5, autonomy/apps-accounts/brief.md): AI accounts named by engine with who uses
+// them (an unused account never "needs you"), and the 3-step Connect sheet where picking bots turns the app on.
+// plugins-page moved the app tiles and Advanced to Plugins & MCPs, so the sheet opens from there.
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -18,10 +18,9 @@ g.CSS ??= { escape: (x) => String(x).replace(/[^\w-]/g, (c) => '\\' + c) };
 
 const m = await loadBundled(`
   export * from './src/appsAccounts';
-  export { countsLine } from './src/connections';
   export { parseView, viewSegment, SPACE_SETTINGS_TABS } from './src/nav';
   export { AppsAccounts, ConnectSheet } from './src/components/AppsAccounts';
-  export { ConnectionsView } from './src/components/ConnectionsView';
+  export { PluginsPage } from './src/components/PluginsPage';
   export { EnginesPanel } from './src/components/EnginesPanel';
   export { renderToStaticMarkup } from 'react-dom/server.browser';
   export { createRoot } from 'react-dom/client';
@@ -206,7 +205,7 @@ test('a refused Composio key says so and doesn’t blame an outage', async () =>
   g.window.open = () => null;
   await click(host.querySelector('[data-sheet-signin]'));
   const t = text(host.querySelector('[data-sheet-error="1"]'));
-  assert.match(t, /Composio didn’t accept your saved key, so the Gmail sign-in can’t start\. Replace the key on the Composio tile under Advanced\./);
+  assert.match(t, /Composio didn’t accept your saved key, so the Gmail sign-in can’t start\. Replace the key in Plugins & MCPs, under Composio\./);
   assert.doesNotMatch(t, /may be down/);
 });
 
@@ -289,9 +288,6 @@ test('an unused account that isn’t signed in is a quiet Sign in, never "needs 
   const unused = acct('p2', { name: 'Work', detail: 'codex', status: 'needs_sign_in' });
   assert.equal(m.accountNeedsYou(used), true);
   assert.equal(m.accountNeedsYou(unused), false);
-  assert.equal(m.countsLine([used, unused]), '0 connected · 1 needs you');
-  assert.equal(m.countsLine([unused]), '0 connected');
-  assert.equal(m.pageCounts([used, unused]), '0 AI accounts ready · 0 tool servers on · 1 needs you');
 });
 
 // ── The page ─────────────────────────────────────────────────────────────────────────────────
@@ -303,54 +299,43 @@ const data = (over = {}) => ({
 const pageProps = (over = {}) => ({
   spaceName: 'Home', spaceMode: 'ask', kwants: bots, data: data(), profiles: [profile('sys', 'claude'), profile('p2', 'codex', { kind: 'cli_home', signed_in: false, priority: 1 })],
   engines: [{ id: 'claude', name: 'Claude', kind: 'cli', status: 'ready', enabled: true, ready: true, models: [] }, { id: 'codex', name: 'Codex', kind: 'cli', status: 'ready', enabled: true, ready: true, models: [] }],
-  manageAccounts: () => h('p', null, 'MANAGE'), advanced: () => h('p', null, 'ADVANCED'), phone: false, ...over,
+  manageAccounts: () => h('p', null, 'MANAGE'), pluginsLine: h('p', { 'data-plugins-line': '' }, 'PLUGINS'), ...over,
 });
+/** Plugins & MCPs, where the tiles are. */
+const pluginsProps = (over = {}) => ({ spaceId: 'spc_home', spaceName: 'Home', spaceMode: 'ask', kwants: bots, data: data(), phone: false, ...over });
 
-test('the page puts app tiles first, then Find a tool, AI accounts, and a closed Advanced', () => {
+test('the page is the line to Plugins & MCPs, then AI accounts; no tiles, search or Advanced', () => {
   const html = m.renderToStaticMarkup(h(m.AppsAccounts, pageProps()));
-  const order = ['data-apps-tiles', 'data-apps-search', 'data-ai-accounts', 'data-apps-advanced'].map((k) => html.indexOf(k));
+  const order = ['data-apps-accounts', 'data-plugins-line', 'data-ai-accounts', 'data-manage-accounts'].map((k) => html.indexOf(k));
   assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), `order ${order}`);
-  assert.deepEqual([...html.matchAll(/data-app-tile="(\w+)"/g)].map((x) => x[1]), ['gmail', 'googlecalendar', 'slack', 'notion', 'shopify', 'github']);
-  assert.ok(html.includes('rgb(var(--kw-zinc-800))'), 'plain initials on the overlay colour (the token, not a hex)');
-  assert.ok(!html.includes('<img'), 'no logos');
-  assert.ok(!html.includes('ADVANCED'), 'Advanced is closed');
+  assert.doesNotMatch(html, /data-app-tile|data-find-input|data-apps-advanced|data-catalog=|Advanced/, 'nothing is in two places');
+  assert.match(html, /The AI your bots think with, and dictation\./);
   assert.ok(html.includes('data-quiet-sign-in'), 'the unused Codex account offers a quiet Sign in');
   assert.ok(!html.includes('data-ai-needs'), 'and nothing "needs you"');
-  assert.ok(!html.includes('Turn on in Tools'));
   // Decision 2: the order groups are the list, so each account shows once, with who uses it.
-  const ai = html.slice(html.indexOf('data-ai-accounts'), html.indexOf('data-apps-advanced'));
+  const ai = html.slice(html.indexOf('data-ai-accounts'));
   assert.equal((ai.match(/data-account-title/g) ?? []).length, 2, 'each account once');
   assert.match(ai, /Used by Ann and Ben/);
   assert.match(ai, /Signed in on this computer/);
   assert.doesNotMatch(ai, /This machine|MANAGE/, 'sign-ins and keys stay collapsed');
-  assert.match(ai, /Sign-ins and settings/);
-  // F10: the intro names both halves.
-  assert.match(html, /The apps your bots can use, and the AI they think with\./);
-  // F7: each tile has its own initials colour and a two-line blurb.
-  const tints = [...html.matchAll(/data-app-mark-tint="([^"]+)"/g)].map((x) => x[1]);
-  assert.equal(new Set(tints).size, 6, `six tints: ${tints}`);
-  assert.equal((html.match(/line-clamp-2/g) ?? []).length, 6);
-  // F8: phone-sized targets on the page's buttons, and Find a tool's field is 44 px on a phone (40 px from sm, design §1).
-  assert.match(html, /min-h-\[44px\]/);
-  const search = html.slice(html.indexOf('data-apps-search'), html.indexOf('data-ai-accounts'));
-  assert.match(search, /<input[^>]*class="[^"]*h-11 sm:h-10[^"]*"[^>]*data-find-input/);
+  // F13: the summary is a phone-sized target.
+  assert.match(html, /<summary class="[^"]*min-h-\[44px\][^"]*"[^>]*>[\s\S]*?Sign-ins and settings/);
 });
 
-test('a tile opens the Connect sheet and Escape closes it', async () => {
-  const host = await mount(m.AppsAccounts, pageProps({ connectApi: fakeApi() }));
+test('a used account that can’t run counts as needing you', () => {
+  const html = m.renderToStaticMarkup(
+    h(m.AppsAccounts, pageProps({ data: data({ connections: [acct('sys', { status: 'needs_sign_in', used_by: [{ id: 'k1', name: 'Ann' }] })] }) })),
+  );
+  assert.match(html, /data-ai-needs[^>]*>1 needs you/);
+});
+
+test('a tile on Plugins & MCPs opens the Connect sheet and Escape closes it', async () => {
+  const host = await mount(m.PluginsPage, pluginsProps({ connectApi: fakeApi() }));
   await click(host.querySelector('[data-app-tile="slack"]'));
   assert.equal(text(document.querySelector('[role="dialog"] h2')), 'Connect Slack');
   document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await settle();
   assert.equal(document.querySelector('[data-connect-sheet]'), null);
-});
-
-test('opening at Advanced shows it; a used account that can’t run counts as needing you', () => {
-  const html = m.renderToStaticMarkup(
-    h(m.AppsAccounts, pageProps({ section: 'advanced', data: data({ connections: [acct('sys', { status: 'needs_sign_in', used_by: [{ id: 'k1', name: 'Ann' }] })] }) })),
-  );
-  assert.ok(html.includes('ADVANCED'));
-  assert.match(html, /data-ai-needs[^>]*>1 needs you/);
 });
 
 // 31a (Mira's UX pass on 0.9.31, fix 3): the amber counts only accounts the panel shows bots relying on.
@@ -379,29 +364,19 @@ test('Settings in Mira’s state shows no amber; with a bot pinned to the signed
   assert.match(ask, /data-ai-needs[^>]*>1 needs you/);
 });
 
-test('Advanced’s Composio card offers Choose bots instead of Turn on in Tools, and leaves AI accounts out', () => {
-  const html = m.renderToStaticMarkup(
-    h(m.ConnectionsView, {
-      data: data({ catalog: [composio({ added: true, connection_id: 'mcp:cmp1' })] }), loading: false, error: null, onRefresh: () => {}, onAddComposio: async () => null,
-      embedded: true, hideAccounts: true, onChooseComposioBots: () => {}, onOpenTools: () => {},
-    }),
-  );
-  assert.ok(html.includes('Choose bots to turn it on'));
-  assert.ok(!html.includes('Turn on in Tools'));
-  assert.ok(!html.includes('AI accounts'));
-});
-
 // ── Old addresses ────────────────────────────────────────────────────────────────────────────
 
-test('old Settings addresses land on Apps & accounts and are rewritten', () => {
+test('old Settings addresses land where their things are now, and are rewritten', () => {
   assert.ok(m.SPACE_SETTINGS_TABS.includes('apps'));
   for (const old of ['accounts', 'connections', 'tools']) assert.ok(!m.SPACE_SETTINGS_TABS.includes(old));
-  const cases = { 'settings/accounts': 'accounts', 'settings/connections': 'advanced', 'settings/tools': 'advanced', connections: 'advanced' };
-  for (const [seg, section] of Object.entries(cases)) {
+  for (const seg of ['settings/connections', 'settings/tools', 'connections']) {
     const r = m.parseView(seg);
-    assert.deepEqual(r, { view: { kind: 'settings', scope: 'space', tab: 'apps', section }, legacy: true }, seg);
-    assert.equal(m.viewSegment(r.view), 'settings/apps');
+    assert.deepEqual(r, { view: { kind: 'plugins' }, legacy: true }, seg);
+    assert.equal(m.viewSegment(r.view), 'plugins');
   }
+  const acc = m.parseView('settings/accounts');
+  assert.deepEqual(acc, { view: { kind: 'settings', scope: 'space', tab: 'apps', section: 'accounts' }, legacy: true });
+  assert.equal(m.viewSegment(acc.view), 'settings/apps');
   assert.deepEqual(m.parseView('settings/apps'), { view: { kind: 'settings', scope: 'space', tab: 'apps' }, legacy: false });
 });
 
@@ -414,9 +389,9 @@ test('F1: the done line is green only when Composio confirms the app sign-in; ot
     [true, 'ok', 'Gmail is on for Ann.'],
     [false, 'info', 'Composio is on for Ann. Ann can use Gmail once you’ve signed in to Gmail on Composio.'],
   ]) {
-    const host = await mount(m.AppsAccounts, pageProps({
+    const host = await mount(m.PluginsPage, pluginsProps({
       data: data({ catalog: [readyComposio()] }), connectApi: fakeApi(), appStatus: async () => ({ connected: signedIn }),
-      initialSheet: { slug: 'gmail', initial: { picked: ['k1'] } },
+      connectApp: { slug: 'gmail', initial: { picked: ['k1'] }, seq: 1 },
     }));
     await submit(document.querySelector('[data-connect-sheet]'));
     const n = host.querySelector('[data-apps-notice]');
@@ -426,12 +401,14 @@ test('F1: the done line is green only when Composio confirms the app sign-in; ot
   }
 });
 
-test('F1: a tile Composio can’t check says "Sign in or choose bots", not Connect or Connected', () => {
-  const html = m.renderToStaticMarkup(h(m.AppsAccounts, pageProps({ data: data({ catalog: [composio({ added: true, enabled: true, connection_id: 'mcp:cmp1', can_connect: false })] }) })));
-  assert.equal((html.match(/data-tile-state="unknown"/g) ?? []).length, 6);
-  assert.match(html, /Sign in or choose bots/);
-  const fresh = m.renderToStaticMarkup(h(m.AppsAccounts, pageProps()));
-  assert.equal((fresh.match(/data-tile-state="connect"/g) ?? []).length, 6);
+test('F1: a tile Composio can’t check says "Sign in or choose bots"; a fresh one says what the app is for', () => {
+  const tiles = (p) => [...m.renderToStaticMarkup(h(m.PluginsPage, pluginsProps(p))).matchAll(/data-app-tile="(\w+)"[^>]*aria-label="([^"]+)"/g)].map((x) => [x[1], x[2]]);
+  const unknown = tiles({ data: data({ catalog: [composio({ added: true, enabled: true, connection_id: 'mcp:cmp1', can_connect: false })] }) });
+  assert.equal(unknown.length, 6);
+  for (const [slug, label] of unknown) assert.match(label, /Sign in or choose bots$/, slug);
+  const fresh = tiles({});
+  assert.deepEqual(fresh.map(([s]) => s), ['gmail', 'googlecalendar', 'slack', 'notion', 'shopify', 'github']);
+  for (const [slug, label] of fresh) assert.doesNotMatch(label, /Sign in or choose bots/, slug);
 });
 
 test('F2: with Composio set up the steps are 1 and 2, and Choose bots alone has no number', () => {
@@ -479,14 +456,6 @@ test('Sign-ins and settings has no account list of its own: no "What runs your k
   assert.match(here, /Claude Code CLI/, 'sign-ins stay');
 });
 
-test('F16 and F13: tile labels sit on the tile’s bottom edge; the Sign-ins summary is 44 px', () => {
-  const html = m.renderToStaticMarkup(h(m.AppsAccounts, pageProps()));
-  const states = [...html.matchAll(/<span class="([^"]*)" data-tile-state=/g)].map((x) => x[1]);
-  assert.equal(states.length, 6);
-  for (const c of states) assert.match(c, /^mt-auto /);
-  assert.match(html, /<summary class="[^"]*min-h-\[44px\][^"]*"[^>]*>[\s\S]*?Sign-ins and settings/);
-});
-
 test('round 5 (qa item 3): the page names bots on auto only on "Used first"; backups name bots pinned there', () => {
   // Rigel's space: Ann and Ben on Auto, Cody pinned to Codex, Gus pinned to Grok, and Grok put first.
   // The server lists auto bots on every engine's main account; the page keeps them to the first row.
@@ -525,9 +494,9 @@ test('round 5 (qa item 3): the page names bots on auto only on "Used first"; bac
 
 const ticks = (host) => [...host.querySelectorAll('[data-sheet-bot] input')].filter((i) => i.checked).map((i) => i.closest('[data-sheet-bot]').getAttribute('data-sheet-bot'));
 
-test('36f: a first connect from Settings starts with every bot ticked and the fold closed, and gives it to all of them', async () => {
+test('36f: a first connect from Plugins & MCPs starts with every bot ticked and the fold closed, and gives it to all of them', async () => {
   const api = fakeApi();
-  const host = await mount(m.AppsAccounts, pageProps({ connectApi: api }));
+  const host = await mount(m.PluginsPage, pluginsProps({ connectApi: api }));
   await click(host.querySelector('[data-app-tile="gmail"]'));
   const sheet = document.querySelector('[data-connect-sheet="gmail"]');
   assert.deepEqual(ticks(sheet), ['k1', 'k2', 'k3']);

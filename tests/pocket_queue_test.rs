@@ -455,3 +455,23 @@ async fn a_queue_works_with_every_bots_budget_used_up_and_never_needs_the_host()
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(engine_turns(), turns, "no model turn");
 }
+
+/// pa12 SE4: the queue's view carries `now`, which moves on every read. The `seen` tag leaves it
+/// out, so a guest's poll with its tag answers 204 while nothing it can see changed (and the
+/// socket, which compares tags, doesn't send a frame each time anyone writes).
+#[tokio::test]
+async fn the_seen_tag_holds_while_only_the_queue_clock_moves() {
+    let d = setup().await;
+    let (code, _host) = queue(&d, json!({})).await;
+    let (_, ka) = joined(&d, &code).await;
+    let first = state_of(&d, &code, &ka).await.body;
+    assert!(first["view"]["now"].is_string(), "{first}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let again = state_of(&d, &code, &ka).await.body;
+    assert_ne!(again["view"]["now"], first["view"]["now"], "the clock moved");
+    assert_eq!(again["seen"], first["seen"], "the tag didn't");
+    let cookie = guest::guest_cookie(&code);
+    let seen = first["seen"].as_str().unwrap();
+    let r = gsend(&d, "GET", &format!("/api/pocket/{code}/state?since=0&seen={seen}"), None, Some((&cookie, &ka)), None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+}

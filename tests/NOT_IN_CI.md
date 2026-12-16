@@ -28,6 +28,7 @@ Locally, with Docker: `scripts/ci_docker_tests.sh images && scripts/ci_docker_te
 | `the_internal_network_reaches_neither_the_internet_nor_the_host` | same | same |
 | `the_build_reaches_the_network_only_when_asked` | same | same |
 | `a_real_run_through_the_routes_leaves_nothing_behind` | same | same |
+| `kwant_gets_serves_and_renews_its_own_certificate` | Docker, the Pebble and pebble-challtestsrv images (pulled by `scripts/ci_docker_tests.sh images`); host networking, with ports 5001-5003 free for kwnt | `cargo test --test https_pebble_test -- --ignored --nocapture` |
 
 ## Not in CI: run by hand before a release
 

@@ -45,7 +45,7 @@ const m = await loadBundled(`
   export { DevModeSetup } from './src/components/DevModeSetup';
   export { SpaceControls } from './src/components/SpaceControls';
   export { DevModeSettings } from './src/components/DevModeSettings';
-  export { ConnectionRow } from './src/components/ConnectionsView';
+  export { PluginsPage } from './src/components/PluginsPage';
   export { canMarkProduction } from './src/connections';
   export { DevDeskRow, DevDeskView, deskStore } from './src/components/DevDesk';
   export { parseView, viewSegment } from './src/nav';
@@ -666,12 +666,13 @@ test('Production mark: only MCP servers and Composio apps, and only when asked f
   assert.equal(m.canMarkProduction({ id: 'composio:github' }), true);
   assert.equal(m.canMarkProduction({ id: 'composio:Bad Slug' }), false);
   assert.equal(m.canMarkProduction({ id: 'engine:claude' }), false);
-  const c = { id: 'mcp:demo-db', kind: 'mcp', name: 'Demo DB', detail: null, status: 'ok', status_detail: null, last_check: null, used_by: [], logins_stored: 'vault', manage: '', production: true };
-  const without = m.renderToStaticMarkup(h(m.ConnectionRow, { c, now: 0 }));
+  const c = { id: 'mcp:demo-db', kind: 'mcp', name: 'Demo DB', detail: null, status: 'connected', status_detail: null, last_check: null, used_by: [], logins_stored: 'vault', manage: '', production: true };
+  const page = (devOn) => m.renderToStaticMarkup(h(m.PluginsPage, { spaceId: 'spc', spaceName: 'Demo', kwants: [], now: 0, devOn, data: { connections: [c], counts: {}, vault: { status: 'ok' }, catalog: [] } }));
+  const without = page(false);
   assert.doesNotMatch(without, /data-production-toggle/);
   assert.match(without, /data-production-badge/);
-  const withMark = m.renderToStaticMarkup(h(m.ConnectionRow, { c, now: 0, onProduction: () => {} }));
-  assert.match(withMark, /data-production-toggle="mcp:demo-db"/);
+  const withMark = page(true);
+  assert.match(withMark, /data-connection="mcp:demo-db"[\s\S]*data-production-toggle/);
   assert.match(withMark, /aria-label="Demo DB is production"/);
   assert.match(withMark, /checked=""/);
 });
@@ -742,10 +743,11 @@ test('round 2: the Dev desk header shows the repo chip and when it was checked; 
   const { host, root } = await mount(h(m.DevDeskView, { spaceId: 'spc_demo', spaceName: 'Demo' }));
   await settle(20);
   const chip = host.querySelector('[data-dev-repo-chip]');
-  assert.equal(chip.textContent, 'demo-org/demo-app · trunk');
-  assert.ok(chip.classList.contains('hidden') && chip.classList.contains('sm:inline-flex'), 'chip hides at 390');
+  // new-look-devdesk: one quiet header line, "Watching <repo> · <branch> · Checked <when>", on every width.
+  assert.equal(chip.textContent, 'Watching demo-org/demo-app · trunk');
+  assert.ok(chip.closest('[data-dev-desk-line]'), 'in the header line');
   assert.match(host.querySelector('[data-dev-checked]').textContent, /^Checked \d{1,2}:\d\d\u00a0[AP]M$/);
-  // style-v2 §3: tabs are .kw-dv-tab (44 px under 640 px in devStatus.css), active = 2 px underline.
+  // new-look-devdesk: tabs are .kw-dv-tab in a segmented .kw-dv-tabs track (44 px under 640 px in devStatus.css).
   for (const t of host.querySelectorAll('[role="tab"]')) assert.ok(t.classList.contains('kw-dv-tab'));
   root.unmount();
   m.devStore.set('spc_demo', { ...off, on: true, repo: null });

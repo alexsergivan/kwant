@@ -57,6 +57,47 @@ or port. A bot sends about 8,500 tokens with its first message, so give llama-se
 model's `--tool-call-parser`. Port 8000 is also where kwant runs its own router, Laya: when another
 program has it, kwant puts Laya on a free port.
 
+**Which model a turn runs on.** A bot's pinned model always wins. Else the effort of the message picks the
+tier: low is fast, medium is balanced, high is deep. In a team:
+
+- The bot that plans its teammates' work runs on the deepest model at high effort, or at xhigh when the
+  request is hard itself (`planning_effort` in `src/router/analyzer.rs`). That is the bot the delivery planner
+  picked to answer while others do parts, or, without that planner's model, a team's lead with a request of
+  more than 12 words that isn't a question.
+- A part that is already planned (an @mention, a `delegate` task or a mission task) has a model and an effort
+  of its own (`src/router/runs_on.rs`). The planner can write them after the name, "@Ann (fast, high): …", or
+  first in a `delegate` task: fast, balanced or deep, then low, medium, high or xhigh. Without them the part
+  runs on the balanced tier at medium, or on the deepest at low when it asks for depth ("find the root
+  cause"). Only the part is read, not the quoted request or kwant's rules around it. A high impact mission
+  task is rated by its whole prompt.
+- When the bot's model is pinned, or its account has no model of that tier, the effort alone says how hard the
+  part is: low, medium or high.
+
+Ollama's models have no tiers, as loading another one takes seconds. To use them anyway, name a model in
+`OLLAMA_MODEL_FAST` (low effort) or `OLLAMA_MODEL_DEEP` (high effort); the rest runs on `OLLAMA_MODEL`, else
+the first one pulled. A Custom API account with a model set runs every turn on it, so leave it empty to use
+tiers, or pin a model per bot (`custom:<model id>`). Its server's models get a tier from the usual words in
+their names (haiku, mini, flash or lite is fast; sonnet balanced; opus, pro or heavy deep); one whose name says
+nothing, such as most Qwen, GLM or DeepSeek ids, has none.
+
+| Engine | Tiers (fast, balanced, deep) | Effort |
+|---|---|---|
+| Claude Code, Anthropic API | Haiku, Sonnet, Opus | up to xhigh (high on older models; not sent to Haiku 4.5 and older by key) |
+| Codex, OpenAI API | from the model's description or name | up to xhigh from GPT-5.2, else high |
+| Grok, xAI API | from the model's name | up to xhigh from Grok 4.6, else high |
+| OpenRouter | from the model's name | low, high and xhigh; at medium the model keeps its default |
+| Mistral | Small, Medium, Large | not sent: the model runs at its default |
+| Ollama, other servers | see above | not sent: the model runs at its default |
+
+If a provider refuses the effort, kwant sends the request again without it.
+
+What a model thinks counts in its reply's tokens, so on an API account or your own server a bot at high effort
+gets at least 16,000 (Anthropic, OpenAI, xAI), 20,000 (OpenRouter) or 10,000 (the rest), or its own "max tokens"
+when that is more, or when the model or its context is too small for it. Low effort gets 4,096 at most. kwant
+waits about a minute per 1,200 tokens of that room for a reply from a provider (5 to 30 minutes), and 15 to 60
+minutes for one from your own server, which may have others to answer first. A reply that was all thinking is asked for once more; if
+nothing comes then, the turn fails and says so.
+
 The accounts need database schema version 2; if that change failed at start (see the log),
 creating one answers `503`.
 
@@ -122,12 +163,66 @@ A bot with a shell here could call them with a bare `curl`, but it could also re
 
 `KWNT_REQUIRE_TOKEN=always` requires the token for local requests too, person-only routes included
 (the strict setup; `kwnt serve` then prints the sign-in link on loopback too); `never` turns the check
-off (only behind your own authentication). Always open: `/api/health`, `/api/auth/*`, the MCP
+off (only behind your own authentication). Always open: `/api/health`, `/api/ready`, `/api/auth/*`, the MCP
 OAuth callback and the MCP endpoints, which carry their own per-turn tokens.
+
+## Back up and restore
+
+Everything kwant keeps is in its data folder (`--data-dir`, `KWNT_DATA_DIR` or `~/.kwnt`). `kwnt snapshot` writes all of it into one tar file while kwant runs; `kwnt restore` puts that file back into an empty folder. Run both as the user that runs `kwnt serve`.
+
+```bash
+kwnt snapshot --out kwant.tar                      # or --out - for stdout
+KWNT_DATA_DIR=/srv/kwant-copy kwnt restore kwant.tar
+KWNT_DATA_DIR=/srv/kwant-copy KWNT_PORT=8899 KWNT_SCHEDULER=off kwnt serve   # look at the copy
+
+docker compose exec -T kwnt kwnt snapshot --out - > kwant.tar   # kwant in Docker
+```
+
+**Keep the file private.** It isn't encrypted, and it holds your saved passwords and keys together with the key that opens them. `--out <file>` makes it readable only by you; a file your shell makes (`> kwant.tar`) gets your usual permissions, so run `umask 077` first.
+
+`kwnt snapshot`:
+
+- needs free room for one more copy of the database, next to the output file (in the temp folder for `--out -`), besides the snapshot itself;
+- ends with `SNAPSHOT integrity=ok objects=N` on stderr and exit code 0 only when the database copy passed SQLite's `integrity_check`. Anything else is a failed snapshot: with `--out <file>` there is no new file, and what reached stdout has no end mark, so `kwnt restore` refuses it;
+- leaves out sockets and pipes, and whatever lives outside the data folder: folders you connected elsewhere on the disk, and the sign-ins the engines' own apps keep in your home folder (`/home/kwnt` in Docker). A link is stored as a link.
+
+`kwnt restore <file>`:
+
+- only writes into an empty or missing folder. Otherwise it stops with `not_empty` and changes nothing;
+- refuses a file that isn't a kwant snapshot, is cut short or damaged, or comes from a newer kwant, and leaves the folder as empty as it was. If it is killed half way, empty the folder yourself before trying again;
+- keeps the files' permissions, not their owner. A `config.toml` in the snapshot that sets `data_dir` still names the old folder, so pass the new one as above.
+
+**`KWNT_SCHEDULER=off`** starts a kwant that never acts by itself, so a copy can run next to the original without doing its work twice: no routines (a webhook call is recorded as skipped), follow-ups, missions or resumed work, no notifications, no Telegram or bot email polling, no pocket apps listener. Your own chats and **Run now** still work, and so do sign-in, the update check (`KWNT_UPDATE_CHECK`) and HTTPS for your own domain. kwant says so once at startup. Any other value, or none, is the usual kwant.
 
 ## API reference
 
 Errors are `{"error": "<message>"}`. Bodies with unknown fields are refused.
+
+### Health and readiness
+
+- `GET /api/health` → always `200` with `{"status": "ok", "app": "kwnt", "version", "laya_url", "laya", "scheduler"}`. It only says kwnt answers; `scheduler.stale` is reported, never acted on.
+- `GET /api/ready` → `200` only when this kwant really works, else `503` with the same body (kwant Cloud O2). Public like `/api/health`, `Cache-Control: no-store`. Use it for a health check that should restart or roll back a kwant that answers but doesn't work. Give that check a start period: it is `503` until the scheduler's first pass ends. A restart doesn't fix a failed `vault` or `version`:
+  - `db`: the database takes a write (one upsert of the single `ready_heartbeat` row);
+  - `scheduler`: the background loop (routines, follow-ups, missions…) is running and finished a pass in the last 90 s. It wakes at least every 30 s, so 90 s is two missed wake-ups plus a slow pass. Not ready before its first pass ends either. A kwant started with `KWNT_SCHEDULER=off` never runs that loop on purpose, so there it passes as `{ "ok": true, "off": true }`;
+  - `version`: equals `KWNT_EXPECT_VERSION` when that is set and not empty; unset, it passes and reports the version;
+  - `vault`: the built-in password store opens with its key (`kwnt-vault.key` decrypts at least one saved-password file, when there are any). A locked Bitwarden vault is not a failure.
+
+  The `db` and `vault` results are reused for 1 s, so polling costs at most one write a second. Reasons are plain sentences; database and vault errors go to the log, not the answer.
+
+```jsonc
+// GET /api/ready → 503
+{
+  "ready": false,
+  "version": "0.12.14",
+  "failed": ["scheduler"],               // names of failed checks; [] when ready
+  "checks": {
+    "db":        { "ok": true },
+    "scheduler": { "ok": false, "reason": "the scheduler has not finished a pass in 214 s (limit 90 s, running missions)" },
+    "version":   { "ok": true, "expected": null },   // expected: KWNT_EXPECT_VERSION, or null
+    "vault":     { "ok": true }
+  }
+}
+```
 
 ### Auth
 

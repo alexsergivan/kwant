@@ -8,6 +8,32 @@ export const scrollEdges = (el: { scrollLeft: number; clientWidth: number; scrol
   atEnd: el.scrollLeft + el.clientWidth >= el.scrollWidth - 1,
 });
 
+/** #1801: a list that scrolls down has more below until its bottom is in view (1px slack). */
+export const moreBelow = (el: { scrollTop: number; clientHeight: number; scrollHeight: number }) =>
+  el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+
+/** #1801: keeps `data-more-below` on a vertical scroller ("true" while there is more below), for .kw-fade-bottom. */
+export function useMoreBelow<T extends HTMLElement>(ref: React.RefObject<T>) {
+  const update = () => {
+    const el = ref.current;
+    if (el) el.dataset.moreBelow = String(moreBelow(el));
+  };
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.addEventListener('scroll', update, { passive: true });
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    resize?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', update);
+      resize?.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ref.current]);
+  // Rows open and close without the scroller itself resizing.
+  useEffect(update);
+}
+
 export function ScrollRow({
   as: Tag = 'div',
   children,

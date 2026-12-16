@@ -23,6 +23,30 @@
     ]
   },
   {
+    "id": "pocket-apps-telegram",
+    "kind": "setting",
+    "title": "Open pocket apps in Telegram",
+    "summary": "Any pocket app guests can join from anywhere also opens in Telegram, with nothing to set up: tap Send in Telegram in its share sheet. A Same Wi-Fi link can't. Switch it off at Pocket apps › Open in Telegram, or use your own Telegram bot there.",
+    "path": [
+      "Settings",
+      "All spaces",
+      "Bots on their own",
+      "Pocket apps"
+    ],
+    "screen_id": "settings/app/bots",
+    "control_id": "pocket-apps",
+    "url": "https://kwant.si/pocket-apps",
+    "keywords": [
+      "pocket app in telegram",
+      "open pocket app in telegram",
+      "send in telegram",
+      "share pocket app on telegram",
+      "telegram mini app",
+      "own telegram bot for pocket apps",
+      "turn off open in telegram"
+    ]
+  },
+  {
     "id": "kit-quiz",
     "kind": "kit",
     "kit": "quiz",
@@ -114,6 +138,23 @@
       "queue ticket",
       "waiting line",
       "take a number"
+    ]
+  },
+  {
+    "id": "kit-wishlist",
+    "kind": "kit",
+    "kit": "wishlist",
+    "title": "Pocket app: Wishlist",
+    "summary": "Ask a bot for a birthday wishlist. Friends open one link on their phone, with no account, and claim a gift in secret. Others see it's taken; you never see who picked what. Only the phone that claimed a gift can undo it. You edit it from your owner link.",
+    "path": [],
+    "url": "https://kwant.si/pocket-apps#kits",
+    "keywords": [
+      "wishlist",
+      "wish list",
+      "gift list",
+      "birthday gifts",
+      "claim a gift",
+      "secret claim"
     ]
   },
   {
@@ -332,14 +373,13 @@
     "id": "mcp-add",
     "kind": "setting",
     "title": "Add an MCP tool server",
-    "summary": "Open Settings › This space › Apps & accounts › Advanced to add an MCP server and choose which bots see its tools. Secrets stay masked, and risky tool calls ask you first.",
+    "summary": "Open Plugins & MCPs at the bottom of the space's sidebar and press Add server under Your own MCP server. Then choose which bots see its tools. Secrets stay masked, and risky tool calls ask you first.",
     "path": [
-      "Settings",
-      "This space",
-      "Apps & accounts",
-      "Advanced"
+      "Plugins & MCPs",
+      "Your own MCP server",
+      "Add server"
     ],
-    "screen_id": "settings/apps",
+    "screen_id": "plugins",
     "url": "https://kwant.si/docs/mcp#add",
     "keywords": [
       "mcp",
@@ -353,15 +393,12 @@
     "id": "telegram-pair",
     "kind": "setting",
     "title": "Connect Telegram",
-    "summary": "Set it up in Settings › This space › Apps & accounts › Advanced › Telegram: make your own Telegram bot, paste its token, then pair your Telegram account. Bots' replies, questions and approvals then reach your phone.",
+    "summary": "Open Plugins & MCPs at the bottom of the space's sidebar and find Chat from your phone: make your own Telegram bot, paste its token, then pair your Telegram account. Bots' replies, questions and approvals then reach your phone.",
     "path": [
-      "Settings",
-      "This space",
-      "Apps & accounts",
-      "Advanced",
-      "Telegram"
+      "Plugins & MCPs",
+      "Chat from your phone"
     ],
-    "screen_id": "settings/apps",
+    "screen_id": "plugins",
     "url": "https://kwant.si/docs/telegram#set-up",
     "keywords": [
       "telegram",
@@ -1051,19 +1088,23 @@
     "id": "routine-away",
     "kind": "howto",
     "title": "Routines while you're away",
-    "summary": "Yes. A routine runs on its schedule while kwant is running, even with the app closed in your browser, and posts in its chat. What happened while you were away waits in Inbox. Archiving a space pauses its routines.",
+    "summary": "Yes, while kwant is running, even with the app closed in your browser. If the computer was off or asleep, a routine missed in the last 12 hours runs once when it's back; its History says why. A Mac stays awake while bots work, but closing the lid sleeps it.",
     "path": [
       "Settings",
       "This space",
       "Routines"
     ],
     "screen_id": "settings/routines",
-    "url": "https://kwant.si/docs/routines#routines",
+    "url": "https://kwant.si/docs/routines#missed",
     "keywords": [
       "routine while i'm away",
       "run while i'm away",
       "routine while away",
-      "runs when i'm away"
+      "runs when i'm away",
+      "missed routine",
+      "routine ran late",
+      "computer was off",
+      "mac asleep"
     ]
   },
   {
@@ -1108,14 +1149,12 @@
     "id": "apps-connect",
     "kind": "setting",
     "title": "Connect an app: Gmail, Slack and more",
-    "summary": "Open Settings › This space › Apps & accounts. Under Apps, press Connect on Gmail (read mail, write drafts), Google Calendar, Slack, Notion, Shopify or GitHub, or Find any app under Another app. Then choose which bots use it.",
+    "summary": "Open Plugins & MCPs at the bottom of the space's sidebar (on a phone: More). Under Add an app, press Gmail, Google Calendar, Slack, Notion, Shopify or GitHub, or search any app. Then choose which bots use it.",
     "path": [
-      "Settings",
-      "This space",
-      "Apps & accounts",
-      "Apps"
+      "Plugins & MCPs",
+      "Add an app"
     ],
-    "screen_id": "settings/apps",
+    "screen_id": "plugins",
     "url": "https://kwant.si/docs/mcp#composio",
     "keywords": [
       "connect an app",
@@ -1252,10 +1291,10 @@
     "id": "pip-hide",
     "kind": "howto",
     "title": "Hide Pip",
-    "summary": "Open the Pip menu and choose Hide Pip from the sidebar (on a phone, Hide Pip from here). Show Pip in the sidebar brings it back.",
+    "summary": "On a phone, open the Pip menu and choose Hide Pip from here; Show Pip here brings it back. On a computer Pip is the face in the rail and always stays there; choose Stop peeking after updates in the Pip menu to keep it quiet.",
     "path": [
       "Pip menu",
-      "Hide Pip from the sidebar"
+      "Hide Pip from here"
     ],
     "url": "https://kwant.si/changelog#pip-guide",
     "keywords": [
@@ -1269,7 +1308,7 @@
     "id": "pip",
     "kind": "howto",
     "title": "Pip, your guide to kwant",
-    "summary": "Pip lives at the bottom of the sidebar. Ask how to do anything in kwant: Pip answers from this version's manual, shows you where it is, or sets it up for you after you see the plan.",
+    "summary": "On a computer, Pip is the face in the rail; on a phone, Pip sits above the tab bar. Ask how to do anything in kwant: Pip answers from this version's manual, shows you where it is, or sets it up for you after you see the plan.",
     "path": [],
     "url": "https://kwant.si/changelog#pip-guide",
     "keywords": [
@@ -1300,11 +1339,12 @@
     "id": "dictate",
     "kind": "howto",
     "title": "Dictate a message",
-    "summary": "Press the mic (Dictate) in the message box and speak: kwant types what you say, and you send it. It needs an OpenAI API key in Apps & accounts. Bots answer in text.",
+    "summary": "Press the mic (Dictate) in the message box and speak: kwant types what you say, and you send it. It uses your OpenAI API key, or Whisper, a small speech model on kwant's own computer. Set up either in Apps & accounts. Bots answer in text.",
     "path": [],
     "url": "https://kwant.si/changelog#dictation",
     "keywords": [
       "dictate",
+      "what does dictation use",
       "voice",
       "talk by voice",
       "speak to my bots",

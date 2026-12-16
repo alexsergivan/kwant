@@ -61,7 +61,6 @@ const KEPT_FRAME = [
   { file: 'components/GoalsStrip.tsx', has: '[aria-invalid="true"]', why: 'a submit event: React renders the errors before the next frame' },
   { file: 'components/InboxPage.tsx', has: 'inbox-tab-', why: 'an arrow key; the tabs are always on screen' },
   { file: 'components/MissionWatch.tsx', has: 'chipRef.current?.focus()', why: 'onHide: a click; the chip is on screen' },
-  { file: 'components/NewChannelModal.tsx', has: 'nameRef.current?.focus()', why: 'an effect after the commit that renders the field' },
   { file: 'components/ReviewItemView.tsx', has: 'sendBtnRef.current?.focus()', why: 'closeSend: Cancel, Escape or the sheet close; the button is on screen' },
   { file: 'components/ReviewItemView.tsx', has: 'rollBtnRef.current?.focus()', why: 'the roll-back dialog’s Keep my work or Escape; the button is on screen' },
   { file: 'components/RoutinesPanel.tsx', has: 'tzRef.current?.focus()', why: 'openTz: Change, a click' },

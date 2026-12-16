@@ -3,7 +3,7 @@
 //!
 //! 1. `docs/manual/features.json`: the hand-written registry (settings, how-tos, pocket kits and
 //!    always-on tools), each with the real UI labels to reach it (`path`) and where it exists the
-//!    frontend's own ids (`screen_id` is the Settings address, `control_id` the row's id).
+//!    frontend's own ids (`screen_id` is the Settings address or the page, `control_id` the row's id).
 //! 2. `site-src/docs-*.html` and `site-src/pocket-apps.html`: one entry per page (its description)
 //!    and one per `<h2>`/`<h3>` section, as plain text with the kwant.si link and anchor.
 //! 3. `frontend/src/whatsnew/<version>.json`: one entry per version and one per highlight.
@@ -33,6 +33,8 @@ const NOTE_WORDS: usize = 25;
 /// Screens a registry entry may name in `screens` besides its `screen_id`: a Settings address, a
 /// chat kind, a page, or a prefix ending in `*` (`settings/*`).
 const SCREENS: [&str; 7] = ["chat/general", "chat/channel", "chat/team", "chat/bot", "inbox", "board", "jar"];
+/// Pages outside Settings a `screen_id` may name: their id is the frontend's guide screen id.
+const PAGES: [&str; 1] = ["plugins"];
 
 struct Out {
     id: String,
@@ -164,7 +166,7 @@ fn registry(file: &Path) -> Vec<Out> {
         assert!(e.path.iter().all(|p| !p.is_empty()), "{}", at("a path label is empty"));
         e.screen_id = s("screen_id");
         if let Some(sid) = &e.screen_id {
-            assert!(sid == "settings/app" || sid.starts_with("settings/"), "{}", at("screen_id is a Settings address"));
+            assert!(sid == "settings/app" || sid.starts_with("settings/") || PAGES.contains(&sid.as_str()), "{}", at("screen_id is a Settings address or a page"));
         }
         e.control_id = s("control_id");
         assert!(e.control_id.is_none() || e.screen_id.is_some(), "{}", at("a control_id needs its screen_id"));

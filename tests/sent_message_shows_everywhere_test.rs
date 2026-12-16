@@ -9,6 +9,9 @@
 //! answered with: in a direct chat, a channel and a thread, with a file, when it is held (H3) and
 //! when it answers the bot's open question instead of starting a turn. It never raises a
 //! notification.
+//!
+//! thread-names-itself (0.11.1, at the end): a new conversation's first message names it, and
+//! the new title reaches every open screen the same way.
 
 mod common;
 
@@ -25,6 +28,8 @@ use tokio::sync::broadcast::{
     Receiver,
 };
 use tower::ServiceExt;
+
+const DEFAULT_TITLE: &str = "New conversation";
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-not-a-real-image-but-png-magic";
 
@@ -237,4 +242,130 @@ async fn a_typed_answer_shows_on_every_open_screen() {
     assert_eq!(v["status"], "answered", "{v}");
     // The waiting turn goes on at once and may end (and notify) before the events are read
     shown_once_with(&mut rx, &v, "direct_kwant_id", &env.a, text, false);
+}
+
+// thread-names-itself (0.11.1): a conversation the person starts with "New" takes its title from
+// the first thing they write in it, live on every screen, and only once. A title the person gave
+// it (at "New" or by renaming) and a thread a bot made keep theirs.
+
+async fn untitled_thread(env: &Env) -> String {
+    let (s, t) = call(&env.app, "POST", &format!("/api/kwants/{}/threads", env.a), None).await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    assert_eq!(t["title"], DEFAULT_TITLE, "{t}");
+    t["id"].as_str().unwrap().to_string()
+}
+
+async fn title_of(env: &Env, thread: &str) -> String {
+    let (s, t) = call(&env.app, "GET", &format!("/api/threads/{thread}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    t["title"].as_str().unwrap_or_else(|| panic!("no title: {t}")).to_string()
+}
+
+/// The titles `thread` was given on the live stream since `rx` subscribed, in order.
+fn titles_shown(rx: &mut Receiver<RuntimeEvent>, thread: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(e) => {
+                if let RuntimeEvent::ThreadUpdated { thread: t } = e.unscoped() {
+                    if t["id"] == thread {
+                        out.push(t["title"].as_str().unwrap_or_default().to_string());
+                    }
+                }
+            }
+            Err(TryRecvError::Lagged(_)) => continue,
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return out,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_conversation_takes_its_name_from_the_first_message() {
+    let env = setup().await;
+    let thread = untitled_thread(&env).await;
+    let mut rx = env.state.event_sender.subscribe();
+    let first = "Plan the spring sale for tents and stoves";
+    send(&env, json!({"prompt": first, "sender_id": "user", "thread_id": thread})).await;
+    assert_eq!(title_of(&env, &thread).await, first);
+    let shown = titles_shown(&mut rx, &thread);
+    assert!(!shown.is_empty() && shown.iter().all(|t| t == first), "the sidebar gets the new title at once: {shown:?}");
+    // The second message doesn't rename it
+    send(&env, json!({"prompt": "Also check what the stoves cost last year", "sender_id": "user", "thread_id": thread})).await;
+    assert_eq!(title_of(&env, &thread).await, first);
+    let shown = titles_shown(&mut rx, &thread);
+    assert!(shown.iter().all(|t| t == first), "no other title went out: {shown:?}");
+}
+
+#[tokio::test]
+async fn a_long_first_message_names_it_by_its_first_line_cut_between_words() {
+    let env = setup().await;
+    let thread = untitled_thread(&env).await;
+    let text = "@ShopHelper # Compare the three caterers we shortlisted for the March offsite and pick one\nBudget is in the sheet.";
+    send(&env, json!({"prompt": text, "sender_id": "user", "thread_id": thread})).await;
+    assert_eq!(title_of(&env, &thread).await, "Compare the three caterers we shortlisted for the March…");
+}
+
+#[tokio::test]
+async fn a_renamed_or_titled_conversation_keeps_its_name() {
+    let env = setup().await;
+    // Renamed before its first message
+    let renamed = untitled_thread(&env).await;
+    let (s, t) = call(&env.app, "PATCH", &format!("/api/threads/{renamed}"), Some(json!({"title": "Tent sale"}))).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    // Titled at "New"
+    let titled = new_thread(&env, "Q2 suppliers").await;
+    for (thread, kept) in [(&renamed, "Tent sale"), (&titled, "Q2 suppliers")] {
+        send(&env, json!({"prompt": "Plan the spring sale for tents and stoves", "sender_id": "user", "thread_id": thread})).await;
+        assert_eq!(title_of(&env, thread).await, kept);
+    }
+}
+
+#[tokio::test]
+async fn a_message_with_no_words_leaves_the_default_and_the_next_one_names_it() {
+    let env = setup().await;
+    let thread = untitled_thread(&env).await;
+    let file = upload(&env, "tnfile.png", PNG.to_vec()).await;
+    send(&env, json!({"prompt": "", "sender_id": "user", "thread_id": thread, "attachment_ids": [file]})).await;
+    assert_eq!(title_of(&env, &thread).await, DEFAULT_TITLE, "a file alone doesn't name it");
+    send(&env, json!({"prompt": "@ShopHelper", "sender_id": "user", "thread_id": thread})).await;
+    assert_eq!(title_of(&env, &thread).await, DEFAULT_TITLE, "a mention alone doesn't name it");
+    send(&env, json!({"prompt": "What does this screenshot show?", "sender_id": "user", "thread_id": thread})).await;
+    assert_eq!(title_of(&env, &thread).await, "What does this screenshot show?");
+}
+
+#[tokio::test]
+async fn two_quick_first_messages_name_it_once() {
+    let env = setup().await;
+    let thread = untitled_thread(&env).await;
+    let mut rx = env.state.event_sender.subscribe();
+    let (one, two) = ("Draft the March newsletter", "Find three new suppliers");
+    tokio::join!(
+        send(&env, json!({"prompt": one, "sender_id": "user", "thread_id": thread})),
+        send(&env, json!({"prompt": two, "sender_id": "user", "thread_id": thread})),
+    );
+    let title = title_of(&env, &thread).await;
+    assert!(title == one || title == two, "{title}");
+    let shown = titles_shown(&mut rx, &thread);
+    assert!(!shown.is_empty() && shown.iter().all(|t| *t == title), "one name, no flip-flop: {shown:?}");
+}
+
+#[tokio::test]
+async fn a_bot_made_thread_or_a_bots_message_names_nothing() {
+    let env = setup().await;
+    // A thread a bot made, even one that happens to carry the default words
+    let made = env.state.db.create_thread(&env.a, DEFAULT_TITLE, "chat", None, &env.b).await.unwrap().id;
+    send(&env, json!({"prompt": "Plan the spring sale for tents and stoves", "sender_id": "user", "thread_id": made})).await;
+    assert_eq!(title_of(&env, &made).await, DEFAULT_TITLE);
+    // A bot's message (a turn token, not the person) in the person's new conversation
+    let thread = untitled_thread(&env).await;
+    let (s, v) = call_with(
+        &env.app,
+        "POST",
+        "/api/chat/send",
+        Some(json!({"prompt": "Status update from the planner", "sender_id": "user", "thread_id": thread})),
+        &[("authorization", "Bearer turn-token-of-a-bot")],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(title_of(&env, &thread).await, DEFAULT_TITLE, "only the person's words name it");
 }

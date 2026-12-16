@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { routineRunNote } from '../spendStop';
+import { MoveTip } from './SpaceMoveBits';
+import { useHosted } from '../hosted';
+import { dismissTip, moveDialog, shouldShowTip, tipRunId } from '../spaceMove';
+import type { Space } from '../spaces';
 import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, type RunTone, type RunWait } from '../routineRow';
 import type { NotifiedChat } from '../chatTarget';
 import { useUndoableDelete } from '../undoDelete';
 import { UndoNotice } from './UndoNotice';
-import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, History, Loader2, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Clock, CornerDownLeft, History, Loader2, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import {
   Routine,
   RoutineInput,
@@ -12,7 +16,7 @@ import {
   ScheduleForm,
   WEEKDAYS,
   WORK_WEEK,
-  channelLabel,
+  placeLabel,
   continuityApi,
   defaultTimeZone,
   emptyScheduleForm,
@@ -29,11 +33,14 @@ import {
 } from '../continuity';
 import { asSchedule, scheduleWords } from '../botActions';
 import type { Channel, Kwant } from './Sidebar';
+import { pickableChannels } from '../channels';
 import { playSfx } from '../audio/chiptune';
 import { SuggestedRoutines } from './SuggestedRoutines';
 import { ModernAvatar } from './ModernAvatar';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { editorProps } from '../escape';
+import { useBrowserWaits } from '../browserOutageStore';
+import { WAITING_FOR_BROWSER } from '../browserOutage';
 import type { MessageTarget } from './DoneDetail';
 
 const smallBtn =
@@ -143,7 +150,9 @@ export const RoutineForm: React.FC<{
   hideEnabled?: boolean;
   /** Shown above the error and buttons. */
   children?: React.ReactNode;
-}> = ({ initial, seed, fixedKwantId, kwants, channels, onCancel, onSaved, onSubmit, submitLabel, label, hideEnabled = false, children }) => {
+  /** new-look 4b: the Routines page's add row typed this; it starts the Instructions box (ignored with `initial` or `seed`). */
+  startInstructions?: string;
+}> = ({ initial, seed, fixedKwantId, kwants, channels, onCancel, onSaved, onSubmit, submitLabel, label, hideEnabled = false, children, startInstructions }) => {
   const uid = useId();
   const base = initial ?? seed;
   const initialChannel = base?.thread_id ? IN_THREAD : base?.channel_id ?? '';
@@ -152,7 +161,7 @@ export const RoutineForm: React.FC<{
     kwantId: base?.kwant_id ?? fixedKwantId ?? kwants[0]?.id ?? '',
     channelId: initialChannel,
     name: base?.name ?? '',
-    instructions: base?.instructions ?? '',
+    instructions: base?.instructions ?? startInstructions ?? '',
     enabled: initial?.enabled ?? true,
     schedule: initialSchedule ? formFromSchedule(initialSchedule) : emptyScheduleForm(),
   }));
@@ -189,7 +198,7 @@ export const RoutineForm: React.FC<{
         ? 'direct chat'
         : (() => {
             const c = channels.find((ch) => ch.id === f.channelId);
-            return c ? channelLabel(c.name) : 'a deleted channel';
+            return c ? placeLabel(c) : 'a deleted channel';
           })();
   const whoWords = fixedKwantId ? `Posts in ${placeWords}` : `${who?.name ?? 'No bot picked'} · posts in ${placeWords}`;
 
@@ -462,8 +471,8 @@ export const RoutineForm: React.FC<{
               <select id={id('channel')} value={f.channelId} onChange={(e) => setF({ ...f, channelId: e.target.value })} className={inputClass}>
                 {base?.thread_id && <option value={IN_THREAD}>The thread it was set up in</option>}
                 <option value="">Direct chat with the bot</option>
-                {channels.map((c) => (
-                  <option key={c.id} value={c.id}>{channelLabel(c.name)}</option>
+                {pickableChannels(channels, base?.channel_id).map((c) => (
+                  <option key={c.id} value={c.id}>{placeLabel(c)}</option>
                 ))}
               </select>
             </div>
@@ -579,10 +588,16 @@ const RunHistory: React.FC<{
   waits: Record<string, RunWait>;
   onOpenRunResult?: (t: MessageTarget) => void;
   onOpenRunCard?: (t: NotifiedChat) => void;
-}> = ({ routine, tick, waits, onOpenRunResult, onOpenRunCard }) => {
+  /** away-p1b-move-ui: the open space, for the one-time "keep it running" tip under P0's late-run note. */
+  space?: Space | null;
+}> = ({ routine, tick, waits, onOpenRunResult, onOpenRunCard, space }) => {
   const routineId = routine.id;
   const [runs, setRuns] = useState<RoutineRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [, setTipTick] = useState(0);
+  // Starting the move from the tip dismisses it; re-read when the dialog opens or closes.
+  useSyncExternalStore(moveDialog.subscribe, moveDialog.get, () => null);
+  const { hosted } = useHosted();
   useEffect(() => {
     let cancelled = false;
     continuityApi.routineRuns(routineId).then(
@@ -596,10 +611,27 @@ const RunHistory: React.FC<{
   if (error) return <p className="text-meta text-bad" role="alert">{error}</p>;
   if (!runs) return <p className="text-meta text-zinc-500" role="status">Loading runs…</p>;
   if (runs.length === 0) return <p className="text-meta text-zinc-500">No runs yet.</p>;
+  const tipCandidate = space ? tipRunId(runs) : null;
+  const tipId = !hosted && tipCandidate && space && shouldShowTip({ spaceId: space.id, moved: space.moved, note: runs.find((r) => r.id === tipCandidate)?.note }) ? tipCandidate : null;
   return (
     <ol className="space-y-1" aria-label="Run history">
       {runs.map((r) => (
-        <RunRow key={r.id} routine={routine} run={r} wait={waits[r.id]} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} />
+        <React.Fragment key={r.id}>
+          <RunRow routine={routine} run={r} wait={waits[r.id]} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} />
+          {space && r.id === tipId && (
+            <li className="list-none">
+              <MoveTip
+                space={space}
+                routine={routine.name}
+                note={r.note ?? ''}
+                onNotNow={() => {
+                  dismissTip(space.id);
+                  setTipTick((n) => n + 1);
+                }}
+              />
+            </li>
+          )}
+        </React.Fragment>
       ))}
     </ol>
   );
@@ -629,7 +661,9 @@ export const RoutineRow: React.FC<{
   onChanged: () => void;
   /** Tests: start in the Undo window. */
   initialPending?: boolean;
-}> = ({ routine, kwantName, placeLabel, tick, focusPause, focusRun, focusHistory, onEdit, onOpenRunResult, waits = NO_WAITS, onOpenRunCard, onChanged, initialPending = false }) => {
+  /** away-p1b-move-ui: the open space, for History's move tip. */
+  space?: Space | null;
+}> = ({ routine, kwantName, placeLabel, tick, focusPause, focusRun, focusHistory, onEdit, onOpenRunResult, waits = NO_WAITS, onOpenRunCard, onChanged, initialPending = false, space }) => {
   const rowRef = useRef<HTMLLIElement>(null);
   const switchRef = useRef<HTMLInputElement>(null);
   const [highlight, setHighlight] = useState(false);
@@ -683,9 +717,14 @@ export const RoutineRow: React.FC<{
   // Mira's 0945 pass Minor k: paused reads as paused. The pill says plain "Paused" and the last result joins the
   // "last ran" line in the existing status words. A run still going on a paused routine keeps its live badge.
   const liveWait = liveWaitOf(waits, routine.id);
+  // BR-03: its last run stopped on the browser outage and waits for the browser: a calm word instead of Failed.
+  const waitsNow = useBrowserWaits();
+  const browserWait = waitsNow.routines.has(routine.id) && !liveWait?.waiting;
+  // Mira D1 (#1846): back, and its newest run is the one the outage stopped: the strip's amber "Stopped", not Failed.
+  const browserStopped = !browserWait && !liveWait?.waiting && waitsNow.stopped.has(routine.id) && routine.last_status !== 'ok' && routine.last_status !== 'running';
   const lastState = routine.last_status ? runRowState({ status: routine.last_status, error: routine.last_error ?? null, answered_later: routine.last_answered_later }, liveWait) : null;
   const pausedPill = !routine.enabled && !!lastState && lastState.tone !== 'running' && lastState.tone !== 'waiting';
-  const lastWord = pausedPill && lastState ? (lastState.label === 'OK' ? 'OK' : lastState.label.charAt(0).toLowerCase() + lastState.label.slice(1)) : null;
+  const lastWord = pausedPill && browserStopped ? 'stopped' : pausedPill && lastState ? (lastState.label === 'OK' ? 'OK' : lastState.label.charAt(0).toLowerCase() + lastState.label.slice(1)) : null;
   const lastResult = lastWord ? `, ${lastWord}` : '';
 
   if (removal.pending) return <UndoNotice as="li" text={`Deleted “${routine.name}”. It won’t run again.`} onUndo={removal.undo} />;
@@ -720,7 +759,18 @@ export const RoutineRow: React.FC<{
                 Paused
               </span>
             ) : (
-              routine.last_status && <StatusBadge status={routine.last_status} error={routine.last_error ?? null} answeredLater={routine.last_answered_later} wait={liveWait} />
+              browserWait ? (
+                <span className="inline-flex items-center gap-1 text-meta font-medium text-warn" data-routine-browser-wait>
+                  <Clock size={12} strokeWidth={2.25} aria-hidden="true" />
+                  {WAITING_FOR_BROWSER}
+                </span>
+              ) : browserStopped ? (
+                <span className="inline-flex items-center gap-1 text-meta font-medium text-warn" data-routine-browser-stopped>
+                  Stopped
+                </span>
+              ) : (
+                routine.last_status && <StatusBadge status={routine.last_status} error={routine.last_error ?? null} answeredLater={routine.last_answered_later} wait={liveWait} />
+              )
             )}
           </div>
           {/* Routines setup F: what it does, then when it runs next, then the schedule, bot and place. */}
@@ -774,7 +824,7 @@ export const RoutineRow: React.FC<{
       {(error ?? removal.error) && <p className="pl-9 text-meta text-bad" role="alert">{error ?? `Couldn’t delete it: ${removal.error}`}</p>}
       {open && (
         <div id={historyId} className="pl-9 pt-1">
-          <RunHistory routine={routine} tick={tick} waits={waits} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} />
+          <RunHistory routine={routine} tick={tick} waits={waits} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} space={space} />
         </div>
       )}
     </li>
@@ -796,10 +846,26 @@ export const RoutinesPanel: React.FC<{
   onOpenRunResult?: (t: MessageTarget) => void;
   /** 26d: a waiting run's "Open the card": the routine's chat at its approval card. */
   onOpenRunCard?: (t: NotifiedChat) => void;
-}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard }) => {
+  /** new-look 4b: the Routines page shows the add row ("Add a routine, like …, press Enter"); 'short' on the phone. */
+  addRow?: boolean | 'short';
+  /** away-p1b-move-ui: the open space, for History's one-time move tip. */
+  space?: Space | null;
+}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, addRow = false, space }) => {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Routine | 'new' | null>(null);
+  // new-look 4b: the add row's words. Until a sentence can become a draft (PR 6c), Enter opens New routine with them
+  // in Instructions; `addSeed` changes per Enter so the form starts fresh with the new words.
+  const [addText, setAddText] = useState('');
+  const [addSeed, setAddSeed] = useState<{ text: string; n: number } | null>(null);
+  // Which control opened New routine, so a closing form gives focus back to it (the add row or the New routine button).
+  const newFrom = useRef<'add' | 'button'>('button');
+  const openNew = (text?: string, from: 'add' | 'button' = 'button') => {
+    // Every New routine starts from these words or none: a button press never reuses an earlier add-row seed.
+    setAddSeed(text ? { text, n: Date.now() } : null);
+    newFrom.current = from;
+    setEditing('new');
+  };
   const [tick, setTick] = useState(0);
   // 26d: which runs wait on an approval card right now, by run id. App records the live `routine_run` events even
   // while this panel is closed (routineRow.recordRunWait), so a wait that began earlier still shows.
@@ -839,10 +905,12 @@ export const RoutinesPanel: React.FC<{
     if (r.thread_id) return 'a thread';
     if (!r.channel_id) return 'direct chat';
     const c = channels.find((ch) => ch.id === r.channel_id);
-    return c ? channelLabel(c.name) : 'a deleted channel';
+    return c ? placeLabel(c) : 'a deleted channel';
   };
   const saved = () => {
     setEditing(null);
+    if (addSeed) setAddText('');
+    setAddSeed(null);
     reload();
   };
   // A form that closes (Escape, Cancel, Save) gives focus back to New routine or the routine's Edit.
@@ -853,7 +921,7 @@ export const RoutinesPanel: React.FC<{
     wasEditing.current = editing;
     const a = document.activeElement;
     if (editing || !was || (a && a !== document.body && a.isConnected)) return;
-    wrapRef.current?.querySelector<HTMLElement>(was === 'new' ? '[data-routine-new]' : `[data-routine-edit="${was.id}"]`)?.focus();
+    wrapRef.current?.querySelector<HTMLElement>(was === 'new' ? (newFrom.current === 'add' ? '[data-routine-add-row] input' : '[data-routine-new]') : `[data-routine-edit="${was.id}"]`)?.focus();
   }, [editing]);
 
   // The empty card only once routines loaded; a load error keeps today's rose box instead.
@@ -870,7 +938,7 @@ export const RoutinesPanel: React.FC<{
           {editing !== 'new' && (
             <button
               type="button"
-              onClick={() => setEditing('new')}
+              onClick={() => openNew()}
               disabled={kwants.length === 0}
               data-routine-new
               className={`${smallBtn} shrink-0 justify-center min-h-11 sm:min-h-0 border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700`}
@@ -881,8 +949,49 @@ export const RoutinesPanel: React.FC<{
         </div>
       )}
 
+      {addRow && editing !== 'new' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (kwants.length === 0) return;
+            openNew(addText.trim() || undefined, 'add');
+          }}
+          className="flex min-h-11 items-center gap-2 rounded-xl border border-ink/[0.12] bg-panel px-3 focus-within:border-sky-500 transition-colors has-[input:focus-visible]:outline has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-1 has-[input:focus-visible]:outline-sky-500"
+          data-routine-add-row
+        >
+          <Plus size={15} className="shrink-0 text-zinc-500" aria-hidden="true" />
+          <input
+            value={addText}
+            onChange={(e) => setAddText(e.target.value)}
+            disabled={kwants.length === 0}
+            aria-label="Add a routine"
+            placeholder={addRow === 'short' ? 'Add a routine, press Enter' : 'Add a routine, like "every Monday at 9 sum up the week", press Enter'}
+            className="min-w-0 flex-1 bg-transparent py-2 text-ui text-zinc-100 placeholder-zinc-500 focus:outline-none disabled:opacity-50"
+          />
+          {/* The keycap is the tap target on a phone: 44 px tall, the chip drawn inside. */}
+          <button
+            type="submit"
+            disabled={kwants.length === 0}
+            className="group -mr-1.5 flex min-h-11 shrink-0 items-center px-1.5 focus-visible:outline-none disabled:opacity-50"
+            aria-label="Open New routine with these words"
+          >
+            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-1.5 py-0.5 text-meta font-medium text-zinc-400 group-hover:text-zinc-200 group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-sky-500">
+              <CornerDownLeft size={12} aria-hidden="true" /> Enter
+            </span>
+          </button>
+        </form>
+      )}
+
       {editing === 'new' && (
-        <RoutineForm fixedKwantId={kwantId} kwants={kwants} channels={channels} onCancel={() => setEditing(null)} onSaved={saved} />
+        <RoutineForm
+          key={addSeed?.n ?? 0}
+          fixedKwantId={kwantId}
+          kwants={kwants}
+          channels={channels}
+          startInstructions={addSeed?.text}
+          onCancel={() => setEditing(null)}
+          onSaved={saved}
+        />
       )}
 
       {loadError && (
@@ -913,7 +1022,7 @@ export const RoutinesPanel: React.FC<{
           </p>
           <button
             type="button"
-            onClick={() => setEditing('new')}
+            onClick={() => openNew()}
             disabled={kwants.length === 0}
             data-routine-new
             className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-accent-gradient kw-hover-deepen px-4 text-ui font-semibold text-white disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 focus-visible:ring-offset-2 focus-visible:ring-offset-panel sm:h-9 sm:w-auto"
@@ -944,6 +1053,7 @@ export const RoutinesPanel: React.FC<{
                 waits={waits}
                 onOpenRunCard={onOpenRunCard}
                 onChanged={reload}
+                space={space}
               />
             ),
           )}

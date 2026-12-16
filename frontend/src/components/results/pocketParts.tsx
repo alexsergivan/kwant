@@ -18,15 +18,20 @@ export const Row: React.FC<{ icon: React.ReactNode; children: React.ReactNode; a
 
 /** `warn` is a text colour only in tailwind.config, so the fill reads the token directly. */
 export const WARN_FILL = 'bg-[color:var(--kw-warn)]';
-export const Bar: React.FC<{ value: number; label: string; tone?: 'accent' | 'warn' }> = ({ value, label, tone = 'accent' }) => (
-  <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/[0.06]" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}>
+/** One clamped, finite share (0..1) drives both the fill and aria-valuenow, so a caller's joined > expected, negative
+ * time left or x/0 is never read out as "150%" or "NaN". */
+export const Bar: React.FC<{ value: number; label: string; tone?: 'accent' | 'warn' }> = ({ value, label, tone = 'accent' }) => {
+  const v = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+  return (
+  <div className="h-1.5 w-full overflow-hidden rounded-full bg-ink/[0.06]" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(v * 100)}>
     <div
       className={`h-full w-full origin-left rounded-full ${tone === 'warn' ? WARN_FILL : 'bg-sky-400'}`}
       data-tone={tone}
-      style={{ transform: `scaleX(${Math.max(0, Math.min(1, value))})`, transition: 'transform 200ms var(--kw-ease)' }}
+      style={{ transform: `scaleX(${v})`, transition: 'transform 200ms var(--kw-ease)' }}
     />
   </div>
-);
+  );
+};
 
 export const Callout: React.FC<{ tone?: 'warn'; children: React.ReactNode }> = ({ tone, children }) => (
   <div
@@ -107,13 +112,14 @@ export const QUEUE_HOW_TO_LAST = [
   'Print the counter sign and put it by the till. It keeps working whenever this computer is on.',
 ];
 
-export const NoLinkYet: React.FC<{ mode: PocketJoinMode; note?: string | null }> = ({ mode, note }) => (
+/** `when`: the phrase that says when the Wi-Fi address comes ("when you open the quiz"); without it, "as soon as it does". */
+export const NoLinkYet: React.FC<{ mode: PocketJoinMode; note?: string | null; when?: string }> = ({ mode, note, when }) => (
   <p className="text-ui leading-5 text-zinc-400 sm:text-meta" data-no-link={mode === 'wifi' && note === THIS_COMPUTER_ONLY ? 'this-computer-only' : ''}>
     {mode === 'anywhere'
       ? "The from-anywhere link isn't set up on this box yet. Same Wi-Fi works now."
       : note === THIS_COMPUTER_ONLY
         ? ONLY_THIS_COMPUTER_LINE
-        : "Your box hasn't said its Wi-Fi address yet. It shows here as soon as it does."}
+        : `Your box hasn't said its Wi-Fi address yet. It shows here ${when ?? 'as soon as it does'}.`}
   </p>
 );
 

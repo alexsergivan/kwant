@@ -1,5 +1,5 @@
 // pa5 guest page (autonomy/pocket-apps/pa5/brief.md): every phone screen from the fake server, reconnect and backoff,
-// first tap counts, the static half of the CSP rules, token drift, and the 80 KB gzipped budget.
+// first tap counts, the static half of the CSP rules, token drift, and the 81 KB gzipped budget.
 // The live half of the CSP test (the built page in Chrome under exactly pa1's policy) is guest/e2e/csp.mjs.
 import './pinLocale.mjs'; // en-US default, whatever the machine's locale
 import assert from 'node:assert/strict';
@@ -19,7 +19,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputEle
 
 const m = await loadBundled(`
   export { GuestApp, privacyLine, day, when, doorsLine } from './guest/src/app';
-  export { BACKOFF, backoff, codeFrom, fromState, quizPhone, retentionFrom } from './guest/src/api';
+  export { Api, BACKOFF, backoff, codeFrom, fromState, quizPhone, retentionFrom } from './guest/src/api';
   export * as art from './guest/src/art';
 `);
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -594,6 +594,41 @@ test('2d: box away retries on 2, 5, 10, 20, then every 20 s; Try now; back with 
   t.app.stop();
 });
 
+test('pa12 SE4: a poll sends the last state\'s seen tag with since; an older state never moves it back', async () => {
+  const paths = [];
+  const replies = [];
+  const env = {
+    fetch: async (url) => {
+      paths.push(url.replace('/api/pocket/CODE/', ''));
+      const r = replies.shift() ?? { status: 204 };
+      return new Response(r.status === 204 ? null : JSON.stringify(r.body), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+    },
+  };
+  const api = new m.Api(env, 'CODE');
+  const state = (version, seen) => ({ ...envelope(scenarios.lobby.state, { version }), seen });
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state', 'nothing read yet: the full state');
+  replies.push({ status: 200, body: state(4, 'a1b2c3d4e5f60718') });
+  await api.state();
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state?since=4&seen=a1b2c3d4e5f60718');
+  // A late reply with an older state is dropped, and keeps the newer tag
+  api.take(state(3, '0000000000000000'));
+  await api.state(true);
+  assert.equal(paths.at(-1), 'state?since=4&seen=a1b2c3d4e5f60718');
+  // A box from before SE4 sends no seen: the poll is by version only, as before
+  const old = new m.Api(env, 'CODE');
+  old.take(envelope(scenarios.lobby.state, { version: 7 }));
+  await old.state(true);
+  assert.equal(paths.at(-1), 'state?since=7');
+  // The big screen's path already has a query
+  const screen = new m.Api(env, 'CODE');
+  screen.statePath = 'host/state?view=screen';
+  screen.take(state(2, 'ffffffffffffffff'));
+  await screen.state(true);
+  assert.equal(paths.at(-1), 'host/state?view=screen&since=2&seen=ffffffffffffffff');
+});
+
 test('2d: no WebSocket: polls state every 2 s, and away after the first failed poll', async () => {
   const t = await open('lobby');
   await t.advance(4000);
@@ -952,7 +987,9 @@ test('source: never HTML from data, no style attributes, no third-party URLs, no
     assert.doesNotMatch(s, /setAttribute\(\s*['"]style['"]/, f);
     assert.doesNotMatch(s, /\beval\(|new Function\(/, f);
     assert.doesNotMatch(s, /\p{Extended_Pictographic}/u, `${f} has an emoji`);
-    for (const url of s.match(/https?:\/\/[^\s'"`)]+/g) ?? []) assert.ok(url === 'https://kwant.si' || url.startsWith('http://www.w3.org/2000/svg'), `${f}: ${url}`);
+    // tg-mini-app: only the Telegram bridge (a lazy chunk) names Telegram's two origins: the iframe parent it posts to and t.me.
+    const tg = f.replace(/\\/g, '/') === 'tg/bridge.ts' ? ['https://web.telegram.org', 'https://t.me'] : [];
+    for (const url of s.match(/https?:\/\/[^\s'"`)]+/g) ?? []) assert.ok(url === 'https://kwant.si' || tg.includes(url) || url.startsWith('http://www.w3.org/2000/svg'), `${f}: ${url}`);
   }
   assert.doesNotMatch(readFileSync(new URL('../guest/index.html', import.meta.url), 'utf8'), /style=|<style/);
 });
@@ -999,7 +1036,7 @@ const dist = new URL('../dist/pocket/', import.meta.url);
 const built = existsSync(new URL('index.html', dist));
 const needBuild = { skip: !built && !process.env.CI ? 'dist/pocket not built here (npm run build:guest)' : false };
 
-test('built: phone files at most 80 KB gzipped (JS + CSS + HTML + font); the big screen and the host remote chunks at most 40 KB each', needBuild, () => {
+test('built: phone files at most 81 KB gzipped (JS + CSS + HTML + font); the big screen and the host remote chunks at most 40 KB each', needBuild, () => {
   // santa-first-screen-preload: manifest.json is read by the server (it names a kit's chunk in the page), never fetched by a phone.
   const files = readdirSync(dist).filter((f) => f !== 'manifest.json' && statSync(new URL(f, dist)).isFile());
   assert.ok(existsSync(new URL('manifest.json', dist)), 'the guest build writes manifest.json for the server');
@@ -1036,7 +1073,10 @@ test('built: phone files at most 80 KB gzipped (JS + CSS + HTML + font); the big
   phone = all - kitGz.reduce((a, b) => a + b, 0) + Math.max(0, ...kitGz);
   console.log(`guest bundle: phone ${phone} B gzipped (all phone files ${all}; kit chunks with their own CSS ${lazy.map((f, i) => `${f} ${kitGz[i]}`).join(', ')}), big screen ${screen} B gzipped, host remote ${remote} B gzipped, total ${all + screen + remote}\n  ${rows.join('\n  ')}`);
   assert.ok(lazy.length >= 1, 'the entry lazily imports the kit chunks');
-  assert.ok(phone <= 80 * 1024, `guest page is ${phone} B gzipped, budget 81920`);
+  // F4 (wishlist): 80 KB -> 81 KB. The base had 28 B left and each kit's lazy route costs ~50 B in the entry (its chunk and
+  // CSS names in the preload map); the wishlist chunk itself (~9 KB with its CSS) is well under the largest kit.
+  // Ada, Dec 14: raised to 81 KB. The next overshoot shrinks the entry's preload map instead of raising this again.
+  assert.ok(phone <= 81 * 1024, `guest page is ${phone} B gzipped, budget 82944`);
   assert.ok(screen > 0 && screen <= 40 * 1024, `big screen chunk is ${screen} B gzipped, budget 40960`);
   assert.ok(remote > 0 && remote <= 40 * 1024, `host remote chunk is ${remote} B gzipped, budget 40960`);
   assert.ok(files.some((f) => f.endsWith('.woff2')), 'the font ships as a file');

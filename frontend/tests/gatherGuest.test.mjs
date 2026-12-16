@@ -1008,3 +1008,12 @@ test("locale: Gather, Desk and Queue date helpers use the phone's own locale; en
   assert.match(withLocale('en-GB', () => L.at(iso)), /^Thu 10 Dec at \d{2}:\d{2}$/);
   assert.doesNotMatch(withLocale('en-GB', () => L.dayLabel(iso, now)), /Dec 10/);
 });
+
+test('the tab and Telegram show the gather title, not the guest build title', async () => {
+  document.title = 'Join the quiz';
+  const t = await open('gather-rsvp');
+  assert.notEqual(document.title, 'Join the quiz');
+  assert.ok(document.title.length > 0);
+  assert.match(t.text(), new RegExp(document.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  t.app.stop?.();
+});

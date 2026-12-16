@@ -16,6 +16,8 @@ pub mod questions;
 pub mod skills;
 pub mod away;
 pub mod spaces;
+pub mod channel_archive;
+pub mod space_move;
 pub mod custom_api;
 pub mod mcp_suggestions;
 pub mod bot_actions;
@@ -33,6 +35,7 @@ pub mod ideas;
 pub mod work_ahead;
 pub mod api_context;
 pub mod usage;
+pub mod watchdog;
 pub mod missions;
 pub mod event_kinds;
 pub mod mission_graph;
@@ -65,6 +68,7 @@ pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
+pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
 pub mod tool_notes;
@@ -76,6 +80,16 @@ pub mod last_ran_on;
 pub mod framework_changes;
 pub mod frameworks;
 pub mod bot_email;
+pub mod life;
+pub mod life_nudge;
+pub mod life_runner;
+pub mod life_switch;
+pub mod life_reads;
+pub mod life_sources;
+pub mod life_today;
+pub mod memory_tidy;
+pub mod channel_reads;
+pub mod life_geo;
 
 /// What a space's #general says about itself. New channels only: stored descriptions keep their text.
 pub const GENERAL_DESCRIPTION: &str = "Everyone in this space. The best fit answers.";
@@ -89,6 +103,17 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Set once [`Database::migrate_chain_budget_default`] has run.
 const CHAIN_BUDGET_OPT_IN_DONE: &str = "chain_token_budget_opt_in_v1";
 
+/// The version kwant first started at on this machine. Set once, by
+/// [`Database::migrate_first_version`], and never overwritten; the frontend reads it (via
+/// `GET /api/spaces/:id`) to tell a truly fresh install from an upgrade, so What's New neither
+/// nags a brand-new person nor stays silent for one who has used kwant for a while.
+pub const FIRST_VERSION_SETTING: &str = "first_version";
+
+/// Stands in for "some version before this setting existed": older than any real version, so an
+/// upgrade whose true first version we never recorded is treated as established, not fresh.
+const FIRST_VERSION_UNKNOWN: &str = "0.0.0";
+
+use channel_archive::CHANNEL_SELECT;
 use models::*;
 use spaces::SpaceId;
 use sqlx::{
@@ -128,6 +153,8 @@ pub struct Database {
     data_dir: std::path::PathBuf,
     /// Whether any space has Dev mode on (see `dev_mode::DevOn`), shared by every clone.
     dev_on: std::sync::Arc<dev_mode::DevOn>,
+    /// Whether any space has kwant Life on (see `life_switch::LifeOn`), shared by every clone.
+    life_on: std::sync::Arc<life_switch::LifeOn>,
 }
 
 /// The template a fresh install's default space is seeded from: @helpers (Assistant, Researcher
@@ -218,10 +245,16 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN workspace_path TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE teams ADD COLUMN repo_url TEXT;").execute(&pool).await;
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN soul TEXT NOT NULL DEFAULT '';").execute(&pool).await;
+        // lean-bot-prompt (#2055): how much of kwant's own prompt text a bot carries.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN prompt_mode TEXT NOT NULL DEFAULT 'standard';")
+            .execute(&pool)
+            .await;
+        // memory-off-per-bot (#2055): whether a bot keeps notes; additive, every old row is on.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'on';").execute(&pool).await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
-        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
+        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
         db.migrate_profiles().await?;
         db.migrate_browser_sites().await?;
         db.migrate_continuity().await?;
@@ -259,6 +292,13 @@ impl Database {
         db.migrate_run_statuses().await?;
         // routine-retry-once: a run can have trigger `retry` (AutoFix's run; rebuilds once more)
         db.migrate_run_triggers().await?;
+        // cb2a: a routine's webhook secret (add-only column) and trigger `webhook` (rebuilds once more)
+        db.migrate_routine_webhooks().await?;
+        // cb2b: when a routine's mail start was turned on (add-only column + triggers) and trigger
+        // `mail` (rebuilds once more)
+        db.migrate_routine_mail().await?;
+        // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
+        db.migrate_run_cause().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)
@@ -267,12 +307,18 @@ impl Database {
         db.migrate_tool_failures().await?;
         // pa3: Quizmaster quiz drafts (add-only)
         db.migrate_quiz_drafts().await?;
+        // cb5a: watchdog findings, mutes and their ledgers (add-only)
+        db.migrate_watchdog().await?;
         if spaces {
             let migration = db.migrate_spaces(data_dir, fresh).await?;
             db.require_spaces_schema(&migration).await?;
+            // Before anything reads a `Channel`, after the rebuild that could drop its columns
+            db.migrate_channel_archive().await?;
             db.ensure_one_general().await?;
             db.seed_defaults().await?;
             db.migrate_space_archive().await?;
+            // away P1a: a space moved to another kwant (add-only)
+            db.migrate_space_move().await?;
             db.migrate_custom_api().await?;
             // 35a: Mistral API accounts (rebuilds `llm_profiles` once more)
             db.migrate_mistral_engine().await?;
@@ -351,8 +397,34 @@ impl Database {
         db.migrate_dev_framework_files().await?;
         // 0.10.9 project-map-server: one project map per repo (add-only, no foreign key)
         db.migrate_project_maps().await?;
+        // project-map-linked (B2a): the folders linked to a project (add-only, no foreign key)
+        db.migrate_linked_folders().await?;
         // bot-email-phase1: bot email (add-only, no foreign key; down: `bot_email::BOT_EMAIL_DOWN`)
         db.migrate_bot_email().await?;
+        // first-run-tells-the-truth: the version this database first started at (add-only)
+        db.migrate_first_version(fresh, env!("CARGO_PKG_VERSION")).await?;
+        // cb1 memory tidy: each tidy's snapshot and change list (add-only, no foreign key; down:
+        // `memory_tidy::MEMORY_TIDY_DOWN`). After every step that can rebuild `kwants`, which
+        // would drop its bot-gone trigger
+        db.migrate_memory_tidy().await?;
+        // kwant Cloud O2: the row `/api/ready` writes (add-only, no foreign key, outside exports)
+        db.migrate_ready().await?;
+        // new-look-layers-counts: how far the person read each channel (add-only, no foreign key).
+        // After every step that can rebuild `channels`, which would drop its triggers
+        db.migrate_channel_reads().await?;
+        // kwant Life tables and the person-only yes (off by default)
+        db.migrate_life().await?;
+        // kwant Life S8: the cache of public map and weather answers (add-only, no foreign key, no space_id)
+        db.migrate_life_geo().await?;
+        // kwant Life prep runner: reminders armed after the yes (add-only)
+        db.migrate_life_runner().await?;
+        // kwant Life switch: the person's birthday on the switch row (add-only)
+        db.migrate_life_switch().await?;
+        // kwant Life's read log (the 10 background reads a day cap), add-only
+        db.migrate_life_reads().await?;
+        // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
+        db.migrate_life_sources().await?;
+        db.migrate_life_nudge().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -366,8 +438,9 @@ impl Database {
             .connect_with(options)
             .await?;
         sqlx::query("PRAGMA synchronous = NORMAL;").execute(&pool).await?;
-        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default() };
+        let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
         db.refresh_dev_on().await;
+        db.refresh_life_on().await;
         Ok(db)
     }
 
@@ -575,6 +648,27 @@ impl Database {
         Ok(row)
     }
 
+    /// Sets a kwant's prompt mode (lean-bot-prompt, #2055). Returns whether the bot exists.
+    pub async fn set_prompt_mode(&self, id: &str, mode: crate::db::models::PromptMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET prompt_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Sets whether a kwant keeps notes (memory-off-per-bot, #2055). Its notes are never touched.
+    /// Returns whether the bot exists.
+    pub async fn set_memory_mode(&self, id: &str, mode: crate::db::models::MemoryMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET memory_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
     /// Sets a kwant's `persona_prompt` to `new` only while it is still `old` (pip-smarter P2: Pip
     /// gets a new version's instructions, never over an edit). Returns whether it changed.
     pub async fn replace_persona_prompt(&self, id: &str, old: &str, new: &str) -> Result<bool, DbError> {
@@ -683,7 +777,7 @@ impl Database {
     }
 
     pub async fn list_channels(&self, space: &SpaceId) -> Result<Vec<Channel>, DbError> {
-        let rows = sqlx::query_as::<_, Channel>("SELECT * FROM channels WHERE space_id = ? ORDER BY created_at ASC")
+        let rows = sqlx::query_as::<_, Channel>(&format!("{CHANNEL_SELECT} WHERE c.space_id = ? ORDER BY c.created_at ASC"))
             .bind(space.as_str())
             .fetch_all(&self.pool)
             .await?;
@@ -692,9 +786,9 @@ impl Database {
 
     /// The space's #general (the oldest, if an old database has several).
     pub async fn general_channel(&self, space: &SpaceId) -> Result<Option<Channel>, DbError> {
-        Ok(sqlx::query_as::<_, Channel>(
-            "SELECT * FROM channels WHERE space_id = ? AND name = 'general' ORDER BY created_at ASC, rowid ASC LIMIT 1",
-        )
+        Ok(sqlx::query_as::<_, Channel>(&format!(
+            "{CHANNEL_SELECT} WHERE c.space_id = ? AND c.name = 'general' ORDER BY c.created_at ASC, c.rowid ASC LIMIT 1"
+        ))
         .bind(space.as_str())
         .fetch_optional(&self.pool)
         .await?)
@@ -711,7 +805,7 @@ impl Database {
     }
 
     pub async fn get_channel(&self, id: &str) -> Result<Option<Channel>, DbError> {
-        let row = sqlx::query_as::<_, Channel>("SELECT * FROM channels WHERE id = ?")
+        let row = sqlx::query_as::<_, Channel>(&format!("{CHANNEL_SELECT} WHERE c.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -834,6 +928,17 @@ impl Database {
             .execute(&self.pool)
             .await?;
         self.set_setting(CHAIN_BUDGET_OPT_IN_DONE, &chrono::Utc::now().to_rfc3339()).await
+    }
+
+    /// Records the version kwant first started at, once, so it never changes again. `fresh` is
+    /// this database file's own first run (true install): it gets `current`. An existing database
+    /// seeing this code for the first time (an upgrade) gets [`FIRST_VERSION_UNKNOWN`] instead,
+    /// since its real first version was never recorded and treating it as "just installed" would
+    /// wrongly hide What's New from someone who has used kwant for a while.
+    pub async fn migrate_first_version(&self, fresh: bool, current: &str) -> Result<(), DbError> {
+        let value = if fresh { current } else { FIRST_VERSION_UNKNOWN };
+        self.set_setting_if_blank(FIRST_VERSION_SETTING, value).await?;
+        Ok(())
     }
 
     // Settings CRUD
@@ -1046,7 +1151,7 @@ impl Database {
         team_channel_id(&self.pool, space, team_name).await
     }
 
-    /// Deletes the team and keeps its chat, history and all, as an ordinary channel renamed to
+    /// Deletes the team and keeps its chat, history and all, as an archived channel renamed to
     /// `archived-team-<name>` (see [`archive_team_chat`]), in the same transaction.
     pub async fn delete_team(&self, id: &str) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
@@ -1378,7 +1483,8 @@ pub(crate) async fn insert_message_on(
 }
 
 /// [`insert_message_on`] with the attachments directory, so a shared file's card can get a
-/// preview. Without it a file card has no block.
+/// preview. Without it a file card has no block. An archived channel takes no message, whoever
+/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]).
 async fn insert_message_core(
     conn: &mut sqlx::SqliteConnection,
     id: Option<&str>,
@@ -1393,10 +1499,12 @@ async fn insert_message_core(
         .map(serde_json::to_string)
         .transpose()?;
 
-    sqlx::query(
+    // Checked by the insert itself, so a channel archived meanwhile is never written to
+    let added = sqlx::query(
         r#"
         INSERT INTO messages (id, channel_id, direct_kwant_id, sender_role, sender_id, text, reasoning_content, tool_calls, tokens_used, thread_id, meta)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
+        WHERE NOT EXISTS (SELECT 1 FROM channels WHERE id = ?2 AND archived_at IS NOT NULL)
         "#,
     )
     .bind(&id)
@@ -1412,6 +1520,9 @@ async fn insert_message_core(
     .bind(extra.meta.as_ref().map(|m| m.to_string()))
     .execute(&mut *conn)
     .await?;
+    if added.rows_affected() == 0 {
+        return Err(DbError::Conflict(channel_archive::CHANNEL_ARCHIVED.into()));
+    }
 
     let mut msg = sqlx::query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
         .bind(&id)
@@ -1422,8 +1533,9 @@ async fn insert_message_core(
 }
 
 /// Renames chat `chat`, now called `chat_name` (`team-<name>`), to [`archived_chat_name`].
-/// No team answers to an `archived-` name, so it becomes an ordinary channel; its messages, lead
-/// and members stay. Returns the new name.
+/// No team answers to an `archived-` name, so it belongs to none; its messages, lead and members
+/// stay. It is archived from then on and its routines pause (see [`channel_archive`]); the caller
+/// runs `server::channel_archive::settle` after the commit. Returns the new name.
 async fn archive_team_chat(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     space: &SpaceId,
@@ -1432,6 +1544,7 @@ async fn archive_team_chat(
 ) -> Result<String, DbError> {
     let name = archived_chat_name(tx, space.as_str(), chat_name).await?;
     sqlx::query("UPDATE channels SET name = ? WHERE id = ?").bind(&name).bind(chat).execute(&mut **tx).await?;
+    channel_archive::archive_on(tx, chat).await?;
     Ok(name)
 }
 

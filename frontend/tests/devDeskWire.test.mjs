@@ -268,7 +268,7 @@ test('S2: the Production keys hint sits outside the truncated line, so it wraps 
   const host = await mount(h(m.DevModeSetup, { space: { id: 'spc_demo', name: 'Demo' }, initial: { on: false, repo: 'demo-org/demo-app', branch: null }, check, onCancel() {}, onDone() {} }));
   await new Promise((r) => setTimeout(r, 450)); // the field's 400 ms check debounce
   await settle();
-  const hint = [...host.querySelectorAll('[data-dv-tiles] p')].find((p) => p.textContent.trim() === 'Mark them in Connections');
+  const hint = [...host.querySelectorAll('[data-dv-tiles] p')].find((p) => p.textContent.trim() === 'Mark them in Plugins & MCPs');
   assert.ok(hint, 'the hint is its own line in the tile');
   assert.equal(hint.classList.contains('truncate'), false);
   assert.equal(hint.parentElement.querySelector('.truncate').textContent.includes('Mark them'), false, 'not inside the truncated value');

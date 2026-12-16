@@ -130,7 +130,7 @@ Download `kwant_X.Y.Z_windows_x64_beta_setup.exe` from the [latest release](http
 
 ### On your phone: iPhone and Android
 
-kwant has a phone app with no app store: you install it from the phone's browser, and it opens full screen from its own Home Screen icon. You need a kwant server your phone can reach over **https** (a [VPS or Docker](#self-hosting-on-a-vps) behind an HTTPS reverse proxy). The desktop apps run kwant at `127.0.0.1`, which a phone can't reach.
+kwant has a phone app with no app store: you install it from the phone's browser, and it opens full screen from its own Home Screen icon. You need a kwant server your phone can reach over **https** (a [VPS](#self-hosting-on-a-vps) with `kwnt serve --domain`, or a VPS or Docker behind an HTTPS reverse proxy). The desktop apps run kwant at `127.0.0.1`, which a phone can't reach.
 
 1. **Open kwant on the phone.** On a computer signed in to your kwant at its https address, open **Settings → All spaces → Signed-in devices → Add a phone or browser** and scan the QR code with the phone's camera. It opens your kwant and signs the phone in once. Or open your server's address on the phone, tap **Sign in from another device**, and approve the code it shows from a signed-in device.
 2. **Add it to the Home Screen.** iPhone and iPad: in Safari, tap **Share → Add to Home Screen**. Android: in Chrome, tap **⋮ → Add to Home screen** (or **Install app**).
@@ -147,6 +147,8 @@ make run          # builds the web app (frontend/dist), then runs `cargo run -- 
 ```
 
 Open **http://127.0.0.1:8799** in your browser. A new person's `#general` opens with the **Get started** card: choose your AI, sign in, pick a team ([guide](https://kwant.si/docs/quickstart#get-started)). A fresh install starts with the **@helpers** team in `#general`: Assistant leads, with Researcher and Writer. Make more with **New bot**, from a ready-made persona or blank.
+
+Slow clone? Most of the repository is kwant.si's screenshots and videos, which you don't need to build or run kwant. [CONTRIBUTING.md](CONTRIBUTING.md#set-up) shows a clone that skips them: about 26 MB instead of about 330 MB.
 
 The binary embeds `frontend/dist`, so on a fresh clone `cargo build`, `cargo test` and `cargo run -- serve` fail to compile until you've run `make run` or `make frontend` once.
 
@@ -169,16 +171,47 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 
 ---
 
-## New in 0.11
+## New in 0.12
 
-- **New in 0.11.0.** **A new look**: calmer colours, five text sizes, one kind of button and a Light theme. Theme starts on System, which follows your computer, so on a computer set to light kwant opens in Light; pick Dark, Light, Text size, Reduce motion and more in Settings › All spaces › Appearance. **Pixel buddies**: each bot is a small pixel buddy with a ring that shows what it's doing and one plain status line: Working, Waiting for you, Standing by, Done or Stuck. **A tidier sidebar**: Search, Needs you with one count, Pinned pages, Channels and Bots; each bot's row says what it's doing, each section has one +, and you drag the edge to resize it. **A Panel beside your chat**: on desktop, Panel (it replaces Bot browser) opens Browser, Terminal, Files and Side tasks next to the chat, and a chat with one bot also has Tools.
-- **New in 0.11.1.** **Rename a conversation** with the pencil next to its name.
+- **New in 0.12.0.** Smaller changes and fixes.
+- **New in 0.12.1.** Smaller changes and fixes.
+- **New in 0.12.2.** **Tabs on your phone**: Chats, Bots, Needs you, Pinned and More at the bottom of the screen. **Conversations name themselves** from the first thing you write. **Missed routines run late instead of never**, and a Mac stays awake while bots work.
+- **New in 0.12.3.** **A calmer Dev desk**: one main button per card, and a change that waits on you says so. **Import saved passwords from a browser**: Chrome, Edge, Brave, Opera, Vivaldi, Firefox or Safari, read on the page and never uploaded.
+- **New in 0.12.4.** **Add a folder your project uses** from the Dev desk's Map tab, so the team's bots can read it.
+- **New in 0.12.5.** **Needs you**: one list with everything waiting on you on top, each with one plain sentence. **Calmer result cards**: tables, charts and comparisons on the same calm cards as the rest of kwant.
+- **New in 0.12.6.** Smaller changes and fixes.
+- **New in 0.12.7.** Smaller changes and fixes.
+- **New in 0.12.8.** **A floating message box**: one frosted card over the chat, and Hide chat gives the Panel the whole width. **Fewer approval cards**: Ask only when risky asks only before steps that reach other people, cost money or can't be undone.
+- **New in 0.12.9.** **A status bar on the desktop**: the bot, its model and what it's doing, with speed, tokens, context and cost while it replies. **Pick a model or a skill from the chat**: a model picker with prices, context and speed, and a Skills sheet with favourites.
+- **New in 0.12.10.** Smaller changes and fixes.
+- **New in 0.12.11.** Smaller changes and fixes.
+- **New in 0.12.12.** **Keep a space running while your Mac is off**: move it to your own kwant server from the space menu, and its bots and routines carry on there. **A new look for the space rail**: your spaces sit in a slim floating capsule, and Help in the rail opens the guide for the view you're on.
+- **New in 0.12.13.** **A new look: the sidebar**: Pinned, Channels and Bots with counts for open missions, routines and unread messages, a raised row for the page you're on, Routines as a page of its own, and titled pages. **Panes rounded at every corner**: the sidebar, the chat and the Panel are rounded at the top too, and in Dev mode the blueprint grid stays inside the chat. **Short prompt**: turn it on in a bot's More options and kwant sends only the bot's own instructions and its safety rules, so small and local models answer faster.
+- **New in 0.12.14.** **A light rail in the light theme**: the left rail and the Mac app's Places picker are light in the light theme; the dark theme is unchanged.
+- **New in 0.12.15.** **Bots clear held pushes by themselves**: when a pre-push check holds a bot's push, the bot fixes the findings (or answers one that doesn't apply, for another bot to judge) and pushes again, up to 5 checks; you're asked only if the bots get stuck. **Always allow for production steps**: in Dev mode a production step no longer waits for a backup (it's suggested, never required), and Always allow lets one bot take one kind of production step in one space without asking again; you take it back in the bot's settings. **Notes on or off, per bot**: a Notes switch under More options stops a bot saving and reading notes (good for one-shot helpers and small local models); nothing is deleted, and turning it back on shows them again.
+- **New in 0.12.16.** Smaller changes and fixes.
+- **New in 0.12.17.** Smaller changes and fixes.
+- **New in 0.12.18.** **Plugins & MCPs has its own page**: one click from the bottom of the sidebar (on a phone, in More), where you connect apps, MCP servers and Telegram and see which bots use each one.
 
-0.10 added Pocket apps on by default with Split costs and a Share sheet, ready-made teams for local services, estate agents, hiring, online shops, client work and posts, Pip, your guide to kwant, the Dev desk's Building and Map tabs with Frameworks for coding teams, your own model server, and dictation without an OpenAI key. Every change is in the [CHANGELOG](CHANGELOG.md).
+0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 
 ---
 
 ## Self-hosting on a VPS
+
+### HTTPS by itself
+
+With a domain name, kwant gets its own free Let's Encrypt certificate and renews it before it runs out. You don't need a reverse proxy:
+
+```bash
+kwnt serve --domain kwant.example.com
+```
+
+1. Point the domain's DNS **A** record (and **AAAA**, for IPv6) at the server.
+2. Open ports **80** and **443** in the server's firewall. Let's Encrypt checks the domain on port 80, and port 80 also sends visitors on to `https://`.
+3. Let kwnt use those ports without root: `sudo setcap cap_net_bind_service=+ep $(command -v kwnt)`. Run this again after each update, because the update replaces the program. If you skip it, `kwnt serve` exits and prints this command.
+
+The address kwant prints at startup and its sign-in link use `https://kwant.example.com`, and that address is allowed without `KWNT_ALLOWED_ORIGINS`. Setting `KWNT_DOMAIN=kwant.example.com` in the environment (for example in `~/.kwnt/kwnt.env`) does the same as `--domain`; the one-line installer asks for it when you run it from a terminal. Until the first certificate arrives, port 80 shows why it hasn't yet, and kwant keeps trying, at most once every 30 minutes after a few failures. The certificate and keys are kept in `<data dir>/tls/<domain>/`, readable only by kwnt's user. Local use on `127.0.0.1:8799` keeps working for the bots, `kwnt signin-link` and an SSH tunnel. If you already run a reverse proxy such as Caddy, leave `--domain` off and keep that setup (below).
 
 ### The binary
 
@@ -300,6 +333,12 @@ On Linux (x86_64 or arm64, glibc 2.35+) you can skip the build: `curl -fsSL http
 | Use an existing `laya-serve` binary | | `KWNT_LAYA_SERVE_BIN` | |
 
 The first start needs `huggingface.co`. Behind a proxy that blocks it, start kwant once on an open network or copy `~/.kwnt/laya/hf` from another machine.
+
+---
+
+## Hosted mode
+
+kwant Cloud, the hosted service, starts kwant with `KWNT_HOSTED=1` (only `1` or `true` turns it on). The AI comes with the service there and the service runs the server, so kwant refuses to add AI accounts or keys, sign engines in or switch them off, change a bot's engine, model or account, or change the server itself. The answer is a 403 with the code `hosted_locked`, whether it's asked in the app, over the API or by a bot. `GET /api/hosted` tells whether it's on. `KWNT_CLOUD_URL` is the address of the account page and `KWNT_CLOUD_TOKEN` is the server's own token, which kwant never shows, logs or passes on to the programs it starts. Leave all three unset on a kwant you run yourself: nothing changes there.
 
 ---
 

@@ -432,9 +432,9 @@ export const TicketCard: React.FC<TicketCardProps> = (props) => {
  <SiteOrigins.Provider value={origins}>
     <article className="tk kw-card" data-s={card} data-ticket={t.key} data-state={t.state} aria-labelledby={`tk-${t.key}-t`}>
       {t.state === 'landed' && earnsMatches(t) && (
-        <span className="tk-holo" role="img" aria-label="Earned: matches the ticket" data-holo>
-          <b aria-hidden="true">MATCHES</b>
-          <span aria-hidden="true">the ticket</span>
+        // new-look-devdesk: a plain ok chip. The Dev desk's one holo is "Tested" on a merged What landed card.
+        <span className="kw-chip kw-chip-ok mb-2" title="Every done-when line is met" data-matches-chip>
+          Matches the ticket
         </span>
       )}
       <header className="tk-head">

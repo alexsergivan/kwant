@@ -12,6 +12,18 @@ pub struct Kwant {
     #[serde(default)]
     #[sqlx(default)]
     pub soul: String,
+    /// How much of kwant's own prompt text this bot's turns carry: `standard` (all of it) or
+    /// `lean` (the bot's own words plus kwant's safety and honesty rules). A row from before the
+    /// column, or an unknown stored value, reads as `standard` (lean-bot-prompt, #2055).
+    #[serde(default)]
+    #[sqlx(default, try_from = "String")]
+    pub prompt_mode: PromptMode,
+    /// Whether this bot keeps notes: `on` (default) or `off`, where its turns get no `memory_*`
+    /// tools, no notes block and no rule to save notes; its saved notes stay. A row from before the
+    /// column, or an unknown stored value, reads as `on` (memory-off-per-bot, #2055).
+    #[serde(default)]
+    #[sqlx(default, try_from = "String")]
+    pub memory_mode: MemoryMode,
     pub avatar_sprite: String,
     pub driver_type: String,
     pub preferred_model: String,
@@ -23,6 +35,121 @@ pub struct Kwant {
     /// The space this row belongs to.
     #[serde(default = "crate::db::spaces::default_space_id")]
     pub space_id: String,
+}
+
+/// A bot's prompt mode (lean-bot-prompt, #2055). `Standard` is today's prompt, unchanged byte for
+/// byte; `Lean` drops kwant's advisory blocks and keeps the safety and honesty rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptMode {
+    #[default]
+    Standard,
+    Lean,
+}
+
+impl PromptMode {
+    pub const VALUES: [&'static str; 2] = ["standard", "lean"];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PromptMode::Standard => "standard",
+            PromptMode::Lean => "lean",
+        }
+    }
+
+    pub fn is_lean(self) -> bool {
+        self == PromptMode::Lean
+    }
+
+    /// Strict parse for anything a person or a bot sends: only the two names, exactly.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "standard" => Ok(PromptMode::Standard),
+            "lean" => Ok(PromptMode::Lean),
+            _ => Err("prompt_mode must be \"standard\" or \"lean\"".to_string()),
+        }
+    }
+
+    /// Strict parse of a JSON value from a request body: `None` when absent or null (no change),
+    /// an error with a plain reason for anything other than the two names.
+    pub fn from_json(value: Option<&serde_json::Value>) -> Result<Option<Self>, String> {
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Self::parse(s).map(Some),
+            Some(_) => Self::parse("").map(Some),
+        }
+    }
+}
+
+/// Lenient read of a stored value: whatever is not `lean` is `standard`, so a row can never fail
+/// to load over this column.
+impl From<String> for PromptMode {
+    fn from(value: String) -> Self {
+        if value == "lean" { PromptMode::Lean } else { PromptMode::Standard }
+    }
+}
+
+/// Whether a bot keeps notes (memory-off-per-bot, #2055). `On` is today's behaviour; `Off` takes
+/// the notes, the memory tools and the rule to save notes out of its turns and keeps the notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryMode {
+    #[default]
+    On,
+    Off,
+}
+
+impl MemoryMode {
+    pub const VALUES: [&'static str; 2] = ["on", "off"];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemoryMode::On => "on",
+            MemoryMode::Off => "off",
+        }
+    }
+
+    pub fn is_off(self) -> bool {
+        self == MemoryMode::Off
+    }
+
+    /// Strict parse for anything a person or a bot sends: only the two names, exactly.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "on" => Ok(MemoryMode::On),
+            "off" => Ok(MemoryMode::Off),
+            _ => Err("memory_mode must be \"on\" or \"off\"".to_string()),
+        }
+    }
+
+    /// Strict parse of a JSON value from a request body: `None` when absent or null (no change),
+    /// an error with a plain reason for anything other than the two names.
+    pub fn from_json(value: Option<&serde_json::Value>) -> Result<Option<Self>, String> {
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Self::parse(s).map(Some),
+            Some(_) => Self::parse("").map(Some),
+        }
+    }
+}
+
+/// Lenient read of a stored value: whatever is not `off` is `on`, so a row can never fail to load
+/// over this column and a bad value never hides notes.
+impl From<String> for MemoryMode {
+    fn from(value: String) -> Self {
+        if value == "off" { MemoryMode::Off } else { MemoryMode::On }
+    }
+}
+
+impl Kwant {
+    /// "Remy (Support lead)", or just "Remy" for a bot without a title: a new bot's title comes
+    /// from its job's first line, so a bot made without a job has none (names-and-handles, #1806).
+    pub fn name_and_title(&self) -> String {
+        match self.title.trim() {
+            "" => self.name.clone(),
+            title => format!("{} ({title})", self.name),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +192,14 @@ pub struct Channel {
     /// The space this row belongs to.
     #[serde(default = "crate::db::spaces::default_space_id")]
     pub space_id: String,
+    /// When it was archived (read-only since); `null` while it isn't. See [`crate::db::channel_archive`].
+    #[serde(default)]
+    #[sqlx(default)]
+    pub archived_at: Option<DateTime<Utc>>,
+    /// Routines its archive paused; restoring it turns them back on.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub paused_routines: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +216,11 @@ pub struct NewChannel {
     #[serde(default = "default_routing_mode")]
     pub routing_mode: String,
 }
+
+/// The longest name a bot, a team or a channel may have, in characters (names-and-handles, #1806).
+/// Checked on create, and on rename only when the name changes, so a longer name saved before
+/// keeps working. The frontend's `MAX_NAME_CHARS` (frontend/src/names.ts) is the same number.
+pub const MAX_NAME_CHARS: usize = 40;
 
 /// `auto`: Laya picks who answers each message (once the channel has two or more bots).
 /// `lead`: the lead answers everything.
@@ -440,5 +580,63 @@ pub struct ProfileKey(pub String);
 impl std::fmt::Debug for ProfileKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ProfileKey(<redacted>)")
+    }
+}
+
+#[cfg(test)]
+mod prompt_mode_tests {
+    use super::PromptMode;
+    use serde_json::json;
+
+    /// lean-bot-prompt (#2055): requests are strict, stored values are lenient.
+    #[test]
+    fn requests_take_only_the_two_names_and_stored_values_fall_back_to_standard() {
+        assert_eq!(PromptMode::parse("lean"), Ok(PromptMode::Lean));
+        assert_eq!(PromptMode::parse("standard"), Ok(PromptMode::Standard));
+        for bad in ["Lean", " lean", "", "turbo"] {
+            assert_eq!(PromptMode::parse(bad), Err("prompt_mode must be \"standard\" or \"lean\"".to_string()), "{bad}");
+        }
+        assert_eq!(PromptMode::from_json(None), Ok(None));
+        assert_eq!(PromptMode::from_json(Some(&json!(null))), Ok(None));
+        assert_eq!(PromptMode::from_json(Some(&json!("lean"))), Ok(Some(PromptMode::Lean)));
+        for bad in [json!(1), json!(true), json!(["lean"]), json!({"mode": "lean"}), json!("LEAN")] {
+            assert!(PromptMode::from_json(Some(&bad)).is_err(), "{bad}");
+        }
+        assert_eq!(PromptMode::from("lean".to_string()), PromptMode::Lean);
+        for stored in ["standard", "", "turbo", "LEAN"] {
+            assert_eq!(PromptMode::from(stored.to_string()), PromptMode::Standard, "{stored}");
+        }
+        assert_eq!(PromptMode::default(), PromptMode::Standard);
+        assert_eq!(PromptMode::VALUES.map(|v| PromptMode::parse(v).unwrap().as_str()), PromptMode::VALUES);
+        assert_eq!(serde_json::to_value(PromptMode::Lean).unwrap(), json!("lean"));
+    }
+}
+
+#[cfg(test)]
+mod memory_mode_tests {
+    use super::MemoryMode;
+    use serde_json::json;
+
+    /// memory-off-per-bot (#2055): requests are strict, stored values are lenient and read as on.
+    #[test]
+    fn requests_take_only_the_two_names_and_stored_values_fall_back_to_on() {
+        assert_eq!(MemoryMode::parse("off"), Ok(MemoryMode::Off));
+        assert_eq!(MemoryMode::parse("on"), Ok(MemoryMode::On));
+        for bad in ["Off", " off", "", "false", "no"] {
+            assert_eq!(MemoryMode::parse(bad), Err("memory_mode must be \"on\" or \"off\"".to_string()), "{bad}");
+        }
+        assert_eq!(MemoryMode::from_json(None), Ok(None));
+        assert_eq!(MemoryMode::from_json(Some(&json!(null))), Ok(None));
+        assert_eq!(MemoryMode::from_json(Some(&json!("off"))), Ok(Some(MemoryMode::Off)));
+        for bad in [json!(false), json!(0), json!(["off"]), json!({"memory": "off"}), json!("OFF")] {
+            assert!(MemoryMode::from_json(Some(&bad)).is_err(), "{bad}");
+        }
+        assert_eq!(MemoryMode::from("off".to_string()), MemoryMode::Off);
+        for stored in ["on", "", "OFF", "false"] {
+            assert_eq!(MemoryMode::from(stored.to_string()), MemoryMode::On, "{stored}");
+        }
+        assert_eq!(MemoryMode::default(), MemoryMode::On);
+        assert_eq!(MemoryMode::VALUES.map(|v| MemoryMode::parse(v).unwrap().as_str()), MemoryMode::VALUES);
+        assert_eq!(serde_json::to_value(MemoryMode::Off).unwrap(), json!("off"));
     }
 }

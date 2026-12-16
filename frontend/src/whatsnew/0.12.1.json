@@ -1,0 +1,30 @@
+{
+  "version": "0.12.1",
+  "date": "2026-12-08",
+  "highlights": [
+    {
+      "id": "mcp-reconnects",
+      "title": "Tools come back after their server restarts",
+      "text": "When an MCP tool server restarts, kwant opens a new session and tries the call once more, so its tools keep working without restarting kwant.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "In the dark theme, pointing at \"This Mac\" at the top of the Sidebar no longer turns it white and hides its name.",
+    "A bot that is working now says Working in the Sidebar, even when one of its results is waiting for your review.",
+    "In a busy bot-made pocket app, the host's Lock, Reveal and Next no longer get \"Lots of taps at once\".",
+    "Pocket apps › Try as a guest: Tab now stays inside the preview instead of moving to the page behind it.",
+    "Undoing a hire that made a team no longer deletes a lead that already has work. Undo says why and removes nothing.",
+    "Frameworks: a lead that writes its pick as a heading, such as \"## Path: Fewer steps\", now gets that path.",
+    "Adding a Composio key no longer asks you to replace it after one refused check; kwant checks once more first.",
+    "Pocket: Secret Santa, Front desk and Gather cards no longer flip back to an older view after you act.",
+    "Pocket: progress bars no longer tell screen readers a value over 100% or \"NaN\".",
+    "Receipts export: a date at the far edge of the calendar gets a plain 'out of range' answer instead of a dropped download.",
+    "A very long error from a tool no longer slows down every other tool call.",
+    "\"New\" stickers now go away 14 days after the release that brought them, even if you never used the thing.",
+    "Settings › General › Frameworks now lists coding teams made through the API or on another Framework, instead of saying there are none.",
+    "A bot-made pocket app can no longer hide a phone, text or mail link, or a web address, from its check by writing it in old-style escapes.",
+    "Plus 5 more fixes: kwant.si's \"New in 0.12.1\" lists them all."
+  ]
+}

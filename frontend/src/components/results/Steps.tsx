@@ -33,7 +33,7 @@ export const Steps: React.FC<RendererProps<StepsBlock>> = ({ block, messageId, r
           return (
             <li key={it.id} className="relative leading-relaxed pl-0.5">
               {/* The rail sits where the list's bullets were, so nothing moves. */}
-              <span aria-hidden="true" className="absolute -left-[13px] top-[7px] h-2 w-2 rounded-full border border-sky-400/70 bg-zinc-950" />
+              <span aria-hidden="true" className="absolute -left-[13px] top-[7px] h-2 w-2 rounded-full border border-accent bg-surface-main" />
               {!last && <span aria-hidden="true" className="absolute -left-[10px] top-[17px] -bottom-[11px] w-px bg-zinc-700" />}
               {list ? (
                 items[i]

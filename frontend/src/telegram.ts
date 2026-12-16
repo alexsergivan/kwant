@@ -23,7 +23,7 @@ export interface TelegramStatus {
   pair_expires_at: string | null;
   pair_locked: boolean;
   undo_until: string | null;
-  error: 'token_rejected' | 'conflict' | null;
+  error: 'token_rejected' | 'conflict' | 'blocked' | null;
   app_url: string | null;
   strangers: number;
 }
@@ -48,7 +48,7 @@ export const DEFAULT_KINDS: Kinds = { question: true, approval: true, human_step
 export const COPY = {
   privacyLead: 'Telegram can read what you and your bots send in this chat.',
   privacyRest: "Bot chats there aren't end-to-end encrypted, so keep passwords and codes out of it.",
-  description: 'Message your bots from Telegram, and get “needs you” alerts there. It uses a Telegram bot you make, and needs no public address.',
+  description: 'Message your bots and get “needs you” alerts there. Telegram can read that chat, so keep passwords out of it.',
   rejected: "Telegram didn't accept this token. Copy it again from BotFather: it's a number, a colon, then about 35 letters and digits. Nothing was saved.",
   unreachable: "Couldn't reach Telegram from this computer. Check its connection and try again. Nothing was saved.",
   expired: 'This link expired after 10 minutes. Nothing was paired.',
@@ -84,7 +84,7 @@ export function parseStatus(raw: unknown): TelegramStatus {
     pair_expires_at: s(r.pair_expires_at),
     pair_locked: r.pair_locked === true,
     undo_until: s(r.undo_until),
-    error: r.error === 'token_rejected' || r.error === 'conflict' ? r.error : null,
+    error: r.error === 'token_rejected' || r.error === 'conflict' || r.error === 'blocked' ? r.error : null,
     app_url: s(r.app_url),
     strangers: n(r.strangers),
   };
@@ -140,6 +140,8 @@ export function tokenErrorText(e: unknown): { text: string; net: boolean } {
   if (e instanceof TelegramError) {
     if (e.code === 'token_rejected' || e.code === 'token_shape') return { text: COPY.rejected, net: false };
     if (e.code === 'telegram_unreachable' || e.code === 'network') return { text: COPY.unreachable, net: true };
+    // Not the token's fault: the field isn't marked wrong
+    if (e.code === 'rate_limited' || e.code === 'telegram_error') return { text: e.message, net: true };
     return { text: e.message, net: false };
   }
   return { text: 'Something went wrong. Nothing was saved.', net: false };
@@ -196,6 +198,7 @@ export const shortDate = (iso: string | null): string | null => {
 /** The card's status line (G8): tone plus words; "Fix it" is added by the card for `rejected`. */
 export function statusLine(st: TelegramStatus): { tone: 'ok' | 'warn' | 'muted' | 'bad'; text: string } {
   if (st.state === 'rejected' || st.error === 'token_rejected') return { tone: 'bad', text: 'Telegram rejected the token.' };
+  if (st.error === 'blocked') return { tone: 'warn', text: "Telegram won't deliver to your chat: the bot is blocked there. Open the bot in Telegram and tap Restart." };
   if (st.error === 'conflict') return { tone: 'warn', text: 'Paused: another program is reading this Telegram bot. Stop it, and your bots pick up again.' };
   const wait = (n: number) => (n === 1 ? '1 message waits and goes' : `${n} messages wait and go`);
   if (st.status === 'offline') return { tone: 'warn', text: st.queued ? `Paused: this computer is offline. ${wait(st.queued)} out when it's back.` : 'Paused: this computer is offline.' };

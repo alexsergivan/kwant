@@ -332,6 +332,127 @@ async fn bots_are_created_and_updated_and_the_person_undoes_it() {
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+/// A bot for the undo tests below, made through the app's own route.
+async fn chef(e: &Env) -> String {
+    let body = json!({"name": "Chef", "title": "Recipe helper", "persona_prompt": "You suggest recipes.", "soul": "", "avatar_sprite": "default",
+        "driver_type": "api", "preferred_model": "claude"});
+    let (status, v) = call(&e.app, "POST", "/api/kwants", Some(e.state.api_token.reveal()), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    v["id"].as_str().unwrap().to_string()
+}
+
+async fn view(e: &Env, id: &str) -> Value {
+    serde_json::to_value(e.state.db.kwant_view(id).await.unwrap().expect("the bot")).unwrap()
+}
+
+/// The person saves the bot's form in the app with `changes` made to it.
+async fn person_edits(e: &Env, id: &str, changes: Value) {
+    let now = view(e, id).await;
+    let mut body = json!({});
+    for k in ["name", "title", "persona_prompt", "soul", "avatar_sprite", "preferred_model"] {
+        body[k] = now[k].clone();
+    }
+    for (k, v) in changes.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let (status, v) = call(&e.app, "PUT", &format!("/api/kwants/{id}"), Some(e.state.api_token.reveal()), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+}
+
+async fn undo_last(e: &Env) {
+    let update = last_action(e).await;
+    assert_eq!(update["action"], "bot_update", "{update}");
+    let (status, v) = call(&e.app, "POST", &format!("/api/bot-actions/{}/undo", update["id"].as_str().unwrap()), Some(e.state.api_token.reveal()), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+}
+
+async fn codex_account(e: &Env) -> String {
+    let body = json!({"engine": "codex", "name": "Personal", "kind": "api_key"});
+    let (_, v) = call(&e.app, "POST", "/api/profiles", Some(e.state.api_token.reveal()), Some(body)).await;
+    v["id"].as_str().unwrap_or_else(|| panic!("no account: {v}")).to_string()
+}
+
+async fn tool_server(e: &Env, name: &str) -> String {
+    let input: McpServerInput = serde_json::from_value(json!({"name": name, "transport": "http", "url": "http://127.0.0.1:9/mcp"})).unwrap();
+    e.state.db.create_mcp_server(&SpaceId::default_space(), &mcp::build_server(input, None).unwrap()).await.unwrap().id
+}
+
+/// undo-keeps-your-edits: Undo of a title leaves what the person changed in the app since.
+#[tokio::test]
+async fn undoing_a_bots_edit_keeps_what_the_person_changed_since() {
+    let e = setup().await;
+    let token = turn(&e, "t-undo-keeps").await;
+    let id = chef(&e).await;
+    let account = codex_account(&e).await;
+
+    ok(&e, &token, "bot_update", json!({"bot": "Chef", "title": "Head chef"})).await;
+    let mine = json!({"persona_prompt": "You only cook vegetarian food.", "memory_mode": "off", "prompt_mode": "lean", "avatar_sprite": "chef",
+        "preferred_model": "codex", "profile_id": account, "profile_failover": false});
+    person_edits(&e, &id, mine.clone()).await;
+    assert_eq!(view(&e, &id).await["title"], "Head chef");
+    undo_last(&e).await;
+
+    let now = view(&e, &id).await;
+    assert_eq!(now["title"], "Recipe helper", "the bot's own change goes back");
+    let kept: serde_json::Map<String, Value> = mine.as_object().unwrap().keys().map(|k| (k.clone(), now[k].clone())).collect();
+    assert_eq!(Value::Object(kept), mine, "the person's later changes stay");
+}
+
+/// The same for its tool servers, when the edit didn't touch them.
+#[tokio::test]
+async fn undoing_a_bots_edit_keeps_the_tool_servers_the_person_chose_since() {
+    let e = setup().await;
+    let token = turn(&e, "t-undo-tools").await;
+    let (notes, files) = (tool_server(&e, "notes").await, tool_server(&e, "files").await);
+    let id = chef(&e).await;
+    assert_eq!(e.state.db.get_kwant_mcp_server_ids(&id).await.unwrap(), vec![files, notes.clone()]);
+
+    ok(&e, &token, "bot_update", json!({"bot": "Chef", "title": "Head chef"})).await;
+    let (status, v) = call(&e.app, "PUT", &format!("/api/kwants/{id}/mcp-servers"), Some(e.state.api_token.reveal()), Some(json!({"server_ids": [notes]}))).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    undo_last(&e).await;
+
+    assert_eq!(view(&e, &id).await["title"], "Recipe helper");
+    assert_eq!(e.state.db.get_kwant_mcp_server_ids(&id).await.unwrap(), vec![notes], "the person's list stays");
+}
+
+/// The edit changed only the model. The old one can't run on the Codex account picked since, so
+/// the account and failover go back with it and the Undo isn't refused.
+#[tokio::test]
+async fn undoing_a_model_change_puts_model_account_and_failover_back_together() {
+    let e = setup().await;
+    let token = turn(&e, "t-undo-model").await;
+    let id = chef(&e).await;
+    let account = codex_account(&e).await;
+
+    ok(&e, &token, "bot_update", json!({"bot": "Chef", "model": "codex"})).await;
+    person_edits(&e, &id, json!({"profile_id": account, "profile_failover": false})).await;
+    let now = view(&e, &id).await;
+    assert_eq!(json!([now["preferred_model"], now["profile_id"], now["profile_failover"]]), json!(["codex", account, false]));
+    undo_last(&e).await;
+
+    let now = view(&e, &id).await;
+    assert_eq!(json!([now["preferred_model"], now["profile_id"], now["profile_failover"]]), json!(["claude", null, true]));
+}
+
+/// A card that doesn't say what the edit left can't tell the changes apart: all of it goes back.
+#[tokio::test]
+async fn undoing_a_bots_edit_with_no_after_puts_everything_back() {
+    let e = setup().await;
+    let token = turn(&e, "t-undo-no-after").await;
+    let id = chef(&e).await;
+    ok(&e, &token, "bot_update", json!({"bot": "Chef", "title": "Head chef"})).await;
+    let update = last_action(&e).await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", e.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    let done = sqlx::query("UPDATE bot_actions SET after = NULL WHERE id = ?").bind(update["id"].as_str().unwrap()).execute(&pool).await.unwrap();
+    assert_eq!(done.rows_affected(), 1);
+
+    person_edits(&e, &id, json!({"persona_prompt": "You only cook vegetarian food."})).await;
+    undo_last(&e).await;
+    let now = view(&e, &id).await;
+    assert_eq!(json!([now["title"], now["persona_prompt"]]), json!(["Recipe helper", "You suggest recipes."]));
+}
+
 #[tokio::test]
 async fn deleting_a_bot_waits_for_the_person() {
     let e = setup().await;
@@ -395,9 +516,9 @@ async fn what_stays_with_the_person_is_refused_with_where_to_do_it() {
     let token = turn(&e, "t-refuse").await;
     let (_, before) = call(&e.app, "GET", "/api/settings", None, None).await;
     for (key, value, place) in [
-        ("anthropic_api_key", json!("sk-ant-xyz"), "Accounts"),
+        ("anthropic_api_key", json!("sk-ant-xyz"), "Apps & accounts"),
         ("notify_webhook_url", json!("https://ntfy.sh/x"), "Notifications"),
-        ("ollama_url", json!("http://evil:11434"), "Accounts"),
+        ("ollama_url", json!("http://evil:11434"), "Apps & accounts"),
         ("engine_login", json!("claude"), "sign in"),
         ("auth_mode", json!("none"), "sign in to kwnt"),
         ("auto_approve", json!(true), "answer the card"),

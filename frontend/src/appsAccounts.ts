@@ -1,14 +1,13 @@
-// Settings › Apps & accounts (0.9.5, Mira's audit #3): one page for what bots reach outside kwant
-// (apps through Composio, tool servers) and which AI they think with. Connecting an app is a
-// three-step sheet; picking bots in step 3 turns the Composio server on for exactly those bots,
+// Connecting apps (Plugins & MCPs) and the AI accounts bots think with (Settings › Apps & accounts).
+// Connecting an app is a three-step sheet; picking bots in step 3 turns the Composio server on for exactly those bots,
 // with the same calls the Tools page and the bot editor use (PUT /api/mcp/servers/:id and
-// PUT /api/kwants/:id/mcp-servers). Pure helpers here; the page is components/AppsAccounts.tsx.
+// PUT /api/kwants/:id/mcp-servers). Pure helpers here; the sheet is in components/AppsAccounts.tsx.
 
 import type { Connection } from './connections';
 import { personFetch } from './auth';
 import { formToPayload, serverToForm, type McpServer } from './mcp';
 
-/** Where Apps & accounts opens: at the top, at AI accounts, or with Advanced open. */
+/** Where Apps & accounts opens: at the top, or at AI accounts. */
 export type { AppsSection } from './nav';
 
 export interface AppTile {
@@ -43,11 +42,16 @@ export function tileFor(app: { slug: string; name: string; description?: string 
   return { slug: app.slug, name: app.name, blurb: what, can: [what ? `Use ${app.name}: ${what.charAt(0).toLowerCase()}${what.slice(1)}` : `Use ${app.name}’s tools`], acts: 'Send, post or change things' };
 }
 
-/** "M" for Gmail, "GC" for Google Calendar: the plain mark on a tile (no brand logos). */
+/** The design's letters where the words alone give the wrong ones or the same one twice. */
+const APP_LETTERS: Record<string, string> = { 'google calendar': 'C', github: 'GH', shopify: 'Sh' };
+
+/** "G" for Gmail, "GH" for GitHub: the plain mark on a tile (no brand logos). */
 export function appInitials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean);
+  const app = name.trim().replace(/ for Loose ends$/, '');
+  const words = app.split(/\s+/).filter(Boolean);
   if (words.length === 0) return '?';
-  if (words.length === 1) return name.toLowerCase() === 'gmail' ? 'M' : words[0].charAt(0).toUpperCase();
+  if (APP_LETTERS[app.toLowerCase()]) return APP_LETTERS[app.toLowerCase()];
+  if (words.length === 1) return words[0].charAt(0).toUpperCase();
   return (words[0].charAt(0) + words[1].charAt(0)).toUpperCase();
 }
 
@@ -90,17 +94,26 @@ export const accountNeedsYou = (c: Pick<Connection, 'kind' | 'status' | 'used_by
  * engine's main account, so `accountNeedsYou` alone also flags a signed-out account the panel shows under
  * Not used. An account counts only when a bot really relies on it: it's in the used list (`usedIds`, as
  * `accountGroups` splits it) and broken, or a bot is pinned to it (`pinnedIds`: it can't fail over), or
- * nothing is used at all, when every broken account is worth the amber since no bot can run.
+ * nothing is used at all, when every broken account is worth the amber since no bot can run. An AI whose
+ * CLI isn't installed (`notSetUpIds`) is never a broken account, only one not set up (#1797): it counts
+ * only when a bot is pinned to it.
  * Ids are profile ids; connections are `account:<profile id>`.
  */
-export function accountsNeedingYou(connections: Array<Pick<Connection, 'id' | 'kind' | 'status' | 'used_by'>>, usedIds: string[], pinnedIds: string[]): number {
+export function accountsNeedingYou(
+  connections: Array<Pick<Connection, 'id' | 'kind' | 'status' | 'used_by'>>,
+  usedIds: string[],
+  pinnedIds: string[],
+  notSetUpIds: string[] = [],
+): number {
   const used = new Set(usedIds);
   const pinned = new Set(pinnedIds);
+  const notSetUp = new Set(notSetUpIds);
   return connections.filter((c) => {
     if (!accountNeedsYou(c)) return false;
-    if (!used.size) return true;
     const id = c.id.startsWith('account:') ? c.id.slice(8) : c.id;
-    return used.has(id) || pinned.has(id);
+    if (pinned.has(id)) return true;
+    if (notSetUp.has(id)) return false;
+    return !used.size || used.has(id);
   }).length;
 }
 
@@ -193,14 +206,4 @@ export async function setServerEnabled(serverId: string, enabled: boolean, f: Fe
 /** Removes a tool server (Composio's included): every bot loses it. */
 export async function removeServer(serverId: string, f: Fetch = (u, i) => personFetch(u, i)): Promise<void> {
   await json(f, `/api/mcp/servers/${encodeURIComponent(serverId)}`, { method: 'DELETE' });
-}
-
-/** What the page's header says: things that need the person, and what's connected. */
-export function pageCounts(connections: Connection[]): string {
-  const apps = connections.filter((c) => c.kind === 'mcp' && c.status === 'connected').length;
-  const accounts = connections.filter((c) => c.kind === 'account' && c.status === 'connected').length;
-  const needs = connections.filter((c) => (c.kind === 'account' ? accountNeedsYou(c) : BAD.has(c.status))).length;
-  const parts = [`${accounts} AI ${accounts === 1 ? 'account' : 'accounts'} ready`, `${apps} tool ${apps === 1 ? 'server' : 'servers'} on`];
-  if (needs) parts.push(`${needs} ${needs === 1 ? 'needs' : 'need'} you`);
-  return parts.join(' · ');
 }

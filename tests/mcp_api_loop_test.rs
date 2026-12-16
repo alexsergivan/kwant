@@ -99,6 +99,7 @@ fn ctx(approver: Arc<dyn ToolApprover>, timeout_secs: i64, max: usize) -> McpTur
 
 fn input(mcp: Option<McpTurnContext>) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         fresh_eyes: false,
         expects: String::new(),
         continuity: String::new(),
@@ -108,6 +109,8 @@ fn input(mcp: Option<McpTurnContext>) -> TurnInput {
         browser_api_url: None,
         thread_id: "t1".into(),
         kwant: Kwant {
+            prompt_mode: Default::default(),
+            memory_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Ada".into(),
@@ -201,22 +204,53 @@ async fn denied_call_is_not_run_and_model_is_told() {
 }
 
 #[tokio::test]
-async fn server_crash_mid_call_becomes_a_tool_error() {
+async fn server_crash_mid_call_is_an_error_and_the_next_call_restarts_it() {
     let (url, mock) = start_mock(vec![
         tool_call("c1", "mcp__echo__crash", json!({})),
         tool_call("c2", "mcp__echo__echo", json!({"text": "again"})),
-        answer("server is gone"),
+        answer("server is back"),
     ])
     .await;
     let c = ctx(Arc::new(FixedApprover(true)), 30, 8);
     let start = std::time::Instant::now();
     let (out, _) = run(url, input(Some(c.clone()))).await;
     assert!(start.elapsed() < std::time::Duration::from_secs(10));
-    assert_eq!(out.text, "server is gone");
+    assert_eq!(out.text, "server is back");
     assert!(tool_message(&mock, 1)["content"].as_str().unwrap().contains("failed"));
     let records = c.take_records();
-    assert_eq!(records[0]["status"], "error");
-    assert_eq!(records[1]["status"], "error", "later calls to a dead server fail fast");
+    assert_eq!(records[0]["status"], "error", "a call the server read before it died is not sent again");
+    assert_eq!(records[1]["status"], "ok", "the next call starts the server again: {}", records[1]);
+    assert_eq!(records[1]["result"], "again");
+}
+
+#[tokio::test]
+async fn a_server_that_keeps_crashing_stops_being_restarted_and_fails_fast() {
+    // Every crash call kills the process it reached; c2..c4 each restart it first (3 restarts,
+    // the per-client cap). c5 finds it dead with no restarts left, so even a plain echo fails.
+    // Each crash call has its own arguments: the turn's repeat guard (15c) doesn't send a 4th call
+    // that failed 3 times the same way, and with identical calls c4 never reached the server, so
+    // c5 got the 3rd restart and an answer. The echo server ignores the arguments.
+    let (url, mock) = start_mock(vec![
+        tool_call("c1", "mcp__echo__crash", json!({"try": 1})),
+        tool_call("c2", "mcp__echo__crash", json!({"try": 2})),
+        tool_call("c3", "mcp__echo__crash", json!({"try": 3})),
+        tool_call("c4", "mcp__echo__crash", json!({"try": 4})),
+        tool_call("c5", "mcp__echo__echo", json!({"text": "after the cap"})),
+        answer("server is gone"),
+    ])
+    .await;
+    let c = ctx(Arc::new(FixedApprover(true)), 30, 8);
+    let start = std::time::Instant::now();
+    let (out, _) = run(url, input(Some(c.clone()))).await;
+    assert!(start.elapsed() < std::time::Duration::from_secs(15));
+    assert_eq!(out.text, "server is gone");
+    assert!(tool_message(&mock, 5)["content"].as_str().unwrap().contains("failed"), "{}", tool_message(&mock, 5));
+    let records = c.take_records();
+    assert_eq!(records.len(), 5);
+    for (i, r) in records.iter().enumerate() {
+        assert!(r.get("repeat_stopped").is_none(), "call {} was sent to the server: {r}", i + 1);
+        assert_eq!(r["status"], "error", "call {} after 3 restarts: {r}", i + 1);
+    }
 }
 
 #[tokio::test]
@@ -366,4 +400,33 @@ async fn app_tools_that_fail_to_start_are_not_promised() {
     run(url, with_app_tools(echo_server(5))).await;
     let system = system_prompt(&mock);
     assert!(system.contains("routine_create") && !system.contains("didn't start this turn"), "{system}");
+}
+
+/// lean-bot-prompt (#2055): a lean bot's API turn lists none of kwnt's tools in full beyond its
+/// lean core (here none of them, the stand-in tools server has no ask_user), only the lookup
+/// tools; a tool that isn't listed still runs through `kwnt_call_tool`. A standard bot with the
+/// same small tools server gets them all in full, as before.
+#[tokio::test]
+async fn a_lean_bots_turn_lists_its_core_and_still_runs_the_rest() {
+    let call = tool_call("call_1", "kwnt_call_tool", json!({"name": "echo", "arguments": {"text": "hello"}}));
+    let (url, mock) = start_mock(vec![call, answer("The tool said hello.")]).await;
+    let mut lean = with_app_tools(echo_server(10));
+    lean.kwant.prompt_mode = kwnt::db::models::PromptMode::Lean;
+    let (out, events) = run(url, lean).await;
+    assert_eq!(out.text, "The tool said hello.");
+    let requests = mock.requests.lock().unwrap().clone();
+    let names: Vec<_> = requests[0]["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["kwnt_find_tools", "kwnt_call_tool", "kwnt_read_tool_result"]);
+    let find = requests[0]["tools"][0]["function"]["description"].as_str().unwrap();
+    assert!(find.contains("kwnt_tools: echo, add, sleep, env, crash, peek."), "{find}");
+    assert_eq!(tool_message(&mock, 1)["content"], "hello", "the deferred tool ran");
+    assert!(events.iter().any(|e| matches!(e, RuntimeEvent::ToolCallPending { name, .. } if name == "mcp__kwnt_tools__echo")));
+    let system = system_prompt(&mock);
+    assert!(system.contains("[Tools not in your list]"), "{system}");
+
+    let (url, mock) = start_mock(vec![answer("ok")]).await;
+    run(url, with_app_tools(echo_server(10))).await;
+    let requests = mock.requests.lock().unwrap().clone();
+    let names: Vec<_> = requests[0]["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"mcp__kwnt_tools__echo") && !names.contains(&"kwnt_find_tools"), "standard: {names:?}");
 }

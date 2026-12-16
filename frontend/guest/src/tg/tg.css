@@ -1,0 +1,78 @@
+/* tg-mini-app: light and dark follow Telegram's colour scheme (bridge.ts sets data-tg on <html>). The guest page is
+   Lantern dark by default (guest.css); inside a light Telegram the same token names take Lantern light from
+   frontend/src/styles/look.json (color.light, extra.light, ramps.light: the inverted zinc and sky ramps). Only tokens
+   change, so every component keeps the kwant look; Telegram's own colours are never used. This file loads only with
+   the bridge chunk, so it is never in a first load outside Telegram. tests/telegramGuest.test.mjs checks every value. */
+:root[data-tg='light'] {
+  --kw-surface-rail: #f3f1f9;
+  --kw-surface-side: #f3f1f9;
+  --kw-surface-main: #ffffff;
+  --kw-surface-raised: #f8f7fc;
+  --kw-surface-overlay: #ffffff;
+  --kw-hairline: rgb(30 24 64 / 0.09);
+  --kw-hairline-strong: rgb(30 24 64 / 0.16);
+  --kw-ok: #1b7a4c;
+  --kw-warn: #985000;
+  --kw-bad: #c22f4b;
+  --kw-info: #5340c9;
+  --kw-on-accent: #ffffff;
+  --zinc-50: #0f0c24;
+  --zinc-100: #1c1838;
+  --zinc-200: #3a3460;
+  --zinc-300: #4a4472;
+  --zinc-400: #5f5886;
+  --zinc-500: #6b6494;
+  --zinc-600: #857eab;
+  --zinc-700: #c8c3e0;
+  --zinc-800: #e4e1f1;
+  --sky-200: #3a2ca6;
+  --sky-300: #4a38bd;
+  --sky-400: #5340c9;
+  --sky-500: #6a55dc;
+  --sky-600: #5b44d4;
+  --sky-700: #4d37c0;
+  --sky-800: #d3ccff;
+  --sky-950: #eeeaff;
+  color-scheme: light;
+}
+:root[data-tg='dark'] { color-scheme: dark; }
+/* In light, zinc-50 is the darkest ink, so text on a sky fill takes Lantern's light onAccent (only where the base rule
+   uses zinc-50: the others already say white, and disabled and ghost buttons keep their own ink), and the QR keeps dark
+   modules on a light card (dark Lantern draws it light-on-dark with the same two tokens swapped). */
+:root[data-tg='light'] .sc-b.pri,
+:root[data-tg='light'] .sc-cbx:checked + .sc-box,
+:root[data-tg='light'] .send:not(:disabled):not(.off) { color: var(--kw-on-accent); }
+:root[data-tg='light'] .sc-qr { background: var(--kw-surface-main); color: var(--zinc-50); border: 1px solid var(--kw-hairline-strong); }
+/* pocket-telegram: the same fix for every guest app's sky-filled controls (wall's new-photos pill, the host remote's
+   primary and Next, split's primary, and the queue ticket on its turn). */
+:root[data-tg='light'] .wall .newpill,
+:root[data-tg='light'] .rbtn.primary:not(:disabled),
+:root[data-tg='light'] .rbtn.next:not(:disabled),
+:root[data-tg='light'] .rbtn.next:not(:disabled) small,
+:root[data-tg='light'] .split .mbtn.primary:not(:disabled),
+:root[data-tg='light'] .tk.turn .stub .t b,
+:root[data-tg='light'] .tk.turn .stub .tside b,
+:root[data-tg='light'] .tk.turn .tmain .place,
+:root[data-tg='light'] .tk.turn .tmain .post b,
+:root[data-tg='light'] .tk.turn .word { color: var(--kw-on-accent); }
+
+/* pocket-telegram: Send in Telegram. The slot stays empty and takes no room until the box names a link
+   (bridge.ts Sender), then holds one full-width button in the page's own column. */
+.tg-send-slot:empty, .tg-send-slot[hidden] { display: none; }
+.tg-send-slot { width: 100%; max-width: 560px; margin: 16px auto 0; padding: 0 16px; box-sizing: border-box; }
+.rnow .tg-send-slot, .sh-card .tg-send-slot { padding: 0; margin-top: 14px; }
+.tg-send-slot .tg-send {
+  width: 100%; min-height: 52px; padding: 0 18px; border-radius: 16px;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: var(--sky-600); border: 2px solid var(--sky-300); color: var(--kw-on-accent, white);
+  font: inherit; font-size: 16px; font-weight: 700; line-height: 20px; cursor: pointer;
+  transition: background-color 120ms var(--kw-ease, ease), transform 120ms var(--kw-ease, ease);
+}
+.tg-send-slot .tg-send:hover { background: var(--sky-500); }
+/* quiet: on a page whose own action is already the filled button, the invite looks like the page's ghost button
+   (guest.css .gbtn.ghost, "Change my answer"): transparent, the strong hairline, the page's ink. */
+.tg-send-slot .tg-send.quiet { background: transparent; border-color: var(--kw-hairline-strong); color: var(--zinc-100); }
+.tg-send-slot .tg-send.quiet:hover { background: color-mix(in srgb, var(--zinc-100) 6%, transparent); }
+.tg-send-slot .tg-send:active { transform: translateY(1px); }
+.tg-send-slot .tg-send:focus-visible { outline: 3px solid var(--sky-300); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .tg-send-slot .tg-send { transition: none; } .tg-send-slot .tg-send:active { transform: none; } }

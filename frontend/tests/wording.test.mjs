@@ -25,6 +25,9 @@ const BAD = /\b(kwants?|kwnt|agents?)\b/i;
 // (it was "kwant bots") on the sign-in, update, install, phone and team screens, and kwant picks who answers.
 const PRODUCT_PW_A = /^\s*kwant\s*$|\b(?:[Oo]pen|[Oo]pens|Install|[Uu]se|[Aa]dd|Run|Put|Star|Download|Downloading|Updated to|What’s new in|find|signed in to|control of|this|its own|the user that runs|machine running|server) kwant\b|\bkwant (?:again|at|then opens|opens|server|runs|picks|printed|address|folder|icon|browser|on|from|behind|that way|to)\b|\bkwant’s shared folder\b/;
 const ALLOWED = new RegExp(/\bWelcome to kwant\b|\ballow kwant\.|\bkwant bots?\b|\bcoding agents?\b|\b(?:exec kwnt )?kwnt (?:token|signin-link)\b|~\/\.kwnt\/api-token/.source + '|' + PRODUCT_PW_A.source, 'gi');
+// Kwant Deploy card (kd3a): Mira's kd1-design/design.md "Copy" and "Tier wording" name kwant, the program that uploads,
+// switches, checks and asks, in these sentences; "project kwant-si" is a Cloudflare project name in sample data.
+const RULED_DEPLOY = /\bkwant (?:uploads|swaps two folder names|asks|stopped before the switch|can’t keep the server’s copies|ships files only)\b|\band kwant checks the result\b|\bthe release kwant kept\b|\bso kwant didn’t connect\b|\bproject kwant-si\b/g;
 const MAESTRO = /\bAgent Maestro\b|\bHermes Agent\b/g;
 // T/D preview sheet (0.7.7): Mira's review-396-397 must-fix 7 and Ada's deviation-4 ruling keep "kwant"
 // as the subject in these three sentences only.
@@ -37,7 +40,9 @@ const MAESTRO = /\bAgent Maestro\b|\bHermes Agent\b/g;
 // status and inline-error copy.
 // Done-check card (0.9.8): Mira's done-check/design.md keeps kwant as the subject of the server's `how` 'kwant compared the reply with what you asked for'.
 // Allowed without asking (0.9.22 25e): Mira's design-check-768 fix 4 says whose restart, in the docs' words ("also after kwant restarts").
-const RULED = /\bafter kwant restarts\b|\bkwant compared the reply with what you asked for\b|\bkwant (?:can remove it|won’t delete it|won’t write into it|suggests one from the task|cleans build output)\b|\bmade outside kwant\b|\bso kwant can read\b|\bmanifests kwant knows\b|\bnames kwant knows\b|\bkwant’s (?:browser|log|own data|tools)\b|\bkwant (?:adds it|couldn’t|won’t share|keeps|is running as root|can’t pass|can’t fetch|can’t download|only downloads)\b|\b[Rr]estart kwant\b|\bStart kwant as\b|\bkwant (?:looked|never follows|downloads it|found nothing|doesn’t fetch)\b|\bNothing kwant can bring\b|\bwhere kwant looked\b|\bsent kwant somewhere\b|\bkwant check(?:s|ed) it like new code\b/g; // pa12 P3: style-guide.md 6, the Imported line (Mira's design check must-fix 2)
+// lean-bot-prompt-switch (#2055, Ada's brief copy): the Short prompt line keeps "kwant’s safety rules", the rules every bot gets.
+// one-ask-one-reply (#1818): Mira's ux-polish-1818/design.md D1 heads a folded continuation "Continued after kwant’s check".
+const RULED = /\bafter kwant restarts\b|\bkwant compared the reply with what you asked for\b|\bkwant (?:can remove it|won’t delete it|won’t write into it|suggests one from the task|cleans build output)\b|\bmade outside kwant\b|\bso kwant can read\b|\bmanifests kwant knows\b|\bnames kwant knows\b|\bkwant’s (?:browser|log|own data|tools|check|safety rules)\b|\bkwant (?:adds it|couldn’t|won’t share|keeps|is running as root|can’t pass|can’t fetch|can’t download|only downloads)\b|\b[Rr]estart kwant\b|\bStart kwant as\b|\bkwant (?:looked|never follows|downloads it|found nothing|doesn’t fetch)\b|\bNothing kwant can bring\b|\bwhere kwant looked\b|\bsent kwant somewhere\b|\bkwant check(?:s|ed) it like new code\b/g; // pa12 P3: style-guide.md 6, the Imported line (Mira's design check must-fix 2)
 
 // Plain words (0.9.52 36h-b): Mira's plain-words/word-list.md makes "kwant" the product's name in these Settings,
 // AI and usage sentences (rows 3-5, 35, 37, 38): kwant picks the AI, and nothing is sent from kwant.
@@ -50,7 +55,19 @@ const RULED_HA = /\bkwant (?:will connect to|reached Home Assistant|can’t reac
 // Pip, the kwant guide (kg4/kg5/kg6b, Mira's kwant-guide design A.2-A.4, A.7, A.8, copy-checked): kwant is the product
 // Pip explains, so the nook label, the panel field, its source line, the guide's name, one starter question, the
 // "kwant guide" tag, the routing line ("This is about kwant itself") and the manual's source and not-sure lines name it.
-const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\bAnswers come from the kwant\b|\bWhat can kwant do\b|\bkwant (?:guide|manual|itself)\b|\b(?:[Ff]rom|in) the kwant\b/g;
+// new-look-phone-tabs: More › Help › "Ask {guide} about kwant" (screens-2 M4); the template's tail is " about kwant".
+const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\bAnswers come from the kwant\b|\bWhat can kwant do\b|\bkwant (?:guide|manual|itself)\b|\b(?:[Ff]rom|in) the kwant\b|^ about kwant$/g;
+
+// Keep a space running on your own server (0.12 away-p1b-move-ui): Mira's p1-design/design.md names the server's kwant
+// version in its server rows and the too-old line ("{server}, kwant {version}", "{server} runs kwant {version}").
+const RULED_MOVE = /^, kwant\s*$|\bruns kwant\s*$/g;
+
+// Review runs elsewhere (review-runs-elsewhere, Oleks Dec 7 "kwant tries another reviewer itself"; errors-said-once
+// mockup 02): kwant, the program that picks the reviewer, is the subject of the moved-review line "so kwant moved it
+// to …". The row itself says "Couldn't run here. Tried …" with no kwant. RAW_REVIEW_ERROR in src/dev/prepushFixtures.ts
+// is the server's raw driver text from Oleks's screen, kept word for word as test input; only tests import that file,
+// and prepushReviewElsewhere and errorsOnceIris prove the card never shows it. Ruled as that exact sample, nothing wider.
+const RULED_RRE = /\bso kwant moved it to\b|\bgrok CLI offered tools … so kwnt st$/g;
 
 /** Whether a literal reads like text a person sees (a sentence, or a capitalised word). */
 const looksVisible = (text, node) => {
@@ -68,6 +85,23 @@ const looksVisible = (text, node) => {
   return /\s/.test(text.trim()) || /^[A-Z]/.test(text);
 };
 
+// errors-said-once (Dec 7 2026): the copy table in mockup-kit/MESSAGES.md names kwant as the thing that was busy or
+// restarting, so the person knows it isn't their bot or their network. src/plainWords.ts is that table.
+const RULED_MSG = /\bkwant’s database was busy\b|\bkwant is restarting\b|\bkwant hit an error\b|\bkwant didn’t answer\b|\bkwant needs your access token\b|\bthe disk kwant runs on\b|\bkwant hasn’t come back\b/g;
+// browser-outage-self-heals (Mira's design.md, Copy table, Dec 7): kwant's browser self-heals, said in kwant's name.
+const RULED_OUTAGE = /\bkwant is starting it again by itself\b|\bkwant restarted it\b/g;
+// kwant Life Today (Mira's autonomy/kwant-life/design/design.md, Dec 14, calls 17 and 20): the composer and the empty
+// state name kwant as the place things stay, true for self-hosted and kwant Cloud alike.
+// kwant Life Settings (F3): Mira's 09-settings-life mockups and Lumi's kwant-cloud 06-calendar-help mockups name kwant as
+// the program that looks, prepares and keeps the calendar link, in these headings and sentences.
+const RULED_LIFE = /\bTell kwant what’s coming\b|^Tell kwant$|\bTell kwant instead\b|\bEverything stays in your kwant\b|\bRuns in your kwant\b|\bWhere kwant looks\b|\bWhat kwant prepares\b|\bWhat kwant may do alone\b|\bWhat you tell kwant\b|\bkwant looks ahead and prepares things\b|\bTell kwant the date\b|\blets kwant read it\b|\bpaste it (?:only )?into kwant\b|\bkwant keeps it locked away\b|\bkwant only reads it\b/g;
+// kwant Cloud H2 (Mira's kwant-cloud/M0c design.md, calls 7, 11 and 12): on Cloud, kwant names the product the person
+// pays for: the "kwant AI" page and Engine, "Managed by kwant Cloud", "self-hosted kwant", and Pip's "Your kwant is ready".
+const RULED_CLOUD = /\bkwant AI\b|\bManaged by kwant Cloud\b|\bself-hosted kwant\b|\bYour kwant is ready\b/g;
+// Plugins & MCPs (Lumi's autonomy/plugins-page/design/design.md, Words): a sign-in an app ended names kwant as the side
+// that was signed out, and on Cloud a login is kept "on kwant Cloud", never "on this computer".
+const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
+
 export function findBareWording() {
   const hits = [];
   for (const file of files(src)) {
@@ -79,7 +113,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

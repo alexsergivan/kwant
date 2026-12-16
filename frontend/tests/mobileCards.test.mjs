@@ -158,7 +158,7 @@ test('on a phone the strip is one quiet line: no card, 28 px, 12 px text, 16 px 
   const wrap = /<div class="(kws-strip[^"]*)"/.exec(html)[1];
   // 0.8.1 F4: inside the composer section like desktop, so the same column and edges as the box below:
   // 21 px in (the avatar starts where the placeholder does), 9 px on the right, 8 px to the box.
-  for (const c of ['kws-strip-phone', 'mx-auto', 'max-w-4xl', 'mb-2', 'pl-[21px]', 'pr-[9px]']) assert.ok(wrap.split(' ').includes(c), c);
+  for (const c of ['kws-strip-phone', 'mx-auto', 'max-w-chat', 'mb-2', 'pl-[21px]', 'pr-[9px]']) assert.ok(wrap.split(' ').includes(c), c);
   assert.ok(!wrap.split(' ').includes('px-3'), 'no second 12 px inset: the section already has it');
   const line = /data-working-strip=""[^>]*><div class="([^"]*)"/.exec(html)[1];
   assert.ok(line.split(' ').includes('h-7'), 'about 28 px tall');
@@ -220,7 +220,7 @@ test('desktop strip is the composer status line: no card, 28 px, 20 px avatar, e
   const wrap = /<div class="(kws-strip[^"]*)" data-working-strip=""/.exec(html)[1].split(' ');
   // Same column as the composer box; 21 px = its 1 px border + 8 px padding + the field's 12 px inset,
   // 9 px = border + padding up to the Stop square; 8 px to the box below.
-  for (const c of ['kws-strip-line', 'mx-auto', 'max-w-4xl', 'h-7', 'gap-2', 'pl-[21px]', 'pr-[9px]', 'mb-2']) assert.ok(wrap.includes(c), c);
+  for (const c of ['kws-strip-line', 'mx-auto', 'max-w-chat', 'h-7', 'gap-2', 'pl-[21px]', 'pr-[9px]', 'mb-2']) assert.ok(wrap.includes(c), c);
   assert.doesNotMatch(html, /rounded-xl|border-zinc-700|bg-zinc-900|kws-shadow|kws-strip-phone|kws-hit|data-compact/);
   assert.match(html, /style="width:20px;height:20px;/);
   assert.match(html, /role="status" aria-live="polite"/);
@@ -242,7 +242,9 @@ test('ChatView puts the strip inside the composer section, right above the box, 
   const between = src.slice(at + '{workingStrip}'.length, formAt).replace(/\{\/\*[\s\S]*?\*\/\}/g, '').trim();
   // 29w: inside its slot, which only hides it while it repeats the approval card on screen.
   // desk-host-reply-composer: in a front desk guest's thread "Reply to Tom" takes the box's place, so the swap opens here.
-  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(\{deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?(\s*\{newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room=[^\n]*\/>\})?$/, 'directly above the box, under the Needs-you strip');
+  // away-p1b-move-ui: a moved space's turned-off composer takes it first.
+  assert.match(between, /^<div ref=\{stripSlotRef\}[^\n]*data-needs-you-slot[^\n]*>\s*\{stripNode\}\s*<\/div>\s*(\{(?:movedComposer \? \(\s*movedComposer\s*\) : )?deskGuest \? \(\s*<DeskReplyComposer\b[^<]*?\/>\s*\) : \(\s*<>)?(\s*\{(?:removed \? \(\s*<Message\b[\s\S]*?problem="bot-removed"[\s\S]*?\/>\s*\) : )?sendFail && [^\n]*\(\s*<Message\b[\s\S]*?problem="chat-send"[\s\S]*?\/>\s*\)\})?(\s*\{newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room=[^\n]*\/>\})?$/, 'directly above the box, under the Needs-you strip');
+  // errors-once PX-01: a failed send's one line (mockup 03) sits right above the box too; #1814's "Ava was deleted" takes its place.
   // bot-remembers-minors c: only the "New" tag's empty room may part the strip and the box (it keeps the tag 4 px clear of both).
   assert.doesNotMatch(src, /\{!?phone && workingStrip\}/, 'no layout-specific place (Rigel: 390 sat outside the section)');
   assert.equal(src.split('{workingStrip}').length - 1, 1, 'rendered once');

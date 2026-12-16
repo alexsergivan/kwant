@@ -6,7 +6,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { Led } from './parts';
-import { NEEDS_YOU_TRIES, hhmm, openCount, phaseOf, requiredPassed, type Phase, type PrepushCard as Card } from '../../dev/prepush';
+import { checkOf, hhmm, openCount, phaseOf, requiredPassed, type Phase, type PrepushCard as Card } from '../../dev/prepush';
 
 /** How many lines a chat shows before "+{n} more in the Inbox". */
 export const POINTER_LINES = 3;
@@ -76,9 +76,9 @@ export function pointerParts(c: Card, bot: string): Part[] {
     case 'RT':
       return [Bs, T(' push of '), R, T(' is being checked again')];
     case 'P3':
-      return n > 0
-        ? [B, T(` is fixing ${plural(n, 'finding')} before pushing `), R, T(` · Try ${c.tries} of ${NEEDS_YOU_TRIES}`)]
-        : [B, T(' is fixing what blocked pushing '), R, T(` · Try ${c.tries} of ${NEEDS_YOU_TRIES}`)];
+      // review-runs-elsewhere B1: phaseOf sends a blocked card with nothing to fix to P7, so P3 has n > 0.
+      // prepush-bots-fix: the same "check N of M" the card shows.
+      return [B, T(` is fixing ${plural(n, 'finding')} before pushing `), R, T(` · ${checkOf(c)}`)];
     case 'P7':
       return [T("A check couldn't run on "), Bs, T(' push of '), R];
     case 'P4':

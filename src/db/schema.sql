@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS kwants (
     title TEXT NOT NULL,
     persona_prompt TEXT NOT NULL,
     soul TEXT NOT NULL DEFAULT '',
+    prompt_mode TEXT NOT NULL DEFAULT 'standard',
+    memory_mode TEXT NOT NULL DEFAULT 'on',
     avatar_sprite TEXT NOT NULL,
     driver_type TEXT NOT NULL DEFAULT 'api',
     preferred_model TEXT NOT NULL DEFAULT 'auto',
@@ -190,7 +192,7 @@ CREATE TABLE IF NOT EXISTS routines (
 CREATE TABLE IF NOT EXISTS routine_runs (
     id TEXT PRIMARY KEY,
     routine_id TEXT NOT NULL,
-    trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry')),
+    trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'retry', 'webhook', 'mail')),
     started_at TIMESTAMP NOT NULL,
     ended_at TIMESTAMP,
     status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'skipped', 'needs_you', 'incomplete')),

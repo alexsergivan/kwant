@@ -333,7 +333,8 @@ async fn leaving_by_the_address_bar_with_no_blur_records_the_secret_fields_maske
     assert!(labels(&committed).contains(&"otp".to_string()), "the pending code field: {committed:?}");
 
     let all = [before, committed].concat();
-    let raw = all.join("\n");
+    // the page's address holds a random port, which can contain the code's digits (44821 did)
+    let raw = all.join("\n").replace(url.as_str(), "<page>");
     for secret in ["hunter", "4821"] {
         assert!(!raw.contains(secret), "{secret:?} left the page: {raw}");
     }

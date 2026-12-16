@@ -67,9 +67,9 @@ impl ComposioReady {
     fn first_step(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
-            Self::Off => Some("switch Composio on in Apps & accounts"),
-            Self::NeedsKey => Some("paste your Composio API key on the Composio tile in Apps & accounts (Replace key)"),
-            Self::NotAdded => Some("add Composio with your free key in Apps & accounts (press Add Composio and paste the API key)"),
+            Self::Off => Some("switch Composio on in Plugins & MCPs"),
+            Self::NeedsKey => Some("paste your Composio API key in Plugins & MCPs (Composio, Manage, Replace key)"),
+            Self::NotAdded => Some("add Composio with your free key in Plugins & MCPs (Composio, Set up)"),
         }
     }
 }
@@ -95,8 +95,8 @@ fn one_line(text: &str) -> String {
 /// The card's text, readable without a card: what, why, and the steps.
 pub fn card_text(name: &str, reason: &str, ready: ComposioReady) -> String {
     let steps = match ready.first_step() {
-        Some(first) => format!("To connect it, {first}, then find {name} under Composio in Apps & accounts and press Connect."),
-        None => format!("To connect it, find {name} under Composio in Apps & accounts and press Connect."),
+        Some(first) => format!("To connect it, {first}, then find {name} in Plugins & MCPs and press Connect."),
+        None => format!("To connect it, find {name} in Plugins & MCPs and press Connect."),
     };
     format!("Suggested connection: {name}. {reason} {steps} You sign in on the app's own page; nothing is connected until you do.")
 }
@@ -140,7 +140,7 @@ pub async fn tool_call(state: &AppState, scope: &SelfScope, args: &Value) -> (St
     }
     let Some(origin) = scope.origin.as_ref() else {
         return (
-            "There is no chat to show a card in. Say in your reply which connection you need and that the user adds it in Apps & accounts.".into(),
+            "There is no chat to show a card in. Say in your reply which connection you need and that the user adds it in Plugins & MCPs.".into(),
             true,
         );
     };
@@ -206,13 +206,13 @@ mod tests {
     fn the_card_text_names_the_app_the_reason_and_the_steps() {
         let t = card_text("Google Search Console", "It shows which pages Google indexed.", ComposioReady::Ready);
         assert!(t.starts_with("Suggested connection: Google Search Console. It shows which pages Google indexed."));
-        assert!(t.contains("find Google Search Console under Composio in Apps & accounts and press Connect"), "{t}");
+        assert!(t.contains("find Google Search Console in Plugins & MCPs and press Connect"), "{t}");
         assert!(!t.contains("API key"));
         let t = card_text("Google Search Console", "x", ComposioReady::NotAdded);
-        assert!(t.contains("add Composio with your free key in Apps & accounts"), "{t}");
+        assert!(t.contains("add Composio with your free key in Plugins & MCPs"), "{t}");
         assert!(!t.contains("Connections"), "the old page name is gone: {t}");
         assert!(card_text("A", "x", ComposioReady::NeedsKey).contains("Composio API key"));
-        assert!(card_text("A", "x", ComposioReady::Off).contains("switch Composio on in Apps & accounts"));
+        assert!(card_text("A", "x", ComposioReady::Off).contains("switch Composio on in Plugins & MCPs"));
         let d = tools()[0]["description"].as_str().unwrap().to_string();
         assert!(d.contains("don't paste the link: call this instead"), "{d}");
     }

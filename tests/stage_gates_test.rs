@@ -2,7 +2,8 @@
 //! `POST /api/teams/:id/changes/:change_id/gate` answers it. A fake claude CLI on PATH answers as
 //! the bot named in its system prompt ("You are <name>, …") from files under `$KWNT_TEST_BEHAVE`
 //! (`<name>` for a turn, `<name>.resume` for a lead resumed with results, `<name>.answer` for a lead
-//! resumed with the person's answer to its card) and saves every argument of every call, the
+//! resumed with the person's answer to its card, `<name>.next` for the turn kwnt starts for the
+//! next step) and saves every argument of every call, the
 //! system prompt included, as `$KWNT_TEST_PROMPTS/<name>-<ns>`. Its own test binary: it changes PATH.
 
 #[path = "common/exe.rs"]
@@ -47,6 +48,7 @@ case "$last" in
   *"as one numbered list"*) [ -f "$file.list" ] && file="$file.list" ;;
   *"finished the task you delegated"*|*"tasks you delegated have ended"*) [ -f "$file.resume" ] && file="$file.resume" ;;
   *"answered the question you asked earlier"*) [ -f "$file.answer" ] && file="$file.answer" ;;
+  *"step is next"*) [ -f "$file.next" ] && file="$file.next" ;;
 esac
 if [ ! -f "$file" ]; then
   echo '{"type":"result","is_error":false,"num_turns":1,"result":"Done."}'
@@ -472,6 +474,30 @@ async fn ask_changes_keeps_the_step_and_the_note_reaches_its_bot() {
     assert_eq!(s, StatusCode::CONFLICT);
 }
 
+/// stage-gate-approve-exact (Rigel's stage-gates QA finding 2): an answer that starts with
+/// "approve" but adds a condition asks for changes, with the whole answer as the note, instead of
+/// approving and dropping the condition. The builder still waits.
+#[tokio::test]
+async fn a_conditional_approve_asks_for_changes_with_the_note() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-cond", "TLq", "Beq", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLq", "Beq", "fix the slow search").await;
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap().to_string();
+
+    behave("TLq.answer", "Rewriting the plan.");
+    let before = prompts_of("TLq").len();
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{gate_id}/answer"), Some(json!({"text": "approve only if you add tests"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the lead's next turn", || async { prompts_of("TLq").len() > before }).await;
+    settle(&env, &channel).await;
+
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&c), [pair("plan", "now"), pair("build", "upcoming")], "{c}");
+    assert!(c["gate"].is_null(), "{c}");
+    assert_eq!(c["gate_note"], "approve only if you add tests", "{c}");
+    assert!(prompts_of("Beq").is_empty(), "the builder still waits");
+}
+
 /// Only the person answers a gate: a bot's turn token (or any bearer that isn't the API token)
 /// gets 403 and nothing moves.
 #[tokio::test]
@@ -511,6 +537,8 @@ async fn two_approvals_at_once_move_the_step_once() {
     let c = plan_and_hold(&env, &team_id, &channel, "TLg", "Beg", "fix the date picker").await;
     let change_id = c["change_id"].as_str().unwrap().to_string();
     behave("TLg.answer", "Thanks.");
+    // The Build's turn kwnt starts after the approval (fw-next-step-starts), without handing it on
+    behave("TLg.next", "Beg builds it next.");
     let body = json!({"action": "approve"});
     let (a, b) = tokio::join!(gate(&env, &team_id, &change_id, body.clone()), gate(&env, &team_id, &change_id, body.clone()));
     let mut codes = [a.0, b.0];
@@ -669,4 +697,34 @@ async fn a_new_request_ending_a_stale_change_dismisses_its_card() {
     assert_eq!(new["title"], "fix the dashboard chart");
     assert!(new["closed_at"].is_null() && new["gate"].is_null(), "{new}");
     assert_eq!(statuses(new), [pair("plan", "now"), pair("build", "upcoming")]);
+}
+
+/// fw-next-step-starts (#1784): approve, and the lead's turn on the answer doesn't hand the Build
+/// on. The lead gets one more turn that does, and the builder builds; nobody nudges anyone.
+#[tokio::test]
+async fn after_approve_the_build_is_handed_on_even_when_the_answer_turn_forgets() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-next", "NxM", "NxN", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "NxM", "NxN", "fix the export button").await;
+    assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    behave("NxM.answer", "Thanks, approved.");
+    behave("NxM.next", "@NxN please build it.");
+    behave("NxN", "Built it.\ntest result: ok. 3 passed; 0 failed\nDone: the export button works.");
+    behave("NxM.resume", "NxN built it and the tests pass.");
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    wait_for("NxN's Build block", || async { !step_prompts("NxN").is_empty() }).await;
+    wait_for("the lead's resume", || async { lead_resumed("NxM") }).await;
+    settle(&env, &channel).await;
+    let next: Vec<String> = prompts_of("NxM").into_iter().filter(|p| p.contains("step is next")).collect();
+    assert_eq!(next.len(), 1, "one turn hands the Build on: {next:?}");
+    assert!(next[0].contains("@NxN"), "{}", next[0]);
+    assert_eq!(step_prompts("NxN").len(), 1, "the builder gets the Build block once");
+    let d = env.state.db.list_delegations(Some(&ids[0]), None, 20).await.unwrap();
+    assert!(d.iter().any(|d| d.specialist_kwant_id == ids[1]), "the lead handed the Build on");
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
+    assert!(!c["closed_at"].is_null(), "{c}");
 }

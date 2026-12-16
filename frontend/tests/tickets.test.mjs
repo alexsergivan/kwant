@@ -222,16 +222,18 @@ for (const [state, re] of Object.entries(STATE_COPY)) {
     assert.match(out, re);
     assert.match(out, new RegExp(`data-state="${state}"`));
     assert.match(out, /<ol class="tk-rail" aria-label="Progress\. (Step \d of 6: [^"]+|Not started|All steps done)"/);
-    if (state !== 'landed') assert.doesNotMatch(out, /data-holo/);
+    if (state !== 'landed') assert.doesNotMatch(out, /data-matches-chip/);
+    assert.doesNotMatch(out, /data-holo/, 'new-look-devdesk: no holo on a ticket card');
   });
 }
 
-test('landed card: holo only when every done-when line is met', () => {
+test('landed card: a plain "Matches the ticket" chip only when every done-when line is met, never holo', () => {
   const all = html(m.TicketCard, { ...N, ticket: T('landed'), brief: B(fx.BRIEF_ANSWERED) });
-  assert.match(all, /data-holo/);
-  assert.match(all, /aria-label="Earned: matches the ticket"/);
+  assert.match(all, /data-matches-chip/);
+  assert.match(all, /Matches the ticket/);
+  assert.doesNotMatch(all, /data-holo/);
   const gap = html(m.TicketCard, { ...N, ticket: T('landed', { work: { matches: 'not_met' } }), brief: B(fx.BRIEF_ANSWERED), onOpenReview: () => {} });
-  assert.doesNotMatch(gap, /data-holo/);
+  assert.doesNotMatch(gap, /data-matches-chip/);
 });
 
 test('landed footer replaces the brief row: PR, merge time, Brief, who built and reviewed', () => {

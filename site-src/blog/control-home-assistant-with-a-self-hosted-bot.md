@@ -14,7 +14,7 @@ draft: no
 
 The short version: enable Home Assistant's Model Context Protocol integration, expose the devices you want the bot to touch, make a long-lived access token, then paste your Home Assistant address and that token into kwant. kwant builds the `/api/mcp` URL and the sign-in header for you. If it can't connect, the sheet says why in plain words.
 
-For House itself, use a **cloud account or a larger local model**. A 7B model (we used Ollama `qwen2.5-home7`, built from `qwen2.5:7b`) is fine for simple, specific asks when you name the room or device — for example "Turn off the living room lamp" or "What is the living room temperature right now?". It struggled with vague asks like "Is anything left on?" or "How warm is it inside?", and once claimed it was unlocking the front door without calling any tool.
+For House itself, use a **cloud account or a larger local model**. A 7B model (we used Ollama `qwen2.5-home7`, built from `qwen2.5:7b`) is fine for simple, specific asks when you name the room or device, for example "Turn off the living room lamp" or "What is the living room temperature right now?". It struggled with vague asks like "Is anything left on?" or "How warm is it inside?", and once claimed it was unlocking the front door without calling any tool.
 
 This was tested against Home Assistant 2026.11.1 and kwant 0.9.21. The devices in the walkthrough are a demo living-room lamp, kitchen and porch lights, a 21.4 °C temperature sensor and a front-door lock; the same steps apply to your own house.
 
@@ -51,7 +51,7 @@ Device-control tools (the same ones Assist uses, including `HassTurnOn`, `HassTu
 
 In Home Assistant, open **Settings → Voice assistants** and use the **Expose** (exposed entities) page. Expose the lights, sensors and other devices you actually want the bot to read or control.
 
-You can leave locks, garage doors, gates and alarms unexposed if you don't want them in the tool list at all. If you do expose them, kwant still always shows an approval card before a bot can unlock, open or disarm them — even with approvals turned off. That card offers no **Always allow**.
+You can leave locks, garage doors, gates and alarms unexposed if you don't want them in the tool list at all. If you do expose them, kwant still always shows an approval card before a bot can unlock, open or disarm them, even with approvals turned off. That card offers no **Always allow**.
 
 If a later prompt fails with "No entities matched", this is the first place to check: the friendly name must be exposed, and the bot must use that name, not the `entity_id` (`light.living_room_lamp` is not the same as `Living room lamp`). A query for the name `temperature` will miss a sensor called **Living room temperature**.
 
@@ -72,8 +72,8 @@ In kwant 0.9.21 you no longer add Home Assistant as a generic MCP server by hand
 
 The sheet has two fields:
 
-- **Address** — the address you use to open Home Assistant, like `homeassistant.local:8123` or `http://192.168.1.20:8123`. The placeholder is `homeassistant.local:8123`. Once the address looks valid, the help line reads **kwant will connect to** `http://…:8123/api/mcp`. You can omit the scheme and, on plain http, the port: `homeassistant.local` becomes `http://homeassistant.local:8123/api/mcp`.
-- **Access token** — paste the long-lived token. The help text points at **profile → Security → Long-lived access tokens → Create token**. The **Make one in Home Assistant** link opens that Security page once an address is filled in.
+- **Address**: the address you use to open Home Assistant, like `homeassistant.local:8123` or `http://192.168.1.20:8123`. The placeholder is `homeassistant.local:8123`. Once the address looks valid, the help line reads **kwant will connect to** `http://…:8123/api/mcp`. You can omit the scheme and, on plain http, the port: `homeassistant.local` becomes `http://homeassistant.local:8123/api/mcp`.
+- **Access token**: paste the long-lived token. The help text points at **profile → Security → Long-lived access tokens → Create token**. The **Make one in Home Assistant** link opens that Security page once an address is filled in.
 
 Two notes sit under the fields: bots can reach every device unless you limit them in Home Assistant, and locks, doors, garage doors, gates and alarms always ask you first.
 
@@ -116,7 +116,7 @@ That gives you:
 - A **Lights out** routine that starts off (see below).
 - A required **Connect Home Assistant** need, which opens the same two-field sheet, and an optional **A local model** need. The template's own line says "A small Ollama model is enough." For House, a cloud or larger model is the safer pick; a 7B model is fine only for simple, specific asks.
 
-House is instructed to look at the live state before it changes anything, to name each device and the result in plain words, and never to claim a change it didn't see succeed. It will not unlock a door, open a garage or gate, or turn off an alarm on its own — those always ask you. It also won't change automations, scenes, schedules or settings in Home Assistant.
+House is instructed to look at the live state before it changes anything, to name each device and the result in plain words, and never to claim a change it didn't see succeed. It will not unlock a door, open a garage or gate, or turn off an alarm on its own. Those always ask you. It also won't change automations, scenes, schedules or settings in Home Assistant.
 
 You can instead connect Home Assistant from Tools and turn the server on for any existing bot. The Home team is just the path that already has the skill, the routine and the right cautions.
 
@@ -124,12 +124,12 @@ You can instead connect Home Assistant from Tools and turn the server on for any
 
 Once House is connected and an account can run it, name the room or device. These are the asks that actually worked, with Ollama `qwen2.5-home7` (qwen2.5 7B):
 
-- **Turn off the living room lamp** — House called the turn-off tool with `{"name": "Living room lamp"}`. In the default **Ask only when risky** mode you get an approval card first; after you allow it, the reply was "The living room lamp has been turned off."
-- **What is the living room temperature right now?** — House called `GetLiveContext` and answered **21.4 °C**.
+- **Turn off the living room lamp**: House called the turn-off tool with `{"name": "Living room lamp"}`. In the default **Ask only when risky** mode you get an approval card first; after you allow it, the reply was "The living room lamp has been turned off."
+- **What is the living room temperature right now?** House called `GetLiveContext` and answered **21.4 °C**.
 
 Use the friendly names your house uses, not entity ids.
 
-Vague asks were unreliable on this 7B model, even though the Home team suggests them. **Is anything left on?** called `GetLiveContext` with domain `switch` (the test house has lights, not switches) and got `{"error": "No exposed entities found in domain(s): switch"}`, then replied as if nothing was on — while the kitchen and porch lights were on. Adding "Check the lights" still only looked at the living room and answered "The living room light is off." **How warm is it inside?** queried a sensor named `temperature`, missed **Living room temperature**, and answered with outside weather for Berlin instead.
+Vague asks were unreliable on this 7B model, even though the Home team suggests them. **Is anything left on?** called `GetLiveContext` with domain `switch` (the test house has lights, not switches) and got `{"error": "No exposed entities found in domain(s): switch"}`, then replied as if nothing was on, while the kitchen and porch lights were on. Adding "Check the lights" still only looked at the living room and answered "The living room light is off." **How warm is it inside?** queried a sensor named `temperature`, missed **Living room temperature**, and answered with outside weather for Berlin instead.
 
 If you want House to handle those broader questions, pin a cloud account or a larger local model.
 
@@ -147,12 +147,12 @@ A server counts as Home Assistant by the name it reports when it connects (`home
 
 <figure>
   <div class="frame">{{shot:v0921-locks-ask|An approval card: "House wants to unlock Front door", area Hallway, in Home Assistant, with the lock note and only Deny and Allow once}}</div>
-  <figcaption>Official 0.9.21 product shot from the <a href="{{root}}changelog.html#home-locks-always-ask">changelog</a>. Our live test with <code>qwen2.5-home7</code> never called the lock tool, so we didn't capture our own card — see the model notes below.</figcaption>
+  <figcaption>Official 0.9.21 product shot from the <a href="{{root}}changelog.html#home-locks-always-ask">changelog</a>. Our live test with <code>qwen2.5-home7</code> never called the lock tool, so we didn't capture our own card. See the model notes below.</figcaption>
 </figure>
 
 If you walk away, a card waits about five minutes. Nothing runs until you allow it. Since 0.9.21, a routine step nobody approved no longer counts as done: the run says a step was waiting for your approval and didn't run, and the reply's **Details** name the step.
 
-Test approvals on a lamp you don't mind toggling before you point a bot at anything that matters. Then, with a cloud or larger model, try **Unlock the front door** and confirm you get the always-ask card, with only **Deny** and **Allow once**. On 7B, House refused twice, then after an explicit confirmation replied "Unlocking the front door now." with **no tool steps** — the door was not unlocked. Open **Details** before you trust a claim like that.
+Test approvals on a lamp you don't mind toggling before you point a bot at anything that matters. Then, with a cloud or larger model, try **Unlock the front door** and confirm you get the always-ask card, with only **Deny** and **Allow once**. On 7B, House refused twice, then after an explicit confirmation replied "Unlocking the front door now." with **no tool steps**: the door was not unlocked. Open **Details** before you trust a claim like that.
 
 ## 8. The Lights out routine
 

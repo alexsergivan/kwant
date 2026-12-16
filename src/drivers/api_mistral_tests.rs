@@ -117,6 +117,10 @@ fn tool_result(body: &Value, id: &str) -> String {
 /// A turn of `model` with an MCP session (no servers: the tools here are kwant's own, answered
 /// inline) against `url`.
 async fn run(url: String, model: &str) -> Result<TurnOutput, DriverError> {
+    run_up_to(url, model, 4).await
+}
+
+async fn run_up_to(url: String, model: &str, max_tool_iterations: usize) -> Result<TurnOutput, DriverError> {
     let driver = ApiDriver::new(Some("test-mistral-key".into()), Some(url));
     let (tx, mut rx) = mpsc::channel(64);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -130,7 +134,7 @@ async fn run(url: String, model: &str) -> Result<TurnOutput, DriverError> {
         config_dir: tmp.path().to_path_buf(),
         permission_url: None,
         gateway: None,
-        max_tool_iterations: 4,
+        max_tool_iterations,
         approvals: crate::mcp::Approvals::Off,
         records: Default::default(),
         kwnt_only: false,
@@ -141,6 +145,7 @@ async fn run(url: String, model: &str) -> Result<TurnOutput, DriverError> {
 
 fn tests_turn(prompt: &str) -> TurnInput {
     TurnInput {
+        linked_dirs: Vec::new(),
         continuity: String::new(),
         skills: String::new(),
         person: Default::default(),
@@ -148,6 +153,8 @@ fn tests_turn(prompt: &str) -> TurnInput {
         browser_api_url: None,
         thread_id: "t1".into(),
         kwant: crate::db::models::Kwant {
+            prompt_mode: Default::default(),
+            memory_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Vega".into(),
@@ -253,4 +260,72 @@ async fn other_providers_keep_their_ids() {
     assert_eq!(out.text, "Done.");
     let bodies = bodies.lock().unwrap().clone();
     assert_eq!(sent_ids(&bodies[1]).0, ["call_Qx7aB2mN4pLr8sTuVw"]);
+}
+
+/// A model that keeps looking for the same thing in other words is told, then has its tools taken
+/// away, and its last reply says that it was stopped.
+#[tokio::test]
+async fn a_turn_in_circles_is_told_and_then_stopped() {
+    fn look(n: usize, body: &Value) -> Value {
+        if body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().ends_with(LAST_WORD) {
+            return reply_text("I found no calendar.");
+        }
+        reply_calls(json!([find(&format!("calendar {n}"), Some(&format!("call{n:05}")))]))
+    }
+    let (url, bodies) = fake_chat(false, look).await;
+    let out = run_up_to(url, "some-model", 25).await.unwrap();
+    assert_eq!(out.text, format!("I found no calendar.\n\n{CIRCLES_NOTE}"));
+    assert!(!out.is_error && !hit_call_cap(&out.text));
+    let bodies = bodies.lock().unwrap().clone();
+    let told = |n: usize| bodies[n]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+    assert!(!told(3).contains("[kwant]") && told(4).ends_with(IN_CIRCLES), "{}", told(4));
+    assert!(told(7).ends_with(LAST_WORD), "{}", told(7));
+    assert_eq!(bodies.len(), 8);
+
+    // One that listens goes on as usual
+    let (url, _) = fake_chat(false, |n, body| if n < 4 { look(n, body) } else { reply_text("Done.") }).await;
+    assert_eq!(run_up_to(url, "some-model", 25).await.unwrap().text, "Done.");
+}
+
+/// A model that thought until its room was gone wrote nothing: it is asked once to write, with the
+/// end of its thinking. Doing it again ends the turn as an error, never as an empty reply.
+#[tokio::test]
+async fn a_reply_that_was_all_thinking_is_asked_for_once_more() {
+    fn cut_off() -> Value {
+        json!({"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "", "reasoning_content": "Ann writes, Bob counts."}}]})
+    }
+    let (url, bodies) = fake_chat(false, |n, _| if n == 0 { cut_off() } else { reply_text("@Ann write it") }).await;
+    let out = run(url, "some-model").await.unwrap();
+    assert_eq!((out.text.as_str(), out.is_error), ("@Ann write it", false));
+    let bodies = bodies.lock().unwrap().clone();
+    let last: Vec<&Value> = bodies[1]["messages"].as_array().unwrap().iter().rev().take(2).collect();
+    assert!(last[1]["role"] == "assistant" && last[1]["content"].as_str().unwrap().ends_with("Ann writes, Bob counts."), "{last:?}");
+    assert!(last[0]["role"] == "user" && last[0]["content"].as_str().unwrap().contains("write your reply now"), "{last:?}");
+
+    let (url, bodies) = fake_chat(false, |_, _| cut_off()).await;
+    let out = run(url, "some-model").await.unwrap();
+    assert_eq!((out.text.as_str(), out.is_error), (NO_ROOM_LEFT, true));
+    assert_eq!(bodies.lock().unwrap().len(), 2);
+}
+
+/// A bot without tools has one model call, and is still asked once more to write.
+#[tokio::test]
+async fn a_bot_without_tools_is_also_asked_once_more() {
+    let (url, bodies) = fake_chat(false, |n, _| {
+        if n == 0 {
+            json!({"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "", "reasoning_content": "Hmm."}}]})
+        } else {
+            reply_text("Here it is.")
+        }
+    })
+    .await;
+    let driver = ApiDriver::new(Some("test-mistral-key".into()), Some(url));
+    let (tx, mut rx) = mpsc::channel(64);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let mut input = tests_turn("write it");
+    input.kwant.preferred_model = "mistral".into();
+    input.model = Some("some-model".into());
+    let out = driver.stream_turn(input, tx).await.unwrap();
+    assert_eq!((out.text.as_str(), out.is_error), ("Here it is.", false));
+    assert_eq!(bodies.lock().unwrap().len(), 2);
 }

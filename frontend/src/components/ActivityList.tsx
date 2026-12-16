@@ -22,6 +22,11 @@ import {
   thinkingText,
 } from '../activity';
 import { plainShellTitle, readableStepTitle, shellCommandText } from '../toolLabel';
+import { RecordedToolCall, formatArgs } from '../mcp';
+import { matchStepCalls } from '../stepCalls';
+import { useMoreDetail } from '../moreDetail';
+import { ToolCallsList } from './ToolCallsList';
+import { useLiveStepsToggle, type LiveStepsKeep } from '../liveStepsKeep';
 
 /** "Running `cargo test`" with the quoted part in mono. */
 const Title: React.FC<{ text: string }> = ({ text }) => (
@@ -201,7 +206,9 @@ const StepRow: React.FC<{
   retried?: boolean;
   /** 36a: who tried again, for a retried step's title ("…so Quant tried again"). */
   who?: string;
-}> = ({ step, live, now, listId, opened = false, answer, reason, retried = false, who }) => {
+  /** run-details-once (#1810): the recorded call behind this step; the row opens to its Input and Result. */
+  call?: RecordedToolCall;
+}> = ({ step, live, now, listId, opened = false, answer, reason, retried = false, who, call }) => {
   const time = stepTime(step, now);
   const running = step.kind === 'thinking' && step.status === 'running';
   const text = step.kind === 'thinking' ? thinkingText(step, live) : '';
@@ -228,6 +235,19 @@ const StepRow: React.FC<{
   // 29x: the reason the person gave with their no, from the card folded into this row, is a second line under
   // "You said no; nothing ran" in the same box. The saved detail stays as it is (readDenials matches it exactly).
   const detail = reason ? (ownDetail ? `${ownDetail}\n${reason}` : reason) : ownDetail;
+  // #1810: the call's Input and Result, once each; a result that only repeats the step's own detail (a failed call's
+  // error) isn't drawn twice. Its status word and time are the step's, never the call's.
+  const same = (a?: string) => !!a && !!detail && a.trim() === detail.trim();
+  const input = call ? formatArgs(call.arguments) : '';
+  // Mira's #1863 check: a detail that is the call's result (a retried call's error) or its input moves into that
+  // labelled part, so every call opens to Input, then Result, and the text is still drawn once.
+  const detailIsResult = !!call?.result && same(call.result);
+  const detailIsInput = !detailIsResult && same(input);
+  const topDetail = detailIsResult || detailIsInput ? undefined : detail;
+  const callInput = detailIsInput ? detail! : input && !same(input) ? input : '';
+  const callResult = detailIsResult ? detail! : call?.result && !same(call.result) ? call.result : '';
+  const tone: 'bad' | 'plain' = step.status === 'failed' && !retried ? 'bad' : 'plain';
+  const hasBody = !!detail || !!callInput || !!callResult;
   // 26d: a step that failed or wasn't approved in time says so in words, not only by its icon, even when a later
   // step worked. The icon's label already names it for screen readers, so the mark is hidden from them.
   // The approval row keeps its icon only: the mark belongs on the command the person said no to.
@@ -288,7 +308,7 @@ const StepRow: React.FC<{
       data-step-status={step.status}
       className={`px-3 py-1.5 text-meta focus:outline-none focus-visible:bg-zinc-800/60 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 ${waiting ? 'bg-warn/[0.06]' : ''}`}
     >
-      {detail ? (
+      {hasBody ? (
         // 29e: on a touch phone the 44 px summary takes in the li's py-1.5 (-my-1.5 py-1.5), so a row with › is 44 px
         // like the rows without, not 56, and its tap area stays 44 px. 29i: there its ring sits inside (-outline-offset-2,
         // like the li's), so the list's overflow-hidden doesn't clip it and it doesn't cross an open row's output.
@@ -299,14 +319,18 @@ const StepRow: React.FC<{
             {head}
             <ChevronRight size={13} className="mt-px flex-shrink-0 text-zinc-400 transition-transform motion-reduce:transition-none group-open:rotate-90" aria-hidden="true" />
           </summary>
-          <pre
-            className={`mt-1 ml-5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto ${
-              // 28a: the person's no is a sentence, not output, so it isn't set in mono.
-              step.status === 'declined' ? 'font-sans text-meta' : 'font-mono text-meta'
-            } ${step.status === 'failed' && !retried ? 'text-bad bg-bad-soft/30 border-bad/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'}`}
-          >
-            <StepDetail text={detail} path={isFileStep(step) && !reason} />
-          </pre>
+          {topDetail && (
+            <pre
+              className={`mt-1 ml-5 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto ${
+                // 28a: the person's no is a sentence, not output, so it isn't set in mono.
+                step.status === 'declined' ? 'font-sans text-meta' : 'font-mono text-meta'
+              } ${step.status === 'failed' && !retried ? 'text-bad bg-bad-soft/30 border-bad/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'}`}
+            >
+              <StepDetail text={topDetail} path={isFileStep(step) && !reason} />
+            </pre>
+          )}
+          {callInput && <CallPart label="Input" text={callInput} id={`${listId}-${step.id}-in`} tone={detailIsInput ? tone : 'plain'} />}
+          {callResult && <CallPart label="Result" text={callResult} id={`${listId}-${step.id}-out`} tone={detailIsResult ? tone : 'plain'} />}
         </details>
       ) : (
         <div className="flex items-start gap-2">{head}</div>
@@ -315,6 +339,24 @@ const StepRow: React.FC<{
     </li>
   );
 };
+
+/** #1810: one labelled part of a step's call (Input or Result), drawn as text, never as HTML. */
+/** `tone` 'bad' is the red box, only for a failed step nobody went on past; the label stays grey either way. */
+const CallPart: React.FC<{ label: string; text: string; id: string; tone?: 'bad' | 'plain' }> = ({ label, text, id, tone = 'plain' }) => (
+  <div className="mt-1.5 ml-5" data-call-part={label.toLowerCase()} data-tone={tone}>
+    <p id={id} className="text-meta leading-4 text-zinc-400 mb-0.5">
+      {label}
+    </p>
+    <pre
+      aria-labelledby={id}
+      className={`whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border px-2 py-1.5 max-h-40 overflow-y-auto font-mono text-meta ${
+        tone === 'bad' ? 'text-bad bg-bad-soft/30 border-bad/20' : 'text-zinc-300 bg-zinc-950/80 border-zinc-800'
+      }`}
+    >
+      {text}
+    </pre>
+  </div>
+);
 
 /**
  * 29i: a path detail may break after each "/" (<wbr>), so the file name stays whole; any other detail is plain text.
@@ -326,14 +368,20 @@ const StepDetail: React.FC<{ text: string; path: boolean }> = ({ text, path }) =
   return <>{parts.map((p, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{p}</React.Fragment>)}</>;
 };
 
-export const Steps: React.FC<{ steps: ActivityStep[]; live?: LiveActivity; dropped?: number; id: string; openStep?: string | null; who?: string }> = ({
-  steps,
-  live,
-  dropped = 0,
-  id,
-  openStep = null,
-  who,
-}) => {
+export const Steps: React.FC<{
+  steps: ActivityStep[];
+  live?: LiveActivity;
+  dropped?: number;
+  id: string;
+  openStep?: string | null;
+  who?: string;
+  /** #1810: each step's recorded call (a saved reply's `tool_calls`), by step id. */
+  calls?: ReadonlyMap<string, RecordedToolCall>;
+  /** Show more detail: every row with a recorded call starts open. */
+  moreDetail?: boolean;
+}> = ({ steps, live, dropped = 0, id, openStep = null, who, calls, moreDetail = false }) => {
+  // Read once per list, like ToolCallsList: switching the setting never opens or closes a row under the reader.
+  const [startOpen] = useState(moreDetail);
   const now = useNow(steps.some(isOpenStep));
   // 28s: one row per answer. A settled card folds into its command row; draw time only.
   const { rows, answers, foldedInto, reasons } = useMemo(() => foldAnswers(steps), [steps]);
@@ -349,11 +397,12 @@ export const Steps: React.FC<{ steps: ActivityStep[]; live?: LiveActivity; dropp
           live={live}
           now={now}
           listId={id}
-          opened={s.id === opened}
+          opened={s.id === opened || (startOpen && !!calls?.get(s.id))}
           answer={answers.get(s.id)}
           reason={reasons.get(s.id)}
           retried={retried.has(s.id)}
           who={who}
+          call={calls?.get(s.id)}
         />
       ))}
       {dropped > 0 && (
@@ -390,9 +439,11 @@ export const LiveActivityList: React.FC<{
   lead?: React.ReactNode;
   /** 36a: the bot doing the work, for a retried step's title ("…so Quant tried again"). */
   who?: string;
-}> = ({ live, idBase, compact = false, folded = false, lead, who }) => {
+  /** live-steps-keep-open: the turn's Steps toggle as ChatView keeps it, so it outlives this row. */
+  keep?: LiveStepsKeep;
+}> = ({ live, idBase, compact = false, folded = false, lead, who, keep }) => {
   const { steps } = live;
-  const [open, setOpen] = useState(false);
+  const { open, toggle, ref: toggleRef } = useLiveStepsToggle(keep);
   const [noteOpen, setNoteOpen] = useState(false);
   if (steps.length === 0) return null;
   const work = shownStepCount(steps);
@@ -416,7 +467,8 @@ export const LiveActivityList: React.FC<{
         <div className="flex items-center">
           <button
             type="button"
-            onClick={() => setOpen((o) => !o)}
+            ref={toggleRef}
+            onClick={toggle}
             aria-expanded={open}
             aria-controls={open ? listId : undefined}
             disabled={work === 0}
@@ -471,7 +523,7 @@ export const LiveActivityList: React.FC<{
     return (
       <section aria-label="What the bot is doing" data-steps-folded="" className="mt-2 max-w-full">
         <div className="flex max-w-full min-w-0 items-center gap-2">
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls={open ? listId : undefined} className={STEPS_ROW_BUTTON}>
+          <button type="button" ref={toggleRef} onClick={toggle} aria-expanded={open} aria-controls={open ? listId : undefined} className={STEPS_ROW_BUTTON}>
             <ListTree size={13} className="flex-shrink-0 text-sky-400/80" aria-hidden="true" />
             {/* No time while running, as in the card */}
             <span className="truncate min-w-0">
@@ -525,14 +577,25 @@ export const SavedActivityList: React.FC<{
   defaultOpen?: boolean;
   /** 36a: the bot that replied, for a retried step's title ("…so Quant tried again"). */
   who?: string;
-}> = ({ activity, idBase, children, openRequest, focusStep = null, defaultOpen = false, who }) => {
+  /**
+   * run-details-once (#1810): the reply's recorded calls (`msg.tool_calls`). Each one opens inside its step, so a call
+   * is listed once; only a call no step took (its step wasn't kept) is listed under the steps.
+   */
+  toolCalls?: unknown;
+}> = ({ activity, idBase, children, openRequest, focusStep = null, defaultOpen = false, who, toolCalls }) => {
   const [open, setOpen] = useState(defaultOpen);
   const [asked, setAsked] = useState<string | null>(defaultOpen ? focusStep : null);
+  const moreDetail = useMoreDetail();
   const listId = `${idBase}-steps`;
   useEffect(() => {
     if (!openRequest) return;
     setOpen(true);
     setAsked(focusStep);
+    // A row that started open (Show more detail) and was closed by hand has no `open` change for React to make.
+    const row = focusStep && document.getElementById(`${listId}-${foldAnswers(activity.steps).foldedInto.get(focusStep) ?? focusStep}`)?.querySelector('details');
+    if (row) row.open = true;
+    // Only a new ask opens it: a later draw of the same steps must not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest, focusStep]);
   useEffect(() => {
     if (!openRequest || !focusStep) return;
@@ -545,6 +608,7 @@ export const SavedActivityList: React.FC<{
   const retried = retriedSteps(activity.steps, false);
   const failed = activity.steps.some((s) => s.status === 'failed' && !retried.has(s.id));
   const unanswered = activity.steps.some((s) => s.status === 'unanswered');
+  const calls = useMemo(() => matchStepCalls(activity.steps, toolCalls), [activity.steps, toolCalls]);
   return (
     <div className="mb-2 max-w-full">
       <button
@@ -565,7 +629,12 @@ export const SavedActivityList: React.FC<{
       </button>
       {open && (
         <div className={STEPS_ROW_LIST}>
-          <Steps steps={activity.steps} dropped={activity.dropped} id={listId} openStep={asked} who={who} />
+          <Steps steps={activity.steps} dropped={activity.dropped} id={listId} openStep={asked} who={who} calls={calls.byStep} moreDetail={moreDetail} />
+          {calls.rest.length > 0 && (
+            <div className="border-t border-zinc-800/60 p-2">
+              <ToolCallsList raw={calls.rest} />
+            </div>
+          )}
           {children}
         </div>
       )}

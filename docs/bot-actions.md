@@ -19,7 +19,7 @@ to the turn's bot and its space. Code: `src/server/bot_actions.rs`, `src/db/bot_
 | `bot_create` | `name`, `title`, `instructions`, `soul?`, `model?`, `profile_id?`, `avatar?` | Applied, undo deletes it if it has no history yet |
 | `concierge_create` | (made by the app, not a tool) | Applied when #general gets its first message no specialist fits; the card is from the Concierge. Undo deletes it with its history, and it is never made again unasked. Not counted against `AUTO_HIRES_PER_DAY` |
 | `hand_back` | `reason` | Only in a top-level channel turn (not threads or delegated turns): "not my area". The message goes on once to the next bot that fits, the Concierge or the lead; see `docs/channel-routing.md` |
-| `bot_update` | `bot`, `name?`, `title?`, `instructions?`, `soul?`, `model?`, `profile_id?`, `avatar?`, `mcp_servers?` | Applied, undo restores fields, account and tool servers |
+| `bot_update` | `bot`, `name?`, `title?`, `instructions?`, `soul?`, `model?`, `profile_id?`, `avatar?`, `mcp_servers?` | Applied, undo restores only what the edit changed (model, account and failover go back together); what the person changed since stays |
 | `bot_delete` | `bot`, `reason?` | **Pending** until the person confirms; only bots with no history |
 | `settings_get` | – | `timezone`, `location`, `max_turns_per_agent`, `max_turns_global`, `delegation_follow_up_minutes`, `notify_on` |
 | `settings_update` | `settings: {…}` (those keys only) | Applied, undo restores |
@@ -63,8 +63,8 @@ New setting: `GET/POST /api/settings` has `timezone` (IANA name; `""` means not 
 
 | Category | Where the person goes |
 |---|---|
-| API keys, tokens, passwords, webhook URL (any `*key*`, `*token*`, `*secret*`, `*webhook*` setting) | Settings › This space › Accounts / Settings › All spaces › Notifications |
-| Engines, sign-in and sign-out, Ollama URL, profiles | Settings › This space › Accounts / Settings › All spaces |
+| API keys, tokens, passwords, webhook URL (any `*key*`, `*token*`, `*secret*`, `*webhook*` setting) | Settings › This space › Apps & accounts / Settings › All spaces › Notifications |
+| Engines, sign-in and sign-out, Ollama URL, profiles | Settings › This space › Apps & accounts / Settings › All spaces |
 | How people sign in to kwnt (auth) | The host computer |
 | Approvals and questions | The card in the chat (there is no tool for these) |
 | Computer, sandbox or VM | Settings › All spaces › Computer for browsing and commands |
@@ -211,7 +211,7 @@ The guide bot (the one in `guide:<space_id>`) gets five more change tools. They 
 - **team_create** uses the same code as `POST /api/teams`. Undo: 409 "the team X changed since (it was renamed, it has a new lead, N bots joined, bots left it), so it stays"; otherwise `DELETE /api/teams/:id`'s code.
 - **pack_install** uses the same code as `POST /api/teams/from-template` (`name` is its `handle`), and the ready-made team's own Undo row is folded into this one (one change, one card). Undo works as for a ready-made team (24 hours, same refusals), and also 409 "<bot> is in use (…), so the pack stays" once one of its new bots has messages, threads, delegations, questions, attachments or approvals.
 - **pocket_start** calls the kit's own create tool: `quiz` → `pocket_create`, `santa` → `santa_create`, `desk` → `desk_create`; `args` is what that tool takes. Refused while the kit is off: "The <kit> kit is off, so nothing was started. Turn it on first (kit_set …), then start it." (in a plan, an earlier `kit_set` or `pocket_set` on counts). Undo ends the pocket; 409 "N guests have joined, so it stays open; end it on its card". A quiz makes a draft, which has no end: `can_undo: false`, `undo_reason` says to delete it on its own card.
-- **Model picks**: when the guide gives `bot_create` or `bot_update` a model (not `auto`, not the bot's current one), the engine must be connected in the space already (Claude: the Claude sign-in or an Anthropic key; Codex: the sign-in or an OpenAI key; Grok: the sign-in or an xAI key; Custom API; Ollama). Otherwise: "Nothing was changed: Connect <engine> first in Settings › This space › Accounts." Other bots' model picks are checked as before.
+- **Model picks**: when the guide gives `bot_create` or `bot_update` a model (not `auto`, not the bot's current one), the engine must be connected in the space already (Claude: the Claude sign-in or an Anthropic key; Codex: the sign-in or an OpenAI key; Grok: the sign-in or an xAI key; Custom API; Ollama). Otherwise: "Nothing was changed: Connect <engine> first in Settings › This space › Apps & accounts." Other bots' model picks are checked as before.
 
 ## Hiring
 

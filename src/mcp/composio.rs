@@ -47,6 +47,14 @@ pub const CONNECT_KEY_HEADER: &str = "x-consumer-api-key";
 pub const MANAGE_TOOL: &str = "COMPOSIO_MANAGE_CONNECTIONS";
 /// Composio Connect calls get this long (the MCP handshake and one call).
 const CONNECT_TIMEOUT_SECS: i64 = 15;
+/// How long kwnt waits before it asks Composio Connect once more after a refused key (401/403).
+/// A refusal can pass (a key pasted seconds ago that Connect hasn't picked up yet, a token refresh
+/// on Composio's side), and "copy your key again" for a key that works is the worst answer at
+/// setup. Short enough that a person adding a key barely notices it.
+#[cfg(not(test))]
+const CONNECT_RECHECK_DELAY: Duration = Duration::from_millis(1500);
+#[cfg(test)]
+const CONNECT_RECHECK_DELAY: Duration = Duration::from_millis(10);
 /// Most apps one `list` call asks about.
 pub const MAX_STATUS_SLUGS: usize = 120;
 /// The Composio Connect tool kwnt asks whether an app exists, by the name the person typed.
@@ -257,6 +265,25 @@ fn connect_error(e: McpError) -> ComposioError {
         Some(401 | 403) => ComposioError::KeyRefused,
         Some(status) => ComposioError::Upstream(status, String::new()),
         None => ComposioError::Unreachable,
+    }
+}
+
+/// Runs one Composio Connect attempt (`connect` + call) and, only when Composio refused the key,
+/// once more after [`CONNECT_RECHECK_DELAY`]: the key counts as refused only when both tries say
+/// so. The second try's answer is the answer, whatever it is. Nothing but a refused key is tried
+/// again (a server out of reach, an error answer or a key without access are not).
+async fn recheck_refused<T, F, Fut>(attempt: F) -> Result<T, ComposioError>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<T, ComposioError>>,
+{
+    match attempt().await {
+        Err(ComposioError::KeyRefused) => {
+            tracing::info!("composio: Composio Connect refused the key; checking once more");
+            tokio::time::sleep(CONNECT_RECHECK_DELAY).await;
+            attempt().await
+        }
+        other => other,
     }
 }
 
@@ -527,8 +554,13 @@ impl ComposioApi {
     }
 
     /// Checks a Composio Connect key: the MCP handshake and `tools/list`. Returns the tools a bot
-    /// gets; Composio Connect without [`MANAGE_TOOL`] isn't one kwnt can use.
+    /// gets; Composio Connect without [`MANAGE_TOOL`] isn't one kwnt can use. A refused key is
+    /// checked once more before it counts as refused ([`recheck_refused`]).
     pub async fn check_connect_key(&self, key: &str) -> Result<Vec<String>, ComposioError> {
+        recheck_refused(|| self.check_connect_key_once(key)).await
+    }
+
+    async fn check_connect_key_once(&self, key: &str) -> Result<Vec<String>, ComposioError> {
         let mut client = McpClient::connect(&self.connect_server(key), None).await.map_err(connect_error)?;
         let tools = client.list_tools().await.map_err(connect_error);
         client.shutdown().await;
@@ -539,8 +571,14 @@ impl ComposioApi {
         Ok(tools)
     }
 
-    /// One tool call on Composio Connect; the answer's text.
+    /// One tool call on Composio Connect; the answer's text. A refused key is tried once more
+    /// ([`recheck_refused`]): Composio Connect refuses a key before it runs the tool, so the
+    /// tool never runs twice. Its only tools here are [`MANAGE_TOOL`] and [`SEARCH_TOOL`].
     async fn connect_call(&self, key: &str, tool: &str, arguments: Value) -> Result<String, ComposioError> {
+        recheck_refused(|| self.connect_call_once(key, tool, arguments.clone())).await
+    }
+
+    async fn connect_call_once(&self, key: &str, tool: &str, arguments: Value) -> Result<String, ComposioError> {
         let mut client = McpClient::connect(&self.connect_server(key), None).await.map_err(connect_error)?;
         let result = client.call_tool(tool, arguments).await.map_err(connect_error);
         client.shutdown().await;
@@ -1043,5 +1081,125 @@ mod tests {
         ] {
             assert!(!has_active_account(&body, "u-1", "gmail"), "{why}");
         }
+    }
+
+    /// A fake Composio Connect, stateless like Composio's. Each attempt starts with `initialize`;
+    /// `answers[n]` is how attempt n is answered (`None`: accepted, `Some(status)`: every request
+    /// of that attempt gets it); attempts past the list are accepted. Returns its address, the
+    /// attempts seen and every tool call seen (name and arguments).
+    async fn fake_connect(answers: Vec<Option<u16>>) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<(String, Value)>>>) {
+        use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+        #[derive(Clone)]
+        struct Fake {
+            answers: Arc<Vec<Option<u16>>>,
+            attempts: Arc<AtomicUsize>,
+            calls: Arc<Mutex<Vec<(String, Value)>>>,
+        }
+        async fn answer(State(f): State<Fake>, Json(body): Json<Value>) -> axum::response::Response {
+            let method = body["method"].as_str().unwrap_or_default().to_string();
+            if method == "initialize" {
+                f.attempts.fetch_add(1, Ordering::SeqCst);
+            }
+            let attempt = f.attempts.load(Ordering::SeqCst).saturating_sub(1);
+            if let Some(Some(status)) = f.answers.get(attempt) {
+                return (StatusCode::from_u16(*status).unwrap(), Json(json!({"error": "invalid consumer api key"}))).into_response();
+            }
+            let Some(id) = body.get("id").cloned() else {
+                return StatusCode::ACCEPTED.into_response();
+            };
+            let result = match method.as_str() {
+                "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}),
+                "tools/list" => json!({"tools": [
+                    {"name": SEARCH_TOOL, "inputSchema": {"type": "object"}},
+                    {"name": MANAGE_TOOL, "inputSchema": {"type": "object"}},
+                ]}),
+                "tools/call" => {
+                    let name = body["params"]["name"].as_str().unwrap_or_default().to_string();
+                    f.calls.lock().unwrap().push((name, body["params"]["arguments"].clone()));
+                    let text = json!({"successful": true, "data": {"results": {"gmail": {"status": "active"}}}}).to_string();
+                    json!({"content": [{"type": "text", "text": text}], "isError": false})
+                }
+                _ => json!({}),
+            };
+            let event = format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], event).into_response()
+        }
+        let fake = Fake { answers: Arc::new(answers), attempts: Arc::default(), calls: Arc::default() };
+        let (attempts, calls) = (fake.attempts.clone(), fake.calls.clone());
+        let app = Router::new().route("/connect/mcp", post(answer)).with_state(fake);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, attempts, calls)
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn a_connect_key_refused_once_is_checked_again_and_accepted() {
+        for refused in [401, 403] {
+            let (url, attempts, _) = fake_connect(vec![Some(refused)]).await;
+            let tools = ComposioApi::new(&url).check_connect_key("ck_new").await;
+            assert_eq!(tools, Ok(vec![SEARCH_TOOL.to_string(), MANAGE_TOOL.to_string()]), "{refused}");
+            assert_eq!(attempts.load(Ordering::SeqCst), 2, "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connect_key_refused_twice_is_refused() {
+        let (url, attempts, _) = fake_connect(vec![Some(401), Some(401), None]).await;
+        assert_eq!(ComposioApi::new(&url).check_connect_key("ck_wrong").await, Err(ComposioError::KeyRefused));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "only one more check, never a third");
+    }
+
+    #[tokio::test]
+    async fn after_a_refusal_the_second_answer_is_the_answer() {
+        let (url, attempts, _) = fake_connect(vec![Some(401), Some(500)]).await;
+        assert_eq!(ComposioApi::new(&url).check_connect_key("ck_x").await, Err(ComposioError::Upstream(500, String::new())));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_key_is_tried_again() {
+        // Composio answering with an error: one attempt.
+        let (url, attempts, _) = fake_connect(vec![Some(500)]).await;
+        assert_eq!(ComposioApi::new(&url).check_connect_key("ck_x").await, Err(ComposioError::Upstream(500, String::new())));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        let (url, attempts, calls) = fake_connect(vec![Some(502)]).await;
+        assert!(ComposioApi::new(&url).connect_active("ck_x", &["gmail"]).await.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(calls.lock().unwrap().is_empty());
+
+        // Composio Connect out of reach (it closes every connection unanswered): one connection.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let seen = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                drop(sock);
+            }
+        });
+        assert_eq!(ComposioApi::new(&url).check_connect_key("ck_x").await, Err(ComposioError::Unreachable));
+        assert_eq!(accepted.load(Ordering::SeqCst), 1, "Unreachable is never tried again");
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_refused_once_runs_once_on_the_second_try() {
+        let (url, attempts, calls) = fake_connect(vec![Some(401)]).await;
+        let api = ComposioApi::new(&url);
+        assert_eq!(api.connect_active("ck_new", &["gmail", "slack"]).await, Ok(BTreeSet::from(["gmail".to_string()])));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "the refused try never reached the tool: {calls:?}");
+        assert_eq!(calls[0].0, MANAGE_TOOL);
+        assert_eq!(calls[0].1["toolkits"][0], json!({"name": "gmail", "action": "list"}), "the same arguments on the second try");
+
+        let (url, attempts, calls) = fake_connect(vec![Some(401), Some(401)]).await;
+        assert_eq!(ComposioApi::new(&url).connect_add_link("ck_wrong", "gmail").await, Err(ComposioError::KeyRefused));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert!(calls.lock().unwrap().is_empty());
     }
 }

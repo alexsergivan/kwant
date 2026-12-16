@@ -18,10 +18,10 @@ const m = await loadBundled(`
   export { createRoot } from 'react-dom/client';
   export * from './src/reviewItem';
   export { ReviewItemView } from './src/components/ReviewItemView';
-  export { FIXTURE_REVIEW_ITEMS, InboxError } from './src/api/inbox';
+  export { FIXTURE_REVIEW_ITEMS, FIXTURE_OLEKS_1054, OLEKS_1054_PATHS, RECHECKING_LINE, InboxError } from './src/api/inbox';
   export { MissionError } from './src/missions';
 `);
-const { React, createRoot, ReviewItemView, FIXTURE_REVIEW_ITEMS: FX, InboxError, MissionError } = m;
+const { React, createRoot, ReviewItemView, FIXTURE_REVIEW_ITEMS: FX, FIXTURE_OLEKS_1054: OLEKS, OLEKS_1054_PATHS, RECHECKING_LINE, InboxError, MissionError } = m;
 const h = React.createElement;
 const settle = async (n = 12) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -167,22 +167,105 @@ test('a held action that expired under us (409) is shown expired, not as an erro
   assert.equal(q('[data-approve]').getAttribute('aria-disabled'), null);
 });
 
-test('stale 409 on approve: onDone stale with the paths, nothing approved', async () => {
+test('stale 409 on approve: said once in the pane, Looks good goes, nothing says Failed or stuck (approve-clears-itself B)', async () => {
   const { api } = fakeApi({ verify: async () => { throw new InboxError(409, 'stale', 'stale', ['README.md']); } });
   const { q, done } = await mount(FX.oneTap, api);
   await click(q('[data-approve]'));
   assert.equal(done[0].kind, 'stale');
   assert.deepEqual(done[0].paths, ['README.md']);
-  assert.match(done[0].text, /back in Failed or stuck, and nothing was approved\./);
-  // V1-4: "changed after its check" is said once: in the stale box, not again in a notice or in the text the Inbox shows.
-  assert.doesNotMatch(done[0].text, /changed after its check/);
-  assert.match(q('[data-stale]').textContent, /README\.md changed after its check\./);
-  assert.equal(document.body.textContent.split('changed after its check').length - 1, 1);
+  assert.equal(done[0].rechecking, false);
+  // B2: the task stays in Review, so no words say it went to Failed or stuck.
+  assert.doesNotMatch(done[0].text, /Failed or stuck/);
+  assert.doesNotMatch(document.body.textContent, /Failed or stuck/);
+  assert.match(document.body.textContent, /in Review since/);
+  // B1: said once, in the pane's own box; no notice repeats it.
+  assert.match(q('[data-stale]').textContent, /Not approved yet: files changed after it was checked\./);
+  assert.match(q('[data-changed-files]').textContent, /Changed: README\.md/);
+  assert.equal(document.body.textContent.split('changed after').length - 1, 1);
   assert.equal(q('[data-notice]'), null);
+  // B4: no Looks good while the verdict is out of date, and A does nothing.
+  assert.equal(q('[data-approve]'), null);
+  await key('a');
+  assert.equal(done.length, 1, 'A sent no second approve');
   // When the Inbox hands back the item with `stale` set, it is still drawn once.
   const { q: q2 } = await mount({ ...FX.oneTap, stale: { paths: ['README.md'], at: '2026-11-10T15:00:00Z' } }, api);
-  assert.equal(document.body.textContent.split('changed after its check').length - 1, 1);
+  assert.equal(document.body.textContent.split('changed after').length - 1, 1);
   assert.ok(q2('[data-check-again]'));
+  assert.equal(q2('[data-approve]'), null);
+});
+
+test('Oleks 10:54: a stale 409 with rechecking shows one calm line, two files and "and 6 more", no Looks good', async () => {
+  const { api } = fakeApi({ verify: async () => { throw new InboxError(409, 'stale', 'stale', OLEKS_1054_PATHS, true); } });
+  const { q, qa, done } = await mount(OLEKS, api);
+  // Before: B5, one plain line for why it needs him, not "Needs you · low confidence" + "Verifier: needs you.".
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'needs_you');
+  assert.doesNotMatch(q('[data-verdict]').textContent, /Verifier: needs you|low confidence/);
+  assert.match(q('[data-verdict-line]').textContent, /^The verifier couldn’t tell if this is right, so it’s your call\.$/);
+  await click(q('[data-approve]'));
+  assert.equal(done[0].kind, 'stale');
+  assert.equal(done[0].rechecking, true);
+  const box = q('[data-verdict]');
+  assert.equal(box.getAttribute('data-verdict'), 'rechecking');
+  assert.equal(box.getAttribute('role'), 'status');
+  assert.match(box.textContent, /Checking again/);
+  assert.equal(q('[data-verdict-line]').textContent, RECHECKING_LINE);
+  // No red box, no "Couldn’t approve", no Failed or stuck, no Check again (it's already checking).
+  assert.equal(q('[data-stale]'), null);
+  assert.equal(q('[data-check-again]'), null);
+  assert.doesNotMatch(document.body.textContent, /Couldn’t approve|Failed or stuck/);
+  // B3: two work files by name, then "and 6 more" behind Show all.
+  const files = q('[data-changed-files]');
+  assert.match(files.textContent, /Changed: \.remember\/logs\/memory-2026-12-07\.log, \.remember\/tmp\/capture-alive and 6 more/);
+  assert.doesNotMatch(files.textContent, /main\.go/);
+  assert.equal(q('[data-all-files]'), null);
+  const showAll = q('[data-show-all-files]');
+  assert.equal(showAll.getAttribute('aria-expanded'), 'false');
+  await click(showAll);
+  assert.equal(q('[data-show-all-files]').getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(qa('[data-all-files] li').map((li) => li.textContent), OLEKS_1054_PATHS);
+  // Expanded, the summary only counts, so no path shows twice (Mira's design check 2).
+  assert.match(q('[data-changed-files] p').textContent, /^Changed: 8 files Show less$/);
+  for (const p of OLEKS_1054_PATHS) assert.equal(q('[data-changed-files]').textContent.split(p).length - 1, 1, p);
+  // B4: Looks good hidden, and A does nothing; Ask … to redo stays.
+  assert.equal(q('[data-approve]'), null);
+  assert.ok(q('[data-send-back]'));
+  await key('a');
+  assert.equal(done.length, 1, 'A sent no second approve');
+});
+
+test('the open pane lets go of "Checking again" when the reloaded item has neither stale nor rechecking (snapshot failed, Juno part A)', async () => {
+  const { api } = fakeApi({ verify: async () => { throw new InboxError(409, 'stale', 'stale', OLEKS_1054_PATHS, true); } });
+  const { q, root } = await mount(OLEKS, api);
+  await click(q('[data-approve]'));
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'rechecking');
+  const render = async (item) => {
+    root.render(h(ReviewItemView, { item, entry: 'inbox', onDone: () => {}, api }));
+    await settle();
+  };
+  // The parent's local copy while it checks again: still "Checking again".
+  await render({ ...OLEKS, stale: { paths: OLEKS_1054_PATHS, at: '2026-12-07T12:00:00Z', rechecking: true }, one_tap: false });
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'rechecking');
+  // The reload after the hold was released: same verdict id, no flag. The old verdict and Looks good come back.
+  await render({ ...OLEKS });
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'needs_you');
+  assert.ok(q('[data-approve]'), 'Looks good is back');
+  assert.equal(q('[data-changed-files]'), null);
+});
+
+test('the server says rechecking on the item: the calm line, no Looks good, from the first frame', async () => {
+  const { api } = fakeApi();
+  const { q } = await mount({ ...OLEKS, rechecking: true }, api);
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'rechecking');
+  assert.equal(q('[data-approve]'), null);
+  assert.equal(q('[data-changed-files]'), null, 'no paths known yet: no "Changed:" line');
+});
+
+test('the verdict line drops a leading "Verifier: <word>." and keeps what follows', () => {
+  const v = (result, line, confidence = 'medium') => m.verdictLine({ ...FX.needsYou.verdict, result, line, confidence });
+  assert.deepEqual(v('needs_you', 'Verifier: needs you.', 'low'), { text: 'The verifier couldn’t tell if this is right, so it’s your call.', ownWords: false });
+  assert.deepEqual(v('needs_you', 'Verifier: needs you.'), { text: 'The verifier couldn’t decide this alone, so it’s your call.', ownWords: false });
+  assert.deepEqual(v('fail', 'Verifier: fail.\n- F1 (high, 2): drops a row.'), { text: '- F1 (high, 2): drops a row.', ownWords: true });
+  assert.deepEqual(v('needs_you', 'The checks pass, but Lin assumed per-IP counting.'), { text: 'The checks pass, but Lin assumed per-IP counting.', ownWords: true });
 });
 
 test('D7 Being checked: the word and line, Approve stays enabled and A sends verify with no verdict id', async () => {
@@ -424,12 +507,36 @@ test('no roll back button when rollback_ok is false; Escape closes the dialog', 
   assert.equal(q2('[role="dialog"]'), null);
 });
 
-test('stale item: Check again runs the checks', async () => {
-  const { api, calls } = fakeApi();
-  const { q } = await mount(FX.stale, api);
-  assert.match(q('[data-stale]').textContent, /README\.md changed after its check/);
+test('stale item: Check again runs the checks, then says it is checking again (no notice, no Looks good)', async () => {
+  const { api, calls } = fakeApi({ runChecks: async (...a) => { calls.push(['runChecks', ...a]); return { rechecking: true }; } });
+  const { q, done } = await mount(FX.stale, api);
+  assert.match(q('[data-changed-files]').textContent, /Changed: README\.md/);
   await click(q('[data-check-again]'));
   assert.deepEqual(calls[0], ['runChecks', 't-r-stale']);
+  assert.equal(q('[data-verdict]').getAttribute('data-verdict'), 'rechecking');
+  assert.equal(q('[data-stale]'), null);
+  assert.equal(q('[data-notice]'), null);
+  assert.equal(q('[data-approve]'), null);
+  assert.deepEqual(done.at(-1), { kind: 'stale', text: 'Checking again.', task_id: 't-r-stale', paths: ['README.md'], rechecking: true });
+});
+
+test('stale item: Check again that starts no re-check (rechecking false) never says "Checking again"; the Inbox reloads', async () => {
+  const { api } = fakeApi({ runChecks: async () => ({ rechecking: false }) });
+  const { q, done } = await mount(FX.stale, api);
+  assert.match(q('[data-stale]').textContent, /^Not approved yet: files changed after it was checked\./);
+  await click(q('[data-check-again]'));
+  assert.notEqual(q('[data-verdict]')?.getAttribute('data-verdict'), 'rechecking');
+  assert.equal(q('[data-notice]'), null);
+  assert.deepEqual(done.at(-1), { kind: 'refresh', text: 'Checked.', task_id: 't-r-stale' });
+});
+
+test('a "superseded" 409 (a newer verdict exists) is not an error: nothing said, the Inbox reloads', async () => {
+  const { api } = fakeApi({ verify: async () => { throw new InboxError(409, 'a newer verdict exists', 'superseded', [], false); } });
+  const { q, done } = await mount(OLEKS, api);
+  await click(q('[data-approve]'));
+  assert.equal(done.at(-1).kind, 'refresh');
+  assert.equal(q('[data-stale]'), null);
+  assert.doesNotMatch(document.body.textContent, /Couldn’t approve|newer verdict/);
 });
 
 test('copy has no emoji and no HTML from data', async () => {

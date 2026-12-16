@@ -90,7 +90,7 @@ const tabBarEl = (host) => host.querySelector('[aria-label="Default sections"]')
 const tabBar = (host) => !!tabBarEl(host);
 const paneEl = (host) => host.querySelector('[data-main-pane]');
 const pane = (host) => !!paneEl(host);
-const boardEl = (host) => [...host.querySelectorAll('h2')].find((h) => h.textContent.trim() === 'Mission board');
+const boardEl = (host) => [...host.querySelectorAll('h1, h2')].find((h) => h.textContent.trim() === 'Mission board');
 const boardTitle = (host) => !!boardEl(host);
 const backButton = (host) => host.querySelector('button[aria-label="Back to chats"]');
 const click = async (el) => {
@@ -123,10 +123,10 @@ test('34e: on a phone, a link to Parallel Universe or the Dev desk opens that pa
   }
 });
 
-test('34e: on a phone, a link to the jar stays on the list, with the Jar tab picked', async () => {
+test('34e: on a phone, a link to the jar stays on the list, with the Pinned tab picked', async () => {
   const host = await open({ kind: 'jar' });
   assert.equal(tabBar(host), true, 'the list with its tab bar');
-  assert.equal(tabBarEl(host).querySelector('[data-tab="jar"]')?.getAttribute('aria-current'), 'page', 'the Jar tab is the picked one');
+  assert.equal(tabBarEl(host).querySelector('[data-tab="pinned"]')?.getAttribute('aria-current'), 'page', 'the Pinned tab (the jar now lives there) is the picked one');
 });
 
 test('34e: on a phone, the Inbox and a chat link still open over the list; a plain space link stays on the list', async () => {

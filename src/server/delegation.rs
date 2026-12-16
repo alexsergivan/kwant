@@ -49,6 +49,18 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
+/// `clip`, saying under a cut text how much of it is shown and where the rest is
+/// (harness-audit-1, H4): the lead reviewed a result cut at 3000 characters with only a bare "…"
+/// at the end, so a missing part read as one the teammate never wrote.
+fn clip_noted(text: &str, max: usize, rest: &str) -> String {
+    let total = text.chars().count();
+    let out = clip(text, max);
+    if total <= max {
+        return out;
+    }
+    format!("{out}\n(Cut here: the first {} of {total} characters. {rest})", max.saturating_sub(1))
+}
+
 /// The message a hand-off passes on as what was asked in a chat (20b), among `msgs` (oldest
 /// first) that pass `fits`: the person's own newest message ([`super::routes::is_persons`]), else
 /// the newest other "user" message (a customer's, a connected agent's, a bot's chat-API message).
@@ -126,6 +138,11 @@ async fn post_to_origin(
     text: String,
     meta: Value,
 ) -> Option<String> {
+    // Archived since: the result stays in the hand-off's own thread. A failed read posts anyway:
+    // the insert itself refuses an archived channel
+    if super::channel_archive::read_archived(state, d.origin_channel_id.as_deref()).await == Some(true) {
+        return None;
+    }
     let msg = NewMessage {
         channel_id: d.origin_channel_id.clone(),
         direct_kwant_id: d.origin_kwant_id.clone(),
@@ -404,6 +421,9 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
             return Err((StatusCode::CONFLICT, why));
         }
     }
+    if super::channel_archive::is_archived(state, o.channel_id.as_deref()).await {
+        return Err((StatusCode::CONFLICT, crate::db::channel_archive::CHANNEL_ARCHIVED.into()));
+    }
     // A repeat of the same request (a retried tool call, a reply naming the bot twice) starts nothing
     let since = Utc::now() - chrono::Duration::seconds(DEDUPE_SECS);
     if let Ok(Some(same)) = state
@@ -428,6 +448,7 @@ pub(super) async fn create(state: &AppState, req: StartRequest) -> Result<Create
     }
     let minutes = follow_up_minutes(state).await;
     let title = req.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(task);
+    let title = crate::router::runs_on::without_brackets(title).trim_start_matches([':', ' ']);
     let (thread, d) = state
         .db
         .create_delegation(&NewDelegation {
@@ -569,6 +590,13 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
             let (Ok(Some(lead)), Ok(Some(specialist))) =
                 (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
             else {
+                // A bot it needed was removed (a hire's Undo can remove a made team's lead): it can
+                // never start, so it ends, saying why, and so does a chain behind it
+                let name = name_of(state, &d.specialist_kwant_id).await;
+                let why = "not started: a bot it needed no longer exists";
+                if let Some(id) = end_parked(state, &d, "failed", why, &name, held.then_some(&mut ending)).await {
+                    work.push(id);
+                }
                 continue;
             };
             match (p.status.as_str(), &asked) {
@@ -624,32 +652,51 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> usi
                         format!("not started: it waited for {who}'s result, and {who}'s task was {status}")
                     };
                     let ended = if stopped { "cancelled" } else { "failed" };
-                    if held {
-                        ending.add(&d.id);
+                    if let Some(id) = end_parked(state, &d, ended, &why, &specialist.name, held.then_some(&mut ending)).await {
+                        work.push(id);
                     }
-                    if !state.db.finish_delegation(&d.id, ended, Some(&why), None).await.unwrap_or(false) {
-                        continue;
-                    }
-                    let Ok(Some(done)) = state.db.get_delegation(&d.id).await else { continue };
-                    if let Some(mid) = post_to_origin(
-                        state,
-                        &done,
-                        "system",
-                        "kwnt",
-                        format!("{} didn't start “{}”: {}.", specialist.name, done.title, why.trim_start_matches("not started: ")),
-                        meta("delegation_result", &done, &specialist.name),
-                    )
-                    .await
-                    {
-                        let _ = state.db.set_delegation_result_message(&done.id, &mid).await;
-                    }
-                    emit_delegation(state, &done);
-                    work.push(done.id);
                 }
             }
         }
     }
     started
+}
+
+/// Ends parked task `d` as `ended` with `why` (which starts "not started: ") and says so in the
+/// chat it came from, as from `name`. Returns its id once ended, for [`release_dependents`] to end
+/// the tasks parked behind it; `None` when it had already ended. `ending` holds it as releasing
+/// (see [`Releasing`]) when the caller's report of the batch follows.
+async fn end_parked(
+    state: &AppState,
+    d: &Delegation,
+    ended: &str,
+    why: &str,
+    name: &str,
+    ending: Option<&mut Releasing>,
+) -> Option<String> {
+    if let Some(ending) = ending {
+        ending.add(&d.id);
+    }
+    if !state.db.finish_delegation(&d.id, ended, Some(why), None).await.unwrap_or(false) {
+        return None;
+    }
+    let done = state.db.get_delegation(&d.id).await.ok().flatten()?;
+    // The chat may be a removed lead's direct chat: the message is saved there all the same
+    // (messages have no foreign key to bots) and nobody sees it, but the task has ended
+    if let Some(mid) = post_to_origin(
+        state,
+        &done,
+        "system",
+        "kwnt",
+        format!("{name} didn't start “{}”: {}.", done.title, why.trim_start_matches("not started: ")),
+        meta("delegation_result", &done, name),
+    )
+    .await
+    {
+        let _ = state.db.set_delegation_result_message(&done.id, &mid).await;
+    }
+    emit_delegation(state, &done);
+    Some(done.id)
 }
 
 /// Whether `d` is parked behind another delegation and hasn't started.
@@ -797,6 +844,7 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         opts.on_started = on_started.take();
         opts.retried = retried;
         opts.delegation_id = Some(d.id.clone());
+        opts.brief = Some(super::routes::repeat_key(&d.task, &specialist.name));
         opts.source = Some(super::bot_status::TurnSource::bot(&lead.name));
         opts.busy_slot = Some(slot.clone());
         // #1480: an engine result flagged as an error (a provider's 400) ends the hand-off failed,
@@ -1223,7 +1271,11 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Err(_) => return,
         };
         let mark = thread_mark(&state, &d.thread_id).await;
-        let outcome = try_kwant_turn(&scope, &specialist, prompt, TurnOpts::default()).await;
+        let mut opts = TurnOpts::default();
+        // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
+        // turn, so it's posted as "Couldn't finish … after your reply", never as the result
+        opts.error_result_fails = true;
+        let outcome = try_kwant_turn(&scope, &specialist, prompt, opts).await;
         let outcome = continue_once_if_capped(&scope, &specialist, outcome, None).await;
         let stopped = job.token.is_cancelled();
         // Busy until the result is posted and the lead's own job took over, as in `run`
@@ -1237,7 +1289,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             Ok(reply) => reply,
             // A failed turn already said why in the thread; a stopped one was the person's choice
             Err(e) if stopped => return tracing::info!(delegation = %d.id, error = %e, "late answer's turn stopped"),
-            Err(e) => format!("Couldn't finish “{}” after your answer: {}", d.title, clip(&e, 500)),
+            Err(e) => format!("Couldn't finish “{}” after your reply: {}", d.title, clip(&e, 500)),
         };
         let text = result_text(&reply);
         let mut m = meta("delegation_result", &d, &specialist.name);
@@ -1255,7 +1307,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         }
         if d.continue_lead {
             let opening = format!(
-                "{} got the person's answer to its question and continued the task you delegated (“{}”).",
+                "{} got the person's reply and continued the task you delegated (“{}”).",
                 specialist.name, d.title
             );
             continue_lead(&state, &d, std::slice::from_ref(&d), Some(opening), Some(&reporting.token)).await;
@@ -1411,6 +1463,10 @@ async fn continue_lead(
     opening: Option<String>,
     stop: Option<&CancellationToken>,
 ) {
+    if super::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await {
+        stop_reviews(state, batch).await;
+        return tracing::info!(delegation = %d.id, "the chat is archived: the lead isn't resumed");
+    }
     let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else {
         return;
     };
@@ -1440,7 +1496,7 @@ async fn continue_lead(
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
-            "completed" => clip(&result_of(state, b).await, budget),
+            "completed" => clip_noted(&result_of(state, b).await, budget, "The whole result is in the delegation's thread."),
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
         };
         results.push_str(&format!("### {who}: “{}”\n{}\n", b.title, crate::drivers::peer_message(&who, &body)));
@@ -1504,6 +1560,7 @@ async fn continue_lead(
     let beside_running = lead_turn_runs(state, batch.iter().chain([d]));
     let mut opts = TurnOpts::default();
     opts.beside_running = beside_running;
+    opts.lead_resume = true;
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let before = super::keep_going::snapshot(state, &context, &lead).await;
     let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
@@ -1528,6 +1585,8 @@ async fn continue_lead(
         // Nothing handed on, asked or marked done: the lead goes on (after the review above, so
         // a review line isn't where the chat stops)
         super::keep_going::after_lead_turn(&scope, &lead, before, reply).await;
+        // #1784: a step the results or this turn ended lets the next one start
+        super::stage_engine::start_next(&scope, &lead).await;
     }
 }
 
@@ -1588,8 +1647,8 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
         let who = name_of(state, &b.specialist_kwant_id).await;
         // Logs the ask, so it counts towards the limit even if the turn below fails
         let Some(note) = super::missions::listener::lead_review_note(state, b, &who).await else { continue };
-        let result = clip(&result_of(state, b).await, 3000);
-        let brief = clip(&b.task, 1500);
+        let result = clip_noted(&result_of(state, b).await, 3000, "The whole result is in the delegation's thread.");
+        let brief = clip_noted(&b.task, 1500, "The whole brief is in the delegation's thread.");
         cards.push_str(&format!(
             "The brief you gave {who} (“{}”):\n\n{brief}\n\n{who}'s result:\n\n{}\n\n{note}\n\n",
             b.title,
@@ -1826,9 +1885,20 @@ pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: boo
 /// Runs an open delegation's task again in its thread. `after_restart`: kwnt restarted during
 /// the earlier run (see [`RESTARTED_NOTE`]); a usage-limit retry ran nothing before it parked.
 async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: bool) -> bool {
+    // A failed read cancels nothing: the hand-off stays open for the next restart
+    match super::channel_archive::read_archived(state, d.origin_channel_id.as_deref()).await {
+        Some(false) => {}
+        Some(true) => {
+            Box::pin(cancel(state, &d.id)).await;
+            return false;
+        }
+        None => return false,
+    }
     let (Ok(Some(lead)), Ok(Some(specialist))) =
         (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await)
     else {
+        // Its report follows, so it holds the hand-off while its parked tasks move on (see [`Releasing`])
+        let releasing = Releasing::hold(&d.id);
         if state.db.finish_delegation(&d.id, "failed", Some("the bot no longer exists"), None).await.unwrap_or(false) {
             if let Ok(Some(done)) = state.db.get_delegation(&d.id).await {
                 let specialist = name_of(state, &done.specialist_kwant_id).await;
@@ -1842,6 +1912,8 @@ async fn restart(state: &AppState, d: Delegation, retried: bool, after_restart: 
                 )
                 .await;
                 emit_delegation(state, &done);
+                release_dependents(state, &done.id).await;
+                drop(releasing);
                 spawn_report_to_lead(state, done);
             }
         }
@@ -1930,7 +2002,12 @@ pub async fn list_turns(State(state): State<AppState>, super::spaces::Scope(spac
     for t in state.turns.active_turns() {
         let of = state.db.space_of_kwant(&t.kwant_id).await.ok().flatten().unwrap_or_else(crate::db::spaces::SpaceId::default_space);
         if of == space {
-            turns.push(super::activity::turn_view(&t));
+            let mut view = super::activity::turn_view(&t);
+            // The newest `turn_usage`, so a page that loads mid-turn shows the live numbers too
+            if let (Some(live), Some(obj)) = (state.turns.live_of(&t.turn_id), view.as_object_mut()) {
+                obj.insert("live".into(), serde_json::to_value(live).unwrap_or(Value::Null));
+            }
+            turns.push(view);
         }
     }
     Json(json!({ "turns": turns, "max_turns_per_agent": per_agent, "max_turns_global": global })).into_response()
@@ -1951,6 +2028,8 @@ pub(super) async fn thread_view(state: &AppState, t: &Thread) -> Value {
     v
 }
 
+/// `GET /api/kwants/:id/threads[?include_archived=1]`: the bot's conversations (at most 200), each with
+/// what is running in it. 404 for an unknown bot.
 pub async fn list_threads(State(state): State<AppState>, Path(kwant_id): Path<String>, Query(q): Query<ThreadsQuery>) -> Response {
     match state.db.get_kwant(&kwant_id).await {
         Ok(Some(_)) => {}
@@ -1968,11 +2047,93 @@ pub async fn list_threads(State(state): State<AppState>, Path(kwant_id): Path<St
     Json(out).into_response()
 }
 
+/// The title a conversation the person starts with "New" gets until its first message names it
+/// ([`title_from_first_message`], thread-names-itself, 0.11.1).
+pub const DEFAULT_THREAD_TITLE: &str = "New conversation";
+/// The longest title [`title_from_first_message`] makes, "…" included.
+pub const FIRST_MESSAGE_TITLE_CHARS: usize = 60;
+
+/// A conversation's title from the person's first message, with no model call: the first line
+/// with words left once leading @mentions and markdown marks (`#`, `>`, a list bullet or number)
+/// are dropped, whitespace collapsed, at most [`FIRST_MESSAGE_TITLE_CHARS`] characters (not
+/// bytes), cut between words when it can be, with "…" when anything was cut. `None` when no line
+/// has words (only files, a mention or blanks): the title stays the default and the next message
+/// tries again.
+pub(crate) fn title_from_first_message(text: &str) -> Option<String> {
+    let line = text.lines().map(strip_line_marks).find(|l| !l.is_empty())?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let whole = words.join(" ");
+    if whole.chars().count() <= FIRST_MESSAGE_TITLE_CHARS {
+        return Some(whole);
+    }
+    let room = FIRST_MESSAGE_TITLE_CHARS - 1;
+    let mut cut = String::new();
+    for w in &words {
+        let len = cut.chars().count() + usize::from(!cut.is_empty()) + w.chars().count();
+        if len > room {
+            break;
+        }
+        if !cut.is_empty() {
+            cut.push(' ');
+        }
+        cut.push_str(w);
+    }
+    if cut.is_empty() {
+        // One word longer than the room (a link, a long name): cut inside it
+        cut = whole.chars().take(room).collect();
+    }
+    let tidy = cut.trim_end_matches([',', ';', ':', '-', '–', '—', '(']).trim_end();
+    if !tidy.is_empty() {
+        cut = tidy.to_string();
+    }
+    cut.push('…');
+    Some(cut)
+}
+
+/// One line without what only marks it up: a code fence, then any mix of leading @mentions,
+/// `#`/`>` runs and list bullets (`-`, `*`, `+`, `1.`, `1)`).
+fn strip_line_marks(line: &str) -> &str {
+    let mut rest = line.trim();
+    if rest.starts_with("```") || rest.starts_with("~~~") {
+        return "";
+    }
+    loop {
+        let before = rest;
+        if let Some(after) = rest.strip_prefix('@') {
+            // A mention: drop the handle (to the next space)
+            rest = after.split_once(char::is_whitespace).map_or("", |(_, r)| r);
+        } else if rest.starts_with(['#', '>']) {
+            rest = rest.trim_start_matches(['#', '>']);
+        } else if let Some(after) = rest.strip_prefix(['-', '*', '+', '•']) {
+            // A bullet only when a space or nothing follows ("-5 degrees" and "**bold**" stay)
+            if after.is_empty() || after.starts_with(char::is_whitespace) {
+                rest = after;
+            }
+        } else {
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            if digits > 0 && digits <= 3 {
+                let after = &rest[digits..];
+                if let Some(r) = after.strip_prefix(['.', ')']) {
+                    if r.is_empty() || r.starts_with(char::is_whitespace) {
+                        rest = r;
+                    }
+                }
+            }
+        }
+        rest = rest.trim_start();
+        if rest == before {
+            return rest;
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 pub struct NewThreadPayload {
     pub title: Option<String>,
 }
 
+/// `POST /api/kwants/:id/threads {title?}`: a new conversation with the bot. Without a title it is
+/// [`DEFAULT_THREAD_TITLE`] until its first message names it. 201 with the thread, and a thread event.
 pub async fn create_thread(
     State(state): State<AppState>,
     Path(kwant_id): Path<String>,
@@ -1983,7 +2144,7 @@ pub async fn create_thread(
         Ok(None) => return error(StatusCode::NOT_FOUND, "bot not found"),
         Err(_) => return internal(),
     }
-    let title = body.and_then(|b| b.0.title).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "New conversation".into());
+    let title = body.and_then(|b| b.0.title).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| DEFAULT_THREAD_TITLE.into());
     match state.db.create_thread(&kwant_id, &title, "chat", None, "user").await {
         Ok(t) => {
             emit_thread(&state, &t);
@@ -1993,6 +2154,7 @@ pub async fn create_thread(
     }
 }
 
+/// `GET /api/threads/:id`: one conversation, as in [`list_threads`]; 404 when it is gone.
 pub async fn get_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(t)) => Json(thread_view(&state, &t).await).into_response(),
@@ -2007,6 +2169,8 @@ pub struct PatchThreadPayload {
     pub archived: Option<bool>,
 }
 
+/// `PATCH /api/threads/:id {title?, archived?}`: renames or (un)archives a conversation. An empty title
+/// is a 400. Sends a thread event.
 pub async fn patch_thread(State(state): State<AppState>, Path(id): Path<String>, Json(p): Json<PatchThreadPayload>) -> Response {
     if p.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return error(StatusCode::BAD_REQUEST, "title can't be empty");
@@ -2040,6 +2204,8 @@ pub async fn thread_messages(
     }
 }
 
+/// `POST /api/threads/:id/cancel`: stops what runs in the conversation: its turns, listed turns nothing
+/// runs any more, and its hand-off. `{status: "cancelled", cancelled}` with how many turns ended.
 pub async fn cancel_thread(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_thread(&id).await {
         Ok(Some(_)) => {}
@@ -2065,6 +2231,9 @@ pub struct DelegatePayload {
     pub continue_lead: Option<bool>,
 }
 
+/// `POST /api/delegations {lead_kwant_id, specialist_kwant_id, task, …}`: the lead hands a task to
+/// another bot ([`start`]). 202 with the delegation, which runs on its own; the lead gets a results turn
+/// unless `continue_lead` is false. 404 when either bot is unknown.
 pub async fn create_delegation(State(state): State<AppState>, Json(p): Json<DelegatePayload>) -> Response {
     let (lead, specialist) = match (state.db.get_kwant(&p.lead_kwant_id).await, state.db.get_kwant(&p.specialist_kwant_id).await) {
         (Ok(Some(l)), Ok(Some(s))) => (l, s),
@@ -2100,6 +2269,7 @@ pub struct DelegationsQuery {
     pub status: Option<String>,
 }
 
+/// `GET /api/delegations[?lead_kwant_id=&status=]`: the latest 50 hand-offs, newest first.
 pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<DelegationsQuery>) -> Response {
     match state.db.list_delegations(q.lead_kwant_id.as_deref(), q.status.as_deref(), 50).await {
         Ok(d) => Json(d).into_response(),
@@ -2107,6 +2277,7 @@ pub async fn list_delegations(State(state): State<AppState>, Query(q): Query<Del
     }
 }
 
+/// `GET /api/delegations/:id`: one hand-off and its status; 404 when it is unknown.
 pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(d)) => Json(d).into_response(),
@@ -2115,6 +2286,8 @@ pub async fn get_delegation(State(state): State<AppState>, Path(id): Path<String
     }
 }
 
+/// `POST /api/delegations/:id/cancel`: stops a hand-off and the specialist's turn ([`cancel`]); the
+/// delegation as it is afterwards.
 pub async fn cancel_delegation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_delegation(&id).await {
         Ok(Some(_)) => {}
@@ -2488,5 +2661,103 @@ mod post_retry_tests {
         assert_eq!(saved.map(|m| m.id), Some(id.clone()));
         assert_eq!(tries.load(Ordering::SeqCst), 2);
         assert_eq!(cards(&db).await, 1);
+    }
+}
+
+#[cfg(test)]
+mod first_message_title_tests {
+    use super::{title_from_first_message as title, FIRST_MESSAGE_TITLE_CHARS as MAX};
+
+    #[test]
+    fn a_short_sentence_is_the_title_as_written() {
+        assert_eq!(title("Plan the spring sale for tents and stoves").as_deref(), Some("Plan the spring sale for tents and stoves"));
+        assert_eq!(title("  what's   on\tmy calendar today?  ").as_deref(), Some("what's on my calendar today?"));
+    }
+
+    #[test]
+    fn a_long_sentence_is_cut_between_words_with_an_ellipsis() {
+        let t = title("Compare the three caterers we shortlisted for the March offsite and tell me which one fits the budget").unwrap();
+        assert_eq!(t, "Compare the three caterers we shortlisted for the March…");
+        assert!(t.chars().count() <= MAX, "{t}");
+        // Exactly the limit is kept whole; one more character is cut
+        let sixty = "a".repeat(55) + " bcde";
+        assert_eq!(title(&sixty).as_deref(), Some(sixty.as_str()));
+        assert_eq!(title(&format!("{sixty}f")).unwrap(), "a".repeat(55) + "…");
+        // A cut doesn't end on a comma before the ellipsis
+        let t = title("Write the newsletter intro, then the three product blurbs, then the subject line").unwrap();
+        assert_eq!(t, "Write the newsletter intro, then the three product blurbs…");
+    }
+
+    #[test]
+    fn one_word_longer_than_the_limit_is_cut_inside_it() {
+        let url = format!("https://example.com/{}", "x".repeat(80));
+        let t = title(&url).unwrap();
+        assert_eq!(t.chars().count(), MAX);
+        assert!(t.starts_with("https://example.com/xx") && t.ends_with('…'), "{t}");
+    }
+
+    #[test]
+    fn only_the_first_line_with_words_counts() {
+        assert_eq!(title("Fix the checkout bug\nIt happens on Safari only.\nSee the screenshot").as_deref(), Some("Fix the checkout bug"));
+        assert_eq!(title("\n\n   \nSecond line wins\nthird").as_deref(), Some("Second line wins"));
+        assert_eq!(title("@ShopHelper\nCheck the stock levels").as_deref(), Some("Check the stock levels"));
+        assert_eq!(title("```\nlet x = 1;\n```").as_deref(), Some("let x = 1;"));
+    }
+
+    #[test]
+    fn leading_mentions_and_markdown_marks_are_dropped() {
+        assert_eq!(title("@ShopHelper find me three suppliers").as_deref(), Some("find me three suppliers"));
+        assert_eq!(title("@Ada @Lin review this").as_deref(), Some("review this"));
+        assert_eq!(title("# Launch plan").as_deref(), Some("Launch plan"));
+        assert_eq!(title("### > quoted heading").as_deref(), Some("quoted heading"));
+        assert_eq!(title("> @Bot - 1. first step").as_deref(), Some("first step"));
+        assert_eq!(title("- buy stoves").as_deref(), Some("buy stoves"));
+        assert_eq!(title("* buy tents").as_deref(), Some("buy tents"));
+        assert_eq!(title("2) call the venue").as_deref(), Some("call the venue"));
+        // Not marks: a number, a minus, bold, a mention mid-sentence
+        assert_eq!(title("2024 sales plan").as_deref(), Some("2024 sales plan"));
+        assert_eq!(title("3.5% off for members").as_deref(), Some("3.5% off for members"));
+        assert_eq!(title("-5 degrees tonight?").as_deref(), Some("-5 degrees tonight?"));
+        assert_eq!(title("**Urgent** refund for order 1182").as_deref(), Some("**Urgent** refund for order 1182"));
+        assert_eq!(title("Ask @Ada about it").as_deref(), Some("Ask @Ada about it"));
+    }
+
+    #[test]
+    fn cyrillic_and_emoji_count_characters_not_bytes() {
+        let ru = "Составь план весенней распродажи палаток и походных плиток для нашего магазина 🏕️🔥";
+        let t = title(ru).unwrap();
+        assert!(t.chars().count() <= MAX, "{t}");
+        assert_eq!(t, "Составь план весенней распродажи палаток и походных плиток…");
+        assert!(t.len() > MAX, "the limit is characters: {} bytes", t.len());
+        let emoji = "🎉".repeat(70);
+        let t = title(&emoji).unwrap();
+        assert_eq!(t.chars().count(), MAX);
+        assert_eq!(t, "🎉".repeat(MAX - 1) + "…");
+        assert_eq!(title("Привет 👋").as_deref(), Some("Привет 👋"));
+    }
+
+    #[test]
+    fn nothing_left_is_none() {
+        for blank in ["", "   ", "\n\t\n", "@ShopHelper", "  @Ada  @Lin ", "#", "> ", "- ", "1.", "```", "@Bot\n\n#\n"] {
+            assert_eq!(title(blank), None, "{blank:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod clip_noted_tests {
+    use super::*;
+
+    /// harness-audit-1: a result cut for the lead's review says how much is shown and where the rest is.
+    #[test]
+    fn a_cut_text_says_how_much_is_shown_and_where_the_rest_is() {
+        let long = "é".repeat(3005);
+        let cut = clip_noted(&long, 3000, "The whole result is in the delegation's thread.");
+        assert!(cut.starts_with(&format!("{}…\n", "é".repeat(2999))), "{}", &cut[..20]);
+        assert!(cut.ends_with("\n(Cut here: the first 2999 of 3005 characters. The whole result is in the delegation's thread.)"), "{cut}");
+        // A text that fits is passed on as it is, with no note
+        let short = "a whole result";
+        assert_eq!(clip_noted(short, 3000, "x"), short);
+        assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
     }
 }

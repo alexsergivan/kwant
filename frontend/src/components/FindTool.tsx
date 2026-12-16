@@ -2,7 +2,7 @@
 // that finds an app wherever it comes from, from the first letter. Typed, it shows ONE list with one row per app
 // (appSearch.mergeRows): each row says where it comes from and how you sign in, its button starts the right flow,
 // and the other ways to add the same app open under it. An empty field keeps Connected and Popular.
-// Used in Add a tool (browseWhenEmpty) and on Apps & accounts. ARIA 1.2 combobox: focus stays in the field, ↑/↓ move
+// Used in Add a tool (browseWhenEmpty) and on Plugins & MCPs. ARIA 1.2 combobox: focus stays in the field, ↑/↓ move
 // one highlight across every option (other ways included when open), Enter runs the highlighted option's button.
 //
 // Text from Composio and the directory is shown as plain text, never as HTML.
@@ -97,7 +97,8 @@ export interface FindToolProps {
   onAddPreset: (preset: McpPreset) => void;
   onAddDirectory?: (entry: DirectoryEntry) => void;
   onAddByAddress?: () => void;
-  onChooseBots: (target: ChooseBotsTarget) => void;
+  /** `reload` loads Find a tool's own list again, so "… can use it" updates after the bots change. */
+  onChooseBots: (target: ChooseBotsTarget, reload: () => Promise<void>) => void;
   /** Composio is added but can't start a sign-in here (an old link setup): the page's own way. */
   onComposioElsewhere?: (slug: string, name: string) => void;
   /** Esc on an empty field (Add a tool closes). */
@@ -107,7 +108,7 @@ export interface FindToolProps {
   api?: FindToolApi;
   /** Tests and shots: start with this text. */
   initialQuery?: string;
-  /** The field's name for screen readers (Apps & accounts: "Find any app"). */
+  /** The field's name for screen readers (Plugins & MCPs: "Search any app"). */
   label?: string;
   placeholder?: string;
   /** The browse grid. */
@@ -695,7 +696,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
   const runComposio = (app: ComposioRowApp) => {
     const st = appState[app.slug];
     if (keyOpen && keyOpen.slug === app.slug) return keyRef.current?.focus();
-    if (app.connected) return p.onChooseBots({ kind: 'composio', slug: app.slug, name: app.name });
+    if (app.connected) return p.onChooseBots({ kind: 'composio', slug: app.slug, name: app.name }, reloadOwn);
     if (st?.s === 'waiting') {
       if (st.url) window.open(st.url, '_blank', 'noopener,noreferrer');
       return;
@@ -706,7 +707,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
   /** One way to add an app: the flow its button starts (design §3 "Buttons"). */
   const runSource = (s: Source) => {
     if (s.kind === 'builtin') {
-      if (s.added) return p.onChooseBots({ kind: 'server', connectionId: s.added.id, name: s.preset.label });
+      if (s.added) return p.onChooseBots({ kind: 'server', connectionId: s.added.id, name: s.preset.label }, reloadOwn);
       return p.onAddPreset(s.preset);
     }
     if (s.kind === 'directory') {
@@ -722,7 +723,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     if (o.t === 'row') {
       const r = o.row;
       if (r.kind === 'builtin') {
-        if (r.added) return p.onChooseBots({ kind: 'server', connectionId: r.added.id, name: r.preset.label });
+        if (r.added) return p.onChooseBots({ kind: 'server', connectionId: r.added.id, name: r.preset.label }, reloadOwn);
         return p.onAddPreset(r.preset);
       }
       return runComposio(r.app);

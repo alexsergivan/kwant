@@ -7,12 +7,12 @@
 
 use super::spaces::Scope;
 use super::AppState;
-use crate::db::away::{AwayRow, LAST_SEEN_KEY};
+use crate::db::away::{AwayRow, LaterFinish, LAST_SEEN_KEY};
 use crate::db::spaces::SpaceId;
 use crate::profiles::classify::{mask_credentials, redact_detail};
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -264,12 +264,20 @@ pub(super) fn item(row: AwayRow) -> Value {
         // routine-run-again-id: a routine run's routine (Run again posts to it), else null
         "routine_id": row.routine_id,
     });
+    if let Some(cause) = row.cause.as_deref() {
+        // browser-outage-cause: why the run stopped, from an error kwnt saw (`browser_down`)
+        v["cause"] = json!(cause);
+    }
     if row.kind == "approval" {
         // The live `approval_required` event's fields, so an approval opened from here renders
         // like one that arrived over SSE; secret values are masked, as everywhere in the feed.
         v["tool_name"] = json!(row.title);
         let details: Value = row.body.as_deref().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
         v["details"] = masked_details(details);
+        // lighter-approvals: a card the bot stopped waiting for stays answerable until then
+        if row.status == "waiting" {
+            v["expires_at"] = json!(crate::db::approval_modes::waiting_expires_at(row.at));
+        }
     }
     if row.kind == "question" {
         // inbox-question-job-and-time (m8): the hand-off it was asked in and its lead, null for a
@@ -305,10 +313,17 @@ pub(super) async fn last_seen(state: &AppState, space: &SpaceId) -> Result<Optio
 /// The space's unread badge: what waits on the user plus what finished or failed since they
 /// last looked, as `unseen.total` of `GET /api/away?space=` counts it.
 pub async fn unread_total(state: &AppState, space: &SpaceId) -> Result<i64, crate::db::DbError> {
+    let watch = crate::server::missions::watch::waiting_items(state, space).await.len();
+    let approvals = waiting_approvals(state, space).await?.len();
+    unread_total_with(state, space, approvals, watch).await
+}
+
+/// [`unread_total`] with how many approvals and watch items wait in the space already read (the
+/// space view shares them with its `needs_you` count).
+pub(super) async fn unread_total_with(state: &AppState, space: &SpaceId, approvals: usize, watch: usize) -> Result<i64, crate::db::DbError> {
     let now = Utc::now();
     let since = last_seen(state, space).await?.unwrap_or(now - Duration::days(DEFAULT_LOOKBACK_DAYS));
-    let watch = crate::server::missions::watch::waiting_items(state, space).await.len() as i64;
-    let waiting = state.db.away_count_open_questions(space).await? + waiting_approvals(state, space).await?.len() as i64 + watch;
+    let waiting = state.db.away_count_open_questions(space).await? + approvals as i64 + watch as i64;
     let (finished, failed) = state.db.away_counts(space, since, now - Duration::minutes(STUCK_AFTER_MINUTES)).await?;
     // pa4c: posted pocket results count as finished work
     let pockets = super::inbox_pockets::unread(state, space, since).await?;
@@ -532,6 +547,11 @@ pub(super) async fn annotate(state: &AppState, items: &mut [Value]) {
         add_hand_off_task(&state.db, v).await;
         v["action"] = json!(action_of(v));
         v["dismissable"] = json!(dismissable(v));
+        if v["cause"].as_str() == Some(crate::sandbox::service::BROWSER_DOWN_CAUSE) {
+            // browser-outage-cause: since when the browser hasn't answered, null once it answers
+            // again (the client hides the item while it is set and shows Run again after)
+            v["browser_down_since"] = json!(state.browser_service.down_since().map(rfc3339));
+        }
         let Some(thread_id) = v["link"]["thread_id"].as_str().map(str::to_string) else { continue };
         if !owners.contains_key(&thread_id) {
             let owner = state.db.get_thread(&thread_id).await.ok().flatten().map(|t| t.kwant_id);
@@ -581,7 +601,10 @@ pub struct AwayQuery {
 
 /// `GET /api/away?since=<RFC 3339>`: `since` defaults to the last-seen marker, else 7 days ago.
 /// Waiting items and stuck delegations are listed whatever `since` is: they still need you.
-pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Query<AwayQuery>) -> Response {
+/// A failed hand-off dealt with later (the Inbox's "worked later" rule) is listed under
+/// `finished` with `worked_later`, never under `failed`.
+/// kwant Life is the person's alone: a bot's token gets this list without Life's row.
+pub async fn get(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Query(q): Query<AwayQuery>) -> Response {
     let now = Utc::now();
     let Ok(seen) = last_seen(&state, &space).await else {
         return internal();
@@ -600,19 +623,53 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         let (waiting, waiting_count) = waiting(&state, &space).await?;
         let finished = state.db.away_finished(&space, since, MAX_ITEMS).await?;
         let failed = state.db.away_failed(&space, since, stuck_before, MAX_ITEMS).await?;
+        let (failed, worked) = split_worked_later(&state, failed).await?;
         // The badge counts from the marker, whatever this page asked for
         let (unseen_finished, unseen_failed) = state.db.away_counts(&space, default_since, stuck_before).await?;
+        // needs-you-followups: a failure worked later counts as finished there too (among the
+        // listed ones, at most MAX_ITEMS); the total doesn't change
+        let moved = match since == default_since {
+            true => worked.len(),
+            false => split_worked_later(&state, state.db.away_failed(&space, default_since, stuck_before, MAX_ITEMS).await?).await?.1.len(),
+        } as i64;
+        let moved = moved.min(unseen_failed);
         let unseen_pockets = super::inbox_pockets::unread(&state, &space, default_since).await?;
-        Ok::<_, crate::db::DbError>((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed, unseen_pockets))
+        Ok::<_, crate::db::DbError>((waiting, finished, failed, worked, waiting_count, unseen_finished + moved, unseen_failed - moved, unseen_pockets))
     }
     .await;
-    let Ok((waiting, finished, failed, waiting_count, unseen_finished, unseen_failed, unseen_pockets)) = result else {
+    let Ok((waiting, finished, failed, worked, waiting_count, unseen_finished, unseen_failed, unseen_pockets)) = result else {
         return internal();
     };
-    let mut finished: Vec<Value> = finished.into_iter().map(item).collect();
+    let mut finished: Vec<(AwayRow, Option<LaterFinish>)> = finished.into_iter().map(|r| (r, None)).chain(worked.into_iter().map(|(r, w)| (r, Some(w)))).collect();
+    // finished-sorts-by-fix: a failure worked later sorts by when the fix finished, not the old
+    // failure; every other row by its own time
+    let key = |x: &(AwayRow, Option<LaterFinish>)| x.1.as_ref().map_or(x.0.at, |w| w.at);
+    finished.sort_by(|a, b| key(b).cmp(&key(a)).then_with(|| b.0.id.cmp(&a.0.id)));
+    finished.truncate(MAX_ITEMS as usize);
+    let mut finished: Vec<Value> = finished
+        .into_iter()
+        .map(|(row, w)| {
+            let mut v = item(row);
+            if let Some(w) = &w {
+                v["worked_later"] = super::inbox::worked_later_json(w);
+            }
+            v
+        })
+        .collect();
     let mut failed: Vec<Value> = failed.into_iter().map(item).collect();
     annotate(&state, &mut finished).await;
     annotate(&state, &mut failed).await;
+    for v in finished.iter_mut().filter(|v| v.get("worked_later").is_some()) {
+        // Done, so no Retry, as in the Inbox's Finished; Dismiss stays
+        v["action"] = Value::Null;
+    }
+    // One row for all of Today's waiting cards; Today lists them, so it isn't counted as unseen
+    if super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok() {
+        match life_ready(&state, &space, now).await {
+            Ok(row) => finished.splice(0..0, row).for_each(drop),
+            Err(_) => return internal(),
+        }
+    }
     Json(json!({
         "since": rfc3339(since),
         "last_seen": seen.map(rfc3339),
@@ -631,6 +688,43 @@ pub async fn get(State(state): State<AppState>, Scope(space): Scope, Query(q): Q
         },
     }))
     .into_response()
+}
+
+/// kwant Life: "3 things are ready in Today", with a link there (spec §5.4). It never names them.
+async fn life_ready(state: &AppState, space: &SpaceId, now: DateTime<Utc>) -> Result<Option<Value>, crate::db::DbError> {
+    let n = super::life::today_routes::ready_count(state, space, now).await?;
+    let title = match n {
+        0 => return Ok(None),
+        1 => "1 thing is ready in Today".to_string(),
+        n => format!("{n} things are ready in Today"),
+    };
+    Ok(Some(json!({
+        "kind": "life_ready",
+        "id": "life_ready",
+        "kwant_id": "",
+        "kwant_name": "Today",
+        "title": title,
+        "summary": "",
+        "status": "ready",
+        "timestamp": rfc3339(now),
+        "at": rfc3339(now),
+        "link": {"thread_id": null, "channel_id": null, "direct_kwant_id": null, "today": true},
+        "dismissable": false,
+        "action": null,
+    })))
+}
+
+/// needs-you-followups: `failed` without the failed hand-offs that were worked later
+/// ([`super::inbox::worked_later`], the Inbox's R4 rule), and those apart with their later finish.
+async fn split_worked_later(state: &AppState, failed: Vec<AwayRow>) -> Result<(Vec<AwayRow>, Vec<(AwayRow, LaterFinish)>), crate::db::DbError> {
+    let (mut still, mut worked) = (Vec::with_capacity(failed.len()), Vec::new());
+    for row in failed {
+        match super::inbox::worked_later(&state.db, &row).await? {
+            Some(w) => worked.push((row, w)),
+            None => still.push(row),
+        }
+    }
+    Ok((still, worked))
 }
 
 /// `POST /api/away/seen?space=`: the user has looked at that space; returns the stored marker.
@@ -768,6 +862,7 @@ mod tests {
             fallback: None,
             job_title: None,
             job_lead: None,
+            cause: None,
         };
         let limit = item(row("You've hit your session limit · resets 3am (Europe/Berlin)"));
         assert_eq!(limit["summary"], "Finished");
@@ -803,6 +898,7 @@ mod tests {
             fallback: None,
             job_title: job.map(Into::into),
             job_lead: lead.map(Into::into),
+            cause: None,
         };
         let v = item(row("question", Some("Compare three caterers"), Some("Planner")));
         assert_eq!((v["job_title"].clone(), v["job_lead"].clone()), (json!("Compare three caterers"), json!("Planner")));

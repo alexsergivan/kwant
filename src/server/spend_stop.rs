@@ -1,6 +1,7 @@
 //! The daily spending stop: two person-only settings cap what all turns together may use in one
-//! day, in fresh tokens ([`crate::drivers::TurnUsage::fresh`], every engine) and in dollars (only
-//! engines that report `cost_usd`). 0 means off, and both are off by default.
+//! day, in fresh tokens ([`crate::drivers::TurnUsage::fresh`], every engine) and in dollars (what
+//! the engine reported, else the model's list price when kwant knows it). 0 means off, and both
+//! are off by default.
 //!
 //! The day follows the person's `timezone` setting (UTC when none or an unknown one is set), and
 //! its totals are kept in the database, so a restart keeps them (see [`crate::db::spend`]).
@@ -31,7 +32,7 @@ use serde_json::{json, Value};
 
 /// Setting key: fresh tokens all turns together may use in a day; 0 is off.
 pub const SETTING_TOKENS: &str = "daily_spend_stop_tokens";
-/// Setting key: dollars (engine-reported `cost_usd`) all turns together may use in a day; 0 is off.
+/// Setting key: dollars (engine-reported, else list price) all turns together may use in a day; 0 is off.
 pub const SETTING_USD: &str = "daily_spend_stop_usd";
 pub const MAX_TOKENS: u64 = 10_000_000_000;
 pub const MAX_USD: f64 = 100_000.0;
@@ -132,7 +133,7 @@ pub async fn status(state: &AppState) -> Status {
     Status { day, timezone: zone, today_tokens, today_usd, stop_tokens, stop_usd, continued, stopped: over.is_some() && !continued, over, day_ends_at }
 }
 
-/// Books a finished turn: its fresh tokens and, when the engine reported one, its cost.
+/// Books a finished turn: its fresh tokens and, when one is known, its cost.
 /// Kept even with the stop off, so the totals are right the moment the person turns it on.
 pub async fn book(state: &AppState, fresh_tokens: u64, cost_usd: Option<f64>) {
     let now = state.spend.now();

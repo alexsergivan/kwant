@@ -14,6 +14,13 @@
 // - From the frame: only messages whose source is this frame's window and whose origin is "null"; at most 4 KB of
 //   JSON and 10 a second (the rest are dropped). `act` (phone only) goes through the page's own action call;
 //   `violation` and a second `load` (the frame navigated) remove the frame for good.
+// - made-frame-guards (pa12 should-fix #7, #12): kwant's prelude posts `{type:"hello"}` as its last statement, before
+//   any app code, once per document. The first message from the frame may be a hello; a hello after anything else (a
+//   second one, or one after an act) is a new document the frame navigated to, and it ends the frame before anything
+//   else from it is handled (one window's messages arrive in order). Until the first document said hello, nothing
+//   but the hello is taken. No hello within LOAD_MS means the document never ran (a 404 or 500, a network error, an
+//   old browser the guest port refuses): `failed` lets the page show "Couldn't load the app." Versions made before the
+//   hello (`noHello`) keep the old rules: they open on `load` and fail only when not even `load` comes.
 import { h } from '../dom';
 import { CREATURES, QM_FRAME, Rects } from '../art';
 import { svg } from '../dom';
@@ -23,6 +30,8 @@ export const MAX_MESSAGE = 4096;
 export const MAX_PER_SECOND = 10;
 /** Exactly these, and nothing else (P1/brief.md). */
 export const FRAME_ATTRS: Readonly<Record<string, string>> = { sandbox: 'allow-scripts', allow: '', referrerpolicy: 'no-referrer' };
+/** How long a document has to say hello (or, made before the hello, to fire `load`) before it counts as not loaded. */
+export const LOAD_MS = 8000;
 
 export interface FrameHooks {
   /** A guest's action from the phone's frame; resolves to a refusal sentence, or null when the box took it. */
@@ -31,6 +40,15 @@ export interface FrameHooks {
   stopped: (what: string) => void;
   /** The frame finished loading (the "Opening…" line goes). */
   opened: () => void;
+  /** The document didn't load within LOAD_MS; the frame is already gone. */
+  failed: () => void;
+}
+
+export interface FrameOptions {
+  /** The live version was made before the prelude said hello (`view.app.no_hello`). */
+  noHello?: boolean;
+  now?: () => number;
+  loadMs?: number;
 }
 
 /** The keys of a pocket/1 state the frame may see; everything else in the JSON stays on the page. */
@@ -86,14 +104,25 @@ export class AppFrame {
   private last: Record<string, unknown> | null = null;
   private stamps: number[] = [];
   private dead = false;
+  /** The first document said hello: from now on another hello is another document. */
+  private hello = false;
+  /** Anything at all was taken from the frame (a hello after it means a new document). */
+  private heard = false;
+  private up = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private noHello: boolean;
+  private now: () => number;
 
   constructor(
     readonly src: string,
     readonly surface: FrameSurface,
     title: string,
     private hooks: FrameHooks,
-    private now: () => number = () => Date.now(),
+    opts: FrameOptions = {},
   ) {
+    this.noHello = !!opts.noHello;
+    this.now = opts.now ?? (() => Date.now());
+    this.timer = setTimeout(() => this.fail(), opts.loadMs ?? LOAD_MS);
     const f = document.createElement('iframe');
     for (const [k, v] of Object.entries(FRAME_ATTRS)) f.setAttribute(k, v);
     f.setAttribute('title', title);
@@ -114,8 +143,17 @@ export class AppFrame {
   }
 
   private send(): void {
-    if (this.dead || this.loads < 1 || !this.last) return;
+    if (this.dead || !this.up || !this.last) return;
     this.el.contentWindow?.postMessage(this.last, '*');
+  }
+
+  /** The document is up: the "Opening…" line goes and it gets the newest state. */
+  private open(): void {
+    if (this.up) return;
+    this.up = true;
+    clearTimeout(this.timer);
+    this.hooks.opened();
+    this.send();
   }
 
   private onLoad = (): void => {
@@ -123,14 +161,25 @@ export class AppFrame {
     // The document can't be replaced from inside (sandbox: no top navigation, CSP: no frame-src), so a second load
     // means it navigated itself somewhere: drop it before the page posts anything to whatever is there now.
     if (++this.loads > 1) return this.stop('navigate');
-    this.hooks.opened();
-    this.send();
+    // A document from before the hello is up once it loaded; any other is up only when its prelude said hello, so an
+    // error page (which loads too) never counts.
+    if (this.noHello) this.open();
   };
 
   private onMessage = (e: MessageEvent): void => {
     if (this.dead || e.source !== this.el.contentWindow || e.origin !== 'null') return;
     const d = e.data as Record<string, unknown> | null;
     if (!d || typeof d !== 'object' || Array.isArray(d) || messageSize(d) > MAX_MESSAGE) return;
+    if (d.type === 'hello') {
+      // One hello per document, before anything else it posts: a hello after any message is a document the frame
+      // navigated to, and nothing it sends is handled. Apps can't post (lint), so only a prelude says it.
+      if (this.hello || this.heard) return this.stop('navigate');
+      this.hello = this.heard = true;
+      return this.open();
+    }
+    this.heard = true;
+    // A document that says hello says it first; until it did, nothing else is taken from the frame.
+    if (!this.hello && !this.noHello) return;
     // A violation is never rate-limited: dropping it would only keep a misbehaving frame alive.
     if (d.type === 'violation') return this.stop(typeof d.what === 'string' ? d.what.slice(0, 60) : 'violation');
     const t = this.now();
@@ -150,9 +199,17 @@ export class AppFrame {
     this.hooks.stopped(what);
   }
 
+  /** LOAD_MS went by and the document never said hello (or, from before the hello, never loaded). */
+  private fail(): void {
+    if (this.dead || this.up) return;
+    this.destroy();
+    this.hooks.failed();
+  }
+
   /** Remove the frame and stop listening; nothing is posted to it again. */
   destroy(): void {
     this.dead = true;
+    clearTimeout(this.timer);
     window.removeEventListener('message', this.onMessage);
     this.el.removeEventListener('load', this.onLoad);
     this.el.remove();
@@ -167,6 +224,8 @@ export class AppFrame {
 // currentColor so the colour is a token in made.css.
 const SHIELD: Rects = [[1,0,7,1,-1],[1,1,7,1,-1],[1,2,2,1,-1],[6,2,2,1,-1],[1,3,2,1,-1],[6,3,2,1,-1],[1,4,2,1,-1],[6,4,2,1,-1],[2,5,2,1,-1],[5,5,2,1,-1],[2,6,2,1,-1],[5,6,2,1,-1],[3,7,3,1,-1],[4,8,1,1,-1]];
 const PAUSE: Rects = [[0,0,2,6,-1],[4,0,2,6,-1]];
+/** A plug pulled out of its socket: the "couldn't load" panel. */
+const PLUG: Rects = [[2,0,1,2,-1],[4,0,1,2,-1],[1,2,5,1,-1],[2,3,3,1,-1],[3,4,1,3,-1]];
 
 /** The host's bot: kwant's framed pixel avatar (the Quizmaster's frame around the antenna creature). */
 export const stripBot = (cls = 'mstripbot'): SVGSVGElement => svg('0 0 26 26', [...QM_FRAME, ...CREATURES[0]], `px ${cls}`);
@@ -202,5 +261,18 @@ export const stoppedPanel = (_by: string | null): HTMLElement =>
     h('span', { class: 'mstopicon' }, svg('0 0 6 6', PAUSE, 'pi')),
     h('h2', null, "This app stopped: it tried something it isn't allowed to."),
     h('p', { class: 'lead' }, 'kwant closed it. Nothing else on this page changed.'));
+
+/**
+ * In the frame's place when its document didn't load (made-frame-guards, pa12 FR9/WK6). Plain, no blame; `again` says
+ * when kwant tries again by itself (null once it has stopped trying), and the button rebuilds the frame at once.
+ */
+export const failedPanel = (again: number | null, retry: () => void): HTMLElement =>
+  h('div', { class: 'mstopped mfailed', role: 'alert', 'data-failed': '' },
+    h('span', { class: 'mstopicon' }, svg('0 0 7 7', PLUG, 'pi')),
+    h('h2', null, "Couldn't load the app."),
+    // While kwant still tries by itself the button only skips the wait ("Try now", as on the Away screen); once it
+    // stopped, the guest gets a next step and the button is theirs.
+    h('p', { class: 'lead' }, again !== null ? `Trying again in ${again} s.` : "Check your signal and try again. If it still won't open, tell the host."),
+    h('button', { type: 'button', class: 'gbtn ghost mretry', onclick: retry }, again !== null ? 'Try now' : 'Try again'));
 
 export const updatedLine = (by: string | null): string => `${by ? `${by}'s` : "The host's"} bot updated this app.`;

@@ -42,6 +42,15 @@ const noop = () => {};
 const mounted = new Set();
 after(() => { for (const d of mounted) d(); dom.window.close(); });
 const act = async (fn) => { m.flushSync(fn); await new Promise((r) => setTimeout(r, 0)); };
+// A state update made after an awaited handler (a failed Archive, a finished New side task) is rendered on React's
+// scheduler task, which in Node can run before or after act's setTimeout(0). Wait for it, bounded, then assert as before.
+const until = async (ready, what, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!ready()) {
+    if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
 const mount = async (el) => {
   const host = document.createElement('div');
   document.body.append(host);
@@ -162,13 +171,13 @@ test('Enlarge takes the whole width (no handle); Esc leaves Enlarge first, then 
   const { host, done } = await mount(h(Host, { toggleRef, onClose: () => closed++ }));
   const root = host.querySelector('[data-panel]');
   const big = host.querySelector('[data-panel-enlarge]');
-  assert.equal(big.getAttribute('aria-pressed'), 'false');
+  assert.equal(big.getAttribute('data-panel-hide-chat'), 'shown');
   await act(() => click(big));
-  assert.equal(big.getAttribute('aria-pressed'), 'true');
+  assert.equal(big.getAttribute('data-panel-hide-chat'), 'hidden');
   assert.match(root.className, /\babsolute inset-0\b/);
   assert.equal(host.querySelector('[role="separator"]'), null, 'nothing to drag when it is full width');
   await act(() => key(host.querySelector('[role="tab"]'), 'Escape'));
-  assert.equal(big.getAttribute('aria-pressed'), 'false', 'Esc leaves Enlarge first');
+  assert.equal(big.getAttribute('data-panel-hide-chat'), 'shown', 'Esc leaves Enlarge first');
   assert.equal(closed, 0);
   await act(() => key(host.querySelector('[role="tab"]'), 'Escape'));
   assert.equal(closed, 1);
@@ -284,6 +293,7 @@ test('Side tasks: Direct chat, each thread with its state, Stop only while it ru
 test('Side tasks: an action that fails says why on its row; loading, error with Retry, and the empty state', async () => {
   const { host, done } = await mount(h(m.PanelSideTasks, sideProps({ onArchive: async () => "Couldn't archive it." })));
   await act(() => click(host.querySelector('[data-side-task="b"] [data-side-task-archive]')));
+  await until(() => host.querySelector('[data-side-task="b"] [role="alert"]'), 'the failed Archive alert');
   assert.equal(host.querySelector('[data-side-task="b"] [role="alert"]').textContent, "Couldn't archive it.");
   done();
   const html = (over) => m.renderToStaticMarkup(h(m.PanelSideTasks, sideProps(over)));
@@ -420,6 +430,7 @@ test('S1 New side task: stays focusable while "Starting…" (aria-disabled, not 
   await act(() => click(btn));
   assert.equal(calls, 1, 'busy: no second thread');
   await act(() => finish());
+  await until(() => /New side task/.test(btn.textContent), 'New side task to finish');
   assert.match(btn.textContent, /New side task/);
   assert.equal(btn.hasAttribute('aria-disabled'), false);
   assert.equal(document.activeElement, btn, 'still on the button when it is done');
@@ -468,6 +479,7 @@ test('S1 Unarchive the last archived row: focus goes to Direct chat; a failed Ar
   const btn = archiveBtn(failing.host, 'a');
   btn.focus();
   await act(() => click(btn));
+  await until(() => failing.host.querySelector('[data-side-task="a"] [role="alert"]'), 'the failed Archive alert');
   assert.equal(btn.hasAttribute('disabled'), false);
   assert.equal(document.activeElement, btn, 'the row stayed, and so did focus');
   assert.match(failing.host.querySelector('[data-side-task="a"] [role="alert"]').textContent, /Couldn't archive it\./);
@@ -498,18 +510,43 @@ test('S1 Stop: when the work stops and Stop goes away, focus moves to Archive on
 test('N1: a plain click on the handle keeps the saved width; a real drag saves it', async () => {
   localStorage.clear();
   localStorage.setItem('kwant.panelWidth.spc_t', '864');
-  window.innerWidth = 1000;
+  window.innerWidth = 1300;
   try {
     const { host, done } = await mount(h(Host, {}));
     const sep = host.querySelector('[role="separator"]');
-    assert.equal(sep.getAttribute('aria-valuenow'), '600', 'clamped to 60% of 1000 on screen');
+    assert.equal(sep.getAttribute('aria-valuenow'), '780', 'clamped to 60% of 1300 on screen');
     await act(() => pointer(sep, 'pointerdown', 500));
     await act(() => pointer(sep, 'pointerup', 500));
     assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '864', 'a click does not overwrite it with the clamped value');
     await act(() => pointer(sep, 'pointerdown', 500));
     await act(() => pointer(sep, 'pointermove', 540));
     await act(() => pointer(sep, 'pointerup', 540));
-    assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '560', 'a drag 40 px right narrows and saves');
+    assert.equal(localStorage.getItem('kwant.panelWidth.spc_t'), '740', 'a drag 40 px right narrows and saves');
+    done();
+  } finally {
+    window.innerWidth = 1440;
+  }
+});
+
+test('1b: at 1024 to 1279 the handle max keeps main at 560 or more, and nothing kept starts at 320', () => {
+  assert.equal(P.panelMax(1024), 384, '1024 - 56 - 4 x 6 - 560');
+  assert.equal(P.panelMax(1279), 639);
+  assert.equal(P.panelMax(1280), 768, '60% again once the sidebar docks');
+  localStorage.clear();
+  assert.equal(P.savedPanelWidth('spc_t', 1024), 320);
+  assert.equal(P.savedPanelWidth('spc_t', 1440), 384);
+});
+
+test('1b: under 1024 the Panel is a floating sheet over main, with no resize handle', async () => {
+  localStorage.clear();
+  window.innerWidth = 900;
+  try {
+    const { host, done } = await mount(h(Host, {}));
+    const panel = host.querySelector('[data-panel]');
+    assert.ok(panel.hasAttribute('data-panel-sheet'));
+    assert.match(panel.className, /pnl-sheet absolute/);
+    assert.equal(panel.getAttribute('style'), null, 'no inline width: the sheet is 360 (layers.css)');
+    assert.equal(host.querySelector('[role="separator"]'), null);
     done();
   } finally {
     window.innerWidth = 1440;

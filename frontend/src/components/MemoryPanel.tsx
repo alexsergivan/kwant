@@ -19,6 +19,7 @@ import { editorProps } from '../escape';
 import { LessonLine, missionsApi } from '../missions';
 import { isPhoneLayout } from '../layout';
 import { useAfterRender } from '../focusAfterRender';
+import { MemoryTidyCard } from './MemoryTidyCard';
 
 const smallBtn =
   'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
@@ -316,7 +317,15 @@ export const MemoryPanel: React.FC<{
   onOpenTask?: (taskId: string) => void;
   /** search-notes-and-files: scroll this note into view and highlight it once it has loaded. */
   focusNoteId?: string | null;
-}> = ({ kwantId, kwantName, onOpenTask, focusNoteId = null }) => {
+  /** cb1b memory-tidy-card: the Truth Ledger at a dispute (Mission board on), and Settings at the tidy switch. */
+  onOpenDispute?: (disputeId: string) => void;
+  onOpenTidySetting?: () => void;
+  /** memory-tab-notes-off: the bot's saved memory_mode is "off", so it neither reads, adds to nor tidies its notes. */
+  notesOff?: boolean;
+}> = ({ kwantId, kwantName, onOpenTask, focusNoteId: focusFromProps = null, onOpenDispute, onOpenTidySetting, notesOff = false }) => {
+  // "Show that note" after a refused Undo scrolls the list like search does; the newest ask wins.
+  const [tidyFocus, setTidyFocus] = useState<{ id: string; seq: number } | null>(null);
+  const focusNoteId = tidyFocus?.id ?? focusFromProps;
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -408,14 +417,19 @@ export const MemoryPanel: React.FC<{
   const focusedOnce = useRef<string | null>(null);
   const afterRender = useAfterRender();
   useEffect(() => {
-    if (!focusNoteId || focusedOnce.current === focusNoteId || !memories?.some((m) => m.id === focusNoteId)) return;
-    focusedOnce.current = focusNoteId;
+    const key = tidyFocus ? `${focusNoteId}#${tidyFocus.seq}` : focusNoteId;
+    if (!focusNoteId || focusedOnce.current === key || !memories?.some((m) => m.id === focusNoteId)) return;
+    focusedOnce.current = key;
     const id = focusNoteId;
     afterRender(() => document.querySelector<HTMLElement>(`#memory-list [data-memory-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }));
-  }, [focusNoteId, memories, afterRender]);
+  }, [focusNoteId, tidyFocus, memories, afterRender]);
 
   const full = (memories?.length ?? 0) >= MAX_MEMORIES;
   const canFind = (memories?.length ?? 0) > MEMORY_FIND_FROM;
+  // The search goes away with its field (8 notes or fewer), so it can't come back by itself and hide a new note.
+  useEffect(() => {
+    if (!canFind) setQuery('');
+  }, [canFind]);
   const finding = canFind && query.trim() !== '';
   const ordered = useMemo(() => (memories ? memoriesForDisplay(memories) : []), [memories]);
   const shown = useMemo(() => (finding ? findMemories(ordered, query) : ordered), [finding, ordered, query]);
@@ -423,9 +437,31 @@ export const MemoryPanel: React.FC<{
   return (
     <div className="space-y-3">
       <p className="text-meta text-zinc-500 leading-relaxed">
-        {kwantName} reads these at the start of every turn and can add to them itself. Pinned notes always load first; when the
-        list gets long, the newest of the rest are shown and {kwantName} can search the others.
+        {notesOff ? (
+          <>
+            Notes are off for {kwantName}, so it can’t see or add to these. You can still edit them. Turn Notes on in Profile,
+            under More options.
+          </>
+        ) : (
+          <>
+            {kwantName} reads these at the start of every turn and can add to them itself. Pinned notes always load first; when the
+            list gets long, the newest of the rest are shown and {kwantName} can search the others.
+          </>
+        )}
       </p>
+
+      <MemoryTidyCard
+        kwantId={kwantId}
+        kwantName={kwantName}
+        notes={memories}
+        onShowNote={(id) => {
+          setQuery('');
+          setTidyFocus((f) => ({ id, seq: (f?.seq ?? 0) + 1 }));
+        }}
+        onOpenDispute={onOpenDispute}
+        onOpenSetting={onOpenTidySetting}
+        notesOff={notesOff}
+      />
 
       <form onSubmit={add} {...editorProps(!!draft.trim())} className="space-y-1.5">
         <label htmlFor="memory-new" className="block text-meta font-medium text-zinc-400">
@@ -477,7 +513,7 @@ export const MemoryPanel: React.FC<{
       )}
       {memories && memories.length === 0 && (
         <p className="text-meta text-zinc-500 border border-dashed border-zinc-800 rounded-lg p-4 text-center">
-          Nothing remembered yet. Add something above, or ask {kwantName} to remember it.
+          {notesOff ? 'Nothing remembered yet. Add something above.' : `Nothing remembered yet. Add something above, or ask ${kwantName} to remember it.`}
         </p>
       )}
       {memories && memories.length > 0 && (
@@ -548,7 +584,8 @@ export const MemoryPanel: React.FC<{
                 focused={!!focusNoteId && m.id === focusNoteId}
                 onSave={(t) => wrap(() => continuityApi.updateMemory(kwantId, m.id, t))()}
                 onPin={(pinned) => wrap(() => continuityApi.pinMemory(kwantId, m.id, pinned))()}
-                onDismissPinHint={() => wrap(() => continuityApi.dismissPinHint(kwantId, m.id))()}
+                // Notes off: the bot reads no pinned notes, so it isn't offered. Not dismissed: it is back with notes on.
+                onDismissPinHint={notesOff ? undefined : () => wrap(() => continuityApi.dismissPinHint(kwantId, m.id))()}
                 kwantName={kwantName}
                 onDelete={wrap((leaving?: boolean) => continuityApi.removeMemory(kwantId, m.id, leaving))}
               />

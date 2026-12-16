@@ -100,7 +100,7 @@ test('127.0.0.1 box: the this-computer line, the stays line, and the Funnel how-
   assert.ok(said, 'the this-computer note is said');
   assert.ok(said.querySelector('svg.lucide-wifi-off'), 'a Wi-Fi-off glyph, not a Wi-Fi one');
   assert.equal(said.querySelector('svg.lucide-wifi'), null);
-  assert.match(squash(said.textContent), new RegExp(`Only this Mac can open the page right now\\. ${WIFI_LINE.replace(/[.:']/g, '\\$&')}`));
+  assert.match(squash(said.textContent), new RegExp(`Only this computer can open the page right now\\. ${WIFI_LINE.replace(/[.:']/g, '\\$&')}`));
   assert.equal(join.querySelector('[data-stays-line]').textContent, `${STAYS_LINE} Funnel is free and takes about 5 minutes.`);
   assert.doesNotMatch(join.textContent, /hasn't said its Wi-Fi address/);
   assert.doesNotMatch(join.textContent, /No address that stays the same is set up/, 'one reason, not two');
@@ -132,7 +132,7 @@ test('127.0.0.1 box with Funnel on: From anywhere as today, the Wi-Fi tab says w
   const v = await card('localBoxFunnel');
   const join = v.host.querySelector('[data-join="full"]');
   assert.equal(join.dataset.joinMode, 'anywhere');
-  assert.match(join.textContent, /Uses your Mac's Tailscale Funnel address\. It stays the same/);
+  assert.match(join.textContent, /Uses this computer's Tailscale Funnel address\. It stays the same/);
   assert.equal(join.querySelector('input').value, 'https://oleks-mac.tail4b2e.ts.net/p/sn4tq9');
   assert.ok(join.querySelector('[data-qr]'));
 
@@ -151,7 +151,7 @@ test('a box with a Wi-Fi address is unchanged: its QR, the closed how-to, the Wi
   assert.ok(join.querySelector('[data-qr]'), 'the Wi-Fi QR');
   assert.equal(join.querySelector('input').value, 'http://192.168.1.20:7480/p/sn4tq9');
   assert.match(join.textContent, /Same Wi-Fi only, for now\./);
-  assert.match(join.textContent, /No address that stays the same is set up on this Mac\./);
+  assert.match(join.textContent, /No address that stays the same is set up on this computer\./);
   assert.equal(join.querySelector('[data-no-link="this-computer-only"]'), null);
   assert.equal(join.querySelector('[data-stays-line]'), null);
   const wifiLine = [...join.querySelectorAll('p')].find((p) => /Same Wi-Fi only, for now\./.test(p.textContent));

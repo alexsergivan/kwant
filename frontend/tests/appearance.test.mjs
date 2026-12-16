@@ -188,3 +188,83 @@ test('S-1: picking a theme ends the tab\'s ?theme override; other changes keep i
     Object.defineProperty(globalThis, 'sessionStorage', { value: saved.sessionStorage, configurable: true });
   }
 });
+
+// theme-repick-ends-override (Rigel's "Edge on S-1" on new-look-calm-pass): saved System or Dark, opened through a
+// ?theme=light link. Clicking your own theme, the one already highlighted, must end the override too.
+test('re-picking the saved theme ends the tab\'s ?theme override; a text-size save still keeps it', () => {
+  const mem = (init = {}) => {
+    const s = { ...init };
+    return { getItem: (k) => (k in s ? s[k] : null), setItem: (k, v) => { s[k] = String(v); }, removeItem: (k) => { delete s[k]; }, s };
+  };
+  const ls = mem({ 'kwant:appearance': '{"theme":"system"}' });
+  const ss = mem({ 'kwant:theme-override': 'light' });
+  const saved = { localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
+  Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true });
+  Object.defineProperty(globalThis, 'sessionStorage', { value: ss, configurable: true });
+  try {
+    m.saveAppearance({ ...m.readAppearance(), textSize: 90 });
+    assert.equal(ss.s['kwant:theme-override'], 'light', 'a text-size save keeps the override');
+    m.saveAppearance({ ...m.readAppearance(), theme: 'system' }, { themePicked: true });
+    assert.equal(ss.s['kwant:theme-override'], undefined, 'picking System again (already saved) ends it');
+    assert.equal(JSON.parse(ls.s['kwant:appearance']).theme, 'system', 'the saved theme stays System');
+    assert.equal(JSON.parse(ls.s['kwant:appearance']).textSize, 90);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: saved.localStorage, configurable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: saved.sessionStorage, configurable: true });
+  }
+});
+
+test('clicking the Theme option that is already checked picks it (ends the override); a normal pick saves once', async () => {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('<!doctype html><html data-light-ready="1"><body></body></html>', { url: 'http://localhost/?theme=light' });
+  const keys = ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'localStorage', 'sessionStorage', 'getComputedStyle'];
+  const before = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const k of keys) Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+  const prevAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const prevMedia = globalThis.matchMedia;
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  // Every browser has matchMedia; the page only follows saves (and the "Right now" line) when it does.
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  let root;
+  try {
+    localStorage.setItem('kwant:appearance', '{"theme":"dark"}');
+    sessionStorage.setItem('kwant:theme-override', 'light');
+    const ui = await loadBundled(`
+      export { createElement } from 'react';
+      export { createRoot } from 'react-dom/client';
+      export { flushSync } from 'react-dom';
+      export { AppearanceSettings } from './src/components/AppearanceSettings.tsx';
+      export * from './src/appearance.ts';
+    `);
+    ui.applyAppearance();
+    assert.equal(document.documentElement.dataset.theme, 'light', 'the link shows Light');
+    const saves = [];
+    const off = ui.onAppearance((a) => saves.push(a.theme));
+    const host = document.body.appendChild(document.createElement('div'));
+    root = ui.createRoot(host);
+    ui.flushSync(() => root.render(ui.createElement(ui.AppearanceSettings, { legendClass: 'x' })));
+    const radio = (label) => [...host.querySelectorAll('input[name="kw-theme"]')].find((i) => i.parentElement.textContent === label);
+    assert.equal(radio('Dark').checked, true, 'Dark (saved) is the checked option');
+    assert.match(host.textContent, /Now Light, because this tab's address asks for it\./);
+
+    ui.flushSync(() => radio('Dark').click());
+    assert.deepEqual(saves, ['dark'], 'clicking the checked Dark saves it once');
+    assert.equal(sessionStorage.getItem('kwant:theme-override'), null, 'and ends the override');
+    assert.equal(document.documentElement.dataset.theme, 'dark', 'the tab goes back to Dark');
+    assert.match(host.textContent, /Now Dark, because you picked it\./);
+
+    ui.flushSync(() => radio('System').click());
+    assert.deepEqual(saves, ['dark', 'system'], 'a normal pick saves once, not twice');
+    assert.equal(radio('System').checked, true);
+    off();
+  } finally {
+    root?.unmount();
+    globalThis.IS_REACT_ACT_ENVIRONMENT = prevAct;
+    globalThis.matchMedia = prevMedia;
+    for (const k of keys) {
+      if (before[k]) Object.defineProperty(globalThis, k, before[k]);
+      else delete globalThis[k];
+    }
+    dom.window.close();
+  }
+});

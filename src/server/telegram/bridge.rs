@@ -29,6 +29,8 @@ const TICK: Duration = Duration::from_secs(2);
 const STUCK_KINDS: &[&str] = &["delegation_stalled", "routine_failed", "spend_stopped", "turn_stopped"];
 /// Notify kinds that mean work is done (G5 "done", off by default).
 const DONE_KINDS: &[&str] = &["turn_finished", "delegation_finished"];
+/// kwant Life nudges (S10): Telegram's "life" switch, on by default.
+const LIFE_KINDS: &[&str] = &["life_ready", "life_now"];
 /// Choice buttons per row (design G5: two per row).
 const PER_ROW: usize = 2;
 /// The "✓" line added to an answered message.
@@ -51,6 +53,11 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
         if link.state == db::REJECTED {
             return;
         }
+        // Away P1a: a space moved to a server polls Telegram there, not here as well
+        if let Ok(Some(_)) = state.db.space_moved_to(&crate::db::spaces::SpaceId::new(&runner.space)).await {
+            super::stop(&state, &runner.space);
+            return;
+        }
         let got = tokio::select! {
             _ = runner.cancel.cancelled() => return,
             r = runner.client.get_updates(link.update_offset, api::POLL_SECS) => r,
@@ -61,8 +68,12 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
                 if runner.set_status(Status::Listening) {
                     emit_status(&state, &runner.space);
                 }
-                if link.last_error.is_some() {
+                // A blocked bot stays blocked until the paired person writes to it again (Restart in
+                // Telegram): a stranger's message, a group's or a tap from someone else doesn't clear it
+                let blocked = link.last_error.as_deref() == Some("blocked");
+                if link.last_error.is_some() && (!blocked || updates.iter().any(|u| from_the_person(&link, u))) {
                     let _ = state.db.telegram_set_error(&runner.space, None).await;
+                    emit_status(&state, &runner.space);
                 }
                 for u in updates {
                     let Some(id) = u["update_id"].as_i64() else { continue };
@@ -103,6 +114,19 @@ pub async fn poll_loop(state: AppState, runner: Arc<Runner>) {
             }
         }
     }
+}
+
+/// The update is the paired person's own message or button tap in their chat with the bot, by the
+/// same check handle_update and handle_callback use to answer it.
+fn from_the_person(link: &TelegramLink, u: &Value) -> bool {
+    let (from, chat) = if let Some(cb) = u.get("callback_query") {
+        (cb["from"]["id"].as_i64(), cb["message"]["chat"]["id"].as_i64())
+    } else if let Some(msg) = u.get("message") {
+        (msg["from"]["id"].as_i64(), msg["chat"]["id"].as_i64())
+    } else {
+        return false;
+    };
+    link.is_paired() && from.is_some() && from == link.user_id && chat == link.chat_id
 }
 
 /// Telegram said the token no longer works: stop, keep the token for the person to replace, and
@@ -679,6 +703,8 @@ async fn on_notify(state: &AppState, space: &str, kind: &str, who: &str, title: 
         "stuck"
     } else if DONE_KINDS.contains(&kind) {
         "done"
+    } else if LIFE_KINDS.contains(&kind) {
+        "life"
     } else {
         return;
     };
@@ -1169,22 +1195,25 @@ mod tests {
         assert_eq!(excluded_reason(None, true), "Approve it in kwant.");
     }
 
-    /// 22f: a deploy kwant only guesses changes the database says it can be allowed without a
-    /// backup in the app; a destructive step or a known migration doesn't.
+    /// 0.12.14: every production step that suggests a backup says it isn't required, and the
+    /// app can allow it without one.
     #[test]
-    fn a_guessed_migration_says_it_can_go_without_a_backup_in_kwant() {
+    fn a_production_step_says_a_backup_is_suggested_not_required() {
         let why = |d: Value| super::super::link_only_reason(&d);
-        let guess = json!({"source": "mcp", "prod_floor": {"kind": "deploy_migration", "migration": "guess", "needs_backup": true}});
-        assert_eq!(
-            excluded_reason(why(guess), true),
-            "This is a production deploy: it needs a fresh backup, or you can allow it without one. Approve it in kwant."
-        );
-        for f in [json!({"kind": "deploy_migration", "migration": "yes", "needs_backup": true}), json!({"kind": "destructive", "needs_backup": true})] {
-            assert_eq!(excluded_reason(why(json!({"source": "mcp", "prod_floor": f})), true), "This is a production connection. Approve it in kwant.");
+        for f in [
+            json!({"kind": "deploy_migration", "migration": "guess", "needs_backup": true}),
+            json!({"kind": "deploy_migration", "migration": "yes", "needs_backup": true}),
+            json!({"kind": "destructive", "needs_backup": true}),
+        ] {
+            assert_eq!(
+                excluded_reason(why(json!({"source": "mcp", "prod_floor": f})), true),
+                "This is a production step: a fresh backup is suggested, not required. Approve it in kwant."
+            );
         }
-        assert_eq!(copy::needs_backup(&json!({"can_allow_without_backup": true})), copy::NEEDS_BACKUP_OR_SKIP);
-        assert_eq!(copy::needs_backup(&json!({"can_allow_without_backup": false})), copy::NEEDS_BACKUP);
-        assert_eq!(copy::needs_backup(&json!({})), copy::NEEDS_BACKUP);
+        assert_eq!(excluded_reason(why(json!({"source": "mcp", "prod_floor": {"kind": "deploy", "needs_backup": false}})), true), "This is a production connection. Approve it in kwant.");
+        for refusal in [json!({"can_allow_without_backup": true}), json!({})] {
+            assert!(copy::needs_backup(&refusal).contains("suggested, not required"));
+        }
     }
 
     #[test]

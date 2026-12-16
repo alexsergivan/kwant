@@ -1,0 +1,219 @@
+/* new-look-layers 1a (Lumi's direction.md rules 1 to 4, build-list.md PR 1a): kwant is a few calm sheets floating on a
+   canvas. The rail, the sidebar, the main sheet and the Panel sit on --kw-shell-canvas with an even --kw-shell-gap
+   between them and around the edge, and no hairlines between panes: the gap does that job. 768 to 1279 floats tighter
+   (6 / 16); under 768 the gap and radius are 0, so the phone's sheet stays full bleed (look.json > shell). */
+
+.kw-canvas { background: var(--kw-shell-canvas); }
+.kw-space-row,
+.kw-desk-row,
+.kw-chat-panes { gap: var(--kw-shell-gap); }
+
+/* The main sheet (a chat's column, or a page) and the Panel: solid panels, never glass (rule 14). */
+.kw-main-sheet,
+.kw-pane {
+  background: var(--kw-panel);
+  border-radius: var(--kw-shell-radius);
+}
+/* The sidebar: its own fill (light #f8f7fc; dark = panel), the gap separates it from main. */
+.kw-pane-side {
+  background: var(--kw-shell-side);
+  border-radius: var(--kw-shell-radius);
+}
+
+@media (min-width: 768px) {
+  /* The canvas padding is the gap; the safe area still wins where it is larger (iPad in a split view). */
+  .kw-canvas {
+    padding: max(var(--kw-shell-gap), env(safe-area-inset-top)) max(var(--kw-shell-gap), env(safe-area-inset-right))
+      var(--kw-shell-gap) max(var(--kw-shell-gap), env(safe-area-inset-left));
+  }
+  .kw-main-sheet,
+  .kw-pane,
+  .kw-pane-side { box-shadow: var(--kw-sh-shell); }
+}
+
+/* Resize handles sit centred in the gap: a 12 px hit area, a 4 x 32 grip (Panel on its left edge, sidebar on its
+   right). Arrow keys, Home and End work as before. */
+.kw-gap-handle { left: calc(var(--kw-shell-gap) / -2 - 6px); }
+.kw-gap-handle-end { right: calc(var(--kw-shell-gap) / -2 - 6px); }
+.kw-gap-grip { background: var(--kw-hairline-strong); }
+.group:hover .kw-gap-grip { background: var(--kw-muted); }
+.group:focus-visible .kw-gap-grip,
+.kw-gap-grip[data-drag] { background: var(--kw-accent); }
+
+/* pane-corners (Oleks, Dec 14: "rounded only in bottom"). The sidebar and the docked or enlarged Panel can't clip their
+   content: their resize handles sit inside them but out in the gap, and some menus open inside them. So a strip with
+   its own fill (This Mac, a header, a footer) painted square over the curve. Instead, a mask paints the canvas over
+   just the four corner wedges outside the curve: a spread shadow around a rounded box, clipped to the pane's own
+   box. It takes no clicks, sits under the pane's menus (z 50+) and never covers the gap, so the handles and the
+   pane's shadow are unchanged. Phones have radius 0, so there is no wedge. */
+.kw-pane-side::after,
+.kw-pane::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  border-radius: inherit;
+  box-shadow: 0 0 0 calc(var(--kw-shell-radius) + 2px) var(--kw-shell-canvas);
+  clip-path: inset(0);
+  pointer-events: none;
+}
+/* Dark: the canvas spread covered the 1 px shell ring (--kw-sh-shell) inside each curve; redraw it under the mask so
+   the sidebar and Panel outlines match the chat sheet corner by corner (Mira's check at #2099). */
+[data-theme="dark"] .kw-pane-side::after,
+[data-theme="dark"] .kw-pane::after {
+  box-shadow: 0 0 0 1px rgb(var(--kw-hairline-rgb) / 0.06), 0 0 0 calc(var(--kw-shell-radius) + 2px) var(--kw-shell-canvas);
+}
+/* Dev mode: with a chat open, main#main-pane is only the row the chat sheet and the Panel sit in. Its square fill and
+   grid showed at every corner and in the gap; the grid now draws inside the rounded chat sheet (modern.css). */
+.kw-blueprint:has(> .kw-chat-panes) { background-color: transparent; }
+.kw-blueprint:has(> .kw-chat-panes)::before { content: none; }
+.kw-blueprint > .kw-chat-panes > .kw-main-sheet { isolation: isolate; }
+/* Mira's design check A and B (direction.md rule 1: the sidebar is one surface). In the docked sidebar the This Mac
+   row and the accounts line drop their own fill, so no lighter band shows at its top or bottom; both keep their
+   hairline. The phone and the drawer keep theirs. The footer is one group since plugins-page (.plg-foot). */
+.kw-pane-side .kw-place-row,
+.kw-pane-side .plg-foot { background-color: transparent; }
+
+/* new-look-layers 1b (direction.md "1024 px and 390 px behaviour", rule 14). From 768 to 1279 the sidebar can fold;
+   Show sidebar then opens it as a drawer over main: 248 wide, inset by the gap at top, left and bottom, radius 16,
+   --kw-sh-float, no scrim, and always solid --kw-panel (no blur in either blur setting). */
+.drawer-float {
+  top: var(--kw-shell-gap);
+  left: var(--kw-shell-gap);
+  bottom: var(--kw-shell-gap);
+  background: var(--kw-panel);
+  border-radius: var(--kw-shell-radius);
+  box-shadow: var(--kw-sh-float);
+  overflow: hidden;
+}
+/* 640 to 1023: the Panel is a floating sheet over main, 360 wide, inset by the gap at the right. Glass with blur on,
+   solid --kw-panel with blur off. Main keeps its full width, so the composer and status bar don't move. */
+.pnl-sheet {
+  top: var(--kw-shell-gap);
+  right: var(--kw-shell-gap);
+  /* Ends above the status bar (--kw-tail-h, ChatView), the same rule Hide chat uses, so the whole status line shows. */
+  bottom: calc(var(--kw-tail-h, 0px) + var(--kw-shell-gap));
+  width: min(360px, calc(100% - 2 * var(--kw-shell-gap)));
+  background: var(--kw-glass);
+  -webkit-backdrop-filter: var(--kw-glass-backdrop);
+  backdrop-filter: var(--kw-glass-backdrop);
+  border-radius: var(--kw-shell-radius);
+  box-shadow: var(--kw-sh-float);
+}
+[data-blur="off"] .pnl-sheet { background: var(--kw-panel); }
+@media (max-width: 767px) {
+  /* 640 to 767 has no shell gap: keep the sheet off the edges by 8 px and round it like a sheet. */
+  .pnl-sheet { top: 8px; right: 8px; bottom: calc(var(--kw-tail-h, 0px) + 8px); border-radius: 16px; }
+}
+
+/* new-look-layers 2 (direction.md rule 6, mockup-kit v2 layers.css "rail capsule"): the rail is two capsules on the
+   canvas, --kw-size-rail wide. light-rail (Oleks, Dec 14; light-rail/design.md): a light sheet in light (= shell side,
+   the sidebar's own surface and --kw-sh-shell), Lantern indigo in dark. The current space is lifted on --kw-rail-tile
+   with a plain 2 px --kw-rail-ring after a 2 px capsule gap (D6). Focus is a 2 px --kw-rail-focus ring (ink in light,
+   white in dark); the same token is the lit Help/Settings icon colour on --kw-rail-tile. The yellow count carries a
+   1 px --kw-rail-dot-edge in light only (amber, 4.47:1 on the capsule); dark draws no edge, as before (an inset in
+   the dot's own colour would still fill its anti-aliased rim, so dark keeps the 0.12.12 shadow exactly). */
+.kw-rail { width: var(--kw-size-rail); gap: var(--kw-shell-gap); min-height: 0; }
+.kw-rail-cap {
+  display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px;
+  background: var(--kw-rail-capsule); color: var(--kw-rail-icon);
+  border-radius: var(--kw-rail-radius); box-shadow: var(--kw-sh-shell);
+}
+.kw-rail-tile {
+  position: relative; width: 40px; height: 40px; border-radius: 12px; flex: none;
+  display: grid; place-items: center; color: var(--kw-rail-icon);
+  transition: background-color 120ms var(--kw-ease), box-shadow 120ms var(--kw-ease);
+}
+.kw-rail-tile > [aria-hidden="true"]:first-child, .kw-rail-tile > [data-dev-tile] { border-radius: 12px; }
+.kw-rail-btn:hover { background: var(--kw-rail-tile); }
+.kw-rail-cur, .kw-rail-cur:hover {
+  background: var(--kw-rail-tile);
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule), 0 0 0 4px var(--kw-rail-ring);
+}
+.kw-rail-on, .kw-rail-on:hover { background: var(--kw-rail-tile); color: var(--kw-rail-focus); }
+.kw-rail-tile[data-rail-space]:not(.kw-rail-cur):hover {
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule), 0 0 0 4px rgb(var(--kw-rail-icon-rgb) / 0.28);
+}
+.kw-rail-tile:focus-visible { outline: 2px solid var(--kw-rail-focus); outline-offset: 2px; }
+.kw-rail-dot {
+  position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+  background: var(--kw-rail-dot); color: var(--kw-rail-dot-ink);
+  font-size: var(--kw-fs-meta); line-height: 16px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--kw-rail-capsule);
+}
+[data-theme="light"] .kw-rail-dot { box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px var(--kw-rail-dot-edge); }
+.kw-rail-dot-quiet {
+  position: absolute; top: -2px; right: -2px; width: 10px; height: 10px; border-radius: 999px;
+  background: var(--kw-rail-icon); box-shadow: 0 0 0 2px var(--kw-rail-capsule);
+}
+.kw-rail-rule { width: 24px; height: 1px; border: 0; margin: 0; flex: none; background: rgb(var(--kw-rail-icon-rgb) / 0.22); }
+.kw-rail .kw-dev-badge { right: -3px; bottom: -3px; box-shadow: 0 0 0 2px var(--kw-rail-capsule), inset 0 0 0 1px rgb(var(--kw-accent-ink-rgb) / 0.6); }
+@media (prefers-reduced-motion: reduce) { .kw-rail-tile { transition: none; } }
+/* light-rail: on a light surface a space glyph lifted toward white fails (1.2 to 1.8:1), so in light a SpaceTile's
+   glyph is its colour mixed 60 % with ink instead (3.3 to 5.5:1). Dark keeps 65 % + white (SpaceGlyph's fallbacks). */
+[data-theme="light"] [data-space-tile] { --kw-space-glyph-keep: 60%; --kw-space-glyph-mix: var(--kw-ink); }
+
+/* new-look-layers 3: the rule between the sidebar's groups (Pinned / Channels / Bots), home-1440 `.ghr`. */
+.kw-ghr {
+  height: 1px;
+  margin: 0 10px;
+  background: var(--kw-hairline);
+}
+
+/* design-check-3 fix 2: the selected row's count reads ink2, not the muted grey */
+[aria-current='page'] [data-row-count] {
+  color: rgb(var(--kw-ink2-rgb));
+}
+
+/* new-look-layers 4 (direction.md rule 5, build-list row 4): the raised selection, one recipe for the sidebar rows, the
+   segmented switches (Panel tabs, Board / How tasks connect, Group, the phone board columns), the phone tab bar and the
+   Needs you tabs. Fill, highlight and --kw-sh-row live on ::before; only its opacity fades, over --kw-dur-select.
+   Nothing transitions background-color or box-shadow; hover is instant; reduce motion = no transition. No tinted fill.
+   Weight 600 + the accent-ink icon carry selection with shadows off and in forced colours. */
+.kw-raise {
+  position: relative;
+  isolation: isolate;
+}
+.kw-raise::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--kw-row-raised);
+  box-shadow: var(--kw-raised-highlight), var(--kw-sh-row);
+  opacity: 0;
+  transition: opacity var(--kw-dur-select) var(--kw-ease-out);
+}
+.kw-raise.kw-raise-on::before {
+  opacity: 1;
+}
+.kw-raise.kw-raise-on {
+  color: rgb(var(--kw-ink-rgb));
+  font-weight: 600;
+}
+.kw-raise.kw-raise-on .lucide {
+  color: rgb(var(--kw-accent-ink-rgb));
+}
+.kw-raise:not(.kw-raise-on):hover {
+  background-color: rgb(var(--kw-ink-rgb) / 0.05);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kw-raise::before {
+    transition: none;
+  }
+}
+:root[data-motion='reduce'] .kw-raise::before {
+  transition: none;
+}
+@media (forced-colors: active) {
+  /* the focus ring wins on a focused selected row (Rigel F1) */
+  .kw-raise.kw-raise-on:not(:focus-visible) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* new-look-layers 4: the segmented well the raised segment sits in (kit .seg: sunken, radius 12, padding 3, gap 2) */
+.kw-seg{padding:3px;gap:2px;border-radius:12px;background:rgb(var(--kw-sunken-rgb))}

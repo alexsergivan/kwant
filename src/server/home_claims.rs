@@ -16,13 +16,14 @@ use super::picture_claims::{sentences, words, Word};
 /// A change said as being done now: "Unlocking the front door now.", "I'm turning off…".
 const DOING: &[&str] = &[
     "unlocking", "locking", "turning", "switching", "opening", "closing", "arming", "disarming", "dimming", "brightening",
-    "setting", "starting", "stopping", "pausing", "resuming",
+    "setting", "starting", "stopping", "pausing", "resuming", "muting", "unmuting", "raising", "lowering", "activating",
+    "toggling",
 ];
 
 /// A change said as done: "I've unlocked…", "Turned off…", "has been unlocked".
 const DONE: &[&str] = &[
     "unlocked", "locked", "turned", "switched", "opened", "closed", "armed", "disarmed", "dimmed", "brightened", "set",
-    "started", "stopped", "paused", "resumed",
+    "started", "stopped", "paused", "resumed", "muted", "unmuted", "raised", "lowered", "activated", "toggled",
 ];
 
 /// Verbs that change something only with a particle after them: "turned off", "switch on".
@@ -34,6 +35,10 @@ const NEEDS_TO: &[&str] = &["setting", "set"];
 /// Start, stop, pause and resume count only for what Home Assistant plays or runs: "Stopped the
 /// vacuum", never "I started looking".
 const NEEDS_PLAYER: &[&str] = &["starting", "stopping", "pausing", "resuming", "started", "stopped", "paused", "resumed"];
+/// Raise and lower count only for something in the home ([`home_thing`]) within six words:
+/// "I've lowered the blinds", never "I raised the question" or "lowered the price estimate".
+const NEEDS_HOME_THING: &[&str] = &["raising", "lowering", "raised", "lowered"];
+
 const PLAYERS: &[&str] = &["vacuum", "music", "playback", "media", "player", "tv", "speaker", "speakers", "radio", "robot", "cleaning", "song", "playlist"];
 
 /// How a done change may be said by the bot: right before the verb ("I've unlocked", "just
@@ -78,6 +83,9 @@ fn completes(w: &[Word], i: usize) -> bool {
     }
     if is(&w[i], NEEDS_PLAYER) {
         return near(5, PLAYERS);
+    }
+    if is(&w[i], NEEDS_HOME_THING) {
+        return after.iter().take(6).any(|x| home_thing(&x.text));
     }
     true
 }
@@ -254,5 +262,38 @@ mod tests {
         // Never more than claimed_change finds
         assert_eq!(claimed_home_change("The front door is locked."), None);
         assert_eq!(claimed_home_change("I can't unlock the front door."), None);
+    }
+
+    /// home-claims-more-verbs (sweep 58): mute/unmute, raise/lower, activate and toggle are
+    /// changes too.
+    #[test]
+    fn more_home_verbs_are_claims() {
+        for reply in [
+            "Muting the TV now.",
+            "I've muted the living room speaker.",
+            "I've lowered the blinds.",
+            "Raising the bedroom shades now.",
+            "Activated movie night.",
+            "Activating the Good night scene.",
+            "I toggled the hallway light.",
+            "Unmuted the kitchen speaker.",
+        ] {
+            assert_eq!(claimed_change(reply).as_deref(), Some(reply), "{reply}");
+        }
+    }
+
+    /// Raise and lower need something in the home after them; guards still win for every new verb.
+    #[test]
+    fn raise_and_lower_need_a_home_thing() {
+        for reply in [
+            "I raised the question with you earlier.",
+            "I've lowered the price estimate.",
+            "Lowering expectations here.",
+            "I can't mute the TV.",
+            "Shall I lower the blinds?",
+            "I'll activate the scene once you approve the card.",
+        ] {
+            assert_eq!(claimed_change(reply), None, "{reply}");
+        }
     }
 }

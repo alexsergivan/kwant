@@ -31,6 +31,12 @@ export function phonePlaceholder(name: string, fieldWidth: number, measure: (tex
   return fitPlaceholder(`Message ${name}`, 'Message', fieldWidth, measure);
 }
 
+/** first-run-tells-the-truth: no engine can run, so the composer says why instead of inviting a message
+ *  that would just land on SetupNeededCard. Send still works: it's the deliberate way in. */
+export function accountNeededPlaceholder(fieldWidth: number, measure: (text: string) => number): string {
+  return fitPlaceholder('A reply needs an account', 'Needs an account', fieldWidth, measure);
+}
+
 /** The long placeholder when it fits the field, else the short one. */
 export function fitPlaceholder(long: string, short: string, fieldWidth: number, measure: (text: string) => number): string {
   if (!(fieldWidth > PLACEHOLDER_PAD)) return short;
@@ -75,9 +81,10 @@ export function markHintLearned(store: Pick<Storage, 'setItem'> | null = safeSto
   }
 }
 
-/** The "@ mention · Enter send…" line: never on a touch phone, and only until the first sent message (b). */
-export function hintLineShows(s: { phone: boolean; touch: boolean; learned: boolean }): boolean {
-  return !(s.phone && s.touch) && !s.learned;
+/** The "@ mention · Enter send…" line: never at phone width (#1811: it was cut at 390 px in a narrow mouse window
+ *  too), and only until the first sent message (b). `touch` no longer matters. */
+export function hintLineShows(s: { phone: boolean; touch?: boolean; learned: boolean }): boolean {
+  return !s.phone && !s.learned;
 }
 
 /**

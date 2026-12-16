@@ -36,7 +36,7 @@ All endpoints are JSON. Errors use the status code plus `{"error": "<message>"}`
 | `env` | object<string,string> | `stdio` only. Extra environment variables for the process. Keys `[A-Za-z_][A-Za-z0-9_]*`. |
 | `headers` | object<string,string> | `http` only. Extra request headers, e.g. `Authorization`. |
 | `enabled` | bool | Disabled servers are kept but never offered to any kwant. Default `true`. |
-| `timeout_secs` | int | Per-request timeout (initialize, list, call), 1–600. Default `30`. |
+| `timeout_secs` | int | Per-request timeout (initialize, list, call), 1–1800 (30 minutes). Default `30`. |
 | `created_at` | string \| null | RFC 3339. |
 | `oauth` | object | Read-only sign-in status (see [Sign-in](#sign-in-oauth)): `connected` bool, `expires_at` RFC 3339 or null. Never contains tokens. Always `{"connected": false, …}` for stdio servers. |
 
@@ -374,6 +374,9 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   offers their tools in the `tools` field, executes `tool_calls` and feeds results back, for at
   most `mcp_max_tool_iterations` model calls per turn (setting or env
   `KWNT_MCP_MAX_TOOL_ITERATIONS`, default 8). The Anthropic Messages endpoint is not given tools.
+- API turns that go round in circles (`src/mcp/repeat_guard.rs`): after 3 steps in a row with no new result the
+  model is told, after 6 it gets no more tools and replies with what it has, and the reply says it was stopped.
+  A lookup in other words with the same result is nothing new; a step of 10 seconds or more was waiting and starts the count again.
 
 ### Approvals
 

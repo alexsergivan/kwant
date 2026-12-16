@@ -1,0 +1,38 @@
+From: TAP Air Portugal <booking@flytap.com>
+To: Ana Example <ana@mail.example>
+Subject: Your booking QX7TAP is confirmed
+Date: Sun, 13 Dec 2026 10:00:00 +0000
+Message-ID: <booking-qx7tap@flytap.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Hello Ana, your booking QX7TAP is confirmed.
+TP1234 Lisbon (LIS) 09:30 -> Berlin (BER) 13:45, 10 January 2027
+
+--b1
+Content-Type: text/html; charset=utf-8
+
+<html><head>
+<script type="application/ld+json">
+{
+ "@context": "http://schema.org",
+ "@type": "FlightReservation",
+ "reservationNumber": "QX7TAP",
+ "reservationStatus": "http://schema.org/ReservationConfirmed",
+ "reservationFor": {
+  "@type": "Flight",
+  "flightNumber": "1234",
+  "airline": {"@type": "Airline", "name": "TAP Air Portugal", "iataCode": "TP"},
+  "departureAirport": {"@type": "Airport", "name": "Lisbon Humberto Delgado", "iataCode": "LIS"},
+  "departureTime": "2027-01-10T09:30:00+00:00",
+  "arrivalAirport": {"@type": "Airport", "name": "Berlin Brandenburg", "iataCode": "BER"},
+  "arrivalTime": "2027-01-10T13:45:00+01:00"
+ }
+}
+</script>
+</head><body><p>Hello Ana, your booking QX7TAP is confirmed.</p></body></html>
+
+--b1--

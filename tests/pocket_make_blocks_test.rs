@@ -299,3 +299,31 @@ async fn a_bot_keeps_at_most_five_apps_it_never_published() {
     let (_, v) = draft(&e, &token, shelf()).await;
     assert_eq!(v, 1);
 }
+
+/// made-draft-flood (pa12 should-fix #14, DS8): a bot that drafts one app over and over without
+/// checking gets the cap's own sentence as it is once 3 drafts wait, and nothing more is stored.
+#[tokio::test]
+async fn a_fourth_waiting_draft_is_refused_with_a_sentence_the_bot_can_act_on() {
+    let e = setup(false).await;
+    switches(&e, "on", "on").await;
+    let token = turn(&e, &e.bot, "t-flood").await;
+    let (code, v1) = draft(&e, &token, shelf()).await;
+    for want in [v1 + 1, v1 + 2] {
+        let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": code, "spec": shelf()})).await;
+        assert!(!err, "{text}");
+        assert_eq!(drafted(&text), (code.clone(), want));
+    }
+    let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": code, "spec": shelf()})).await;
+    assert!(err, "{text}");
+    assert_eq!(
+        text,
+        "Nothing was saved: This app already has 3 drafts waiting for their check (versions 1, 2 and 3). Check one of them, or \
+         wait for its check to finish, then draft again."
+    );
+    assert_eq!(states(&e, &code).await.0, vec!["draft"; 3], "no version 4");
+    // One check ending (here: failed) frees a place
+    versions::set_check(&e.state, &code, 2, versions::FAILED, Some("K2 lint: eval")).await.unwrap();
+    let (text, err) = tool(&e, &token, MAKE, json!({"action": "draft", "code": code, "spec": shelf()})).await;
+    assert!(!err, "{text}");
+    assert_eq!(drafted(&text), (code, 4));
+}

@@ -1,11 +1,14 @@
 //! The production floor in the approval path (plan §3.5): builds a space's [`DevCtx`], runs the
 //! pure classifier in `crate::mcp::prod_floor`, and gives the card its `prod_floor` payload. The
-//! approvers treat a hit as `forced` (it asks whatever the approvals say) with no "always allow";
-//! [`allow_refusal`] is the server-side check that refuses **Allow** while a step needs a backup
-//! and none is fresh.
+//! approvers treat a hit as `forced` (it asks whatever the approvals say), unless the person chose
+//! **Always allow** on an earlier card of the same kind from the same bot in the same space
+//! ([`grant_key`], 0.12.14). A backup is suggested, never required: [`allow_refusal`] refuses a
+//! plain **Allow** while no backup is fresh, so the person's "Allow without a backup" is explicit
+//! and recorded ([`record_without_backup`]).
 
 use crate::db::Database;
 use crate::mcp::prod_floor::{self, DevCtx, Floor};
+use crate::mcp::risk_key::RiskKey;
 use crate::mcp::ToolApprovalRequest;
 use crate::server::gitfile::{self, plain_ref};
 use serde_json::{json, Value};
@@ -199,10 +202,13 @@ fn worktree_head(root: &Dir, folder: &Path, at: &[OsString], text: &str) -> Opti
     gitfile::read(&root.open_dir(&joined(&stack)).ok()?, "HEAD", gitfile::REF_MAX)
 }
 
-/// The card's `prod_floor` object: `{kind, why, blast, needs_backup, space_id, backup}`.
+/// The card's `prod_floor` object: `{kind, why, blast, needs_backup, space_id, space_name, backup}`.
+/// `space_name` (0.12.14, null when the space has none) names the space on the card's Always allow.
 pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx) -> Value {
     let mut v = serde_json::to_value(floor).unwrap_or_else(|_| json!({}));
     v["space_id"] = json!(space_id);
+    let name = db.get_space(&crate::db::spaces::SpaceId::new(space_id)).await.ok().flatten().map(|s| s.name);
+    v["space_name"] = json!(name.filter(|n| !n.trim().is_empty()));
     v["backup"] = super::backup::state_of(db, space_id, ctx.no_data()).await;
     v
 }
@@ -227,22 +233,35 @@ pub async fn for_shell(db: &Database, kwant_id: &str, command: &str, cwd: &Path)
     Some((floor, p))
 }
 
-/// Whether this card's step may be allowed without a backup when the person says so (22f): only
-/// a migration deploy that counts as one because kwant can't tell (`migration: "guess"`). Never a
-/// destructive step and never a known migration: those always need a fresh backup.
+/// Whether this card's step may be allowed without a backup when the person says so. Since
+/// 0.12.14 every floor card may: a backup is suggested, never required (22f allowed only a deploy
+/// kwant guessed changed the database).
 pub fn may_skip_backup(floor: &Value) -> bool {
-    floor["kind"] == "deploy_migration" && floor["migration"] == "guess"
+    floor.is_object()
+}
+
+/// The bot-wide "Always allow" a floor card offers: one floor kind in one space, for the card's
+/// bot (the grant store keys on the bot). Target `<space_id>:<kind>`, such as
+/// `spc_1:destructive`. None without a space or a known kind.
+pub fn grant_key(floor: &Value) -> Option<RiskKey> {
+    let space = floor["space_id"].as_str().filter(|s| !s.is_empty() && !s.contains(':'))?;
+    let kind = floor["kind"].as_str().filter(|k| prod_floor::FLOOR_KINDS.contains(k))?;
+    RiskKey::new(crate::mcp::risk_key::PROD_FLOOR, &format!("{space}:{kind}"))
+}
+
+/// The audit a step that ran on its floor grant keeps (`prod_floor.allowed_by_grant`), with no card.
+pub fn grant_audit(key: &RiskKey) -> Value {
+    json!({"by": "always_allow", "target": key.target, "label": key.label(), "at": super::now()})
 }
 
 /// Why **Allow** is refused on this card now, or `None`: the card carries a `prod_floor` that
-/// needs a backup, and the space has no `ok` backup at most 10 minutes old. Checked when the
-/// person answers, not when the card was made, so a backup taken in between counts and one that
-/// went old doesn't.
+/// suggests a backup, the space has no `ok` backup at most 10 minutes old, and the person didn't
+/// say "Allow without a backup". Checked when the person answers, not when the card was made, so
+/// a backup taken in between counts and one that went old doesn't.
 ///
-/// `without_backup` is the person's "Allow without a backup": it lets the step through only when
-/// [`may_skip_backup`] says so; on any other card it is refused like a plain Allow, with
-/// `code: "backup_required"`. Every refusal says `can_allow_without_backup`, so the card (and
-/// Telegram's text) can offer that way forward. Only the app's own route passes `true`: it is
+/// `without_backup` is the person's "Allow without a backup", valid on every floor card. A plain
+/// Allow is refused with `code: "needs_backup"` and `can_allow_without_backup: true`, so the card
+/// (and Telegram's text) offers that way forward. Only the app's own route passes `true`: it is
 /// person-only (`auth::person_only`), and Telegram never does.
 pub async fn allow_refusal(db: &Database, details: &Value, without_backup: bool) -> Option<Value> {
     allow_check(db, details, without_backup).await.err()
@@ -261,21 +280,15 @@ pub async fn allow_check(db: &Database, details: &Value, without_backup: bool) -
     if super::backup::is_fresh(ok.as_ref(), super::now()) {
         return Ok(false);
     }
-    let skippable = may_skip_backup(f);
-    if without_backup && skippable {
+    if without_backup && may_skip_backup(f) {
         return Ok(true);
     }
     let backup = super::backup::state_of(db, space_id, false).await;
-    let (code, error) = if without_backup {
-        ("backup_required", "This step needs a fresh backup before it runs. It can't be allowed without one.")
-    } else {
-        ("needs_backup", "Back up first: this step needs a backup from the last 10 minutes")
-    };
     Err(json!({
-        "error": error,
-        "code": code,
+        "error": "No backup from the last 10 minutes. A backup is suggested, not required: allow it without one, or back up first.",
+        "code": "needs_backup",
         "backup": backup,
-        "can_allow_without_backup": skippable,
+        "can_allow_without_backup": may_skip_backup(f),
     }))
 }
 
@@ -299,7 +312,8 @@ pub async fn record_without_backup(db: &Database, ticket_id: &str, details: &Val
         ticket = %ticket_id,
         space = %details["prod_floor"]["space_id"].as_str().unwrap_or(""),
         kwant = %details["kwant_id"].as_str().unwrap_or(""),
-        "floor: {WITHOUT_BACKUP_LINE} (kwant couldn't tell whether the deploy changes the database)"
+        floor = %details["prod_floor"]["kind"].as_str().unwrap_or(""),
+        "floor: {WITHOUT_BACKUP_LINE}"
     );
 }
 
@@ -658,13 +672,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn allow_is_refused_until_a_fresh_ok_backup() {
+    async fn a_plain_allow_is_refused_until_a_fresh_ok_backup() {
         let tmp = tempfile::tempdir().unwrap();
         let db = Database::init(tmp.path()).await.unwrap();
         let card = json!({"prod_floor": {"kind": "migration", "needs_backup": true, "space_id": "s1"}});
         // No backup at all, and then no backup command either
         let r = allow_refusal(&db, &card, false).await.expect("refused with no backup");
-        assert!(r["error"].as_str().unwrap().starts_with("Back up first"));
+        assert!(r["error"].as_str().unwrap().contains("suggested, not required"), "{r}");
         assert_eq!(r["backup"]["state"], "no_command");
         db.put_dev_mode("s1", true, "demo-org/demo-app", "main", None, Some("pg_dump demo > /tmp/demo.sql")).await.unwrap();
         assert_eq!(allow_refusal(&db, &card, false).await.unwrap()["backup"]["state"], "none");
@@ -683,10 +697,10 @@ mod tests {
         assert!(allow_refusal(&db, &json!({"source": "mcp"}), false).await.is_none());
     }
 
-    /// 22f: `without_backup` lets only a guessed migration deploy through; a destructive step or a
-    /// known migration still needs a fresh backup, and every refusal says whether the way exists.
+    /// 0.12.14 (Oleks, Dec 14): a backup never blocks Allow. `without_backup` lets every floor
+    /// card through, and every refusal says that way exists.
     #[tokio::test]
-    async fn without_backup_lets_only_a_guessed_migration_through() {
+    async fn without_backup_lets_every_floor_card_through() {
         let tmp = tempfile::tempdir().unwrap();
         let db = Database::init(tmp.path()).await.unwrap();
         let card = |kind: &str, migration: Option<&str>| {
@@ -696,26 +710,31 @@ mod tests {
             }
             json!({"prod_floor": f})
         };
-        let guess = card("deploy_migration", Some("guess"));
-        // Without the flag it is refused like before, and says the way exists
-        let r = allow_check(&db, &guess, false).await.unwrap_err();
-        assert_eq!((r["code"].as_str(), r["can_allow_without_backup"].as_bool()), (Some("needs_backup"), Some(true)));
-        assert_eq!(r["backup"]["state"], "no_command");
-        // With it: through, and it counts as allowed without a backup
-        assert_eq!(allow_check(&db, &guess, true).await, Ok(true));
-        assert!(allow_refusal(&db, &guess, true).await.is_none());
-        // Never for a destructive step or a known migration, nor a card from before 22f (no field)
-        for c in [card("destructive", None), card("destructive", Some("guess")), card("deploy_migration", Some("yes")), card("deploy_migration", None)] {
-            let r = allow_check(&db, &c, true).await.unwrap_err();
-            assert_eq!(r["code"], "backup_required", "{c}");
-            assert_eq!(r["can_allow_without_backup"], false, "{c}");
-            assert!(r["error"].as_str().unwrap().contains("can't be allowed without one"), "{r}");
-            assert_eq!(allow_check(&db, &c, false).await.unwrap_err()["code"], "needs_backup");
+        for c in [card("destructive", None), card("deploy_migration", Some("guess")), card("deploy_migration", Some("yes")), card("deploy_migration", None)] {
+            // Without the flag a plain Allow is refused, and says the way exists
+            let r = allow_check(&db, &c, false).await.unwrap_err();
+            assert_eq!((r["code"].as_str(), r["can_allow_without_backup"].as_bool()), (Some("needs_backup"), Some(true)), "{c}");
+            assert_eq!(r["backup"]["state"], "no_command");
+            assert!(!r["error"].as_str().unwrap().contains("can't be allowed"), "{r}");
+            // With it: through, and it counts as allowed without a backup
+            assert_eq!(allow_check(&db, &c, true).await, Ok(true), "{c}");
+            assert!(allow_refusal(&db, &c, true).await.is_none());
         }
         // A fresh backup: everything goes through, and nothing counts as skipped
         db.insert_dev_backup(&backup("s1", true, 30)).await.unwrap();
-        assert_eq!(allow_check(&db, &guess, true).await, Ok(false));
+        assert_eq!(allow_check(&db, &card("deploy_migration", Some("guess")), true).await, Ok(false));
         assert_eq!(allow_check(&db, &card("destructive", None), true).await, Ok(false));
+    }
+
+    #[test]
+    fn a_floor_grant_is_one_kind_in_one_space() {
+        let k = grant_key(&json!({"kind": "destructive", "space_id": "spc_1", "needs_backup": true})).unwrap();
+        assert_eq!((k.kind, k.target.as_str()), ("prod_floor", "spc_1:destructive"));
+        assert_eq!(k.label(), "deleting data");
+        assert_eq!(grant_key(&json!({"kind": "prod_key", "space_id": "spc_1"})).unwrap().target, "spc_1:prod_key");
+        for bad in [json!({"kind": "destructive"}), json!({"kind": "nope", "space_id": "spc_1"}), json!({"kind": "deploy", "space_id": "a:b"}), json!({"kind": "deploy", "space_id": ""}), Value::Null] {
+            assert_eq!(grant_key(&bad), None, "{bad}");
+        }
     }
 
     #[tokio::test]

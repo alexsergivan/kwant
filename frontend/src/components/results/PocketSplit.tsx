@@ -39,6 +39,7 @@ import { useFocusAfterRender } from '../../focusAfterRender';
 import { BTN, Bar, GHOST, HALF, ICON, LATER_CLS, LinkField, PRIMARY, Qr, Row, STOP, THIS_COMPUTER_ONLY, THIS_COMPUTER_WIFI_LINE } from './pocketParts';
 import { creatureFor, renderCreature } from '../ModernAvatar';
 import { GuestCreature, HowTo, NoQuickLink, useGuestPort, validSantaJoin } from './PocketSanta';
+import { KitSend } from '../PocketShareSheet';
 
 // ---------------------------------------------------------------------------------------------------
 // The block (validate.rs check_split, split.rs view and host_summary)
@@ -267,6 +268,7 @@ function joinFromRead(v: unknown): SantaInfo['join'] {
       anywhere_kind: stays ? v.anywhere_kind : null,
       wifi_url: wifi,
       wifi_note: v.wifi_note,
+      ...('telegram_url' in v ? { telegram_url: stays ? v.telegram_url : null } : {}),
     }) ?? null
   );
 }
@@ -522,12 +524,12 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
             </div>
             <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
               {mode === 'anywhere'
-                ? `${join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses your Mac's Tailscale Funnel address."} It stays the same, so the link can sit in ${chat} for the whole trip. No app, no account.`
+                ? `${join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses this computer's Tailscale Funnel address."} It stays the same, so the link can sit in ${chat} for the whole trip. No app, no account.`
                 : onlyHere
                   ? `${THIS_COMPUTER_WIFI_LINE} Send the From anywhere link instead: it works on Wi-Fi too.`
                   : `People on your Wi-Fi open the page; anyone else can't reach it. Pick From anywhere for ${chat}.`}
             </p>
-            <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Works while this Mac is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
+            <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Works while this computer is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
             {url && <LinkField url={url} />}
           </>
         ) : (
@@ -541,7 +543,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
                   </>
                 ) : (
                   <>
-                    <strong className="font-semibold text-zinc-50">Only this Mac can open the page right now.</strong> {onlyHere ? THIS_COMPUTER_WIFI_LINE : 'Phones need an address they can reach.'}
+                    <strong className="font-semibold text-zinc-50">Only this computer can open the page right now.</strong> {onlyHere ? THIS_COMPUTER_WIFI_LINE : 'Phones need an address they can reach.'}
                   </>
                 )}
               </span>
@@ -549,7 +551,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
             <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-surface-rail/60 p-3" data-callout="no-stable-address">
               <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5">
                 <Info size={15} className={`${ICON} text-zinc-400`} aria-hidden="true" />
-                <span>No address that stays the same is set up on this Mac. To let people add costs from anywhere during the trip, turn on Tailscale Funnel: free, about 5 minutes.</span>
+                <span>No address that stays the same is set up on this computer. To let people add costs from anywhere during the trip, turn on Tailscale Funnel: free, about 5 minutes.</span>
               </p>
               <HowTo port={port} bot={how} chat={chat} defaultOpen={onlyHere} />
               <NoQuickLink />
@@ -557,6 +559,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
             {url && <LinkField url={url} />}
           </>
         )}
+        <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} kit="split" />
       </div>
     </div>
   );
@@ -567,15 +570,18 @@ const SplitCompactJoin: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }
   if (!url) return null;
   const Icon = join?.anywhere_url ? Globe : Wifi;
   return (
-    <div className="flex items-center gap-3.5 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-join="compact">
-      <Qr url={url} size="compact" name={block.name} />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:text-meta">
-          <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
-          Same link for the whole trip. Lost it? Scan again, then pick your name and type your PIN.
-        </p>
-        <LinkField url={url} />
+    <div className="flex flex-col gap-3 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-join="compact">
+      <div className="flex items-center gap-3.5">
+        <Qr url={url} size="compact" name={block.name} />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:text-meta">
+            <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
+            Same link for the whole trip. Lost it? Scan again, then pick your name and type your PIN.
+          </p>
+          <LinkField url={url} />
+        </div>
       </div>
+      <KitSend join={join} title={block.name} invite={(u) => inviteText(block.name, u)} kit="split" />
     </div>
   );
 };
@@ -815,7 +821,7 @@ const CONFIRM: Record<ConfirmKind, { q: (n: string) => string; text: string; yes
   },
   delete: {
     q: () => 'Delete it all now?',
-    text: "Names, costs and payments are deleted from this Mac now, not on the deletion date. This can't be undone.",
+    text: "Names, costs and payments are deleted from this computer now, not on the deletion date. This can't be undone.",
     yes: 'Delete it all',
     no: 'Keep until then',
     danger: true,
@@ -862,7 +868,7 @@ const DONE_TEXT: Record<Act, string> = {
   lock: 'Locked. Nobody can add or change costs now; the settle-up list is below.',
   unlock: 'Unlocked. People can add and change costs again.',
   end: 'Ended. The link is closed.',
-  delete: 'Deleted. Nothing of it is left on this Mac.',
+  delete: 'Deleted. Nothing of it is left on this computer.',
 };
 
 const SplitActions: React.FC<{
@@ -1063,7 +1069,9 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
     <ul className="flex flex-col gap-2.5" data-rows>
       <Row icon={<Users size={15} aria-hidden="true" />} aside={stack.length > 0 ? <CreatureStack ms={stack} /> : undefined}>
         <strong className="font-semibold text-zinc-50">{num(sum.joined)} of {num(sum.people)}</strong> joined
-        {joined.length < s.members.length ? ` · ${s.members.map((m) => m.name).join(', ')}` : ''}
+        {joined.length < s.members.length
+          ? ` · waiting for ${s.members.filter((m) => !m.joined && !m.host).map((m) => m.name).join(', ')}`
+          : ''}
       </Row>
       {phase === 'made' ? (
         <Row icon={<Receipt size={15} aria-hidden="true" />}>No costs yet. Anyone on the list can add one, even before everyone has joined.</Row>
@@ -1095,7 +1103,7 @@ const SplitRows: React.FC<{ s: SplitInfo; dates: SplitDates }> = ({ s, dates }) 
 type Done = { kind: 'ok' | 'error'; text: string; closes: boolean; quiet?: boolean } | null;
 
 export const SPLIT_POLL_MS = 30_000;
-export const SPLIT_GONE_TEXT = 'This trip is gone: it was deleted or its keep time ended. Nothing of it is left on this Mac.';
+export const SPLIT_GONE_TEXT = 'This trip is gone: it was deleted or its keep time ended. Nothing of it is left on this computer.';
 
 export const SplitCard: React.FC<{ block: PocketBlock }> = ({ block }) => {
   const [s, setS] = useState<SplitInfo>(block.split!);

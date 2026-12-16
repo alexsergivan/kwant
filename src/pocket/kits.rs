@@ -309,6 +309,13 @@ pub trait Kit: Send + Sync + 'static {
     fn private_guests(&self) -> bool {
         false
     }
+    /// S11 (kwant Life spec §8, R5c): `true` when the host mustn't even learn *that* guests did
+    /// something (the wishlist: a claim, unclaim or note). The host's state, remote and card part
+    /// then carry no `version` (the counter every save bumps), and the host's `state?since=`
+    /// is ignored, so only the `seen` tag of what the host can see decides a 204.
+    fn hides_activity_from_host(&self) -> bool {
+        false
+    }
     /// desk-inbox-rows-server: once, as the pocket ends (under its lock, before the state is
     /// frozen): the kit may note what the end left behind. `true` when it changed `state`.
     fn on_end(&self, _ctx: &KitCtx, _state: &mut Value) -> bool {
@@ -370,13 +377,14 @@ pub fn kit(id: &str) -> Option<&'static dyn Kit> {
         super::queue::ID => Some(&super::queue::Queue),
         super::split::ID => Some(&super::split::Split),
         MADE_ID => Some(&super::made::Made),
+        super::wishlist::ID if wishlist_allowed() => Some(&super::wishlist::Wishlist),
         _ => None,
     }
 }
 
 /// Every kit id this build can make a pocket with.
 pub fn kit_ids() -> Vec<&'static str> {
-    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, super::split::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
+    ["test", crate::kits::quiz::KIT_ID, super::santa::ID, super::gather::ID, super::wall::ID, super::desk::ID, super::queue::ID, super::split::ID, super::wishlist::ID, MADE_ID].into_iter().filter(|id| kit(id).is_some()).collect()
 }
 
 /// Every kit id but [`MADE_ID`] (pa12 L2): what `pocket_apps=on` turns on by itself and what
@@ -389,6 +397,13 @@ pub fn plain_kit_ids() -> Vec<&'static str> {
 /// [`plain_kit_ids`] kit but the core's `test` kit. A kit registered in [`kit`] joins by itself.
 pub fn ready_made_kits() -> Vec<&'static dyn Kit> {
     plain_kit_ids().into_iter().filter(|id| *id != "test").filter_map(kit).collect()
+}
+
+/// kwant Life S11: the wishlist kit is registered only with `KWNT_POCKET_WISHLIST=1` (its tests,
+/// QA) until its guest and host pages (F4) and Life's create path ship, so no bot offers a
+/// pocket app that has no page yet. F4 removes this gate.
+fn wishlist_allowed() -> bool {
+    std::env::var("KWNT_POCKET_WISHLIST").is_ok_and(|v| v.trim() == "1")
 }
 
 fn test_kit_allowed() -> bool {

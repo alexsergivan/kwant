@@ -45,6 +45,8 @@ import { Sticker } from '../Sticker';
 import { guestCreature, renderCreature } from '../ModernAvatar';
 import { pocketApi, PocketApiError, type ResetCode } from '../../pocketApi';
 import { useFocusAfterRender } from '../../focusAfterRender';
+import { telegramLink } from '../../pocketShare';
+import { KitSend } from '../PocketShareSheet';
 import { BTN, Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, SANTA_STAYS_LINE, STOP, THIS_COMPUTER_ONLY, THIS_COMPUTER_WIFI_LINE } from './pocketParts';
 
 // ---------------------------------------------------------------------------------------------------
@@ -113,7 +115,14 @@ export function validSantaJoin(v: unknown): SantaInfo['join'] | undefined {
   if (v.mode === 'anywhere' && (!anywhere_url || !kind)) return undefined;
   // Kept only when it's the one note the card words (a 127.0.0.1 box); anything else reads as no note.
   const wifi_note = !wifi_url && v.wifi_note === THIS_COMPUTER_ONLY ? THIS_COMPUTER_ONLY : null;
-  return { mode: v.mode, anywhere_kind: kind, anywhere_url, wifi_url, ...(wifi_note ? { wifi_note } : {}) };
+  // pocket-telegram: a box that knows Telegram sends `telegram_url` (null when there's none). It's kept only beside
+  // an address that stays, so the Telegram link and the guest link always name the same place; anything that isn't
+  // a plain t.me Mini App link reads as none.
+  const tg =
+    'telegram_url' in v
+      ? { telegram_url: anywhere_url && kind && typeof v.telegram_url === 'string' && telegramLink({ anywhere_url, wifi_url, telegram_url: v.telegram_url }) ? v.telegram_url : null, quick_tunnel: false as const }
+      : {};
+  return { mode: v.mode, anywhere_kind: kind, anywhere_url, wifi_url, ...(wifi_note ? { wifi_note } : {}), ...tg };
 }
 
 /**
@@ -218,6 +227,7 @@ function joinFromRead(v: unknown): SantaInfo['join'] | undefined {
     anywhere_kind: stays ? v.anywhere_kind : null,
     wifi_url: wifi,
     wifi_note: v.wifi_note,
+    ...('telegram_url' in v ? { telegram_url: stays ? v.telegram_url : null } : {}),
   });
 }
 
@@ -428,12 +438,12 @@ export const portOf = (url: string | null) => {
 
 /** The 5-step How-to for Tailscale Funnel, frontend copy (card-impl.md "How-to copy"). */
 export const howToSteps = (port: string | null, bot = 'Santa', chat = 'the family chat', last?: string[]): { text: string; cmd?: string }[] => [
-  { text: 'Install Tailscale on this Mac from tailscale.com and sign in. The personal plan is free.' },
-  { text: 'In the Tailscale admin page, turn on HTTPS certificates and allow Funnel for this Mac.' },
+  { text: 'Install Tailscale on this computer from tailscale.com and sign in. The personal plan is free.' },
+  { text: 'In the Tailscale admin page, turn on HTTPS certificates and allow Funnel for this computer.' },
   { text: 'Open Terminal and run:', cmd: `tailscale funnel --bg ${port ?? '<the port in the Wi-Fi link>'}` },
   ...(last ?? [
     `Ask ${bot} to check the address again. This card then shows From anywhere and a link that stays the same.`,
-    `Send that link to ${chat}. It keeps working whenever this Mac is on.`,
+    `Send that link to ${chat}. It keeps working whenever this computer is on.`,
   ]).map((text) => ({ text })),
 ];
 
@@ -464,7 +474,7 @@ export const HowTo: React.FC<{ port: string | null; bot?: string; chat?: string;
 };
 
 export const NoQuickLink: React.FC = () => (
-  <p className="text-ui leading-5 text-zinc-400 sm:text-meta">A quick link isn't offered: it changes when the Mac restarts, and the link in your chat would break.</p>
+  <p className="text-ui leading-5 text-zinc-400 sm:text-meta">A quick link isn't offered: it changes when the computer restarts, and the link in your chat would break.</p>
 );
 
 const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s }) => {
@@ -474,7 +484,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
   const radios = useRef<Array<HTMLButtonElement | null>>([]);
   const labelId = useId();
   const url = !join ? null : mode === 'anywhere' && anywhere ? join.anywhere_url : join.wifi_url;
-  // A box bound to 127.0.0.1 (the Mac default): no phone reaches it on Wi-Fi, and Santa never takes a quick link.
+  // A box bound to 127.0.0.1 (the desktop app's default): no phone reaches it on Wi-Fi, and Santa never takes a quick link.
   const onlyHere = !!join && !join.wifi_url && join.wifi_note === THIS_COMPUTER_ONLY;
   const port = useGuestPort(join?.wifi_url ?? null, onlyHere && !anywhere);
   const modes: JoinMode[] = ['anywhere', 'wifi'];
@@ -523,7 +533,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
             </div>
             {mode === 'anywhere' ? (
               <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">
-                {join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses your Mac's Tailscale Funnel address."} It stays the same, so the link can sit in the family chat for
+                {join?.anywhere_kind === 'https' ? 'Uses your own https address.' : "Uses this computer's Tailscale Funnel address."} It stays the same, so the link can sit in the family chat for
                 weeks. No app, no account.
               </p>
             ) : onlyHere ? (
@@ -533,7 +543,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
             ) : (
               <p className="text-body leading-[22px] text-zinc-100 sm:text-ui">People on your Wi-Fi open the page; anyone else can't reach it. Pick From anywhere for the family chat.</p>
             )}
-            <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Works while this Mac is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
+            <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Works while this computer is on. When it sleeps, the page says so and tries again by itself; nothing is lost.</p>
             {url ? <LinkField url={url} /> : onlyHere ? null : <p className="text-ui leading-5 text-zinc-400 sm:text-meta">Your box hasn't said its Wi-Fi address yet.</p>}
           </>
         ) : (
@@ -549,14 +559,14 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
               <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-no-link="this-computer-only">
                 <WifiOff size={15} className={`${ICON} text-zinc-500`} aria-hidden="true" />
                 <span>
-                  <strong className="font-semibold text-zinc-50">Only this Mac can open the page right now.</strong> {THIS_COMPUTER_WIFI_LINE}
+                  <strong className="font-semibold text-zinc-50">Only this computer can open the page right now.</strong> {THIS_COMPUTER_WIFI_LINE}
                 </span>
               </p>
             ) : (
               <p className="flex items-start gap-2 text-body leading-[22px] text-zinc-200 sm:text-ui sm:leading-5" data-no-link>
                 <Wifi size={15} className={`${ICON} text-zinc-500`} aria-hidden="true" />
                 <span>
-                  <strong className="font-semibold text-zinc-50">Only this Mac can open the page right now.</strong> Phones need an address they can reach.
+                  <strong className="font-semibold text-zinc-50">Only this computer can open the page right now.</strong> Phones need an address they can reach.
                 </span>
               </p>
             )}
@@ -566,7 +576,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
                 {onlyHere ? (
                   <span data-stays-line>{SANTA_STAYS_LINE} Funnel is free and takes about 5 minutes.</span>
                 ) : (
-                  <span>No address that stays the same is set up on this Mac. To let people join from anywhere for weeks, turn on Tailscale Funnel: free, about 5 minutes.</span>
+                  <span>No address that stays the same is set up on this computer. To let people join from anywhere for weeks, turn on Tailscale Funnel: free, about 5 minutes.</span>
                 )}
               </p>
               <HowTo key={onlyHere ? "local" : "wifi"} port={port} defaultOpen={onlyHere} />
@@ -575,6 +585,7 @@ const SantaJoinBox: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ block, s
             {url && <LinkField url={url} />}
           </>
         )}
+        <KitSend join={join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} kit="santa" />
       </div>
     </div>
   );
@@ -609,15 +620,18 @@ const SantaCompactJoin: React.FC<{ block: PocketBlock; s: SantaInfo }> = ({ bloc
   if (!url) return null;
   const Icon = s.join?.anywhere_url ? Globe : Wifi;
   return (
-    <div className="flex items-center gap-3.5 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-join="compact">
-      <Qr url={url} size="compact" name={block.name} />
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:text-meta">
-          <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
-          Same link for the whole month. Lost it? Scan again, then type your name and PIN.
-        </p>
-        <LinkField url={url} />
+    <div className="flex flex-col gap-3 rounded-2xl border border-sky-800/70 bg-surface-rail/40 p-3.5" data-join="compact">
+      <div className="flex items-center gap-3.5">
+        <Qr url={url} size="compact" name={block.name} />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          <p className="flex items-start gap-1.5 text-ui leading-5 text-zinc-300 sm:text-meta">
+            <Icon size={14} className="mt-0.5 shrink-0 text-sky-300" aria-hidden="true" />
+            Same link for the whole month. Lost it? Scan again, then type your name and PIN.
+          </p>
+          <LinkField url={url} />
+        </div>
       </div>
+      <KitSend join={s.join} title={block.name} when={block.when} invite={(u) => inviteText(block.name, block.when, u)} kit="santa" />
     </div>
   );
 };
@@ -1061,7 +1075,7 @@ const CONFIRM: Record<SantaConfirmKind, { q: (n: string) => string; text: (b: Po
   skip: { q: () => 'Skip the reveal?', text: () => 'Who was whose Santa stays a secret for good. Everything is still deleted on the same day.', yes: 'Skip the reveal', no: 'Keep it', danger: false },
   stop: { q: (n) => `Stop ${n}?`, text: () => 'The link closes and nobody can join or open their page. Names and wish lists are deleted on the deletion date.', yes: 'Stop it', no: 'Keep going', danger: true },
   end: { q: (n) => `End ${n}?`, text: () => 'The link closes now, before the reveal. Names, wish lists and questions are deleted on the deletion date.', yes: 'End it', no: 'Keep going', danger: true },
-  delete: { q: () => 'Delete it all now?', text: () => "Names, wish lists, questions and the matches are deleted from this Mac now, not on the deletion date. This can't be undone.", yes: 'Delete it all', no: 'Keep until then', danger: true },
+  delete: { q: () => 'Delete it all now?', text: () => "Names, wish lists, questions and the matches are deleted from this computer now, not on the deletion date. This can't be undone.", yes: 'Delete it all', no: 'Keep until then', danger: true },
 };
 
 const SantaConfirm: React.FC<{ block: PocketBlock; s: SantaInfo; kind: SantaConfirmKind; busy: boolean; onYes: () => void; onNo: () => void }> = ({ block, s, kind, busy, onYes, onNo }) => {
@@ -1105,7 +1119,7 @@ const DONE_TEXT: Record<SantaConfirmKind, string> = {
   skip: 'Skipped. Who was whose Santa stays a secret.',
   stop: 'Stopped. The link is closed.',
   end: 'Ended. The link is closed.',
-  delete: 'Deleted. Nothing of it is left on this Mac.',
+  delete: 'Deleted. Nothing of it is left on this computer.',
 };
 
 const SantaActions: React.FC<{
@@ -1264,7 +1278,7 @@ const SantaActions: React.FC<{
 type Done = { kind: 'ok' | 'error'; text: string; closes: boolean } | null;
 
 /** The line a card shows once its pocket is gone (deleted elsewhere, or its keep time ended). */
-export const SANTA_GONE_TEXT = 'This Secret Santa is gone: it was deleted or its keep time ended. Nothing of it is left on this Mac.';
+export const SANTA_GONE_TEXT = 'This Secret Santa is gone: it was deleted or its keep time ended. Nothing of it is left on this computer.';
 
 export const SantaCard: React.FC<{ block: PocketBlock; ask: (t: string) => void }> = ({ block, ask }) => {
   // The block is what the chat saw; the card then reads the pocket itself (santa-card-live).
@@ -1351,7 +1365,16 @@ export const SantaCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       if (!shown) void refresh();
     }
   };
-  const onReset = useCallback((id: string) => setS((prev) => ({ ...prev, people: prev.people.map((p) => (p.id === id ? { ...p, locked: false } : p)) })), []);
+  // PeoplePanel's Remove and Reset PIN are actions too: bump actSeq before they paint, so a poll that started before
+  // them can't land after and bring the removed player or the old lock back.
+  const fromPeople = useCallback((r: unknown) => {
+    actSeq.current += 1;
+    return apply(r);
+  }, [apply]);
+  const onReset = useCallback((id: string) => {
+    actSeq.current += 1;
+    setS((prev) => ({ ...prev, people: prev.people.map((p) => (p.id === id ? { ...p, locked: false } : p)) }));
+  }, []);
   const close = () => {
     const k = confirm;
     setConfirm(null);
@@ -1389,7 +1412,7 @@ export const SantaCard: React.FC<{ block: PocketBlock; ask: (t: string) => void 
       </header>
       <div className="relative flex flex-col gap-4">
         {!gone && <SantaBody block={block} s={s} ask={ask} closed={closed} />}
-        {showsPeople && <PeoplePanel block={block} s={s} onRead={apply} onReset={onReset} />}
+        {showsPeople && <PeoplePanel block={block} s={s} onRead={fromPeople} onReset={onReset} />}
         {gone ? (
           <p role="status" className="flex items-start gap-2 text-body text-zinc-300 sm:text-ui" data-done="gone">
             <Info size={15} className={ICON} aria-hidden="true" />

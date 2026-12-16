@@ -64,7 +64,7 @@ const failedRun = (extra = {}) => ({
   unread: true,
   ...extra,
 });
-const OLD_SENTENCE = 'There’s no button for this one. Press Run now on it in Routines, or clear it once it’s handled.';
+const OLD_SENTENCE = 'There’s no button for this one. Press Run now on it in Routines, or mark it handled once it’s done.';
 const noRoutine = () => {
   const it = failedRun();
   delete it.routine_id;
@@ -74,7 +74,7 @@ const noRoutine = () => {
 test('askHere: a failed routine run with routine_id gets Run again; without it, no button and today’s sentence', () => {
   for (const status of ['error', 'incomplete', 'needs_you']) assert.equal(m.ask.askAction(failedRun({ status })), 'run_again', status);
   assert.equal(m.ask.ACTION_LABEL.run_again, 'Run again');
-  assert.equal(m.ask.askHint(failedRun(), 'run_again', 'Ops'), 'Run it again here, or clear it once it’s handled.');
+  assert.equal(m.ask.askHint(failedRun(), 'run_again', 'Ops'), 'Run it again here, or mark it handled once it’s done.');
   assert.doesNotMatch(m.ask.askHint(failedRun(), 'run_again', 'Ops'), /board|no button/i);
   // An older server (no field), a null, an empty id, a finished run or another kind: as today.
   for (const it of [noRoutine(), failedRun({ routine_id: null }), failedRun({ routine_id: '' })]) {
@@ -101,7 +101,7 @@ test('strip: Run again shows, runs the action, then says Started. and holds the 
   assert.ok(btn, 'one Run again button');
   assert.equal(btn.textContent, 'Run again');
   assert.equal(btn.getAttribute('aria-label'), 'Run Ops’s routine again');
-  assert.equal(s.host.querySelector('[data-strip-hint]').textContent, 'Run it again here, or clear it once it’s handled.');
+  assert.equal(s.host.querySelector('[data-strip-hint]').textContent, 'Run it again here, or mark it handled once it’s done.');
   await click(btn);
   assert.deepEqual(seen, [['rt-9e7d', 'run_again']]);
   assert.equal(s.host.querySelector('[data-strip-hint]').textContent, 'Started.');
@@ -113,7 +113,18 @@ test('strip: Run again shows, runs the action, then says Started. and holds the 
 
   const fail = mountStrip({ asks: [failedRun()], onAction: async () => { throw new Error('the routine was deleted'); } });
   await click(fail.host.querySelector('[data-strip-action="run_again"]'));
-  assert.equal(fail.host.querySelector('[data-strip-error]').textContent, 'Couldn’t run it again: the routine was deleted. Try again, or write to Ops.');
+  // errors-said-once: plain headline, then the Ops line; the technical cause waits behind Show details.
+  const errBox = fail.host.querySelector('[data-strip-error]');
+  assert.equal(errBox.querySelectorAll('.kw-msg').length, 1, 'one message block');
+  assert.equal(errBox.querySelector('.kw-msg-head').textContent, 'Couldn’t run it again.');
+  assert.equal(errBox.querySelector('.kw-msg-why').textContent, 'If it keeps failing, write to Ops.');
+  const more = errBox.querySelector('details.kw-msg-more');
+  assert.ok(more, 'the cause sits in a details block');
+  assert.equal(more.open, false, 'closed until asked');
+  assert.equal(more.querySelector('summary').textContent, 'Show details');
+  assert.equal(more.querySelector('li').textContent, 'the routine was deleted');
+  assert.ok(!errBox.querySelector('.kw-msg-head').textContent.includes('deleted') && !errBox.querySelector('.kw-msg-why').textContent.includes('deleted'), 'the cause is not in the visible lines');
+  assert.equal(errBox.querySelector('button'), null, 'the strip’s own Run again is the one retry');
   assert.equal(fail.host.querySelector('[data-strip-action="run_again"]').disabled, false);
   fail.unmount();
 
@@ -212,7 +223,7 @@ test('Routines: the run focus opens the row’s History, highlights it and focus
 });
 
 // Mira's design check on #1121 (design-check.md, fixes 1-3).
-const SKIPPED = 'It’s already running, so nothing new started. Clear this once that run is done.';
+const SKIPPED = 'It’s already running, so nothing new started. Mark this handled once that run is done.';
 
 test('strip: a skipped Run again says so in the hint, not as an error, and the button comes back; Started shows a Check', async () => {
   const s = mountStrip({ asks: [failedRun()], onAction: async () => 'skipped', sentWaitMs: 60_000 });

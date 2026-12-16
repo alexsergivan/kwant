@@ -46,6 +46,8 @@ export interface TeamFrameworkFields {
   stop_mode?: StopMode;
   hats?: Hat[];
   missing_roles?: MissingRole[];
+  /** The server's answer to "does this team walk Framework steps" (#1786); missing on an older server. */
+  walks_framework_steps?: boolean;
 }
 
 export class FrameworkError extends Error {
@@ -221,8 +223,11 @@ export function changedBody(
 export const primaryLabel = (body: ReturnType<typeof changedBody>, name: string): string => (body && !body.framework_id ? 'Save' : `Use ${name}`);
 
 /**
- * A coding team: made from the Coding ready team, or one with a repo link. The server has no flag for it
- * yet (impl.md "For Lin").
+ * A coding team: one whose requests walk Framework steps. The server says so on each team
+ * (`walks_framework_steps`, the stage engine's own rule, which also counts a team made through the API
+ * that is on a Framework other than kwant default or carries the Coding pack's rules, #1786). A team made
+ * from the Coding ready team, or one with a repo link, counts too, as before, so an older server that
+ * doesn't send the flag still gets today's list.
  */
-export const isCodingTeam = (t: { created_from_template?: string | null; repo_url?: string | null }): boolean =>
-  t.created_from_template === 'coding' || !!t.repo_url;
+export const isCodingTeam = (t: { walks_framework_steps?: boolean | null; created_from_template?: string | null; repo_url?: string | null }): boolean =>
+  t.walks_framework_steps === true || t.created_from_template === 'coding' || !!t.repo_url;

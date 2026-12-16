@@ -17,7 +17,10 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const FRAME_METRICS = ['commitsPerSecond', 'p95FrameMs', 'framesOver50'];
-export const BYTE_METRICS = ['appInitialGz', 'appAllGz', 'guestInitialGz', 'guestAllGz'];
+export const BYTE_METRICS = ['appInitialGz', 'appAllGz', 'appRichGz', 'guestInitialGz', 'guestAllGz'];
+// cb4 diagrams-and-math-in-chat: mermaid and KaTeX, fetched only the first time a reply has a diagram or math
+// (vite.config.ts richChunks). They have their own line, appRichGz, so appAllGz keeps measuring the app's own code.
+export const RICH_DIR = 'rich';
 // Living avatars (autonomy/living-avatars): 30 bots on the shared clock for 20 s (perf/stream/life.mjs), once per run.
 // Commits and timers are the worst run (life must never render React or hold a second timer); p95 is the median.
 export const LIFE_METRICS = ['lifeCommits', 'lifeTimers', 'lifeP95FrameMs'];
@@ -80,8 +83,10 @@ export const firstLoad = (dir, htmlName, prefix, { fonts = false } = {}) => {
   return { bytes: gz(html) + [...files].reduce((n, f) => n + gz(fs.readFileSync(f)), 0), files: [htmlName, ...[...files].map((f) => path.relative(dir, f)).sort()] };
 };
 
-export const allFiles = (dir, exts) => {
-  const files = fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }).filter((f) => exts.some((e) => f.endsWith(e))).sort() : [];
+export const allFiles = (dir, exts, { skip = null } = {}) => {
+  const files = fs.existsSync(dir)
+    ? fs.readdirSync(dir, { recursive: true }).filter((f) => exts.some((e) => f.endsWith(e)) && !(skip && f.split(path.sep)[0] === skip)).sort()
+    : [];
   return { bytes: files.reduce((n, f) => n + gz(fs.readFileSync(path.join(dir, f))), 0), files };
 };
 
@@ -89,7 +94,8 @@ export const measureBytes = (dist) => {
   const pocket = path.join(dist, 'pocket');
   return {
     appInitialGz: firstLoad(dist, 'index.html', '/'),
-    appAllGz: allFiles(path.join(dist, 'assets'), ['.js', '.css']),
+    appAllGz: allFiles(path.join(dist, 'assets'), ['.js', '.css'], { skip: RICH_DIR }),
+    appRichGz: allFiles(path.join(dist, 'assets', RICH_DIR), ['.js', '.css']),
     guestInitialGz: firstLoad(pocket, 'index.html', '/p/_a/', { fonts: true }),
     guestAllGz: allFiles(pocket, ['.js', '.css', '.html', '.woff2']),
   };

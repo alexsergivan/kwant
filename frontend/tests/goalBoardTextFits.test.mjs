@@ -77,3 +77,26 @@ test('the Mission board tile reads "Waiting on you"; its hint says it counts tas
   assert.doesNotMatch(html, /Board tasks waiting on you/);
   assert.match(html, /Tasks and goals waiting on a question, approval or step from you\./);
 });
+
+test('with the AutoFix tile (6 columns at lg) every "This week" label wraps to 2 lines instead of cutting off (insights-labels-wrap)', () => {
+  const html = b.insightsHtml({
+    insights: {
+      verified_7d: 4, false_success_7d: 1, needs_you_now: 2, blocked_now: 1, blocked_minutes_7d: 95, interventions_7d: 0,
+      tokens_7d: 120000, tokens_per_verified_7d: 30000,
+      autofix_7d: { attempts: 3, succeeded: 2, tokens: 8000 }, failures_by_class_7d: {},
+    },
+    needsYou: 2,
+  });
+  assert.match(html, /lg:grid-cols-6/, 'the AutoFix tile makes 6 columns at lg');
+  const dts = [...html.matchAll(/<dt class="([^"]*)">([^<]*)<\/dt>/g)];
+  assert.equal(dts.length, 6, html);
+  for (const [, cls, label] of dts) {
+    assert.match(cls, /(^|\s)line-clamp-2(\s|$)/, `"${label}" wraps to at most 2 lines`);
+    assert.match(cls, /(^|\s)break-words(\s|$)/, `"${label}" breaks long words`);
+    assert.doesNotMatch(cls, /(^|\s)truncate(\s|$)/, `"${label}" is not cut to one line`);
+  }
+  assert.ok(dts.some(([, , l]) => l === 'Said done, check failed'));
+  assert.ok(dts.some(([, , l]) => l === 'AI use per verified task'));
+  const subs = [...html.matchAll(/<dd class="text-meta[^"]*">/g)].map((m) => m[0]);
+  assert.ok(subs.length >= 1 && subs.every((s) => /truncate/.test(s)), 'the sub lines keep their one-line truncate');
+});

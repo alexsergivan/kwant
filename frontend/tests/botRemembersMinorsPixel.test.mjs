@@ -51,7 +51,7 @@ const m = await loadBundled(`
     api.undo = d.undo;
     return React.createElement('p', { 'data-pending': String(d.pending) }, d.pending ? 'Memory deleted.' : 'note');
   };
-`);
+`, { liveStickers: ['0.6.9'] });
 const h = m.React.createElement;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const mount = (el) => {
@@ -259,7 +259,7 @@ test('(d) the strip: "ShopHelper needs you" with "Answer ShopHelper" (no Retry) 
     assert.equal(s.querySelector('h2').textContent, 'ShopHelper needs you');
     assert.match(s.querySelector('[data-strip-kind]').textContent, /^Waiting for your answer · /);
     const btns = [...s.querySelectorAll('[data-strip-buttons] button')].map((b) => b.textContent);
-    assert.deepEqual(btns, ['Done, clear it', 'Answer ShopHelper']);
+    assert.deepEqual(btns, ['Mark handled', 'Answer ShopHelper']);
     assert.ok(!/Retry/.test(s.textContent), 'no Retry anywhere on the strip');
     const go = s.querySelector('[data-strip-action="reply"]');
     assert.equal(go.getAttribute('aria-label'), 'Answer ShopHelper');

@@ -29,7 +29,7 @@ const m = await loadBundled(`
   export { matchTool } from './src/toolSearch';
   export { TeamStep } from './src/components/GetStarted';
   export { ReadyTeamsProvider } from './src/components/ReadyTeams';
-`);
+`, { liveStickers: ['0.9.21'] });
 const { React, createRoot } = m;
 const h = React.createElement;
 const FAKE_TOKEN = 'example-placeholder-not-a-token';

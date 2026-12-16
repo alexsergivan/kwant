@@ -92,6 +92,8 @@ export default {
         title: ['var(--kw-fs-title)', { lineHeight: 'var(--kw-lh-title)', letterSpacing: 'var(--kw-tr-title)' }],
         display: ['var(--kw-fs-display)', { lineHeight: 'var(--kw-lh-display)', letterSpacing: 'var(--kw-tr-display)' }],
       },
+      // chat-column-760 (#1816): the one chat column the stream and the floating composer share (look.json > size.chatMax)
+      maxWidth: { chat: 'var(--kw-size-chat-max)' },
       fontFamily: {
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'monospace'],

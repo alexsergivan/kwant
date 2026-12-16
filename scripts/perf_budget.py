@@ -33,6 +33,24 @@ timed is kwnt, not a model or the network. Per run it takes:
                     seconds keep limits but only WARN. A release run without yardstick samples FAILS the ratio rows
                     (perf_budget.json "required"), it never skips them.
 
+  cold_start_vs_base, first_reply_vs_base
+                    perf-ratio-steady (0.11): with --base-kwnt (CI: the pull request's base, built on the same runner;
+                    since perf-main-push-base (0.12.8) on a push to main, main as it was before the push),
+                    a base kwnt is started next to every run, in alternating order, and these are the median of this
+                    build's samples over the median of the base's. The CPU-loop yardstick cancels the runner's CPU but
+                    not the rest of it: on Dec 4, runners with the same yardstick (0.245 s) started kwnt in 0.34 s or in
+                    0.43 s, so the ratio limit false-failed 7 of 89 pull-request runs. The base build on the same
+                    runner cancels all of it. When cold_start_vs_base is measured and has a limit, it blocks in place of
+                    cold_start_ratio (PAIRED_REPLACES), which then only WARNs; without a base (a force push, a push that
+                    made the branch, or a base that did not build) cold_start_ratio blocks as before.
+
+Confirm on a miss (perf-ratio-steady; debug too since ln5 timing-rows-confirm): when a blocking time row (a ratio to
+the yardstick or to the base; in debug, the raw cold_start_s and first_reply_s seconds) is over its limit after the
+--runs runs, --confirm-runs more runs are taken on the same runner (times only: no memory, no browser; the base again
+next to each) and the time rows are judged on the median of all the samples. A burst that slowed 5 of the first 9
+samples then no longer fails the job, and a kwnt that is really slower is slower in every sample, so it still does.
+Memory rows never confirm: a miss there fails at once, as before. A run with no time miss takes no extra runs.
+
 Memory is read in the first --memory-runs runs only (each costs 2 x --idle-seconds of waiting); the other measures
 are taken in all --runs (default 5; 9 for --profile release, so a median outlasts up to 4 samples that a busy
 neighbour on the runner slowed down: on GitHub runners such spikes come in bursts, e.g. 0.82, 1.01 and 0.58 s among
@@ -74,6 +92,7 @@ import http.client
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import socket
@@ -93,10 +112,17 @@ SYSTEM_TOOLS = ["sh", "bash", "cat", "mkdir", "chmod", "sleep", "which", "env", 
                 "readlink", "touch", "basename", "grep", "sed", "tr", "head", "id"]
 
 CHROME_DOWN_MARKER = "could not start kwant's Chrome"  # what kwnt's 503 says when Chrome never opens its debugging port
+BROWSER_BUSY_CODE = "BROWSER_BUSY"  # kwnt's 503 `code` for a browser that is there but overloaded (sandbox/service.rs)
+BUSY_RETRY_SECONDS = 5              # how long to wait before asking again when kwnt says the browser is busy
 
 
 class ChromeDidNotStart(Exception):
     """kwnt's Chrome did not come up on this machine within the wait. Not a performance result: the row is skipped."""
+
+
+class BrowserStayedBusy(ChromeDidNotStart):
+    """kwnt said BROWSER_BUSY (retryable) for the whole wait: the runner's Chrome is overloaded. Not a kwnt number
+    either (perf-ratio-steady: PR #1615's run died on one on Dec 4), so the row is skipped the same way."""
 
 
 # measure id -> (what it is, unit, factor from baseline to limit, decimals the limit is rounded up to)
@@ -112,12 +138,26 @@ MEASURES = {
     "browser_launch_s": ("bot browser launch (cold Chrome to page open)", "s", 1.5, 1),
     "cold_start_ratio": ("cold start / runner yardstick", "x", 1.5, 2),
     "first_reply_ratio": ("first reply / runner yardstick", "x", 1.5, 2),
+    "cold_start_vs_base": ("cold start / base build, same runner", "x", 1.5, 2),
+    "first_reply_vs_base": ("first reply / base build, same runner", "x", 1.5, 2),
 }
 
 # release-ci-flakes (0.10.5): the ratio measures divide each sample by the yardstick taken on the same runner just
 # before it, so a slow runner (GitHub's ubuntu-latest machines differ by ~1.7x in cold start, Nov 29-Dec 2) moves both
 # and the ratio stays, while a slower kwnt moves only the numerator. measure id -> the raw measure it is made from.
 RATIO_MEASURES = {"cold_start_ratio": "cold_start_s", "first_reply_ratio": "first_reply_s"}
+# perf-ratio-steady (0.11): this build against its base build, both started on the same runner, next to each other.
+# measure id -> the raw measure it compares; the base's samples are saved as "base_<raw>". The measure is the median of
+# this build's samples over the median of the base's (each median outlasts 4 slowed samples), not a median of pairs.
+PAIRED_MEASURES = {"cold_start_vs_base": "cold_start_s", "first_reply_vs_base": "first_reply_s"}
+# When the paired measure is measured, has a limit and blocks, it blocks in place of the yardstick ratio, which then
+# only WARNs: the yardstick ratio still moves with the runner (Dec 4: 1.35 or 1.76 on runners with the same yardstick)
+PAIRED_REPLACES = {"cold_start_vs_base": "cold_start_ratio", "first_reply_vs_base": "first_reply_ratio"}
+BASE_KEYS = ("cold_start_s", "first_reply_s", "yardstick_s")   # what a base run keeps (as base_<key>)
+# ln5 timing-rows-confirm (Dec 9): the debug build blocks on raw seconds, not ratios, so a confirm takes more samples for
+# those too. In release the raw seconds only WARN (never FAIL), so they never start a release confirm.
+RAW_TIME_MEASURES = {"cold_start_s", "first_reply_s"}
+TIME_MEASURES = {*RATIO_MEASURES, *PAIRED_MEASURES, *RAW_TIME_MEASURES}   # the rows a confirm can take more samples for
 YARDSTICK_REPEATS = 1   # yardstick runs per sample (the median is the sample's yardstick_s); 1 is what was calibrated
 # The yardstick: a fixed job that does not touch kwnt: start a fresh Python and run a pure CPU loop, timed from the spawn
 # to its exit, as cold_start_s is. Chosen on 20 GitHub runners (release-ci-flakes impl.md, Dec 2): it tracked kwnt's
@@ -272,11 +312,20 @@ def compute_limits(baseline):
 
 PROFILES = ("debug", "release")
 # release-ci-flakes (0.10.5): release times block on the ratio to the runner yardstick; the raw seconds only WARN
-DEFAULT_RELEASE_BLOCKING = {"cold_start_ratio", "first_reply_ratio", "idle_rss_mb", "after_reply_rss_mb", "after_search_rss_mb"}
+DEFAULT_RELEASE_BLOCKING = {"cold_start_ratio", "first_reply_ratio", "cold_start_vs_base", "idle_rss_mb", "after_reply_rss_mb",
+                            "after_search_rss_mb"}
 # Measures a release run must have: one that is missing FAILS instead of SKIP, so a run without its yardstick can never
 # pass unjudged (perf_budget.json "required"; a section without the key requires nothing, as before)
 DEFAULT_RELEASE_REQUIRED = {"cold_start_ratio", "first_reply_ratio"}
 RELEASE_RUNS = 9  # release runs per measure (release-ci-flakes): a median of 9 outlasts 4 slowed samples, 5 only 2
+RELEASE_CONFIRM_RUNS = 9  # perf-ratio-steady: more runs when a time row misses; the time rows are then judged on all 18
+# ln5 timing-rows-confirm (Dec 9): debug (fresh-machine) confirms a miss too, with 9 more runs, so its time rows are judged
+# on the median of 14, which outlasts 6 slowed samples (5 outlast 2). On 300 fresh-machine runs (Dec 7-9) 4 went red on
+# cold_start_s; #1892's was a burst (3 of 5 samples at 1.14-1.35 s, the other two 0.75-0.79 s). A burst can go on into the
+# confirm runs, so 9 rather than 5. A confirm run is one cold start, one reply and a yardstick (no memory, no browser):
+# seconds each, and only a miss pays for them. The 3 other reds were slow runners steady at ~1.02 s; a confirm does not
+# change those (impl.md: autonomy/timing-rows-confirm).
+DEBUG_CONFIRM_RUNS = 9
 RELEASE_HEADROOM = 1.15                      # release limits: the median of 3 CI runs + 15% (Ada's brief, Nov 26)
 RELEASE_DECIMALS = {"s": 2, "MB": 0, "x": 2}  # rounded up to 0.01 s, to whole MB and to 0.01 x the yardstick
 # A pull request runs the perf-release job only when it touches one of these (a release build adds ~10+ minutes).
@@ -342,18 +391,74 @@ def samples_of(results):
             samples[key] = [anon_of(s) for s in split[reading]]
     for key, raw in RATIO_MEASURES.items():
         samples[key] = ratio_samples(samples.get(raw), samples.get("yardstick_s"))
+    for key in PAIRED_MEASURES:
+        samples.pop(key, None)   # not a per-sample measure: made from the raw samples by medians_of_samples
     return samples
+
+
+def paired_median(samples, raw):
+    """This build's median `raw` over the base build's (samples "base_<raw>"); None without both."""
+    mine, base = median(samples.get(raw) or []), median(samples.get("base_" + raw) or [])
+    return mine / base if mine is not None and base else None
+
+
+def medians_of_samples(samples):
+    """The per-measure medians of a samples dict (raw, ratio and base samples): the paired measures are the ratio of the
+    two builds' medians, every other measure the median of its own samples."""
+    return {k: paired_median(samples, PAIRED_MEASURES[k]) if k in PAIRED_MEASURES else median(samples.get(k) or [])
+            for k in MEASURES}
 
 
 def medians_of_results(results):
     """The per-measure medians of one saved perf-results.json (its raw samples, so a re-judge never trusts old rows)."""
-    samples = samples_of(results)
-    return {k: median(samples.get(k) or []) for k in MEASURES}
+    return medians_of_samples(samples_of(results))
 
 
 def needs_release_run(paths):
     """True when one of the changed paths can change the release build's numbers (RELEASE_RUN_PATHS)."""
     return any(p.strip().startswith(RELEASE_RUN_PATHS) for p in paths if p.strip())
+
+
+NO_COMMIT = "0" * 40
+
+
+def base_for_event(event_name, event):
+    """Which commit the perf-release job builds as the base, for a GitHub event (its name and its payload), and why:
+    (ref, reason), ref None when there is none and cold start is judged on the yardstick ratio (cold_start_ratio) alone.
+
+    - pull_request: HEAD^1, the base side of the merge commit the job checks out (perf-ratio-steady, #1646).
+    - push (main): the commit the branch pointed at before this push (payload "before"), so main is judged against the
+      main it replaced, on the same runner, like a pull request (perf-main-push-base). The yardstick ratio alone moved
+      with the runner's CPU class (1.39-1.41 x on EPYC 7763, 1.89 x on Xeon 8573C against a 1.72 x limit) and turned
+      main red twice with no slowdown (197e9ef9 Dec 11, 2ae91a97 Dec 12). Not on a force push (the old commit need not
+      be an ancestor, so the difference is not this push), nor on a push that made the branch (before is all zeros).
+    - anything else: no base."""
+    event = event or {}
+    if event_name == "pull_request":
+        return "HEAD^1", "the pull request's base (HEAD^1 of its merge commit)"
+    if event_name != "push":
+        return None, f"a {event_name or 'local'} run has no base build"
+    before = str(event.get("before") or "")
+    if event.get("forced"):
+        return None, "a force push: the commit before it need not be an ancestor of this one"
+    if not before or before == NO_COMMIT:
+        return None, "this push made the branch, so there is no commit before it"
+    if not re.fullmatch(r"[0-9a-f]{40}", before):
+        return None, f"the push's previous commit is not a commit id ({before[:40]!r})"
+    return before, "the commit the branch pointed at before this push"
+
+
+def base_for_this_run(environ=None):
+    """base_for_event for the GitHub Actions run this is (GITHUB_EVENT_NAME, and the payload at GITHUB_EVENT_PATH)."""
+    environ = os.environ if environ is None else environ
+    event = {}
+    path = environ.get("GITHUB_EVENT_PATH")
+    if path and Path(path).is_file():
+        try:
+            event = json.loads(Path(path).read_text())
+        except (OSError, ValueError):
+            event = {}
+    return base_for_event(environ.get("GITHUB_EVENT_NAME", ""), event)
 
 
 def required_of(limits_file_data):
@@ -378,9 +483,17 @@ def judge(medians, limits, skipped=None, blocking=None, required=None):
     skipped = skipped or {}
     blocking = set(MEASURES) if blocking is None else set(blocking)
     required = set(required or ())
+    replaced = {}   # yardstick ratio -> the paired measure that blocks in its place (PAIRED_REPLACES)
+    for paired, ratio in PAIRED_REPLACES.items():
+        if paired in blocking and medians.get(paired) is not None and limits.get(paired) is not None:
+            replaced[ratio] = paired
+    blocking -= set(replaced)
+    required -= set(replaced)
     for key in MEASURES:
         med, limit = medians.get(key), limits.get(key)
         reason = None
+        if key in replaced:
+            reason = f"judged against the base build on this runner instead ({replaced[key]}); this row only warns"
         if med is None and key in required:
             status = "FAIL"
             reason = skipped.get(key) or "not measured, and this profile requires it"
@@ -424,6 +537,25 @@ def summary_markdown(rows, profile="debug"):
         out.append(f"| {what} | {med} | {lim} | {r['status']} |")
     out += [f"\n**{r['status']} {r['id']}**: {r['reason']}" for r in rows if r.get("reason")]
     return "\n".join(out) + "\n"
+
+
+def missed_time_rows(rows):
+    """The rows a confirm takes more samples for: blocking time rows (TIME_MEASURES) that FAIL on a measured median.
+    Memory rows, and time rows that only WARN, never start a confirm."""
+    return [r["id"] for r in rows if r["status"] == "FAIL" and r["id"] in TIME_MEASURES and r["median"] is not None]
+
+
+def confirm_line(confirm, rows, samples):
+    """The job summary's line about a confirm: what missed, its median before and after the confirm runs, and what is
+    still over."""
+    final = {r["id"]: r for r in rows}
+    first = {r["id"]: r for r in confirm["first_rows"]}
+    moves = ", ".join(f"{k} {first[k]['median']:.2f} -> {final[k]['median']:.2f} {MEASURES[k][1]}"
+                      for k in confirm["missed"] if first.get(k, {}).get("median") is not None
+                      and final.get(k, {}).get("median") is not None)
+    return (f"confirmed on a miss ({', '.join(confirm['missed'])}): {confirm['runs']} more runs, the time rows judged "
+            f"over all {samples} samples" + (f" ({moves})" if moves else "")
+            + f"; still over: {', '.join(confirm['confirmed']) or 'none'}")
 
 
 def exit_code(rows):
@@ -639,8 +771,10 @@ def diagnose_chrome(browser):
 def open_browser_page(port, kid, wait):
     """Time from asking the bot to open a page to the page being open (cold Chrome). kwnt answers 503 ("could not start
     kwant's Chrome ...") when Chrome never opens its debugging port; on that the call is repeated until `wait` seconds
-    have passed since the first ask, and if Chrome is still down raises ChromeDidNotStart with kwnt's reason. Any other
-    failure (another status, a page that did not open) is a real failure and raises RuntimeError."""
+    have passed since the first ask, and if Chrome is still down raises ChromeDidNotStart with kwnt's reason. A 503 with
+    code BROWSER_BUSY (Chrome is there but overloaded; kwnt says to retry) is asked again every BUSY_RETRY_SECONDS within
+    the same wait, timed from the first ask, and raises BrowserStayedBusy when it lasts past it. Any other failure
+    (another status, a page that did not open) is a real failure and raises RuntimeError."""
     t_nav = time.perf_counter()
     reason = None
     while True:
@@ -653,6 +787,13 @@ def open_browser_page(port, kid, wait):
             if time.perf_counter() - t_nav >= wait:
                 raise ChromeDidNotStart(f"{reason} (no debugging port after {time.perf_counter() - t_nav:.0f} s)")
             time.sleep(1)
+            continue
+        if code == 503 and isinstance(page, dict) and page.get("code") == BROWSER_BUSY_CODE:
+            # kwnt's own advice is to retry the same step in a minute; still busy after the wait: not a kwnt number
+            if time.perf_counter() - t_nav >= wait:
+                raise BrowserStayedBusy(f"kwnt's browser stayed busy ({BROWSER_BUSY_CODE}) for "
+                                        f"{time.perf_counter() - t_nav:.0f} s: {error}")
+            time.sleep(BUSY_RETRY_SECONDS)
             continue
         raise RuntimeError(f"the bot browser did not open a page: {code} {str(page)[:200]}")
 
@@ -727,6 +868,7 @@ def one_run(kwnt, browser, idle_seconds, take_memory, log, browser_wait=60, regi
                 out["browser_launch_s"] = open_browser_page(port, kid, browser_wait)
             except ChromeDidNotStart as e:
                 out["browser_skip"] = str(e)
+                out["browser_busy"] = isinstance(e, BrowserStayedBusy)
         return out
     except Exception:
         log(f"---- kwnt log (last 20 lines) ----\n" + "\n".join((root / "kwnt.log").read_text(errors="replace").splitlines()[-20:]))
@@ -754,6 +896,11 @@ def main():
     ap.add_argument("--judge", metavar="RESULTS_JSON", help="judge a saved perf-results.json against the limits again, without running kwnt")
     ap.add_argument("--browser", help="Chrome or Chromium for the browser measure (default: found on PATH; none = skipped)")
     ap.add_argument("--runs", type=int, help=f"runs per measure (default 5; {RELEASE_RUNS} for --profile release)")
+    ap.add_argument("--base-kwnt", help="the base build's kwnt (CI: the pull request's base, or main before this push), started next to every run on "
+                                        "the same runner for cold_start_vs_base and first_reply_vs_base")
+    ap.add_argument("--confirm-runs", type=int, help="more runs when a blocking time row misses (default "
+                                                     f"{DEBUG_CONFIRM_RUNS}; {RELEASE_CONFIRM_RUNS} for --profile "
+                                                     "release; 0 never confirms)")
     ap.add_argument("--memory-runs", type=int, default=3, help="runs that also read memory (default 3; each waits 2 x idle-seconds)")
     ap.add_argument("--idle-seconds", type=float, default=30, help="how long kwnt idles before memory is read (default 30)")
     ap.add_argument("--browser-wait", type=float, default=60, help="how long to wait for Chrome's debugging port before the browser row is skipped (default 60)")
@@ -764,8 +911,14 @@ def main():
     ap.add_argument("--profile", choices=PROFILES, help="which build this is, so which limits apply (default debug; --judge: the saved file's)")
     ap.add_argument("--set-release-limits", nargs="+", metavar="RESULTS_JSON", help="write the \"release\" limits from saved CI runs (median + 15%%)")
     ap.add_argument("--measures", nargs="+", metavar="ID", help="with --set-release-limits: rewrite only these measures (e.g. keep the memory limits)")
+    ap.add_argument("--base-ref", action="store_true", help="print the base commit the perf-release job builds for this "
+                                                             "GitHub event, a tab, and why (- : no base build)")
     ap.add_argument("--needs-release-run", action="store_true", help="read changed paths on stdin, print true when the perf-release job should run")
     args = ap.parse_args()
+    if args.base_ref:
+        ref, why = base_for_this_run()
+        print(f"{ref or '-'}\t{why}")
+        return 0
     if args.needs_release_run:
         print("true" if needs_release_run(sys.stdin.read().splitlines()) else "false")
         return 0
@@ -780,6 +933,8 @@ def main():
     profile = args.profile or "debug"
     if args.runs is None:
         args.runs = RELEASE_RUNS if profile == "release" else 5
+    if args.confirm_runs is None:
+        args.confirm_runs = RELEASE_CONFIRM_RUNS if profile == "release" else DEBUG_CONFIRM_RUNS
     if args.update_baseline and profile != "debug":
         ap.error("--update-baseline rewrites the debug limits only; use --set-release-limits for release")
     try:
@@ -794,6 +949,9 @@ def main():
     kwnt = Path(args.kwnt).resolve()
     if not kwnt.is_file():
         sys.exit(f"no kwnt binary at {kwnt}")
+    base = Path(args.base_kwnt).resolve() if args.base_kwnt else None
+    if base and not base.is_file():
+        sys.exit(f"no base kwnt binary at {base}")
     if not sys.platform.startswith("linux"):
         sys.exit("perf_budget.py reads /proc, so it runs on Linux only")
     browser = find_browser(args.browser)
@@ -810,35 +968,75 @@ def main():
     else:
         skipped["after_search_rss_mb"] = skipped["after_search_anon_mb"] = "no fake registry (--no-registry)"
 
-    runs = []
+    say = lambda m: print(m, flush=True)  # noqa: E731
+    cpu = cpu_model()
+    print(f"runner CPU: {cpu}" + (f"; base build: {base}" if base else "; no base build (judged on the yardstick ratio)"), flush=True)
+    runs, base_runs = [], []
+
+    def take(i, total, full):
+        """Run i: this build (memory, browser and registry only when `full`), and the base next to it, in alternating
+        order so neither always goes first."""
+        mine = lambda: one_run(kwnt, browser if full else None, args.idle_seconds, full and i < args.memory_runs, say,  # noqa: E731
+                               args.browser_wait, registry.url if registry and full else None)
+        def theirs():
+            nonlocal base
+            try:
+                base_runs.append({k: v for k, v in one_run(base, None, args.idle_seconds, False, say).items() if k in BASE_KEYS})
+            except Exception as e:  # the base is only the comparison: trouble with it never fails this build
+                print(f"WARN base build: it did not run ({e}); judged on the yardstick ratio alone", flush=True)
+                base = None
+                base_runs.clear()
+
+        print(f"run {i + 1}/{total} ...", flush=True)
+        if base and i % 2:
+            theirs()
+        runs.append(mine())
+        if base and not i % 2:
+            theirs()
+        print("  " + "  ".join(f"{k}={v:.3f}" for k, v in runs[-1].items() if isinstance(v, float))
+              + ("  base " + "  ".join(f"{k}={v:.3f}" for k, v in base_runs[-1].items()) if base else ""), flush=True)
+
     for i in range(args.runs):
-        print(f"run {i + 1}/{args.runs} ...", flush=True)
-        runs.append(one_run(kwnt, browser, args.idle_seconds, i < args.memory_runs, lambda m: print(m, flush=True), args.browser_wait,
-                            registry.url if registry else None))
-        print("  " + "  ".join(f"{k}={v:.3f}" for k, v in runs[-1].items() if isinstance(v, float)), flush=True)
+        take(i, args.runs, True)
         if runs[-1].get("browser_skip"):
             skipped["browser_launch_s"] = runs[-1]["browser_skip"]
             print(f"SKIP browser: {skipped['browser_launch_s']}", flush=True)
-            diagnosis = diagnose_chrome(browser)
-            print("---- why Chrome did not start (diagnosis) ----\n" + diagnosis, flush=True)
+            if not runs[-1].get("browser_busy"):   # a busy browser started fine: nothing to diagnose
+                diagnosis = diagnose_chrome(browser)
+                print("---- why Chrome did not start (diagnosis) ----\n" + diagnosis, flush=True)
             browser = None  # Chrome cannot start here: the remaining runs do not try it again
 
     if registry:
         registry.close()
-    medians = {k: median([r.get(k) for r in runs]) for k in MEASURES}
-    yard = median([r.get("yardstick_s") for r in runs])
     for key, reading in ANON_MEASURES.items():
         # memory was read but /proc gave no RssAnon: say so, never a silent pass of a blocking measure
-        if medians[key] is None and key not in skipped and any(r.get(f"{reading}_rss_split") for r in runs):
+        if all(r.get(key) is None for r in runs) and key not in skipped and any(r.get(f"{reading}_rss_split") for r in runs):
             skipped[key] = "no RssAnon in /proc/<pid>/status"
+    samples = run_samples(runs, base_runs)
+    medians = medians_of_samples(samples)
     rows = judge(medians, limits, skipped, blocking, required)
-    print(f"\n{profile} build\n" + table(rows))
+    confirm = None
+    missed = missed_time_rows(rows)
+    if missed and args.confirm_runs > 0:
+        print(f"\n{', '.join(missed)} over the limit after {args.runs} runs: confirming on this runner with "
+              f"{args.confirm_runs} more runs (times only)\n" + table(rows), flush=True)
+        confirm = {"missed": missed, "first_rows": rows, "runs": args.confirm_runs}
+        for i in range(args.runs, args.runs + args.confirm_runs):
+            take(i, args.runs + args.confirm_runs, False)
+        samples = run_samples(runs, base_runs)
+        medians = medians_of_samples(samples)
+        rows = judge(medians, limits, skipped, blocking, required)
+        confirm["confirmed"] = [r["id"] for r in rows if r["status"] == "FAIL" and r["id"] in missed]
+    yard = median(samples.get("yardstick_s") or [])
+    print(f"\n{profile} build" + (f" (confirmed with {args.confirm_runs} more runs: time rows over all "
+                                   f"{len(runs)} samples)" if confirm else "") + "\n" + table(rows))
     print(yardstick_line(yard))
 
     results = {
         "when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "profile": profile, "kwnt": str(kwnt), "runs": args.runs, "memory_runs": args.memory_runs, "idle_seconds": args.idle_seconds,
-        "browser": found_browser, "browser_skip": skipped.get("browser_launch_s"), "chrome_diagnosis": diagnosis, "measures": rows, "samples": {k: [r.get(k) for r in runs] for k in [*MEASURES, "yardstick_s"]},
+        "browser": found_browser, "browser_skip": skipped.get("browser_launch_s"), "chrome_diagnosis": diagnosis, "measures": rows,
+        "cpu_model": cpu, "base_kwnt": str(base) if base else None, "confirm": confirm, "samples": samples,
         "memory_split": {k: [r.get(f"{k}_rss_split") for r in runs[:args.memory_runs]] for k in ("idle", "after_reply", "after_search")},
         "directory_sync_s": [r.get("directory_sync_s") for r in runs[:args.memory_runs]],
         "directory_log": [r.get("directory_log") for r in runs[:args.memory_runs]],
@@ -848,7 +1046,10 @@ def main():
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
-            f.write(summary_markdown(rows, profile) + f"\n{yardstick_line(yard)}\n")
+            f.write(summary_markdown(rows, profile) + f"\n{yardstick_line(yard)}\n\nrunner CPU: {cpu}; "
+                    + ("compared with the base build on this runner" if base else "no base build") + "\n")
+            if confirm:
+                f.write("\n" + confirm_line(confirm, rows, len(runs)) + "\n")
             if diagnosis:
                 f.write("\n<details><summary>Why Chrome did not start</summary>\n\n```\n" + diagnosis + "\n```\n</details>\n")
 
@@ -864,6 +1065,23 @@ def main():
         print(f"rewrote {limits_path}")
         return 0
     return report_exit(rows)
+
+
+def run_samples(runs, base_runs):
+    """The samples dict saved in perf-results.json: every measure's value per run (None where a run did not take it),
+    the yardstick, and the base build's samples as base_<key>. Paired measures are not per-sample (medians_of_samples)."""
+    samples = {k: [r.get(k) for r in runs] for k in [*MEASURES, "yardstick_s"] if k not in PAIRED_MEASURES}
+    if base_runs:
+        samples.update({f"base_{k}": [r.get(k) for r in base_runs] for k in BASE_KEYS})
+    return samples
+
+
+def cpu_model():
+    """The runner's CPU model name from /proc/cpuinfo (the runner class in perf-ratio-steady's tables), or "n/a"."""
+    for line in _read("/proc/cpuinfo").splitlines():
+        if line.startswith("model name"):
+            return line.split(":", 1)[1].strip()
+    return "n/a"
 
 
 def yardstick_line(yard):
@@ -928,7 +1146,10 @@ def set_release_limits(limits_path, limits_data, result_files, only=None):
     source = {"files": ["/".join(f.parts[-3:]) for f in result_files], "when": [r.get("when") for r in saved],
               "rule": f"median of the runs' medians x {RELEASE_HEADROOM}, rounded up"}
     if only is None:
-        section["baseline"], section["limits"], section["baseline_from"] = baseline, limits, source
+        # main's runs have no base build: a full rewrite from them keeps the paired limits (set by hand, perf-ratio-steady)
+        keep = {k: v for k, v in (section.get("limits") or {}).items() if k in PAIRED_MEASURES and k not in limits}
+        keep_base = {k: v for k, v in (section.get("baseline") or {}).items() if k in keep}
+        section["baseline"], section["limits"], section["baseline_from"] = {**keep_base, **baseline}, {**keep, **limits}, source
     else:
         # only these measures: their baseline and limit are replaced, and where they came from is listed next to the
         # older sources (an older source no longer names a measure set again here)

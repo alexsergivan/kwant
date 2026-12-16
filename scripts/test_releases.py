@@ -30,7 +30,7 @@ class ReleaseLine(unittest.TestCase):
 
     def test_line_names_latest_count_and_first_date(self):
         line = site.release_line(LOG)
-        self.assertIn("0.10.0 released Nov 2", line)
+        self.assertIn("0.10.0 came out on Nov 2", line)
         self.assertIn("3 releases since Oct 25", line)
         self.assertIn("AGPL-3.0", line)
 
@@ -41,7 +41,7 @@ class ReleaseLine(unittest.TestCase):
         )
 
     def test_single_release(self):
-        self.assertIn("First release", site.release_line("## [Mac 1.0.0] - 2027-01-05\n"))
+        self.assertIn("its first release", site.release_line("## [Mac 1.0.0] - 2027-01-05\n"))
 
     def test_no_releases_fails_the_build(self):
         with self.assertRaises(SystemExit):

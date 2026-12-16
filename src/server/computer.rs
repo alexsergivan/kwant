@@ -29,13 +29,9 @@ pub async fn apply_mode(state: &AppState) -> ComputerMode {
     if state.browser_service.mode() != mode {
         let mut controllers = state.browser_controllers.lock().await;
         if state.browser_service.set_mode(mode).await {
-            for team_id in controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect::<std::collections::BTreeSet<_>>() {
-                let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
-                    team_id,
-                    container_name: "browser-service".into(),
-                    is_running: false,
-                });
-            }
+            // the old browser's outage is forgotten (F3): teams that heard "down" hear it is over
+            let teams: Vec<String> = controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect();
+            super::browser_down::say_switched(state, teams);
         }
     }
     mode
@@ -232,13 +228,10 @@ static WINDOW_SWITCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 async fn switch_window(state: &AppState, visible: bool) -> Result<(), crate::sandbox::browser::BrowserError> {
     let mut controllers = state.browser_controllers.lock().await;
     state.browser_service.set_local_window(visible).await?;
-    for team_id in controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect::<std::collections::BTreeSet<_>>() {
-        let _ = state.event_sender.send(RuntimeEvent::SandboxStatusChanged {
-            team_id,
-            container_name: "browser-service".into(),
-            is_running: false,
-        });
-    }
+    // Chrome started again in the other form: it answers (F3: no outage stays said)
+    state.browser_service.forget_down();
+    let teams: Vec<String> = controllers.drain().map(|(id, _)| super::browser_pages::page_team(&id).to_string()).collect();
+    super::browser_down::say_switched(state, teams);
     Ok(())
 }
 
@@ -342,10 +335,18 @@ async fn approve_local_shell_with(
         details["tier_reason"] = json!(why);
     }
     // The production floor (plan §3.5): in a Dev mode space, a command that can reach production
-    // always asks, and "always allow" covers this one command
+    // asks, unless the person chose Always allow for that kind of step from this bot in this space
+    // (0.12.14); never with a payment or Flight School
     let floor = super::dev::floor::for_shell(&state.db, target_id, command, cwd).await;
     if let Some((_, card)) = &floor {
         details["prod_floor"] = card.clone();
+    }
+    let floor_grant = floor
+        .as_ref()
+        .filter(|_| payment.is_none() && tier.is_none())
+        .and_then(|(_, card)| super::dev::floor::grant_key(card));
+    if let Some(key) = &floor_grant {
+        details["grant"] = key.details();
     }
     // "Always this session" under smart: per bot and conversation, like claude's tools
     let remembered = conversation.filter(|_| mode == SMART && payment.is_none() && floor.is_none());
@@ -376,6 +377,17 @@ async fn approve_local_shell_with(
     }
     if let Some(conversation) = remembered {
         if state.broker.is_allowed_for_session(target_id, conversation, "execute_shell").await {
+            return true;
+        }
+    }
+    if let Some(key) = &floor_grant {
+        if state.broker.is_allowed_bot_wide(target_id, key).await {
+            tracing::info!(target = %target_id, grant = %key.target, "ran a local command without a card: production step always allowed for this bot in this space");
+            details["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
+            let record = NewApproval { turn_id: String::new(), kwant_id: target_id.to_string(), tool_name: "execute_shell".into(), parameters: details };
+            if let Err(e) = state.db.save_auto_allowed(&record).await {
+                tracing::warn!(error = %e, "could not record a production command that ran on its grant");
+            }
             return true;
         }
     }
@@ -432,7 +444,9 @@ async fn approve_local_shell_with(
     match tokio::time::timeout(super::mcp_runtime::APPROVAL_TIMEOUT, rx).await {
         Ok(Ok(ApprovalDecision::AllowOnce)) => true,
         Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
-            if let Some(conversation) = remembered {
+            if let Some(key) = &floor_grant {
+                state.broker.allow_bot_wide(target_id, key, "execute_shell").await;
+            } else if let Some(conversation) = remembered {
                 state.broker.allow_for_session(target_id, conversation, "execute_shell").await;
             }
             true

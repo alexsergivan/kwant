@@ -228,8 +228,19 @@ export const isSpendStopReason = (reason: unknown): boolean =>
 
 export const ROUTINE_SKIPPED_TEXT = 'Skipped: today’s spending stop was on.';
 
-/** A routine run's note: the stop's skip reads plainly, not as an error. */
-export function routineRunNote(r: { status: string; error: string | null }): { text: string; quiet: boolean } | null {
+/**
+ * A routine run's note: the stop's skip reads plainly, not as an error. The server's own `note`
+ * (why a run was late or skipped, e.g. "Ran late: this computer was asleep at 9:00.") comes first,
+ * in grey; with an error after it, the line keeps the error's tone.
+ */
+export function routineRunNote(r: { status: string; error: string | null; note?: string | null }): { text: string; quiet: boolean } | null {
+  const said = typeof r.note === 'string' ? r.note.trim() : '';
+  const err = routineErrorNote(r);
+  if (!said) return err;
+  return err ? { text: `${said} ${err.text}`, quiet: err.quiet } : { text: said, quiet: true };
+}
+
+function routineErrorNote(r: { status: string; error: string | null }): { text: string; quiet: boolean } | null {
   if (!r.error) return null;
   // 26d: the run row's badge already says a needs_you run waited on your approval and nothing ran.
   if (r.status === 'needs_you') return null;

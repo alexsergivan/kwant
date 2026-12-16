@@ -40,10 +40,11 @@ import { Sticker } from '../Sticker';
 import { QrImage } from '../DeviceSignIn';
 import { BTN, Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, NoLinkYet, ONLY_THIS_COMPUTER_LINE, PRIMARY, Qr, Row, STOP, THIS_COMPUTER_ONLY, WARN_FILL } from './pocketParts';
 import { ShareButtons } from '../PocketShareSheet';
-import { cardWhen } from '../../pocketShare';
+import { cardWhen, telegramLink } from '../../pocketShare';
 import { TEAM_PALETTES, isPalette, paletteCreature, renderCreature } from '../ModernAvatar';
 import { linkUrl, pocketApi, PocketApiError, validPocketCode } from '../../pocketApi';
 import { useMedia } from '../../useMedia';
+import { thisComputer } from '../../placeChip';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import type { DraftCard, PocketLinkRole, PocketRead } from '../../pocketApi';
 import { EditPanel } from './PocketEdit';
@@ -112,7 +113,8 @@ function validJoin(v: unknown) {
   if (wifi_url === undefined || anywhere_url === undefined) return undefined;
   // pa11: `quick_tunnel: false` means the box won't offer a quick link for this pocket (a class quiz over 60).
   if (v.quick_tunnel !== undefined && v.quick_tunnel !== null && typeof v.quick_tunnel !== 'boolean') return undefined;
-  return { mode: v.mode as PocketJoinMode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}) };
+  const telegram = 'telegram_url' in v ? { telegram_url: telegramLink({ anywhere_url: null, wifi_url: null, telegram_url: v.telegram_url as string | null }) } : {};
+  return { mode: v.mode as PocketJoinMode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}), ...telegram };
 }
 
 function validEnded(v: unknown) {
@@ -307,7 +309,7 @@ export function withCard(b: PocketBlock, c: DraftCard): PocketBlock {
 const NUM = new Intl.NumberFormat('en');
 const num = (n: number) => NUM.format(n);
 const usd = (n: number) => `$${n < 0.01 && n > 0 ? '0.01' : n.toFixed(2)}`;
-const KIT_LABEL: Record<string, string> = { quiz: 'Quiz', santa: 'Secret Santa', wall: 'Photo wall', gather: 'Sign-up', desk: 'Guest Guide', queue: 'Queue ticket', split: 'Split costs' };
+const KIT_LABEL: Record<string, string> = { quiz: 'Quiz', santa: 'Secret Santa', wall: 'Photo wall', gather: 'Sign-up', desk: 'Guest Guide', queue: 'Queue ticket', split: 'Split costs', wishlist: 'Wishlist' };
 export const kitLabel = (kit: string, mode?: string) => (kit === 'desk' && mode === 'booking' ? 'Booking Desk' : null) ?? KIT_LABEL[kit] ?? kit.charAt(0).toUpperCase() + kit.slice(1).replace(/_/g, ' ');
 
 export function budgetLine(b: PocketBlock): string {
@@ -479,7 +481,9 @@ export function readJoin(v: unknown): PocketJoinInfo | null {
   const t = v.tunnel;
   const tunnel = isObj(t) && TUNNEL_STATES.includes(t.state as PocketTunnelState) ? { state: t.state as PocketTunnelState, note: isText(t.note, MAX_TEXT) ? t.note : null } : undefined;
   const mode: PocketJoinMode = anywhere_url || (!wifi_url && wifi_note === THIS_COMPUTER_ONLY) ? 'anywhere' : 'wifi';
-  return { mode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}), wifi_note, ...(tunnel ? { tunnel } : {}) };
+  // pocket-telegram: kept only as a plain t.me Mini App link (pocketShare.telegramLink); anything else reads as none.
+  const telegram = 'telegram_url' in v ? { telegram_url: telegramLink({ anywhere_url: null, wifi_url: null, telegram_url: v.telegram_url as string | null }) } : {};
+  return { mode, wifi_url, anywhere_url, ...(v.quick_tunnel === false ? { quick_tunnel: false } : {}), wifi_note, ...(tunnel ? { tunnel } : {}), ...telegram };
 }
 
 /** What the box says about this pocket now. `gone`: deleted (404 not_found). */
@@ -516,6 +520,14 @@ export function withRead(b: PocketBlock, r: BoxRead | null): PocketBlock {
 }
 
 /** A box bound to 127.0.0.1 with no from-anywhere address: a quick link is the only way phones get in. */
+/**
+ * The block's code names a pocket app the card can read. Until `pocket_open` makes the pocket, the server
+ * sends the quiz draft's own id (`qd_…`, smart_results/pocket.rs `block()`) as the code: there is no box
+ * yet, and reading /api/pockets/qd_… answers 404 not_found, which would turn a Ready card "Deleted".
+ */
+export const hasBox = (b: Pick<PocketBlock, 'code' | 'draft'>): boolean =>
+  validPocketCode(b.code) && b.code !== b.draft && !b.code.startsWith('qd_');
+
 /** Live but the doors aren't open yet: `opens_at` (from the read) still ahead of `now`. Otherwise null: Live as before. */
 export const opensAhead = (b: PocketBlock, r: BoxRead | null, now: number): number | null =>
   b.state === 'live' && r && r.code === b.code && r.state === 'open' && typeof r.opensAt === 'number' && r.opensAt > now ? r.opensAt : null;
@@ -557,8 +569,11 @@ const PhoneLink: React.FC<{ join: PocketJoinInfo; ctl: PhoneLinkCtl }> = ({ join
 };
 
 /** Where the link goes when there's none: the phone-link button on a 127.0.0.1 box, the box's line, or "not yet". */
-const NoUrl: React.FC<{ join: PocketBlock['join']; mode: PocketJoinMode; phoneLink?: PhoneLinkCtl }> = ({ join, mode, phoneLink }) =>
-  noQuick(join, mode) ? null : mode === 'anywhere' && phoneLink && join && needsPhoneLink(join) ? <PhoneLink join={join} ctl={phoneLink} /> : <NoLinkYet mode={mode} note={join?.wifi_note} />;
+const NoUrl: React.FC<{ join: PocketBlock['join']; mode: PocketJoinMode; phoneLink?: PhoneLinkCtl; when?: string }> = ({ join, mode, phoneLink, when }) =>
+  noQuick(join, mode) ? null : mode === 'anywhere' && phoneLink && join && needsPhoneLink(join) ? <PhoneLink join={join} ctl={phoneLink} /> : <NoLinkYet mode={mode} note={join?.wifi_note} when={when} />;
+
+/** no-link-yet-says-when: a quiz with no box yet gets its Wi-Fi address when it's opened (pocket_open makes the box). */
+const noBoxWhen = (b: PocketBlock): string | undefined => (b.kit === 'quiz' && !hasBox(b) ? 'when you open the quiz' : undefined);
 
 
 const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: PocketJoinMode) => void; phoneLink?: PhoneLinkCtl }> = ({ block, mode, setMode, phoneLink }) => {
@@ -624,12 +639,12 @@ const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m:
                 {copy.hint}
               </p>
             )}
-            {url ? <LinkField url={url} /> : <NoUrl join={join} mode={mode} phoneLink={phoneLink} />}
+            {url ? <LinkField url={url} /> : <NoUrl join={join} mode={mode} phoneLink={phoneLink} when={noBoxWhen(block)} />}
           </>
         )}
         {/* kg1b: the Share sheet and the guest preview; only these two buttons are added here (Iris owns the card's look). */}
         <div className="flex flex-wrap gap-2" data-share-entry>
-          <ShareButtons pocket={{ code: block.code, title: block.name, kit: block.kit, when: cardWhen(block.when), join: join ?? undefined }} className={`${GHOST} min-w-0`} />
+          <ShareButtons pocket={{ code: block.code, title: block.name, kit: block.kit, when: cardWhen(block.when), join: join ?? undefined, box: hasBox(block) }} className={`${GHOST} min-w-0`} />
         </div>
       </div>
     </div>
@@ -1069,9 +1084,11 @@ const Actions: React.FC<{
               Try it as a player
             </button>
           )}
-          {bigScreen}
-          {edit && React.cloneElement(edit, { half: true })}
-          {stop}
+          {/* No box yet (the code is still the qd_… draft id): nothing to put on a big screen and nothing running to
+              stop, and both would call /api/pockets/qd_… and fail. Edit then takes the whole row, as while writing. */}
+          {hasBox(block) && bigScreen}
+          {edit && (hasBox(block) ? React.cloneElement(edit, { half: true }) : <span className={full}>{React.cloneElement(edit, { className: 'w-full sm:w-auto' })}</span>)}
+          {hasBox(block) && stop}
         </div>
       );
     case 'live':
@@ -1138,10 +1155,10 @@ const EditButton: React.FC<{ onClick: () => void; expanded: boolean; controls: s
 export const RESULTS_DELETE = {
   q: 'Delete it all now?',
   text: (b: PocketBlock) =>
-    `Players' names and answers are deleted from this Mac now, not ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : 'on the deletion date'}. This card stays in your chat as it is. This can't be undone.`,
+    `Players' names and answers are deleted from ${thisComputer()} now, not ${b.ended?.deletes_on ? `on ${b.ended.deletes_on}` : 'on the deletion date'}. This card stays in your chat as it is. This can't be undone.`,
   yes: 'Delete it all',
   no: 'Keep until then',
-  done: "Deleted. Players' names and answers are gone from this Mac.",
+  done: () => `Deleted. Players' names and answers are gone from ${thisComputer()}.`,
 };
 
 const ResultsDeleteConfirm: React.FC<{ block: PocketBlock; busy: boolean; onYes: () => void; onNo: () => void }> = ({ block, busy, onYes, onNo }) => {
@@ -1182,12 +1199,12 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
     setBusy(true);
     try {
       await pocketApi.remove(block.code);
-      setDone({ kind: 'ok', text: RESULTS_DELETE.done });
+      setDone({ kind: 'ok', text: RESULTS_DELETE.done() });
       setConfirm(false);
     } catch (e) {
       // Already gone (expired, or deleted from another window): the same end state.
       if (e instanceof PocketApiError && e.status === 404 && e.code === 'not_found') {
-        setDone({ kind: 'ok', text: RESULTS_DELETE.done });
+        setDone({ kind: 'ok', text: RESULTS_DELETE.done() });
         setConfirm(false);
       } else setDone({ kind: 'error', text: `Couldn't delete it: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
     } finally {
@@ -1377,7 +1394,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
   const [box, setBox] = useState<BoxRead | null>(null);
   const read = box && box.code === chatBlock.code ? box : null;
   const boxOver = read?.state === 'ended' || read?.state === 'gone';
-  const watch = (chatBlock.state === 'ready' || chatBlock.state === 'live') && !boxOver && validPocketCode(chatBlock.code);
+  const watch = (chatBlock.state === 'ready' || chatBlock.state === 'live') && !boxOver && hasBox(chatBlock);
   const fast = read?.join?.tunnel?.state === 'starting';
   // Read at once only the first time for a code; a restart (a quick link starting or started) waits its interval.
   const readFor = useRef<string | null>(null);

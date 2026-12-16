@@ -30,6 +30,9 @@ use tokio_util::sync::CancellationToken;
 
 /// How long `finish_turn` waits for cancelled in-flight calls to release the turn's servers.
 const CLOSE_GRACE: Duration = Duration::from_secs(10);
+/// How long `finish_turn` spends telling the turn's stdio servers which calls to cancel, so a
+/// server that stopped reading (a full pipe) can't hold up the turn's end.
+const CANCEL_NOTICE_BOUND: Duration = Duration::from_millis(500);
 
 /// How long a tool call waits for the user before its turn stops waiting (the card stays open).
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(mcp::APPROVAL_TIMEOUT_SECS);
@@ -53,6 +56,9 @@ pub struct PermissionSession {
     /// ([`permission_hook_endpoint`]). Separate from 18a's guard for kwnt's own tools; it goes
     /// when `finish_turn` drops the session.
     pub repeats: Arc<crate::mcp::repeat_guard::RepeatGuard>,
+    /// project-map-linked (B2a): the turn's linked folders (canonical). Reads there run like
+    /// reads in `cwd`; a write there is refused without a card ([`mcp::builtin_tools::linked_call`]).
+    pub linked: Vec<PathBuf>,
     /// 0.11: the pre-push design notes of pushes claude was allowed to run, by tool-use id, until
     /// the call's PostToolUse hook gives the note to the model (or its failure drops it).
     pass_notes: Arc<std::sync::Mutex<std::collections::HashMap<String, super::dev::prepush::PassNote>>>,
@@ -69,6 +75,7 @@ impl PermissionSession {
             gateway: Default::default(),
             ended: CancellationToken::new(),
             repeats: Default::default(),
+            linked: Vec::new(),
             pass_notes: Default::default(),
         }
     }
@@ -120,6 +127,10 @@ impl PermissionSession {
     async fn close(&self) {
         self.ended.cancel();
         let Some(mut open) = self.gateway.lock().await.take() else { return };
+        // A server that listens for MCP's cancel notice gets to undo a half-done call first
+        if tokio::time::timeout(CANCEL_NOTICE_BOUND, open.cancel_pending("turn ended")).await.is_err() {
+            tracing::warn!(kwant = %self.kwant_name, "MCP servers didn't take the cancel notice in time");
+        }
         // Cancelled calls drop their reference as they unwind
         let deadline = tokio::time::Instant::now() + CLOSE_GRACE;
         loop {
@@ -174,6 +185,32 @@ pub struct BrokerApprover {
     pub started_by: Option<String>,
     /// Where task folders resolve, for the side-effect ledger (`turn_tool_calls`).
     pub data_dir: PathBuf,
+    /// lighter-approvals: the steps this turn already showed a card for (see [`TurnSteps`]).
+    pub steps: Arc<std::sync::Mutex<TurnSteps>>,
+}
+
+/// lighter-approvals: what one turn remembers about its cards, by step ([`step_key`]). An Allow
+/// covers the same tool and target for the rest of the turn; a step whose card is still waiting
+/// gets no second card in the same turn. Never used for a call a floor asks about (payment,
+/// production, a lock, Flight School, a customer's turn): those ask every time.
+#[derive(Default)]
+pub struct TurnSteps {
+    allowed: std::collections::HashSet<String>,
+    waiting: std::collections::HashSet<String>,
+}
+
+/// Most steps one turn remembers: a turn that makes more distinct cards than this asks again.
+const TURN_STEPS_CAP: usize = 200;
+
+/// The step a call is: the bot, its tool and its target (the command, the file, the address),
+/// else all of its arguments.
+fn step_key(req: &ToolApprovalRequest) -> String {
+    let target = ["command", "file_path", "notebook_path", "path", "url"]
+        .iter()
+        .find_map(|k| req.arguments.get(*k).and_then(Value::as_str))
+        .map(str::to_string)
+        .unwrap_or_else(|| req.arguments.to_string());
+    format!("{}\u{1f}{}\u{1f}{}", req.kwant_id, req.tool_name, target)
 }
 
 fn held_cards() -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>> {
@@ -247,6 +284,14 @@ impl ToolApprover for BrokerApprover {
             super::missions::truth_ledger::taint(&req.turn_id);
         }
         super::missions::checkpoints::log_call(&self.db, &self.data_dir, req, decision, approval_id).await;
+    }
+
+    fn strict_turn(&self) -> bool {
+        self.always_ask && self.strict_ask
+    }
+
+    async fn approvals_off(&self, req: &ToolApprovalRequest) -> bool {
+        self.db.kwant_approvals(&req.kwant_id).await.is_ok_and(|m| m.is_off())
     }
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
@@ -340,18 +385,6 @@ fn plain_read(req: &ToolApprovalRequest) -> bool {
     req.builtin.is_some() && matches!(req.tool.as_str(), "Read" | "Glob" | "Grep")
 }
 
-/// A claude Bash call whose command only reads, in the bot's folder (see
-/// [`mcp::shell_risk::reads_only`]).
-fn shell_reads_only(req: &ToolApprovalRequest) -> bool {
-    let Some(cwd) = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()) else { return false };
-    let Some(command) = req.arguments.get("command").and_then(Value::as_str) else { return false };
-    if req.tool != "Bash" {
-        return false;
-    }
-    let folder = std::path::Path::new(cwd).canonicalize().unwrap_or_else(|_| PathBuf::from(cwd));
-    mcp::shell_risk::reads_only(command, &folder)
-}
-
 impl BrokerApprover {
     /// A push the person's Retry or Override covers (0.9.7): uses the grant up and records the call
     /// as approved by it (`Some(approval id)`), with no card. `None` when it must ask as usual: the
@@ -410,8 +443,9 @@ impl BrokerApprover {
             None => self.tier_gate(&req).await,
         };
         // The production floor (plan §3.5): in a Dev mode space, a step that can reach production
-        // (a deploy, a push to the watched branch, a migration, a marked connection) always asks,
-        // and "always allow" covers just that call.
+        // (a deploy, a push to the watched branch, a migration, a marked connection) asks, unless
+        // the person chose Always allow for that kind of step from this bot in this space
+        // (0.12.14, `floor_grant` below).
         let floor = super::dev::floor::for_call(&self.db, &req).await;
         // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
         // always asks, in every mode, and "always allow" covers just that call
@@ -433,7 +467,9 @@ impl BrokerApprover {
             .is_some_and(|m| m.is_smart())
             .then(|| req.smart.clone())
             .flatten()
-            .filter(|_| !self.always_ask || plain_read(&req) || (!strict && shell_reads_only(&req)))
+            // lighter-approvals: a turn kwant started on its own follows the same rules; only a
+            // strict one keeps asking for everything but claude's plain reads
+            .filter(|_| !strict || plain_read(&req))
             .filter(|_| !forced);
         let mut details = match &req.builtin {
             Some(b) => json!({
@@ -506,6 +542,27 @@ impl BrokerApprover {
                 details["started_by"] = json!(label);
             }
         }
+        // lighter-approvals: what this card's "Always allow" covers bot-wide (a host, a program,
+        // an app's tool). None at the floors and in a strict turn: there it stays the old one
+        let bot_wide = (!forced && !strict && !every_call(&req.turn_id))
+            .then(|| {
+                crate::mcp::risk_key::risk_key(&req.tool_name, req.builtin.is_some(), &req.server, &req.arguments, &|u| {
+                    crate::mcp::shell_risk::kwnt_url(u)
+                })
+            })
+            .flatten();
+        if let Some(key) = &bot_wide {
+            details["grant"] = key.details();
+        }
+        // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
+        // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
+        let floor_grant = floor
+            .as_ref()
+            .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
+            .and_then(|(_, card)| super::dev::floor::grant_key(card));
+        if let Some(key) = &floor_grant {
+            details["grant"] = key.details();
+        }
         let record = NewApproval {
             turn_id: req.turn_id.clone(),
             kwant_id: req.kwant_id.clone(),
@@ -548,11 +605,29 @@ impl BrokerApprover {
         if payment.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, reason = ?payment, "a payment: asking whatever the approvals say");
         } else if let Some((f, _)) = &floor {
+            if let Some(key) = &floor_grant {
+                if self.broker.is_allowed_bot_wide(&req.kwant_id, key).await {
+                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %key.target, "ran without a card: production step always allowed for this bot in this space");
+                    let mut record = record.clone();
+                    record.parameters["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
+                    if let Err(e) = self.db.save_auto_allowed(&record).await {
+                        tracing::warn!(error = %e, "could not record a production step that ran on its grant");
+                    }
+                    return (ApprovalOutcome::Allowed, "allowed", None);
+                }
+            }
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, "can reach production: asking whatever the approvals say");
         } else if home {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
         } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
+        } else if let Some(key) = bot_wide.as_ref() {
+            // lighter-approvals: the person chose "Always allow" for this host, program or app
+            // tool on an earlier card of this bot, in any chat
+            if !off && self.broker.is_allowed_bot_wide(&req.kwant_id, key).await {
+                tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = key.kind, "ran without a card: always allowed for this bot");
+                return (ApprovalOutcome::Allowed, "allowed", None);
+            }
         }
         if off {
             if let Err(e) = self.db.save_auto_allowed(&record).await {
@@ -560,10 +635,26 @@ impl BrokerApprover {
             }
             return (ApprovalOutcome::Allowed, "auto_allowed", None);
         }
+        // lighter-approvals: the person already allowed this step on a card in this turn
+        let step = (!forced).then(|| step_key(&req));
+        if let Some(step) = &step {
+            if self.steps.lock().unwrap_or_else(|e| e.into_inner()).allowed.contains(step) {
+                tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "ran without a card: allowed earlier in this turn");
+                return (ApprovalOutcome::Allowed, "approved", None);
+            }
+        }
         // The person allowed this exact call on a card its earlier turn stopped waiting for
         if self.broker.take_grant(&req.kwant_id, &self.conversation, &req.tool_name, &req.arguments).await {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "ran a call the person allowed after its turn ended");
             return (ApprovalOutcome::Allowed, "approved", None);
+        }
+        // lighter-approvals: its card is still waiting for the person: no second card, the bot
+        // carries on and says the step waits
+        if let Some(step) = &step {
+            if self.steps.lock().unwrap_or_else(|e| e.into_inner()).waiting.contains(step) {
+                tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "no second card: this step's card is still waiting");
+                return (ApprovalOutcome::Unanswered, "denied", None);
+            }
         }
         // 31k: the waiter first, then the row. A card is listed (`pending` in /api/approvals,
         // Needs you, the Inbox) only once an answer to it reaches this call; before, a Deny in
@@ -627,12 +718,20 @@ impl BrokerApprover {
             Ok(Ok(ApprovalDecision::AllowOnce)) => ApprovalOutcome::Allowed,
             // A payment's "always allow" covers this one call: nothing is remembered
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if payment.is_some() => ApprovalOutcome::Allowed,
-            // So does a production step's
-            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if floor.is_some() => ApprovalOutcome::Allowed,
+            // So does a production step's, unless its card offered the floor's own grant (0.12.14)
+            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if floor.is_some() => {
+                if let Some(key) = &floor_grant {
+                    self.broker.allow_bot_wide(&req.kwant_id, key, &req.tool_name).await;
+                }
+                ApprovalOutcome::Allowed
+            }
             // And a lock's, a door's or an alarm's (26f)
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if home => ApprovalOutcome::Allowed,
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
-                self.broker.allow_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await;
+                match bot_wide.as_ref() {
+                    Some(key) => self.broker.allow_bot_wide(&req.kwant_id, key, &req.tool_name).await,
+                    None => self.broker.allow_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await,
+                }
                 ApprovalOutcome::Allowed
             }
             // 27b: only the person's own no is remembered, not a dropped card. A card that was
@@ -658,7 +757,16 @@ impl BrokerApprover {
                     ApprovalOutcome::Denied
                 } else {
                     match self.db.park_approval(&ticket, &chat).await {
-                        Ok(true) => ApprovalOutcome::Unanswered,
+                        Ok(true) => {
+                            // lighter-approvals: the app marks the card "Waiting for your OK"
+                            let asked = self.db.get_approval(&ticket).await.ok().flatten().and_then(|a| a.created_at);
+                            let _ = self.events.send(RuntimeEvent::ApprovalWaiting {
+                                id: ticket.clone(),
+                                kwant_id: req.kwant_id.clone(),
+                                expires_at: crate::db::approval_modes::waiting_expires_at(asked.unwrap_or_else(chrono::Utc::now)),
+                            });
+                            ApprovalOutcome::Unanswered
+                        }
                         _ => {
                             let _ = self.db.update_approval_status(&ticket, "expired").await;
                             let _ = self.events.send(RuntimeEvent::approval_withdrawn(
@@ -681,6 +789,21 @@ impl BrokerApprover {
                 outcome
             }
         };
+        if let Some(step) = step {
+            let mut steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+            if steps.allowed.len() + steps.waiting.len() < TURN_STEPS_CAP {
+                match outcome {
+                    ApprovalOutcome::Allowed => {
+                        steps.waiting.remove(&step);
+                        steps.allowed.insert(step);
+                    }
+                    ApprovalOutcome::Unanswered => {
+                        steps.waiting.insert(step);
+                    }
+                    _ => {}
+                }
+            }
+        }
         let class = if outcome.allowed() { "approved" } else { "denied" };
         (outcome, class, Some(ticket))
     }
@@ -847,6 +970,17 @@ pub async fn keep_cards_after_restart(state: &AppState) -> u64 {
     }
 }
 
+/// A channel was archived: the cards that still waited there for a late answer expire, unsaid.
+pub async fn close_cards_in_channel(state: &AppState, channel_id: &str) {
+    let closed = state.db.expire_channel_approvals(channel_id).await.unwrap_or_default();
+    for id in &closed {
+        let _ = state.event_sender.send(RuntimeEvent::approval_withdrawn(id, "expired", None));
+    }
+    if !closed.is_empty() {
+        super::missions::listener::refresh_needs_you(state).await;
+    }
+}
+
 /// A late answer to a card whose turn stopped waiting (`waiting`). Deny just closes it. Allow
 /// lets that one call run once without a new card and starts a turn in the card's chat telling
 /// the bot to make it again; "always allow" also remembers the tool for that conversation.
@@ -881,14 +1015,28 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let channel_id = chat["channel_id"].as_str().map(str::to_string);
     let conversation = thread_id.clone().or_else(|| channel_id.clone()).or_else(|| chat["direct_kwant_id"].as_str().map(str::to_string)).unwrap_or_else(|| kwant.id.clone());
     state.broker.grant_once(&kwant.id, &conversation, &approval.tool_name, &arguments).await;
-    // A payment's "always allow" covers the one call (the payment floor, D8). So does a production step's (plan §3.5)
-    if decision == ApprovalDecision::AlwaysAllowSession
-        && details.get("payment_reason").is_none()
-        && details.get("prod_floor").is_none()
-        && details.get("home_always_ask").is_none()
-    {
-        state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await;
+    let mut grant_saved: Option<Value> = None;
+    // A payment's "always allow" covers the one call (the payment floor, D8). So does a production
+    // step's (plan §3.5) unless its card offered the floor's own grant (0.12.14)
+    if decision == ApprovalDecision::AlwaysAllowSession && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
+        // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
+        match card_grant(&details) {
+            Some(key) => {
+                state.broker.allow_bot_wide(&kwant.id, &key, &approval.tool_name).await;
+                grant_saved = Some(key.details());
+            }
+            None if details.get("prod_floor").is_none() => state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await,
+            None => {}
+        }
     }
+    let with_grant = |reply: Option<Value>| {
+        reply.map(|mut r| {
+            if let Some(saved) = &grant_saved {
+                r["grant_saved"] = saved.clone();
+            }
+            r
+        })
+    };
     let depth = match &thread_id {
         Some(t) => state.db.delegation_for_thread(t).await.ok().flatten().map(|d| d.depth).unwrap_or(0),
         None => 0,
@@ -896,7 +1044,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let job = state.turns.start_job([conversation.clone(), ticket_id.to_string()]);
     let scope = match super::routes::scope_for(state, &kwant, channel_id, thread_id, &job, depth).await {
         Ok(s) => s,
-        Err(why) => return not_resumed(&why),
+        Err(why) => return with_grant(not_resumed(&why)),
     };
     let prompt = late_approval_prompt(&approval.tool_name, &arguments);
     let target = kwant.clone();
@@ -913,7 +1061,24 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
             tracing::info!(kwant = %target.id, tool = %tool_name, "dropped a late-Allow grant the resumed turn didn't use");
         }
     });
-    Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"}))
+    with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
+}
+
+/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment
+/// or home floors (their "always allow" covers the one call). A production step's card may offer
+/// the floor's own grant ([`super::dev::floor::grant_key`]).
+pub(crate) fn card_grant(details: &Value) -> Option<crate::mcp::risk_key::RiskKey> {
+    if details.get("payment_reason").is_some() || details.get("home_always_ask").is_some() {
+        return None;
+    }
+    let offered = details.get("grant").and_then(crate::mcp::risk_key::RiskKey::from_details);
+    // 0.12.14: a production step's card offers its own floor grant (that bot, that space, that
+    // kind), only when the card said so, and only the key its own floor makes
+    if let Some(f) = details.get("prod_floor") {
+        let key = super::dev::floor::grant_key(f)?;
+        return (offered? == key).then_some(key);
+    }
+    offered
 }
 
 /// Cards nobody answered within [`crate::db::approval_modes::WAITING_APPROVAL_HOURS`] expire
@@ -1270,6 +1435,7 @@ pub async fn prepare_turn_with_opts(
         strict_ask: opts.strict_ask,
         started_by: opts.started_by.clone(),
         data_dir: state.config.data_dir.clone(),
+        steps: Default::default(),
     });
     let approver: Arc<dyn ToolApprover> = if let Some(log) = opts.rehearse.clone() {
         Arc::new(RehearseApprover { log })
@@ -1337,6 +1503,7 @@ pub async fn finish_turn(state: &AppState, token: &str) {
     let session = state.mcp_sessions.lock().await.remove(token);
     if let Some(session) = session {
         mark_every_call(&session.turn_id, false);
+        super::plan_lock::release(&session.turn_id);
         super::missions::truth_ledger::end_turn(&session.turn_id);
         session.close().await;
     }
@@ -1451,7 +1618,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
                     None => None,
                 };
                 verdict = Some(match read_only {
-                    Some(read_only) => mcp::session::read_only_verdict(read_only),
+                    Some(read_only) => mcp::session::app_tool_verdict(read_only, tool, &input),
                     None => mcp::SmartVerdict::Ask("kwnt couldn't check whether this MCP tool is read-only".into()),
                 });
             }
@@ -1475,17 +1642,35 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
         _ => {
             let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref());
             // A WebFetch check may resolve a host name: keep that off the async workers
-            let (decision, smart_verdict) = {
-                let (tool, input, folder) = (tool_name.to_string(), input.clone(), folder.clone());
+            let (decision, smart_verdict, linked) = {
+                let (tool, input, folder, linked) = (tool_name.to_string(), input.clone(), folder.clone(), session.linked.clone());
                 tokio::task::spawn_blocking(move || {
-                    let decision = mcp::builtin_tools::decide(&tool, &input, folder.as_deref());
+                    let linked = mcp::builtin_tools::linked_call(&tool, &input, folder.as_deref(), &linked);
+                    let decision = match linked {
+                        mcp::builtin_tools::LinkedCall::Read(_) => mcp::builtin_tools::BuiltinDecision::Allow,
+                        _ => mcp::builtin_tools::decide(&tool, &input, folder.as_deref()),
+                    };
                     let ask = matches!(decision, mcp::builtin_tools::BuiltinDecision::Ask { .. });
                     let verdict = (smart && ask).then(|| mcp::builtin_tools::smart_verdict(&tool, &input, folder.as_deref()));
-                    (decision, verdict)
+                    (decision, verdict, linked)
                 })
                 .await
-                .unwrap_or((mcp::builtin_tools::BuiltinDecision::Ask { outside_folder: false }, None))
+                .unwrap_or((mcp::builtin_tools::BuiltinDecision::Ask { outside_folder: false }, None, mcp::builtin_tools::LinkedCall::None))
             };
+            // project-map-linked (B2a): bots only read linked folders, approvals on or off
+            let refused = match linked {
+                mcp::builtin_tools::LinkedCall::Write(at) => Some((at, mcp::builtin_tools::LINKED_READ_ONLY)),
+                mcp::builtin_tools::LinkedCall::Git(at) => Some((at, mcp::builtin_tools::LINKED_NO_GIT)),
+                _ => None,
+            };
+            if let Some((at, line)) = refused {
+                tracing::info!(kwant = %session.kwant_id, tool = %tool_name, folder = %at.display(), "refused a call that would change a linked folder or run git there");
+                let call = mcp::BuiltinCall { cwd: folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string()), outside_folder: true };
+                let req = noted_request(session, tool_name, "", tool_name, &input, Some(call));
+                session.ctx.approver.note(&req, "denied", None).await;
+                session.ctx.record(json!({"id": tool_use_id, "name": tool_name, "server": "", "tool": tool_name, "arguments": input, "status": "denied"}));
+                return json!({"behavior": "deny", "message": line});
+            }
             match decision {
                 mcp::builtin_tools::BuiltinDecision::Allow => {
                     let cwd = folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string());
@@ -1606,6 +1791,13 @@ pub async fn permission_endpoint(
             // B2: a bot's own push in a Dev mode space waits for its pre-push card, before any
             // allow rule (each Bash call starts in the bot's folder)
             let tool_name = args["tool_name"].as_str().unwrap_or("");
+            // #1782: the plan waits for the person, so no code edit or commit yet, before any allow rule
+            if let Some(why) = super::plan_lock::check(&session.turn_id, tool_name, &args["input"], session.cwd.as_deref()).await {
+                tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, tool = %tool_name, "plan lock: refused a claude call before the plan's approval");
+                super::activity::refused(&session.turn_id, tool_name, args["tool_use_id"].as_str(), &args["input"], super::plan_lock::STEP_DETAIL);
+                let decision = json!({"behavior": "deny", "message": why});
+                return rpc_result(id, json!({"content": [{"type": "text", "text": decision.to_string()}]}));
+            }
             let prepush = match (tool_name, args["input"]["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
                 ("Bash", Some(command), Some(folder)) => super::dev::prepush::check_command(&state, &session.kwant_id, command, &folder).await,
                 // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
@@ -1632,9 +1824,16 @@ pub async fn permission_endpoint(
                             held();
                             decision = json!({"behavior": "deny", "message": why});
                         } else {
-                            if let (Some(pinned), Some(input)) = (pass.pinned, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
+                            // git-push-connection: kwant sends the checked commit with the bot's GitHub
+                            // connection, and the bot's command only prints how it went
+                            let sent = match &pass.push {
+                                Some(push) => super::dev::connected_push::send(&state, &session.kwant_id, push).await,
+                                None => None,
+                            };
+                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(pass.pinned);
+                            if let (Some(command), Some(input)) = (command, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
                                 // What goes is the commit kwant checked, even if a parallel call commits
-                                input.insert("command".into(), Value::String(pinned));
+                                input.insert("command".into(), Value::String(command));
                             }
                             // 0.11: the card's design findings reach the bot once the push has run
                             if let (Some(note), Some(call)) = (pass.note, call) {
@@ -1668,6 +1867,12 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
     let Some(session) = session else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // cb5a: a result the bot read, for the watchdog's steered-send rule (it only notes)
+    if msg["hook_event_name"] == "PostToolUse" {
+        if let Some(tool) = msg["tool_name"].as_str() {
+            super::watchdog::saw_result_json(&session.turn_id, tool, &msg["tool_response"]);
+        }
+    }
     if let Some((server, tool)) = mcp::cli_hooks::mcp_call(&msg) {
         let Some(cfg) = session.ctx.servers.iter().find(|s| s.name == server && mcp::cli_hooks::saves_media_for(server)) else {
             return StatusCode::NO_CONTENT.into_response();
@@ -1681,6 +1886,24 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             }
             None => StatusCode::NO_CONTENT.into_response(),
         };
+    }
+    // #1782: the plan waits for the person, so no code edit or commit yet. The hook runs before
+    // claude's own permission check, so this also beats allow rules in the person's settings
+    if msg["hook_event_name"] == "PreToolUse" {
+        let tool = msg["tool_name"].as_str().unwrap_or("");
+        let input = msg.get("tool_input").cloned().unwrap_or_else(|| json!({}));
+        if let Some(why) = super::plan_lock::check(&session.turn_id, tool, &input, session.cwd.as_deref()).await {
+            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, %tool, "plan lock: denied a claude call before the plan's approval");
+            super::activity::refused(&session.turn_id, tool, msg["tool_use_id"].as_str(), &input, super::plan_lock::STEP_DETAIL);
+            return Json(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }))
+            .into_response();
+        }
     }
     let out = mcp::cli_hooks::on_event(&session.repeats, &msg);
     // 0.11: a push claude ran with design findings on its card: the model reads them after its output
@@ -1987,6 +2210,7 @@ mod declined_tests {
             always_ask: false,
             strict_ask: false,
             started_by: None,
+            steps: Default::default(),
         }
     }
 
@@ -2347,7 +2571,8 @@ If what they said points to another way, you may try that; it will ask them agai
         assert_eq!(heard.as_deref(), Some("push without --force"), "the waiting call hears the reason");
         let (out, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), ALLOW).await;
         assert_eq!((out, card.is_some()), (ApprovalOutcome::Allowed, true), "the adjusted call asks, and the person allows it");
-        let (out, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), DENY).await;
+        // (an OK covers that same step for the rest of the turn, so the plain no is for another one)
+        let (out, card) = ask(&e, &a, bash(&e.bot, "git push origin main --tags"), DENY).await;
         assert_eq!((out, card.is_some()), (ApprovalOutcome::Denied, true));
         let (out, card) = ask(&e, &a, bash(&e.bot, "git push origin dev"), ALLOW).await;
         assert_eq!((out, card), (ApprovalOutcome::DeclinedBefore, None), "a plain no still stays a no");
@@ -2545,5 +2770,138 @@ If what they said points to another way, you may try that; it will ask them agai
         session.shutdown().await;
         finish_turn(&e.state, &token).await;
         serve.abort();
+    }
+
+    // lighter-approvals (Dec 5, plan.md): the cards that expired on the test server
+
+    fn self_call(bot: &Kwant, tool: &str, args: Value) -> ToolApprovalRequest {
+        ToolApprovalRequest {
+            server: mcp::SELF_SERVER_NAME.into(),
+            tool_name: format!("mcp__{}__{tool}", mcp::SELF_SERVER_NAME),
+            tool: tool.into(),
+            arguments: args,
+            builtin: None,
+            ..bash(bot, "")
+        }
+    }
+
+    /// The same step in the same turn asks once: after the person's Allow, the browser click
+    /// that expired three times in a row runs again without a card.
+    #[tokio::test]
+    async fn the_same_step_asks_once_per_turn() {
+        let e = setup().await;
+        let a = approver(&e, &e.general, Duration::from_millis(300));
+        let (first, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), ALLOW).await;
+        assert_eq!(first, ApprovalOutcome::Allowed);
+        assert!(card.is_some());
+        let (again, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), Answer::Nothing).await;
+        assert_eq!((again, card), (ApprovalOutcome::Allowed, None), "the OK covers the same step for the rest of the turn");
+        // Another target asks
+        let (other, card) = ask(&e, &a, bash(&e.bot, "rm -rf dist"), Answer::Nothing).await;
+        assert_eq!(other, ApprovalOutcome::Unanswered);
+        assert!(card.is_some());
+    }
+
+    /// A step whose card is still waiting doesn't raise a second card in the same turn.
+    #[tokio::test]
+    async fn a_step_already_waiting_gets_no_second_card() {
+        let e = setup().await;
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (first, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), Answer::Nothing).await;
+        assert_eq!(first, ApprovalOutcome::Unanswered);
+        assert!(card.is_some());
+        let (again, card) = ask(&e, &a, bash(&e.bot, "rm -rf build"), Answer::Nothing).await;
+        assert_eq!((again, card), (ApprovalOutcome::Unanswered, None));
+        let waiting = approvals_of(&e, &e.bot).await.into_iter().filter(|(s, _)| s == "waiting").count();
+        assert_eq!(waiting, 1, "one card, still answerable");
+    }
+
+    /// A card nobody answers within 2 minutes: the bot carries on with the rest and ends its
+    /// result saying which step waits for the person's OK.
+    #[tokio::test]
+    async fn an_unanswered_card_waits_two_minutes_and_the_bot_carries_on() {
+        let e = setup().await;
+        assert_eq!(e.state.approval_wait_ms.load(std::sync::atomic::Ordering::Relaxed), 120_000);
+        let text = ApprovalOutcome::Unanswered.refusal_text();
+        assert!(text.contains("Waiting for your OK:"), "{text}");
+        assert!(text.contains("carry on"), "{text}");
+        assert!(mcp::UNANSWERED_STEP_DETAIL.contains("2 minutes"), "{}", mcp::UNANSWERED_STEP_DETAIL);
+    }
+
+    /// A turn kwant started on its own (always_ask) follows "Ask only when risky" too: a step the
+    /// rules let through runs without a card.
+    #[tokio::test]
+    async fn an_always_asking_turn_follows_ask_only_when_risky() {
+        let e = setup().await;
+        e.state.db.set_kwant_approvals(&e.bot.id, crate::db::approval_modes::SMART).await.unwrap();
+        let mut a = approver(&e, &e.general, Duration::from_millis(200));
+        a.always_ask = true;
+        let mut req = bash(&e.bot, "npm install");
+        req.smart = Some(mcp::SmartVerdict::Allow("installs into the project".into()));
+        let (outcome, card) = ask(&e, &a, req, Answer::Nothing).await;
+        assert_eq!((outcome, card), (ApprovalOutcome::Allowed, None));
+    }
+
+    /// plan.md: audit_challenge cards expired (5 of 6). kwant's own tools never ask for being
+    /// kwant's tools, in a turn kwant started on its own too.
+    #[tokio::test]
+    async fn kwants_own_tools_run_in_an_always_asking_turn() {
+        let e = setup().await;
+        let mut inner = approver(&e, &e.general, Duration::from_millis(200));
+        inner.always_ask = true;
+        let a = super::super::continuity::SelfToolsApprover { inner: Arc::new(inner), always_ask: true, browser: None };
+        let req = self_call(&e.bot, "audit_challenge", json!({"risk": "r1", "evidence": "the log says so"}));
+        let mut events = e.state.event_sender.subscribe();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), a.decide(req)).await.expect("no card wait");
+        assert_eq!(outcome, ApprovalOutcome::Allowed);
+        while let Ok(ev) = events.try_recv() {
+            assert!(!matches!(ev, RuntimeEvent::ApprovalRequired { .. }), "no card");
+        }
+    }
+
+    // lighter-approvals contract.md (Dec 5): what #1707's app reads from a card
+
+    /// Contract items 1-2: a card that offers a bot-wide "Always allow" says what it covers as
+    /// `details.grant {kind, target, label}` (no `always_allow`); the label has no scope words.
+    #[tokio::test]
+    async fn a_card_offers_its_grant_as_kind_target_and_label() {
+        let e = setup().await;
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (outcome, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), Answer::Nothing).await;
+        assert_eq!(outcome, ApprovalOutcome::Unanswered);
+        let id = card.expect("a card");
+        let approval = e.state.db.get_approval(&id).await.unwrap().expect("stored");
+        let details: Value = serde_json::from_str(&approval.parameters).unwrap();
+        assert_eq!(details["grant"], json!({"kind": "program", "target": "git push", "label": "running git push"}), "{details}");
+        assert!(details.get("always_allow").is_none(), "{details}");
+    }
+
+    /// Contract item 4: a card that passes its wait unanswered emits `ApprovalWaiting {id,
+    /// kwant_id, expires_at}` on the card's stream, `expires_at` being asked + 24 h (RFC 3339).
+    #[tokio::test]
+    async fn an_unanswered_card_says_until_when_it_can_be_answered() {
+        let e = setup().await;
+        let mut events = e.state.event_sender.subscribe();
+        let a = approver(&e, &e.general, Duration::from_millis(200));
+        let (outcome, card) = ask(&e, &a, bash(&e.bot, "git push origin main"), Answer::Nothing).await;
+        assert_eq!(outcome, ApprovalOutcome::Unanswered);
+        let id = card.expect("a card");
+        let asked = e.state.db.get_approval(&id).await.unwrap().and_then(|a| a.created_at).expect("asked at");
+        let mut waiting = None;
+        while let Ok(ev) = events.try_recv() {
+            let ev = match ev {
+                RuntimeEvent::Scoped { event, .. } => *event,
+                ev => ev,
+            };
+            let v = serde_json::to_value(&ev).unwrap();
+            if v["type"] == "ApprovalWaiting" {
+                waiting = Some(v);
+            }
+        }
+        let waiting = waiting.expect("an ApprovalWaiting event");
+        assert_eq!(waiting["data"]["id"], id.as_str(), "{waiting}");
+        assert_eq!(waiting["data"]["kwant_id"], e.bot.id.as_str(), "{waiting}");
+        let expires = chrono::DateTime::parse_from_rfc3339(waiting["data"]["expires_at"].as_str().expect("expires_at")).expect("RFC 3339");
+        assert_eq!(expires.timestamp(), (asked + chrono::Duration::hours(24)).timestamp(), "{waiting}");
     }
 }

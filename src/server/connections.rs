@@ -16,7 +16,7 @@ use crate::mcp::{self, composio, McpServerInput};
 use crate::profiles::Engine;
 use crate::sandbox::credentials::{CredentialStore, StoreError};
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -240,6 +240,9 @@ async fn account_connections(state: &AppState, space: &SpaceId, kwants: &[Kwant]
                 }
             } else if p.last_error.as_deref() == Some("auth") || p.signed_in == Some(false) {
                 ("needs_sign_in", None)
+            } else if p.last_error.as_deref() == Some(crate::profiles::key_check::UNCHECKED) {
+                // Saved while the provider couldn't be reached: not green, and nothing to fix yet
+                ("unknown", Some(crate::profiles::key_check::UNCHECKED_DETAIL.into()))
             } else if p.signed_in == Some(true) {
                 ("connected", None)
             } else if let Some(e) = p.last_error.clone() {
@@ -584,8 +587,52 @@ fn note_app(space: &str, fp: u64, slug: &str, connected: bool) {
     }
 }
 
-fn forget_apps(state: &AppState, space: &SpaceId) {
+async fn forget_apps(state: &AppState, space: &SpaceId) {
     apps_seen().lock().unwrap_or_else(|e| e.into_inner()).remove(&cache_key(state, space));
+    // Blank reads as "never asked"; there is no setting to delete in a space without Composio.
+    if matches!(state.db.get_setting(&apps_setting(space)).await, Ok(Some(s)) if !s.is_empty()) {
+        if let Err(e) = state.db.set_setting(&apps_setting(space), "").await {
+            tracing::warn!(error = %e, "connections: could not forget the last Composio app list");
+        }
+    }
+}
+
+/// The last app list Composio gave for a space, kept so the sidebar can count apps after a
+/// restart without asking Composio. No key in it; it counts only for the server it was read from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct StoredApps {
+    server_id: String,
+    mcp_url: String,
+    apps: std::collections::BTreeSet<String>,
+    /// Composio refused the key when last asked. An outage isn't kept: it may be over.
+    #[serde(default)]
+    key_refused: Option<String>,
+}
+
+fn apps_setting(space: &SpaceId) -> String {
+    format!("composio_apps:{}", space.as_str())
+}
+
+async fn stored_apps(state: &AppState, space: &SpaceId, server: &McpServer) -> Option<StoredApps> {
+    let raw = state.db.get_setting(&apps_setting(space)).await.ok().flatten()?;
+    let s: StoredApps = serde_json::from_str(&raw).ok()?;
+    (s.server_id == server.id && server.url.as_deref() == Some(s.mcp_url.as_str())).then_some(s)
+}
+
+/// Keeps `seen` for [`stored_apps`], written only when it changed. An outage changes nothing.
+async fn store_apps(state: &AppState, space: &SpaceId, server: &McpServer, seen: &AppsSeen) {
+    let key_refused = match &seen.problem {
+        None => None,
+        Some((m, "replace_key")) => Some(m.clone()),
+        Some(_) => return,
+    };
+    let next = StoredApps { server_id: server.id.clone(), mcp_url: server.url.clone().unwrap_or_default(), apps: seen.apps.clone(), key_refused };
+    if stored_apps(state, space, server).await.as_ref() == Some(&next) {
+        return;
+    }
+    if let Err(e) = state.db.set_setting(&apps_setting(space), &serde_json::to_string(&next).unwrap_or_default()).await {
+        tracing::warn!(error = %e, "connections: could not keep the Composio app list");
+    }
 }
 
 /// With Composio Connect, a check of all the popular apps that took longer than this is too slow
@@ -645,11 +692,29 @@ async fn connected_apps_cached(state: &AppState, space: &SpaceId, setup: &Compos
     apps_seen().lock().unwrap_or_else(|e| e.into_inner()).get(&ck).filter(|s| s.fingerprint == fp).cloned()
 }
 
-/// The optional connectors kwnt offers, with whether each is added.
-async fn catalog(state: &AppState, space: &SpaceId) -> Value {
+/// The connected apps as last heard, however long ago, with no call to Composio.
+async fn apps_last_heard(state: &AppState, space: &SpaceId, setup: &ComposioSetup) -> Option<AppsSeen> {
+    if !setup.can_connect() {
+        return None;
+    }
+    let stored = stored_apps(state, space, &setup.server).await?;
+    let problem = stored.key_refused.map(|m| (m, "replace_key"));
+    Some(AppsSeen { at: std::time::Instant::now(), fingerprint: 0, apps: stored.apps, problem })
+}
+
+/// The optional connectors kwnt offers, with whether each is added. `stored`: from what kwant has
+/// kept, never asking Composio.
+async fn catalog(state: &AppState, space: &SpaceId, stored: bool) -> Value {
     let setup = composio_setup(state, space).await;
     let seen = match &setup {
-        Some(s) => connected_apps_cached(state, space, s).await,
+        Some(s) if stored => apps_last_heard(state, space, s).await,
+        Some(s) => {
+            let seen = connected_apps_cached(state, space, s).await;
+            if let Some(seen) = &seen {
+                store_apps(state, space, &s.server, seen).await;
+            }
+            seen
+        }
         None => None,
     };
     let added = setup.as_ref().map(|s| &s.server);
@@ -684,6 +749,9 @@ async fn catalog(state: &AppState, space: &SpaceId) -> Value {
         "mode": setup.as_ref().map(|s| s.mode()),
         "user_id": setup.as_ref().and_then(|s| s.user_id()),
         "apps_connected": seen.as_ref().map(|s| s.apps.iter().map(|slug| json!({"slug": slug, "name": app_name(slug)})).collect::<Vec<_>>()).unwrap_or_default(),
+        // false: kwant can't ask Composio (no key, or no user in the link) or hasn't heard yet, so
+        // an empty `apps_connected` doesn't mean no app is connected
+        "apps_known": seen.is_some(),
         "problem": problem,
         "can_search": has_key,
         "can_connect": can_connect,
@@ -694,13 +762,29 @@ async fn catalog(state: &AppState, space: &SpaceId) -> Value {
     }])
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ListQuery {
+    /// `1`: only what the sidebar's "Plugins & MCPs" row counts, from what kwant has stored.
+    #[serde(default)]
+    pub stored: Option<String>,
+}
+
 /// `GET /api/connections?space=`: every connection of the space, a vault summary and the
 /// optional connectors.
-pub async fn list(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope) -> Response {
+///
+/// With `stored=1`: the MCP servers, the Loose ends sources and the connectors as last heard. The
+/// sidebar asks for this on every page, so it never calls Composio or an MCP server, never opens
+/// the login store and never checks an account.
+pub async fn list(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Query(q): Query<ListQuery>) -> Response {
     if let Err(r) = refuse_agent_tokens(&state, &headers, REFUSAL).await {
         return r;
     }
     let kwants = state.db.list_kwants(&space).await.unwrap_or_default();
+    if q.stored.as_deref() == Some("1") {
+        let mut connections = mcp_connections(&state, &space, &kwants).await;
+        connections.extend(source_connections(&state, &space).await);
+        return Json(json!({"connections": connections, "catalog": catalog(&state, &space, true).await, "stored": true})).into_response();
+    }
     let mut connections = mcp_connections(&state, &space, &kwants).await;
     connections.extend(account_connections(&state, &space, &kwants).await);
     let vault = match login_connections(&state, &space, &kwants).await {
@@ -733,7 +817,7 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap, Scope(space
         "connections": connections,
         "counts": counts,
         "vault": vault,
-        "catalog": catalog(&state, &space).await,
+        "catalog": catalog(&state, &space, false).await,
         // Composio apps marked production by toolkit slug (D10), as `composio:<slug>`
         "production": marked.iter().filter(|m| m.starts_with("composio:")).collect::<Vec<_>>(),
     }))
@@ -884,7 +968,7 @@ async fn add_connect(state: &AppState, space: &SpaceId, key: &str, tools: Vec<St
     };
     match state.db.create_mcp_server(space, &server).await {
         Ok(created) => {
-            forget_apps(state, space);
+            forget_apps(state, space).await;
             tracing::info!(space = %space.as_str(), mode = "connect", "connections: Composio added");
             Json(json!({
                 "connection_id": format!("mcp:{}", created.id),
@@ -969,7 +1053,7 @@ pub async fn add_composio(
     }
     match state.db.create_mcp_server(&space, &server).await {
         Ok(created) => {
-            forget_apps(&state, &space);
+            forget_apps(&state, &space).await;
             tracing::info!(space = %space.as_str(), mode = if session.is_some() { "session" } else { "url" }, "connections: Composio added");
             Json(json!({
                 "connection_id": format!("mcp:{}", created.id),
@@ -1012,7 +1096,7 @@ async fn move_to_session(
     };
     save_session(state, space, session).await.map_err(|_| fail("setting"))?;
     let saved = state.db.update_mcp_server(&next).await.map_err(|_| fail("server"))?.ok_or_else(|| fail("server gone"))?;
-    forget_apps(state, space);
+    forget_apps(state, space).await;
     Ok(saved)
 }
 
@@ -1106,7 +1190,7 @@ pub async fn replace_composio_key(
             next.url = Some(composio::CONNECT_MCP_URL.into());
             return match state.db.update_mcp_server(&next).await {
                 Ok(Some(saved)) => {
-                    forget_apps(&state, &space);
+                    forget_apps(&state, &space).await;
                     tracing::info!(space = %space.as_str(), from = setup.mode(), "connections: Composio key replaced with a Composio Connect key");
                     reply(&saved, "connect", None, false)
                 }
@@ -1135,7 +1219,7 @@ pub async fn replace_composio_key(
                 let next = with_key(setup.server.clone(), composio::PROJECT_KEY_HEADER, &key);
                 return match state.db.update_mcp_server(&next).await {
                     Ok(Some(saved)) => {
-                        forget_apps(&state, &space);
+                        forget_apps(&state, &space).await;
                         reply(&saved, "session", Some(stored.user_id.clone()), false)
                     }
                     _ => error(StatusCode::INTERNAL_SERVER_ERROR, "could not save the key"),
@@ -1157,7 +1241,7 @@ pub async fn replace_composio_key(
             let next = with_key(setup.server.clone(), composio::PROJECT_KEY_HEADER, &key);
             match state.db.update_mcp_server(&next).await {
                 Ok(Some(saved)) => {
-                    forget_apps(&state, &space);
+                    forget_apps(&state, &space).await;
                     reply(&saved, "url", setup.user_id(), false)
                 }
                 _ => error(StatusCode::INTERNAL_SERVER_ERROR, "could not save the key"),
@@ -1173,7 +1257,7 @@ async fn composio_with_key(state: &AppState, space: &SpaceId) -> Result<(Composi
     let Some(setup) = composio_setup(state, space).await else {
         return Err(error_with(
             StatusCode::CONFLICT,
-            "Add Composio first: paste your free Composio API key in Apps & accounts. Until then, kwant only looks up app names you search for on composio.dev, with no key or account details.",
+            "Add Composio first: paste your free Composio API key in Plugins & MCPs. Until then, kwant only looks up app names you search for on composio.dev, with no key or account details.",
             "add_composio",
         ));
     };

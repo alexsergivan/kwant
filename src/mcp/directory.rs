@@ -952,6 +952,55 @@ fn heap_now() -> Option<HeapNow> {
 
 static ROW_FILES: AtomicUsize = AtomicUsize::new(0);
 
+/// Where [`Directory::new_row_file`] puts row file `n` of process `pid` in the data folder:
+/// `mcp-directory-<pid>-<n>.rows`. The pid keeps two kwnts on one data folder (there is no
+/// data-folder lock) from truncating each other's live row files, as both count `n` from 0.
+fn row_file_path(dir: &std::path::Path, pid: u32, n: usize) -> PathBuf {
+    dir.join(format!("mcp-directory-{pid}-{n}.rows"))
+}
+
+/// A name [`Directory::new_row_file`] gives in the data folder: `mcp-directory-<pid>-<n>.rows`
+/// ([`row_file_path`]), or the `mcp-directory-<n>.rows` an older kwnt gave, both all digits.
+fn is_row_file_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix("mcp-directory-")
+        .and_then(|n| n.strip_suffix(".rows"))
+        .is_some_and(|n| match n.split_once('-') {
+            Some((pid, n)) => digits(pid) && digits(n),
+            None => digits(n),
+        })
+}
+
+/// Removes the row files in `dir` last changed before `started`. Best effort: nothing here stops
+/// startup. A file changed since may be another kwnt's on the same data folder (there is no
+/// data-folder lock), mid-sync: it stays. An older one of a live kwnt only loses its name; that
+/// kwnt keeps reading it through its open handle.
+fn sweep_row_files(dir: &std::path::Path, started: SystemTime) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            tracing::warn!(error = %e, dir = %dir.display(), "MCP directory: can't look for old row files");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_row_file_name) {
+            continue;
+        }
+        let old = entry.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).is_some_and(|at| at <= started);
+        if !old {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => tracing::info!(path = %path.display(), "MCP directory: removed a row file an earlier kwnt left"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(error = %e, path = %path.display(), "MCP directory: can't remove an old row file"),
+        }
+    }
+}
+
 /// The directory: the copy, once the first sync finished. The registry it syncs from is passed
 /// in (`AppState::mcp_registry`, which `KWNT_MCP_REGISTRY_URL` and tests point elsewhere).
 #[derive(Default)]
@@ -996,18 +1045,34 @@ impl Directory {
         }
     }
 
+    /// Drops the copy, but only if it is still `stale` (the one a search read from): a sync that
+    /// finished meanwhile set a newer one, which stays. The row file goes with the last `Arc` of
+    /// `stale`; the next sync, finding no copy, does a full one into a fresh row file.
+    fn clear(&self, stale: &Arc<Copy>) {
+        if let Ok(mut c) = self.copy.write() {
+            if c.as_ref().is_some_and(|now| Arc::ptr_eq(now, stale)) {
+                *c = None;
+            }
+        }
+    }
+
     /// A fresh row file: in kwnt's data folder, or a unique name in the temp folder.
     fn new_row_file(&self) -> Result<RowFile, String> {
         let n = ROW_FILES.fetch_add(1, Ordering::Relaxed);
         let path = match &self.rows_dir {
-            Some(dir) => dir.join(format!("mcp-directory-{n}.rows")),
+            Some(dir) => row_file_path(dir, std::process::id(), n),
             None => std::env::temp_dir().join(format!("kwnt-mcp-directory-{}-{n}.rows", std::process::id())),
         };
         RowFile::create(path)
     }
 
     /// Startup: the background sync starts on the first search ([`Directory::search`]), not now.
+    /// Row files a killed kwnt left in the data folder (its `RowFile` never dropped) are removed
+    /// first: this process makes none before the first search.
     pub fn arm(&self, registry: Arc<McpRegistry>, shutdown: CancellationToken) {
+        if let Some(dir) = &self.rows_dir {
+            sweep_row_files(dir, SystemTime::now());
+        }
         if let Ok(mut a) = self.armed.lock() {
             *a = Some((registry, shutdown));
         }
@@ -1021,13 +1086,33 @@ impl Directory {
     }
 
     /// Answers from the copy; before the first sync, from the registry's own search. The first
-    /// search starts the armed sync.
+    /// search starts the armed sync. A copy answers only when every hit's row reads back as that
+    /// hit (the row's registry name is the one it was ranked under); if one doesn't (its row file
+    /// was cut, or overwritten on disk, even with another entry's row of the same length), the copy
+    /// is dropped and this search asks the registry, as before the first sync (Rigel's
+    /// perf-regressions F1, #1981's follow-up).
     pub async fn search(self: &Arc<Self>, registry: &McpRegistry, query: &str) -> SearchAnswer {
         self.start_sync();
         if let Some(copy) = self.copy() {
-            let entries = rank(query, &copy.items, MAX_RESULTS).into_iter().filter_map(|i| copy.rows.read(i.row)).collect();
-            return SearchAnswer { entries, source: Source::Copy, unavailable: false };
+            let ranked = rank(query, &copy.items, MAX_RESULTS);
+            let read: Vec<Row> =
+                ranked.iter().filter_map(|i| copy.rows.read(i.row).filter(|r| r.registry_name == i.key.name())).collect();
+            if read.len() == ranked.len() {
+                return SearchAnswer { entries: read, source: Source::Copy, unavailable: false };
+            }
+            tracing::warn!(
+                hits = ranked.len(),
+                unreadable = ranked.len() - read.len(),
+                path = %copy.rows.path.display(),
+                "MCP directory: the copy's rows didn't read back, or read back as other entries; dropping it and searching the registry until the next sync"
+            );
+            self.clear(&copy);
         }
+        Self::search_live(registry, query).await
+    }
+
+    /// The registry's own search, ranked like the copy's.
+    async fn search_live(registry: &McpRegistry, query: &str) -> SearchAnswer {
         if normalize(query).chars().count() < MIN_QUERY_CHARS {
             return SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: false };
         }
@@ -1038,7 +1123,7 @@ impl Directory {
                 SearchAnswer { entries, source: Source::Live, unavailable: false }
             }
             Err(e) => {
-                tracing::info!(error = %e, "MCP directory: no copy yet and the registry search failed");
+                tracing::info!(error = %e, "MCP directory: no copy and the registry search failed");
                 SearchAnswer { entries: Vec::new(), source: Source::Live, unavailable: true }
             }
         }
@@ -1047,6 +1132,11 @@ impl Directory {
     /// One sync: the whole registry when there's no copy yet, else what changed since the last
     /// one. The copy is replaced only when every page arrived.
     pub async fn sync_once(&self, registry: &McpRegistry) -> Result<usize, String> {
+        self.sync_with(registry, Limits { max_pages: MAX_PAGES, max_entries: MAX_ENTRIES, pause: PAGE_PAUSE }).await
+    }
+
+    /// [`Directory::sync_once`] with its stops passed in, so tests can use small ones.
+    async fn sync_with(&self, registry: &McpRegistry, limits: Limits) -> Result<usize, String> {
         let started = SystemTime::now();
         let previous = self.copy();
         let since = previous.as_ref().and_then(|c| c.synced_from).map(|t| {
@@ -1059,30 +1149,11 @@ impl Directory {
             (Some(c), Some(_)) => (&c.items, c.rows.clone()),
             _ => (&[], Arc::new(self.new_row_file()?)),
         };
-        let mut changes = Vec::new();
-        let mut cursor: Option<String> = None;
-        let mut seen = 0usize;
-        for page_no in 0..MAX_PAGES {
-            if page_no > 0 {
-                tokio::time::sleep(PAGE_PAUSE).await;
-            }
-            let page = registry.page(cursor.as_deref(), since.as_deref()).await?;
-            seen += page.items.len();
-            for (name, entry) in page.items {
-                match entry.and_then(DirEntry::new) {
-                    Some(e) => changes.push(Change::Put(Item { row: rows.append(&e.row)?, key: e.key })),
-                    None => changes.push(Change::Gone(name)),
-                }
-            }
-            match page.next_cursor {
-                Some(next) if Some(&next) != cursor.as_ref() => cursor = Some(next),
-                _ => break,
-            }
-        }
-        let items = pack(merge(base, changes, MAX_ENTRIES));
+        let walk = walk_pages(registry, since.as_deref(), &rows, limits).await?;
+        let items = pack(merge(base, walk.changes, limits.max_entries));
         let kept = items.len();
         self.set(Copy { items, rows, synced_from: Some(started) });
-        tracing::info!(listed = seen, kept, full = since.is_none(), "MCP directory synced");
+        tracing::info!(listed = walk.listed, kept, full = since.is_none(), "MCP directory synced");
         Ok(kept)
     }
 
@@ -1134,6 +1205,59 @@ impl Directory {
             }
         })
     }
+}
+
+/// A sync's stops: pages and entries it reads at most, and the pause between pages.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    max_pages: usize,
+    max_entries: usize,
+    pause: Duration,
+}
+
+/// What one walk through the registry's pages read.
+struct Walk {
+    changes: Vec<Change>,
+    listed: usize,
+}
+
+/// Reads the registry page by page, appending every kept row to `rows`. Stops at the registry's
+/// last page or, for a registry that misbehaves, at the first of: `max_entries` changes read (Rigel's
+/// F2: the cap used to apply only after every page), a cursor it has already sent (A -> B -> A), or
+/// `max_pages`. What was read is kept either way, as before; a stop is logged by name.
+async fn walk_pages(registry: &McpRegistry, since: Option<&str>, rows: &RowFile, limits: Limits) -> Result<Walk, String> {
+    let mut changes = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut cursors_seen = std::collections::HashSet::new();
+    let mut listed = 0usize;
+    let mut pages = 0usize;
+    let stop = loop {
+        if pages >= limits.max_pages {
+            break "page cap";
+        }
+        if pages > 0 {
+            tokio::time::sleep(limits.pause).await;
+        }
+        let page = registry.page(cursor.as_deref(), since).await?;
+        pages += 1;
+        listed += page.items.len();
+        for (name, entry) in page.items {
+            match entry.and_then(DirEntry::new) {
+                Some(e) => changes.push(Change::Put(Item { row: rows.append(&e.row)?, key: e.key })),
+                None => changes.push(Change::Gone(name)),
+            }
+        }
+        if changes.len() >= limits.max_entries {
+            break "entry cap";
+        }
+        let Some(next) = page.next_cursor else { return Ok(Walk { changes, listed }) };
+        if !cursors_seen.insert(next.clone()) {
+            break "cursor repeated";
+        }
+        cursor = Some(next);
+    };
+    tracing::warn!(stop, pages, listed, changes = changes.len(), "MCP directory: the registry sync stopped early");
+    Ok(Walk { changes, listed })
 }
 
 #[cfg(test)]
@@ -1565,6 +1689,116 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A killed kwnt never ran `RowFile`'s Drop, so its row files are still in the data folder:
+    /// startup (`arm`) removes them, and nothing else in that folder (Rigel's perf-regressions F3).
+    #[test]
+    fn arming_sweeps_row_files_a_killed_kwnt_left() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let left = ["mcp-directory-0.rows", "mcp-directory-3.rows", "mcp-directory-4242-1.rows"];
+        let kept = [
+            "other.txt",
+            "mcp-directory-x.rows",
+            "mcp-directory-.rows",
+            "mcp-directory-1.rows.bak",
+            "kwnt-mcp-directory-0.rows",
+            "mcp-directory-1-.rows",
+            "mcp-directory--1.rows",
+            "mcp-directory-1-2-3.rows",
+        ];
+        for name in left.iter().chain(&kept) {
+            std::fs::write(dir.join(name), b"left behind").unwrap();
+        }
+        let d = Directory::new(dir.clone());
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        for name in left {
+            assert!(!dir.join(name).exists(), "{name} is swept at startup");
+        }
+        for name in kept {
+            assert!(dir.join(name).exists(), "{name} isn't a row file and stays");
+        }
+        assert!(d.armed.lock().unwrap().is_some(), "arming still arms the sync");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two kwnts on one data folder (there is no data-folder lock) both count row files from 0:
+    /// the pid in the name keeps the second one's first sync from truncating the first one's live
+    /// row file. The sweep still knows the name.
+    #[test]
+    fn a_row_file_in_the_data_folder_carries_the_pid() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-pid-test-{}", std::process::id()));
+        let d = Directory::new(dir.clone());
+        let rows = d.new_row_file().unwrap();
+        let name = rows.path.file_name().and_then(|n| n.to_str()).unwrap().to_string();
+        assert!(name.starts_with(&format!("mcp-directory-{}-", std::process::id())), "{name} carries the pid");
+        assert!(is_row_file_name(&name), "{name} is a row file the sweep knows");
+        drop(rows);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two processes' row file `n` never share a name, and the sweep knows both.
+    #[test]
+    fn two_pids_get_two_row_file_names() {
+        let dir = std::path::Path::new("/data/cache");
+        let (a, b) = (row_file_path(dir, 100, 0), row_file_path(dir, 200, 0));
+        assert_ne!(a, b, "two kwnts' first row files differ");
+        assert_ne!(row_file_path(dir, 100, 0), row_file_path(dir, 100, 1));
+        for p in [a, b] {
+            assert!(p.starts_with(dir));
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap();
+            assert!(is_row_file_name(name), "{name} is a row file the sweep knows");
+        }
+        assert!(is_row_file_name("mcp-directory-7.rows"), "an older kwnt's name is still swept");
+    }
+
+    /// Another kwnt sharing the data folder may be writing a row file right now: one changed
+    /// after this process started stays. A missing folder (first start) is fine.
+    #[test]
+    fn the_sweep_keeps_a_row_file_written_after_this_start() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-sweep-new-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = Directory::new(dir.join("not-made-yet"));
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        assert!(d.armed.lock().unwrap().is_some(), "a missing folder doesn't stop startup");
+
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("mcp-directory-0.rows");
+        std::fs::write(&live, b"another kwnt's rows").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&live).unwrap().set_modified(later).unwrap();
+        let d = Directory::new(dir.clone());
+        d.arm(Arc::new(McpRegistry::new("http://127.0.0.1:9")), CancellationToken::new());
+        assert!(live.exists(), "a row file changed after this start stays");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A search that found the copy's rows unreadable drops that copy, never a newer one a sync
+    /// set meanwhile.
+    #[test]
+    fn clearing_a_stale_copy_keeps_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("kwnt-dir-clear-test-{}", std::process::id()));
+        let d = Directory::new(dir.clone());
+        let copy = |d: &Directory| Copy { items: Vec::new(), rows: Arc::new(d.new_row_file().unwrap()), synced_from: None };
+        d.set(copy(&d));
+        let a = d.copy().unwrap();
+        d.set(copy(&d));
+        let b = d.copy().unwrap();
+        d.clear(&a);
+        assert!(d.copy().is_some_and(|now| Arc::ptr_eq(&now, &b)), "a newer copy stays");
+        let a_rows = a.rows.path.clone();
+        drop(a);
+        assert!(!a_rows.exists(), "the stale copy's row file goes with it");
+
+        d.clear(&b);
+        assert!(d.copy().is_none(), "the copy the search read from goes");
+        let b_rows = b.rows.path.clone();
+        assert!(b_rows.exists(), "kept while the search still holds it");
+        drop(b);
+        assert!(!b_rows.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn ten_thousand_entries_answer_fast() {
         // Varied names, like the real copy (about 6,000 one-click entries on Nov 13)
@@ -1588,5 +1822,111 @@ mod tests {
         // Seven searches; a release build takes a few ms each. Debug builds are many times slower,
         // so this only guards against something going badly wrong.
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    }
+
+    /// A local registry answering `GET /v0.1/servers`: `pages` gives a cursor's rows (as names) and
+    /// next cursor. Every cursor asked for is recorded, in order (`None` for the first page).
+    async fn local_registry(
+        pages: impl Fn(Option<&str>) -> (Vec<String>, Option<String>) + Send + Sync + 'static,
+    ) -> (McpRegistry, Arc<std::sync::Mutex<Vec<Option<String>>>>) {
+        use axum::{extract::Query, routing::get, Router};
+        type Asked = Arc<std::sync::Mutex<Vec<Option<String>>>>;
+        let asked: Asked = Arc::default();
+        let pages = Arc::new(pages);
+        let log = asked.clone();
+        let app = Router::new().route(
+            "/v0.1/servers",
+            get(move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                let (pages, log) = (pages.clone(), log.clone());
+                async move {
+                    let cursor = q.get("cursor").cloned();
+                    log.lock().unwrap().push(cursor.clone());
+                    let (names, next) = pages(cursor.as_deref());
+                    let servers: Vec<_> = names
+                        .iter()
+                        .map(|n| {
+                            serde_json::json!({"server": {"name": n, "title": n, "description": "d", "version": "1",
+                                "remotes": [{"type": "streamable-http", "url": "https://mcp.example.com/mcp"}]}})
+                        })
+                        .collect();
+                    axum::Json(serde_json::json!({"servers": servers, "metadata": {"nextCursor": next}}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+        (McpRegistry::new(&url), asked)
+    }
+
+    fn rows_dir(test: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("kwnt-dir-{test}-{}", std::process::id()))
+    }
+
+    const TEST_PAGES: usize = 50;
+
+    fn small(max_entries: usize) -> Limits {
+        Limits { max_pages: TEST_PAGES, max_entries, pause: Duration::ZERO }
+    }
+
+    fn page_names(page: usize, n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("io.github.p{page:03}/tool-{i:02}")).collect()
+    }
+
+    /// Rigel's F2: a cursor that never ends stops at the entry cap, not after every page up to the
+    /// page cap (1.3 GB written and thrown away at the real ceiling).
+    #[tokio::test]
+    async fn a_cursor_that_never_ends_stops_at_the_entry_cap() {
+        let (registry, asked) = local_registry(|cursor| {
+            let n: usize = cursor.map_or(0, |c| c.parse().unwrap());
+            (page_names(n, 10), Some((n + 1).to_string()))
+        })
+        .await;
+        let dir = rows_dir("never-ends");
+        let d = Directory::new(dir.clone());
+        let kept = d.sync_with(&registry, small(25)).await.unwrap();
+        let asked = asked.lock().unwrap().len();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(asked, 3, "10 rows a page: the third page reaches 25");
+        assert_eq!(kept, 25);
+    }
+
+    /// A registry that sends A -> B -> A stops when a cursor comes back, with each page read once.
+    #[tokio::test]
+    async fn a_cursor_that_comes_back_stops_the_sync() {
+        let (registry, asked) = local_registry(|cursor| match cursor {
+            None => (page_names(0, 3), Some("A".into())),
+            Some("A") => (page_names(1, 3), Some("B".into())),
+            Some(_) => (page_names(2, 3), Some("A".into())),
+        })
+        .await;
+        let dir = rows_dir("loops");
+        let d = Directory::new(dir.clone());
+        let kept = d.sync_with(&registry, small(1000)).await.unwrap();
+        let asked = asked.lock().unwrap().clone();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(asked, [None, Some("A".to_string()), Some("B".to_string())], "A and B once each, then the loop stops");
+        assert_eq!(kept, 9);
+    }
+
+    /// A normal registry (3 pages, no cursor at the end) keeps every entry, in name order.
+    #[tokio::test]
+    async fn a_normal_registry_keeps_every_page() {
+        let (registry, asked) = local_registry(|cursor| match cursor {
+            None => (page_names(0, 4), Some("c1".into())),
+            Some("c1") => (page_names(1, 4), Some("c2".into())),
+            Some(_) => (page_names(2, 4), None),
+        })
+        .await;
+        let dir = rows_dir("normal");
+        let d = Directory::new(dir.clone());
+        let kept = d.sync_with(&registry, small(MAX_ENTRIES)).await.unwrap();
+        let names: Vec<String> = d.copy().unwrap().items.iter().map(|i| i.key.name().to_string()).collect();
+        let asked = asked.lock().unwrap().len();
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+        let want: Vec<String> = (0..3).flat_map(|p| page_names(p, 4)).collect();
+        assert_eq!((asked, kept), (3, 12));
+        assert_eq!(names, want);
     }
 }
