@@ -363,7 +363,7 @@ pub const NEVER_LINE: &str = "This change runs without stopping for the person: 
     undone or that the never-without-the-person rules keep for them.";
 
 /// The approval waits a step's text asks for, and what `never` says instead.
-const NEVER_SWAPS: [(&str, &str); 9] = [
+const NEVER_SWAPS: [(&str, &str); 10] = [
     // Superpowers' Brainstorm and Plan (the specific ones first: they end in the general one)
     ("and ask the person to approve it. Until they say yes", "and that you settled it yourself. Until they say yes"),
     ("and ask the person to review it. Until they say yes", "and that you settled it yourself. Until they say yes"),
@@ -377,6 +377,11 @@ const NEVER_SWAPS: [(&str, &str); 9] = [
     (
         "Show the person the split and the order, with your reasons. Their yes approves the breakdown; starting the build is a separate yes.",
         "Post the split and the order, with your reasons, and settle the breakdown yourself.",
+    ),
+    // Spec Kit's Implement, on open checklist items
+    (
+        "If any item is open, stop and ask the person whether to build anyway; wait for their yes.",
+        "If any item is open, decide yourself whether to build anyway and say why.",
     ),
 ];
 
