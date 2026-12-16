@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { routineRunNote } from '../spendStop';
 import { MoveTip } from './SpaceMoveBits';
+import { useHosted } from '../hosted';
 import { dismissTip, moveDialog, shouldShowTip, tipRunId } from '../spaceMove';
 import type { Space } from '../spaces';
 import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, type RunTone, type RunWait } from '../routineRow';
@@ -596,6 +597,7 @@ const RunHistory: React.FC<{
   const [, setTipTick] = useState(0);
   // Starting the move from the tip dismisses it; re-read when the dialog opens or closes.
   useSyncExternalStore(moveDialog.subscribe, moveDialog.get, () => null);
+  const { hosted } = useHosted();
   useEffect(() => {
     let cancelled = false;
     continuityApi.routineRuns(routineId).then(
@@ -610,7 +612,7 @@ const RunHistory: React.FC<{
   if (!runs) return <p className="text-meta text-zinc-500" role="status">Loading runs…</p>;
   if (runs.length === 0) return <p className="text-meta text-zinc-500">No runs yet.</p>;
   const tipCandidate = space ? tipRunId(runs) : null;
-  const tipId = tipCandidate && space && shouldShowTip({ spaceId: space.id, moved: space.moved, note: runs.find((r) => r.id === tipCandidate)?.note }) ? tipCandidate : null;
+  const tipId = !hosted && tipCandidate && space && shouldShowTip({ spaceId: space.id, moved: space.moved, note: runs.find((r) => r.id === tipCandidate)?.note }) ? tipCandidate : null;
   return (
     <ol className="space-y-1" aria-label="Run history">
       {runs.map((r) => (

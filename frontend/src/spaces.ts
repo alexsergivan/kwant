@@ -6,6 +6,7 @@ import { parseView, viewSegment, type SpaceView } from './nav';
 import { ROUTER_NAME, pickedLine, serverReason } from './routeReason';
 import { NeedsBitwardenError } from './approvalMode';
 import { needsBitwardenFrom } from './passwordStore';
+import { hostedStore } from './hosted';
 
 export interface SpaceCounts {
   bots: number;
@@ -121,17 +122,20 @@ export function spaceNameError(name: string, taken: string[]): string | null {
 }
 
 /** "6 bots · 2 accounts" under the space name: short enough for the sidebar header (QA b). */
-export function spaceSummary(c: SpaceCounts | undefined): string {
+export function spaceSummary(c: SpaceCounts | undefined, hosted = hostedStore.get().hosted): string {
   if (!c) return '';
   const bots = `${c.bots} ${c.bots === 1 ? 'bot' : 'bots'}`;
+  // H2: on kwant Cloud there are no AI accounts to count.
+  if (hosted) return bots;
   const accounts = c.ready_accounts === 0 ? 'no account' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'}`;
   return `${bots} · ${accounts}`;
 }
 
 /** The long form, for the subtitle's tooltip. */
-export function spaceSummaryTitle(c: SpaceCounts | undefined): string {
+export function spaceSummaryTitle(c: SpaceCounts | undefined, hosted = hostedStore.get().hosted): string {
   if (!c) return '';
   const bots = `${c.bots} ${c.bots === 1 ? 'bot' : 'bots'}`;
+  if (hosted) return bots;
   const accounts = c.ready_accounts === 0 ? 'no account signed in yet' : `${c.ready_accounts} ${c.ready_accounts === 1 ? 'account' : 'accounts'} ready to use`;
   return `${bots} · ${accounts}`;
 }
