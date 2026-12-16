@@ -209,7 +209,7 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
                 aria-busy={saving || undefined}
                 onClick={() => select(id)}
                 onKeyDown={(e) => onKeyDown(e, id)}
-                className={`text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
+                className={`w-full text-left p-3 rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
                   checked
                     ? 'border-sky-500/60 bg-sky-500/10'
                     : reason
