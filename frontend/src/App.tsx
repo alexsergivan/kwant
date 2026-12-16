@@ -6456,6 +6456,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onTab={changeSpaceSettingsTab}
           onClose={closeSpaceSettings}
           kwants={kwants}
+          kwantsFailed={kwantsFailed}
           channels={channels}
           teams={teams}
           focusClaudeSignIn={claudeSignInFocus}
