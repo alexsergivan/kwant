@@ -406,3 +406,69 @@ async fn a_self_run_kwant_is_unchanged() {
         assert_eq!(row.cost_usd, None, "a self-run kwant took the gateway's cost");
     }
 }
+
+/// Everything this test binary logs, at every level kwant has: one subscriber for the process,
+/// set up by the first test that asks.
+fn logs() -> Arc<Mutex<Vec<u8>>> {
+    static LOGS: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+    LOGS.get_or_init(|| {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let sink = buf.clone();
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new("debug,kwnt=trace"))
+            .with_ansi(false)
+            .with_writer(move || Sink(sink.clone()))
+            .try_init();
+        buf
+    })
+    .clone()
+}
+
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The gateway key stays in the vault: no answer of the API that shows accounts, engines,
+/// settings or bots has it, nor the chat, nor anything kwant logs during hosted turns, one of
+/// them refused by the gateway (Rigel's AI4 QA, follow-up 3).
+#[tokio::test]
+async fn the_ai_key_is_never_shown_or_logged() {
+    let logs = logs();
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url, Some(KEY)).await).await;
+    let quill = kwant.bot(DEFAULT, "Quill", "auto").await;
+    kwant.turn(&quill, "hi").await;
+    assert_eq!(kwant.reply(&quill).await.0, format!("Hello from {EVERYDAY}"));
+    gw.answer(Answer::Paused);
+    kwant.turn(&quill, "and again").await;
+    gw.answer(Answer::Reply);
+    assert_eq!(kwant.reply(&quill).await.0.trim(), PAUSED);
+    assert!(gw.calls().iter().all(|(h, _)| key_of(h) == KEY), "the calls carry the key");
+
+    // Without its prefix too, so a key shown in part is caught
+    let secret = &KEY["kai_test_".len()..];
+    let (s, profiles) = call(&kwant.app, "GET", "/api/profiles", None).await;
+    assert!(s.is_success(), "{s} {profiles}");
+    let account = profiles.as_array().unwrap().iter().find(|p| p["name"] == ACCOUNT).unwrap_or_else(|| panic!("no {ACCOUNT} in {profiles}"));
+    assert_eq!(account["has_key"], true, "{account}");
+    for uri in ["/api/profiles".to_string(), "/api/engines".into(), "/api/hosted".into(), "/api/settings".into(), "/api/connections".into(), "/api/kwants".into(), format!("/api/kwants/{quill}")] {
+        let (s, v) = call(&kwant.app, "GET", &uri, None).await;
+        assert!(s.is_success(), "{uri}: {s} {v}");
+        assert!(!v.to_string().contains(secret), "{uri} shows the key");
+    }
+    for m in kwant.state.db.list_messages(&quill, 20).await.unwrap() {
+        assert!(!m.text.contains(secret) && !m.meta.unwrap_or_default().contains(secret), "the chat shows the key");
+    }
+    let logged = String::from_utf8_lossy(&logs.lock().unwrap()).to_string();
+    assert!(logged.contains(&quill), "nothing of the hosted turns was logged");
+    assert!(!logged.contains(secret), "the key is in the log");
+}
