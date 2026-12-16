@@ -1312,7 +1312,8 @@ async fn a_done_on_line_two_moves_the_brainstorm_on_by_itself() {
         ),
     );
     behave("FrA.next", "Plan drafted: 6 tasks, tests first.");
-    say_in(&env, &channel, "@FrA redesign the song studio").await;
+    // It reads as a change (router::delivery::keyword_plan), so it opens one; "redesign the song studio" read as nothing and opened none
+    say_in(&env, &channel, "@FrA update the song studio").await;
     wait_for("the lead's Plan turn", || async { step_prompts("FrA").len() >= 2 }).await;
     settle(&env, &channel).await;
 
@@ -1337,7 +1338,7 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
     let (team_id, channel, _) = team(&env, "fr-watchdog", &[("FwA", "Tech Lead"), ("FwB", "Backend Engineer")]).await;
     env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
     behave("FwA", "Here's what I have so far on the design.");
-    say_in(&env, &channel, "@FwA redesign the song studio").await;
+    say_in(&env, &channel, "@FwA update the song studio").await;
     wait_for("the lead's Brainstorm turn", || async { !step_prompts("FwA").is_empty() }).await;
     settle(&env, &channel).await;
     let open = env.state.db.open_framework_changes(50).await.unwrap();
@@ -1353,7 +1354,7 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
         settle(&env, &channel).await;
     }
     let turns = carry_ons("FwA");
-    assert!(turns[0].contains("Carry on with the Brainstorm for “redesign the song studio”"), "{}", turns[0]);
+    assert!(turns[0].contains("Carry on with the Brainstorm for “update the song studio”"), "{}", turns[0]);
     assert!(turns[0].contains("end your reply with `Done:` when the step is done"), "{}", turns[0]);
     assert!(turns[0].contains("[Framework step]"), "the step's block comes with it: {}", turns[0]);
 
