@@ -226,7 +226,8 @@ export function guideScreenBody(screen: GuideScreen): GuideScreen {
 export function questionsFor(screen: GuideScreen): string[] {
   const id = screen.id;
   if (id === 'settings/app/bots') return ['What does Pocket apps do?', 'Is it safe to turn on?', 'What do “Bots on their own” do?'];
-  if (id === 'settings/apps') return ['How do I add an AI account?', 'Which account goes first?', 'How do I connect an app?'];
+  if (id === 'settings/apps') return ['How do I add an AI account?', 'Which account goes first?', 'What does dictation use?'];
+  if (id === 'plugins') return ['How do I connect an app?', 'How do I add an MCP server?', 'How do I connect Telegram?'];
   if (id === 'settings/routines') return ['How do I schedule work?', 'Can a routine run while I’m away?', 'How do I pause a routine?'];
   if (id.startsWith('settings')) return ['What can I change here?', 'What does this setting do?', 'How do I undo a change?'];
   if (id === 'chat/general') return ['Who answers in #general?', 'How do I make a channel?', 'How do I ask one bot only?'];
@@ -347,7 +348,7 @@ export function endShowMe(): void {
 export type ScreenTarget =
   | { kind: 'app-settings'; page: 'general' | 'appearance' | 'bots' | 'usage' | 'notifications' }
   | { kind: 'space-settings'; tab: 'general' | 'apps' | 'bots' | 'teams' | 'docs' | 'skills' | 'routines' | 'import' }
-  | { kind: 'page'; page: 'inbox' | 'board' | 'jar' }
+  | { kind: 'page'; page: 'inbox' | 'board' | 'jar' | 'plugins' }
   | null;
 
 export function screenTarget(screenId: string): ScreenTarget {
@@ -355,7 +356,7 @@ export function screenTarget(screenId: string): ScreenTarget {
   if (app) return { kind: 'app-settings', page: (app[1] as 'appearance' | 'bots' | 'usage' | 'notifications' | undefined) ?? 'general' };
   const space = /^settings\/(general|apps|bots|teams|docs|skills|routines|import)$/.exec(screenId);
   if (space) return { kind: 'space-settings', tab: space[1] as 'general' };
-  if (screenId === 'inbox' || screenId === 'board' || screenId === 'jar') return { kind: 'page', page: screenId };
+  if (screenId === 'inbox' || screenId === 'board' || screenId === 'jar' || screenId === 'plugins') return { kind: 'page', page: screenId };
   return null;
 }
 

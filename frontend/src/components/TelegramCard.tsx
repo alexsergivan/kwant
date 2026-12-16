@@ -2,7 +2,7 @@
 // pairing, the connected card with its switches, Allow approvals and Disconnect.
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, Check, Clock, Copy, ExternalLink, Loader2, Lock, Plus, Power, RefreshCw, Send, WifiOff, X } from 'lucide-react';
+import { AlertTriangle, Check, Clock, Copy, ExternalLink, Loader2, Lock, Power, RefreshCw, Send, WifiOff, X } from 'lucide-react';
 import { useEscapeLayer } from '../escape';
 import {
   COPY,
@@ -445,7 +445,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                         <span>{kindError}</span>
                       </p>
                     )}
-                    <p className="text-meta text-zinc-400">Change these any time in Connections › Telegram.</p>
+                    <p className="text-meta text-zinc-400">Change these any time in Plugins & MCPs, under Telegram.</p>
                   </div>
                 </section>
               ) : (
@@ -567,7 +567,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
             </>
           ) : (
             <>
-              <p className="tg-note">The bot token is saved. You can pair later from Connections.</p>
+              <p className="tg-note">The bot token is saved. You can pair later from Plugins & MCPs.</p>
               <button type="button" className={quietBtn} onClick={onClose}>
                 Close
               </button>
@@ -625,24 +625,23 @@ export const AllowConfirm: React.FC<{ busy?: boolean; onKeep: () => void; onAllo
 // ---------------------------------------------------------------------------------------------
 // Cards
 
+/** Not set up yet: one line and one button (plugins-page). The whole privacy note is the sheet's first step. */
 export const CatalogCard: React.FC<{ onSetup: () => void }> = ({ onSetup }) => (
-  <li className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 sm:p-4 space-y-3" aria-labelledby="tg-card-n" data-catalog="telegram">
-    <div className="flex flex-wrap items-start gap-3">
-      <Glyph />
-      <div className="min-w-0 flex-1 basis-48">
-        <div className="flex flex-wrap items-center gap-2">
-          <h4 id="tg-card-n" className="text-ui font-medium text-zinc-100">
-            Telegram
-          </h4>
-          <span className="px-1.5 py-px rounded border text-meta border-zinc-700 bg-zinc-800 text-zinc-300">Optional</span>
-        </div>
-        <p className="mt-1 text-meta text-zinc-400">{COPY.description}</p>
+  <li className="plg-c" aria-labelledby="tg-card-n" data-catalog="telegram">
+    <div className="plg-card plg-own">
+      <span className="plg-mark border border-hairline text-muted" aria-hidden="true">
+        <Send size={16} />
+      </span>
+      <div className="min-w-0">
+        <h3 id="tg-card-n" className="m-0 text-ui font-semibold text-ink">
+          Telegram
+        </h3>
+        <p className="plg-text text-meta text-muted">{COPY.description}</p>
       </div>
-      <button type="button" className={`${quietBtn} max-sm:w-full`} onClick={onSetup} aria-haspopup="dialog">
-        <Plus size={13} aria-hidden="true" /> Set up Telegram
+      <button type="button" className="plg-btn border border-control-edge text-meta font-medium text-ink hover:bg-surface-overlay kw-focus" onClick={onSetup} aria-haspopup="dialog">
+        Set up Telegram
       </button>
     </div>
-    <PrivacyNote />
   </li>
 );
 
@@ -729,7 +728,7 @@ export const ConnectedCard: React.FC<ConnectedCardProps> = ({ status, api, onSta
               Telegram
             </h4>
             {status.state === 'paired' ? (
-              <span className="px-1.5 py-px rounded border text-meta border-ok/30 bg-ok/10 text-ok">On</span>
+              <span className="px-1.5 py-px rounded border text-meta border-ok/30 text-ok">On</span>
             ) : (
               <span className="px-1.5 py-px rounded border text-meta border-zinc-700 bg-zinc-800 text-zinc-300">Not paired</span>
             )}

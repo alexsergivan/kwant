@@ -108,8 +108,9 @@ test('#1801: the phone-app tip sits under the list, not inside it, and the list 
   const list = sidebar.indexOf('data-sidebar-list');
   const tip = sidebar.indexOf('<PhoneAppTip ');
   assert.ok(list > 0 && tip > 0);
-  // The tip comes after the scroll area closes, before the footer (#2282: no Pip card below it any more).
-  assert.ok(tip > list && sidebar.indexOf("Footer: what this space's bots run on", tip) > tip, 'tip renders after the list, before the footer');
+  // The tip comes after the scroll area closes, before the footer (#2282: no Pip card below it any more;
+  // plugins-page: the footer is one group, data-sidebar-foot).
+  assert.ok(tip > list && sidebar.indexOf('data-sidebar-foot', tip) > tip, 'tip renders after the list, before the footer');
   assert.match(sidebar, /useMoreBelow\(listRef\)/);
   assert.match(sidebar, /kw-fade-bottom/);
   assert.match(css, /\.kw-fade-bottom\[data-more-below='true'\]/);

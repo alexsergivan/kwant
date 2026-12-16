@@ -20,7 +20,7 @@ g.CSS ??= { escape: (x) => String(x).replace(/[^\w-]/g, (c) => '\\' + c) };
 g.fetch = async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
 
 const m = await loadBundled(`
-  export { AppsAccounts } from './src/components/AppsAccounts';
+  export { PluginsPage } from './src/components/PluginsPage';
   export { McpServersModal } from './src/components/McpServersModal';
   export { ServerBotsSheet } from './src/components/ServerBotsSheet';
   export { createRoot } from 'react-dom/client';
@@ -101,11 +101,10 @@ const sheetOf = () => document.querySelector('body > [data-server-bots-sheet]');
 const ticked = (sheet) => [...sheet.querySelectorAll('[data-sheet-bot]')].filter((l) => l.querySelector('input').checked).map((l) => l.dataset.sheetBot);
 const chooseBotsIn = (host) => until(() => [...host.querySelectorAll('[data-row-key="app-github"] button, [data-lead="b-github"] button')].find((b) => /Choose bots/.test(text(b))), 'the GitHub row’s Choose bots');
 
-test('Apps & accounts: Choose bots on GitHub opens its picker, ticked from who has it, and Save gives it to the ticked bots', async () => {
+test('Plugins & MCPs: Choose bots on GitHub opens its picker, ticked from who has it, and Save gives it to the ticked bots', async () => {
   const api = botsApi(['k1']);
-  const host = mount(m.AppsAccounts, {
-    spaceName: 'Home', kwants: KWANTS, data: listOf([KWANTS[0]]), profiles: [], engines: [],
-    manageAccounts: () => null, advanced: () => null, connectApi: api, findApi: findApi([]), initialFindQuery: 'github',
+  const host = mount(m.PluginsPage, {
+    spaceId: 'spc_home', spaceName: 'Home', kwants: KWANTS, data: listOf([KWANTS[0]]), connectApi: api, findApi: findApi([]), initialFindQuery: 'github',
   });
   const btn = await chooseBotsIn(host);
   btn.focus();
@@ -124,7 +123,6 @@ test('Apps & accounts: Choose bots on GitHub opens its picker, ticked from who h
   assert.deepEqual(api.calls.at(-1), ['give', 'gh1', ['k1', 'k2', 'k3'], ['k1', 'k2']]);
   await until(() => host.querySelector('[data-apps-notice="ok"]'), 'the notice');
   assert.match(text(host.querySelector('[data-apps-notice]')), /GitHub is on for Ann and Bo\./);
-  assert.equal(host.querySelector('[data-apps-advanced]').open, false, 'no jump to Advanced any more');
 });
 
 test('Tools › Find a tool: Choose bots on GitHub opens the same picker, saves, and reloads "can use it"', async () => {

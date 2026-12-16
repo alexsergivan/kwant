@@ -88,7 +88,7 @@ pub fn notice(provider: Provider, window: bool) -> String {
         format!("{name} only allows sign-in in a normal Chrome window.")
     } else {
         format!(
-            "{name} doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect {name} in Apps & accounts."
+            "{name} doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect {name} in Plugins & MCPs."
         )
     }
 }
@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(notice(Provider::Google, true), "Google only allows sign-in in a normal Chrome window.");
         assert_eq!(
             notice(Provider::Google, false),
-            "Google doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect Google in Apps & accounts."
+            "Google doesn't allow sign-in from a browser on a server. Sign in on this site with email instead, or connect Google in Plugins & MCPs."
         );
         assert!(notice(Provider::Microsoft, true).starts_with("Microsoft only allows"));
     }

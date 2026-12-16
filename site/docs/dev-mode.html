@@ -210,7 +210,7 @@
 <ul>
   <li><strong>Allow</strong> covers that one call, and the next one asks again. <strong>Always allow</strong>, such as "Always allow Ben to deploy database changes in Trailhead Outfitters", covers that bot, that space and that one kind of step. Anything else still asks, it's listed in the bot's settings and you take it back there, and payments still always ask.</li>
   <li><strong>Back up first.</strong> Before a deploy that changes the database, or a command that deletes data, the card suggests a backup. <strong>Back up first</strong> runs the space's backup command, and kwant checks that it wrote a new backup file. <strong>Allow without a backup</strong> is on every card that suggests one, behind one confirm.</li>
-  <li><strong>Mark a connection production</strong> in Apps &amp; accounts › Advanced to make every one of its tools ask, such as a GitHub app that could write to main directly.</li>
+  <li><strong>Mark a connection production</strong> in Plugins &amp; MCPs to make every one of its tools ask, such as a GitHub app that could write to main directly.</li>
 </ul>
 <p>The floor reads commands and tool calls, never what a bot says about them. It can't see inside a script with a harmless name, a command built from variables, or a deploy done through a provider's API from code. When a connection can reach production, mark it production.</p>
 

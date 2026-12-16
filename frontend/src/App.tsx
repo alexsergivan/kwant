@@ -90,7 +90,8 @@ import type { WatchMeta } from './missionWatch';
 import { MISSION_BOARD_SETTING_EVENT, emitMission, parseMissionBoardSetting, sourceChat } from './missions';
 import { type ChatTarget, type NotifiedChat, notifiedPlace, planOpenTarget } from './chatTarget';
 import { ParallelPage } from './components/ParallelUniverseView';
-import { ConnectionsPage } from './components/ConnectionsView';
+import { PluginsPage, type PluginsPageProps } from './components/PluginsPage';
+import { PLUGINS_NAME, usePluginCounts } from './plugins';
 import { IdeaJarView, deleteIdea, dropIdea, emitIdeaUpdated, isIdeaCommand, onIdeaUpdated, useIdeaJarBadge } from './components/ideas';
 import { ideasApi, takeArrivedText } from './ideas';
 import { IdeaDropToast, type IdeaDropToastState } from './components/IdeaDropToast';
@@ -330,7 +331,7 @@ const fetchChannelList = async (): Promise<Channel[]> => {
 
 // new-look-phone-tabs (B3, D3): Jar moved into Pinned, Inbox is Needs you, Space settings is in More.
 type PhoneTab = 'chats' | 'bots' | 'needs' | 'pinned' | 'more';
-type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today';
+type MainPage = 'inbox' | 'board' | 'parallel' | 'dev' | 'jar' | 'pocket' | 'routines' | 'today' | 'plugins';
 
 /** Phones: what a page shows, opened by a tap or by a link. Every page covers the list but the jar, a tab of it (spec §2.2). */
 const phoneViewForPage = (page: MainPage): 'list' | 'chat' => (page === 'jar' ? 'list' : 'chat');
@@ -503,12 +504,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [docsFocusAdd, setDocsFocusAdd] = useState(0);
   // Set by a routine card's Edit or Pause, so Routines opens at that routine.
   const [routineFocus, setRoutineFocus] = useState<RoutineFocus | null>(null);
-  // Apps & accounts opens at a section (AI accounts, Advanced); seq re-scrolls on a second ask.
+  // Apps & accounts opens at a section (AI accounts); seq re-scrolls on a second ask.
   const [appsSection, setAppsSection] = useState<{ section: AppsSection; seq: number; account?: string } | null>(() =>
     initialView?.kind === 'settings' && initialView.scope === 'space' && initialView.section ? { section: initialView.section, seq: 1 } : null,
   );
-  // A connection card's button: the Connect <App> sheet to open in Apps & accounts (cleared by any other way in).
-  const [connectApp, setConnectApp] = useState<{ slug: string; name?: string; initial: { picked: string[] }; seq: number } | null>(null);
+  // A connection card's button: the Connect <App> sheet to open on Plugins & MCPs; gone once it's open.
+  const [connectApp, setConnectApp] = useState<NonNullable<PluginsPageProps['connectApp']> | null>(null);
   const openSpaceSettings = (tab: SpaceSettingsTab = 'general', section?: AppsSection, account?: string) => {
     // new-look 4b: Routines is a page now; every "open Routines" (cards, notifications, Show me) lands there.
     if (tab === 'routines') {
@@ -517,7 +518,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return;
     }
     setAppsSection(section ? { section, seq: Date.now(), ...(account ? { account } : {}) } : null);
-    setConnectApp(null);
     setClaudeSignInFocus(0);
     setRoutineFocus(null);
     setSettingsScope('space');
@@ -560,23 +560,25 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setSettingsFocusRow('claude-isolation');
     openAppSettings(appSettingsPageForRow('claude-isolation'));
   };
-  // 34h: a "Sign in again" from a chat line or the Inbox opens Advanced on that connection's row.
+  // 34h: a "Sign in again" from a chat line or the Inbox opens Plugins & MCPs on that connection's row.
   const [connectionFocus, setConnectionFocus] = useState<{ id: string; seq: number } | null>(null);
+  // 0.9.0 P5: "See the note" in a chat opens the page on that one note.
+  const [toolNoteFocus, setToolNoteFocus] = useState<string | null>(null);
+  // Each opener goes to the page first: showPage drops whatever an earlier link asked for.
   const openConnections = (focusId?: string) => {
+    showPageRef.current('plugins');
+    playSfx('click');
     // Callers wired straight to onClick pass an event: only a string is a row.
-    setConnectionFocus(typeof focusId === 'string' && focusId ? { id: focusId, seq: Date.now() } : null);
-    openSpaceSettings('apps', 'advanced');
+    if (typeof focusId === 'string' && focusId) setConnectionFocus({ id: focusId, seq: Date.now() });
   };
-  // A bot's "suggests a connection" card: Apps & accounts with that app's Connect sheet open and the bot ticked.
+  // A bot's "suggests a connection" card: the page with that app's Connect sheet open and the bot ticked.
   const openConnectSheet = (meta: ConnectionSuggestionMeta) => {
-    openSpaceSettings('apps', 'apps');
+    openConnections();
     setConnectApp({ ...connectSheetFor(meta), seq: Date.now() });
   };
-  // 0.9.0 P5: "See the note" in a chat opens Connections on that one note.
-  const [toolNoteFocus, setToolNoteFocus] = useState<string | null>(null);
   const openToolNote = (noteId: string) => {
-    setToolNoteFocus(noteId);
     openConnections();
+    setToolNoteFocus(noteId);
   };
   const openClaudeSignIn = () => {
     setClaudeSignInFocus(Date.now());
@@ -640,19 +642,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   }, [isPhone, loaded, canRun, channels, messagesLoadedFor]);
   // The sidebar and chat under Settings or the New bot modal: inert while either is open (the space rail stays usable).
   const contentRef = useRef<HTMLDivElement>(null);
-  // Moving between Settings tabs drops the card's sheet too: Apps & accounts remounts on the way back and
-  // would open it again by itself (Rigel's 32x QA defect 1).
   const changeSpaceSettingsTab = (tab: SpaceSettingsTab) => {
-    setConnectApp(null);
     setSpaceSettingsTab(tab);
     // new-look 4b: Settings › Routines closes Settings and opens the Routines page (the sidebar row's view).
     if (tab === 'routines') showPageRef.current('routines');
   };
   const closeSpaceSettings = () => {
-    setToolNoteFocus(null);
-    setConnectionFocus(null);
     setSpaceSettingsTab(null);
-    setConnectApp(null);
     setSettingsFocusRow(null);
     setSettingsClosedCount((n) => n + 1);
     // A key may have been added or removed: the dictation mic asks again.
@@ -665,7 +661,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [toolsRefresh, setToolsRefresh] = useState(0);
   // Connections' "+ Add connection" opens Tools straight on adding a server.
   const [mcpStartAdding, setMcpStartAdding] = useState(false);
-  // Add a tool opened from Apps & accounts' Find a tool, straight on that tool's form.
+  // Add a tool opened from Plugins & MCPs' search, straight on that tool's form.
   const [mcpStartWith, setMcpStartWith] = useState<OpenAddTool | null>(null);
   // 0.9.55 (#1262): a Tools step's "Open Tools" opens Tools › MCP servers on that server's row (34h's row light).
   const [mcpFocus, setMcpFocus] = useState<McpServerFocus | null>(null);
@@ -707,11 +703,18 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const showPage = (next: MainPage, tab: InboxTab = 'new') => {
     setPage(next);
     if (next === 'inbox') setInboxTab(tab);
+    // What a link asked Plugins & MCPs to open on is for that one visit.
+    setToolNoteFocus(null);
+    setConnectionFocus(null);
+    setConnectApp(null);
     if (spaceSettingsTab) closeSpaceSettings();
     // Phones keep the tab bar under the jar (it's a tab, spec §2.2); every other page covers the list.
     if (next === 'jar' && isPhoneRef.current) setPhoneTab('pinned');
     setPhoneView(isPhoneRef.current ? phoneViewForPage(next) : 'chat');
   };
+  // plugins-page: the one count behind the sidebar's row, the phone's row and Settings' line. The stored list: no
+  // Composio and no tool server is asked.
+  const pluginCounts = usePluginCounts(space.id, `${page}:${toolsRefresh}:${settingsClosedCount}`);
   const showPageRef = useRef(showPage);
   showPageRef.current = showPage;
   const isPhoneRef = useRef(isPhone);
@@ -741,6 +744,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (page === 'inbox') return { id: 'inbox', path: ['Needs you'] };
     if (page === 'board') return { id: 'board', path: ['Mission board'] };
     if (page === 'jar') return { id: 'jar', path: ['Idea jar'] };
+    if (page === 'plugins') return { id: 'plugins', path: [PLUGINS_NAME] };
     // The guide's screen id for Routines stays settings/routines (its manual pages use it).
     if (page === 'routines') return { id: 'settings/routines', path: ['Routines'] };
     if (isChannel) {
@@ -5144,7 +5148,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // No bots *loaded* is not no bots: while the bot list failed (sidebar "Couldn't load bots. Retry"), never the
   // first-run "Get {space} ready / Add your bots" card under a header that says "4 bots".
-  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed;
+  // Plugins & MCPs opens before there is a bot too, as it did in Settings.
+  const needsSetup = loaded && kwants.length === 0 && !kwantsFailed && page !== 'plugins';
   const readyAccounts = space.counts?.ready_accounts ?? 0;
   // The space has bots but nothing can run them (a fresh install's starter bots): the checklist's
   // first step, kept above the chat until an account works.
@@ -5500,6 +5505,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         setRoutineFocus(null);
         openSpaceSettings('routines');
       }}
+      pluginsActive={page === 'plugins' && !spaceSettingsTab}
+      pluginCounts={pluginCounts}
+      onOpenPlugins={() => openConnections()}
       devDeskActive={page === 'dev'}
       onOpenDevDesk={() => {
         showPage('dev');
@@ -5694,25 +5702,28 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   inboxNav.go = () => showPage('inbox', 'new');
   const backToList = isPhone ? () => { setPage('chat'); setPhoneView('list'); } : undefined;
   const parallel = <ParallelPage onBack={backToList} />;
-  // Apps & accounts › Advanced: tool servers, Telegram and notes from bots (AI accounts have their own section).
-  const connectionsPage = (chooseComposioBots: () => void) => (
-    <ConnectionsPage
-      embedded
-      hideAccounts
-      onChooseComposioBots={chooseComposioBots}
-      onOpenTools={() => setIsMcpOpen(true)}
-      onAddTool={() => { setMcpStartAdding(true); setIsMcpOpen(true); }}
-      onOpenAccounts={openSettings}
+  // plugins-page: apps, tool servers, Telegram and notes from bots (AI accounts stay in Settings).
+  const pluginsPage = (
+    <PluginsPage
+      key={space.id}
+      spaceId={space.id}
+      spaceName={space.name}
+      spaceMode={space.approvals}
+      kwants={kwants}
+      kwantsFailed={kwantsFailed}
+      onBack={backToList}
+      refresh={toolsRefresh}
+      onManageTools={() => setIsMcpOpen(true)}
+      onAddServer={() => { setMcpStartAdding(true); setIsMcpOpen(true); }}
       onOpenLooseEnds={() => showPage('inbox', 'loose')}
       focusNote={toolNoteFocus}
       onClearFocusNote={() => setToolNoteFocus(null)}
       focusConnection={connectionFocus}
       onFocusConnectionDone={() => setConnectionFocus(null)}
+      connectApp={connectApp}
+      onConnectAppDone={() => setConnectApp(null)}
       onSignIn={signInToServer}
-      onOpenNoteWhere={(w) => {
-        if (spaceSettingsTab) closeSpaceSettings();
-        openPlace({ channel_id: w.channel_id, kwant_id: w.direct_kwant_id, thread_id: w.thread_id, card_id: w.message_id });
-      }}
+      onOpenNoteWhere={(w) => openPlace({ channel_id: w.channel_id, kwant_id: w.direct_kwant_id, thread_id: w.thread_id, card_id: w.message_id })}
     />
   );
   const missionNames = Object.fromEntries(kwants.map((k) => [k.id, k.name]));
@@ -6130,7 +6141,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onOpenRunCard={openRunCard}
     />
   );
-  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'routines' ? routinesPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
+  const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'routines' ? routinesPage : page === 'plugins' ? pluginsPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">
       <Loader2 size={14} className="mr-2 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Opening {space.name}…
     </main>
@@ -6150,7 +6161,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // new-look-layers 1a: a chat brings its own sheet (ChatView); any other view gets the page sheet below.
   const chatShown = mainPane === chat;
   // new-look-layers 5: the pages whose PageHeader holds Show sidebar in its lead slot.
-  const titledPage = mainPane === routinesPage || mainPane === missionsPage || mainPane === devDeskPage || mainPane === jarPage || mainPane === inbox;
+  const titledPage = mainPane === routinesPage || mainPane === pluginsPage || mainPane === missionsPage || mainPane === devDeskPage || mainPane === jarPage || mainPane === inbox;
   const phoneTabs: Array<PhoneTabItem<PhoneTab>> = [
     { id: 'chats', label: 'Chats', icon: <MessageSquare size={20} aria-hidden="true" /> },
     { id: 'bots', label: 'Bots', icon: <Users size={20} aria-hidden="true" /> },
@@ -6216,6 +6227,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       spaceName={space.name}
       // Nothing can run yet: the fix is in Accounts, so start there (as the old Space tab did)
       onOpenSpaceSettings={() => (canRun === false ? openSpaceSettings('apps', 'accounts') : openSpaceSettings('general'))}
+      onOpenPlugins={() => openConnections()}
+      pluginCounts={pluginCounts}
       onOpenAppSettings={(pg) => openAppSettings(pg)}
       guide={guideBot ? { id: guideBot.id, name: guideBot.name, avatar_sprite: guideBot.avatar_sprite } : null}
       onAskPip={guideBot ? openPipChat : undefined}
@@ -6496,10 +6509,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           appPage={appSettingsPage}
           onAppPage={setAppSettingsPage}
           onOpenArchived={onOpenArchived}
-          connections={connectionsPage}
+          onOpenPlugins={() => openConnections()}
+          pluginCounts={pluginCounts}
           appsSection={appsSection}
-          toolNoteOpen={!!toolNoteFocus}
-          connectApp={connectApp}
           appSettings={(page) => (
             <Suspense
               fallback={

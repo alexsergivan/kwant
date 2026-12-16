@@ -1,9 +1,10 @@
 import React from 'react';
-import { Boxes, Code, CalendarClock, ChevronRight, Compass, KanbanSquare, Lightbulb, Bell, Palette, Gauge, SlidersHorizontal, Settings2, Smartphone, Split, Sun } from 'lucide-react';
+import { Boxes, Code, CalendarClock, ChevronRight, Compass, KanbanSquare, Lightbulb, Bell, Palette, Plug, Gauge, SlidersHorizontal, Settings2, Smartphone, Split, Sun } from 'lucide-react';
 import { useDevBuildingCount } from './DevDesk';
 import { readAppearance } from '../appearance';
 import { ModernAvatar } from './ModernAvatar';
 import type { DevTeamRef } from '../devMode';
+import { PLUGINS_NAME, PluginCounts, countWords } from '../plugins';
 
 // new-look-phone-tabs (B3, mockups set 2 row 9): the phone's Pinned and More tabs. Pinned holds the pages Jar and the
 // desktop sidebar's Pinned list open today; More holds what the old Space tab opened, the app settings pages and Help.
@@ -65,13 +66,13 @@ export const PhonePinned: React.FC<PhonePinnedProps> = (p) => (
   </section>
 );
 
-const Row: React.FC<{ icon: React.ReactNode; name: string; value?: string; onOpen: () => void; data: string }> = ({ icon, name, value, onOpen, data }) => (
+const Row: React.FC<{ icon: React.ReactNode; name: string; value?: string; warn?: boolean; onOpen: () => void; data: string }> = ({ icon, name, value, warn, onOpen, data }) => (
   <button type="button" onClick={onOpen} data-more-row={data} className="w-full min-h-14 flex items-center gap-3 px-3 py-3 rounded-xl text-ui text-zinc-100 text-left hover:bg-ink/[0.05] kw-focus">
     <span className="w-6 shrink-0 flex justify-center text-zinc-400" aria-hidden="true">
       {icon}
     </span>
     <span className="flex-1 min-w-0 truncate">{name}</span>
-    {value && <span className="shrink-0 max-w-[45%] truncate text-meta text-zinc-400">{value}</span>}
+    {value && <span className={`shrink-0 max-w-[45%] truncate text-meta ${warn ? 'font-medium text-warn' : 'text-zinc-400'}`}>{value}</span>}
     <ChevronRight size={16} className="shrink-0 text-zinc-500" aria-hidden="true" />
   </button>
 );
@@ -85,6 +86,9 @@ const Head: React.FC<{ id: string; children: React.ReactNode }> = ({ id, childre
 export interface PhoneMoreProps {
   spaceName: string;
   onOpenSpaceSettings: () => void;
+  onOpenPlugins: () => void;
+  /** What its row says ("4 on", "1 needs you"); null while unknown. */
+  pluginCounts: PluginCounts | null;
   onOpenAppSettings: (page: 'general' | 'appearance' | 'usage' | 'notifications') => void;
   guide: { id: string; name: string; avatar_sprite?: string } | null;
   onAskPip?: () => void;
@@ -98,6 +102,7 @@ export const PhoneMore: React.FC<PhoneMoreProps> = (p) => (
     <section aria-labelledby="kw-more-space">
       <Head id="kw-more-space">This space</Head>
       <Row data="space-settings" icon={<SlidersHorizontal size={18} />} name="Space settings" value={p.spaceName} onOpen={p.onOpenSpaceSettings} />
+      <Row data="plugins" icon={<Plug size={18} />} name={PLUGINS_NAME} value={countWords(p.pluginCounts)?.text} warn={!!p.pluginCounts?.need} onOpen={p.onOpenPlugins} />
     </section>
     <section aria-labelledby="kw-more-app">
       <Head id="kw-more-app">App</Head>

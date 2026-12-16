@@ -12,12 +12,11 @@ const ui = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ToolNotesSection, NoteSheet } from './src/components/ToolNotesSection';
   import { ToolNoteLine } from './src/components/ToolNoteLine';
-  import { ConnectionsView, ConnectionRow } from './src/components/ConnectionsView';
+  import { PluginsPage } from './src/components/PluginsPage';
   export const section = (props) => renderToStaticMarkup(React.createElement(ToolNotesSection, props));
   export const sheet = (props) => renderToStaticMarkup(React.createElement(NoteSheet, props));
   export const line = (props) => renderToStaticMarkup(React.createElement(ToolNoteLine, props));
-  export const view = (props) => renderToStaticMarkup(React.createElement(ConnectionsView, props));
-  export const row = (props) => renderToStaticMarkup(React.createElement('ul', null, React.createElement(ConnectionRow, props)));
+  export const view = (props) => renderToStaticMarkup(React.createElement(PluginsPage, { spaceId: 'spc', spaceName: 'Home', kwants: [], ...props }));
 `);
 
 const NOW = Date.parse('2026-11-10T15:00:00Z');
@@ -194,23 +193,29 @@ const conn = (over = {}) => ({
   last_check: '2026-11-10T14:55:00Z', used_by: [], logins_stored: 'kwnt', manage: '/api/mcp/servers/s1', ...over,
 });
 
-test('connection rows: "{n} notes", rose when any didn’t work, none without open notes or on other kinds', () => {
-  const rose = ui.row({ c: conn({ notes: { open: 2, broke: 1 } }), now: NOW, onNotes: () => {} });
-  assert.match(rose, /data-notes-chip="broke"/);
-  assert.match(rose, /2 notes/);
-  assert.match(rose, /aria-label="2 notes about github, 1 didn’t work: show them"/);
-  const plain = ui.row({ c: conn({ notes: { open: 1, broke: 0 } }), now: NOW, onNotes: () => {} });
-  assert.match(plain, /data-notes-chip="open"/);
+const page = (connections, over = {}) => ui.view({ data: { connections, counts: {}, vault: { status: 'ok' }, catalog: [] }, now: NOW, notes: { api, initialList: list([note()]) }, ...over });
+
+test('connection rows: "{n} notes" says how many didn’t work; none without open notes or on other kinds', () => {
+  const broke = page([conn({ notes: { open: 2, broke: 1 } })]);
+  assert.match(broke, /data-notes-chip="github"/);
+  assert.match(broke, />2 notes</);
+  assert.match(broke, /aria-label="2 notes about github, 1 didn’t work: show them"/);
+  const plain = page([conn({ notes: { open: 1, broke: 0 } })]);
+  assert.match(plain, /aria-label="1 note about github: show them"/);
   assert.match(plain, />1 note</);
-  assert.doesNotMatch(ui.row({ c: conn({ notes: { open: 0, broke: 0 } }), now: NOW }), /data-notes-chip/);
-  assert.doesNotMatch(ui.row({ c: conn({ kind: 'account', notes: { open: 2, broke: 0 } }), now: NOW }), /data-notes-chip/);
+  assert.doesNotMatch(page([conn({ notes: { open: 0, broke: 0 } })]), /data-notes-chip/);
+  assert.doesNotMatch(page([conn({ kind: 'account', notes: { open: 2, broke: 0 } })]), /data-notes-chip/);
 });
 
-test('Connections: the section sits above the groups, and hides behind "Confirm it’s you"', () => {
-  const data = { connections: [conn()], counts: {}, vault: { status: 'ok' }, catalog: [] };
-  const base = { data, loading: false, error: null, now: NOW, onRefresh() {}, onAddComposio: async () => null, notes: { api, initialList: list([note()]) } };
-  const html = ui.view(base);
-  assert.ok(html.indexOf('data-tool-notes') > -1 && html.indexOf('data-tool-notes') < html.indexOf('Tool servers (MCP)'));
-  assert.doesNotMatch(ui.view({ ...base, needsToken: true }), /data-tool-notes/);
-  assert.doesNotMatch(ui.view({ ...base, data: null, loading: true }), /data-tool-notes/);
+test('Plugins & MCPs: notes are a line in Other things that opens them there, and hide behind "Confirm it’s you"', () => {
+  const closed = page([conn()], { initialNoteCounts: counts() });
+  const other = closed.slice(closed.indexOf('data-plugins-other'));
+  assert.match(other, /data-other="notes"[\s\S]*4 open, 3 fixed\./);
+  assert.match(other, /aria-expanded="false" aria-label="Show notes from bots"/);
+  assert.doesNotMatch(closed, /data-tool-notes/, 'closed until asked for');
+  const open = page([conn()], { initialNoteCounts: counts(), initialOpen: 'notes' });
+  assert.match(open.slice(open.indexOf('data-other-panel="notes"')), /data-tool-notes/);
+  assert.match(page([conn()], { initialNoteCounts: counts({ all: 0, broke: 0, tip: 0, missing: 0, fixed: 0 }) }), /None yet\. Bots leave one when a tool gets in their way\.[\s\S]*Add a note/);
+  assert.doesNotMatch(page([conn()], { needsConfirm: true, initialOpen: 'notes' }), /data-tool-notes|data-plugins-other/);
+  assert.doesNotMatch(ui.view({ data: null, loadError: 'x', initialOpen: 'notes' }), /data-tool-notes/);
 });

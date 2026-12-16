@@ -85,10 +85,11 @@ const text = (el) => (el?.textContent ?? '').replace(/\s+/g, ' ').replace(/’/g
 const FAILED = "Couldn't load bots.";
 const failedLines = (el) => [...(el?.querySelectorAll('[role="status"]') ?? [])].map(text).filter((t) => t === FAILED);
 
-const openSettings = async (how, tab) => {
+const openSettings = async (how, tab) => openView(how, { kind: 'settings', scope: 'space', tab });
+const openView = async (how, initialView) => {
   roster = how;
   const host = mount(h(m.SpaceApp, {
-    space, spaces: [space], initialView: { kind: 'settings', scope: 'space', tab }, initialTarget: null, onSwitchSpace: noop, onCreateSpace: noop,
+    space, spaces: [space], initialView, initialTarget: null, onSwitchSpace: noop, onCreateSpace: noop,
     onOpenArchived: noop, onSpacesChanged: noop, onSpaceArchived: noop, onChatChange: noop,
   }));
   // The list has settled: the sidebar says it failed, says there are none, or names a bot.
@@ -102,8 +103,9 @@ const botsTab = async (how) => {
   await waitFor(() => /New bot/.test(text(el())), 'Settings › Bots');
   return el();
 };
+// plugins-page (#2215): app tiles and their Connect sheet live on the Plugins & MCPs page now.
 const connectSheet = async (how) => {
-  await openSettings(how, 'apps');
+  await openView(how, { kind: 'plugins' });
   const tile = () => document.querySelector('[data-app-tile="gmail"]:not([disabled])');
   await waitFor(() => !!tile(), 'the Gmail tile');
   tile().dispatchEvent(new MouseEvent('click', { bubbles: true }));
