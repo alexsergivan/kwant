@@ -64,7 +64,7 @@ export interface NeedsYouStripProps {
    * team-needs-you-lands: a team chat's member who needs you somewhere else (its thread, its 1:1): one quiet line,
    * "PublishPrep needs you in its thread · Open", that opens that ask. Gone once the ask closes (null).
    */
-  elsewhere?: { kwantId: string; name: string; avatar?: string; text: string; onOpen: () => void } | null;
+  elsewhere?: { kwantId: string; name: string; avatar?: string; text: string; onOpen: () => void; openLabel?: string; calm?: boolean } | null;
   /** Tests: the clock's "now", and how long a sent action waits before its button comes back. */
   now?: number;
   sentWaitMs?: number;
@@ -238,11 +238,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
   const away = elsewhere ? (
     <div
       data-needs-elsewhere={elsewhere.kwantId}
+      data-elsewhere-calm={elsewhere.calm ? '' : undefined}
       className="max-w-chat mx-auto mb-2 flex items-center gap-2 min-w-0 rounded-lg border border-hairline bg-surface-main px-2.5 py-1.5"
     >
       {/* The line names the bot; the face is decoration, so a screen reader reads the name once */}
       <span aria-hidden="true" className="shrink-0 inline-flex">
-        <ModernAvatar role={elsewhere.avatar} name={elsewhere.name} kwantId={elsewhere.kwantId} size={20} status="needs_you" modelBadge={false} />
+        <ModernAvatar role={elsewhere.avatar} name={elsewhere.name} kwantId={elsewhere.kwantId} size={20} status={elsewhere.calm ? 'available' : 'needs_you'} modelBadge={false} />
       </span>
       <p data-elsewhere-line className="flex-1 min-w-0 text-meta text-zinc-300 break-words">
         {elsewhere.text}
@@ -250,7 +251,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks, onAction, on
       <button
         type="button"
         data-elsewhere-open
-        aria-label={`Open ${elsewhere.name}’s ask`}
+        aria-label={elsewhere.openLabel ?? `Open ${elsewhere.name}’s ask`}
         onClick={elsewhere.onOpen}
         className={`kw-btn-ghost ${phone ? 'h-11 text-ui' : 'h-7'} shrink-0 whitespace-nowrap`}
       >

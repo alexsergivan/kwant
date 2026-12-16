@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Clicking a bot in the sidebar always opens its chat, even when it's waiting for you; what it waits on is one click away at the top of the chat
+- A bot with a result to review no longer says "Waiting for you" in the sidebar; it says "To review", and only real questions and approvals say Waiting for you
+
 ## [Mac 0.12.17] - 2026-12-16
 
 kwant 0.12.17: smaller changes and fixes.

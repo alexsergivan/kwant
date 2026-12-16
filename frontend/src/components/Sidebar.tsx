@@ -755,15 +755,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const tipHead = fullLine ? [k.name, tipKind, rowItem ? localClock(rowItem.timestamp) : null].filter(Boolean).join(' · ') : undefined;
     const tipId = fullLine ? `pin-tip-${rowKey.replace(':', '-')}` : undefined;
     const tipOpen = !!tipId && rowTip?.id === rowKey;
-    // A stuck or finished row opens where that happened (its thread or chat), like its Inbox card
-    // A review row opens its item in the Inbox
-    const open = asked && onOpenNeedsYou
-      ? () => onOpenNeedsYou(asked)
-      : att?.review && onOpenReview
-        ? () => onOpenReview(att.review!)
-      : attLine && att?.item && onOpenNeedsYou
-        ? () => onOpenNeedsYou({ kwant_id: k.id, line: attLine, item: att.item })
-        : () => onSelectKwant(k);
+    // bot-row-opens-chat (Oleks, Dec 16: "why when i click on StudioLead it opens Needs you?"): a row with a bot's
+    // name and face always opens that bot's chat, whatever its status says. What it waits on is one click away at the
+    // top of that chat (App's waitsHere line). Items keep opening the item: the Needs you page, the team rollup's
+    // "N needs you" (openAttention below) and the Needs you pill.
+    const open = () => onSelectKwant(k);
     // The globe steps aside while the row says it needs you in the browser (that line leads there), and
     // while the browser it shows holds an open step: one browser per chat, so every row on it hides (Mira 3)
     const botWatch = browsingBots[k.id] ?? browsingOwners[k.id];
@@ -953,7 +949,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  // team-needs-you-lands: where a waiting bot's ask opens, the same as its own row's `open` in botRow.
+  // team-needs-you-lands: where a waiting bot's ask opens (the team rollup's "N needs you"). Its own row opens its chat.
   const openAttention = (a: AttentionRow<Kwant>) => {
     if (a.needs && onOpenNeedsYou) return onOpenNeedsYou(a.needs);
     if (a.review && onOpenReview) return onOpenReview(a.review);
