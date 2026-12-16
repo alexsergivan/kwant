@@ -139,9 +139,17 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         let mut here = dir.clone();
         while i < a.len() && a[i].starts_with('-') {
             if a[i] == "-C" {
-                match a.get(i + 1).filter(|_| root.is_some()).and_then(|d| moved(root, &here, d)) {
-                    Some(next) => here = next,
-                    None => refused = Some(format!("kwant checks a push before it goes, and can't follow `{}` out of the bot's own folder: run `git push` from inside the repo folder.", a[i])),
+                let d = a.get(i + 1).copied().filter(|_| root.is_some());
+                // git's `-C` is a real chdir: after a symlink, `..` is the real parent, which the
+                // text can't see (`git -C l/..`, `cd l && git -C ..` with `l` a symlink out), so a
+                // `-C` with `..` is refused (Rigel's QA of #2292, D1)
+                if d.is_some_and(has_parent) {
+                    refused = Some(C_PARENT.into());
+                } else {
+                    match d.and_then(|d| moved(root, &here, d)) {
+                        Some(next) => here = next,
+                        None => refused = Some(format!("kwant checks a push before it goes, and can't follow `{}` out of the bot's own folder: run `git push` from inside the repo folder.", a[i])),
+                    }
                 }
             } else if matches!(a[i], "--git-dir" | "--work-tree") || a[i].starts_with("--git-dir=") || a[i].starts_with("--work-tree=") {
                 refused = Some(format!("kwant checks a push before it goes, and can't follow `{}`: run `git push` from inside the repo folder.", a[i]));
@@ -203,10 +211,24 @@ fn moved(root: Option<&Path>, dir: &Path, d: &str) -> Option<PathBuf> {
     if !Path::new(d).is_absolute() {
         return inside(dir, d);
     }
+    // An absolute path with `..` is refused: `cd` drops the part before `..` by its text, but
+    // `canonicalize` follows a symlink there first, so the two can land in different folders
+    // (`cd /x/link-into-the-folder/..` is `/x`)
+    if has_parent(d) {
+        return None;
+    }
     let root = root?;
     let real = Path::new(d).canonicalize().ok()?;
     real.strip_prefix(root).ok().map(Path::to_path_buf)
 }
+
+/// Whether path `d` has a `..` in it.
+fn has_parent(d: &str) -> bool {
+    Path::new(d).components().any(|c| c == Component::ParentDir)
+}
+
+/// A `git -C` with `..` in it ([`pushes_in`]).
+const C_PARENT: &str = "kwant checks a push before it goes, and can't follow `-C` with `..` in it: `cd` into the repo inside the bot's own folder, then push.";
 
 /// Whether `dir` (relative to the bot's folder) is still inside it once symlinks are followed.
 /// True without a folder (the text rules alone), and for a path that doesn't exist (git can't run
@@ -3264,15 +3286,18 @@ mod tests {
 mod friction_tests {
     use super::*;
 
-    /// `<tmp>/song-studio` (the bot's folder) with `web` inside, `<tmp>/other` beside it, and
-    /// `song-studio/out`, a symlink to `other`.
+    /// `<tmp>/song-studio` (the bot's folder) with `web` inside, `<tmp>/other/sub` beside it,
+    /// `song-studio/out`, a symlink to `other`, `song-studio/l`, a symlink to `other/sub`, and
+    /// `other/into`, a symlink to `song-studio/web`.
     fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let folder = base.join("song-studio");
         std::fs::create_dir_all(folder.join("web")).unwrap();
-        std::fs::create_dir_all(base.join("other")).unwrap();
+        std::fs::create_dir_all(base.join("other/sub")).unwrap();
         std::os::unix::fs::symlink(base.join("other"), folder.join("out")).unwrap();
+        std::os::unix::fs::symlink(base.join("other/sub"), folder.join("l")).unwrap();
+        std::os::unix::fs::symlink(folder.join("web"), base.join("other/into")).unwrap();
         (tmp, folder, base)
     }
 
@@ -3292,6 +3317,8 @@ mod friction_tests {
         assert_eq!(pushes_in(&format!("git -C {f}/web push origin feat/x"), Some(&folder)), push_in("web"));
         assert_eq!(pushes_in("git -C web push origin feat/x", Some(&folder)), push_in("web"));
         assert_eq!(pushes_in(&format!("cd {f}/web/ && cd .. && cd web && git push origin feat/x"), Some(&folder)), push_in("web"));
+        // `cd` (unlike `git -C`) takes `..` by its text, so `cd l/..` is back in the folder
+        assert_eq!(pushes_in("cd l/.. && git push origin feat/x", Some(&folder)), push_in(""));
     }
 
     #[test]
@@ -3313,6 +3340,26 @@ mod friction_tests {
         }
         // A symlink out of the folder, reached with -C
         assert_eq!(pushes_in("git -C out push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
+        // git's -C is a real chdir, so `..` after the symlink `l` is `other`, not the bot's
+        // folder (Rigel's QA of #2292, D1). Any -C with `..` is refused, even one that stays inside
+        for cmd in [
+            "git -C l/.. push origin feat/x",
+            "git -C l -C .. push origin feat/x",
+            "cd l && git -C .. push origin feat/x",
+            "git -C web/.. push origin feat/x",
+        ] {
+            assert_eq!(pushes_in(cmd, Some(&folder)), Parsed::Refused(C_PARENT.into()), "{cmd}");
+        }
+        assert_eq!(pushes_in(&format!("git -C {b}/other/into/.. push origin feat/x"), Some(&folder)), Parsed::Refused(C_PARENT.into()));
+        // An absolute cd with `..`: `cd` drops `into` by its text and lands in `other`, though
+        // the symlink `into` leads back into the folder
+        assert_eq!(pushes_in(&format!("cd {b}/other/into/.. && git push origin feat/x"), Some(&folder)), Parsed::Refused(OUTSIDE.into()));
+        // None of them is pinned either
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let up = format!("cd {b}/other/into/.. && git push origin feat/x");
+        for cmd in ["git -C l/.. push origin feat/x", "cd l && git -C .. push origin feat/x", up.as_str()] {
+            assert_eq!(pin_parts(cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
+        }
         // Without the folder, an absolute path is refused as before
         let f = folder.display();
         assert_eq!(pushes(&format!("cd {f}/web && git push origin feat/x")), Parsed::Refused(OUTSIDE.into()));
