@@ -26,6 +26,15 @@ const m = await loadBundled(`
 `);
 const h = m.React.createElement;
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+// Waits until fn() returns something (a slow CI runner can need more than one settle(5) for an effect chain).
+const until = async (fn, ms = 2000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v || Date.now() > end) return v;
+    await settle(10);
+  }
+};
 
 const store = () => {
   const map = new Map();
@@ -237,8 +246,7 @@ test('the peek sits by the rail "?" on a computer, Pip\'s face in it; Ask Pip op
   const r = mount();
   try {
     m.flushSync(() => r.root.render(desk({ latestLine: 'Pip lives in the rail' })));
-    await settle(5);
-    const peek = r.host.querySelector('[data-pip-peek]');
+    const peek = await until(() => r.host.querySelector('[data-pip-peek]'));
     assert.equal(peek?.getAttribute('data-pip-peek'), 'update');
     assert.equal(peek.parentElement, r.host.querySelector('[data-rail-help]').parentElement, 'anchored beside the rail "?"');
     assert.match(peek.className, /bottom-0 left-\[calc\(100%\+14px\)\]/);
