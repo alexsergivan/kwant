@@ -737,12 +737,17 @@ async fn a_new_teams_job_page_opens_when_the_real_pid_count_shows_room_the_estim
         state.browser_service.set_page_used_at(&team, browser_pages::IDLE_BLANK + Duration::from_secs(60));
         teams.push(team);
     }
+    // Set before team 0's own job page opens: that open calls make_browser_room too, and without
+    // the override yet in force it reads the real count as unavailable (this harness's browser is
+    // an external CDP endpoint) and falls back to the estimate - already over its default 328
+    // budget (8 team pages at 320 + this job page at 20 = 340) - closing one of the other seven
+    // idle team pages right here, before the test ever reaches its own assertions.
+    state.job_pages.set_real_pids(Some(312));
     open_page(&state, &teams[0], "c0").await.expect("one of the eight teams also has a job page open");
 
     // The estimate would refuse: 8 team pages (320) + 1 job page (20) + the new job's own page and
     // context (60) = 400, over the default budget of 328. The real count (312) plus the same 60
     // (372) is well under the real budget (512 - 64 = 448).
-    state.job_pages.set_real_pids(Some(312));
     let ninth = new_team(&state, "ninth-team").await;
     let page = open_page(&state, &ninth, "c0").await;
     assert!(
