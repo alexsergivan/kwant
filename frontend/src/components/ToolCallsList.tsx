@@ -31,8 +31,8 @@ const CopyBlockButton: React.FC<{ text: string; label: string }> = ({ text, labe
         data-copy-block=""
         className="group/copy -my-3.5 -mr-2.5 sm:-my-1 sm:-mr-1 inline-flex h-11 w-11 sm:h-6 sm:w-6 flex-shrink-0 items-center justify-center text-zinc-500 focus-visible:outline-none cursor-pointer"
       >
-        {/* Mira round 1: the ring and the hover fill sit on a 24 px square; the 44 px tap area stays invisible. */}
-        <span className="inline-flex h-6 w-6 items-center justify-center rounded-md group-hover/copy:bg-zinc-800 group-hover/copy:text-zinc-100 group-focus-visible/copy:ring-2 group-focus-visible/copy:ring-sky-400 transition-colors duration-[120ms] motion-reduce:transition-none" data-copy-face="">
+        {/* Mira round 1: the ring and the hover fill sit inside a 20 px square (inset, Mira round 2); the 44 px tap area stays invisible. */}
+        <span className="inline-flex h-5 w-5 items-center justify-center rounded-md group-hover/copy:bg-zinc-800 group-hover/copy:text-zinc-100 group-focus-visible/copy:ring-2 group-focus-visible/copy:ring-inset group-focus-visible/copy:ring-sky-400 transition-colors duration-[120ms] motion-reduce:transition-none" data-copy-face="">
           {copied === 'ok' ? (
             <Check size={12} className="text-ok" aria-hidden="true" />
           ) : (
