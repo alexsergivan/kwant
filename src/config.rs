@@ -129,7 +129,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hosted: bool,
 
-    /// kwant Cloud's AI gateway (`https://ai.kwant.si/v1`). Env: `KWNT_AI_URL`.
+    /// kwant Cloud's AI gateway (`https://ai.kwant.si/v1`). A hosted kwant's "kwant AI" account
+    /// also sends its turns here (`server::hosted_ai`). Env: `KWNT_AI_URL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_url: Option<String>,
 
@@ -140,11 +141,6 @@ pub struct Config {
     /// Env only: `KWNT_CLOUD_TOKEN`.
     #[serde(skip)]
     pub cloud_token: Option<CloudToken>,
-
-    /// The kwant AI gateway a hosted kwant's "kwant AI" account sends its turns to
-    /// (`server::hosted_ai`). Env: `KWNT_AI_URL`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ai_url: Option<String>,
 
     /// The gateway key of this kwant, moved into the vault at start. Env only: `KWNT_AI_KEY`.
     #[serde(skip)]
@@ -199,7 +195,6 @@ impl Default for Config {
             ai_url: None,
             cloud_url: None,
             cloud_token: None,
-            ai_url: None,
             ai_key: None,
         }
     }
