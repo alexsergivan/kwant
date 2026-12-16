@@ -104,6 +104,11 @@ const isTaskItem = (n: HastNode | undefined) => hasClass(n, 'task-list-item');
 // English paragraphs and its table's column order. Code blocks stay left to right (CodeBlock).
 const BIDI = '[&_:is(p,li,h1,h2,h3,h4,th,td,blockquote)]:[unicode-bidi:plaintext]';
 
+// rtl-list-markers: BIDI turns an item's words, but the bullet or number follows the list's own direction. With
+// dir="auto" that is the list's first strong letter, so an Arabic or Hebrew list has its markers on the right. What
+// sits inside still reads left to right: a formula would come out mirrored, a table's columns reversed.
+const MARKER_SIDE = 'list-outside ps-5 [&_:is(.katex,.kw-wide)]:[direction:ltr]';
+
 const checkClass = 'mt-[5px] h-3.5 w-3.5 shrink-0 rounded-sm accent-sky-500';
 
 // The typing cursor (16a): at the end of the last line of text, so the reply doesn't lose a line when it lands.
@@ -361,7 +366,7 @@ function RichMarkdown({ content, className = '', isStreaming = false, cursor = i
           ul: ({ node, children }) => {
             const task = hasClass(node as HastNode | undefined, 'contains-task-list');
             const plain = (
-              <ul className={`${task ? 'list-none pl-1' : 'list-disc list-outside pl-5'} my-2.5 space-y-1 text-zinc-300`}>
+              <ul className={`${task ? 'list-none pl-1' : `list-disc ${MARKER_SIDE}`} my-2.5 space-y-1 text-zinc-300`} dir={task ? undefined : 'auto'}>
                 {children}
               </ul>
             );
@@ -370,7 +375,7 @@ function RichMarkdown({ content, className = '', isStreaming = false, cursor = i
           ol: ({ node, children, start }) => {
             const task = hasClass(node as HastNode | undefined, 'contains-task-list');
             const plain = (
-              <ol start={start} className={`${task ? 'list-none pl-1' : 'list-decimal list-outside pl-5'} my-2.5 space-y-1 text-zinc-300`}>
+              <ol start={start} className={`${task ? 'list-none pl-1' : `list-decimal ${MARKER_SIDE}`} my-2.5 space-y-1 text-zinc-300`} dir={task ? undefined : 'auto'}>
                 {children}
               </ol>
             );
@@ -383,7 +388,7 @@ function RichMarkdown({ content, className = '', isStreaming = false, cursor = i
                 <span className="min-w-0 [overflow-wrap:anywhere]">{React.Children.map(taskContent(children), formatTextMentions)}</span>
               </li>
             ) : (
-              <li className="leading-relaxed pl-0.5">
+              <li className="leading-relaxed ps-0.5">
                 {React.Children.map(children, formatTextMentions)}
               </li>
             ),
