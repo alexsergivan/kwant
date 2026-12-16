@@ -4622,7 +4622,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {showAnswers && (
             // composer-diet a: one "who answers" control. It reads "Answers: <who> · <lead> leads ▾" and opens the
             // member list the @ button opens; picking someone puts their @name in the field, as the Ask row did.
-            // Phone: drawn 32 px tall, 44 px to the touch (kws-hit).
+            // Phone: drawn 32 px tall, 44 px to the touch (kws-hit), and a known lead stands alone ("Answers: <lead>
+            // leads"): both names don't fit at 390 px, and the header already names the team.
             <button
               type="button"
               onClick={answersChipTap}
@@ -4637,9 +4638,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               {target.kind === 'laya' ? <Sparkles size={12} className="shrink-0" aria-hidden="true" /> : !lead ? <AtSign size={12} className="shrink-0" aria-hidden="true" /> : null}
               <span className="shrink-0 whitespace-nowrap text-zinc-400 font-normal">Answers:</span>
-              <span className="min-w-0 truncate" data-answer-name="">{target.kind === 'laya' ? target.label : target.label.replace(/^@/, '')}</span>
+              {!(phone && lead) && (
+                <span className="min-w-0 truncate" data-answer-name="">{target.kind === 'laya' ? target.label : target.label.replace(/^@/, '')}</span>
+              )}
               {lead && (
-                <span className="flex items-center gap-1 min-w-0 pl-2 ml-0.5 border-l border-hairline text-zinc-300 font-normal" data-answer-lead="">
+                <span className={`flex items-center gap-1 min-w-0${phone ? '' : ' pl-2 ml-0.5 border-l border-hairline'} text-zinc-300 font-normal`} data-answer-lead="">
                   {/* Resting face: at 14 px the working ring ran into "leads" (Mira F2); the reply header shows the mood. */}
                   <ModernAvatar role={lead.avatar_sprite} name={lead.name} size={14} kwantId={lead.id} mood="idle" />
                   <span className="truncate">{chip.lead} leads</span>
