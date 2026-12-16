@@ -1,7 +1,8 @@
 // new-look-statusbar (C2): the 28 px line at the bottom of the desktop window, and its drawer. Desktop only (the phone
 // has none: screens-2 row 4, its numbers live in Panel › Bot › Usage). Formatting and the live numbers are in
 // ../statusBar.ts; this file only draws them.
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import type { LucideIcon } from 'lucide-react';
 import { ArrowDownUp, ArrowUpCircle, ChevronDown, ChevronUp, CircleDollarSign, CircleDot, Cpu, Gauge, Hand, Loader2, Timer, Wrench, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
@@ -28,6 +29,12 @@ import {
   contextOf,
   costNote,
   costText,
+  limitParts,
+  limitRows,
+  limitSummary,
+  limitText,
+  limitWarn,
+  LIMIT_WORDS,
   monthLabel,
   percentText,
   readOpen,
@@ -118,6 +125,11 @@ function useBotRun(id: string | undefined): { live: RunsOn | null; last: RunsOn 
 export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps, engines, profiles, spaceId }) => {
   const [open, setOpen] = useState(readOpen);
   const drawerId = useId();
+  const limitId = useId();
+  // run-cost-live-bar: the limit's hover / focus card. Drawn in a layer of its own (the composer above the bar would
+  // paint over it), anchored to the cost cell.
+  const [peek, setPeek] = useState(false);
+  const [cardAt, setCardAt] = useState<{ right: number; bottom: number } | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   useSyncExternalStore(subscribeUsage, usageVersion, usageVersion);
   const update = useUpdateView();
@@ -153,9 +165,23 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
     saveOpen(next);
   };
 
+  // Where the card goes: above the cost cell, right edges lined up. Measured after every render while it shows (the
+  // cell's width moves with the numbers); a state update only when the place really changed.
+  useLayoutEffect(() => {
+    if (!peek) return;
+    const el = toggleRef.current?.querySelector('[data-limit]');
+    const r = el?.getBoundingClientRect();
+    const next = r ? { right: Math.round(Math.max(8, window.innerWidth - r.right)), bottom: Math.round(window.innerHeight - r.top + 8) } : null;
+    setCardAt((prev) => (prev?.right === next?.right && prev?.bottom === next?.bottom ? prev : next));
+  });
+
   if (!bot && !update) return null;
   const cells = bot ? barCells({ bot: bot.name, model, action, running, usage: rest?.other ? null : usage, elapsedMs }) : [];
   const waiting = running && /^waiting for/.test(action ?? '');
+  // run-cost-live-bar: the limit's full detail, read with the bar on focus only (a description is never re-announced
+  // as the numbers move, so the cell doesn't speak every update).
+  const barLimit = cells.find((c) => c.key === 'cost')?.limit ?? null;
+  const show = peek && !!barLimit && !open;
 
   return (
     <div
@@ -197,8 +223,13 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
             type="button"
             aria-expanded={open}
             aria-controls={open ? drawerId : undefined}
+            aria-describedby={barLimit ? limitId : undefined}
             onClick={() => setAndSave(!open)}
-            className="kw-sb-line flex h-7 min-w-0 flex-1 items-center gap-4 rounded-md px-1 text-left text-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+            onMouseEnter={() => setPeek(true)}
+            onMouseLeave={() => setPeek(false)}
+            onFocus={(e) => setPeek(e.currentTarget.matches(':focus-visible'))}
+            onBlur={() => setPeek(false)}
+            className="kw-sb-line group flex h-7 min-w-0 flex-1 items-center gap-4 rounded-md px-1 text-left text-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
           >
             {/* No aria-label: the name is the cells' own visible text, with hidden commas between them and what Enter
                 does after (WCAG 2.5.3, Rigel F3). A cell hidden at a narrow width drops out of the name with its comma. */}
@@ -210,6 +241,12 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
         ) : (
           <span className="flex-1" />
         )}
+        {bot && barLimit ? (
+          <span id={limitId} className="sr-only">
+            {limitSummary(barLimit)}
+          </span>
+        ) : null}
+        {show && cardAt && typeof document !== 'undefined' ? createPortal(<LimitCard limit={barLimit} at={cardAt} />, document.body) : null}
         {update && (
           <UpdateChip view={update.view}
             onOpen={() => setAndSave(bot ? true : !open)}
@@ -278,6 +315,7 @@ export const BarCell: React.FC<{
         </span>
       </span>
     );
+  if (cell.key === 'cost' && cell.limit) return <CostCell cell={cell as Cell & { limit: NonNullable<Cell['limit']> }} base={base} comma={comma} />;
   const Icon = ICON[cell.key];
   return (
     <span className={`${base} ${cell.key === 'model' ? 'min-w-0 shrink' : 'shrink-0'}`}>
@@ -289,6 +327,52 @@ export const BarCell: React.FC<{
 };
 
 /** Values ink and medium weight, the words around them muted (the line's text colour). */
+/** run-cost-live-bar: the cost cell with the nearest limit; its words turn the warning colour from 80%. */
+const CostCell: React.FC<{ cell: Cell & { limit: NonNullable<Cell['limit']> }; base: string; comma: React.ReactNode }> = ({ cell, base, comma }) => {
+  const l = cell.limit;
+  const p = limitParts(l);
+  return (
+    <span className={`${base} relative shrink-0`} data-limit={cell.warn ? 'warn' : 'on'}>
+      {comma}
+      <CircleDollarSign size={12} aria-hidden className="shrink-0" />
+      <span className="whitespace-pre">
+        {cell.cost && (
+          <>
+            <span className="font-medium text-ink">{cell.cost}</span>
+            {' · '}
+          </>
+        )}
+        <span className={cell.warn ? 'text-warn' : undefined}>
+          <span className={cell.warn ? 'font-medium' : 'font-medium text-ink'}>{p.value}</span>
+          {p.words}
+        </span>
+      </span>
+    </span>
+  );
+};
+
+/** The hover / focus card above the cost cell: the limit's full detail. Hidden from screen readers, which get the same
+    words as the bar's description. */
+export const LimitCard: React.FC<{ limit: NonNullable<LiveUsage['limit']>; at?: { right: number; bottom: number } }> = ({ limit, at }) => (
+  <div
+    aria-hidden="true"
+    data-limit-card
+    style={at ? { right: at.right, bottom: at.bottom } : undefined}
+    className="pointer-events-none fixed z-50 flex w-60 flex-col gap-1 rounded-lg border border-hairline bg-surface-overlay p-3 text-left text-meta shadow-lg"
+  >
+    <span className="flex items-baseline justify-between gap-2">
+      <span className="font-semibold text-ink">{LIMIT_WORDS[limit.kind].title}</span>
+      <span className={`font-medium tabular-nums ${limitWarn(limit) ? 'text-warn' : 'text-ink'}`}>{limit.pct > 100 ? 'over' : `${limit.pct}%`}</span>
+    </span>
+    {limitRows(limit).map((r) => (
+      <span key={r.label} className="flex items-baseline justify-between gap-3">
+        <span className="text-muted">{r.label}</span>
+        <span className="tabular-nums text-ink">{r.value}</span>
+      </span>
+    ))}
+  </div>
+);
+
 const Parts: React.FC<{ cell: Cell }> = ({ cell }) => (
   <span className="whitespace-pre">
     {cell.parts.map((p, n) =>
@@ -500,12 +584,43 @@ export const Drawer: React.FC<DrawerProps> = ({ bot, usage, running, elapsedMs, 
       <Section title="Cost" aside={cost ? (running ? 'this reply' : 'last reply') : undefined}>
         {cost && <div className="text-body font-semibold text-ink tabular-nums">{cost}</div>}
         {note && <Quiet>{note}</Quiet>}
+        {running && !other && usage?.limit ? <LimitBlock limit={usage.limit} /> : null}
         <dl className={`space-y-1 ${cost || note ? 'mt-2' : ''}`}>
           {todayText && <Row label="Today, all bots" value={todayText} />}
           {month && <Row label={`${bot.name}, ${monthLabel(budget).charAt(0).toLowerCase()}${monthLabel(budget).slice(1)}`} value={month} />}
         </dl>
         {!cost && !todayText && !month && <Quiet>No costs reported yet.</Quiet>}
       </Section>
+    </div>
+  );
+};
+
+/** run-cost-live-bar: the nearest limit in the expanded bar, at every percent (below 50% this is the only place). */
+const LimitBlock: React.FC<{ limit: NonNullable<LiveUsage['limit']> }> = ({ limit }) => {
+  const warn = limitWarn(limit);
+  const p = limitParts(limit);
+  return (
+    <div className="mt-2" data-limit-block={warn ? 'warn' : 'on'}>
+      <div className={`text-meta ${warn ? 'text-warn' : 'text-muted'}`}>
+        <span className={`font-medium tabular-nums ${warn ? '' : 'text-ink'}`}>{p.value}</span>
+        {p.words}
+      </div>
+      <div
+        role="meter"
+        aria-label={LIMIT_WORDS[limit.kind].title}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.min(100, limit.pct)}
+        aria-valuetext={limitText(limit)}
+        className="mt-1 h-1.5 overflow-hidden rounded-full bg-ink/10"
+      >
+        <div className={`kw-sb-fill h-full w-full rounded-full ${warn ? 'bg-warn' : 'bg-accent'}`} style={{ '--p': Math.min(100, Math.max(0, limit.pct)) / 100 } as React.CSSProperties} />
+      </div>
+      <dl className="mt-2 space-y-1">
+        {limitRows(limit).map((r) => (
+          <Row key={r.label} label={r.label} value={r.value} />
+        ))}
+      </dl>
     </div>
   );
 };
