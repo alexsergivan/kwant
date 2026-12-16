@@ -72,6 +72,8 @@ const savedToggle = (host) => host.querySelector('[data-message-id="r1"] [data-s
 const detailsToggle = (host) => host.querySelector('[data-message-id="r1"] [data-reply-time]')?.parentElement.querySelector('button[aria-expanded]') ?? null;
 
 const working = [step('a', 'ok'), step('b')];
+/** True when `el` exists and has focus (a yes/no, so a failure prints a line, not the whole page). */
+const isFocused = (el) => !!el && document.activeElement === el;
 
 test('phone: open the steps of a turn that waited on you, then words start: the scene\'s steps are still open', async () => {
   phoneNow = true;
@@ -84,7 +86,7 @@ test('phone: open the steps of a turn that waited on you, then words start: the 
   await show({ liveActivity: live([step('a', 'ok', 'approval'), step('b')]), streamingText: 'The build' });
   assert.ok(host.querySelector('[data-scene-steps]'), 'words started: the working scene shows');
   assert.equal(liveOpen(host), true, 'the list the person opened is still open');
-  assert.equal(document.activeElement, host.querySelector('[data-scene-steps]'), 'and its toggle keeps focus');
+  assert.ok(isFocused(host.querySelector('[data-scene-steps]')), 'and its toggle keeps focus');
 });
 
 test('phone and desktop: the scene opened before words start stays open once they start', async () => {
@@ -110,7 +112,7 @@ for (const phone of [false, true]) {
     assert.equal(detailsToggle(host)?.getAttribute('aria-expanded'), 'true', 'Details lands open');
     assert.ok(saved, 'with the steps row in it');
     assert.equal(saved.getAttribute('aria-expanded'), 'true', 'and that lands open too');
-    assert.equal(document.activeElement, saved, 'focus is on its toggle, not the page');
+    assert.ok(isFocused(saved), 'focus is on its toggle, not the page');
   });
 
   test(`${where}: the reply arrives a moment before the live row goes: still open, focus still handed over`, async () => {
@@ -121,7 +123,7 @@ for (const phone of [false, true]) {
     await show({ isStreaming: false, liveActivity: null, messages: [ask, reply(working)] });
     const saved = savedToggle(host);
     assert.equal(saved?.getAttribute('aria-expanded'), 'true');
-    assert.equal(document.activeElement, saved);
+    assert.ok(isFocused(saved));
   });
 }
 
@@ -133,7 +135,7 @@ test('not focused: open the live row, focus moves elsewhere, the reply lands: it
   elsewhere.focus();
   await show({ isStreaming: false, liveActivity: null, messages: [ask, reply(working)] });
   assert.equal(savedToggle(host)?.getAttribute('aria-expanded'), 'true', 'opened, as the person left it');
-  assert.equal(document.activeElement, elsewhere, 'focus is never taken');
+  assert.ok(isFocused(elsewhere), 'focus is never taken');
   elsewhere.remove();
 });
 
@@ -146,7 +148,7 @@ test('closed live row: the reply lands closed, as today; a focused closed toggle
   await show({ isStreaming: false, liveActivity: null, messages: [ask, reply(working)] });
   assert.equal(detailsToggle(host)?.getAttribute('aria-expanded'), 'false', 'Details lands closed');
   assert.equal(savedToggle(host), null, 'so the steps row is folded away, as today');
-  assert.equal(document.activeElement, detailsToggle(host), 'the keyboard user keeps their place: Details, where the steps are');
+  assert.ok(isFocused(detailsToggle(host)), 'the keyboard user keeps their place: Details, where the steps are');
 });
 
 test('never opened, never focused: lands closed and focus is not moved', async () => {
@@ -165,4 +167,58 @@ test('the next turn starts closed after an opened one landed', async () => {
   await show({ liveActivity: live([step('c')], 't2'), messages: [ask, reply(working), ask2] });
   assert.equal(liveOpen(host), false, 'a new turn: its steps start closed');
   assert.equal(savedToggle(host)?.getAttribute('aria-expanded'), 'true', 'the landed reply keeps what the person opened');
+});
+
+// Round 2 (qa.md, Rigel's ADV cases): the landed reply is the working bot's reply below the turn's start, latched once.
+const detailsOf = (host, id) => host.querySelector(`[data-message-id="${id}"] [data-reply-time]`)?.parentElement.querySelector('button[aria-expanded]') ?? null;
+const old = (id, who = 'wren') => ({ ...reply(working), id, sender_id: who, created_at: '2026-12-01T00:00:00Z' });
+const oldAsk = { ...ask, id: 'o1', created_at: '2026-12-01T00:00:00Z' };
+
+test('ADV-A: after an opened turn landed, older history that loads in above stays closed', async () => {
+  const { host, show } = await chat({ liveActivity: live(working) });
+  await tap(liveToggle(host));
+  await show({ isStreaming: false, liveActivity: null, messages: [ask, reply(working)] });
+  assert.equal(detailsOf(host, 'r1')?.getAttribute('aria-expanded'), 'true');
+  await show({ isStreaming: false, liveActivity: null, messages: [oldAsk, old('o2'), ask, reply(working)] });
+  assert.equal(detailsOf(host, 'o2')?.getAttribute('aria-expanded'), 'false', 'older reply stays closed');
+  assert.equal(detailsOf(host, 'r1')?.getAttribute('aria-expanded'), 'true', 'landed reply unchanged');
+});
+
+test('ADV-A2: older history loads in while the opened turn is live; the real reply is the one that opens', async () => {
+  const { host, show } = await chat({ liveActivity: live(working) });
+  await tap(liveToggle(host));
+  await show({ liveActivity: live(working), messages: [oldAsk, old('o2'), ask] });
+  await show({ isStreaming: false, liveActivity: null, messages: [oldAsk, old('o2'), ask, reply(working)] });
+  assert.equal(detailsOf(host, 'o2')?.getAttribute('aria-expanded'), 'false', 'older reply stays closed');
+  assert.equal(detailsOf(host, 'r1')?.getAttribute('aria-expanded'), 'true', 'landed reply opens');
+});
+
+test('ADV-B: another bot\'s reply with steps lands during the turn; only the working bot\'s reply opens', async () => {
+  const { host, show } = await chat({ liveActivity: live(working), kwants: [bot, { ...bot, id: 'ada', name: 'Ada' }] });
+  await tap(liveToggle(host));
+  await show({ liveActivity: live(working), messages: [ask, old('x1', 'ada')] });
+  assert.equal(detailsOf(host, 'x1')?.getAttribute('aria-expanded'), 'false', 'the other bot\'s reply stays closed');
+  await show({ isStreaming: false, liveActivity: null, messages: [ask, old('x1', 'ada'), reply(working)] });
+  assert.equal(detailsOf(host, 'x1')?.getAttribute('aria-expanded'), 'false', 'the other bot\'s reply stays closed');
+  assert.equal(detailsOf(host, 'r1')?.getAttribute('aria-expanded'), 'true', 'the working bot\'s reply opens');
+});
+
+test('ADV-C: the turn ends with no reply while the toggle had focus; a reply that lands later neither opens nor takes focus', async () => {
+  const { host, show } = await chat({ liveActivity: live(working) });
+  await tap(liveToggle(host));
+  await show({ isStreaming: false, liveActivity: null, messages: [ask] });
+  assert.ok(document.activeElement === document.body || document.activeElement === null, 'focus fell to the page');
+  await show({ isStreaming: false, liveActivity: null, messages: [ask, reply(working)] });
+  assert.equal(detailsToggle(host)?.getAttribute('aria-expanded'), 'false', 'a later reply lands closed');
+  assert.ok(document.activeElement !== detailsToggle(host), 'focus is not moved to it');
+  assert.ok(document.activeElement === document.body || document.activeElement === null);
+});
+
+test('the live row goes first and the reply lands while the chat still streams: it still opens and takes focus', async () => {
+  const { host, show } = await chat({ liveActivity: live(working) });
+  await tap(liveToggle(host));
+  await show({ isStreaming: true, liveActivity: null, messages: [ask] });
+  await show({ isStreaming: false, liveActivity: null, messages: [ask, reply(working)] });
+  assert.equal(detailsToggle(host)?.getAttribute('aria-expanded'), 'true');
+  assert.ok(isFocused(savedToggle(host)), 'focus is on the landed steps row');
 });

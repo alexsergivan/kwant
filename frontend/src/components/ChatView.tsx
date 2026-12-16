@@ -1232,8 +1232,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // live-steps-keep-open: the running turn's Steps toggle is kept here, per turn, so it survives the live row changing
   // form (the steps card while the turn waits on the person, the working scene once it works or writes: each a fresh
   // component) and carries into the landed reply. `before`: the messages on screen when the turn began; its reply is
-  // the first bot message with steps that wasn't. `chat`: a turn's toggle never opens a reply in another chat.
-  const [liveSteps, setLiveSteps] = useState<{ turn: string; chat?: string; before: ReadonlySet<string>; open: boolean } | null>(null);
+  // the first message with steps from the bot that was working, below all of them (history that loads in above never
+  // counts). `chat`: a turn's toggle never opens a reply in another chat. `landed`: that reply's id, latched once found;
+  // `done`: no more looking (it landed, or the turn ended with no reply).
+  const [liveSteps, setLiveSteps] = useState<{ turn: string; chat?: string; before: ReadonlySet<string>; open: boolean; landed?: string; done?: boolean } | null>(null);
   const liveStepsFocused = useRef(false);
   useEffect(() => {
     if (!liveTurnId || liveSteps?.turn === liveTurnId) return;
@@ -1251,11 +1253,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
         : undefined,
     [liveTurnId, liveSteps],
   );
+  const liveSpeaker = streamingSpeakerName || title;
+  // Who the live row shows: the current speaker in a discussion, else the replying bot.
+  const liveName = discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : liveSpeaker;
+  // Who the turn's reply comes from: the bot named as speaking while it was live (never the chat's title; no name
+  // known matches any bot).
+  const liveStepsWho = useRef('');
+  if (liveTurnId) liveStepsWho.current = (discussionState?.inProgress && discussionState.currentSpeaker) || streamingSpeakerName || '';
   const landedSteps = useMemo(() => {
     if (!liveSteps || liveSteps.chat !== contextKey) return null;
-    const m = messages.find((x) => x.sender_role === 'kwant' && !liveSteps.before.has(x.id) && !!parseActivityMeta(x.meta));
+    if (liveSteps.landed) return { id: liveSteps.landed, open: liveSteps.open };
+    if (liveSteps.done) return null;
+    let from = 0;
+    messages.forEach((x, i) => { if (liveSteps.before.has(x.id)) from = i + 1; });
+    const who = liveStepsWho.current;
+    const m = messages
+      .slice(from)
+      .find((x) => x.sender_role === 'kwant' && !liveSteps.before.has(x.id) && !!parseActivityMeta(x.meta) && (!who || botDisplayName(x.sender_id, knownBots) === who));
     return m ? { id: m.id, open: liveSteps.open } : null;
-  }, [liveSteps, messages, contextKey]);
+  }, [liveSteps, messages, contextKey, knownBots]);
+  // Latch the landed reply once, so later loads never move it; a turn that ends with no reply stops looking, and its
+  // focus note goes (a reply that lands minutes later never takes focus).
+  useEffect(() => {
+    if (!liveSteps || liveSteps.done) return;
+    if (landedSteps) setLiveSteps((st) => (st && st.turn === liveSteps.turn ? { ...st, landed: landedSteps.id, done: true } : st));
+    else if (!liveTurnId && !isStreaming) {
+      liveStepsFocused.current = false;
+      setLiveSteps((st) => (st && st.turn === liveSteps.turn ? { ...st, done: true } : st));
+    }
+  });
   // Focus follows only when the live toggle had it as the live row left (focus fell to the page), and only once:
   // to the landed steps row when it lands open, else to its Details, where the steps now are.
   useLayoutEffect(() => {
@@ -1266,9 +1292,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const steps = landedSteps.open ? row?.querySelector('[data-steps-summary]')?.closest('button') : null;
     (steps ?? row?.querySelector<HTMLElement>('[data-details-toggle]'))?.focus({ preventScroll: true });
   });
-  const liveSpeaker = streamingSpeakerName || title;
-  // Who the live row shows: the current speaker in a discussion, else the replying bot.
-  const liveName = discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : liveSpeaker;
   // The live reply's creature thread wears the live avatar's colour from its first frame (same args as that ModernAvatar).
   const liveThread = replyThreadStyle(creatureFor(liveName, liveName).body);
   // 36a: who the live steps' words name; never the team or room chat's title (stepsWho).

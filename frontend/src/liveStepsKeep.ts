@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useRef, useState, type MutableRefObject } from 'react';
 
 /**
  * live-steps-keep-open: the running turn's "Steps" toggle, kept by ChatView for that turn. The live row changes form
@@ -19,17 +19,23 @@ export const focusLost = (): boolean => !document.activeElement || document.acti
 /** The open state and toggle ref for a live steps toggle; without `keep` it is the component's own, as before. */
 export function useLiveStepsToggle(keep: LiveStepsKeep | undefined) {
   const [own, setOwn] = useState(false);
-  const ref = useRef<HTMLButtonElement>(null);
+  const el = useRef<HTMLButtonElement | null>(null);
   const focused = keep?.focused;
-  useLayoutEffect(() => {
-    if (!focused) return;
-    if (focused.current && ref.current && focusLost()) ref.current.focus({ preventScroll: true });
-    focused.current = false;
-    // Runs before React removes this row's DOM, so the toggle still has focus if the person was on it.
-    return () => {
-      focused.current = !!ref.current && document.activeElement === ref.current;
-    };
-  }, [focused]);
+  // A callback ref, not an unmount cleanup: the toggle can leave while its row stays (the scene keeps showing once the
+  // turn's steps are gone). React detaches it before removing the button, so it still has focus if the person was on it.
+  const ref = useCallback(
+    (node: HTMLButtonElement | null) => {
+      if (node) {
+        el.current = node;
+        if (focused?.current && focusLost()) node.focus({ preventScroll: true });
+        if (focused) focused.current = false;
+        return;
+      }
+      if (focused) focused.current = !!el.current && document.activeElement === el.current;
+      el.current = null;
+    },
+    [focused],
+  );
   const open = keep ? keep.open : own;
   const toggle = () => (keep ? keep.setOpen(!keep.open) : setOwn((o) => !o));
   return { open, toggle, ref };
