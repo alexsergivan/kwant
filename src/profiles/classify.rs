@@ -736,7 +736,7 @@ mod tests {
         for (status, text) in [
             (None, "You've hit your rate limit. Please slow down."),
             (None, "Too many requests: you hit your rate limit"),
-            (None, "You've hit your rate-limit"),
+            (Some(429), "You've hit your rate-limit"),
             (None, "You've hit your rate_limit"),
             (None, "You've hit your api-rate limit"),
             (Some(429), "rate_limit_error: Number of requests has exceeded your rate limit"),
@@ -748,6 +748,8 @@ mod tests {
         }
         assert!(!is_limit_line("You've hit your rate limit. Please slow down."));
         assert!(!is_limit_line("You've hit your api-rate limit · try again shortly"));
+        // With no status the hyphen form is no provider failure at all (never Quota)
+        assert!(classify(None, "You've hit your rate-limit", now()).is_none());
         // A word that only contains "rate" is still a window
         assert!(hit_your_limit("you've hit your moderate-use limit"));
     }
