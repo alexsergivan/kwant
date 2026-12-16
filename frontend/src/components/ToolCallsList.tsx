@@ -1,8 +1,58 @@
 import React from 'react';
-import { CheckCircle2, AlertCircle, Ban, ShieldCheck, ChevronRight, Wrench } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Ban, ShieldCheck, ChevronRight, Wrench, Copy, Check } from 'lucide-react';
 import { RecordedToolCall, formatArgs, humanizeToolName, parseToolCalls } from '../mcp';
 import { isOwnServer, noteCallTitle } from '../toolLabel';
 import { useMoreDetail } from '../moreDetail';
+import { copyText } from '../copyText';
+import { formatToolDuration, toolCallsSummary } from '../toolCallsSummary';
+
+/** How long the check stays after a copy. */
+export const COPIED_MS = 1500;
+
+/** tool-calls-borrowed item 3: a quiet copy icon beside a block's label. A check (or a red icon when the clipboard
+ *  refused) for COPIED_MS, said once to a screen reader. 44 px to tap on a phone, the label row keeps its height. */
+const CopyBlockButton: React.FC<{ text: string; label: string }> = ({ text, label }) => {
+  const [copied, setCopied] = React.useState<'ok' | 'failed' | null>(null);
+  const timer = React.useRef<ReturnType<typeof setTimeout>>();
+  React.useEffect(() => () => clearTimeout(timer.current), []);
+  const onCopy = async () => {
+    const ok = await copyText(text);
+    setCopied(ok ? 'ok' : 'failed');
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(null), COPIED_MS);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        onClick={onCopy}
+        aria-label={label}
+        title={label}
+        data-copy-block=""
+        className="-my-3 -mr-2.5 sm:my-0 sm:-mr-1 inline-flex h-11 w-11 sm:h-6 sm:w-6 flex-shrink-0 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-100 transition-colors duration-[120ms] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer"
+      >
+        {copied === 'ok' ? (
+          <Check size={12} className="text-ok" aria-hidden="true" />
+        ) : (
+          <Copy size={12} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />
+        )}
+      </button>
+      <span className="sr-only" aria-live="polite">
+        {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : ''}
+      </span>
+    </>
+  );
+};
+
+const Block: React.FC<{ title: 'Input' | 'Result'; text: string }> = ({ title, text }) => (
+  <div>
+    <div className="flex items-center justify-between gap-2 mb-0.5">
+      <p className="text-meta text-zinc-500">{title}</p>
+      <CopyBlockButton text={text} label={`Copy ${title.toLowerCase()}`} />
+    </div>
+    <pre className="font-mono text-meta text-zinc-300 bg-zinc-950/80 border border-zinc-800 rounded-md p-2 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">{text}</pre>
+  </div>
+);
 
 const STATUS: Record<string, { icon: React.ReactNode; label: string; cls: string }> = {
   ok: { icon: <CheckCircle2 size={12} />, label: 'Done', cls: 'text-ok' },
@@ -15,6 +65,7 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall; open: boolean }> = ({ call
   const status = STATUS[call.status ?? ''] ?? { icon: <Wrench size={12} />, label: call.status ?? '', cls: 'text-zinc-400' };
   const args = formatArgs(call.arguments);
   const hasDetail = !!args || !!call.result;
+  const duration = typeof call.duration_ms === 'number' ? formatToolDuration(call.duration_ms) : null;
   // bot-remembers-minors: a saved note says what was saved, on as many lines as it needs (never cut at 390 px).
   const note = noteCallTitle(call.tool ?? call.name, call.server, call.arguments, call.status);
   const head = (
@@ -32,7 +83,7 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall; open: boolean }> = ({ call
       {call.server && !note && !isOwnServer(call.server) && <span className="text-zinc-500 truncate">· {call.server}</span>}
       <span className="ml-auto flex items-center gap-2 flex-shrink-0 text-meta text-zinc-500">
         <span className={status.cls}>{status.label}</span>
-        {typeof call.duration_ms === 'number' && <span className="font-mono">{call.duration_ms} ms</span>}
+        {duration && <span className="font-mono">{duration}</span>}
         {hasDetail && <ChevronRight size={12} className="transition-transform group-open:rotate-90" />}
       </span>
     </>
@@ -47,18 +98,8 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall; open: boolean }> = ({ call
           {head}
         </summary>
         <div className="px-3 pb-2.5 space-y-1.5">
-          {args && (
-            <div>
-              <p className="text-meta text-zinc-500 mb-0.5">Input</p>
-              <pre className="font-mono text-meta text-zinc-300 bg-zinc-950/80 border border-zinc-800 rounded-md p-2 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">{args}</pre>
-            </div>
-          )}
-          {call.result && (
-            <div>
-              <p className="text-meta text-zinc-500 mb-0.5">Result</p>
-              <pre className="font-mono text-meta text-zinc-300 bg-zinc-950/80 border border-zinc-800 rounded-md p-2 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">{call.result}</pre>
-            </div>
-          )}
+          {args && <Block title="Input" text={args} />}
+          {call.result && <Block title="Result" text={call.result} />}
         </div>
       </details>
     </li>
@@ -74,7 +115,8 @@ export const ToolCallsList: React.FC<{ raw: unknown }> = ({ raw }) => {
   if (calls.length === 0) return null;
   // Mira M1: the list itself folds to its one header line at the default. A failed or denied call is never hidden
   // behind the fold, so that list starts open.
-  const anyProblem = calls.some((c) => c.status === 'error' || c.status === 'denied');
+  const sum = toolCallsSummary(calls);
+  const anyProblem = sum.failed > 0 || sum.denied > 0;
   return (
     <details
       className="group/list mt-2 w-full max-w-2xl rounded-xl border border-zinc-800 bg-zinc-950/50 overflow-hidden"
@@ -83,8 +125,11 @@ export const ToolCallsList: React.FC<{ raw: unknown }> = ({ raw }) => {
     >
       <summary className="flex items-center gap-2 px-3 py-1.5 min-h-11 sm:min-h-0 text-meta text-zinc-400 cursor-pointer list-none hover:bg-zinc-900/60 [&::-webkit-details-marker]:hidden focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400">
         <Wrench size={11} className="text-sky-400/80" aria-hidden="true" />
-        <span className="font-medium">
-          Used {calls.length} {calls.length === 1 ? 'tool' : 'tools'}
+        <span className="min-w-0" data-tool-calls-summary="">
+          <span className="font-medium">{sum.used}</span>
+          {sum.time && <span className="text-zinc-500"> · {sum.time}</span>}
+          {sum.failed > 0 && <span className={STATUS.error.cls}> · {sum.failed} failed</span>}
+          {sum.denied > 0 && <span className={STATUS.denied.cls}> · {sum.denied} denied</span>}
         </span>
         <ChevronRight
           size={12}
