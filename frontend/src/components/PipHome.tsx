@@ -1,7 +1,7 @@
 // Pip's home (kg5, design autonomy/kwant-guide A.1–A.3, A.10): the nook at the bottom of the sidebar, the perch on the
 // phone tab bar, the once-per-version peek, Pip's menu, the "?" (the phone header's; on desktop the rail's, only while
-// Pip is hidden from the sidebar, so Pip is in one place at a time) and the guide panel (Pip's own DM, docked by the
-// nook or on the right; a bottom sheet on the phone). No guide in this space (id null, or removed) means none of it
+// the nook is not on screen: Pip hidden from the sidebar, or the sidebar folded; Pip is in one place at a time) and the
+// guide panel (Pip's own DM, docked by the nook or on the right; a bottom sheet on the phone). No guide in this space (id null, or removed) means none of it
 // renders.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CircleHelp, MoreHorizontal, X, ArrowUp, Loader2 } from 'lucide-react';
@@ -295,6 +295,7 @@ export function PipNook(props: PipHomeProps) {
   const on = panel === 'nook';
   return (
     <div className="relative shrink-0 px-3 pb-3 pt-2" data-pip-nook={state}>
+      <NookShown />
       <PipPeek {...props} phone={false} />
       {menu === 'nook' && <PipMenu phone={false} onOpenChat={onOpenChat} onClose={() => setUi({ menu: null })} className="absolute bottom-[calc(100%+0px)] left-3" />}
       <div
@@ -390,7 +391,8 @@ export function GuideHelpButton({ guide, phone }: { guide: GuideInfo; phone: boo
 // new-look-layers 2: the rail's Help (direction.md rule 6). The rail lives outside the space, so the space's guide
 // reaches it through this one-value store, set by GuideLayer. It opens the right-docked panel for the view on screen
 // (GuideLayer's screen, e.g. settings/routines). Pip lives in one place at a time (Oleks, Dec 16): while the nook
-// shows, the nook is the way in and the rail has no Help; once Pip is hidden from the sidebar, this is the way in.
+// is on screen, it is the way in and the rail has no Help. When it is not (Pip hidden from the sidebar, or the sidebar
+// folded: the narrow band, Hide sidebar, a mid-width Panel), this is the way in (Rigel F1 on #2282).
 let railGuide: string | null = null;
 const railGuideListeners = new Set<() => void>();
 const setRailGuide = (id: string | null) => {
@@ -403,14 +405,33 @@ const subscribeRailGuide = (l: () => void) => {
   return () => void railGuideListeners.delete(l);
 };
 
+let nooks = 0;
+const nookListeners = new Set<() => void>();
+const subscribeNooks = (l: () => void) => {
+  nookListeners.add(l);
+  return () => void nookListeners.delete(l);
+};
+/** Rendered inside the nook only: counts nooks on screen, so the rail's Help knows whether the nook is the way in. */
+function NookShown() {
+  useLayoutEffect(() => {
+    nooks += 1;
+    nookListeners.forEach((l) => l());
+    return () => {
+      nooks -= 1;
+      nookListeners.forEach((l) => l());
+    };
+  }, []);
+  return null;
+}
+
 export function RailGuideHelp() {
   const id = useSyncExternalStore(subscribeRailGuide, () => railGuide, () => null);
   const { panel } = useGuideUi();
-  const { hidden } = usePipPrefs();
+  const nookShown = useSyncExternalStore(subscribeNooks, () => nooks > 0, () => false);
   const phone = useShellBand() === 'phone';
   // No rail on the phone: render nothing there, so the header "?" stays the only [data-guide-help] (Rigel F1).
-  // On desktop only while Pip is hidden from the sidebar; the nook is the way in otherwise.
-  if (!id || phone || !hidden) return null;
+  // On desktop only while the nook is not on screen; the nook is the way in otherwise.
+  if (!id || phone || nookShown) return null;
   const lit = panel === 'help';
   return (
     <button

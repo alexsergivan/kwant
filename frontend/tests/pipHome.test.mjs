@@ -481,6 +481,35 @@ test('desktop rail Help: none while the nook shows; exactly one once Pip is hidd
   }
 });
 
+test('desktop rail Help: Pip not hidden but no nook on screen (folded sidebar, narrow band) -> exactly one (Rigel F1, #2282)', async () => {
+  localStorage.clear();
+  const undo = desktopBand();
+  const r = mount();
+  const view = (nook) => h('div', null, nook ? h(m.PipNook, nookProps) : null, h(m.RailGuideHelp), layer());
+  try {
+    // App.tsx draws the sidebar (and its nook) only while it is docked: folded means no PipNook at all.
+    m.flushSync(() => r.root.render(view(false)));
+    await settle();
+    assert.equal(localStorage.getItem(m.HIDDEN_KEY), null, 'Pip is not hidden');
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'folded: the rail Help is the way in');
+    m.flushSync(() => r.host.querySelector('[data-rail-help]').click());
+    await settle(5);
+    assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
+    m.flushSync(() => m.closeGuidePanel());
+    m.flushSync(() => r.root.render(view(true)));
+    await settle();
+    assert.equal(r.host.querySelectorAll('[data-pip-nook]').length, 1);
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 0, 'docked: never both');
+    m.flushSync(() => r.root.render(view(false)));
+    await settle();
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 1, 'folded again: back in the rail');
+  } finally {
+    m.flushSync(() => m.closeGuidePanel());
+    r.done();
+    undo();
+  }
+});
+
 test('phone: no rail Help even with Pip hidden, so the header "?" stays the only [data-guide-help] (Rigel F1)', async () => {
   localStorage.clear();
   m.setPipHidden(true);
