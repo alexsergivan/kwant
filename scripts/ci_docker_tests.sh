@@ -8,6 +8,8 @@
 #   scripts/ci_docker_tests.sh run         run the Docker tests (strict: a missing image fails)
 #   scripts/ci_docker_tests.sh rust-build  build what rust-tests runs (cargo nextest run --no-run)
 #   scripts/ci_docker_tests.sh rust-tests  the rust job's tests under cargo-nextest, without the Docker tests
+#   scripts/ci_docker_tests.sh rust-archive        pack what rust-build built into one nextest archive
+#   scripts/ci_docker_tests.sh rust-tests-part K N  run part K of N of rust-tests from that archive
 #   scripts/ci_docker_tests.sh doc-tests   the doc tests, which nextest doesn't run (cargo test --doc)
 #   scripts/ci_docker_tests.sh tools       install what the strict rust job's tests need (apt)
 #   scripts/ci_docker_tests.sh both-ways   a browser test with Chrome hidden: fails with CI=true, skips without
@@ -190,6 +192,30 @@ rust_tests() {
   cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-fail-fast -E "$(docker_tests_filter)"
 }
 
+# CI splits rust-tests over two runners (nextest-partitions): the rust-build job builds the tests once and
+# packs them with rust-archive; each rust-tests (K/2) job unpacks that archive into its own checkout and runs
+# part K. Unpacking into the checkout puts target/ where the build runner had it, so paths compiled into
+# the tests (CARGO_MANIFEST_DIR, CARGO_BIN_EXE_kwnt) still point at real files. `hash:` puts each test in a
+# part by its name, so a new test doesn't move any other test to the other part.
+NEXTEST_ARCHIVE=${NEXTEST_ARCHIVE:-target/nextest-archive.tar.zst}
+
+rust_archive() {
+  # --zstd-long: the test binaries share most of their code (each links kwnt and its dependencies), and
+  # long-distance matching finds those repeats across files
+  cargo nextest archive --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --zstd-long --archive-file "$NEXTEST_ARCHIVE"
+  ls -l "$NEXTEST_ARCHIVE"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "nextest archive: $(du -h "$NEXTEST_ARCHIVE" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+}
+
+rust_tests_part() {
+  local k=${1:-} n=${2:-}
+  [[ "$k" =~ ^[1-9][0-9]*$ && "$n" =~ ^[1-9][0-9]*$ && "$k" -le "$n" ]] \
+    || { echo "rust-tests-part: need K and N with 1 <= K <= N, got '$k' '$n'" >&2; exit 2; }
+  [ -f "$NEXTEST_ARCHIVE" ] || { echo "rust-tests-part: no archive at $NEXTEST_ARCHIVE" >&2; exit 1; }
+  cargo nextest run --archive-file "$NEXTEST_ARCHIVE" --extract-to . --extract-overwrite --workspace-remap . \
+    --profile "$NEXTEST_PROFILE" --no-fail-fast --partition "hash:$k/$n" -E "$(docker_tests_filter)"
+}
+
 doc_tests() {
   cargo test --locked "${test_cfg[@]}" --doc
 }
@@ -199,9 +225,11 @@ case "${1:-}" in
   run) run ;;
   rust-build) rust_build ;;
   rust-tests) rust_tests ;;
+  rust-archive) rust_archive ;;
+  rust-tests-part) rust_tests_part "${2:-}" "${3:-}" ;;
   doc-tests) doc_tests ;;
   tools) tools ;;
   both-ways) both_ways ;;
   list) printf '%s\n' "${DOCKER_TESTS[@]}" ;;
-  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,16p' "$0" >&2; exit 2 ;;
 esac
