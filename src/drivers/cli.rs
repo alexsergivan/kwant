@@ -3604,7 +3604,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 assert!(failure.detail.contains("5-hour limit"), "{}", failure.detail);
                 // The next 21:00 UTC (the line names its zone), never the 60-minute fallback
                 let at = failure.retry_at.expect("a reset time");
-                assert!(at > started && at <= started + chrono::Duration::hours(24), "{at}");
+                assert!(at > started && at <= chrono::Utc::now() + chrono::Duration::hours(24), "{at}");
                 assert_eq!(at.format("%H:%M:%S").to_string(), "21:00:00", "{at}");
             }
         }

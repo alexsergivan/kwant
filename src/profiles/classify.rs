@@ -157,29 +157,49 @@ pub fn is_limit_line(text: &str) -> bool {
         return false;
     }
     let lower = t.to_lowercase();
-    LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p)) || hit_your_limit(&lower)
+    LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p)) || opens_with_hit_your_limit(&lower)
 }
 
 /// Longest window name [`hit_your_limit`] accepts between "hit your " and "limit".
 const LIMIT_WINDOW_MAX_CHARS: usize = 24;
 
-/// Whether lowercased `lower` says "hit your <window> limit" for any window ("You've hit your
-/// 5-hour limit", "... your Sonnet limit", "... your Opus 4.5 limit"): Claude Code names each new
-/// usage window as it adds one, so a fixed list falls behind (limit-5-hour-wording). The window is
-/// at most two short words; "hit your rate limit" is request-rate throttling, not used-up usage,
-/// so it stays [`FailClass::Transient`].
+/// Whether lowercased `lower` says "hit your <window> limit" anywhere, for any window ("You've
+/// hit your 5-hour limit", "... your Sonnet limit", "... your Opus 4.5 limit"): Claude Code names
+/// each new usage window as it adds one, so a fixed list falls behind (limit-5-hour-wording). For
+/// error text ([`classify`], mission autofix); a whole reply is judged by the stricter
+/// [`is_limit_line`]. "hit your rate limit" is request-rate throttling, not used-up usage, so it
+/// stays [`FailClass::Transient`].
 pub fn hit_your_limit(lower: &str) -> bool {
     const KEY: &str = "hit your ";
     lower.match_indices(KEY).any(|(i, _)| {
         let rest = &lower[i + KEY.len()..];
-        let Some(j) = rest.find("limit") else { return false };
-        let window = &rest[..j];
-        window.chars().count() <= LIMIT_WINDOW_MAX_CHARS
-            && window.split_whitespace().count() <= 2
-            && window.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_'))
-            && !window.contains(". ")
-            && !window.contains("rate")
+        rest.find("limit").is_some_and(|j| limit_window_ok(&rest[..j]))
     })
+}
+
+/// The `<window>` of "hit your <window> limit": empty or at most two short words of letters,
+/// digits, `-`, `.` and `_`, no sentence break, and not "rate".
+fn limit_window_ok(window: &str) -> bool {
+    window.chars().count() <= LIMIT_WINDOW_MAX_CHARS
+        && window.split_whitespace().count() <= 2
+        && window.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_'))
+        && !window.contains(". ")
+        && !window.split_whitespace().any(|w| w == "rate")
+}
+
+/// Whether trimmed, lowercased `lower` is shaped like the CLI's own limit sentence: it opens with
+/// "You've hit your <window> limit" and only a separator (or nothing) follows "limit". A real
+/// answer that says "You've hit your word limit for chapter 3, so I trimmed…" is not one (QA F1).
+fn opens_with_hit_your_limit(lower: &str) -> bool {
+    let Some(rest) = ["you've hit your ", "you\u{2019}ve hit your ", "you have hit your "]
+        .iter()
+        .find_map(|k| lower.strip_prefix(k))
+    else {
+        return false;
+    };
+    let Some(j) = rest.find("limit") else { return false };
+    let tail = rest[j + "limit".len()..].trim_start();
+    limit_window_ok(&rest[..j]) && (tail.is_empty() || tail.starts_with(['·', '∙', '•', '|', '.']))
 }
 
 /// "resets 3am (Europe/Berlin)", "resets 5pm", "resets Mon 3:30pm (UTC)", "resets Nov 4, 9am",
@@ -695,6 +715,19 @@ mod tests {
         assert!(!is_limit_line("Done: you've hit your target. No limit was changed."));
         assert!(!hit_your_limit("i hit your endpoint 30 times, no limit was applied"));
         assert!(!hit_your_limit("hit your head on the low ceiling and the speed limit"));
+        // QA F1: short real answers that say "hit your <x> limit" stay answers
+        for text in [
+            "You've hit your word limit for chapter 3, so I trimmed the last scene.",
+            "You've hit your character limit: the KDP title field allows 200.",
+            "X says you've hit your daily post limit, so the thread goes out tomorrow.",
+            "You've hit your GitHub API limit; the release check will run again in an hour.",
+            "You've hit your storage limit on the droplet (97% used).",
+            "Heads up: you hit your KDP upload limit today.",
+            "You've hit your budget limit for this campaign.",
+            "You hit your unlimited plan's fair-use cap.",
+        ] {
+            assert!(!is_limit_line(text), "{text}");
+        }
         assert!(!is_limit_line(""));
     }
 
