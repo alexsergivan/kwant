@@ -14,7 +14,7 @@ const m = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ModernApprovalCard } from './src/components/ModernApprovalCard';
   import { AlwaysAllowedList } from './src/components/ApprovalsSetting';
-  export { grantOf, shortGrantLabel } from './src/components/ModernApprovalCard';
+  export { grantOf, grantWho, shortGrantLabel } from './src/components/ModernApprovalCard';
   export { untilClock } from './src/clock';
   export * from './src/alwaysAllowed';
   export { approvalFromAway, upsertApproval, markApprovalWaiting, lateAnswerText } from './src/approvals';
@@ -111,6 +111,60 @@ test('a grant brings "Always allow for <bot>" to a command on your computer too 
   assert.match(text(m.card(shell)), /Always allow for Mia/);
   const old = { ...shell, details: { ...shell.details, always_allow: undefined } };
   assert.doesNotMatch(text(m.card(old)), /Always allow/, 'no grant: never remembered, as today');
+});
+
+test('team-always-allow: a card in a team’s chat offers "Always allow for every bot in <team>" and says so on its line and title', () => {
+  const html = m.card(bashCard({ always_allow: host, grant_team: { id: 't1', name: 'Song Studio' } }));
+  const t = text(html);
+  assert.match(t, /Always allow for every bot in Song Studio/);
+  assert.doesNotMatch(t, /Always allow for Mia/);
+  assert.match(t, /Always allow: every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev\./);
+  assert.match(html, /title="Every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev, in any chat or routine\."/);
+  assert.match(html, /aria-label="Always allow for every bot in Song Studio"/);
+  // The label stays one line that shortens, as for a long bot name (320 px, always-allow-fits-320)
+  assert.match(html, /<span class="[^"]*\btruncate\b[^"]*\bmin-w-0\b[^"]*">Always allow for every bot in Song Studio<\/span>/);
+  // No grant: a team never widens a per-chat Always this session
+  assert.match(text(m.card(bashCard({ grant_team: { id: 't1', name: 'Song Studio' } }))), /Always this session/);
+  assert.equal(m.grantWho('Mia', null), 'Mia');
+  assert.equal(m.grantWho(null, null, true), 'This bot');
+  assert.equal(m.grantWho('Mia', 'Song Studio', true), 'Every bot in Song Studio');
+});
+
+test('team-always-allow: the toast after Always allow names the team when the server saved it for every bot in it', () => {
+  const saved = { kind: 'host', target: 'api.brightsky.dev', label: 'api.brightsky.dev in every chat', team: { id: 't1', name: 'Song Studio' } };
+  assert.equal(
+    m.lateAnswerText({ ok: true, grant_saved: saved }, 'Mia'),
+    'Every bot in Song Studio won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in the settings of any bot in the team.',
+  );
+  assert.equal(
+    m.lateAnswerText({ ok: true, resumed: 'new_turn', grant_saved: saved }, 'Mia'),
+    'Allowed. Mia is picking the work back up, and every bot in Song Studio won’t ask again before going online to api.brightsky.dev.',
+  );
+  assert.equal(m.lateAnswerText({ ok: true, grant_saved: { ...saved, team: null } }, 'Mia'), 'Mia won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in Mia’s settings.');
+});
+
+test('team-always-allow: the list keeps team rows, says they are for every bot in the team, and Take back sends their id', async () => {
+  const teamRow = {
+    id: 'team:t1:prod_floor:spc_default:push_main', scope: 'team', team_id: 't1', team_name: 'Song Studio', kind: 'prod_floor',
+    target: 'spc_default:push_main', value: 'spc_default:push_main', label: 'pushing to main in Default', tool_name: 'mcp__github__merge_pull_request',
+    conversation: null, conversation_kind: 'team', conversation_label: 'every bot in Song Studio', created_at: '2026-12-05T11:00:00Z',
+  };
+  const [row] = m.parseAlwaysAllowed([teamRow]);
+  assert.equal(row.scope, 'team');
+  assert.equal(row.id, teamRow.id);
+  assert.equal(row.team_name, 'Song Studio');
+  assert.equal(m.grantWhere(row), 'for every bot in Song Studio');
+  assert.deepEqual(m.parseAlwaysAllowed([{ ...teamRow, id: '' }, { ...teamRow, team_name: undefined }, { ...teamRow, kind: 'nope' }]), [], 'a row that can’t be named or taken back is skipped');
+  assert.match(text(m.list([row])), /for every bot in Song Studio/);
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ revoked: 1, always_allowed: [] }), { status: 200 }); };
+  try {
+    assert.deepEqual(await m.alwaysAllowedApi.revoke('k1', row), []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(sent, [{ id: teamRow.id }]);
 });
 
 test('no grant keeps today’s buttons; a payment or an always-ask card never gets one', () => {

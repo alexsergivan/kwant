@@ -277,8 +277,8 @@ const takeBackCls =
   'shrink-0 inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700/60 bg-zinc-800/60 hover:bg-zinc-700/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:opacity-50 disabled:cursor-not-allowed';
 
 /** A bot row has no id (#1712): it is the one with this kind and value. */
-const grantKey = (g: Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'conversation' | 'tool_name'>) =>
-  g.scope === 'bot' ? `bot\u0000${g.kind}\u0000${g.value}` : `${g.conversation}\u0000${g.tool_name}`;
+const grantKey = (g: Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'conversation' | 'tool_name' | 'id'>) =>
+  g.scope === 'team' ? `team\u0000${g.id}` : g.scope === 'bot' ? `bot\u0000${g.kind}\u0000${g.value}` : `${g.conversation}\u0000${g.tool_name}`;
 
 /**
  * "Allowed without asking" (25e): each "Always allow" this bot was given, kept across restarts,
@@ -337,7 +337,9 @@ export const AlwaysAllowedList: React.FC<{
       setRows(left);
       setDone(
         one
-          ? one.scope === 'bot'
+          ? one.scope === 'team'
+            ? `Taken back. Every bot in ${one.team_name} asks again before ${grantText(grantRowParts(one))}.`
+            : one.scope === 'bot'
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
             : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
           : `All ${n} taken back. ${kwantName} asks again before using any of them.`,
@@ -400,7 +402,7 @@ export const AlwaysAllowedList: React.FC<{
         )}
       </div>
       <p className="text-meta text-zinc-500">
-        {list.some((g) => g.scope === 'bot')
+        {list.some((g) => g.scope === 'bot' || g.scope === 'team')
           ? 'You answered Always allow on these. Each one runs without a card where it says, also after kwant restarts.'
           : 'You answered Always allow on these. Each one runs without a card in that conversation only, also after kwant restarts.'}
       </p>

@@ -43,11 +43,16 @@ export interface CardGrant {
 export const shortGrantParts = (g: CardGrant, max = 32): GrantPart[] => grantParts(g.kind, g.value, g.label, max) ?? [];
 export const shortGrantLabel = (g: CardGrant, max = 32): string => grantText(shortGrantParts(g, max));
 
+/** team-always-allow: who an Always allow covers, in words: "every bot in song-studio" when the card is in a team's chat, else the bot. */
+export const grantWho = (bot: string | null, team?: string | null, start = false): string =>
+  team ? `${start ? 'Every' : 'every'} bot in ${team}` : bot ?? (start ? 'This bot' : 'this bot');
+
 /** The visible line under a card with a grant (Mira, Dec 5), as plain text. */
-export const alwaysAllowLine = (bot: string | null, g: CardGrant) => `Always allow: ${bot ?? 'This bot'} won’t ask again before ${shortGrantLabel(g)}.`;
+export const alwaysAllowLine = (bot: string | null, g: CardGrant, team?: string | null) =>
+  `Always allow: ${grantWho(bot, team, !team)} won’t ask again before ${shortGrantLabel(g)}.`;
 /** The full sentence, on the button and the line's title. */
-export const alwaysAllowTitle = (bot: string | null, g: CardGrant) =>
-  `${bot ?? 'This bot'} won’t ask again before ${grantText(grantParts(g.kind, g.value, g.label))}, in any chat or routine.`;
+export const alwaysAllowTitle = (bot: string | null, g: CardGrant, team?: string | null) =>
+  `${grantWho(bot, team, true)} won’t ask again before ${grantText(grantParts(g.kind, g.value, g.label))}, in any chat or routine.`;
 
 /** Reads one grant object: #1712's `{kind, target, label}` (contract.md), or the earlier `{kind, value, label}`. Null when it can't be named. */
 export function readGrant(g: unknown): CardGrant | null {
@@ -57,6 +62,14 @@ export function readGrant(g: unknown): CardGrant | null {
   if (!GRANT_KINDS.includes(kind as GrantKind) || typeof raw !== 'string' || !raw.trim()) return null;
   const v = raw.trim();
   return { kind: kind as GrantKind, value: v, label: typeof label === 'string' && label.trim() ? label.trim() : `${v} in every chat` };
+}
+
+/** team-always-allow: the team whose chat the card is in when its Always allow covers every bot in that team (`details.grant_team.name`). */
+export function grantTeamOf(approval: PendingApproval): string | null {
+  const t = approval.details?.grant_team as unknown;
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return null;
+  const name = (t as Record<string, unknown>).name;
+  return typeof name === 'string' && name.trim() ? name.trim() : null;
 }
 
 /** The card's grant: `details.grant` (contract.md, #1712) first, then `details.always_allow`; null when it has none (an older server, a floor, or a risk with no single key). */
@@ -452,6 +465,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         cwd={shellCmd?.cwd ?? null}
         disabled={disabled}
         always={grantOf(approval)?.kind === 'prod_floor'}
+        team={grantTeamOf(approval)}
         onBackup={onBackup}
         onSetCommand={onSetCommand}
         onLoadBackup={onLoadBackup}
@@ -496,6 +510,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // Lighter approvals part 2: a card that names its risk saves "Always allow" for this bot in every chat, a command
   // on your computer too (the server keeps it now); without a grant, today's rules.
   const grant = grantOf(approval);
+  const grantTeam = grant ? grantTeamOf(approval) : null;
   const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk;
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
@@ -745,10 +760,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {offerAlways && grant && (
         <p
           className="mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-2"
-          title={alwaysAllowTitle(botName, grant)}
+          title={alwaysAllowTitle(botName, grant, grantTeam)}
           data-approval-always-line=""
         >
-          Always allow: {botName ?? 'This bot'} won’t ask again before <GrantWords parts={shortGrantParts(grant)} end="." />
+          Always allow: {grantWho(botName, grantTeam, !grantTeam)} won’t ask again before <GrantWords parts={shortGrantParts(grant)} end="." />
         </p>
       )}
 
@@ -782,11 +797,11 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               onClick={() => handleDecision('always_allow')}
               title={
                 grant
-                  ? alwaysAllowTitle(botName, grant)
+                  ? alwaysAllowTitle(botName, grant, grantTeam)
                   : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}
-              aria-label={grant ? `Always allow for ${botName ?? 'this bot'}` : undefined}
+              aria-label={grant ? `Always allow for ${grantWho(botName, grantTeam)}` : undefined}
               // B1: a long bot name ("Find SEO Growth Opportunities") must not push the button past the card. A flex item's
               // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
               // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
@@ -795,7 +810,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             >
               <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
               {grant ? (
-                <span className="truncate min-w-0">{`Always allow for ${botName ?? 'this bot'}`}</span>
+                <span className="truncate min-w-0">{`Always allow for ${grantWho(botName, grantTeam)}`}</span>
               ) : (
                 <span className="whitespace-nowrap">{perSession ? 'Always this session' : 'Always allow'}</span>
               )}
