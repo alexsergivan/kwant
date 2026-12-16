@@ -3586,6 +3586,29 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!fake.run(turn(false)).await.unwrap().is_error);
         }
 
+        /// limit-5-hour-wording: Claude Code's "You've hit your 5-hour limit · resets 9pm (UTC)" as
+        /// its whole result, flagged as an error or not, is a quota refusal with the reset time, never
+        /// the reply (Oleks's kwant, Dec 16 18:56: it was saved as StudioLead's reply four times)
+        #[tokio::test]
+        async fn a_5_hour_limit_result_is_a_refusal_not_the_reply() {
+            for is_error in [false, true] {
+                let line = format!(
+                    r#"{{"type":"result","subtype":"success","is_error":{is_error},"num_turns":1,"result":"You\u0027ve hit your 5-hour limit · resets 9pm (UTC)"}}"#
+                );
+                let fake = Fake::new("claude", &format!("printf '%s\\n' '{line}'"));
+                let started = chrono::Utc::now();
+                let out = fake.run(turn(false)).await.unwrap();
+                let failure = out.failure.unwrap_or_else(|| panic!("is_error {is_error}: replied {:?}", out.text));
+                assert_eq!(failure.class, crate::profiles::FailClass::Quota, "is_error {is_error}");
+                assert!(out.text.is_empty(), "is_error {is_error}: {:?}", out.text);
+                assert!(failure.detail.contains("5-hour limit"), "{}", failure.detail);
+                // The next 21:00 UTC (the line names its zone), never the 60-minute fallback
+                let at = failure.retry_at.expect("a reset time");
+                assert!(at > started && at <= started + chrono::Duration::hours(24), "{at}");
+                assert_eq!(at.format("%H:%M:%S").to_string(), "21:00:00", "{at}");
+            }
+        }
+
         #[tokio::test]
         async fn no_tools_claude_that_offers_a_tool_is_stopped() {
             let init = r#"{"type":"system","subtype":"init","tools":["Bash"],"mcp_servers":[],"skills":[],"slash_commands":[]}"#;

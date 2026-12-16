@@ -102,7 +102,7 @@ pub fn classify(
     now: DateTime<Utc>,
 ) -> Option<(FailClass, Option<DateTime<Utc>>)> {
     let lower = text.to_lowercase();
-    let quota = QUOTA_PATTERNS.iter().any(|p| lower.contains(p)) || status == Some(402);
+    let quota = QUOTA_PATTERNS.iter().any(|p| lower.contains(p)) || hit_your_limit(&lower) || status == Some(402);
     if quota {
         return Some((FailClass::Quota, Some(quota_reset(text, &lower, now))));
     }
@@ -157,7 +157,29 @@ pub fn is_limit_line(text: &str) -> bool {
         return false;
     }
     let lower = t.to_lowercase();
-    LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p))
+    LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p)) || hit_your_limit(&lower)
+}
+
+/// Longest window name [`hit_your_limit`] accepts between "hit your " and "limit".
+const LIMIT_WINDOW_MAX_CHARS: usize = 24;
+
+/// Whether lowercased `lower` says "hit your <window> limit" for any window ("You've hit your
+/// 5-hour limit", "... your Sonnet limit", "... your Opus 4.5 limit"): Claude Code names each new
+/// usage window as it adds one, so a fixed list falls behind (limit-5-hour-wording). The window is
+/// at most two short words; "hit your rate limit" is request-rate throttling, not used-up usage,
+/// so it stays [`FailClass::Transient`].
+pub fn hit_your_limit(lower: &str) -> bool {
+    const KEY: &str = "hit your ";
+    lower.match_indices(KEY).any(|(i, _)| {
+        let rest = &lower[i + KEY.len()..];
+        let Some(j) = rest.find("limit") else { return false };
+        let window = &rest[..j];
+        window.chars().count() <= LIMIT_WINDOW_MAX_CHARS
+            && window.split_whitespace().count() <= 2
+            && window.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_'))
+            && !window.contains(". ")
+            && !window.contains("rate")
+    })
 }
 
 /// "resets 3am (Europe/Berlin)", "resets 5pm", "resets Mon 3:30pm (UTC)", "resets Nov 4, 9am",
@@ -631,6 +653,64 @@ mod tests {
             assert!(at.unwrap() > now(), "{text}");
             assert!(is_limit_line(text), "{text}");
         }
+    }
+
+    /// limit-5-hour-wording: Claude Code's "You've hit your 5-hour limit · resets 9pm (UTC)" (Oleks's
+    /// kwant, Dec 16 18:56, and 16 times since Nov 3) was saved as the bot's reply because no fixed
+    /// phrase matched it. Any "hit your <window> limit" is a quota refusal with its reset time.
+    #[test]
+    fn any_hit_your_window_limit_line_is_quota() {
+        let five_hour = "You've hit your 5-hour limit · resets 9pm (UTC)";
+        let (class, at) = classify(None, five_hour, now()).unwrap();
+        assert_eq!(class, FailClass::Quota);
+        assert_eq!(at.unwrap(), Utc.with_ymd_and_hms(2026, 10, 16, 21, 0, 0).unwrap(), "the next 21:00 UTC");
+        assert!(is_limit_line(five_hour));
+        assert!(is_limit_line(&format!("  {five_hour}\n")));
+
+        let sonnet = "You've hit your Sonnet limit · resets Mon 3am (UTC)";
+        let (class, at) = classify(None, sonnet, now()).unwrap();
+        assert_eq!(class, FailClass::Quota);
+        assert_eq!(at.unwrap(), Utc.with_ymd_and_hms(2026, 10, 19, 3, 0, 0).unwrap());
+        assert!(is_limit_line(sonnet));
+        for text in [
+            "You've hit your Opus 4.5 limit · resets 3am (Europe/Berlin)",
+            "You've hit your daily usage limit",
+            "You've hit your 5-hour limit",
+            "you have hit your weekly_opus limit. resets in 45m",
+        ] {
+            assert_eq!(classify(None, text, now()).unwrap().0, FailClass::Quota, "{text}");
+            assert!(is_limit_line(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn prose_about_a_5_hour_limit_is_no_limit_line() {
+        // A real answer that mentions the window is never mistaken for the limit line
+        let long = "I checked the plans. Claude Pro has a 5-hour limit that resets on a rolling window, \
+            and Max raises it. Here is the comparison you asked for, with prices per seat and the \
+            weekly caps for each plan, plus what happens when a team hits the limit mid-task. "
+            .repeat(2);
+        assert!(!is_limit_line(&long));
+        assert!(!is_limit_line("We stay well under the 5-hour limit."));
+        assert!(!is_limit_line("Done: you've hit your target. No limit was changed."));
+        assert!(!hit_your_limit("i hit your endpoint 30 times, no limit was applied"));
+        assert!(!hit_your_limit("hit your head on the low ceiling and the speed limit"));
+        assert!(!is_limit_line(""));
+    }
+
+    #[test]
+    fn hit_your_rate_limit_stays_rate_limited() {
+        for (status, text) in [
+            (None, "You've hit your rate limit. Please slow down."),
+            (None, "Too many requests: you hit your rate limit"),
+            (Some(429), "rate_limit_error: Number of requests has exceeded your rate limit"),
+        ] {
+            let (class, at) = classify(status, text, now()).unwrap();
+            assert_eq!(class, FailClass::Transient, "{text}");
+            assert!(at.is_none(), "{text}");
+            assert!(!hit_your_limit(&text.to_lowercase()), "{text}");
+        }
+        assert!(!is_limit_line("You've hit your rate limit. Please slow down."));
     }
 
     #[test]
