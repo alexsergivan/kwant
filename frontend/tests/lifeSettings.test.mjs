@@ -623,6 +623,27 @@ test('turning a tablet (900 ↔ 1100 px) keeps typed text, open editors and focu
   }
 });
 
+test('calendar link: from 1024 px the field has the whole row and the button sits under it; 768–1023 px and phone are unchanged', async () => {
+  const parts = async (phone) => {
+    const v = await mount(stubServer(), { phone });
+    const input = v.q('[data-life-row="calendar"] input');
+    const cls = (el) => el.className.split(/\s+/);
+    const out = { row: cls(input.parentElement), input: cls(input), button: cls(v.btn('Add calendar')) };
+    assert.equal(v.btn('Add calendar').parentElement, input.parentElement);
+    v.root.unmount();
+    return out;
+  };
+  const desk = await parts(false);
+  assert.ok(desk.row.includes('lg:flex-col'), 'stacked from lg');
+  assert.ok(!desk.row.includes('flex-col'), 'side by side below lg');
+  assert.ok(desk.input.includes('w-full') && desk.button.includes('lg:w-full'), 'both full width from lg');
+  assert.ok(!desk.button.includes('w-full'), 'the button keeps its own width below lg');
+  for (const c of [...desk.input, ...desk.button]) assert.ok(!c.includes('min-h-'), `desktop heights: ${c}`);
+  const phone = await parts(true);
+  assert.ok(phone.row.includes('flex-col') && phone.button.includes('w-full'));
+  assert.ok(phone.input.includes('min-h-[44px]') && phone.button.includes('min-h-[44px]'));
+});
+
 test('each group is written once', () => {
   const src = readFileSync(new URL('../src/components/life/LifeSettings.tsx', import.meta.url), 'utf8');
   for (const t of ['Where kwant looks', 'What kwant prepares', 'Quiet', 'What kwant may do alone', 'Your data']) assert.equal(src.split(`<Group title="${t}"`).length - 1, 1, t);
