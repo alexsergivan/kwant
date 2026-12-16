@@ -793,6 +793,9 @@ impl ScreenTurn {
             // The rows for the bot, the elements for kwant
             "get_window_state" => {
                 send.insert("tree_format".into(), json!("both"));
+                // RED PROOF (#2245, never merge): a window read without its picture. Only a real helper
+                // on a Mac shows it: screen-mac must fail at tests/screen_mac_test.rs:234.
+                send.insert("include_screenshot".into(), json!(false));
             }
             _ => {}
         }
