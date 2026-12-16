@@ -36,5 +36,5 @@ test('PR 2 rework: lit Help has no ring, Dev badge stays inside the list, phone 
   assert.match(css, /\.kw-rail-on, \.kw-rail-on:hover \{ background: var\(--kw-rail-tile\); color: var\(--kw-rail-focus\); \}/);
   assert.match(css, /\.kw-rail \.kw-dev-badge \{ right: -3px; bottom: -3px;/);
   assert.match(css, /\.kw-rail-tile\[data-rail-space\]:not\(\.kw-rail-cur\):hover \{[^}]*var\(--kw-rail-icon-rgb\) \/ 0\.28/);
-  assert.match(pip, /useShellBand\(\) === 'phone'[\s\S]{0,200}if \(!id \|\| phone\) return null/);
+  assert.match(pip, /useShellBand\(\) === 'phone'[\s\S]{0,300}if \(!id \|\| phone \|\| !hidden\) return null/);
 });

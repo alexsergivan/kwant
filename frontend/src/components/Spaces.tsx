@@ -241,7 +241,8 @@ interface RailProps {
   onSwitch: (id: string) => void;
   onCreate: () => void;
   onOpenAppSettings: () => void;
-  /** new-look-layers 2: Help for the current view, first in the small capsule (RailGuideHelp; none without a guide). */
+  /** new-look-layers 2: Help for the current view, first in the small capsule (RailGuideHelp; none without a guide,
+   * and none while Pip's nook shows in the sidebar: only once Pip is hidden from it). */
   help?: React.ReactNode;
 }
 

@@ -1,7 +1,8 @@
 // Pip's home (kg5, design autonomy/kwant-guide A.1–A.3, A.10): the nook at the bottom of the sidebar, the perch on the
-// phone tab bar, the once-per-version peek, Pip's menu, the "?" button on screen headers and the guide panel (Pip's own
-// DM, docked by the nook or on the right; a bottom sheet on the phone). No guide in this space (id null, or removed)
-// means none of it renders.
+// phone tab bar, the once-per-version peek, Pip's menu, the "?" (the phone header's; on desktop the rail's, only while
+// Pip is hidden from the sidebar, so Pip is in one place at a time) and the guide panel (Pip's own DM, docked by the
+// nook or on the right; a bottom sheet on the phone). No guide in this space (id null, or removed) means none of it
+// renders.
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CircleHelp, MoreHorizontal, X, ArrowUp, Loader2 } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
@@ -252,7 +253,7 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
       ) : (
         <button type="button" role="menuitem" className={item} onClick={() => { setPipHidden(true); closeGuidePanel(); onClose(); }}>
           <span className="text-ui text-zinc-100">{phone ? 'Hide Pip from here' : 'Hide Pip from the sidebar'}</span>
-          <span className={sub}>Still behind every “?”</span>
+          <span className={sub}>{phone ? 'Still behind every “?”' : 'Then it’s the “?” in the rail'}</span>
         </button>
       )}
       <div className="my-1 h-px bg-hairline" aria-hidden="true" />
@@ -387,8 +388,9 @@ export function GuideHelpButton({ guide, phone }: { guide: GuideInfo; phone: boo
 }
 
 // new-look-layers 2: the rail's Help (direction.md rule 6). The rail lives outside the space, so the space's guide
-// reaches it through this one-value store, set by GuideLayer. It opens the same panel as the header "?" did, for
-// the view on screen (GuideLayer's screen, e.g. settings/routines).
+// reaches it through this one-value store, set by GuideLayer. It opens the right-docked panel for the view on screen
+// (GuideLayer's screen, e.g. settings/routines). Pip lives in one place at a time (Oleks, Dec 16): while the nook
+// shows, the nook is the way in and the rail has no Help; once Pip is hidden from the sidebar, this is the way in.
 let railGuide: string | null = null;
 const railGuideListeners = new Set<() => void>();
 const setRailGuide = (id: string | null) => {
@@ -404,9 +406,11 @@ const subscribeRailGuide = (l: () => void) => {
 export function RailGuideHelp() {
   const id = useSyncExternalStore(subscribeRailGuide, () => railGuide, () => null);
   const { panel } = useGuideUi();
+  const { hidden } = usePipPrefs();
   const phone = useShellBand() === 'phone';
   // No rail on the phone: render nothing there, so the header "?" stays the only [data-guide-help] (Rigel F1).
-  if (!id || phone) return null;
+  // On desktop only while Pip is hidden from the sidebar; the nook is the way in otherwise.
+  if (!id || phone || !hidden) return null;
   const lit = panel === 'help';
   return (
     <button

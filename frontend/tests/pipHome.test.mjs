@@ -19,7 +19,7 @@ const m = await loadBundled(`
   export { createRoot } from 'react-dom/client';
   export { flushSync } from 'react-dom';
   export * from './src/guide';
-  export { PipNook, GuideLayer, GuideHelpButton, openGuidePanel, closeGuidePanel } from './src/components/PipHome';
+  export { PipNook, GuideLayer, GuideHelpButton, RailGuideHelp, openGuidePanel, closeGuidePanel } from './src/components/PipHome';
   export { ShowMeLayer } from './src/components/ShowMe';
 `);
 const h = m.React.createElement;
@@ -293,7 +293,8 @@ test('menu: arrows reach every item, Stop peeking included; focus is visible', a
   assert.match(document.activeElement.textContent, /Hide Pip/);
   for (const b of items) assert.match(b.className, /focus-visible:outline-sky-300/);
   assert.doesNotMatch(items[2].innerHTML, /font-semibold/);
-  assert.match(items[2].textContent, /Still behind every “\?”/);
+  assert.match(items[2].textContent, /Then it’s the “\?” in the rail/, 'desktop: Hide says where Pip goes');
+  assert.doesNotMatch(items[2].textContent, /Still behind every/);
   m.flushSync(() => m.closeGuidePanel());
   r.done();
 });
@@ -436,4 +437,61 @@ test('pip-smarter P3: guide_screen fits the server contract, so a long channel n
   assert.ok(out.path[0].endsWith('…'));
   assert.deepEqual(m.guideScreenBody({ id: 'settings/app/bots', path: ['Settings', 'All spaces', 'Bots'] }), { id: 'settings/app/bots', path: ['Settings', 'All spaces', 'Bots'] });
   assert.deepEqual(m.guideScreenBody({ id: 'x', path: [' ', 'a', 'b', 'c', 'd', 'e', 'f', 'g'] }).path, ['a', 'b', 'c', 'd', 'e', 'f']);
+});
+
+// Pip in one place at a time (Oleks, Dec 16): on desktop the rail's Help shows only once Pip is hidden from the sidebar.
+const desktopBand = () => {
+  const was = g.window.matchMedia;
+  g.window.matchMedia = (q) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} });
+  return () => (g.window.matchMedia = was);
+};
+
+test('desktop rail Help: none while the nook shows; exactly one once Pip is hidden, and it opens the right panel', async () => {
+  localStorage.clear();
+  const undo = desktopBand();
+  const r = mount();
+  try {
+    m.flushSync(() => r.root.render(h('div', null, h(m.PipNook, nookProps), h(m.RailGuideHelp), h(m.GuideLayer, { guide, phone: false, screen: { id: 'chat/bot', path: ['Ada'] }, version: '0.10.3', onOpenChat() {}, onRemove: async () => null }))));
+    await settle();
+    assert.ok(r.host.querySelector('[data-pip-nook]'), 'the nook shows');
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 0, 'nook shown: no rail Help');
+    assert.equal(r.host.querySelectorAll('[data-guide-help]').length, 0, 'nook shown: no "?" at all');
+    m.flushSync(() => r.host.querySelector('[data-pip-nook] [aria-label="Pip menu"]').click());
+    m.flushSync(() => [...r.host.querySelectorAll('[data-pip-menu] [role="menuitem"]')].find((b) => /Hide Pip from the sidebar/.test(b.textContent)).click());
+    await settle();
+    assert.equal(r.host.querySelector('[data-pip-nook]'), null, 'hidden: no nook');
+    const help = r.host.querySelectorAll('[data-rail-help]');
+    assert.equal(help.length, 1, 'hidden: exactly one rail Help');
+    assert.equal(r.host.querySelectorAll('[data-guide-help]').length, 1);
+    assert.equal(help[0].getAttribute('aria-label'), 'Help for this view');
+    m.flushSync(() => help[0].click());
+    await settle(5);
+    assert.equal(r.host.querySelector('[data-guide-panel]')?.getAttribute('data-guide-panel'), 'right');
+    assert.equal(help[0].getAttribute('aria-expanded'), 'true');
+    m.flushSync(() => help[0].click());
+    assert.equal(r.host.querySelector('[data-guide-panel]'), null, 'a second press closes it');
+    m.flushSync(() => m.setPipHidden(false));
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 0, 'shown again: the rail Help goes');
+    assert.ok(r.host.querySelector('[data-pip-nook]'));
+  } finally {
+    m.flushSync(() => m.closeGuidePanel());
+    m.setPipHidden(false);
+    r.done();
+    undo();
+  }
+});
+
+test('phone: no rail Help even with Pip hidden, so the header "?" stays the only [data-guide-help] (Rigel F1)', async () => {
+  localStorage.clear();
+  m.setPipHidden(true);
+  const r = mount();
+  try {
+    m.flushSync(() => r.root.render(h('div', null, h(m.RailGuideHelp), h(m.GuideHelpButton, { guide, phone: true }), layer(true))));
+    await settle();
+    assert.equal(r.host.querySelectorAll('[data-rail-help]').length, 0);
+    assert.equal(r.host.querySelectorAll('[data-guide-help]').length, 1);
+  } finally {
+    m.setPipHidden(false);
+    r.done();
+  }
 });
