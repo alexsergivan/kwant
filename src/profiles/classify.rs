@@ -178,13 +178,13 @@ pub fn hit_your_limit(lower: &str) -> bool {
 }
 
 /// The `<window>` of "hit your <window> limit": empty or at most two short words of letters,
-/// digits, `-`, `.` and `_`, no sentence break, and not "rate".
+/// digits, `-`, `.` and `_`, no sentence break, and no word "rate" ("rate-", "api-rate ").
 fn limit_window_ok(window: &str) -> bool {
     window.chars().count() <= LIMIT_WINDOW_MAX_CHARS
         && window.split_whitespace().count() <= 2
         && window.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_'))
         && !window.contains(". ")
-        && !window.split_whitespace().any(|w| w == "rate")
+        && !window.split(|c: char| !c.is_alphanumeric()).any(|w| w == "rate")
 }
 
 /// Whether trimmed, lowercased `lower` is shaped like the CLI's own limit sentence: it opens with
@@ -736,6 +736,9 @@ mod tests {
         for (status, text) in [
             (None, "You've hit your rate limit. Please slow down."),
             (None, "Too many requests: you hit your rate limit"),
+            (None, "You've hit your rate-limit"),
+            (None, "You've hit your rate_limit"),
+            (None, "You've hit your api-rate limit"),
             (Some(429), "rate_limit_error: Number of requests has exceeded your rate limit"),
         ] {
             let (class, at) = classify(status, text, now()).unwrap();
@@ -744,6 +747,9 @@ mod tests {
             assert!(!hit_your_limit(&text.to_lowercase()), "{text}");
         }
         assert!(!is_limit_line("You've hit your rate limit. Please slow down."));
+        assert!(!is_limit_line("You've hit your api-rate limit · try again shortly"));
+        // A word that only contains "rate" is still a window
+        assert!(hit_your_limit("you've hit your moderate-use limit"));
     }
 
     #[test]
