@@ -1,15 +1,24 @@
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import { isNewThing, subscribeNew, type NewId } from '../whatsNew';
+import React, { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { holdNewSlot, isNewThing, newSlotOwner, subscribeNew, type NewId } from '../whatsNew';
 import { Sticker } from './Sticker';
 
 const FADE_MS = 160;
 
 /**
- * A small ink "New" sticker for something 0.6.9 changed; gone for good once the person has used it.
+ * A small ink "New" sticker for something a recent release brought, at most one on screen; gone for good once the person has used it.
  * When it goes it fades to 0 over 160 ms, then unmounts (at once under reduced motion).
  */
 export const NewTag: React.FC<{ id: NewId; className?: string; style?: React.CSSProperties }> = ({ id, className = '', style }) => {
-  const show = useSyncExternalStore(subscribeNew, () => isNewThing(id), () => false);
+  const due = useSyncExternalStore(subscribeNew, () => isNewThing(id), () => false);
+  // Layout effect: the slot is settled before paint, so a sticker never flashes and then hides.
+  useLayoutEffect(() => {
+    if (!due) return;
+    holdNewSlot(id, true);
+    return () => holdNewSlot(id, false);
+  }, [id, due]);
+  // Only one sticker is on screen at a time (#1802): the newest one that is due.
+  const mine = useSyncExternalStore(subscribeNew, () => newSlotOwner() === id, () => false);
+  const show = due && mine;
   const [leaving, setLeaving] = useState(false);
   const [wasShown, setWasShown] = useState(show);
   if (show && !wasShown) setWasShown(true);

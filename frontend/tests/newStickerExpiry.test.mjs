@@ -19,7 +19,7 @@ const store = () => {
 const at = (y, mo, d, h = 12) => new Date(y, mo - 1, d, h).getTime();
 
 // Stickers from before the bundled What's new (0.7.6 on) have no dated entry: retired for good.
-const UNDATED = ['mention', 'starters'];
+const UNDATED = ['mention'];
 
 test('guard: every NewId names its release, and every one after 0.6.9 has a dated bundled What\'s new entry', () => {
   const files = new Set(readdirSync(new URL('../src/whatsnew/', import.meta.url)).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)));
@@ -39,10 +39,10 @@ test('guard: every NewId names its release, and every one after 0.6.9 has a date
   }
 });
 
-test('today (Dec 6, 2026): mention, starters, home-team and home-assistant are gone; the December ones still show', () => {
+test('today (Dec 6, 2026): mention, home-team and home-assistant are gone; the December ones still show', () => {
   const now = at(2026, 12, 6, 11);
   const s = store();
-  for (const id of ['mention', 'starters', 'home-team', 'home-assistant']) assert.equal(m.isNewThing(id, s, now), false, `${id} retired`);
+  for (const id of ['mention', 'home-team', 'home-assistant']) assert.equal(m.isNewThing(id, s, now), false, `${id} retired`);
   for (const id of ['frameworks', 'pocket-apps', 'new-pocket-app', 'dev-map']) assert.equal(m.isNewThing(id, s, now), true, `${id} still new`);
 });
 
@@ -88,4 +88,33 @@ test('guard: a test that looks for a sticker by id keeps it showing, whatever th
     if (!/liveStickers:|setNewClock\(/.test(src)) bombs.push(name);
   }
   assert.deepEqual(bombs, [], 'pass { liveStickers: [version] } to loadBundled, or pin the clock with setNewClock');
+});
+
+// #1802: a fresh install shows no stickers for what it shipped with, and only one sticker is on screen.
+test('a feature that was already there at install gets no sticker; one that came later still does', () => {
+  const now = at(2026, 12, 6, 11);
+  assert.equal(m.isNewThing('frameworks', store(), now, '0.10.3'), false, 'installed at 0.10.3');
+  assert.equal(m.isNewThing('frameworks', store(), now, '0.12.0'), false, 'installed later');
+  assert.equal(m.isNewThing('dev-map', store(), now, '0.10.3'), true, '0.10.9 came after the install');
+  assert.equal(m.isNewThing('frameworks', store(), now, null), true, 'unknown install: dates alone decide');
+});
+
+test('the starters sticker is gone', () => {
+  assert.ok(!m.NEW_IDS.includes('starters'));
+});
+
+test('at most one sticker: the newest mounted one owns the slot, and the next takes over when it goes', () => {
+  assert.equal(m.newSlotOwner(), null);
+  m.holdNewSlot('pocket-apps', true);
+  m.holdNewSlot('home-assistant', true);
+  m.holdNewSlot('home-assistant', true);
+  assert.equal(m.newSlotOwner(), 'pocket-apps', '0.10.3 beats 0.9.21');
+  m.holdNewSlot('space-move', true);
+  assert.equal(m.newSlotOwner(), 'space-move');
+  m.holdNewSlot('space-move', false);
+  m.holdNewSlot('pocket-apps', false);
+  m.holdNewSlot('home-assistant', false);
+  assert.equal(m.newSlotOwner(), 'home-assistant', 'still one of two home-assistant stickers mounted');
+  m.holdNewSlot('home-assistant', false);
+  assert.equal(m.newSlotOwner(), null);
 });

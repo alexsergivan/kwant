@@ -36,7 +36,7 @@ import { ComposerPlusMenu } from './ComposerPlusMenu';
 import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
 import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
-import { isNewThing, markNewSeen, subscribeNew } from '../whatsNew';
+import { isNewThing, markNewSeen, newSlotOwner, subscribeNew } from '../whatsNew';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
 import { placeSettled } from '../settledPlace';
 import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
@@ -1078,7 +1078,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // past the composer's top edge into the chat and covered whatever scrolled under it. While it shows, the
   // composer grows by exactly that overhang (+4 px clear of the hairline), so the tag never sits on a message;
   // when it goes, so does the room. The chat's own follow-the-bottom pin handles the list getting shorter.
-  const mentionNew = useSyncExternalStore(subscribeNew, () => isNewThing('mention'), () => false);
+  const mentionNew = useSyncExternalStore(subscribeNew, () => isNewThing('mention') && newSlotOwner() === 'mention', () => false);
   const [newTagRoom, setNewTagRoom] = useState(0);
   const newTagRoomRef = useRef(0);
   useLayoutEffect(() => {

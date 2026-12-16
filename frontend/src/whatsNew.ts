@@ -4,9 +4,10 @@
 // localStorage; a missing or blocked storage just shows nothing.
 
 import { whatsNewFor } from './whatsNewContent';
+import { compareVersions } from './whatsNewSheet';
 
 export const NEW_VERSION = '0.6.9';
-export type NewId = 'mention' | 'starters' | 'home-team' | 'home-assistant' | 'frameworks' | 'pocket-apps' | 'new-pocket-app' | 'dev-map' | 'space-move';
+export type NewId = 'mention' | 'home-team' | 'home-assistant' | 'frameworks' | 'pocket-apps' | 'new-pocket-app' | 'dev-map' | 'space-move';
 
 /** How long a sticker lasts after its release date, by the device clock. */
 export const NEW_DAYS = 14;
@@ -14,7 +15,6 @@ export const NEW_DAYS = 14;
 /** The release each sticker came in. A new id brings its own version, which needs a dated What's new entry. */
 const NEW_SINCE: Record<NewId, string> = {
   mention: NEW_VERSION,
-  starters: NEW_VERSION,
   'home-team': '0.9.21',
   'home-assistant': '0.9.21',
   frameworks: '0.10.3',
@@ -56,8 +56,20 @@ const defaultStore = (): KeyValueStore | null => {
   }
 };
 
-/** Still to be shown: within NEW_DAYS of its release and not used yet. With no usable storage it stays hidden rather than nagging every visit. */
-export function isNewThing(id: NewId, store: KeyValueStore | null = defaultStore(), now: number = clock()): boolean {
+const listeners = new Set<() => void>();
+
+let installedAt: string | null = null;
+/** The version this install first started at (the space's first_version). Null while unknown. */
+export const setFirstVersion = (v: string | null) => {
+  if (v === installedAt) return;
+  installedAt = v;
+  listeners.forEach((l) => l());
+};
+
+/** Still to be shown: within NEW_DAYS of its release, newer than the install and not used yet. With no usable storage it stays hidden rather than nagging every visit. */
+export function isNewThing(id: NewId, store: KeyValueStore | null = defaultStore(), now: number = clock(), firstVersion: string | null = installedAt): boolean {
+  // On a fresh install everything is new, so a feature that was already there when kwant was installed gets no sticker.
+  if (firstVersion && compareVersions(NEW_SINCE[id], firstVersion) <= 0) return false;
   const until = newUntil(id);
   if (until === null || !(now < until)) return false;
   if (!store) return false;
@@ -68,7 +80,6 @@ export function isNewThing(id: NewId, store: KeyValueStore | null = defaultStore
   }
 }
 
-const listeners = new Set<() => void>();
 export const subscribeNew = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
@@ -84,4 +95,32 @@ export function markNewSeen(id: NewId, store: KeyValueStore | null = defaultStor
     return;
   }
   listeners.forEach((l) => l());
+}
+
+// At most one sticker on screen: every mounted sticker that would show registers here, and only the
+// newest one (by its release; NEW_IDS order breaks a tie) is drawn. The others wait their turn.
+const mounted = new Map<NewId, number>();
+const rank = (id: NewId) => [NEW_SINCE[id], NEW_IDS.indexOf(id)] as const;
+
+/** A sticker that would show mounted (true) or went (false). */
+export function holdNewSlot(id: NewId, on: boolean): void {
+  const n = (mounted.get(id) ?? 0) + (on ? 1 : -1);
+  if (n > 0) mounted.set(id, n);
+  else mounted.delete(id);
+  listeners.forEach((l) => l());
+}
+
+/** The one sticker allowed on screen now, or null. */
+export function newSlotOwner(): NewId | null {
+  let best: NewId | null = null;
+  for (const id of mounted.keys()) {
+    if (best === null) best = id;
+    else {
+      const [va, ia] = rank(id);
+      const [vb, ib] = rank(best);
+      const c = compareVersions(va, vb);
+      if (c > 0 || (c === 0 && ia < ib)) best = id;
+    }
+  }
+  return best;
 }
