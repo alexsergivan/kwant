@@ -85,14 +85,27 @@ pub const RUN_ALONE: &str = "kwant checks the commit a push sends before the com
      `git push` in the same command (a commit, an amend, a pull or a merge would change what is sent). Run them first, \
      then run `git push` as its own command (`cd <repo> && git push` is fine).";
 
+/// The `git push`es in `command`, in order, judged by its text alone ([`pushes_in`] with no
+/// folder): an absolute `cd` or any `git -C` is refused.
+pub fn pushes(command: &str) -> Parsed {
+    pushes_in(command, None)
+}
+
 /// The `git push`es in `command`, in order. Finds `git` anywhere in a segment, so `env X=1 git
 /// push`, `sudo git push`, `nice git push` and `bash -c 'git push'` all count; `cd <dir>` before it
-/// moves where it runs (inside the bot's folder only). A push kwant can't pin down (`git -C`,
-/// `--git-dir`, `--all`, `cd ..`, a matching `:` refspec, `--repo`) is refused rather than let
-/// through, and so is a push after anything but `cd`/`pushd` or another push in the same command:
-/// the gate reads the commit before the command runs, so `git commit -am x && git push` would
-/// send a commit nobody checked.
-pub fn pushes(command: &str) -> Parsed {
+/// moves where it runs (inside the bot's folder only). A push kwant can't pin down (`--git-dir`,
+/// `--all`, `cd ..`, a matching `:` refspec, `--repo`) is refused rather than let through, and so
+/// is a push after anything but `cd`/`pushd`, a harmless wait or print ([`harmless`]) or another
+/// push in the same command: the gate reads the commit before the command runs, so `git commit
+/// -am x && git push` would send a commit nobody checked.
+///
+/// prepush-friction (Dec 16): with `folder` (the bot's folder for the turn, set by the host), an
+/// absolute `cd <path>` or `git -C <path>` counts as the matching relative path when `<path>`,
+/// symlinks followed, is the folder or inside it; and a push whose folder, symlinks followed,
+/// lands outside it is refused. Without `folder` both are refused, as before.
+pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
+    let root = folder.and_then(|f| f.canonicalize().ok());
+    let root = root.as_deref();
     let mut out = Vec::new();
     let mut dir = PathBuf::new();
     // Something ran before the next push that could move what it sends
@@ -106,7 +119,7 @@ pub fn pushes(command: &str) -> Parsed {
         if words.first().map(String::as_str) == Some("cd") || words.first().map(String::as_str) == Some("pushd") {
             match words.get(1).map(String::as_str) {
                 None | Some("~") => dir = PathBuf::new(),
-                Some(d) => match inside(&dir, d) {
+                Some(d) => match moved(root, &dir, d) {
                     Some(next) => dir = next,
                     None => dir = PathBuf::from(".."), // anything later is refused
                 },
@@ -114,14 +127,23 @@ pub fn pushes(command: &str) -> Parsed {
             continue;
         }
         let Some(at) = words.iter().position(|w| w.rsplit('/').next() == Some("git")) else {
-            ran_before |= !words.is_empty();
+            // `sleep 90; git push` waits, `echo pushing; git push` prints: neither moves what is
+            // sent. Piped into the push it would be the push's input, so that still counts
+            ran_before |= !words.is_empty() && !(harmless(&words, segment) && !piped_on(command, segment));
             continue;
         };
         let a: Vec<&str> = words[at + 1..].iter().map(String::as_str).collect();
         let mut i = 0;
         let mut refused = None;
+        // Where this git runs: `-C <path>` moves it like a `cd` (inside the bot's folder only)
+        let mut here = dir.clone();
         while i < a.len() && a[i].starts_with('-') {
-            if matches!(a[i], "-C" | "--git-dir" | "--work-tree") || a[i].starts_with("--git-dir=") || a[i].starts_with("--work-tree=") {
+            if a[i] == "-C" {
+                match a.get(i + 1).filter(|_| root.is_some()).and_then(|d| moved(root, &here, d)) {
+                    Some(next) => here = next,
+                    None => refused = Some(format!("kwant checks a push before it goes, and can't follow `{}` out of the bot's own folder: run `git push` from inside the repo folder.", a[i])),
+                }
+            } else if matches!(a[i], "--git-dir" | "--work-tree") || a[i].starts_with("--git-dir=") || a[i].starts_with("--work-tree=") {
                 refused = Some(format!("kwant checks a push before it goes, and can't follow `{}`: run `git push` from inside the repo folder.", a[i]));
             }
             i += if matches!(a[i], "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path") { 2 } else { 1 };
@@ -134,12 +156,12 @@ pub fn pushes(command: &str) -> Parsed {
         if let Some(r) = refused {
             return Parsed::Refused(r);
         }
-        if dir.components().any(|c| c == Component::ParentDir) {
+        if here.components().any(|c| c == Component::ParentDir) || !stays_inside(root, &here) {
             return Parsed::Refused("kwant checks a push before it goes, and only inside the bot's own folder: `cd` into the repo there, then push.".into());
         }
         match push_args(&a[i + 1..]) {
             Ok(list) if !list.is_empty() && ran_before => return Parsed::Refused(RUN_ALONE.into()),
-            Ok(list) => out.extend(list.into_iter().map(|(src, dst)| Push { dir: dir.clone(), src, dst })),
+            Ok(list) => out.extend(list.into_iter().map(|(src, dst)| Push { dir: here.clone(), src, dst })),
             Err(why) => return Parsed::Refused(why),
         }
     }
@@ -147,6 +169,53 @@ pub fn pushes(command: &str) -> Parsed {
         Parsed::NoPush
     } else {
         Parsed::Pushes(out)
+    }
+}
+
+/// prepush-friction b: a segment that can't change what a later push sends: `sleep <n>`, `true`,
+/// `:` or `echo ...`, with no redirect and nothing expanded (`$`, a glob).
+fn harmless(words: &[String], segment: &str) -> bool {
+    if segment.contains(['>', '<', '$', '*', '?', '[', '{', '=']) {
+        return false;
+    }
+    match words.first().map(String::as_str) {
+        Some("sleep") => words.len() == 2 && {
+            let n = words[1].trim_end_matches(['s', 'm']);
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '.')
+        },
+        Some("true" | ":") => words.len() == 1,
+        Some("echo") => true,
+        _ => false,
+    }
+}
+
+/// Whether `segment` (a slice of `command`) is piped into what follows it (`echo y | git push`).
+fn piped_on(command: &str, segment: &str) -> bool {
+    let end = segment.as_ptr() as usize - command.as_ptr() as usize + segment.len();
+    let rest = &command[end.min(command.len())..];
+    rest.starts_with('|') && !rest.starts_with("||")
+}
+
+/// `dir` after `cd d` (or `git -C d`), relative to the bot's folder: `d` relative, kept inside by
+/// its text ([`inside`]); `d` absolute, only with the folder (`root`, canonical) and only when it
+/// is the folder or inside it once symlinks are followed. `None` for anything else.
+fn moved(root: Option<&Path>, dir: &Path, d: &str) -> Option<PathBuf> {
+    if !Path::new(d).is_absolute() {
+        return inside(dir, d);
+    }
+    let root = root?;
+    let real = Path::new(d).canonicalize().ok()?;
+    real.strip_prefix(root).ok().map(Path::to_path_buf)
+}
+
+/// Whether `dir` (relative to the bot's folder) is still inside it once symlinks are followed.
+/// True without a folder (the text rules alone), and for a path that doesn't exist (git can't run
+/// there, so the push fails on its own).
+fn stays_inside(root: Option<&Path>, dir: &Path) -> bool {
+    let Some(root) = root else { return true };
+    match root.join(dir).canonicalize() {
+        Ok(real) => real.starts_with(root),
+        Err(_) => true,
     }
 }
 
@@ -574,6 +643,17 @@ fn pushed_again_text(row: &PrepushRow) -> String {
     }
 }
 
+/// prepush-friction d: what the bot is told when it pushes a commit the override's one push sent
+/// already (the remote has it): nothing more to send, and nothing to ask anyone.
+fn already_pushed_text(row: &PrepushRow) -> String {
+    let short = row.head_sha.get(..9).unwrap_or(&row.head_sha);
+    format!(
+        "{short} is already on {} (the person let pre-push card {} go, and that push went), so there's nothing more to push. \
+         Don't push this commit again; a new commit gets a new check.",
+        row.branch, row.id
+    )
+}
+
 /// What the bot is told when only a check kwant couldn't run holds its push (review-runs-elsewhere
 /// A4): nothing in its branch is wrong, nothing to commit, the person chooses. No card id, no
 /// override, nothing to fix in kwant (errors-said-once: the card already tells the person).
@@ -713,11 +793,30 @@ fn note_for(row: &PrepushRow) -> Option<PassNote> {
 /// gets back instead of running it. `folder` is the bot's folder for the turn (set by the host,
 /// never named by the bot). Call [`use_up`] once the command is allowed to run.
 pub async fn check_command(state: &AppState, kwant_id: &str, command: &str, folder: &Path) -> Result<Pass, String> {
+    check_command_held(state, kwant_id, command, folder).await.map_err(|h| h.text)
+}
+
+/// Why a push may not go yet: the text the bot gets, and the card when it is still `checking`
+/// (prepush-friction c: [`settled`] waits for that card instead of answering at once).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    pub text: String,
+    pub checking: Option<String>,
+}
+
+impl From<String> for Held {
+    fn from(text: String) -> Self {
+        Held { text, checking: None }
+    }
+}
+
+/// [`check_command`], saying which card is still checking.
+pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str, folder: &Path) -> Result<Pass, Held> {
     let lower = command.to_ascii_lowercase();
     if !(lower.contains("git") && lower.contains("push")) {
         return Ok(Pass::default());
     }
-    let parsed = pushes(command);
+    let parsed = pushes_in(command, Some(folder));
     if parsed == Parsed::NoPush {
         return Ok(Pass::default());
     }
@@ -735,7 +834,7 @@ pub async fn check_command(state: &AppState, kwant_id: &str, command: &str, fold
     }
     let list = match parsed {
         Parsed::NoPush => return Ok(Pass::default()),
-        Parsed::Refused(why) => return Err(why),
+        Parsed::Refused(why) => return Err(why.into()),
         Parsed::Pushes(list) => list,
     };
     let one = list.len() == 1;
@@ -749,7 +848,7 @@ pub async fn check_command(state: &AppState, kwant_id: &str, command: &str, fold
             pass.note = checked.note.clone();
         }
         if one {
-            if let Some((cds, remote)) = pin_parts(command, &checked.head_sha, &checked.branch, local_src) {
+            if let Some((cds, remote)) = pin_parts(command, &checked.head_sha, &checked.branch, local_src, Some(folder)) {
                 pass.pinned = Some(pinned_text(&cds, &remote, &checked.head_sha, &checked.branch));
                 let dir = cds.iter().fold(folder.to_path_buf(), |d, c| d.join(c));
                 pass.push = Some(PinnedPush { dir, remote, sha: checked.head_sha.clone(), branch: checked.branch.clone() });
@@ -777,6 +876,69 @@ pub async fn use_up(state: &AppState, pass: &Pass) -> Option<String> {
     None
 }
 
+/// prepush-friction c: the longest a push call waits for its card's checks (the fresh-eyes review
+/// takes 80-180 s) before it answers with "still checking".
+pub const HOLD_LIMIT: Duration = Duration::from_secs(4 * 60);
+/// How often a held call looks at its card when no event says it changed.
+const HOLD_TICK: Duration = Duration::from_secs(2);
+/// What a held push call gets when its turn ends while it waits for the card.
+pub const TURN_ENDED_TEXT: &str = "The turn ended before kwant finished checking this push. Nothing was pushed.";
+
+/// prepush-friction c (Dec 16 live watch: ~30 of 52 "Blocked before push" steps were bots polling
+/// a card still `checking`): runs `check` (a [`check_command_held`] or [`check_mcp_held`]) and,
+/// while its card is still `checking`, waits for the card to settle, up to [`HOLD_LIMIT`], then
+/// checks again, so the call gets the real answer (clear: it goes; blocked: the blocked text)
+/// instead of "run the same push again in a minute or two". Past the limit, that text as before.
+pub async fn settled<F, Fut>(state: &AppState, mut check: F) -> Result<Pass, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Pass, Held>>,
+{
+    let deadline = tokio::time::Instant::now() + HOLD_LIMIT;
+    // Subscribed before the first check, so the card's change can't slip between the two
+    let mut events = state.event_sender.subscribe();
+    loop {
+        let held = match check().await {
+            Ok(pass) => return Ok(pass),
+            Err(held) => held,
+        };
+        let Some(id) = held.checking.clone() else { return Err(held.text) };
+        if !wait_for_card(state, &mut events, &id, deadline).await {
+            return Err(held.text);
+        }
+    }
+}
+
+/// Waits until card `id` is no longer `checking` (true), or `deadline` passes (false).
+async fn wait_for_card(state: &AppState, events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, id: &str, deadline: tokio::time::Instant) -> bool {
+    loop {
+        match state.db.prepush_card(id).await {
+            Ok(Some(r)) if r.status == CHECKING => {}
+            // Settled, or gone (a stuck card dropped): check again
+            Ok(_) => return true,
+            Err(_) => return false,
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let wake = deadline.min(now + HOLD_TICK);
+        // This card's event, a lag or the tick: look at the card again
+        loop {
+            use tokio::sync::broadcast::error::RecvError;
+            match tokio::time::timeout_at(wake, events.recv()).await {
+                Ok(Ok(RuntimeEvent::DevPrepush { id: got, .. })) if got == id => break,
+                Ok(Ok(_)) => {}
+                Ok(Err(RecvError::Lagged(_))) | Err(_) => break,
+                Ok(Err(RecvError::Closed)) => {
+                    tokio::time::sleep_until(wake).await;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// [`check_command`] then [`use_up`] in one step, for a command that runs as soon as it may:
 /// `None` lets it run, else the text the bot gets back.
 pub async fn gate(state: &AppState, kwant_id: &str, command: &str, folder: &Path) -> Option<String> {
@@ -797,7 +959,7 @@ pub async fn gate(state: &AppState, kwant_id: &str, command: &str, folder: &Path
 /// (bare or as `refs/heads/<branch>`). A tag or anything else runs as written, still gated by
 /// its card, so a pin never turns it into a new branch.
 pub fn pin(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<String> {
-    pin_parts(command, sha, branch, local_src).map(|(cds, remote)| pinned_text(&cds, &remote, sha, branch))
+    pin_parts(command, sha, branch, local_src, None).map(|(cds, remote)| pinned_text(&cds, &remote, sha, branch))
 }
 
 /// The command [`pin`] writes from its parts.
@@ -808,7 +970,15 @@ fn pinned_text(cds: &[String], remote: &str, sha: &str, branch: &str) -> String 
 }
 
 /// [`pin`]'s checks: the folders the command `cd`s into, in order, and the remote's name.
-fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<(Vec<String>, String)> {
+///
+/// prepush-friction: with the bot's `folder`, an absolute `cd <path>` or a `git -C <path>` inside
+/// it ([`moved`]) is kept as a `cd`, and a `sleep <n>`, `true` or `:` before the push is dropped
+/// (it changes nothing that is sent), so those pushes are pinned, and sent with the bot's GitHub
+/// connection, like the plain shape.
+fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool, folder: Option<&Path>) -> Option<(Vec<String>, String)> {
+    let root = folder.and_then(|f| f.canonicalize().ok());
+    let root = root.as_deref();
+    let abs_ok = |d: &str| d.starts_with('/') && root.is_some() && moved(root, Path::new(""), d).is_some();
     let plain = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+'));
     if !super::git::is_sha(sha) || !super::routes::valid_branch(branch) || command.contains('\n') {
         return None;
@@ -819,17 +989,29 @@ fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool) -> Option<
     if branch.starts_with("refs/") {
         return None;
     }
-    let segments: Vec<&str> = command.split("&&").map(str::trim).collect();
+    // With the folder, `;` joins steps too (`sleep 90; git push`); the pinned command uses `&&`
+    let semi: &[char] = if root.is_some() { &[';'] } else { &[] };
+    let segments: Vec<&str> = command.split("&&").flat_map(|s| s.split(semi)).map(str::trim).collect();
     let (last, cds) = segments.split_last()?;
+    let cd_ok = |d: &str| plain(d) && !d.contains(':') && (!d.starts_with('/') || abs_ok(d)) && !d.split('/').any(|p| p == "..");
     let mut kept = Vec::new();
     for seg in cds {
         let w: Vec<&str> = seg.split_whitespace().collect();
-        if w.len() != 2 || w[0] != "cd" || !plain(w[1]) || w[1].contains(':') || w[1].starts_with('/') || w[1].split('/').any(|p| p == "..") {
+        let waits = matches!(w.as_slice(), ["sleep", n] if n.chars().all(|c| c.is_ascii_digit())) || matches!(w.as_slice(), ["true" | ":"]);
+        if waits && root.is_some() {
+            continue;
+        }
+        if w.len() != 2 || w[0] != "cd" || !cd_ok(w[1]) {
             return None;
         }
         kept.push(w[1].to_string());
     }
-    let w: Vec<&str> = last.split_whitespace().collect();
+    let mut w: Vec<&str> = last.split_whitespace().collect();
+    // `git -C <dir> push ...` is `cd <dir> && git push ...`
+    if root.is_some() && w.len() >= 4 && w[0] == "git" && w[1] == "-C" && cd_ok(w[2]) {
+        kept.push(w[2].to_string());
+        w.drain(1..3);
+    }
     if w.len() < 3 || w.len() > 4 || w[0] != "git" || w[1] != "push" || w[2].starts_with('-') || !plain(w[2]) || w[2].contains(':') {
         return None;
     }
@@ -870,7 +1052,7 @@ struct Checked {
 }
 
 /// The card a push goes on, and whether its source is `HEAD` or a local branch (see [`pin`]).
-async fn gate_one(state: &AppState, kwant_id: &str, space_id: &str, base: &str, folder: &Path, push: &Push) -> Result<(Checked, bool), String> {
+async fn gate_one(state: &AppState, kwant_id: &str, space_id: &str, base: &str, folder: &Path, push: &Push) -> Result<(Checked, bool), Held> {
     let dir = folder.join(&push.dir);
     let repo = Repo::local(&dir, &state.config.data_dir)
         .await
@@ -880,13 +1062,16 @@ async fn gate_one(state: &AppState, kwant_id: &str, space_id: &str, base: &str, 
         None => super::floor::head_branch(folder, &dir).ok_or_else(|| "kwant checks a push before it goes, and can't tell which branch is checked out: push the branch by name.".to_string())?,
     };
     if !super::routes::valid_branch(&branch) {
-        return Err(format!("kwant checks a push before it goes, and won't pass on the branch name {}.", scan::as_data_up_to(&branch, 80)));
+        return Err(format!("kwant checks a push before it goes, and won't pass on the branch name {}.", scan::as_data_up_to(&branch, 80)).into());
     }
     let sha = resolve(&repo, &push.src).await.map_err(|e| format!("kwant checks a push before it goes, and couldn't find {} ({e}).", scan::as_data_up_to(&push.src, 80)))?;
     let local_src = local_branch(&repo, &push.src).await;
+    // prepush-friction d: the commit is on the remote already (kwant pushed it on the person's
+    // "push anyway", or the bot's own push went): see [`gate_card`]
+    let on_remote = repo.resolve(&format!("refs/remotes/origin/{branch}")).await.is_ok_and(|s| s == sha);
     drop(repo);
     let key = dir.canonicalize().unwrap_or(dir.clone()).to_string_lossy().into_owned();
-    let checked = gate_card(state, kwant_id, space_id, base, &key, &branch, &sha, || Source::Git(dir.clone())).await?;
+    let checked = gate_card(state, kwant_id, space_id, base, &key, &branch, &sha, on_remote, || Source::Git(dir.clone())).await?;
     Ok((checked, local_src))
 }
 
@@ -917,8 +1102,9 @@ async fn gate_card(
     key: &str,
     branch: &str,
     sha: &str,
+    on_remote: bool,
     src: impl FnOnce() -> Source,
-) -> Result<Checked, String> {
+) -> Result<Checked, Held> {
     let (key, branch, sha) = (key.to_string(), branch.to_string(), sha.to_string());
     let mut row = state.db.prepush_card_of(space_id, &key, &branch, &sha).await.map_err(|e| format!("kwant couldn't read its pre-push card: {e}"))?;
     let mut fresh_start = false;
@@ -935,16 +1121,21 @@ async fn gate_card(
             if let Some(again) = state.db.revive_superseded_prepush_card(&r.id).await.ok().flatten() {
                 notify(state, &again);
                 supersede_beside(state, &again).await;
-                return Err(deny_text(&again));
+                return Err(deny_text(&again).into());
             }
-            return Err(deny_text(r));
+            return Err(deny_text(r).into());
+        } else if r.status == PUSHED && on_remote {
+            // prepush-friction d: the override's one push went (kwant may have sent it itself, on
+            // the person's press) and the remote has this commit: nothing more to send, so the
+            // card stays as it is rather than asking the person again
+            return Err(already_pushed_text(r).into());
         } else if r.status == PUSHED {
             // The override let one push go: this one waits for the person again
             let again = state.db.reblock_pushed_prepush_card(&r.id).await.ok().flatten();
             if let Some(again) = &again {
                 notify(state, again);
             }
-            return Err(pushed_again_text(again.as_ref().unwrap_or(r)));
+            return Err(pushed_again_text(again.as_ref().unwrap_or(r)).into());
         }
     }
     let row = match row {
@@ -980,7 +1171,7 @@ async fn gate_card(
             let note = note_for(&row);
             Ok(Checked { id: row.id, status: row.status, branch, head_sha: sha, grant, note })
         }
-        _ => Err(deny_text(&row)),
+        _ => Err(Held { text: deny_text(&row), checking: (row.status == CHECKING).then(|| row.id.clone()) }),
     }
 }
 
@@ -1492,6 +1683,11 @@ pub fn write_id(tool: &str, args: &Value) -> String {
 /// or the production floor asks instead; else its card must be `clear` or `overridden`. Call
 /// [`use_up`] once the call is allowed. The card's folder is `mcp:<server>/<owner>/<repo>`.
 pub async fn check_mcp(state: &AppState, kwant_id: &str, server: &str, tool: &str, args: &Value) -> Result<Pass, String> {
+    Box::pin(check_mcp_held(state, kwant_id, server, tool, args)).await.map_err(|h| h.text)
+}
+
+/// [`check_mcp`], saying which card is still checking.
+pub async fn check_mcp_held(state: &AppState, kwant_id: &str, server: &str, tool: &str, args: &Value) -> Result<Pass, Held> {
     if server == crate::mcp::SELF_SERVER_NAME {
         return Ok(Pass::default());
     }
@@ -1519,21 +1715,21 @@ pub async fn check_mcp(state: &AppState, kwant_id: &str, server: &str, tool: &st
         return Ok(Pass::default());
     }
     if writes.len() > 1 {
-        return Err(format!("{RUN_ALONE_MCP} This call makes {} GitHub writes: make each one its own call.", writes.len()));
+        return Err(format!("{RUN_ALONE_MCP} This call makes {} GitHub writes: make each one its own call.", writes.len()).into());
     }
     let write = writes.into_iter().next().unwrap_or_else(|| unreachable!());
     let Some(branch) = write.branch.clone() else {
-        return Err(format!("{RUN_ALONE_MCP} This call names no branch, so GitHub would write to the repo's default branch: name your own branch."));
+        return Err(format!("{RUN_ALONE_MCP} This call names no branch, so GitHub would write to the repo's default branch: name your own branch.").into());
     };
     if !super::routes::valid_branch(&branch) {
-        return Err(format!("kwant checks a GitHub write before it goes, and won't pass on the branch name {}.", scan::as_data_up_to(&branch, 80)));
+        return Err(format!("kwant checks a GitHub write before it goes, and won't pass on the branch name {}.", scan::as_data_up_to(&branch, 80)).into());
     }
     if write.files.is_empty() || write.files.len() > MCP_FILES || write.files.iter().any(|(p, _)| p.trim().is_empty()) {
-        return Err(format!("{RUN_ALONE_MCP} kwant reads up to {MCP_FILES} files a write sends, each with a path."));
+        return Err(format!("{RUN_ALONE_MCP} kwant reads up to {MCP_FILES} files a write sends, each with a path.").into());
     }
     let key = format!("mcp:{server}/{}/{}", write.owner, write.repo);
     let sha = write_id(tool, args);
-    let checked = gate_card(state, kwant_id, &space_id, &ctx.branch, &key, &branch, &sha, || Source::Mcp(write.clone())).await?;
+    let checked = gate_card(state, kwant_id, &space_id, &ctx.branch, &key, &branch, &sha, false, || Source::Mcp(write.clone())).await?;
     let mut pass = Pass::default();
     if checked.status == OVERRIDDEN {
         pass.overrides.push(checked.id);
@@ -1963,7 +2159,9 @@ const MAX_REASON_CHARS: usize = 2000;
 
 /// `POST /api/dev/prepush/:id/override` with `{"reason": "…"}`: the person lets a `blocked` or
 /// `failed` push of this one commit go, saying why (at least 10 characters, else 400). 409 for a
-/// card that is checking, clear, retried or already overridden. The bot pushes again itself.
+/// card that is checking, clear, retried, overridden or pushed. For a git card kwant then pushes
+/// the card's exact commit itself with the bot's GitHub connection ([`push_overridden`]); when it
+/// can't (no connection, an MCP card), the bot pushes again itself, as before.
 pub async fn override_card(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: axum::http::HeaderMap,
@@ -1984,15 +2182,61 @@ pub async fn override_card(
     match state.db.override_prepush_card(&row.id, "person", &reason).await {
         Ok(Some(r)) => {
             // 0.9.7: the one push the override lets go doesn't ask the person again
-            if let Err(e) = state.db.add_prepush_grant(&r, GRANT_OVERRIDE).await {
-                tracing::warn!(card = %r.id, "dev: could not save the override's grant: {e}");
-            }
+            let grant = match state.db.add_prepush_grant(&r, GRANT_OVERRIDE).await {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    tracing::warn!(card = %r.id, "dev: could not save the override's grant: {e}");
+                    None
+                }
+            };
             notify(&state, &r);
+            // prepush-friction d (Dec 16: two "push anyway" presses pushed nothing, since the
+            // grant waited for the bot to retry the exact same call): kwant sends it now
+            let r = match grant {
+                Some(g) => push_overridden(&state, r, &g).await,
+                None => r,
+            };
             axum::Json(card_json_of(&state, &r).await).into_response()
         }
         Ok(None) => route_error(axum::http::StatusCode::CONFLICT, "conflict", "only a blocked or failed card can be overridden"),
         Err(e) => super::routes::internal(e),
     }
+}
+
+/// prepush-friction d: the person's "push anyway" on git card `row` (just `overridden`, with its
+/// grant `grant`): kwant pushes the card's exact commit to its branch with the bot's GitHub
+/// connection ([`super::connected_push::send`]) and uses the override and the grant up. The card
+/// as it is afterwards: `pushed` when it went (the app's message to the bot then says so, and a
+/// push of it again gets [`already_pushed_text`]); `overridden` when kwant couldn't send it (no
+/// connection, a remote that isn't GitHub, an MCP card) or the send failed, so the bot's own
+/// push still goes on the override as before, and hears why if kwant's send fails again.
+pub async fn push_overridden(state: &AppState, row: PrepushRow, grant: &PrepushGrantRow) -> PrepushRow {
+    if row.folder.starts_with("mcp:") || row.status != OVERRIDDEN {
+        return row;
+    }
+    let push = PinnedPush { dir: PathBuf::from(&row.folder), remote: "origin".into(), sha: row.head_sha.clone(), branch: row.branch.clone() };
+    // Claimed first, so the bot's own push of it can't go at the same time (and a second press
+    // finds the card `pushed`, and pushes nothing)
+    if !state.db.use_prepush_override(&row.id).await.unwrap_or(false) {
+        return state.db.prepush_card(&row.id).await.ok().flatten().unwrap_or(row);
+    }
+    let sent = super::connected_push::send(state, &row.kwant_id, &push).await;
+    let went = sent.as_ref().is_some_and(|s| s.ok);
+    if went {
+        if let Err(e) = state.db.use_prepush_grant(&grant.id, &row.id).await {
+            tracing::warn!(card = %row.id, "dev: could not mark the override's grant used: {e}");
+        }
+    } else if let Err(e) = state.db.unuse_prepush_override(&row.id).await {
+        tracing::warn!(card = %row.id, "dev: could not give the override back after kwant's push didn't go: {e}");
+    }
+    let now = state.db.prepush_card(&row.id).await.ok().flatten().unwrap_or(row);
+    notify(state, &now);
+    match &sent {
+        Some(s) if s.ok => tracing::info!(card = %now.id, kwant = %now.kwant_id, "dev: kwant pushed an overridden card's commit itself"),
+        Some(s) => tracing::warn!(card = %now.id, kwant = %now.kwant_id, "dev: kwant's push of an overridden card didn't go: {}", s.text.trim_end()),
+        None => {}
+    }
+    now
 }
 
 /// `POST /api/dev/prepush/:id/retry`: the person asks for the checks of a `blocked` or `failed`
@@ -3011,5 +3255,112 @@ mod tests {
         assert_eq!(f[1].severity, "low");
         assert!(parse_semgrep("not json", "").is_none());
         assert!(parse_semgrep("{}", "").is_none());
+    }
+}
+
+/// prepush-friction (Dec 16 live watch): the cases that ended "Blocked before push; nothing ran"
+/// although nothing was wrong with the push.
+#[cfg(all(test, unix))]
+mod friction_tests {
+    use super::*;
+
+    /// `<tmp>/song-studio` (the bot's folder) with `web` inside, `<tmp>/other` beside it, and
+    /// `song-studio/out`, a symlink to `other`.
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let folder = base.join("song-studio");
+        std::fs::create_dir_all(folder.join("web")).unwrap();
+        std::fs::create_dir_all(base.join("other")).unwrap();
+        std::os::unix::fs::symlink(base.join("other"), folder.join("out")).unwrap();
+        (tmp, folder, base)
+    }
+
+    fn push_in(dir: &str) -> Parsed {
+        Parsed::Pushes(vec![Push { dir: PathBuf::from(dir), src: "feat/x".into(), dst: Some("feat/x".into()) }])
+    }
+
+    const OUTSIDE: &str = "kwant checks a push before it goes, and only inside the bot's own folder: `cd` into the repo there, then push.";
+
+    #[test]
+    fn an_absolute_cd_or_git_c_inside_the_bots_folder_is_a_push_there() {
+        let (_tmp, folder, _) = folders();
+        let f = folder.display();
+        assert_eq!(pushes_in(&format!("cd {f}/web && git push origin feat/x"), Some(&folder)), push_in("web"));
+        assert_eq!(pushes_in(&format!("cd {f} && git push origin feat/x"), Some(&folder)), push_in(""));
+        assert_eq!(pushes_in(&format!("git -C {f} push origin feat/x"), Some(&folder)), push_in(""));
+        assert_eq!(pushes_in(&format!("git -C {f}/web push origin feat/x"), Some(&folder)), push_in("web"));
+        assert_eq!(pushes_in("git -C web push origin feat/x", Some(&folder)), push_in("web"));
+        assert_eq!(pushes_in(&format!("cd {f}/web/ && cd .. && cd web && git push origin feat/x"), Some(&folder)), push_in("web"));
+    }
+
+    #[test]
+    fn a_cd_or_git_c_out_of_the_bots_folder_is_still_refused() {
+        let (_tmp, folder, base) = folders();
+        let b = base.display();
+        for cmd in [
+            format!("cd {b}/other && git push origin feat/x"),
+            "cd /etc && git push origin feat/x".to_string(),
+            format!("cd {b} && git push origin feat/x"),
+            format!("cd {b}/song-studio/out && git push origin feat/x"),
+            "cd out && git push origin feat/x".to_string(),
+            format!("cd {b}/song-studio/web/../.. && git push origin feat/x"),
+        ] {
+            assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
+        }
+        for cmd in [format!("git -C {b}/other push origin feat/x"), "git -C /etc push origin feat/x".to_string(), "git -C ../other push origin feat/x".to_string()] {
+            assert!(matches!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(why) if why.contains("can't follow `-C`")), "{cmd}");
+        }
+        // A symlink out of the folder, reached with -C
+        assert_eq!(pushes_in("git -C out push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
+        // Without the folder, an absolute path is refused as before
+        let f = folder.display();
+        assert_eq!(pushes(&format!("cd {f}/web && git push origin feat/x")), Parsed::Refused(OUTSIDE.into()));
+        assert!(matches!(pushes(&format!("git -C {f} push origin feat/x")), Parsed::Refused(_)));
+    }
+
+    #[test]
+    fn a_wait_or_a_print_before_the_push_doesnt_count_as_running_something() {
+        for cmd in ["sleep 90; git push origin feat/x", "sleep 2m && git push origin feat/x", "true && git push origin feat/x", ": ; git push origin feat/x", "echo pushing now; git push origin feat/x"] {
+            assert_eq!(pushes(cmd), push_in(""), "{cmd}");
+        }
+        for cmd in [
+            "git commit -m x && git push origin feat/x",
+            "echo y | git push origin feat/x",
+            "echo x > f && git push origin feat/x",
+            "echo $(git commit -qam x) && git push origin feat/x",
+            "sleep $N; git push origin feat/x",
+            "sleep 1 2; git push origin feat/x",
+            "true x && git push origin feat/x",
+            "false; git push origin feat/x",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_pin_follows_an_absolute_cd_git_c_and_a_wait_inside_the_folder() {
+        let (_tmp, folder, base) = folders();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let web = format!("{}/web", folder.display());
+        let pin_in = |cmd: &str| pin_parts(cmd, sha, "feat/x", true, Some(&folder));
+        assert_eq!(pin_in(&format!("cd {web} && git push origin feat/x")), Some((vec![web.clone()], "origin".into())));
+        assert_eq!(pin_in(&format!("git -C {web} push origin feat/x")), Some((vec![web.clone()], "origin".into())));
+        assert_eq!(pin_in("sleep 90; git push origin feat/x"), Some((vec![], "origin".into())));
+        assert_eq!(pin_in(&format!("sleep 90; cd {web} && git push origin feat/x")), Some((vec![web.clone()], "origin".into())));
+        assert_eq!(pin_in(&format!("cd {}/other && git push origin feat/x", base.display())), None);
+        // Without the folder, as before
+        assert_eq!(pin(&format!("cd {web} && git push origin feat/x"), sha, "feat/x", true), None);
+        assert_eq!(pin("sleep 90; git push origin feat/x", sha, "feat/x", true), None);
+        // The pinned command keeps the absolute cd, and the push's dir is that folder
+        let (cds, remote) = pin_in(&format!("cd {web} && git push origin feat/x")).unwrap();
+        assert_eq!(pinned_text(&cds, &remote, sha, "feat/x"), format!("cd {web} && git push origin {sha}:refs/heads/feat/x"));
+        assert_eq!(cds.iter().fold(folder.clone(), |d, c| d.join(c)), folder.join("web"));
+    }
+
+    #[test]
+    fn a_held_text_carries_no_card_unless_one_is_checking() {
+        let h: Held = "nope".to_string().into();
+        assert_eq!(h, Held { text: "nope".into(), checking: None });
     }
 }
