@@ -408,3 +408,69 @@ test('Mira 10: on phone the composer hints row wraps (Answers, Skills, Model, St
   assert.doesNotMatch(row.className, /flex-wrap|gap-y-4/);
   d.done();
 });
+
+// ---- skills-popover-escape-focus (Radar sweep 58, new-look-pickers qa D2) ----
+// On desktop the Skills popover is a dialog like the model picker: focus moves in on open, Tab stays inside,
+// Escape closes it and gives focus back to the Skills chip. Phone is unchanged (covered by "sheet on the phone").
+
+const openSkillsFromChip = async () => {
+  routes = { '/api/skills': list };
+  const p = await mount(h(m.ChatView, chatProps({ onSetBotModel: noop })));
+  const chip = p.host.querySelector('[data-skills-chip]');
+  chip.focus();
+  await act(() => click(chip));
+  const sheet = await waitFor('[data-name="skills-sheet"] [data-skill-row="weekly-summary"]');
+  assert.ok(sheet, 'the Skills popover opened with its skills');
+  return { ...p, chip, sheet: document.querySelector('[data-name="skills-sheet"]') };
+};
+// A short name for what has focus: comparing DOM nodes with assert.equal makes a failure print the whole tree.
+const where = () => { const a = document.activeElement; return a ? `${a.tagName.toLowerCase()}${a.getAttribute('aria-label') ? ` "${a.getAttribute('aria-label')}"` : ''}` : 'nothing'; };
+const key = (k, over = {}) => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...over }));
+
+test('skills popover (desktop): Escape closes it and focus goes back to the Skills chip, not <body>', async () => {
+  const { chip, sheet, done } = await openSkillsFromChip();
+  assert.equal(sheet.getAttribute('aria-modal'), null, 'desktop keeps no aria-modal (brief: :249 unchanged)');
+  assert.ok(sheet.contains(document.activeElement), 'focus is inside the popover after open');
+  await act(() => key('Escape'));
+  await act(() => {});
+  assert.equal(document.querySelector('[data-name="skills-sheet"]'), null, 'Escape closed the popover');
+  assert.ok(document.activeElement !== document.body, 'focus is not lost to <body>');
+  assert.ok(document.activeElement === chip, `focus is back on the Skills chip, not ${where()}`);
+  assert.equal(chip.getAttribute('aria-expanded'), 'false');
+  done();
+});
+
+test('skills popover (desktop): Tab from the last control wraps inside, Shift+Tab from the first wraps back', async () => {
+  // jsdom has no layout (offsetParent is always null): stub it so focusTargets sees the controls, as in dialogFocusHolds.
+  const proto = window.HTMLElement.prototype;
+  const real = Object.getOwnPropertyDescriptor(proto, 'offsetParent');
+  Object.defineProperty(proto, 'offsetParent', { configurable: true, get() { return this.parentElement; } });
+  try {
+    const { sheet, done } = await openSkillsFromChip();
+    const items = [...sheet.querySelectorAll('button:not(:disabled), input:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])')];
+    assert.ok(items.length > 2);
+    const first = items[0];
+    const last = items[items.length - 1];
+    last.focus();
+    key('Tab');
+    assert.ok(sheet.contains(document.activeElement), 'Tab from the last control stays in the popover');
+    assert.ok(document.activeElement === first, `Tab from the last control goes to the first, not ${where()}`);
+    key('Tab', { shiftKey: true });
+    assert.ok(document.activeElement === last, `Shift+Tab from the first control goes to the last, not ${where()}`);
+    done();
+  } finally {
+    Object.defineProperty(proto, 'offsetParent', real);
+  }
+});
+
+test('skills popover (desktop): closed while focus is elsewhere (the message box), focus is not pulled back to the chip', async () => {
+  const { host, chip, done } = await openSkillsFromChip();
+  const box = host.querySelector('textarea');
+  box.focus();
+  assert.ok(document.activeElement === box);
+  await act(() => click(chip));
+  await act(() => {});
+  assert.equal(document.querySelector('[data-name="skills-sheet"]'), null, 'the chip toggled the popover shut');
+  assert.ok(document.activeElement === box, `focus stays where the person put it, not ${where()}`);
+  done();
+});
