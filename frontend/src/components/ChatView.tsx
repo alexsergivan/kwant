@@ -316,7 +316,7 @@ export interface ChatViewProps {
   helpButton?: React.ReactNode;
   /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
   monitor?: React.ReactNode;
-  /** kg5: the line under Pip's welcome while the nook or perch shows ("I live at the bottom of the sidebar."). */
+  /** kg5: the line under Pip's welcome: where Pip lives ("I’m the face in the rail." on a computer, the perch on the phone). */
   guideLiveLine?: string | null;
   /** kg6b: this space's guide (Pip) from GET /api/guide, for its tag, routing line and answer pieces. Null without one. */
   guideId?: string | null;
@@ -3161,7 +3161,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {guideAnswer && !underReply && <GuideAnswerPieces answer={guideAnswer} replyText={text} />}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
           {!isUser && guideLiveLine && parseMetaObject(msg.meta)?.kind === 'guide_welcome' && (
-            // kg5: where Pip lives, said live (the stored welcome never names the nook or perch).
+            // kg5: where Pip lives, said live (the stored welcome never names the rail or perch).
             <p className="mt-1 text-meta text-zinc-400" data-guide-live-line>{guideLiveLine}</p>
           )}
           {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (

@@ -174,12 +174,12 @@ export function RetryLine({ what, buttonRef, retrying, onRetry, ...data }: {
 }
 
 export interface SidebarProps {
-  /** kg5: this space's guide (Pip). It leaves the BOTS list; its DM is reached from the nook, its menu or Settings › Bots. */
+  /** kg5: this space's guide (Pip). It leaves the BOTS list; its DM is reached from the rail "?" (the perch on the phone),
+   * its menu or Settings › Bots. */
   guideId?: string | null;
-  /** The nook or perch shows: lists get 56 px more bottom padding so the last row never hides under it. */
+  /** The phone's perch shows: lists get 56 px more bottom padding so the last row never hides under it. Never on a
+   * computer, where Pip is the rail "?" and nothing sits under the list (#2282). */
   pipPad?: boolean;
-  /** Pip's nook, at the bottom of the desktop sidebar. */
-  nook?: React.ReactNode;
   space: Space;
   spaces: Space[];
   onSwitchSpace: (id: string) => void;
@@ -402,7 +402,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   drawerId,
   guideId = null,
   pipPad = false,
-  nook,
   kwants,
   channels,
   teams = [],
@@ -1382,7 +1381,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       ) : (
       /* #1801: fades at the bottom while more is below (Channels under the fold) */
-      <div ref={listRef} className={`kw-fade-bottom flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`} data-sidebar-list>
+      <div ref={listRef} className={`kw-fade-bottom flex-1 overflow-y-auto p-2 space-y-4 ${pipPad ? 'pb-[64px]' : ''}`} data-sidebar-list>
         {/* new-look-phone-tabs: Chats opens with who waits for you, by name; the number is on the Needs you tab only */}
         {chatsTab && phoneTop && waitingNames.length > 0 && (
           <button type="button" onClick={onOpenInbox} data-who-waits className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-warn-soft text-ui font-medium text-zinc-100 text-left kw-focus">
@@ -1686,10 +1685,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later.
-          #1801: in its own slot above Pip, out of the scroll area, so it is never cut off or scrolled under the nook. */}
+          #1801: in its own slot, out of the scroll area, so it is never cut off. */}
       {section === 'all' && onOpenPhoneApp && <PhoneAppTip slot="mx-2 mt-2 shrink-0" className={navRow(false)} onOpen={onOpenPhoneApp} />}
-
-      {nook}
 
       {/* Footer, one group under one line: Plugins & MCPs (plugins-page), then what this space's bots run on, from the
           real checks. The phone has the first in More, and the second on Chats only while nothing can run, so setup is

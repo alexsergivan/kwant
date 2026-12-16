@@ -1291,10 +1291,10 @@
     "id": "pip-hide",
     "kind": "howto",
     "title": "Hide Pip",
-    "summary": "Open the Pip menu and choose Hide Pip from the sidebar (on a phone, Hide Pip from here). Show Pip in the sidebar brings it back.",
+    "summary": "On a phone, open the Pip menu and choose Hide Pip from here; Show Pip here brings it back. On a computer Pip is the face in the rail and always stays there; choose Stop peeking after updates in the Pip menu to keep it quiet.",
     "path": [
       "Pip menu",
-      "Hide Pip from the sidebar"
+      "Hide Pip from here"
     ],
     "url": "https://kwant.si/changelog#pip-guide",
     "keywords": [
@@ -1308,7 +1308,7 @@
     "id": "pip",
     "kind": "howto",
     "title": "Pip, your guide to kwant",
-    "summary": "Pip lives at the bottom of the sidebar. Ask how to do anything in kwant: Pip answers from this version's manual, shows you where it is, or sets it up for you after you see the plan.",
+    "summary": "On a computer, Pip is the face in the rail; on a phone, Pip sits above the tab bar. Ask how to do anything in kwant: Pip answers from this version's manual, shows you where it is, or sets it up for you after you see the plan.",
     "path": [],
     "url": "https://kwant.si/changelog#pip-guide",
     "keywords": [

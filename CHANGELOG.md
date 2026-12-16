@@ -8,6 +8,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.17] - 2026-12-16
+
+kwant 0.12.17: smaller changes and fixes.
+
+### Added
+- On kwant Cloud, the app no longer asks you to set up AI: Settings › All spaces shows a "kwant AI" page that explains how the included AI works, each bot's Engine reads "kwant AI · Automatic", first run goes straight to Pip's first answer, and server settings (Docker host, updates, model server, API keys, moving a space) say "Managed by kwant Cloud" or are left out. Your own kwant is unchanged. (#2194)
+- While a reply runs on desktop, the bar at the bottom shows how close the bot is to its nearest limit next to the cost, like "≈ $0.42 · 80% of this month", from 50% and in the warning colour from 80%. Hover it, focus it or open the bar to see what was spent of the limit and when it starts over (#2274)
+
+### Changed
+- Dollar limits now count bots on an API key, at list price. If you set a daily or monthly dollar limit, those bots now pause when they reach it. (#2228)
+
+### Fixed
+- Undo on a bot's edit of another bot puts back only what that edit changed; instructions, memory, model or tools you changed since then stay (#2248)
+- When your bots fail to load, Settings › Bots and the Connect-app sheet say so instead of "No bots yet" (#2238)
+- In an Arabic or Hebrew list, the bullets and numbers now sit on the right, next to the text (#2242)
+- With "Show more detail" on, a reply's steps open with each tool call's input and result already showing (#2233)
+- In a team chat on a phone, the Answers chip shows just who leads ("Answers: Otto leads") instead of cutting off both names (#2234)
+- When a team lead hands work on with an @mention after you answer its question, or while it keeps going by itself, the notification says who got the task instead of "replied" (#2251)
+- A guest can no longer join a pocket as a second copy of a name, or slip out of an app's keep-apart pair, by adding an invisible character; a name made only of blank-looking characters is refused like an empty one (#2258)
+- kwant's own web fetches (outcome checks, the fetch tool, quiz source checks, the sandbox browser) now treat multicast, reserved and a few more local address ranges as not public (#2254)
+- The live steps list you opened stays open when words start and when the reply lands, and keyboard focus stays on it (#2257)
+- A queue's title, line and host name, a host's pause and close text and a guest's name now refuse every invisible character, not just the common ones; emoji like ❤️ still work (#2263)
+- On desktop, pressing Esc in the Skills popover puts keyboard focus back on the Skills chip, and Tab stays inside the popover while it is open (#2265)
+- A folder a task contract must not change now covers the files inside it even when it is written without a trailing slash (src/screen as well as src/screen/), so changes there are flagged instead of shown as met; a file like src/screenshot.rs still isn't covered (#2267)
+- Moving or exporting a space no longer copies the fingerprint of a routine's webhook secret; a moved routine still needs a new webhook, as before (#2271)
+- kwant now catches a bot that says it muted, raised, lowered, activated or toggled something in your home when no Home Assistant step did it, the same way it already catches a false lock or unlock (#2269)
+- On a phone, the Skills and Model chips under the message box are now the same height as the Answers and Steps chips beside them, and still easy to tap (#2273)
+- On the Mission board, the buttons on a card (Review, Dismiss, Try again, and Send back and Cancel in the Send back form) now leave a small gap between their keyboard focus ring and the button, so you can see which one is focused (#2276)
+
 ## [Mac 0.12.16] - 2026-12-16
 
 kwant 0.12.16: smaller changes and fixes.

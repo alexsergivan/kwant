@@ -190,6 +190,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.14.** **A light rail in the light theme**: the left rail and the Mac app's Places picker are light in the light theme; the dark theme is unchanged.
 - **New in 0.12.15.** **Bots clear held pushes by themselves**: when a pre-push check holds a bot's push, the bot fixes the findings (or answers one that doesn't apply, for another bot to judge) and pushes again, up to 5 checks; you're asked only if the bots get stuck. **Always allow for production steps**: in Dev mode a production step no longer waits for a backup (it's suggested, never required), and Always allow lets one bot take one kind of production step in one space without asking again; you take it back in the bot's settings. **Notes on or off, per bot**: a Notes switch under More options stops a bot saving and reading notes (good for one-shot helpers and small local models); nothing is deleted, and turning it back on shows them again.
 - **New in 0.12.16.** Smaller changes and fixes.
+- **New in 0.12.17.** Smaller changes and fixes.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 

@@ -101,12 +101,8 @@
 .plg-acct { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 28px; padding: 4px 10px; border-radius: 8px; text-align: left; }
 .plg-acct-icon { display: inline-flex; flex: none; justify-content: center; width: 15px; }
 
-/* Short windows: Pip's idle card is one line, so the list keeps the room the new row takes. */
+/* Short windows: the foot rows tighten, so the list keeps the room the new row takes. */
 @media (max-height: 760px) {
-  [data-pip-nook="idle"] { padding-top: 4px; padding-bottom: 6px; }
-  [data-pip-nook="idle"] [data-pip-card] { min-height: 40px; }
-  [data-pip-nook="idle"] .kw-avatar { width: 26px !important; height: 26px !important; }
-  [data-pip-nook="idle"] [data-pip-status] { display: none; }
   .plg-foot { gap: 0; padding: 5px 8px; }
   .plg-foot-row { min-height: 32px; }
   .plg-acct { min-height: 24px; padding-block: 2px; }

@@ -1,0 +1,30 @@
+{
+  "version": "0.12.17",
+  "date": "2026-12-16",
+  "highlights": [
+    {
+      "title": "Undo keeps your own changes",
+      "text": "Undo on a bot's edit of another bot now puts back only what that edit changed. Your later changes stay.",
+      "id": "undo-keeps-your-edits",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "When your bots fail to load, Settings › Bots and the Connect-app sheet now say so instead of \"No bots yet\".",
+    "In an Arabic or Hebrew list, the bullets and numbers now sit on the right, next to the text.",
+    "With \"Show more detail\" on, a saved reply's steps now open with each tool call's input and result showing.",
+    "In a team chat on a phone, the Answers chip now shows just who leads, so no name is cut off.",
+    "Dollar limits now count bots on an API key, at list price, so those bots pause when they reach your limit.",
+    "When a team lead hands work on with an @mention, the notification now says who got the task instead of \"replied\".",
+    "A guest can no longer join a pocket under a second copy of a name by adding an invisible character.",
+    "The live steps list you open while a bot works now stays open as the reply comes in, and keeps keyboard focus.",
+    "Queue titles, host names and guest names now refuse every invisible character, while emoji like ❤️ still work.",
+    "On desktop, Esc in the Skills popover now puts keyboard focus back on the Skills chip, and Tab stays inside it.",
+    "A folder a task must not change now covers the files inside it, even when written without a trailing slash.",
+    "Moving or exporting a space no longer copies a routine's webhook secret fingerprint; a moved routine still needs a new webhook.",
+    "kwant now catches a bot that says it muted, raised, lowered, activated or toggled something at home without a Home Assistant step.",
+    "On a phone, the Skills and Model chips under the message box are now the same height as the Answers and Steps chips.",
+    "Plus 2 more fixes: kwant.si's \"New in 0.12.17\" lists them all."
+  ]
+}

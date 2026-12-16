@@ -1,6 +1,6 @@
 // kg5 pip-home: Pip, the space's kwant guide, in its own home (design: autonomy/kwant-guide/design.md A.1-A.3, A.5,
 // A.10). The server makes Pip once (kg4, GET /api/guide); everything here is the app's side: which of the 5 states
-// the nook shows, the per-device choices from Pip's menu, when the peek may show, and the Show me spotlight store
+// the rail "?" and the perch show, the per-device choices from Pip's menu, when the peek may show, and the Show me spotlight store
 // that Pip's answers (Iris's kg6b) call with showMe(screen_id, control_id).
 
 import { useSyncExternalStore } from 'react';
@@ -86,7 +86,7 @@ export function pipMood(state: PipState): Mood {
 
 export interface PlanProgress { done: number; total: number }
 
-/** The nook's second line. */
+/** What Pip is doing, in words: the rail "?"'s name and tooltip carry it on a computer, the perch's on the phone. */
 export function pipLabel(state: PipState, progress?: PlanProgress | null, waiting = 1): string {
   switch (state) {
     case 'listening': return 'Listening…';
@@ -98,7 +98,7 @@ export function pipLabel(state: PipState, progress?: PlanProgress | null, waitin
   }
 }
 
-/** The nook's and perch's accessible name; the state is in the words, never colour only. */
+/** The perch's accessible name, and the state words in the rail "?"'s; the state is in the words, never colour only. */
 export function pipName(name: string, state: PipState, progress?: PlanProgress | null): string {
   const what = state === 'idle' ? '' : ` ${pipLabel(state, progress).replace(/…$/, '')}.`;
   return `${name}, your kwant guide.${what} Open`;
@@ -148,7 +148,8 @@ export const subscribePrefs = (l: () => void) => {
 };
 export const prefsRev = () => prefRev;
 
-/** Hide Pip from here: no nook and no perch on this device. Pip stays in Settings › Bots and behind every "?". */
+/** Hide Pip from here (the phone): no perch on this device. Pip stays in Settings › Bots and behind every "?". A computer
+ * ignores it: Pip is the rail "?" there, which always shows (#2282). */
 export const isPipHidden = (s: Store = defaultStore()) => read(HIDDEN_KEY, s) === '1';
 export function setPipHidden(hidden: boolean, s: Store = defaultStore()): void {
   write(HIDDEN_KEY, hidden ? '1' : null, s);
@@ -169,7 +170,7 @@ export type PeekKind = 'update' | 'empty';
 export interface PeekInputs {
   /** The newest What's new version in this app. */
   latest: string | null;
-  /** The nook or perch shows (a guide exists and isn't hidden). */
+  /** Pip's home shows (a guide exists; on the phone, also not hidden). */
   home: boolean;
   /** A chat is running in the open chat, or a sheet or dialog is open: never over those. */
   busy: boolean;
@@ -319,13 +320,13 @@ export function registerShowMeLayer(): () => void {
 export const useShowMeReady = () => useSyncExternalStore(subscribeShowMeReady, showMeReady, showMeReady);
 
 /**
- * Gives focus to the first of `first`, then Pip's menu button, the nook or perch, the "?" and the page heading that
+ * Gives focus to the first of `first`, then Pip's menu button, the perch, the rail "?", the header "?" and the page heading that
  * takes it, and returns that element (null when none does). A hidden one refuses focus, so the next is tried. For a
  * closed layer whose opener went with it (the panel Show me navigated away from, a removed menu).
  */
 export function focusGuideFallback(...first: Array<HTMLElement | null | undefined>): HTMLElement | null {
   if (typeof document === 'undefined') return null;
-  const rest = ['[data-pip-menu-button]', '[data-pip-open]', '[data-guide-help]', '#space-settings-title', '[data-composer-form] textarea', '#main-pane'].map((q) =>
+  const rest = ['[data-pip-menu-button]', '[data-pip-open]', '[data-rail-help]', '[data-guide-help]', '#space-settings-title', '[data-composer-form] textarea', '#main-pane'].map((q) =>
     document.querySelector<HTMLElement>(q),
   );
   for (const el of [...first, ...rest]) {
