@@ -72,6 +72,8 @@ import { BotActionCard, type BotActionDecision } from './components/BotActionCar
 import { PlanCard, type PlanAct, type PlanActOutcome } from './components/PlanCard';
 import { BotPlanMeta, applyBotPlan, botPlanView, botPlansApi, isUndoConflict, planOf, planResults } from './botPlans';
 import { askAbout } from './components/results/SmartResult';
+import { useHosted } from './hosted';
+import { HostedFirstAnswer } from './components/HostedBits';
 import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
 import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice, routeChoiceView } from './routeChoice';
@@ -269,6 +271,8 @@ const ChannelInstructionsModal = lazy(() =>
   import('./components/ChannelInstructionsModal').then((m) => ({ default: m.ChannelInstructionsModal })),
 );
 const SearchModal = lazy(() => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
+/** No composer starters (kwant Cloud first run: Pip's own starters are the one row). */
+const NO_SUGGESTIONS: never[] = [];
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 
 /** Where to land when a space opens: a channel or a bot's direct chat. */
@@ -5150,7 +5154,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (general) handleSelectChannel(general);
     window.setTimeout(() => document.querySelector('[data-get-started]')?.scrollIntoView({ block: 'start', behavior: 'auto' }), 60);
   };
-  const getStartedEligible = showGetStarted({
+  // H2: on kwant Cloud the AI is included, so first run has no engine, sign-in or key step (M0c 02e → 02f).
+  const { hosted } = useHosted();
+  const getStartedEligible = !hosted && showGetStarted({
     dismissed: gsDismissed,
     canRun,
     generalMessages: messages.length,
@@ -5158,7 +5164,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     started: getStartedWasStarted(space.id),
     mainSpace: space.is_default,
   });
-  const setupBanner = showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
+  const setupBanner = !hosted && showSetupBanner({ loaded, hasKwants: kwants.length > 0, canRun, dismissed: gsDismissed, isGeneral, cardShowing: getStartedEligible }) ? (
     <GetStartedBanner space={space.id} engines={engines.engines} onOpen={openGetStarted} />
   ) : null;
   // New bots, teams and their team chats after an import (Space settings or Get started).
@@ -5169,8 +5175,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       .then((c) => Array.isArray(c) && setChannels(normalizeChannels<Channel>(c)))
       .catch(() => undefined);
   };
+  const firstAnswerGuide = guide.id ? kwants.find((k) => k.id === guide.id) ?? null : null;
+  // Mira, design check #2194: 02f has one row of starters, so the composer's Suggested row waits while Pip's first answer shows.
+  const hostedFirstAnswer = hosted && loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && messages.length === 0;
   const getStartedCard =
-    loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && getStartedEligible ? (
+    hostedFirstAnswer ? (
+      <HostedFirstAnswer
+        guide={firstAnswerGuide ?? (guide.id ? { id: guide.id, name: guide.name ?? 'Pip' } : null)}
+        onStarter={(text) => askAbout(text)}
+      />
+    ) : loaded && (!openCtx || messagesLoadedFor === openCtx) && kwants.length > 0 && isGeneral && getStartedEligible ? (
       <GetStarted
         space={space.id}
         bots={kwants}
@@ -5757,7 +5771,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // new-look-layers 1a: one status bar, at the bottom of the main sheet. In a chat it is the bot's line; on a page view it
   // holds only the update chip (plan.md L4). The phone has none.
   const sheetStatusBar = (inChat: boolean) => (
-    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} />}</>
+    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} profiles={profiles} spaceId={space.id} />}</>
   );
   const chatStatusBar = isPhone ? null : sheetStatusBar(true);
   const pageStatusBar = isPhone ? null : sheetStatusBar(false);
@@ -5853,7 +5867,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           }
           kwants={kwants}
           teams={teams}
-          suggestions={chatSuggestions}
+          suggestions={hostedFirstAnswer ? NO_SUGGESTIONS : chatSuggestions}
           discussionState={isDiscussionActiveHere ? discussionState : { inProgress: false }}
           routingState={isCurrentContextStreaming ? routingState : null}
           onCancelDiscussion={handleCancelDiscussion}
@@ -6456,6 +6470,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onTab={changeSpaceSettingsTab}
           onClose={closeSpaceSettings}
           kwants={kwants}
+          kwantsFailed={kwantsFailed}
           channels={channels}
           teams={teams}
           focusClaudeSignIn={claudeSignInFocus}
@@ -6502,6 +6517,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
                 focusRow={settingsFocusRow}
                 onOpenBotBudget={raiseBudget}
                 page={page}
+                onOpenExport={() => openSpaceSettings('import')}
               />
             </Suspense>
           )}

@@ -2314,6 +2314,7 @@ impl Driver for ApiDriver {
                     })
                     .await;
                 let usage = *request.turn_usage.lock().unwrap_or_else(|e| e.into_inner());
+                let catalog_cost_usd = request.usage_detail().and_then(|d| d.catalog_cost_usd);
                 return Ok(TurnOutput {
                     text,
                     reasoning: Some(format!("Model: {} [Effort: {}]", model, effort)),
@@ -2321,6 +2322,7 @@ impl Driver for ApiDriver {
                     usage,
                     model: Some(model.clone()),
                     is_error,
+                    catalog_cost_usd,
                     ..Default::default()
                 });
             }

@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.16] - 2026-12-16
+
+kwant 0.12.16: smaller changes and fixes.
+
+### Added
+- Hosted mode for kwant Cloud: a kwant started with `KWNT_HOSTED=1` refuses to add AI accounts or keys, sign engines in or out, switch engines, change a bot's engine, model or account, or change the server's own settings, answering 403 `hosted_locked`, and `GET /api/hosted` tells whether it's on. Nothing changes on a kwant you run yourself, where it stays off (#2179)
+
+### Fixed
+- An archived channel is now quiet. When you delete a team, its chat moves to a closed Archived list in the sidebar and opens read-only: its routines pause, and no bot, routine or reminder posts or starts anything there. Restore brings the chat back with the routines the archive paused. Chats archived before this update go quiet too (#2187, #2188)
+- In a bot's chat, a message from another bot shows that bot's avatar and colour, and a message avatar's working ring is no longer cut off at the top and left (#2189)
+- Mission Board: action buttons such as Approve mission, Retry now and Restore show a keyboard focus ring you can see, with a gap from the fill (#2199)
+- The bar at the bottom of a chat now names the AI your bot is set to. After you switched a bot from Grok to Claude it still said Grok until the next reply; now it changes as you pick, and the last reply's AI shows only where it says "last reply" (#2207)
+- A model now has one name in a bot's Settings, on the model button under the message box and in the bar at the bottom of a chat ("Claude Opus 5.5"), while it runs and at rest, without first opening the model list (#2211)
+- A reply's Details now names its model the same way as the model button and the bar at the bottom of a chat, for example "Ran on Claude Opus 5.5, on this machine" (#2217)
+- `GET /api/ready` no longer reports a copy started with `KWNT_SCHEDULER=off` as not ready: its `scheduler` check passes and says `"off": true` instead of failing with "the scheduler is not running" (#2222)
+- In the Inbox's Done list, a failed hand-off marked Worked later now sorts by when the later try finished, not by when it first failed (#2224)
+- In a chat reply, a sequence diagram's text is now the same size as the rest of the reply, and a note's text stays inside its box (#2221)
+- Push notifications that ask for your approval, and notes in the chat, no longer show kwant's internal name "(kwnt_tools)" after one of kwant's own tools (#2230)
+
 ## [Mac 0.12.15] - 2026-12-15
 
 kwant 0.12.15: bots that clear their own held pushes, Always allow for production steps in Dev mode and a Notes switch to turn a bot's notes off.

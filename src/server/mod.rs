@@ -121,6 +121,7 @@ pub mod decide;
 pub mod reactions;
 pub mod work_ahead;
 pub mod idea_jar;
+pub mod life_sources;
 pub mod missions;
 pub mod routine_hooks;
 pub mod goals;
@@ -799,6 +800,8 @@ pub fn create_router(state: AppState) -> Router {
         .merge(show_once::routes::router())
         // kwant Life (spec autonomy/kwant-life/spec.md): the per-space switch and Today, person only
         .merge(life::routes::router())
+        // kwant Life S4: sources and Tell (person only)
+        .merge(life_sources::router())
         .merge(crate::pocket::host_api::router())
         .merge(crate::pocket::made::kits_api::router())
         // pa4c: the person's edits to a quiz draft's questions (person only, behind pocket_apps)

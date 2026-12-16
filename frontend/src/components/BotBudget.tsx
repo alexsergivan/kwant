@@ -441,7 +441,7 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
             <p className="font-mono text-meta text-zinc-300">{usedLine(b)}</p>
             <p className={`text-meta ${b.state === 'paused' || b.state === 'warn' ? 'text-warn' : 'text-zinc-400'}`}>{stateLine(b)}</p>
             {b.cost_unreported && b.budget_usd > 0 && (
-              <p className="text-meta text-zinc-500">This bot’s AI reports no cost, so the dollar limit can’t count its use. Set a limit in tokens too.</p>
+              <p className="text-meta text-zinc-500">There’s no price on file for this bot’s AI, so the dollar limit can’t count its use. Set a limit in tokens too.</p>
             )}
           </div>
 
@@ -507,7 +507,7 @@ export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; se
                   className={field(!!uErr)}
                 />
                 <p id="bot-budget-usd-hint" className={`text-meta ${uErr ? 'text-bad' : 'text-zinc-500'}`}>
-                  {uErr ?? 'Like 20 or 2.50. Counts only AIs that report a cost.'}
+                  {uErr ?? 'Like 20 or 2.50. Counts AIs with a known price.'}
                 </p>
               </div>
             </div>

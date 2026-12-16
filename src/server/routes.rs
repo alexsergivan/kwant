@@ -1820,7 +1820,7 @@ async fn unknown_mention(scope: &TurnScope, name: &str) -> String {
 }
 
 /// Whether `kwant` leads the team channel this turn is in (a channel turn, not a thread).
-async fn is_team_channel_lead(scope: &TurnScope, kwant: &Kwant) -> bool {
+pub(super) async fn is_team_channel_lead(scope: &TurnScope, kwant: &Kwant) -> bool {
     let (Some(cid), None, Some(_)) = (&scope.channel_id, &scope.thread_id, &scope.team_keys) else {
         return false;
     };
@@ -4629,8 +4629,10 @@ async fn run_kwant_turn_inner(
         // CLI and the API engines stream it as they go): it counts toward today's spending stop.
         // Engines that report usage only at the end add nothing here.
         if cancelled || gave_up.is_some() || !matches!(driver_result, Some(Ok(Ok(_)))) {
-            // (and toward the bot's monthly budget, G2; usage the engine streamed is reported usage)
-            super::spend_stop::book_turn(state, &target_kwant.id, state.turns.usage_seen(&tag.turn_id), None, true).await;
+            // (and toward the bot's monthly budget, G2; usage the engine streamed is reported usage).
+            // Its dollars are the last live cost: the engine's own, else the list price
+            let cost = state.turns.live_of(&tag.turn_id).and_then(|l| l.cost_usd);
+            super::spend_stop::book_turn(state, &target_kwant.id, state.turns.usage_seen(&tag.turn_id), cost, true).await;
         }
         // Failures still waiting for a retry are posted now, before the reply
         if let Some(w) = &failure_watch {
@@ -4716,9 +4718,10 @@ async fn run_kwant_turn_inner(
             let fresh = output.usage.map_or(output.tokens_used as u64, |u| u.fresh());
             state.turns.add_job_tokens(&scope.job_id, fresh);
             // …and toward today's spending stop: every engine's fresh tokens, dollars where reported
-            // and the bot's monthly budget (G2; one booking, the same numbers). An engine without
-            // usage (Codex) books its estimate, as an unreported turn
-            super::spend_stop::book_turn(state, &target_kwant.id, fresh, output.usage.and_then(|u| u.cost_usd), output.usage.is_some()).await;
+            // or priced from the catalog (an API key), and the bot's monthly budget (G2; one booking,
+            // the same numbers). An engine without usage (Codex) books its estimate, as an
+            // unreported turn
+            super::spend_stop::book_turn(state, &target_kwant.id, fresh, output.cost_to_book(), output.usage.is_some()).await;
             // cb5a: …and toward the watchdog's spend-spike rule (its own ledger; never a stop)
             super::watchdog::turn_spent(state, &target_kwant.id, &tag.turn_id, watch_place, output.usage.and_then(|u| u.cost_usd));
             // …and toward the task the bot holds, if any (see `super::missions`)
@@ -6374,7 +6377,7 @@ pub struct SettingsResponse {
     /// Fresh tokens all turns may use in one day before new turns are held (see
     /// `super::spend_stop`); 0 = off.
     pub daily_spend_stop_tokens: u64,
-    /// Dollars (engine-reported cost) all turns may use in one day; 0 = off.
+    /// Dollars (reported by the engine, else the list price) all turns may use in one day; 0 = off.
     pub daily_spend_stop_usd: f64,
     /// Bots decide reversible choices themselves (see `super::decide`).
     pub decide_first: bool,

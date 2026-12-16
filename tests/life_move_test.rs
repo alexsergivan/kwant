@@ -156,7 +156,7 @@ async fn seed(e: &Env) -> Seeded {
     let p = pool(e).await;
     let s = space.as_str();
     let t = "2027-05-01T08:00:00+00:00";
-    let rows: [(&str, Vec<Value>); 12] = [
+    let rows: [(&str, Vec<Value>); 14] = [
         ("INSERT INTO life_spaces (id, space_id, on_, quiet_max, geo_on, prep_bot, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             vec![json!("ls-1"), json!(s), json!(1), json!(4), json!(0), json!(bot.id), json!(t)]),
         ("INSERT INTO life_sources (id, space_id, kind, label, config, enabled, etag, last_sync_at, last_status, created_at) \
@@ -196,6 +196,10 @@ async fn seed(e: &Env) -> Seeded {
         ("INSERT INTO life_nudges (id, space_id, moment_id, reason, critical, local_day, sent_at) \
           VALUES (?, ?, ?, 'ready', 0, '2027-05-01', ?)",
             vec![json!("n-1"), json!(s), json!("m-1"), json!(t)]),
+        ("INSERT INTO life_reads (space_id, local_day, started, created_at) VALUES (?, '2027-05-01', 'background', ?)",
+            vec![json!(s), json!(t)]),
+        ("INSERT INTO life_mail_seen (source_id, ref, space_id, seen_at) VALUES (?, '<a@b>', ?, ?)",
+            vec![json!("src-1"), json!(s), json!(t)]),
     ];
     for (sql, binds) in rows {
         let mut q = sqlx::query(sql);
@@ -309,6 +313,8 @@ async fn a_life_rows_arrive_equal_ids_aside() {
         ("SELECT COUNT(*) FROM life_moments WHERE space_id = ?1 AND (id = 'm-1' OR mission_id IS NOT NULL)", "fresh moment ids, no old mission"),
         ("SELECT COUNT(*) FROM life_steps WHERE space_id = ?1 AND task_id IS NOT NULL", "no old task"),
         ("SELECT COUNT(*) FROM life_nudges WHERE space_id = ?1", "nudges don't move"),
+        ("SELECT COUNT(*) FROM life_reads WHERE space_id = ?1", "read counts don't move"),
+        ("SELECT COUNT(*) FROM life_mail_seen WHERE space_id = ?1", "read-mail markers don't move"),
     ] {
         let (n,): (i64,) = sqlx::query_as(sql).bind(sp).fetch_one(&p).await.unwrap();
         assert_eq!(n, 0, "{what}");

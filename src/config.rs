@@ -124,9 +124,14 @@ pub struct Config {
     pub domain: Option<String>,
 
     /// kwant Cloud runs this kwant: the AI is included and the server is the service's, so both
-    /// are locked (`server::hosted`). Env: `KWNT_HOSTED`, on only for `1` or `true`.
+    /// are locked (`server::hosted`). Server reads (letters, loose ends, kwant Life) then go to
+    /// [`Config::ai_url`] with the "kwant AI" key. Env: `KWNT_HOSTED`, on only for `1` or `true`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hosted: bool,
+
+    /// kwant Cloud's AI gateway (`https://ai.kwant.si/v1`). Env: `KWNT_AI_URL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_url: Option<String>,
 
     /// Where the person manages their kwant Cloud account. Env: `KWNT_CLOUD_URL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +196,7 @@ impl Default for Config {
             pocket_port: None,
             domain: None,
             hosted: false,
+            ai_url: None,
             cloud_url: None,
             cloud_token: None,
             ai_url: None,
@@ -298,6 +304,10 @@ impl Config {
         }
         if let Some(v) = num("KWNT_AGENT_MAX_TURNS") {
             self.agents_in_vm.max_turns = v.min(1024) as usize;
+        }
+        if let Ok(url) = std::env::var("KWNT_AI_URL") {
+            let url = url.trim();
+            self.ai_url = (!url.is_empty()).then(|| url.to_string());
         }
         if let Ok(model) = std::env::var("KWNT_DEFAULT_FALLBACK_MODEL")
             .or_else(|_| std::env::var("DEFAULT_FALLBACK_MODEL"))

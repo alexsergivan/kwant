@@ -439,7 +439,7 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
           Add your calendar link
         </label>
         <p className="text-meta text-muted">Appointments, birthdays and trips, from the calendar you already use.</p>
-        <div className={`mt-2 flex gap-2 ${phone ? 'flex-col' : ''}`}>
+        <div className={`mt-2 flex gap-2 ${phone ? 'flex-col' : 'lg:flex-col'}`}>
           <input
             id={`${id}-link`}
             value={link}
@@ -456,7 +456,7 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
             disabled={readOnly}
             className={`${fieldCls} ${phone ? 'min-h-[44px]' : ''} ${why ? 'ring-bad' : 'ring-hairline-strong'}`}
           />
-          <button type="submit" disabled={readOnly || busy} className={`kw-button kw-button-primary shrink-0 ${phone ? 'min-h-[44px] w-full' : ''}`}>
+          <button type="submit" disabled={readOnly || busy} className={`kw-button kw-button-primary shrink-0 ${phone ? 'min-h-[44px] w-full' : 'lg:w-full'}`}>
             {busy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null} Add calendar
           </button>
         </div>

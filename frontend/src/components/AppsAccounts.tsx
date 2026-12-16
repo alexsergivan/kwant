@@ -2,6 +2,8 @@
 // accounts the bots think with, and a closed Advanced (tool servers, Telegram, notes from bots).
 // Connecting an app is one sheet with three steps; the bots picked in step 3 get it, turned on.
 
+import { KWANT_AI_LABEL, useHosted } from '../hosted';
+import { ManagedByCloud } from './HostedBits';
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, ChevronRight, ExternalLink, Eye, EyeOff, Info, Loader2, RefreshCw, X } from 'lucide-react';
@@ -89,6 +91,8 @@ export interface ConnectSheetProps {
   /** Composio's catalogue entry: added or not, and what kwant can do with it. */
   composio: CatalogEntry;
   kwants: Kwant[];
+  /** The bot list didn't load: an empty `kwants` is then not "no bots yet". */
+  kwantsFailed?: boolean;
   spaceName: string;
   spaceMode?: string;
   onClose: () => void;
@@ -137,7 +141,7 @@ const Step: React.FC<{ n: 1 | 2 | 3; label?: number | null; title: string; done:
   </li>
 );
 
-export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwants, spaceName, spaceMode, onClose, onDone, api = defaultConnectApi, phone, initial = {} }) => {
+export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwants, kwantsFailed, spaceName, spaceMode, onClose, onDone, api = defaultConnectApi, phone, initial = {} }) => {
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const phoneLayout = usePhoneLayout();
@@ -166,6 +170,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
   }, [allIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
   // With 2 or more bots, a first connect folds the chips behind "Choose bots".
   const fold = !ready && kwants.length > 1;
+  const notLoaded = !!kwantsFailed && kwants.length === 0;
   const [choosing, setChoosing] = useState(!!initial.choosing);
   const [pickedLoaded, setPickedLoaded] = useState(!ready || !!initial.picked);
   const [error, setError] = useState<{ step: 1 | 2 | 3; text: string } | null>(initial.error ? { step: 1, text: initial.error } : null);
@@ -425,6 +430,8 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                   <p className="flex items-center gap-2 text-meta text-zinc-400">
                     <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Checking which bots have it…
                   </p>
+                ) : notLoaded ? (
+                  <p role="status" className="text-meta text-zinc-400">Couldn’t load bots.</p>
                 ) : kwants.length === 0 ? (
                   <p className="text-meta text-zinc-400">{spaceName} has no bots yet. Make one first, then come back.</p>
                 ) : fold ? (
@@ -463,7 +470,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                 ) : (
                   chips
                 )}
-                {!fold && <p className="text-meta text-zinc-400">{whoLine}</p>}
+                {!fold && !notLoaded && <p className="text-meta text-zinc-400">{whoLine}</p>}
                 <p className="text-meta text-zinc-300" data-sheet-one-connection>
                   Composio is one connection: the bots that get it can use every app on it{app ? `, not only ${app.name}` : ''}.
                 </p>
@@ -492,6 +499,8 @@ export interface AppsAccountsProps {
   spaceName: string;
   spaceMode?: string;
   kwants: Kwant[];
+  /** The bot list didn't load (see ConnectSheetProps). */
+  kwantsFailed?: boolean;
   /** Where to open: the top, AI accounts, or with Advanced open. */
   section?: AppsSection;
   /** Changes when the same section is asked for again, to scroll there again. */
@@ -535,6 +544,7 @@ export const hasReplaceableKey = (a: Pick<Profile, 'kind' | 'has_key'>): boolean
 type Load = { state: 'loading' } | { state: 'error'; text: string } | { state: 'token' } | { state: 'ok'; data: ConnectionsList };
 
 export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
+  const { hosted } = useHosted();
   const [load, setLoad] = useState<Load>(p.data ? { state: 'ok', data: tidyList(p.data) } : { state: 'loading' });
   const profilesHook = useProfiles(p.profiles === undefined, p.onProfilesChanged);
   const profiles = p.profiles !== undefined ? p.profiles : profilesHook.profiles;
@@ -807,7 +817,15 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
         </section>
       )}
 
-      {/* AI accounts */}
+      {/* AI accounts; on kwant Cloud the AI is the service's (H2): no accounts, keys or sign-ins. */}
+      {hosted ? (
+      <section ref={accountsRef} aria-labelledby="apps-ai" className="space-y-2 scroll-mt-4" data-ai-accounts data-hosted-ai>
+        <h3 id="apps-ai" className={sectionTitle}>
+          {KWANT_AI_LABEL}
+        </h3>
+        <ManagedByCloud what="The AI is included in your plan, with nothing to sign in to. Settings › All spaces › kwant AI says how it works." />
+      </section>
+      ) : (
       <section ref={accountsRef} aria-labelledby="apps-ai" className="space-y-2 scroll-mt-4" data-ai-accounts>
         <div className="flex items-baseline justify-between gap-2">
           <h3 id="apps-ai" className={sectionTitle}>
@@ -855,6 +873,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
           {manageOpen && <div className="px-3 pb-3 space-y-3">{p.manageAccounts({ engines: enginesState, accounts: accountsState })}</div>}
         </details>
       </section>
+      )}
 
       {/* Advanced */}
       <details
@@ -898,6 +917,7 @@ export const AppsAccounts: React.FC<AppsAccountsProps> = (p) => {
           app={sheet.app}
           composio={composio}
           kwants={p.kwants}
+          kwantsFailed={p.kwantsFailed}
           spaceName={p.spaceName}
           spaceMode={p.spaceMode}
           api={p.connectApi}

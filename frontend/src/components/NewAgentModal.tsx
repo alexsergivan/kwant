@@ -8,6 +8,8 @@ import { AGENT_PRESETS, AgentPreset, PRESET_GROUPS, PresetGroup, uniqueAgentName
 import { playSfx } from '../audio/chiptune';
 import { KwantToolsPicker } from './KwantToolsPicker';
 import { ModelPicker } from './ModelPicker';
+import { preloadCatalog } from '../modelPick';
+import { getCurrentSpace } from '../spaces';
 import { useEngines } from '../useEngines';
 import { McpServer, defaultKwantServerIds } from '../mcp';
 import { ENGINES, Profile, engineOfModel, profileStatus, profilesForEngine } from '../profiles';
@@ -16,6 +18,8 @@ import { RoutinesPanel } from './RoutinesPanel';
 import { SkillsPanel } from './SkillsPanel';
 import { UsagePanel } from './UsagePanel';
 import { BotBudgetSection } from './BotBudget';
+import { useHosted } from '../hosted';
+import { KwantAiEngineField } from './HostedBits';
 import type { Channel, Kwant } from './Sidebar';
 import { BotApprovalsSetting } from './ApprovalsSetting';
 import { FlightSchoolPanel } from './FlightSchoolPanel';
@@ -179,10 +183,21 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
   const isEdit = !!initial;
   const engines = useEngines(isOpen);
   const { reload: reloadEngines } = engines;
+  // settings-model-name-match: the Model list names each model as the chip does ("Claude Opus 5.5").
+  const spaceId = getCurrentSpace();
+  useEffect(() => {
+    if (isOpen) void preloadCatalog(spaceId);
+  }, [isOpen, spaceId]);
   useEffect(() => {
     if (isOpen && enginesRefreshKey) reloadEngines();
   }, [isOpen, enginesRefreshKey, reloadEngines]);
   const engine = engineOfModel(model);
+  // kwant Cloud (H2, M0c note 11): the Engine is read-only "kwant AI"; no model, account or budget controls.
+  const { hosted } = useHosted();
+  // Per-bot caps and usage in tokens are self-hosted only on Cloud (M0c call 20); AI5 brings the read-only Usage line.
+  useEffect(() => {
+    if (hosted && tab === 'usage') setTab('profile');
+  }, [hosted, tab]);
   const engineProfiles = profilesForEngine(profiles, engine);
   const avatar = avatarPinned ? roleStyle : avatarForJob(prompt, name);
   // The quiet hint shows only while the switch is off and the bot runs on Ollama or a Custom (OpenAI-compatible) API.
@@ -325,13 +340,14 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
       persona_prompt: prompt.trim() || 'You are an intelligent AI specialist ready to collaborate.',
       soul: soul.trim(),
       avatar_sprite: avatar,
-      preferred_model: model,
+      // On Cloud a new bot is always auto and an edit sends back what it was shown (H1 refuses any other).
+      preferred_model: hosted && !isEdit ? 'auto' : model,
       mcp_server_ids: mcpIds,
       // A pin only makes sense for one engine; auto and Ollama run on the defaults. Until the
       // profiles have loaded, the current pin is left alone.
       profile_id:
-        profiles.length === 0 ? undefined : engine && engineProfiles.some((p) => p.id === profileId) ? profileId : null,
-      profile_failover: failover,
+        hosted || profiles.length === 0 ? undefined : engine && engineProfiles.some((p) => p.id === profileId) ? profileId : null,
+      profile_failover: hosted ? undefined : failover,
       // Always sent, so off saves "standard" on create and on edit.
       prompt_mode: promptMode,
       // Left out while it's on and the server never sent it, so an older server gets nothing new.
@@ -395,7 +411,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
 
         {isEdit && kwantId && (
           <div className="flex p-0.5 rounded-lg bg-zinc-950 border border-zinc-800" role="tablist" aria-label="Bot settings">
-            {EDIT_TABS.map(({ id, label, Icon }) => (
+            {EDIT_TABS.filter((t) => !(hosted && t.id === 'usage')).map(({ id, label, Icon }) => (
               <button
                 key={id}
                 type="button"
@@ -445,7 +461,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
             <RoutinesPanel kwantId={kwantId} kwants={kwants} channels={channels} />
           </div>
         )}
-        {isEdit && kwantId && tab === 'usage' && (
+        {isEdit && kwantId && tab === 'usage' && !hosted && (
           <div role="tabpanel" id="agent-panel-usage" aria-labelledby="agent-tab-usage" className="space-y-4">
             <BotBudgetSection kwantId={kwantId} kwantName={initial?.name ?? 'This bot'} />
             <UsagePanel kwantId={kwantId} kwantName={initial?.name ?? 'This bot'} />
@@ -632,10 +648,15 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 </div>
               </div>
 
+              {hosted ? (
+                <KwantAiEngineField />
+              ) : (
+              <>
               <ModelPicker
                 value={model}
                 onChange={setModel}
                 engines={engines.engines}
+                spaceId={spaceId}
                 onOpenSettings={onOpenSettings}
                 onSignInClaude={onSignInClaude}
                 profiles={profiles}
@@ -685,7 +706,11 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   </label>
                 </div>
               )}
+              </>
+              )}
 
+              {/* H2: tuning for small local models; kwant Cloud picks the model, so not on Cloud. */}
+              {!hosted && (
               <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-prompt-mode>
                 <div className="flex items-start gap-3">
                   <div className="flex-1 min-w-0">
@@ -724,6 +749,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                   </p>
                 )}
               </div>
+              )}
 
               <div className="bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-memory-mode>
                 <div className="flex items-start gap-3">

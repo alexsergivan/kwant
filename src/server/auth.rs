@@ -388,6 +388,10 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "tool-notes", ..] => true,
         // cb5a: the watchdog's findings and mutes are the person's to read and change
         ["", "api", "watchdog", ..] => true,
+        // kwant Life S4: a source's link or mailbox password is a secret, and Tell confirms facts
+        // in the person's name
+        ["", "api", "life", "sources", ..] => true,
+        ["", "api", "life", "tell"] => true,
         // Pocket apps (pa1): only the person lists, reads, makes, ends and deletes pockets; guest
         // and host keys of a pocket work only on the guest port, never here
         ["", "api", "pockets", ..] => true,

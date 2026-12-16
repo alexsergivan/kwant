@@ -522,13 +522,20 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
     tokio::spawn(async move {
         let _job = job;
         let snap = super::keep_going::snapshot(&scope.state, &scope.context_id(&kwant), &kwant).await;
-        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt, TurnOpts::default()).await else {
+        // mention-pushes-say-what: a team lead's push waits for the hand-offs its @mentions start
+        let gate = (in_chat && super::routes::is_team_channel_lead(&scope, &kwant).await).then(super::mention_push::Gate::new);
+        let mut opts = TurnOpts::default();
+        opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
+        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt, opts).await else {
             return;
         };
         // Like any reply in a person's chat: an @mention hands on (a late answer used to end
         // there, so a lead's "@Writer, go ahead" after it did nothing)
         if in_chat {
-            super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply.clone())], &answer).await;
+            let handed = super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply.clone())], &answer).await;
+            if let Some(gate) = gate {
+                gate.handed(handed);
+            }
             super::asks::consolidate(&scope).await;
         }
         if chain {

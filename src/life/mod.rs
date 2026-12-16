@@ -17,6 +17,8 @@ pub mod moments;
 pub mod nudge;
 pub mod playbook;
 pub mod runner;
+pub mod reader;
+pub mod sources;
 pub mod today;
 pub mod vcard;
 
