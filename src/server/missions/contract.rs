@@ -809,6 +809,22 @@ mod tests {
     }
 
     #[test]
+    fn scope_folder_without_slash_matches_files_under_it() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let one = |m: &str, p: &str| vec![(m.to_string(), p.to_string())];
+        assert_eq!(scope_violations(&s(&["src/screen"]), &s(&["src/screen/mod.rs"])), one("src/screen", "src/screen/mod.rs"));
+        assert_eq!(scope_violations(&s(&["src/screen/"]), &s(&["src/screen/mod.rs"])), one("src/screen/", "src/screen/mod.rs"), "same as with the slash");
+        assert_eq!(scope_violations(&s(&["./src/screen"]), &s(&["src/screen/mod.rs"])), one("src/screen", "src/screen/mod.rs"));
+        assert_eq!(scope_violations(&s(&["src/screen"]), &s(&["./src/screen/mod.rs"])), one("src/screen", "./src/screen/mod.rs"));
+        assert_eq!(scope_violations(&s(&["src/screen"]), &s(&["src/screen/deep/a/b.rs"])).len(), 1, "any depth under the folder");
+        assert!(scope_violations(&s(&["src/screen"]), &s(&["src/screenshot.rs", "src/screen.rs", "src/screens/x.rs"])).is_empty(), "a `/` boundary, not a prefix");
+        assert!(scope_violations(&s(&["src/db/missions.rs"]), &s(&["src/db/missions.rs.bak"])).is_empty());
+        assert!(scope_violations(&s(&["the public API"]), &s(&["the public API/x.rs"])).is_empty(), "plain-English entries stay unchecked");
+        assert_eq!(scope_status(&s(&["src/screen"]), Some(&s(&["src/screen/mod.rs"]))), json!([{"entry": "src/screen", "status": "not_met"}]));
+        assert_eq!(scope_status(&s(&["src/screen"]), Some(&s(&["src/screenshot.rs"]))), json!([{"entry": "src/screen", "status": "met"}]));
+    }
+
+    #[test]
     fn round_added_is_set_once_by_kwant() {
         let c = lead_contract();
         assert!(c.criteria.iter().all(|k| k.round_added == 1));
