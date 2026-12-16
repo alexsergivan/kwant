@@ -355,7 +355,7 @@ test('prepush-friction d: when kwant pushed the overridden commit itself, the me
   const c = card({ ...fx.PP_NEEDS_YOU, status: 'pushed' });
   assert.equal(
     m.overrideMessage(c),
-    `I let your push of ${c.branch} go anyway, for this commit only, and kwant pushed it for you. Don't push it again; carry on from there.`,
+    `I let your push of ${c.branch} go anyway, for this commit only, and it was pushed for you. Don't push it again; carry on from there.`,
   );
   assert.doesNotMatch(m.overrideMessage(c), /run the same push again/);
 });
