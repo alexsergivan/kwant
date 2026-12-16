@@ -36,3 +36,9 @@
   .kw-sb-grid > :nth-child(n) { border-top: 0; border-right: 1px solid var(--kw-hairline); }
   .kw-sb-grid > :last-child { border-right: 0; }
 }
+
+/* statusbar-picked-model F1: cells give way by the bar's own width (the chat sheet), not the window's. */
+.kw-sb-w-tokens, .kw-sb-w-tools, .kw-sb-w-context { display: none; }
+@container (min-width: 640px) { .kw-sb-w-context { display: inline-flex; } }
+@container (min-width: 720px) { .kw-sb-w-tools { display: inline-flex; } }
+@container (min-width: 860px) { .kw-sb-w-tokens { display: inline-flex; } }

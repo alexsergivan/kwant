@@ -3,6 +3,7 @@
 //! No table of its own: S1's and S7's rows only. Every query names the space.
 
 use super::life::{bump, load_moment, new_id, LifeFact, LifeMoment, MOMENT_COLS};
+use super::life_nudge::skip_ready_nudge;
 use super::life_runner::{LifeReceipt, LifeStep, RECEIPT_COLS, STEP_COLS};
 use super::spaces::SpaceId;
 use super::{Database, DbError};
@@ -293,6 +294,10 @@ impl Database {
             tx.rollback().await?;
             return Ok(FactPick::Closed(state));
         };
+        if to == State::Ready {
+            // Their own edit is no news to them
+            skip_ready_nudge(&mut tx, space, moment_id, m.version + 1).await?;
+        }
         tx.commit().await?;
         Ok(FactPick::Changed(to))
     }

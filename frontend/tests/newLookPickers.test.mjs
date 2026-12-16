@@ -296,7 +296,8 @@ test('composer: a bot chat shows Skills and Model chips; the Model chip opens th
 
 test('composer: the catalog route missing (404) still opens the picker, with blank columns', async () => {
   routes = { '/api/models/catalog': 404 };
-  const { host, done } = await mount(h(m.ChatView, chatProps({ onSetBotModel: noop })));
+  // The catalog is read once per space (settings-model-name-match), so a server without it is another space here.
+  const { host, done } = await mount(h(m.ChatView, chatProps({ spaceId: 'spc_404', onSetBotModel: noop })));
   await act(() => click(host.querySelector('[data-model-chip]')));
   await waitFor('[data-model-row="claude:opus"]');
   const dlg = document.querySelector('[data-name="big-model-picker"]');

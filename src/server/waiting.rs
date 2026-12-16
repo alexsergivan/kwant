@@ -62,6 +62,10 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
     let state = &scope.state;
     // A reply finished here: what stopped in this chat before has moved on (0.9.5)
     super::stopped::recovered(state, &super::stopped::Place::of_turn(scope, &kwant.id)).await;
+    // Nobody is asked anything in an archived channel
+    if super::channel_archive::is_archived(state, scope.channel_id.as_deref()).await {
+        return;
+    }
     let hours = follow_up_hours(state).await;
     let due_at = (hours > 0).then(|| Utc::now() + Duration::hours(hours));
     let open = state.db.list_questions(Some("open"), None, None).await.unwrap_or_default();
@@ -131,6 +135,7 @@ pub const REASON_REPLACED: &str = "replaced";
 pub const REASON_RESUMED: &str = "resumed";
 pub const REASON_PLACE_GONE: &str = "place_gone";
 pub const REASON_DISMISSED: &str = "dismissed";
+pub const REASON_CHANNEL_ARCHIVED: &str = "channel_archived";
 
 /// A waiting item's kind as the event and `GET /api/waiting` name it.
 fn kind_of(w: &WaitingItem) -> &'static str {
@@ -222,6 +227,18 @@ pub async fn run_due(state: &AppState, now: DateTime<Utc>) -> usize {
 }
 
 async fn remind(state: &AppState, w: &WaitingItem) -> bool {
+    // Nobody is reminded about an archived channel: the item goes instead
+    // (A failed read closes nothing and sends nothing: the next round reads again)
+    match super::channel_archive::read_archived(state, w.channel_id.as_deref()).await {
+        Some(false) => {}
+        Some(true) => {
+            if let Some(c) = &w.channel_id {
+                closed(state, &state.db.close_channel_waits(c).await.unwrap_or_default(), REASON_CHANNEL_ARCHIVED);
+            }
+            return false;
+        }
+        None => return false,
+    }
     // A question closed without its entry following (an older kwnt): nothing to remind of
     let mut card = None;
     if let Some(qid) = &w.question_id {

@@ -790,6 +790,14 @@ impl Database {
         if res.rows_affected() != 1 {
             return Ok(Err(Refused::NotFrom { from, event: event.name() }));
         }
+        if event == Event::PersonDone {
+            // They did it themselves: nothing left to remind them of
+            sqlx::query("DELETE FROM life_reminders WHERE space_id = ? AND moment_id = ? AND fired_at IS NULL")
+                .bind(space.as_str())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
         let pref = match event {
             Event::NeverForKind => Some("never = 1"),
             Event::NotNow { .. } => Some("not_now_30d = not_now_30d + 1"),
@@ -828,7 +836,15 @@ impl Database {
             if ends_at.unwrap_or(starts_at) >= cutoff {
                 continue;
             }
-            for table in ["life_facts", "life_steps", "life_signals", "life_nudges"] {
+            for table in [
+                "life_facts",
+                "life_steps",
+                "life_signals",
+                "life_nudges",
+                "life_watch",
+                "life_reminders",
+                "life_step_retries",
+            ] {
                 sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ? AND moment_id = ?"))
                     .bind(space.as_str())
                     .bind(&id)

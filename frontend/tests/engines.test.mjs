@@ -145,10 +145,11 @@ test('models are grouped Fast, Balanced, Deep with Auto first and the default ma
   const html = picker('claude', live);
   assert.deepEqual(options(html, 1), [
     ['', 'Auto (kwant picks)'],
-    ['haiku', 'Haiku'],
-    ['sonnet', 'Sonnet'],
-    ['opus', 'Opus (default)'],
-    ['fable', 'Fable'],
+    // settings-model-name-match: Claude Code's aliases say "latest" (they follow new versions; Mira F1), in one bracket with "default".
+    ['haiku', 'Haiku (latest)'],
+    ['sonnet', 'Sonnet (latest)'],
+    ['opus', 'Opus (latest, default)'],
+    ['fable', 'Fable (latest)'],
   ]);
   assert.deepEqual([...html.matchAll(/<optgroup label="([^"]+)"/g)].map((x) => x[1]), ['Fast', 'Balanced', 'Deep', 'Other']);
   // The server's tier wins over the name.
