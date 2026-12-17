@@ -351,3 +351,38 @@ async fn spec_kit_writes_its_specs_before_the_stop_but_no_code() {
     release("Nblc");
     settle(&env, &channel).await;
 }
+
+/// #1880, the reported steps: BMad Method, stop before build, a one-bot team whose lead holds
+/// every role, asked to plan a small feature first. During the brief and PRD steps its own turn
+/// may write BMad's documents under `_bmad-output/` and start a branch, but not touch the code,
+/// the tests or the README, nor commit them, through either of claude's checks.
+#[tokio::test]
+async fn bmad_prd_step_writes_its_documents_but_never_builds_or_commits_the_code() {
+    let env = setup().await;
+    let lead = add_bot(&env, "Nble", "Tech Lead").await;
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "pl-bmad", "lead_kwant_id": lead, "member_kwants": [lead]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let team_id = v["id"].as_str().or(v["team"]["id"].as_str()).expect("the team's id").to_string();
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == "team-pl-bmad").unwrap()["id"].as_str().unwrap().to_string();
+    env.state.db.set_team_instructions(&team_id, &templates::get("coding").expect("the coding template").instructions).await.unwrap();
+    env.state.db.set_team_framework(&team_id, Some("bmad"), Some("before_build")).await.unwrap();
+
+    behave("Nble", &format!("WAIT:{}\nBrief and PRD written for your read.\nDone: _bmad-output/prd-csv-export.md", release_file("Nble").display()));
+    say_in(&env, &channel, "@Nble Add CSV export to the orders table: `python3 orders.py --csv [status]`. Please plan it properly first.").await;
+    let (token, folder) = turn_of(&env, &lead).await;
+
+    allowed(&ask(&env, &token, "Write", write(&folder.join("_bmad-output/brief-csv-export/brief-csv-export.md"))).await);
+    allowed(&ask(&env, &token, "Write", write(&folder.join("_bmad-output/prd-csv-export.md"))).await);
+    allowed(&ask(&env, &token, "Bash", json!({"command": "git switch -c csv-export"})).await);
+    for file in ["orders.py", "test_orders.py", "README.md"] {
+        denied_for_the_plan(&ask(&env, &token, "Write", write(&folder.join(file))).await);
+        let h = hook(&env, &token, "Edit", json!({"file_path": folder.join(file), "old_string": "a", "new_string": "b"}), &folder).await;
+        assert_eq!(h["hookSpecificOutput"]["permissionDecision"], "deny", "{file}: {h}");
+    }
+    denied_for_the_plan(&ask(&env, &token, "Bash", json!({"command": "git add orders.py test_orders.py README.md && git commit -m 'Add --csv export to orders table'"})).await);
+    denied_for_the_plan(&ask(&env, &token, "Bash", json!({"command": "git commit -am 'Add --csv export to orders table'"})).await);
+    denied_for_the_plan(&ask(&env, &token, "Bash", json!({"command": "git diff > csv-export.patch"})).await);
+    release("Nble");
+    settle(&env, &channel).await;
+}
