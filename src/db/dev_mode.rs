@@ -648,14 +648,24 @@ impl Database {
         Ok(())
     }
 
-    /// Removes a watched repo. Its cards stay, with their repo. False: no such row.
+    /// Removes a watched repo and its project map, in one transaction, so adding the repo back
+    /// draws a new map instead of showing the old one. Its cards stay, with their repo. False: no
+    /// such row (nothing is removed).
     pub async fn delete_dev_repo(&self, space_id: &str, key: &str) -> Result<bool, DbError> {
-        let done = sqlx::query("DELETE FROM dev_repos WHERE space_id = ? AND key = ?").bind(space_id).bind(key).execute(&self.pool).await?;
-        Ok(done.rows_affected() == 1)
+        let mut tx = self.begin_write().await?;
+        let done = sqlx::query("DELETE FROM dev_repos WHERE space_id = ? AND key = ?").bind(space_id).bind(key).execute(&mut *tx).await?;
+        if done.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM dev_project_maps WHERE space_id = ? AND repo_key = ?").bind(space_id).bind(key).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
-    /// Moves a row and its cards to another key (a migrated github.com key whose repo is on a
-    /// GitHub Enterprise host). False when the new key is taken or the old one is gone.
+    /// Moves a row, its cards and its project map to another key (a migrated github.com key whose
+    /// repo is on a GitHub Enterprise host). A map left at the new key by a repo removed before
+    /// is replaced. False when the new key is taken or the old one is gone.
     pub async fn rekey_dev_repo(&self, space_id: &str, from: &str, to: &str, host: &str) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
         let taken: Option<(String,)> = sqlx::query_as("SELECT key FROM dev_repos WHERE space_id = ? AND key = ?").bind(space_id).bind(to).fetch_optional(&mut *tx).await?;
@@ -668,6 +678,8 @@ impl Database {
             return Ok(false);
         }
         sqlx::query("UPDATE OR IGNORE dev_cards SET repo = ?3, rev = rev + 1 WHERE space_id = ?1 AND repo = ?2").bind(space_id).bind(from).bind(to).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM dev_project_maps WHERE space_id = ? AND repo_key = ?").bind(space_id).bind(to).execute(&mut *tx).await?;
+        sqlx::query("UPDATE dev_project_maps SET repo_key = ?3 WHERE space_id = ?1 AND repo_key = ?2").bind(space_id).bind(from).bind(to).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -1356,5 +1368,68 @@ mod tests {
         assert!(db.set_dev_repo_branch(SPACE, &ghe, "release").await.unwrap());
         let r = db.dev_repo(SPACE, &ghe).await.unwrap().unwrap();
         assert_eq!((r.branch.as_str(), r.last_seen_sha.as_deref()), ("release", None), "a new branch starts over");
+    }
+
+    /// dev-repo-map-follows-repo: draws and saves `map` as `key`'s project map.
+    async fn draw_map(db: &Database, key: &str, map: &str) {
+        let now = Utc::now();
+        let drawing = r#"{"kind":"drawing","by_bot_id":"ada","since":"2026-12-17T17:00:00Z"}"#;
+        assert!(db.claim_project_map_draw(SPACE, key, "d1", drawing, r#"{"parts":[]}"#, now, now - chrono::Duration::minutes(20)).await.unwrap());
+        assert!(db.save_project_map(SPACE, key, "d1", map, now).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_repo_drops_its_project_map() {
+        let (db, _tmp) = db().await;
+        let key = repo_key("github.com", "demo-org/app");
+        let other = repo_key("github.com", "demo-org/site");
+        for (k, r) in [(&key, "demo-org/app"), (&other, "demo-org/site")] {
+            db.add_dev_repo(SPACE, k.as_str(), None, r, Some("github.com"), "main", None, BY_HAND).await.unwrap();
+        }
+        draw_map(&db, &key, r#"{"version":1,"n":1}"#).await;
+        draw_map(&db, &other, r#"{"version":1,"n":2}"#).await;
+        assert!(db.delete_dev_repo(SPACE, &key).await.unwrap());
+        assert!(db.project_map(SPACE, &key).await.unwrap().is_none(), "the removed repo's map goes with it");
+        assert_eq!(db.project_map(SPACE, &other).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"n":2}"#), "another repo's map stays");
+        // Adding the repo back starts with no map
+        db.add_dev_repo(SPACE, &key, None, "demo-org/app", Some("github.com"), "main", None, BY_HAND).await.unwrap();
+        assert!(db.project_map(SPACE, &key).await.unwrap().is_none());
+        // No such row: false, and nothing is removed
+        draw_map(&db, "github.com/demo-org/gone", r#"{"version":1}"#).await;
+        assert!(!db.delete_dev_repo(SPACE, "github.com/demo-org/gone").await.unwrap());
+        assert!(db.project_map(SPACE, "github.com/demo-org/gone").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn rekeying_a_repo_moves_its_project_map() {
+        let (db, _tmp) = db().await;
+        let gh = repo_key("github.com", "demo-org/app");
+        let ghe = repo_key("ghe.example.com", "demo-org/app");
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_MIGRATION).await.unwrap();
+        draw_map(&db, &gh, r#"{"version":1,"n":1}"#).await;
+        assert!(db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        let row = db.project_map(SPACE, &ghe).await.unwrap().unwrap();
+        assert_eq!((row.repo_key.as_str(), row.map.as_deref()), (ghe.as_str(), Some(r#"{"version":1,"n":1}"#)));
+        assert!(db.project_map(SPACE, &gh).await.unwrap().is_none(), "nothing stays under the old key");
+        // A refused rekey (taken key) moves no map
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_HAND).await.unwrap();
+        draw_map(&db, &gh, r#"{"version":1,"n":9}"#).await;
+        assert!(!db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        assert_eq!(db.project_map(SPACE, &gh).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"n":9}"#));
+        assert_eq!(db.project_map(SPACE, &ghe).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"n":1}"#));
+    }
+
+    #[tokio::test]
+    async fn rekeying_replaces_a_stale_map_at_the_new_key() {
+        let (db, _tmp) = db().await;
+        let gh = repo_key("github.com", "demo-org/app");
+        let ghe = repo_key("ghe.example.com", "demo-org/app");
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_MIGRATION).await.unwrap();
+        draw_map(&db, &gh, r#"{"version":1,"from":"gh"}"#).await;
+        // An orphan map at the new key, with no repo row (left by an install before this fix)
+        draw_map(&db, &ghe, r#"{"version":1,"from":"orphan"}"#).await;
+        assert!(db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        assert_eq!(db.project_map(SPACE, &ghe).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"from":"gh"}"#));
+        assert!(db.project_map(SPACE, &gh).await.unwrap().is_none());
     }
 }
