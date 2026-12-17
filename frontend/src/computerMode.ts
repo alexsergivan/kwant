@@ -155,6 +155,23 @@ export function unavailableReason(settings: ComputerSettings, mode: ComputerMode
   return settings.reasons[mode] ?? `${modeLabel(mode, settings)} isn't available on this computer.`;
 }
 
+/**
+ * A server reason split for the card (#1799): its first sentence, the rest (how to turn it on) and the shell
+ * command in it, if any, so the command goes in a copyable block instead of the card's body text.
+ */
+export function splitReason(reason: string): { line: string; more: string | null; command: string | null } {
+  const at = reason.search(/\.\s/);
+  const line = at < 0 ? reason.trim() : reason.slice(0, at + 1).trim();
+  const more = at < 0 ? null : reason.slice(at + 1).trim() || null;
+  // shortcut: knows only the commands src/doctor.rs vm_fix() sends today; send them as a field if more come.
+  const command = more?.match(/curl -fsSL \S+ \| sudo sh(?: && sudo usermod -aG docker \$USER)?|brew install --cask docker|docker compose up -d browser/)?.[0] ?? null;
+  return { line, more, command };
+}
+
+/** The saved mode can't run here but the other one can: bots can't use the browser until the person switches. */
+export const stuckOnUnavailable = (s: ComputerSettings): ComputerMode | null =>
+  !s.available[s.mode] && s.available[otherMode(s.mode)] ? otherMode(s.mode) : null;
+
 export interface SwitchState {
   settings: ComputerSettings | null;
   /** The mode being saved; shown as selected until the server answers. */
