@@ -308,6 +308,7 @@ export const SpaceRail: React.FC<RailProps> = ({ spaces, currentId, onSwitch, on
         type="button"
         onClick={onOpenAppSettings}
         data-settings-opener
+        data-preload="settings"
         aria-label="Settings (all spaces)"
         title="Settings (all spaces)"
         className="kw-rail-tile kw-rail-btn"

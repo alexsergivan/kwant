@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useFocusAfterRender } from './focusAfterRender';
 import { flushSync } from 'react-dom';
 import { recordRunWait } from './routineRow';
@@ -262,19 +262,20 @@ import type { FloorResolveOpts } from './dev/types';
 import type { FrameworkTeam } from './components/FrameworkSettings';
 import { stepsBody } from './stepsPath';
 import { fetchListRetrying } from './firstLoad';
+import { lazyPreload, preloadPanelsWhenIdle } from './lazyPreload';
 
 // Kwant and Tools editors are their own chunks. They stay mounted (rendering nothing while closed),
 // so both load right after start-up and opening them never waits.
-const DeleteBotDialog = lazy(() => import('./components/DeleteBotDialog').then((m) => ({ default: m.DeleteBotDialog })));
-const NewAgentModal = lazy(() => import('./components/NewAgentModal').then((m) => ({ default: m.NewAgentModal })));
-const McpServersModal = lazy(() => import('./components/McpServersModal').then((m) => ({ default: m.McpServersModal })));
-const ChannelInstructionsModal = lazy(() =>
+const DeleteBotDialog = lazyPreload('deleteBot', () => import('./components/DeleteBotDialog').then((m) => ({ default: m.DeleteBotDialog })));
+const NewAgentModal = lazyPreload('newBot', () => import('./components/NewAgentModal').then((m) => ({ default: m.NewAgentModal })));
+const McpServersModal = lazyPreload('mcp', () => import('./components/McpServersModal').then((m) => ({ default: m.McpServersModal })));
+const ChannelInstructionsModal = lazyPreload('channelInstructions', () =>
   import('./components/ChannelInstructionsModal').then((m) => ({ default: m.ChannelInstructionsModal })),
 );
-const SearchModal = lazy(() => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
+const SearchModal = lazyPreload('search', () => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
 /** No composer starters (kwant Cloud first run: Pip's own starters are the one row). */
 const NO_SUGGESTIONS: never[] = [];
-const SettingsModal = lazy(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const SettingsModal = lazyPreload('settings', () => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })));
 
 /** Where to land when a space opens: a channel or a bot's direct chat. */
 export interface SpaceTarget {
@@ -364,6 +365,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   );
   const [phoneTab, setPhoneTab] = useState<PhoneTab>(() => (initialView?.kind === 'jar' ? 'pinned' : 'chats'));
   const [loaded, setLoaded] = useState(false);
+  // lazy-preload: once the space has loaded and the browser is idle, fetch the lazy panels so their first open is instant.
+  useEffect(() => (loaded ? preloadPanelsWhenIdle() : undefined), [loaded]);
   const [kwants, setKwants] = useState<Kwant[]>([]);
   // Whether the bot list is as new as the last bot change seen. Until then cards can't tell a
   // deleted bot from one not fetched yet (a card for a new bot arrives before the list reloads).
@@ -6226,7 +6229,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onChannel={kwants.length > 0 ? () => { setIsNewChannelOpen(true); playSfx('click'); } : undefined}
         />
       )}
-      <button type="button" onClick={() => setIsSearchOpen(true)} aria-label={`Search ${space.name}`} data-phone-search className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] kw-focus">
+      <button type="button" onClick={() => setIsSearchOpen(true)} aria-label={`Search ${space.name}`} data-phone-search data-preload="search" className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] kw-focus">
         <Search size={20} aria-hidden="true" />
       </button>
     </div>

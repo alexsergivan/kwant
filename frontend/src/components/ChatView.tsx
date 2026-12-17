@@ -1,4 +1,4 @@
-import React, { Fragment, Suspense, lazy, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
+import React, { Fragment, Suspense, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, useSyncExternalStore } from 'react';
 import { Message } from './Message';
 import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
@@ -163,6 +163,7 @@ import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { StepsPath } from '../stepsPath';
+import { lazyPreload } from '../lazyPreload';
 import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
 import { type EngineInfo } from '../engines';
 import { type Profile } from '../profiles';
@@ -171,8 +172,12 @@ import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBo
 // new-look-pickers (F, ui-perf budget): the big model picker (with the catalog) and the Skills sheet load on first
 // open, in one chunk, which starts loading when the pointer or focus reaches a chip; the chips stay in the first load.
 const loadPickers = () => import('./composerPickers');
-const ModelPickerPanel = lazy(() => loadPickers().then((m) => ({ default: m.ModelPickerPanel })));
-const SkillsSheet = lazy(() => loadPickers().then((m) => ({ default: m.SkillsSheet })));
+const ModelPickerPanel = lazyPreload('modelPicker', () => loadPickers().then((m) => ({ default: m.ModelPickerPanel })));
+const SkillsSheet = lazyPreload('skills', () => loadPickers().then((m) => ({ default: m.SkillsSheet })));
+const warmPickers = () => {
+  void ModelPickerPanel.preload();
+  void SkillsSheet.preload();
+};
 
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
@@ -4664,8 +4669,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={toggleSkills}
-                  onPointerEnter={loadPickers}
-                  onFocus={loadPickers}
+                  onPointerEnter={warmPickers}
+                  onFocus={warmPickers}
                   aria-haspopup="dialog"
                   aria-expanded={skillsOpen}
                   title={`${chipBot.name}’s skills`}
@@ -4681,8 +4686,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={openModelPicker}
-                  onPointerEnter={loadPickers}
-                  onFocus={loadPickers}
+                  onPointerEnter={warmPickers}
+                  onFocus={warmPickers}
                   aria-haspopup="dialog"
                   aria-expanded={modelOpen}
                   aria-label={`Model: ${modelChipLabel}. Change ${chipBot.name}’s model`}
