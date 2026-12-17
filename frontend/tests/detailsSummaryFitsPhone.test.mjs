@@ -44,7 +44,7 @@ test('the summary’s step count is shownStepCount + dropped: folded pair, unpai
 
 test('activitySummary counts steps through shownStepCount, not its own copy of the rule (fails on 770b27ee)', () => {
   const src = readFileSync(new URL('../src/activity.ts', import.meta.url), 'utf8');
-  const body = src.slice(src.indexOf('export function activitySummary'), src.indexOf('\n}\n', src.indexOf('export function activitySummary')));
+  const body = src.slice(src.indexOf('export function activitySummaryParts'), src.indexOf('\n}\n', src.indexOf('export function activitySummaryParts')));
   assert.match(body, /shownStepCount\(a\.steps\) \+ a\.dropped/);
   assert.doesNotMatch(body, /kind !== 'note'/, 'the note rule lives only in shownStepCount');
 });
@@ -57,9 +57,9 @@ test('on a phone the summary wraps to two lines between its parts, left-aligned,
   const cls = span[1].split(' ');
   for (const c of ['min-w-0', 'text-left', 'break-words', 'max-sm:line-clamp-2', 'sm:truncate']) assert.ok(cls.includes(c), c);
   assert.ok(!cls.includes('truncate'), 'no one-line cut below sm');
-  assert.equal(span[2].replace(/<[^>]+>/g, ''), m.activitySummary(a), 'the whole summary is in the DOM, same text');
+  assert.equal(span[2].replace(/<span class=\"sr-only\">[^<]*<\/span>/g, '').replace(/<[^>]+>/g, ''), m.activitySummary(a), 'the whole summary is in the DOM, same text');
   // a line breaks only between parts: each " · " part is one no-wrap piece
-  const parts = [...span[2].matchAll(/<span class="whitespace-nowrap">([^<]*)<\/span>/g)].map((x) => x[1]);
+  const parts = [...span[2].matchAll(/<span class="whitespace-nowrap">(?:<span aria-hidden="true">)?([^<]*)<\/span>/g)].map((x) => x[1]);
   assert.deepEqual(parts, m.activitySummary(a).split(' · '));
   assert.ok(parts.includes('you said no to 1'));
   const button = /<button type="button" aria-expanded="false" class="([^"]*)"/.exec(html)[1].split(' ');

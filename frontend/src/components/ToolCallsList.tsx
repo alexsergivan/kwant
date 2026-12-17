@@ -5,6 +5,7 @@ import { isOwnServer, noteCallTitle } from '../toolLabel';
 import { useMoreDetail } from '../moreDetail';
 import { copyText } from '../copyText';
 import { formatToolDuration, toolCallsSummary } from '../toolCallsSummary';
+import { ToolTime } from './SaidAs';
 
 /** How long the check stays after a copy. */
 export const COPIED_MS = 1500;
@@ -68,7 +69,7 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall; open: boolean }> = ({ call
   const status = STATUS[call.status ?? ''] ?? { icon: <Wrench size={12} />, label: call.status ?? '', cls: 'text-zinc-400' };
   const args = formatArgs(call.arguments);
   const hasDetail = !!args || !!call.result;
-  const duration = typeof call.duration_ms === 'number' ? formatToolDuration(call.duration_ms) : null;
+  const duration = typeof call.duration_ms === 'number' && formatToolDuration(call.duration_ms) !== null ? call.duration_ms : null;
   // bot-remembers-minors: a saved note says what was saved, on as many lines as it needs (never cut at 390 px).
   const note = noteCallTitle(call.tool ?? call.name, call.server, call.arguments, call.status);
   const head = (
@@ -86,7 +87,7 @@ const ToolCallRow: React.FC<{ call: RecordedToolCall; open: boolean }> = ({ call
       {call.server && !note && !isOwnServer(call.server) && <span className="text-zinc-500 truncate">· {call.server}</span>}
       <span className="ml-auto flex items-center gap-2 flex-shrink-0 text-meta text-zinc-500">
         <span className={status.cls}>{status.label}</span>
-        {duration && <span className="font-mono">{duration}</span>}
+        {duration !== null && <span className="font-mono"><ToolTime ms={duration} /></span>}
         {hasDetail && <ChevronRight size={12} className="transition-transform group-open:rotate-90" />}
       </span>
     </>
@@ -130,7 +131,7 @@ export const ToolCallsList: React.FC<{ raw: unknown }> = ({ raw }) => {
         <Wrench size={11} className="text-sky-400/80" aria-hidden="true" />
         <span className="min-w-0" data-tool-calls-summary="">
           <span className="font-medium">{sum.used}</span>
-          {sum.time && <span className="text-zinc-500"> · {sum.time}</span>}
+          {sum.ms !== null && sum.time && <span className="text-zinc-500"> · <ToolTime ms={sum.ms} /></span>}
           {sum.failed > 0 && <span className={STATUS.error.cls}> · {sum.failed} failed</span>}
           {sum.denied > 0 && <span className={STATUS.denied.cls}> · {sum.denied} denied</span>}
         </span>

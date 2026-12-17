@@ -77,7 +77,9 @@ test('folded header renders the time and the counts in the status colours; M1 fo
     { id: 'a', name: 'x', tool: 'search', status: 'ok', duration_ms: 1500, arguments: { q: 1 } },
     { id: 'b', name: 'y', tool: 'read', status: 'ok', duration_ms: 900 },
   ]) }));
-  assert.equal(summary(quiet.host).textContent, 'Used 2 tools · 2.4 s');
+  // time-reads-one-way: drawn "2.4 s" (aria-hidden), said "2.4 seconds".
+  assert.equal(summary(quiet.host).textContent, 'Used 2 tools · 2.4 s2.4 seconds');
+  assert.equal(summary(quiet.host).querySelector('.sr-only').textContent, '2.4 seconds');
   assert.equal(summary(quiet.host).parentElement.open, false, 'all fine: folds to one line');
   quiet.done();
 

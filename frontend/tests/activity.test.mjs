@@ -65,8 +65,8 @@ test('durations and the summary line', () => {
     step({ id: 'b', status: 'failed', started_at: '2026-10-22T10:00:10Z', ended_at: '2026-10-22T10:00:41Z' }),
     step({ id: 'n', kind: 'note', status: 'ok', title: 'This engine doesn’t share its thinking.' }),
   ];
-  assert.equal(a.activitySummary({ steps, dropped: 10 }), 'Worked 0:41 · 12 steps · 1 failed');
-  assert.equal(a.activitySummary({ steps: [steps[0]], dropped: 0 }), 'Worked 0:10 · 1 step');
+  assert.equal(a.activitySummary({ steps, dropped: 10 }), 'Worked 41 s · 12 steps · 1 failed');
+  assert.equal(a.activitySummary({ steps: [steps[0]], dropped: 0 }), 'Worked 10 s · 1 step');
   assert.equal(a.plainTitle('Running `ls`'), 'Running ls');
   assert.equal(a.statusLabel(step({ kind: 'approval', status: 'declined' })), 'You said no');
 });

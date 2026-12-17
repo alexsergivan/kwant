@@ -2,7 +2,7 @@
 // scoped `activity` events while the turn runs, thinking text streams as `ThinkingDelta`, and the
 // saved reply keeps them in `meta.activity`.
 import { parseMetaObject } from './questions';
-import { formatToolDuration } from './toolCallsSummary';
+import { formatToolDuration, spokenToolDuration } from './toolCallsSummary';
 
 // unanswered-question-not-ok: `question` is a routine turn's ask_user that nobody answered before the bot's wait ended.
 export type StepKind = 'thinking' | 'tool' | 'approval' | 'human_step' | 'note' | 'question';
@@ -284,28 +284,43 @@ export function formatClock(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
-/** "Worked 0:41 · 12 steps" (the strip's last time, same start), "1 step", plus "· 2 failed" when the turn ended on a
+/** "Worked 41 s · 12 steps" (time-reads-one-way: a finished turn's time reads like the tool times, formatToolDuration;
+ *  only the live strip keeps its ticking clock), "1 step", plus "· 2 failed" when the turn ended on a
  *  failed step, "· 1 retried" when the bot went on past one (36a),
  *  "· 1 didn't run" when an approval went unanswered (26d) and "· you said no to 1" when the person denied a call (28a).
  *  Counts read the rows Details draws: a folded card and its command count once (28t). */
 export function activitySummary(a: SavedActivity): string {
+  return activitySummaryParts(a).map((p) => p.text).join(' · ');
+}
+
+/** One part of the summary; `said` is its spoken form when that differs ("Worked 1 minute 25 seconds"). */
+export interface SummaryPart {
+  text: string;
+  said?: string;
+}
+
+/** activitySummary in parts, so the pill can give its time a spoken twin (time-reads-one-way). */
+export function activitySummaryParts(a: SavedActivity): SummaryPart[] {
   // One step rule for the saved summary and the live "Working · N steps" (28z): shownStepCount.
   const n = shownStepCount(a.steps) + a.dropped;
   const steps = `${n} ${n === 1 ? 'step' : 'steps'}`;
   const span = activitySpan(a.steps);
-  const parts = span !== null && span >= 1000 ? [`Worked ${formatClock(span)}`, steps] : [steps];
+  const shown = span !== null && span >= 1000 ? formatToolDuration(span) : null;
+  const parts: SummaryPart[] = shown
+    ? [{ text: `Worked ${shown}`, said: `Worked ${spokenToolDuration(span!) ?? shown}` }, { text: steps }]
+    : [{ text: steps }];
   // 36a: a failed step the bot went on past reads "retried"; "failed" counts only the steps the turn ended on.
   const retried = retriedSteps(a.steps, false);
   const failed = a.steps.filter((s) => s.status === 'failed' && !retried.has(s.id)).length;
-  if (failed) parts.push(`${failed} failed`);
-  if (retried.size) parts.push(`${retried.size} retried`);
+  if (failed) parts.push({ text: `${failed} failed` });
+  if (retried.size) parts.push({ text: `${retried.size} retried` });
   // Raw status, not shownStatus: a human step nobody finished in time (28n) doesn't count here.
   // Read the folded rows Details draws, so a card and its command count once (28t).
   const unanswered = foldAnswers(a.steps).rows.filter((s) => s.status === 'unanswered').length;
-  if (unanswered) parts.push(`${unanswered} didn’t run`);
+  if (unanswered) parts.push({ text: `${unanswered} didn’t run` });
   const declined = a.steps.filter((s) => s.kind === 'tool' && s.status === 'declined').length;
-  if (declined) parts.push(`you said no to ${declined}`);
-  return parts.join(' · ');
+  if (declined) parts.push({ text: `you said no to ${declined}` });
+  return parts;
 }
 
 /** 28n: a human step nobody finished in time (server `timed_out`, kept in `outcome` by 28j). */

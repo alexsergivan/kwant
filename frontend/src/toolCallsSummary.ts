@@ -16,12 +16,35 @@ export function formatToolDuration(ms: number): string | null {
   return `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, '0')} m`;
 }
 
+const unit = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/**
+ * time-reads-one-way (Mira's #2334 note N3): formatToolDuration said out loud, so a screen reader never reads
+ * "1 m 15 s" as "1 meter 15 s". Same rounding as the drawn text: "840 milliseconds", "8.4 seconds", "1 second",
+ * "1 minute 5 seconds", "2 hours 5 minutes". Null for a value that isn't a real duration.
+ */
+export function spokenToolDuration(ms: number): string | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return null;
+  const whole = Math.round(ms);
+  if (whole < 1000) return unit(whole, 'millisecond');
+  const tenths = Math.round(ms / 100);
+  if (tenths < 100) return tenths % 10 === 0 ? unit(tenths / 10, 'second') : `${(tenths / 10).toFixed(1)} seconds`;
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return unit(secs, 'second');
+  const pair = (a: number, aUnit: string, b: number, bUnit: string) => (b ? `${unit(a, aUnit)} ${unit(b, bUnit)}` : unit(a, aUnit));
+  if (secs < 3600) return pair(Math.floor(secs / 60), 'minute', secs % 60, 'second');
+  const mins = Math.round(secs / 60);
+  return pair(Math.floor(mins / 60), 'hour', mins % 60, 'minute');
+}
+
 export interface ToolCallsSummary {
   /** "Used 1 tool", "Used 3 tools". */
   used: string;
   /** How long the calls took ("2.4 s"): the wall time they covered when every timed call has a start, else the
    *  sum of the known durations. Null when no call has one. */
   time: string | null;
+  /** The same time in ms (the wall span or the sum, as drawn), for its spoken twin; null with `time`. */
+  ms: number | null;
   failed: number;
   denied: number;
 }
@@ -63,9 +86,11 @@ export function toolCallsSummary(calls: readonly RecordedToolCall[]): ToolCallsS
     if (c.status === 'error') failed += 1;
     else if (c.status === 'denied') denied += 1;
   }
+  const ms = spanned ? coveredMs(spans) : total;
   return {
     used: `Used ${calls.length} ${calls.length === 1 ? 'tool' : 'tools'}`,
-    time: known ? formatToolDuration(spanned ? coveredMs(spans) : total) : null,
+    time: known ? formatToolDuration(ms) : null,
+    ms: known ? ms : null,
     failed,
     denied,
   };
