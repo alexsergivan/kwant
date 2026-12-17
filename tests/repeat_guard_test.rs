@@ -156,6 +156,43 @@ async fn the_fourth_identical_failure_is_not_sent() {
     session.shutdown().await;
 }
 
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+/// tool-call-wall-span: every recorded call, the repeat-stopped one included, carries its start
+/// as epoch ms (`started_at`) next to its unchanged `duration_ms`, so the folded header can show
+/// the wall span of calls that ran at the same time.
+#[tokio::test]
+async fn recorded_calls_carry_their_wall_clock_start() {
+    let (url, _hits) = fake_mcp().await;
+    let c = ctx(&url, counting(true), 8);
+    let (session, problems) = McpToolSession::open(&c, None).await;
+    assert!(problems.is_empty(), "{problems:?}");
+    let in_window = |r: &Value, before: u64, after: u64| {
+        let at = r["started_at"].as_u64().unwrap_or_else(|| panic!("no started_at: {r}"));
+        assert!(before <= at && at <= after, "started_at {at} not in [{before}, {after}]: {r}");
+        assert!(r["duration_ms"].as_u64().is_some(), "duration_ms stays: {r}");
+    };
+    let before = epoch_ms();
+    let o = session.call(&caller(), "w0", "mcp__board__status", r#"{"board": "roadmap"}"#).await;
+    let after = epoch_ms();
+    assert_eq!(o.status, "ok");
+    in_window(&o.record, before, after);
+    for i in 0..3 {
+        session.call(&caller(), &format!("w{}", i + 1), "mcp__board__fail", r#"{"board": "roadmap"}"#).await;
+    }
+    let before = epoch_ms();
+    let o = session.call(&caller(), "w4", "mcp__board__fail", r#"{"board": "roadmap"}"#).await;
+    let after = epoch_ms();
+    assert_eq!(o.record["repeat_stopped"], 3);
+    in_window(&o.record, before, after);
+    let records = c.take_records();
+    assert_eq!(records.len(), 5);
+    assert!(records.iter().all(|r| r["started_at"].as_u64().is_some_and(|at| at > 0)), "{records:?}");
+    session.shutdown().await;
+}
+
 /// Polling that works, and failures whose text changes, are never stopped; denied calls don't count.
 #[tokio::test]
 async fn working_polls_changing_errors_and_denials_are_not_stopped() {
