@@ -73,8 +73,10 @@ export function preloadPanelsWhenIdle(): () => void {
   });
 }
 
+// No `instanceof Element`: a test page may have no global Element (see escape.ts), and this listener sees every event.
 const onWarm = (e: Event): void => {
-  const el = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-preload]') : null;
+  const t = e.target as Element | null;
+  const el = typeof t?.closest === 'function' ? t.closest<HTMLElement>('[data-preload]') : null;
   if (el?.dataset.preload) for (const name of el.dataset.preload.split(' ')) preloadPanel(name);
 };
 

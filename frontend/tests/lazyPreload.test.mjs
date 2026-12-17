@@ -90,3 +90,29 @@ test('Save-Data skips the idle warm-up', () => {
   assert.equal(idle, 1);
   delete g.window.requestIdleCallback;
 });
+
+test('focus or pointer events on a page with no global Element do not throw', async () => {
+  let calls = 0;
+  m.lp.lazyPreload('t-noelement', async () => (calls++, { default: () => null }));
+  const btn = document.createElement('button');
+  btn.dataset.preload = 't-noelement';
+  document.body.append(btn);
+  const saved = Object.getOwnPropertyDescriptor(g, 'Element');
+  delete g.Element;
+  const errors = [];
+  const onError = (ev) => errors.push(ev.error);
+  dom.window.addEventListener('error', onError);
+  try {
+    assert.equal(typeof g.Element, 'undefined');
+    btn.dispatchEvent(new dom.window.FocusEvent('focusin', { bubbles: true }));
+    btn.dispatchEvent(new dom.window.Event('pointerover', { bubbles: true }));
+    document.dispatchEvent(new dom.window.Event('pointerover', { bubbles: true }));
+    await tick();
+  } finally {
+    dom.window.removeEventListener('error', onError);
+    if (saved) Object.defineProperty(g, 'Element', saved);
+    btn.remove();
+  }
+  assert.deepEqual(errors, [], 'no listener threw');
+  assert.equal(calls, 1, 'the control still warms its panel');
+});
