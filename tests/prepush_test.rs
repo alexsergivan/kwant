@@ -1404,7 +1404,7 @@ async fn a_folder_without_origin_main_fetches_it_and_a_remote_without_it_checks_
     assert_eq!(card["compared_with"]["how"], "all_files", "{card}");
     assert_eq!(card["diffstat"]["files"], 2, "every file of the push, parents or not: {card}");
     let note = card["compared_with"]["note"].as_str().unwrap();
-    assert!(note.contains("every file in the push was checked") && note.contains("has no main"), "{note}");
+    assert!(note.contains("every file in the push was checked") && note.contains("has no `main`"), "{note}");
     assert_eq!(invocations_with("TRUNKMARK").len(), 1, "the fresh-eyes review ran");
 }
 
@@ -1427,7 +1427,7 @@ async fn an_orphan_branch_is_checked_against_the_base_tip() {
     assert_eq!((card["compared_with"]["how"].as_str(), card["base_sha"].as_str()), (Some("base_tip"), Some(main.as_str())), "{card}");
     assert_eq!(card["diffstat"]["files"], 1, "only the file that differs from main: {card}");
     let note = card["compared_with"]["note"].as_str().unwrap();
-    assert!(note.contains("shares no history with main") && note.contains("no origin"), "{note}");
+    assert!(note.contains("shares no history with `main`") && note.contains("no origin"), "{note}");
 
     // With an origin: main as the origin has it, still against its tip
     let (_, url, remote_main) = served_origin(&env, "orphan-app");

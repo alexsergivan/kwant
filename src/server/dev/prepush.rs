@@ -704,12 +704,31 @@ const RECHECK_TEXT: &str = "Don't keep retrying: run the same git push again onl
 /// runs again on that commit (copy.md M4).
 const TIMED_OUT_TEXT: &str = "Running the same push again won't check it again, so don't retry it. One short line to the person at most, or nothing.";
 
+/// Why kwant couldn't check a push, as plain text for [`deny_text_for`] (copy.md: "…(card <id>):
+/// <why>. Nothing was pushed."): one line, with control characters and runs of spaces as one
+/// space, backticks dropped so it can't open a code span, and cut at `max` characters.
+/// [`scan::as_data_up_to`] would print every space and ’ as `\u{..}`, which the person reads.
+fn plain_reason(why: &str, max: usize) -> String {
+    let words: Vec<String> = why
+        .split_whitespace()
+        .map(|w| w.chars().filter(|c| *c != '`' && !c.is_control()).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let line = words.join(" ");
+    let mut out: String = line.chars().take(max).collect();
+    if line.chars().count() > max {
+        out.push('…');
+    }
+    let out = out.trim_end_matches('.').trim_end().to_string();
+    if out.is_empty() { "kwant couldn't read the push".into() } else { out }
+}
+
 fn deny_text_for(row: &PrepushRow) -> String {
     let id = &row.id;
     let branch = &row.branch;
     if couldnt_check_row(row) {
         let card: Value = row.card.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
-        let why = scan::as_data_up_to(card["error"].as_str().unwrap_or("kwant couldn't read the push"), 300);
+        let why = plain_reason(card["error"].as_str().unwrap_or("kwant couldn't read the push"), 300);
         let next = if card["timed_out"] == json!(true) { TIMED_OUT_TEXT } else { RECHECK_TEXT };
         return format!("kwant couldn't check this push of {branch} (card {id}): {why}. Nothing was pushed. {COULDNT_CHECK_TEXT} {next}");
     }
@@ -2727,6 +2746,10 @@ mod tests {
         assert_eq!((v["couldnt_check"].clone(), v["needs_you"].clone(), v["fixing"].clone()), (json!(true), json!(true), json!(false)), "{v}");
         let text = deny_text_for(&row);
         assert!(text.contains("shares no history with main") && text.contains("Nothing was pushed"), "{text}");
+        // The reason reads as plain text: no `\u{20}` for spaces, the ’ kept as it is
+        assert!(text.contains("(card pp_live): the push shares no history with main (Couldn’t read this repo.). Nothing was pushed.") && !text.contains("\\u{"), "{text}");
+        assert_eq!(plain_reason("a\n`b`\t\u{7}  c", 300), "a b c");
+        assert_eq!(plain_reason("abcdef", 3), "abc…");
         assert!(text.contains("don't ask the person for a token"), "{text}");
         assert!(text.contains("no sooner than 10 minutes") && text.contains("only when the person asks"), "{text}");
         assert!(!text.contains("runs it again by itself"), "{text}");
