@@ -48,8 +48,10 @@ def descendant_kwnt(parent):
 
 def smaps_anon(pid):
     """Anon mappings by kind: [heap], [stack], unnamed (thread stacks and glibc arenas), in MB of Anonymous."""
+    # kwnt makes itself non-dumpable (harden_process), so its smaps and fds belong to root: read them with sudo
     out, cur = {}, None
-    for line in Path(f"/proc/{pid}/smaps").read_text().splitlines():
+    text = subprocess.run(["sudo", "-n", "cat", f"/proc/{pid}/smaps"], capture_output=True, text=True).stdout
+    for line in text.splitlines():
         parts = line.split()
         if "-" in parts[0] and len(parts) >= 5 and not parts[0].endswith(":"):
             name = parts[5] if len(parts) > 5 else ""
@@ -66,15 +68,9 @@ def smaps_anon(pid):
 
 
 def db_fds(pid, data):
-    n = 0
-    for fd in Path(f"/proc/{pid}/fd").iterdir():
-        try:
-            target = os.readlink(fd)
-        except OSError:
-            continue
-        if target.startswith(str(data)) and target.endswith(".db"):
-            n += 1
-    return n
+    links = subprocess.run(["sudo", "-n", "find", f"/proc/{pid}/fd", "-type", "l", "-printf", "%l\\n"],
+                           capture_output=True, text=True).stdout.splitlines()
+    return sum(1 for t in links if t.startswith(str(data)) and t.endswith(".db"))
 
 
 def schema_counts(data):
@@ -120,8 +116,12 @@ def one(kwnt, out, under_heaptrack, tag):
         pid = descendant_kwnt(proc.pid) if under_heaptrack else proc.pid
         status = Path(f"/proc/{pid}/status").read_text()
         reading = {"tag": tag, "replied": events.first_text is not None, "split": pb.rss_split(status),
-                   "threads": int(next(l.split()[1] for l in status.splitlines() if l.startswith("Threads:"))),
-                   "db_fds": db_fds(pid, data), "smaps_anon": smaps_anon(pid)}
+                   "threads": int(next(l.split()[1] for l in status.splitlines() if l.startswith("Threads:")))}
+        for key, fn in (("db_fds", lambda: db_fds(pid, data)), ("smaps_anon", lambda: smaps_anon(pid))):
+            try:
+                reading[key] = fn()
+            except Exception as e:  # noqa: BLE001  (a probe: keep the heap reading whatever happens)
+                reading[key] = f"error: {e!r}"
         if under_heaptrack:
             os.kill(pid, signal.SIGKILL)
             proc.wait(600)

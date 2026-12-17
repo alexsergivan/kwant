@@ -56,6 +56,8 @@ jobs:
       - name: heaptrack
         run: sudo apt-get update -q && sudo apt-get install -y -q heaptrack
       - name: Probe
+        # a failed probe still saves the build cache (the cache's post step runs only on a green job)
+        continue-on-error: true
         run: |
           python3 probe/scripts/heap_probe.py kwant/target/debug/kwnt "$RUNNER_TEMP/heap"
           f=$(ls "$RUNNER_TEMP"/heap/kwnt-idle*.zst "$RUNNER_TEMP"/heap/kwnt-idle*.gz 2>/dev/null | head -1)
