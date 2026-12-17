@@ -17,7 +17,7 @@ use super::scheduler::{By, RoutinePayload};
 use super::spaces::Scope;
 use super::AppState;
 use crate::db::bot_actions::{BotAction, NewBotAction, ACTION_STATUSES, MAX_PER_TURN};
-use crate::db::models::{Kwant, MemoryMode, MessageExtra, NewMessage, PromptMode};
+use crate::db::models::{BrowserMode, Kwant, MemoryMode, MessageExtra, NewMessage, PromptMode};
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use crate::routines::Schedule;
@@ -193,6 +193,7 @@ pub fn tools() -> Vec<Value> {
                     "avatar": {"type": "string", "enum": AVATARS},
                     "prompt_mode": {"type": "string", "enum": ["standard", "lean"], "description": "\"lean\" drops kwant's advisory prompt text for small or local models; default \"standard\""},
                     "memory_mode": {"type": "string", "enum": ["on", "off"], "description": "\"off\" for a bot that keeps no notes (a one-shot helper); default \"on\""},
+                    "browser_mode": {"type": "string", "enum": ["on", "off"], "description": "\"off\" for a bot that never browses: no browser tools or browser text; default \"on\""},
                     "requested_by_person": {"type": "boolean", "description": "true only when the person asked for this bot in this conversation"},
                 },
                 "required": ["name", "title", "instructions", "requested_by_person"],
@@ -215,6 +216,7 @@ pub fn tools() -> Vec<Value> {
                     "avatar": {"type": "string", "enum": AVATARS},
                     "prompt_mode": {"type": "string", "enum": ["standard", "lean"]},
                     "memory_mode": {"type": "string", "enum": ["on", "off"], "description": "\"off\": no notes in its turns; its saved notes stay"},
+                    "browser_mode": {"type": "string", "enum": ["on", "off"], "description": "\"off\": no browser tools or browser text in its turns"},
                     "mcp_servers": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": ["bot"],
@@ -1281,6 +1283,7 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
             "soul": v.kwant.soul,
             "prompt_mode": v.kwant.prompt_mode.as_str(),
             "memory_mode": v.kwant.memory_mode.as_str(),
+            "browser_mode": v.kwant.browser_mode.as_str(),
             "avatar": v.kwant.avatar_sprite,
             "model": v.kwant.preferred_model,
             "profile_id": v.profile_id,
@@ -1292,7 +1295,7 @@ pub(super) async fn bot_snapshot(state: &AppState, id: &str) -> Value {
 }
 
 /// Creates a bot in `space` through the app's own handler. `spec`: `name`, `title`,
-/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`, `prompt_mode?`, `memory_mode?`.
+/// `instructions`, `soul?`, `avatar?`, `model?`, `profile_id?`, `prompt_mode?`, `memory_mode?`, `browser_mode?`.
 /// Returns its view.
 pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) -> Result<Value, String> {
     let mut body = json!({
@@ -1312,6 +1315,9 @@ pub(super) async fn create_bot(state: &AppState, space: &SpaceId, spec: &Value) 
     }
     if let Some(m) = spec.get("memory_mode").filter(|m| !m.is_null()) {
         body["memory_mode"] = m.clone();
+    }
+    if let Some(m) = spec.get("browser_mode").filter(|m| !m.is_null()) {
+        body["browser_mode"] = m.clone();
     }
     let payload = serde_json::from_value(body).map_err(|e| e.to_string())?;
     let resp = super::routes::create_kwant(State(state.clone()), Scope(space.clone()), Json(payload)).await.into_response();
@@ -1403,6 +1409,10 @@ impl Ctx<'_> {
             Ok(m) => m,
             Err(e) => return fail(format!("Nothing was created: {e}.")),
         };
+        let browser_mode = match BrowserMode::from_json(args.get("browser_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("Nothing was created: {e}.")),
+        };
         let (Some(name), Some(title), Some(instructions)) = (arg(args, "name"), arg(args, "title"), arg(args, "instructions")) else {
             return fail("name, title and instructions are required");
         };
@@ -1440,6 +1450,7 @@ impl Ctx<'_> {
             "profile_id": arg(args, "profile_id"),
             "prompt_mode": prompt_mode.map(PromptMode::as_str),
             "memory_mode": memory_mode.map(MemoryMode::as_str),
+            "browser_mode": browser_mode.map(BrowserMode::as_str),
         });
         let view = match create_bot(self.state, &self.space, &spec).await {
             Ok(v) => v,
@@ -1507,6 +1518,10 @@ impl Ctx<'_> {
             Ok(m) => m,
             Err(e) => return fail(format!("The bot was not changed: {e}.")),
         };
+        let browser_mode = match BrowserMode::from_json(args.get("browser_mode")) {
+            Ok(m) => m,
+            Err(e) => return fail(format!("The bot was not changed: {e}.")),
+        };
         let mut body = json!({
             "name": arg(args, "name").unwrap_or(&target.name),
             "title": arg(args, "title").unwrap_or(&target.title),
@@ -1523,6 +1538,9 @@ impl Ctx<'_> {
         }
         if let Some(m) = memory_mode {
             body["memory_mode"] = json!(m.as_str());
+        }
+        if let Some(m) = browser_mode {
+            body["browser_mode"] = json!(m.as_str());
         }
         let payload = match serde_json::from_value(body) {
             Ok(p) => p,
@@ -1545,7 +1563,7 @@ impl Ctx<'_> {
             }
         }
         let after = self.bot_snapshot(&target.id).await;
-        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "prompt_mode", "memory_mode", "avatar", "model", "profile_id", "mcp_server_ids"]
+        let changed: Vec<&str> = ["name", "title", "instructions", "soul", "prompt_mode", "memory_mode", "browser_mode", "avatar", "model", "profile_id", "mcp_server_ids"]
             .into_iter()
             .filter(|k| before[*k] != after[*k])
             .collect();
@@ -2234,6 +2252,8 @@ async fn undo_action(state: &AppState, a: &BotAction) -> Result<Option<String>, 
                 "prompt_mode": put("prompt_mode"),
                 // Absent from a card made before memory_mode: null leaves it as it is
                 "memory_mode": put("memory_mode"),
+                // Absent from a card made before browser_mode: null leaves it as it is
+                "browser_mode": put("browser_mode"),
             });
             // Left out, the account and failover stay as they are
             if engine {

@@ -208,6 +208,10 @@ pub struct CreateKwantRequest {
     /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     memory_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (prompt-blocks-scoped, #2055); absent or null leaves it as it is (a new
+    /// bot may browse). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    browser_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: NewKwant,
     #[serde(flatten)]
@@ -228,6 +232,10 @@ pub struct UpdateKwantRequest {
     /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     memory_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (prompt-blocks-scoped, #2055); absent or null leaves it as it is. Read raw
+    /// so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    browser_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: UpdateKwant,
     #[serde(flatten)]
@@ -348,6 +356,7 @@ pub async fn create_kwant(
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let browser_mode = BrowserMode::from_json(payload.browser_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
     let account = payload.binding.profile_id.as_ref().and_then(Option::as_deref);
@@ -375,6 +384,9 @@ pub async fn create_kwant(
     }
     if let Some(mode) = memory_mode.filter(|m| m.is_off()) {
         state.db.set_memory_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = browser_mode.filter(|m| m.is_off()) {
+        state.db.set_browser_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     ensure_general(&state, &space, &kwant.id).await;
     kwant_view_json(&state, &kwant.id).await.map_err(IntoResponse::into_response)
@@ -424,6 +436,7 @@ pub async fn update_kwant(
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let browser_mode = BrowserMode::from_json(payload.browser_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let space = state
         .db
@@ -463,6 +476,9 @@ pub async fn update_kwant(
     }
     if let Some(mode) = memory_mode {
         state.db.set_memory_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = browser_mode {
+        state.db.set_browser_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     // #1814: other open tabs of the space show the new name without a reload
     let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
@@ -3805,7 +3821,9 @@ async fn run_kwant_turn_inner(
         // pip-smarter P2: the turn's screen is the default `screen` of its kwant_help calls
         let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await)
             .then(|| super::continuity::SelfScope { guide_screen: guide_screen.clone().map(Into::into), ..turn_scope.clone() });
-        let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
+        // prompt-blocks-scoped (#2055): no sign-in-through-the-browser rule for a bot whose browser is off
+        let browser_sign_in =
+            !target_kwant.browser_mode.is_off() && self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
         // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
         let own_tools = self_scope.is_some();
         let card_opts = super::mcp_runtime::TurnApprovalOpts {
@@ -3903,6 +3921,8 @@ async fn run_kwant_turn_inner(
             browser_sign_in,
             &lessons,
             !opts.fresh_eyes,
+            // prompt-blocks-scoped (#2055): these two turns' tool lists leave the Pocket tools out
+            !opts.fresh_eyes && opts.purpose.as_deref() != Some(super::missions::watch::PURPOSE),
         )
         .await;
         let skills = super::skills::prompt_block(state, &target_kwant.id, &prompt, with_tools).await;
@@ -8032,9 +8052,10 @@ pub async fn act_sandbox_bot(
 /// `POST /api/sandbox/:id/bot/:kwant_id/cite`.
 pub async fn cite_sandbox_bot(
     State(state): State<AppState>,
-    Path((team_id, _kwant_id)): Path<(String, String)>,
+    Path((team_id, kwant_id)): Path<(String, String)>,
     payload: Json<CitePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refuse_browser_off(&state, &kwant_id).await?;
     cite_sandbox(State(state), Path(team_id), payload).await
 }
 
@@ -8072,6 +8093,7 @@ pub async fn cite_sandbox_bot_chat(
     Path((team_id, kwant_id, chat)): Path<(String, String, String)>,
     payload: Json<CitePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refuse_browser_off(&state, &kwant_id).await?;
     let page = super::browser_pages::call_page(&team_id, Some(&kwant_id), Some(&chat));
     cite_sandbox(State(state), Path(page), payload).await
 }
@@ -8083,6 +8105,9 @@ async fn navigate_as(
     by: Option<BotCall>,
     payload: Json<NavigatePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(b) = &by {
+        refuse_browser_off(&state, &b.kwant).await?;
+    }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
     refuse_while_held(&state, &page, by.is_some()).await?;
     let result = navigate_sandbox(State(state.clone()), Path(page.clone()), payload).await;
@@ -8095,6 +8120,9 @@ async fn page_as(
     by: Option<BotCall>,
     query: Query<PageQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(b) = &by {
+        refuse_browser_off(&state, &b.kwant).await?;
+    }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
     let result = get_sandbox_page(State(state.clone()), Path(page.clone()), query).await;
     // A page held for the person's step was already asked about
@@ -8110,6 +8138,9 @@ async fn act_as(
     by: Option<BotCall>,
     payload: Json<InteractPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(b) = &by {
+        refuse_browser_off(&state, &b.kwant).await?;
+    }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
     refuse_while_held(&state, &page, by.is_some()).await?;
     let caller = match &by {
@@ -8125,6 +8156,15 @@ async fn act_as(
 /// where their step is instead.
 pub const HELD_FOR_BOT: &str = "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions and end your turn; you get a new one when they finish.";
 pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Decline on the card in the chat first.";
+
+/// prompt-blocks-scoped (#2055): a bot whose browser is off is refused on its own browser API
+/// (the shell route its prompt no longer names). The person's plain route is never checked.
+async fn refuse_browser_off(state: &AppState, kwant: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if super::continuity::browser_off(state, kwant).await {
+        return Err((StatusCode::FORBIDDEN, Json(json!({"error": super::continuity::BROWSER_OFF_TEXT}))));
+    }
+    Ok(())
+}
 
 /// A bot action on a browser page the person was handed for a step waits until they finish it.
 /// `team_id`: the page key (only that page is held; the team's other pages aren't).

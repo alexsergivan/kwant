@@ -71,7 +71,8 @@ export function hasCustomMoreOptions(bot: AgentFormData | null | undefined): boo
     !!bot.browser_blocked_sites?.length ||
     !!bot.browser_block_private_network ||
     readPromptMode(bot) === 'lean' ||
-    readMemoryMode(bot) === 'off'
+    readMemoryMode(bot) === 'off' ||
+    readBrowserMode(bot) === 'off'
   );
 }
 
@@ -89,6 +90,14 @@ export type MemoryMode = 'on' | 'off';
 /** The bot's notes setting; a missing or unknown value reads as on, like the server. */
 export function readMemoryMode(bot: { memory_mode?: string | null } | null | undefined): MemoryMode {
   return bot?.memory_mode === 'off' ? 'off' : 'on';
+}
+
+/** prompt-blocks-scoped (#2055 point 3): whether the bot has its own browser. */
+export type BrowserMode = 'on' | 'off';
+
+/** The bot's browser setting; a missing or unknown value reads as on, like the server. */
+export function readBrowserMode(bot: { browser_mode?: string | null } | null | undefined): BrowserMode {
+  return bot?.browser_mode === 'off' ? 'off' : 'on';
 }
 
 /** Whether the model runs on Ollama or a Custom API (llama.cpp, LM Studio, vLLM and other OpenAI-compatible servers). */

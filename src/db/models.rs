@@ -24,6 +24,12 @@ pub struct Kwant {
     #[serde(default)]
     #[sqlx(default, try_from = "String")]
     pub memory_mode: MemoryMode,
+    /// Whether this bot may use its bot browser: `on` (default) or `off`, where its turns get no
+    /// `[Bot Browser]` block, no `browser_*` tools and no browser sign-in step. A row from before
+    /// the column, or an unknown stored value, reads as `on` (prompt-blocks-scoped, #2055).
+    #[serde(default)]
+    #[sqlx(default, try_from = "String")]
+    pub browser_mode: BrowserMode,
     pub avatar_sprite: String,
     pub driver_type: String,
     pub preferred_model: String,
@@ -138,6 +144,58 @@ impl MemoryMode {
 impl From<String> for MemoryMode {
     fn from(value: String) -> Self {
         if value == "off" { MemoryMode::Off } else { MemoryMode::On }
+    }
+}
+
+/// Whether a bot may use its bot browser (prompt-blocks-scoped, #2055). `On` is today's
+/// behaviour; `Off` leaves the browser text and tools out of its turns and refuses its browser calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserMode {
+    #[default]
+    On,
+    Off,
+}
+
+impl BrowserMode {
+    pub const VALUES: [&'static str; 2] = ["on", "off"];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BrowserMode::On => "on",
+            BrowserMode::Off => "off",
+        }
+    }
+
+    pub fn is_off(self) -> bool {
+        self == BrowserMode::Off
+    }
+
+    /// Strict parse for anything a person or a bot sends: only the two names, exactly.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "on" => Ok(BrowserMode::On),
+            "off" => Ok(BrowserMode::Off),
+            _ => Err("browser_mode must be \"on\" or \"off\"".to_string()),
+        }
+    }
+
+    /// Strict parse of a JSON value from a request body: `None` when absent or null (no change),
+    /// an error with a plain reason for anything other than the two names.
+    pub fn from_json(value: Option<&serde_json::Value>) -> Result<Option<Self>, String> {
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Self::parse(s).map(Some),
+            Some(_) => Self::parse("").map(Some),
+        }
+    }
+}
+
+/// Lenient read of a stored value: whatever is not `off` is `on`, so a row can never fail to load
+/// over this column and a bad value never takes the browser away.
+impl From<String> for BrowserMode {
+    fn from(value: String) -> Self {
+        if value == "off" { BrowserMode::Off } else { BrowserMode::On }
     }
 }
 
@@ -638,5 +696,34 @@ mod memory_mode_tests {
         assert_eq!(MemoryMode::default(), MemoryMode::On);
         assert_eq!(MemoryMode::VALUES.map(|v| MemoryMode::parse(v).unwrap().as_str()), MemoryMode::VALUES);
         assert_eq!(serde_json::to_value(MemoryMode::Off).unwrap(), json!("off"));
+    }
+}
+
+#[cfg(test)]
+mod browser_mode_tests {
+    use super::BrowserMode;
+    use serde_json::json;
+
+    /// prompt-blocks-scoped (#2055): requests are strict, stored values are lenient and read as on.
+    #[test]
+    fn requests_take_only_the_two_names_and_stored_values_fall_back_to_on() {
+        assert_eq!(BrowserMode::parse("off"), Ok(BrowserMode::Off));
+        assert_eq!(BrowserMode::parse("on"), Ok(BrowserMode::On));
+        for bad in ["Off", " off", "", "false", "no"] {
+            assert_eq!(BrowserMode::parse(bad), Err("browser_mode must be \"on\" or \"off\"".to_string()), "{bad}");
+        }
+        assert_eq!(BrowserMode::from_json(None), Ok(None));
+        assert_eq!(BrowserMode::from_json(Some(&json!(null))), Ok(None));
+        assert_eq!(BrowserMode::from_json(Some(&json!("off"))), Ok(Some(BrowserMode::Off)));
+        for bad in [json!(false), json!(0), json!(["off"]), json!({"browser": "off"}), json!("OFF")] {
+            assert!(BrowserMode::from_json(Some(&bad)).is_err(), "{bad}");
+        }
+        assert_eq!(BrowserMode::from("off".to_string()), BrowserMode::Off);
+        for stored in ["on", "", "OFF", "false"] {
+            assert_eq!(BrowserMode::from(stored.to_string()), BrowserMode::On, "{stored}");
+        }
+        assert_eq!(BrowserMode::default(), BrowserMode::On);
+        assert_eq!(BrowserMode::VALUES.map(|v| BrowserMode::parse(v).unwrap().as_str()), BrowserMode::VALUES);
+        assert_eq!(serde_json::to_value(BrowserMode::Off).unwrap(), json!("off"));
     }
 }

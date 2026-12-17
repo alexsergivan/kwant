@@ -911,6 +911,7 @@ mod tests {
         Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             id: format!("id-{}", name.to_lowercase()),
             name: name.into(),
             title: "tester".into(),
