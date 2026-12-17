@@ -740,7 +740,7 @@ const GatherJoinBox: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) =
                 return (
                   <button
                     key={m}
-                    ref={(el) => (radios.current[i] = el)}
+                    ref={(el) => { radios.current[i] = el; }}
                     type="button"
                     role="radio"
                     aria-checked={on}

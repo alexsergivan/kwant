@@ -346,6 +346,13 @@ impl Database {
         Ok(())
     }
 
+    /// Moves card `id`'s clock back by `ms`, for tests of a card that has waited.
+    #[doc(hidden)]
+    pub async fn age_prepush_card(&self, id: &str, ms: i64) -> Result<(), DbError> {
+        sqlx::query("UPDATE dev_prepush_cards SET updated_at = updated_at - ? WHERE id = ?").bind(ms).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// The bot's tries used so far on `branch` (before card `before`, when given): the tries of
     /// its newest card that is blocked or failed and wasn't overridden, else 0. A card that only
     /// a check kwant couldn't run holds isn't a try (review-runs-elsewhere A3), so it is passed
@@ -581,6 +588,17 @@ impl Database {
         Ok(r.rows_affected() > 0)
     }
 
+    /// prepush-friction d: kwant's own push of an overridden card (on the person's press) didn't
+    /// go, so the override is back for the bot's push: `pushed` becomes `overridden` again.
+    pub async fn unuse_prepush_override(&self, id: &str) -> Result<bool, DbError> {
+        let r = sqlx::query("UPDATE dev_prepush_cards SET status = 'overridden', updated_at = ? WHERE id = ? AND status = 'pushed'")
+            .bind(now_ms())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
     /// A bot pushes the commit of a `pushed` card again: the card is `blocked` again (its
     /// override history stays). The card, or `None` when it wasn't `pushed`.
     pub async fn reblock_pushed_prepush_card(&self, id: &str) -> Result<Option<PrepushRow>, DbError> {
@@ -613,6 +631,15 @@ impl Database {
     /// Removes a `retried` card so its commit can get a new one. True when it was removed.
     pub async fn drop_retried_prepush_card(&self, id: &str) -> Result<bool, DbError> {
         let r = sqlx::query("DELETE FROM dev_prepush_cards WHERE id = ? AND status = 'retried'").bind(id).execute(&self.pool).await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Drops card `id` when it is `failed` and unchanged for `older_than_ms` (prepush-no-history:
+    /// kwant couldn't check it, and the bot pushes the commit again), so that push checks again.
+    /// The caller decides which failed cards may go. True when it was dropped.
+    pub async fn drop_failed_prepush_card(&self, id: &str, older_than_ms: i64) -> Result<bool, DbError> {
+        let cutoff = now_ms() - older_than_ms;
+        let r = sqlx::query("DELETE FROM dev_prepush_cards WHERE id = ? AND status = 'failed' AND updated_at <= ?").bind(id).bind(cutoff).execute(&self.pool).await?;
         Ok(r.rows_affected() > 0)
     }
 

@@ -646,7 +646,7 @@ const GuestScreen: React.FC<{ pocket: SharePocket; phone: boolean }> = ({ pocket
         className="flex flex-col gap-4 px-4 py-5"
         onSubmit={(e) => e.preventDefault()}
         aria-label={`${pocket.title}, guest page preview`}
-        {...{ inert: '' }}
+        {...{ inert: true }}
         data-guest-form
       >
         <fieldset disabled className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">

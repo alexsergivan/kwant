@@ -106,7 +106,7 @@ pub fn github_repo(raw: &str, origin: &str) -> Option<(String, String)> {
 }
 
 /// The header git sends GitHub: `Basic x-access-token:<token>`, as GitHub's own docs give it.
-fn basic(token: &str) -> Zeroizing<String> {
+pub(super) fn basic(token: &str) -> Zeroizing<String> {
     use base64::Engine;
     let pair = Zeroizing::new(format!("x-access-token:{token}"));
     Zeroizing::new(format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair.as_bytes())))

@@ -790,7 +790,7 @@ export const ConnectedCard: React.FC<ConnectedCardProps> = ({ status, api, onSta
 
       <div className={`tg-sub tg-allow ${status.allow_approvals ? 'on' : ''}`} data-tg-allow={status.allow_approvals ? 'on' : 'off'}>
         <div className="tg-allow-r">
-          <span ref={(el) => (allowRef.current = (el?.querySelector('button') as HTMLButtonElement) ?? null)} className="contents">
+          <span ref={(el) => { allowRef.current = (el?.querySelector('button') as HTMLButtonElement) ?? null; }} className="contents">
             <Switch
               on={status.allow_approvals}
               armed={status.allow_approvals}

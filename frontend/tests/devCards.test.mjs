@@ -1018,6 +1018,20 @@ test('0.12.14: Always allow names the bot, the kind and the space, and only show
   assert.equal(m.parseProdFloor(withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive').details).space_name, 'song-studio');
 });
 
+test('team-always-allow: a floor card in a team’s chat says its Always allow covers every bot in that team', () => {
+  const ap = withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive');
+  const team = { ...ap, details: { ...ap.details, grant_team: { id: 't1', name: 'Song Studio' } } };
+  const out = html(m.ModernApprovalCard, { approval: team, onResolve() {} });
+  assert.match(out, /aria-label="Always allow every bot in Song Studio to delete data in song-studio"/);
+  assert.match(out, /Always allow every bot in Song Studio to delete data in song-studio, even without a backup\. You can take it back in the settings of any bot in the team\./);
+  assert.doesNotMatch(out, /Always allow Lin/, 'not the one bot');
+  // A grant_team without a name, or none at all (a direct chat): that bot only, as before
+  for (const grant_team of [undefined, { id: 't1' }, { id: 't1', name: '  ' }, 'Song Studio']) {
+    const one = html(m.ModernApprovalCard, { approval: { ...ap, details: { ...ap.details, grant_team } }, onResolve() {} });
+    assert.match(one, /aria-label="Always allow Lin to delete data in song-studio"/, JSON.stringify(grant_team));
+  }
+});
+
 test('0.12.14: Always allow with no fresh backup goes through one confirm; with a fresh one it is one tap', async () => {
   const calls = [];
   const host = await mount(m.ModernApprovalCard, { approval: withGrant(fx.FLOOR_DESTRUCTIVE, 'destructive'), onResolve: (...a) => calls.push(a), onLoadBackup: async () => null });

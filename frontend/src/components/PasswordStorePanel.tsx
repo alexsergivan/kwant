@@ -73,7 +73,7 @@ const ProblemLine: React.FC<{ text: string }> = ({ text }) => (
 );
 
 /** Clears a secret input and returns what it held. The value lives only in the DOM field. */
-function takeSecret(ref: React.RefObject<HTMLInputElement>, clear: boolean): string {
+function takeSecret(ref: React.RefObject<HTMLInputElement | null>, clear: boolean): string {
   const v = ref.current?.value ?? '';
   if (clear && ref.current) ref.current.value = '';
   return v;
