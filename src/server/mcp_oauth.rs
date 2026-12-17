@@ -20,13 +20,22 @@ use serde_json::{json, Value};
 /// turns never spend the same (rotating) refresh token.
 pub struct OAuthState {
     pub pending: PendingStore,
-    pub http: reqwest::Client,
+    /// Built on first use: a client loads the system TLS roots (~0.6 MB of heap), and most servers
+    /// never sign in to an MCP server (heap-growth-find, fresh-machine `idle_anon_mb`).
+    http: std::sync::OnceLock<reqwest::Client>,
     refresh_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for OAuthState {
     fn default() -> Self {
-        Self { pending: PendingStore::default(), http: oauth::http_client(), refresh_lock: tokio::sync::Mutex::new(()) }
+        Self { pending: PendingStore::default(), http: std::sync::OnceLock::new(), refresh_lock: tokio::sync::Mutex::new(()) }
+    }
+}
+
+impl OAuthState {
+    /// The client sign-ins and refreshes use, built the first time one happens.
+    pub fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(oauth::http_client)
     }
 }
 
@@ -75,7 +84,7 @@ async fn refresh_stored(state: &AppState, server_id: &str, force: bool) -> Resul
         client_secret: token.client_secret.as_deref(),
         auth_method: &token.auth_method,
     };
-    match oauth::refresh(&state.mcp_oauth.http, &token.token_endpoint, &client, &refresh_token, &token.resource).await {
+    match oauth::refresh(state.mcp_oauth.http(), &token.token_endpoint, &client, &refresh_token, &token.resource).await {
         Ok(set) => {
             let updated = McpOAuthToken {
                 access_token: set.access_token,
@@ -193,7 +202,7 @@ pub async fn start(
     let host_refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
     let origin = oauth::validate_origin(&body.origin, &host_refs).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     let redirect_uri = oauth::callback_url(&origin);
-    let http = &state.mcp_oauth.http;
+    let http = state.mcp_oauth.http();
     let upstream = |e: OAuthError| {
         let mut body = json!({ "error": e.to_string() });
         if let Some(code) = e.code() {
@@ -347,7 +356,7 @@ pub async fn callback(State(state): State<AppState>, Query(q): Query<CallbackQue
             return callback_page(Some(&server_id), Err("database error".into()));
         }
     };
-    let set = match oauth::exchange_code(&state.mcp_oauth.http, &pending, code).await {
+    let set = match oauth::exchange_code(state.mcp_oauth.http(), &pending, code).await {
         Ok(set) => set,
         Err(e) => return callback_page(Some(&server_id), Err(e.to_string())),
     };
@@ -401,6 +410,15 @@ pub async fn disconnect(State(state): State<AppState>, Path(id): Path<String>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// heap-growth-find: no MCP sign-in, no client (and no TLS roots loaded for it).
+    #[test]
+    fn the_sign_in_client_is_built_on_the_first_sign_in_only() {
+        let state = OAuthState::default();
+        assert!(state.http.get().is_none());
+        let _ = state.http();
+        assert!(state.http.get().is_some());
+    }
 
     #[test]
     fn callback_page_escapes_everything() {
