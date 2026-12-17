@@ -76,13 +76,14 @@ test('rendered: overlapping calls draw and say the wall span (4.0 s / 4 seconds)
     { id: 'a', name: 'mcp__g__s', arguments: {}, result: 'ok', status: 'ok', duration_ms: 3000, started_at: t0 },
     { id: 'b', name: 'mcp__g__t', arguments: {}, result: 'ok', status: 'ok', duration_ms: 3000, started_at: t0 + 1000 },
   ];
-  const html = m.renderToStaticMarkup(h(m.ToolCallsList, { raw: calls }));
-  const head = /data-tool-calls-summary="">(.*?)<\/span><\/span>/s.exec(html)?.[1];
+  // The folded header: from its marker to the end of its summary line.
+  const header = (html) => { const i = html.indexOf('data-tool-calls-summary'); return i < 0 ? null : html.slice(i, html.indexOf('</summary>', i)); };
+  const head = header(m.renderToStaticMarkup(h(m.ToolCallsList, { raw: calls })));
   assert.ok(head, 'the header renders');
   assert.ok(head.includes('<span aria-hidden="true">4.0 s</span><span class="sr-only">4 seconds</span>'), head);
   assert.ok(!head.includes('6.0 s') && !head.includes('6 seconds'), head);
   // Without starts (older records) the header stays the sum, drawn and said the same way.
   const old = calls.map(({ started_at, ...c }) => c);
-  const oldHead = /data-tool-calls-summary="">(.*?)<\/span><\/span>/s.exec(m.renderToStaticMarkup(h(m.ToolCallsList, { raw: old })))?.[1];
+  const oldHead = header(m.renderToStaticMarkup(h(m.ToolCallsList, { raw: old })));
   assert.ok(oldHead.includes('<span aria-hidden="true">6.0 s</span><span class="sr-only">6 seconds</span>'), oldHead);
 });
