@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.20] - 2026-12-17
+
+kwant 0.12.20: smaller changes and fixes.
+
+### Fixed
+- kwant's pre-push check now refuses a bot's `git -C` with `..` and an absolute `cd` with `..`: through a symlink, either could run git in another repo while it looked like a push from the bot's own folder (#2310)
+- The browser no longer tells a bot it's full while it still has room: kwant now checks how much the browser really runs before refusing a page, and closes a team's long-idle page to make room when it's truly full, so routines that use the browser stop failing on it (#2294)
+- Bots now also wait out Claude's other usage limits, such as a model's own limit, a spend limit, a shared team budget or running out of usage credits, and carry on at the reset time Claude gives, or after an hour when it gives none, instead of posting the message as their answer (#2318)
+- The status bar under a bot's chat now says what its sidebar row and chat header say: "Waiting for you" when the bot waits on you and "Working" when it works in another chat, instead of "Standing by" (#2327)
+- A push from a shallow clone, a folder without the base branch or an orphan branch is now checked instead of failing with a no-shared-history error: kwant fetches the base itself, and a push it still can't check waits for you, says plainly why and never promises a re-run (#2329)
+- When the browser really is full, kwant keeps closing pages and retrying a step on its own for a few minutes before giving up, and never tells a job to close a page or say "continue" itself (#2294)
+
 ## [Mac 0.12.19] - 2026-12-17
 
 kwant 0.12.19: smaller changes and fixes.
