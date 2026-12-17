@@ -2,6 +2,7 @@
 // scoped `activity` events while the turn runs, thinking text streams as `ThinkingDelta`, and the
 // saved reply keeps them in `meta.activity`.
 import { parseMetaObject } from './questions';
+import { formatToolDuration } from './toolCallsSummary';
 
 // unanswered-question-not-ok: `question` is a routine turn's ask_user that nobody answered before the bot's wait ended.
 export type StepKind = 'thinking' | 'tool' | 'approval' | 'human_step' | 'note' | 'question';
@@ -262,15 +263,11 @@ export function activitySpan(steps: ActivityStep[]): number | null {
   return start !== null && end !== null && end >= start ? end - start : null;
 }
 
-/** "840 ms", "8.4s", "41s", "2m 05s". */
-export function formatDuration(msTotal: number): string {
-  if (msTotal < 1000) return `${Math.round(msTotal)} ms`;
-  const s = msTotal / 1000;
-  if (s < 10) return `${s.toFixed(1)}s`;
-  if (s < 60) return `${Math.round(s)}s`;
-  const m = Math.floor(s / 60);
-  return `${m}m ${String(Math.round(s % 60)).padStart(2, '0')}s`;
-}
+/**
+ * A step's time, written like every other tool time in kwant ("840 ms", "8.4 s", "41 s", "2 m 05 s"):
+ * tool-time-one-helper keeps one formatter, formatToolDuration. Null for a value that isn't a real duration.
+ */
+export const formatDuration = (msTotal: number): string | null => formatToolDuration(msTotal);
 
 /**
  * How many steps the summary and the live "Working · N steps" say: the rows Details draws, so a settled approval

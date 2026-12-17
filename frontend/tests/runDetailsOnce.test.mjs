@@ -59,12 +59,12 @@ test('steps + tool_calls: every call is drawn once, inside its step; no nested "
   assert.equal((html.match(/<li[^>]*data-step-status/g) ?? []).length, 3, 'three rows, one per call');
 });
 
-test('one status word and one duration per call: the step’s ("Retried", 4.3s), never the call’s ("Failed", 4312 ms)', () => {
+test('one status word and one duration per call: the step’s ("Retried", 4.3 s), never the call’s ("Failed", 4312 ms)', () => {
   const t = text(m.saved({ activity, toolCalls: calls }));
   assert.ok(t.includes('Retried'), 'the timeline’s word');
   assert.ok(!t.includes('Failed'), 'not the call list’s word');
   assert.ok(!/\bDone\b/.test(t), 'no call-list "Done" either');
-  assert.ok(t.includes('4.3s') && t.includes('2.1s') && t.includes('300 ms'));
+  assert.ok(t.includes('4.3 s') && t.includes('2.1 s') && t.includes('300 ms'));
   for (const ms of ['4312 ms', '2088 ms', '291 ms']) assert.ok(!t.includes(ms), `no second clock (${ms})`);
 });
 
