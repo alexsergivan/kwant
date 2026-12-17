@@ -268,7 +268,8 @@ export function applyTurnEvent(turns: TurnMap, ev: { type?: string; data?: any }
           thread_id: d.thread_id ?? null,
           state: 'running',
           seq: prev?.seq ?? ++seqCounter,
-          since: prev?.since ?? new Date().toISOString(),
+          // #1815: the clock counts from when it started running, as the server's `since` does after a refresh.
+          since: prev?.state === 'running' && prev.since ? prev.since : new Date().toISOString(),
           ...((d.audit ?? prev?.audit) ? { audit: d.audit ?? prev?.audit } : {}),
         },
       };

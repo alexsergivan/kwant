@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { LiveActivity } from '../activity';
-import { formatElapsed, turnStart } from '../workingStrip';
+import { formatElapsed, liveTurnStart } from '../workingStrip';
 
 // 36d: the working scene's two timed pieces of text (working-scene/design.md §4-5). Neither moves anything.
 
@@ -28,8 +28,9 @@ export function useThrottledText(text: string, gapMs = 3000): string {
   return shown;
 }
 
-/** "Working · 0:09": its own component, so the second tick redraws only the clock. Text, not motion: it counts under reduced motion too. */
-export const Clock: React.FC<{ live?: LiveActivity | null }> = ({ live }) => {
+/** "Working · 0:09": its own component, so the second tick redraws only the clock. Text, not motion: it counts under reduced motion too.
+ *  #1815: `since` (the turn's start from /api/turns) keeps the count across a refresh; see liveTurnStart for the drift guard. */
+export const Clock: React.FC<{ live?: LiveActivity | null; since?: string | null }> = ({ live, since }) => {
   const mountedAt = useRef(Date.now());
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -38,7 +39,7 @@ export const Clock: React.FC<{ live?: LiveActivity | null }> = ({ live }) => {
   }, []);
   return (
     <span className="tabular-nums" aria-hidden="true" data-working-elapsed="">
-      Working · {formatElapsed(now - turnStart(live, mountedAt.current))}
+      Working · {formatElapsed(Math.max(0, now - liveTurnStart(live, mountedAt.current, since)))}
     </span>
   );
 };

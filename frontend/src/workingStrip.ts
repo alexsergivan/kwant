@@ -98,9 +98,13 @@ export function turnStart(live: LiveActivity | null | undefined, mountedAt: numb
 
 /** #1278: the live row's start time. `shownAt` is when the row started working; a step only moves it back when it
  *  began at least 30 s earlier (the chat was opened mid-turn), so a few seconds of clock drift between the server
- *  and this device never flips the minute while the person watches. */
-export function liveTurnStart(live: LiveActivity | null | undefined, shownAt: number): number {
-  const first = turnStart(live, shownAt);
+ *  and this device never flips the minute while the person watches.
+ *  #1815: `since` is the turn's own start from the server (/api/turns), so a refresh mid-turn keeps counting from
+ *  when the turn began instead of from 0:00; the same 30 s guard holds for it. */
+export function liveTurnStart(live: LiveActivity | null | undefined, shownAt: number, since?: string | null): number {
+  let first = turnStart(live, shownAt);
+  const began = since ? Date.parse(since) : NaN;
+  if (Number.isFinite(began) && began < first) first = began;
   return shownAt - first >= 30_000 ? first : shownAt;
 }
 

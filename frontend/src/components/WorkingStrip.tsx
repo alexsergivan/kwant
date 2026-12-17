@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Square } from 'lucide-react';
 import type { LiveActivity } from '../activity';
-import { formatElapsed, stripSentence, turnStart, waitingOn } from '../workingStrip';
+import { formatElapsed, liveTurnStart, stripSentence, waitingOn } from '../workingStrip';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
 import { WatchButton } from './WatchLive';
@@ -12,6 +12,8 @@ interface WorkingStripProps {
   /** Picks the avatar's creature. */
   title: string;
   live?: LiveActivity | null;
+  /** #1815: the turn's start from the server (/api/turns), so the clock survives a refresh. */
+  since?: string | null;
   queued?: boolean;
   awaitingAnswer?: boolean;
   awaitingBrowser?: boolean;
@@ -43,7 +45,7 @@ interface WorkingStripProps {
  * On desktop (0.8.0) it is the same kind of quiet line at desktop size. Both sit inside the composer
  * section (ChatView renders them there; on a phone too since 0.8.1 F4), lined up with the box below.
  */
-export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title, live, queued, awaitingAnswer, awaitingBrowser, awaitingTools, writing, onStop, onAnswer, onWatch, phone: forcePhone, audit }) => {
+export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title, live, since, queued, awaitingAnswer, awaitingBrowser, awaitingTools, writing, onStop, onAnswer, onWatch, phone: forcePhone, audit }) => {
   const mountedAt = useRef(Date.now());
   const [now, setNow] = useState(() => Date.now());
   const phoneLayout = usePhoneLayout();
@@ -59,7 +61,7 @@ export const WorkingStrip: React.FC<WorkingStripProps> = ({ active, name, title,
 
   const state = { live, queued, awaitingAnswer, awaitingBrowser, awaitingTools, writing };
   const sentence = stripSentence(name, state, audit?.line);
-  const elapsed = formatElapsed(now - turnStart(live, mountedAt.current));
+  const elapsed = formatElapsed(Math.max(0, now - liveTurnStart(live, mountedAt.current, since)));
   const on = waitingOn(state);
   const waiting = !!queued || !!awaitingAnswer || on !== null;
   // Desktop shows Answer only for a question: approvals already have the "Approval waiting" pill there.
