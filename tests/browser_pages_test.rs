@@ -520,8 +520,18 @@ async fn a_page_past_the_browsers_process_budget_closes_the_oldest_idle_job_page
     let a = bot.id.clone();
     assert_ne!(a, b);
     let key = |team: &str, c: &str| job_page_key(team, "k", c).unwrap();
-    // room for two teams' pages and two job pages
-    state.job_pages.set_page_budget(2 * browser_pages::TEAM_PAGE_PIDS + 2 * browser_pages::JOB_PAGE_PIDS);
+    // Room for one team's page at full price (the one about to open, never discounted - see
+    // `pids_added`) plus one blanked team page, plus two job pages: a never-navigated team page
+    // (browser-full) is at about:blank from the moment it's created, so both `a`'s and `b`'s team
+    // pages price at BLANKED_TEAM_PAGE_PIDS here, not the full TEAM_PAGE_PIDS. Tight enough that
+    // b1 opens (26+20+40+20=106, at budget) but the third job page (b2) doesn't (112 > 106),
+    // forcing team a's idle job page to close first.
+    state.job_pages.set_page_budget(
+        browser_pages::BLANKED_TEAM_PAGE_PIDS
+            + browser_pages::JOB_PAGE_PIDS
+            + browser_pages::TEAM_PAGE_PIDS
+            + browser_pages::JOB_PAGE_PIDS,
+    );
     open_page(&state, &a, "a1").await.expect("a job page opens, with its team's page");
     tokio::time::sleep(Duration::from_millis(20)).await;
     open_page(&state, &b, "b1").await.expect("another team's job page opens");
@@ -789,8 +799,13 @@ async fn an_idle_team_page_past_idle_blank_closes_to_make_room_when_the_real_cou
     let _watching = watched_ctrl.watch();
 
     state.job_pages.set_real_pids(None); // the container can't be read
-    // Room for the two kept team pages (held, watched) plus the new job's own page and context.
-    state.job_pages.set_page_budget(2 * browser_pages::TEAM_PAGE_PIDS + browser_pages::JOB_PAGE_PIDS + browser_pages::TEAM_PAGE_PIDS);
+    // Room for the two kept team pages (held, watched), priced as blanked like every other
+    // never-navigated team page here, plus the new job's own page and context (never discounted -
+    // see `pids_added`). Tight enough that five closes aren't quite enough (8x26+60=268; after
+    // five, 3x26+60=138 > 112) and a sixth is needed (2x26+60=112, exactly at budget).
+    state.job_pages.set_page_budget(
+        2 * browser_pages::BLANKED_TEAM_PAGE_PIDS + browser_pages::JOB_PAGE_PIDS + browser_pages::TEAM_PAGE_PIDS,
+    );
     let ninth = new_team(&state, "ninth-team").await;
     let page = open_page(&state, &ninth, "c0").await;
     assert!(page.is_some(), "an idle team page makes room, the same as an idle job page always did");
@@ -863,6 +878,11 @@ async fn a_restart_still_counts_a_blanked_team_page_as_blanked_not_at_full_price
     // still open and still blanked, reloaded from `browser-sessions.json`, but this run has never
     // seen or rested any of them itself.
     let state = container_state(&tmp, endpoint.clone()).await;
+    // Reconcile against the browser now, the way startup does (serve.rs's `spawn_own_jobs`):
+    // without this, `live_pages()` sees an unconnected service (empty) until something else
+    // connects it, and the very first `make_browser_room` call below would see no open pages at
+    // all - not the restart case this test means to cover.
+    state.browser_service.close_orphans().await;
     state.job_pages.set_real_pids(None); // no managed container in this harness, same as an external browser
     let ninth = new_team(&state, "ninth-restart-team").await;
     let page = open_page(&state, &ninth, "c0").await;
@@ -901,6 +921,9 @@ async fn a_restarts_blanked_team_pages_close_without_waiting_out_idle_blank() {
     } // the old AppState (and its in-memory `rested`/`page_use`) is dropped here, as a restart would drop them
 
     let state = container_state(&tmp, endpoint.clone()).await;
+    // Reconcile against the browser now, the way startup does: see the comment in
+    // a_restart_still_counts_a_blanked_team_page_as_blanked_not_at_full_price above.
+    state.browser_service.close_orphans().await;
     state.job_pages.set_real_pids(None); // no managed container in this harness, same as an external browser
     // Oldest first: team 0 is the one the sweep should try first, though this run has seen none of
     // them longer than a moment ago.
