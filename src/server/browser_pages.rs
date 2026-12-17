@@ -56,8 +56,11 @@
 //! ([`restable`]) — idle past [`IDLE_BLANK`], or already at about:blank with nothing on it to lose
 //! even if this run just started. Closing a page, unlike freezing or blanking, frees its processes;
 //! each close is credited against a real reading too, so one that's over budget doesn't refuse
-//! forever once pages start closing. Only when nothing more can close is the job told plainly that
-//! the browser is full ([`browser_full_message`]).
+//! forever once pages start closing. A call that finds the browser full keeps retrying by itself,
+//! with backoff, for up to [`BROWSER_FULL_RETRY_WINDOW`] ([`super::routes::open_page_steady`]);
+//! only once that's spent with still no room is the job told plainly that the step was postponed
+//! ([`browser_full_message`]) — never what to close or to say "continue", since closing pages is
+//! kwant's own job.
 
 use super::continuity::SelfScope;
 use super::AppState;
@@ -148,12 +151,15 @@ fn still_over_budget(blanked: &std::collections::HashSet<String>, real: Option<u
     }
 }
 
-/// What a job is told when the browser holds as many pages as it can run (its process budget)
-/// and every one is held or in use.
+/// What a job is told when the browser holds as many pages as it can run (its process budget),
+/// every one is held or in use, and it didn't free up even after kwant closed what it could and
+/// kept retrying on its own for a while. Never tells the job what to close or to say "continue":
+/// that's kwant's own job, not the person's or another job's.
 pub fn browser_full_message() -> String {
     "The browser is full: it has as many pages open as it can run, and every one is in use by a \
-     job or waiting for a person. Try again in a minute, or finish a job that has a page open; \
-     nothing is wrong with the browser."
+     job or waiting for a person. Kwant already closed what it could and waited for room on its \
+     own, but none freed up in time, so this step is postponed; it will be tried again once a \
+     page is free, and nothing is wrong with the browser."
         .to_string()
 }
 
@@ -178,6 +184,10 @@ pub const IDLE_BLANK: Duration = Duration::from_secs(2 * 60 * 60);
 pub const CONN_IDLE_CLOSE: Duration = IDLE_FREEZE;
 /// How long a bot's browser call keeps retrying a browser that doesn't answer (VM mode).
 pub const RETRY_WINDOW: Duration = Duration::from_secs(45);
+/// How long a bot's browser call keeps retrying by itself, with backoff, when the browser is
+/// full (31b) before it gives up and says the step was postponed. Includes the first,
+/// already-waited [`PAGE_WAIT`].
+pub const BROWSER_FULL_RETRY_WINDOW: Duration = Duration::from_secs(180);
 /// The first wait between retries; each next one doubles, up to [`RETRY_MAX_DELAY`].
 pub const RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 pub const RETRY_MAX_DELAY: Duration = Duration::from_secs(8);
@@ -216,6 +226,8 @@ pub struct JobPages {
     wait_ms: AtomicU64,
     /// Tests only: the retry window in ms (0 = [`RETRY_WINDOW`]).
     retry_ms: AtomicU64,
+    /// Tests only: the browser-full retry window in ms (0 = [`BROWSER_FULL_RETRY_WINDOW`]).
+    browser_full_retry_ms: AtomicU64,
     /// Tests only: the page budget (0 = [`PAGE_PID_BUDGET`]).
     budget: AtomicU64,
     /// Held, after a team's lock, while room is made in the whole browser and a page opened, so
@@ -254,6 +266,18 @@ impl JobPages {
     pub fn retry_window(&self) -> Duration {
         match self.retry_ms.load(Ordering::Relaxed) {
             0 => RETRY_WINDOW,
+            ms => Duration::from_millis(ms),
+        }
+    }
+
+    /// Tests: a shorter browser-full retry window than [`BROWSER_FULL_RETRY_WINDOW`].
+    pub fn set_browser_full_retry_window(&self, window: Duration) {
+        self.browser_full_retry_ms.store((window.as_millis() as u64).max(1), Ordering::Relaxed);
+    }
+
+    pub fn browser_full_retry_window(&self) -> Duration {
+        match self.browser_full_retry_ms.load(Ordering::Relaxed) {
+            0 => BROWSER_FULL_RETRY_WINDOW,
             ms => Duration::from_millis(ms),
         }
     }
@@ -805,6 +829,9 @@ mod tests {
         assert_eq!(pages.retry_window(), RETRY_WINDOW);
         pages.set_retry_window(Duration::from_millis(5));
         assert_eq!(pages.retry_window(), Duration::from_millis(5));
+        assert_eq!(pages.browser_full_retry_window(), BROWSER_FULL_RETRY_WINDOW);
+        pages.set_browser_full_retry_window(Duration::from_millis(5));
+        assert_eq!(pages.browser_full_retry_window(), Duration::from_millis(5));
     }
 
     #[test]
@@ -878,6 +905,10 @@ mod tests {
         assert_eq!(pids_with(&["t".into(), "t#k#c".into()], "t#k#c"), TEAM_PAGE_PIDS + JOB_PAGE_PIDS);
         assert_eq!(pids_with(&["u".into()], "t"), 2 * TEAM_PAGE_PIDS);
         assert!(browser_full_message().contains("nothing is wrong with the browser"));
+        // never asks the job (or the person, through it) to close anything itself or say "continue"
+        let lower = browser_full_message().to_lowercase();
+        assert!(!lower.contains("close"), "{lower}");
+        assert!(!lower.contains("continue"), "{lower}");
         let pages = JobPages::default();
         assert_eq!(pages.page_budget(), PAGE_PID_BUDGET);
         pages.set_page_budget(60);

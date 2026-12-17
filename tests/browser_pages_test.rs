@@ -558,6 +558,7 @@ async fn a_page_past_the_browsers_process_budget_closes_the_oldest_idle_job_page
     let refused = kwnt::server::routes::open_page(&state, &key(&a, "a2"), Duration::from_millis(300)).await;
     assert_eq!(refused.err(), Some(PageRefusal::BrowserFull));
     state.job_pages.set_wait(Duration::from_millis(300));
+    state.job_pages.set_browser_full_retry_window(Duration::from_millis(500));
     let navigate = format!("/api/sandbox/{}/navigate", key(&a, "a3").replace('#', "%23"));
     let (status, v) = request(&app, "POST", &navigate, Some(json!({"url": "about:blank"}))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -818,6 +819,97 @@ async fn an_idle_team_page_past_idle_blank_closes_to_make_room_when_the_real_cou
     assert!(live.contains(&watched_team), "a team page with a live view is kept");
 }
 
+/// browser-full follow-up (Dec 17): Oleks hit this live - a job's page (a podcast upload) sat
+/// open and idle once its turn ended, a few other teams' panels sat idle and blanked, and then a
+/// new team's job hit the browser's process budget; kwant's bot invented "close a finished job's
+/// page in the side panel and say continue" instead of closing it itself. `closable` never
+/// required a job page to be idle any length of time - only that no step holds it and no turn
+/// still runs in its chat - so the finished job's page is already room `make_browser_room` can
+/// take on its own; this proves it does, before any already-blanked team page needs to give way,
+/// whether the container's real process count can be read (this test) or not (the next one).
+#[tokio::test]
+async fn a_finished_jobs_idle_page_closes_to_make_room_when_the_real_count_can_be_read() {
+    let tmp = tempdir().unwrap();
+    let Some((endpoint, _chrome)) = start_chrome(&tmp.path().join("chrome")).await else { return };
+    let state = container_state(&tmp, endpoint).await;
+
+    // The job whose turn just ended: its page sits open, untouched - nothing holds it and no
+    // turn runs in its chat anymore, the same as a finished upload left in the side panel.
+    let busy_team = new_team(&state, "podcast-team").await;
+    let turn = running_turn(&state, &busy_team, "upload");
+    open_page(&state, &busy_team, "upload").await.expect("the finished job's page opens");
+    drop(turn);
+    let busy_key = job_page_key(&busy_team, "k", "upload").unwrap();
+    // The oldest page, so `make_browser_room` tries it first: closing it alone must be enough.
+    state.browser_service.set_page_used_at(&busy_key, Duration::from_secs(600));
+
+    // A few other teams' panels, idle and blanked, same as the live incident - they have room to
+    // spare and must never be touched to make this room.
+    let mut idle_teams = Vec::new();
+    for i in 0..3 {
+        let team = new_team(&state, &format!("idle-team-{i}")).await;
+        let ctrl = get_or_create_browser_controller(&state, &team).await.expect("a team page opens");
+        ctrl.blank().await.unwrap();
+        idle_teams.push(team);
+    }
+
+    // Just over the real budget with the finished job's page open (448 - 60 + 1 = 389); closing
+    // it (credited at JOB_PAGE_PIDS = 20) brings it to exactly budget (409 <= 448).
+    state.job_pages.set_real_pids(Some(browser_pages::REAL_PIDS_BUDGET - 60 + 1));
+
+    let tenth = new_team(&state, "new-team").await;
+    let page = open_page(&state, &tenth, "c0").await;
+    assert!(page.is_some(), "the finished job's idle page makes room - nothing refused, nobody told to close anything");
+
+    let live: Vec<String> = state.browser_service.live_pages().await.into_iter().map(|(k, _, _)| k).collect();
+    assert!(!live.contains(&busy_key), "the finished job's page closed to make room");
+    for team in &idle_teams {
+        assert!(live.contains(team), "the already-blanked team pages were never touched - the finished job's page alone was enough");
+    }
+}
+
+/// [`a_finished_jobs_idle_page_closes_to_make_room_when_the_real_count_can_be_read`], but the
+/// container's real process count can't be read (kwant.jumpin.games, where Oleks hit this live)
+/// and the estimate is the fallback.
+#[tokio::test]
+async fn a_finished_jobs_idle_page_closes_to_make_room_when_the_real_count_cant_be_read() {
+    let tmp = tempdir().unwrap();
+    let Some((endpoint, _chrome)) = start_chrome(&tmp.path().join("chrome")).await else { return };
+    let state = container_state(&tmp, endpoint).await;
+
+    let busy_team = new_team(&state, "podcast-team").await;
+    let turn = running_turn(&state, &busy_team, "upload");
+    open_page(&state, &busy_team, "upload").await.expect("the finished job's page opens");
+    drop(turn);
+    let busy_key = job_page_key(&busy_team, "k", "upload").unwrap();
+    state.browser_service.set_page_used_at(&busy_key, Duration::from_secs(600));
+
+    let mut idle_teams = Vec::new();
+    for i in 0..2 {
+        let team = new_team(&state, &format!("idle-team-{i}")).await;
+        let ctrl = get_or_create_browser_controller(&state, &team).await.expect("a team page opens");
+        ctrl.blank().await.unwrap();
+        idle_teams.push(team);
+    }
+
+    state.job_pages.set_real_pids(None); // the container can't be read
+    // Two blanked team pages (26 each) plus the new job's own page and context (60): 112, exactly
+    // at budget once the finished job's page (20 more, 132 total before) closes.
+    state.job_pages.set_page_budget(
+        2 * browser_pages::BLANKED_TEAM_PAGE_PIDS + browser_pages::TEAM_PAGE_PIDS + browser_pages::JOB_PAGE_PIDS,
+    );
+
+    let tenth = new_team(&state, "new-team").await;
+    let page = open_page(&state, &tenth, "c0").await;
+    assert!(page.is_some(), "the finished job's idle page makes room - nothing refused, nobody told to close anything");
+
+    let live: Vec<String> = state.browser_service.live_pages().await.into_iter().map(|(k, _, _)| k).collect();
+    assert!(!live.contains(&busy_key), "the finished job's page closed to make room");
+    for team in &idle_teams {
+        assert!(live.contains(team), "the already-blanked team pages were never touched - the finished job's page alone was enough");
+    }
+}
+
 /// browser-full: when the real count is near the limit and nothing can close (the one job page is
 /// held, and the only team page old enough to even consider is too young to count as idle), the
 /// job is still refused plainly, the same as before this fix.
@@ -843,12 +935,49 @@ async fn still_refuses_when_the_real_count_is_near_the_limit_and_nothing_can_clo
         "the held job page can't close, and the first team's own page is too young to count as idle: nothing can make room"
     );
 
+    state.job_pages.set_wait(Duration::from_millis(300));
+    state.job_pages.set_browser_full_retry_window(Duration::from_millis(500));
     let app = create_router(state.clone());
     let navigate = format!("/api/sandbox/{}/navigate", key.replace('#', "%23"));
     let (status, v) = request(&app, "POST", &navigate, Some(json!({"url": "about:blank"}))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(v["code"], BROWSER_FULL);
     assert_eq!(v["error"], browser_pages::browser_full_message());
+}
+
+/// browser-full follow-up (Dec 17): a call that finds the browser full keeps retrying by itself,
+/// with backoff, instead of giving up the moment its first wait for room runs out - so a page
+/// that frees up a little later (here, a step on another team's held page ending) still lets the
+/// call through with no refusal at all, the same as it already could for a team's own page cap
+/// ([`a_job_that_finds_every_page_in_use_waits_for_one_then_is_told_plainly`]).
+#[tokio::test]
+async fn a_browser_thats_full_is_retried_by_itself_until_room_frees_up() {
+    let tmp = tempdir().unwrap();
+    let Some((endpoint, _chrome)) = start_chrome(&tmp.path().join("chrome")).await else { return };
+    let state = container_state(&tmp, endpoint).await;
+    let team = new_team(&state, "full-team").await;
+    let held_key = job_page_key(&team, "k", "busy").unwrap();
+    open_page(&state, &team, "busy").await.expect("the one job page opens");
+    let step = hold(&state, &team, &held_key, "turn-busy").await;
+
+    // Nothing can close while "busy" is held: just over the real budget for a new team's page.
+    state.job_pages.set_real_pids(Some(browser_pages::REAL_PIDS_BUDGET - 60 + 1));
+    state.job_pages.set_wait(Duration::from_millis(200));
+    state.job_pages.set_browser_full_retry_window(Duration::from_secs(5));
+
+    let other = new_team(&state, "other-team").await;
+    let key = job_page_key(&other, "k", "c0").unwrap();
+    let waiting = {
+        let state = state.clone();
+        tokio::spawn(async move { kwnt::server::routes::open_page_steady(&state, &key, state.job_pages.wait()).await })
+    };
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!waiting.is_finished(), "it keeps retrying by itself instead of giving up the moment the first wait runs out");
+
+    // The held page frees up: the next retry picks it up, and the call goes through on its own
+    assert!(state.db.close_human_step(&step, "done").await.unwrap());
+    let result = tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("answers soon after freeing up").unwrap();
+    assert!(result.is_ok(), "the browser being full resolved itself; the job was never told to close anything or say \"continue\"");
 }
 
 /// browser-full (B1, from Rigel's QA on #2294): a kwant restart keeps the browser container and
