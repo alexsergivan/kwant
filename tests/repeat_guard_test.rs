@@ -289,6 +289,7 @@ fn input(mcp: McpTurnContext) -> TurnInput {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     }
 }
 

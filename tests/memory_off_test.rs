@@ -152,6 +152,7 @@ fn turn_input(k: Kwant, ctx: kwnt::mcp::McpTurnContext, continuity: String) -> T
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     }
 }
 
