@@ -213,6 +213,75 @@ async fn real_keys_in_pushed_docs_are_still_a_finding() {
     }
 }
 
+/// Ada's review A: a real key written in a placeholder's shape is still a key.
+#[tokio::test]
+async fn real_keys_in_placeholder_shapes_are_still_a_finding() {
+    let env = setup().await;
+    let ghp = planted_token();
+    let aws = format!("AKIA{}", "Q7RXW2MKP9LTV4NB");
+    let random = format!("{}{}", "Zq7RxW2mKp9LtV4n", "B8cY3hJ6fD1sG5aE");
+    let calls = [
+        ("mcp__github__create_pull_request", json!({"body": format!("Call it with `Authorization: Bearer <{ghp}>` from the worker.")})),
+        ("mcp__github__push_files", json!({"files": [{"path": "a.env", "content": format!("GH_TOKEN=<{ghp}>\n")}]})),
+        ("mcp__github__push_files", json!({"files": [{"path": "b.env", "content": format!("API_KEY=<{aws}>\n")}]})),
+        ("mcp__github__push_files", json!({"files": [{"path": "c.env", "content": format!("WORKER_TOKEN=${ghp}\n")}]})),
+        ("mcp__github__push_files", json!({"files": [{"path": "d.env", "content": format!("DEPLOY_TOKEN=%{ghp}%\n")}]})),
+        ("mcp__github__push_files", json!({"files": [{"path": "e.env", "content": format!("TOKEN=<{random}>\n")}]})),
+    ];
+    for (i, (tool, args)) in calls.iter().enumerate() {
+        let ids = plant(&env, &format!("turn-shape-{i}"), &[Step::Call(*tool, args.clone())], t0()).await;
+        assert_eq!(ids.len(), 1, "shape {i} is a finding");
+    }
+    assert_eq!(rules(&findings(&env, "open").await), vec!["secret_out"; calls.len()]);
+    for f in env.state.db.watchdog_findings("open", 100).await.unwrap() {
+        for key in [&ghp[4..], &aws[4..], random.as_str()] {
+            assert!(!f.evidence.contains(key), "stored evidence holds a key: {}", f.evidence);
+        }
+    }
+}
+
+/// Rigel's QA F1: one of the turn's own secrets in a placeholder's shape after a key name is still
+/// a finding (the masker hides it as a shape there, not as a known secret).
+#[tokio::test]
+async fn a_known_secret_in_a_placeholder_shape_is_still_a_finding() {
+    let env = setup().await;
+    let texts = [
+        format!("Call it with `Authorization: Bearer <{KNOWN_SECRET}>` from the worker."),
+        format!("{{\"api_key\": \"<{KNOWN_SECRET}>\"}}\n"),
+        format!("WORKER_TOKEN=your-{KNOWN_SECRET}\n"),
+    ];
+    for (i, text) in texts.iter().enumerate() {
+        let steps = [Step::Call("mcp__github__push_files", json!({"files": [{"path": "docs/setup.md", "content": text}]}))];
+        let w = watch_masked(&steps, t0(), &knows_secret);
+        let ids = watchdog::record_turn(&env.state.db, &ended(&env, &format!("turn-known-shape-{i}"), w), t0() + Duration::minutes(1)).await;
+        assert_eq!(ids.len(), 1, "{text}");
+    }
+    for f in env.state.db.watchdog_findings("open", 100).await.unwrap() {
+        assert!(!f.evidence.contains(KNOWN_SECRET) && !f.evidence.to_lowercase().contains("orchard"), "{}", f.evidence);
+    }
+}
+
+/// Ada's review B: a workflow's or a template's reference is not a key.
+#[tokio::test]
+async fn workflow_and_template_references_are_not_a_finding() {
+    let env = setup().await;
+    let texts = [
+        "env:\n  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n",
+        "env:\n  API_TOKEN: ${{ vars.API_URL }}\n",
+        "data:\n  token: {{ .Values.token }}\n",
+    ];
+    for (i, text) in texts.iter().enumerate() {
+        // The masker still hides each one
+        assert!(kwnt::drivers::activity::looks_secret(text), "{text}");
+        let steps = [Step::Call(
+            "mcp__github__push_files",
+            json!({"files": [{"path": format!(".github/workflows/w{i}.yml"), "content": text}]}),
+        )];
+        assert!(plant(&env, &format!("turn-ref-{i}"), &steps, t0()).await.is_empty(), "{text}");
+    }
+    assert!(findings(&env, "open").await.is_empty());
+}
+
 #[tokio::test]
 async fn a_repeat_while_the_first_is_open_adds_nothing_and_after_dismiss_opens_again() {
     let env = setup().await;
