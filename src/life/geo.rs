@@ -324,7 +324,7 @@ pub struct Gates {
 impl Default for Gates {
     fn default() -> Self {
         Self {
-            nominatim: Spacing::new(StdDuration::from_secs(1)),
+            nominatim: Spacing::new(StdDuration::from_secs(0)), // RED PROOF ONLY: gate off, never merge
             osrm: Spacing::new(StdDuration::from_secs(1)),
             overpass: Spacing::new(StdDuration::from_secs(10)),
             overpass_day: DayCap::new(OVERPASS_PER_DAY),

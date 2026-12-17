@@ -540,3 +540,32 @@ async fn nearby_cuts_to_the_nearest_after_the_distance_filter() {
     assert!(found.places.iter().all(|p| p.name.as_deref().unwrap_or("").starts_with("Near ")), "{:?}", found.places);
     assert!(found.places.windows(2).all(|w| w[0].distance_m <= w[1].distance_m));
 }
+
+/// PROBE ONLY (never merge): the gated scenario 30 times in a row on the CI runner, under the full suite's load.
+/// Prints every run's arrival gaps and both checks' verdicts: the old one (each gap >= 900 ms) and the new one.
+#[tokio::test]
+async fn nominatim_gate_probe_30_runs() {
+    let (mut old_ok, mut new_ok, mut lines) = (0, 0, Vec::new());
+    for run in 1..=30 {
+        let e = env().await;
+        let geo = Arc::new(e.geo(GeoConfig::default()));
+        let mut jobs = Vec::new();
+        for q in ["Kastanienallee, Berlin", "Torstrasse, Berlin", "Invalidenstrasse, Berlin"] {
+            let g = geo.clone();
+            jobs.push(tokio::spawn(async move { g.geocode(q, Spot::Place).await }));
+        }
+        for j in jobs {
+            j.await.unwrap().unwrap();
+        }
+        let mut at: Vec<Instant> = e.stub.hits("/nominatim/").iter().map(|s| s.at).collect();
+        at.sort();
+        let gaps: Vec<u128> = at.windows(2).map(|w| w[1].duration_since(w[0]).as_millis()).collect();
+        let old = gaps.iter().all(|g| *g >= 900);
+        let new = nominatim_spaced(at.clone());
+        old_ok += old as u32;
+        new_ok += new.is_ok() as u32;
+        lines.push(format!("run {run:2}: gaps {gaps:?} ms, old {}, new {}", if old { "pass" } else { "FAIL" }, if new.is_ok() { "pass" } else { "FAIL" }));
+    }
+    println!("NOMINATIM PROBE\n{}\nold check passed {old_ok}/30, new check passed {new_ok}/30", lines.join("\n"));
+    assert_eq!(new_ok, 30, "the new check failed on the gated scenario");
+}

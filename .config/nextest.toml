@@ -37,3 +37,8 @@ success-output = "final"
 [[profile.ci.overrides]]
 filter = 'binary(bot_budget_test) and test(run_cost_live_reads_a_goals_budget_and_measures_the_cost_per_event)'
 success-output = "final"
+
+# PROBE ONLY (never merge): show the Nominatim probe's numbers when it passes
+[[profile.ci.overrides]]
+filter = 'binary(life_geo_test) and test(nominatim_gate_probe_30_runs)'
+success-output = "final"
