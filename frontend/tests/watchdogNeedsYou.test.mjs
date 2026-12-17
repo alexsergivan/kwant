@@ -144,7 +144,8 @@ test('an unknown rule from a later server reads "something to check" with no hin
 });
 
 test('more than 5: the newest 5, then "Show N more from the watchdog" opens the rest in place', async () => {
-  const many = Array.from({ length: 11 }, (_, i) => finding({ id: 100 - i, at: new Date(Date.UTC(2026, 11, 7, 9, 0, 0) - i * 60000).toISOString() }));
+  // Eleven bots, so eleven cards (findings of one bot and rule share a card).
+  const many = Array.from({ length: 11 }, (_, i) => finding({ id: 100 - i, bot: { id: `k_b${i}`, name: `Bot ${i}` }, at: new Date(Date.UTC(2026, 11, 7, 9, 0, 0) - i * 60000).toISOString() }));
   const m = await mount({ api: fakeApi(many) });
   assert.equal(m.qa('[data-watchdog-row]').length, 5);
   assert.equal(m.q('[data-watchdog-more]').textContent, 'Show 6 more from the watchdog');
@@ -445,4 +446,129 @@ test('QA F1: a person-only 401 on the Inbox read does not open the person-token 
     window.removeEventListener(b.PERSON_TOKEN_EVENT, on);
     window.fetch = saved;
   }
+});
+
+// watchdog-group-card (Oleks, Dec 16): StudioLead had 6 open secret_out findings with look-alike evidence, so each
+// Dismiss revealed a twin card and it looked like Dismiss did nothing. One card per bot + rule now.
+const NOW = Date.parse('2026-12-07T09:00:00Z');
+const JUNO3 = [
+  finding({ id: 21, evidence: 'send_message: newest [redacted]', at: '2026-12-07T08:00:00Z', message_id: 'm21' }),
+  finding({ id: 20, evidence: 'send_message: middle [redacted]', at: '2026-12-06T12:00:00Z', message_id: 'm20' }),
+  finding({ id: 19, evidence: 'send_message: oldest [redacted]', at: '2026-12-05T12:00:00Z', message_id: 'm19' }),
+];
+const VEGA = FOUR[1];
+
+test('group: 3 findings of one bot and rule draw one card with "3 times", the newest shown, and count as 1', async () => {
+  assert.equal(b.timesSince(6, '2026-12-14T12:00:00Z', Date.parse('2026-12-16T09:00:00Z'), 'en-GB'), '6 times since 14 Dec');
+  assert.equal(b.timesSince(2, '2026-12-16T12:00:00Z', Date.parse('2026-12-16T13:00:00Z'), 'en-US'), `2 times since ${new Date('2026-12-16T12:00:00Z').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`);
+  const api = fakeApi([...JUNO3, VEGA]);
+  const m = await mount({ api, now: NOW });
+  const rows = m.qa('[data-watchdog-row]');
+  assert.deepEqual(rows.map((r) => r.getAttribute('data-watchdog-row')), ['21', '13'], 'one card for Juno, one for Vega');
+  assert.equal(m.waits.at(-1), 2, 'Needs you counts a group as 1');
+  const card = rows[0];
+  assert.equal(card.getAttribute('data-watchdog-count'), '3');
+  const since = b.timesSince(3, '2026-12-05T12:00:00Z', NOW);
+  assert.match(since, /^3 times since /);
+  assert.equal(card.querySelector('[data-watchdog-times]').textContent, since);
+  assert.equal(card.querySelector('h3.sr-only').textContent, `Needs you: watchdog, Juno, looks like a key, ${since}`);
+  assert.equal(card.querySelector('time').getAttribute('datetime'), '2026-12-07T08:00:00Z', 'the newest time');
+  assert.match(card.querySelector('[data-watchdog-evidence]').textContent, /newest/, 'the newest evidence');
+  assert.equal(card.querySelector('[data-watchdog-dismiss]').getAttribute('aria-label'), 'Dismiss all 3');
+  // A single finding looks as it did: no count line, no extra label.
+  assert.equal(rows[1].querySelector('[data-watchdog-times]'), null);
+  assert.equal(rows[1].querySelector('[data-watchdog-dismiss]').getAttribute('aria-label'), null);
+  assert.equal(rows[1].querySelector('h3.sr-only').textContent, 'Needs you: watchdog, Vega, read orders, then sent');
+  // Details lists every time, newest first, each with its own Open.
+  await click(m.q('[data-watchdog-details-toggle="21"]'));
+  const occ = m.qa('[data-watchdog-row="21"] [data-watchdog-occurrence]');
+  assert.deepEqual(occ.map((o) => o.getAttribute('data-watchdog-occurrence')), ['21', '20', '19']);
+  assert.match(occ[2].querySelector('[data-watchdog-evidence]').textContent, /oldest/);
+  assert.equal(m.q('[data-watchdog-row="21"] [data-watchdog-occurrences] p').textContent, 'All 3 times');
+  await click(m.q('[data-watchdog-occurrence-open="20"]'));
+  assert.deepEqual(m.opened.at(-1), { kind: 'thread', id: 'th1', message_id: 'm20', bot_id: 'k_juno' });
+  await click(m.q('[data-watchdog-details-toggle="13"]'));
+  assert.equal(m.q('[data-watchdog-row="13"] [data-watchdog-occurrences]'), null, 'a single finding has no list');
+  await m.done();
+});
+
+test('group: Dismiss sends all 3 after the wait with one Undo, and the card leaves; Undo sends none', async () => {
+  const api = fakeApi([...JUNO3, VEGA]);
+  const m = await mount({ api, now: NOW, undoMs: 300 });
+  await click(m.q('[data-watchdog-dismiss="21"]'));
+  assert.equal(m.qa('[data-watchdog-slim]').length, 1, 'one slim line');
+  assert.equal(m.q('[data-watchdog-slim="21"]').textContent.replace('Undo', ''), 'Dismissed 3. Juno, looks like a key.');
+  assert.deepEqual(m.qa('[data-watchdog-row]').map((r) => r.getAttribute('data-watchdog-row')), ['13'], 'no look-alike card shows up under it');
+  assert.equal(m.waits.at(-1), 1);
+  assert.equal(document.activeElement, m.q('[data-watchdog-undo="21"]'));
+  await click(m.q('[data-watchdog-undo="21"]'));
+  assert.equal(m.q('[data-watchdog-row="21"]').getAttribute('data-watchdog-count'), '3', 'the whole group is back');
+  assert.equal(document.activeElement, m.q('[data-watchdog-dismiss="21"]'));
+  await settle(400);
+  assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss'), [], 'Undo sent nothing');
+  await click(m.q('[data-watchdog-dismiss="21"]'));
+  assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss'), [], 'nothing before the wait');
+  await settle(400);
+  await settle(200);
+  assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss').map((c) => c[1]).sort(), [19, 20, 21], 'one dismiss per finding');
+  assert.equal(m.q('[data-watchdog-slim]'), null);
+  assert.deepEqual(m.qa('[data-watchdog-row]').map((r) => r.getAttribute('data-watchdog-row')), ['13']);
+  assert.equal(document.activeElement, m.q('[data-watchdog-dismiss="13"]'), 'focus goes to the next card');
+  assert.equal(m.waits.at(-1), 1);
+  await m.done();
+});
+
+test('group: a dismiss that fails keeps that finding, with its reason; the others leave', async () => {
+  const api = fakeApi([...JUNO3, VEGA]);
+  const dismiss = api.dismiss;
+  api.dismiss = async (id) => {
+    if (id === 20) {
+      api.calls.push(['dismiss', id]);
+      throw new Error('500');
+    }
+    return dismiss(id);
+  };
+  const m = await mount({ api, now: NOW, undoMs: 300 });
+  await click(m.q('[data-watchdog-dismiss="21"]'));
+  await settle(400);
+  await settle(200);
+  assert.deepEqual(api.calls.filter((c) => c[0] === 'dismiss').map((c) => c[1]).sort(), [19, 20, 21]);
+  assert.equal(m.q('[data-watchdog-row="21"]'), null);
+  const card = m.q('[data-watchdog-row="20"]');
+  assert.ok(card, 'the one the server kept is still here');
+  assert.equal(card.getAttribute('data-watchdog-count'), '1');
+  assert.equal(card.querySelector('[data-watchdog-times]'), null);
+  assert.equal(card.querySelector('[data-watchdog-error]').textContent, 'Couldn’t dismiss it. Try again.');
+  assert.equal(document.activeElement, card.querySelector('[data-watchdog-dismiss="20"]'));
+  assert.equal(m.waits.at(-1), 2);
+  await m.done();
+});
+
+test('a list that started before a dismiss and ends after it never brings the dismissed card back', async () => {
+  let late;
+  let n = 0;
+  const api = fakeApi(() => (++n === 1 ? { enabled: true, findings: [...JUNO3, VEGA], mutes: [] } : new Promise((r) => (late = r))));
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = b.createRoot(host);
+  const waits = [];
+  const props = { api, now: NOW, undoMs: 300, onWaiting: (x) => waits.push(x) };
+  root.render(h(b.WatchdogNeedsYou, { ...props, refreshKey: 0 }));
+  await settle();
+  root.render(h(b.WatchdogNeedsYou, { ...props, refreshKey: 1 }));
+  await settle();
+  assert.equal(typeof late, 'function', 'a second read is out');
+  await click(host.querySelector('[data-watchdog-dismiss="21"]'));
+  await settle(400);
+  await settle(200);
+  assert.equal(host.querySelector('[data-watchdog-row="21"]'), null, 'dismissed');
+  late({ enabled: true, findings: [...JUNO3, VEGA], mutes: [] });
+  await settle();
+  assert.equal(host.querySelector('[data-watchdog-row="21"]'), null, 'the stale read does not bring it back');
+  assert.equal(host.querySelector('[data-watchdog-row="20"]'), null);
+  assert.deepEqual([...host.querySelectorAll('[data-watchdog-row]')].map((r) => r.getAttribute('data-watchdog-row')), ['13']);
+  assert.equal(waits.at(-1), 1);
+  root.unmount();
+  host.remove();
+  await settle();
 });

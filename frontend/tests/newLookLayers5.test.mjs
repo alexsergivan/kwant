@@ -49,7 +49,7 @@ test('PageHeader lead: Show sidebar first (when the sidebar is folded), then the
 });
 
 test('App: Show sidebar goes into the titled pages’ PageHeader; the 40 px strip stays only for pages without one', () => {
-  assert.match(app, /const titledPage = mainPane === routinesPage \|\| mainPane === missionsPage \|\| mainPane === devDeskPage \|\| mainPane === jarPage \|\| mainPane === inbox;/);
+  assert.match(app, /const titledPage = mainPane === routinesPage \|\| mainPane === pluginsPage \|\| mainPane === missionsPage \|\| mainPane === devDeskPage \|\| mainPane === jarPage \|\| mainPane === inbox;/);
   assert.match(app, /\{sideToggle && !titledPage && <div className="shrink-0 w-10 flex justify-end pt-3">\{sideToggle\}<\/div>\}/);
   assert.match(app, /<SideToggleContext\.Provider value=\{titledPage \? sideToggle : null\}>\{mainPane\}<\/SideToggleContext\.Provider>/);
   assert.match(app, /<InboxNew\n\s+titled\n/, 'Needs you: the page owns the title and Refresh');

@@ -82,7 +82,7 @@ interface McpServersModalProps {
   /** Tests and shots: Find a tool's data, and text already typed. */
   findApi?: FindToolApi;
   initialQuery?: string;
-  /** Opened from Apps & accounts' Find a tool: straight on this tool's form. */
+  /** Opened from Plugins & MCPs' search: straight on this tool's form. */
   startWith?: OpenAddTool | null;
   /** 0.9.55 (#1262): opened from a Tools step's "Open Tools": on this server's row (lit, its Edit focused). */
   focusServer?: McpServerFocus | null;
@@ -749,7 +749,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
     setFormStart(start);
   };
 
-  /** "Choose bots" from Find a tool: a tool server opens its bot picker; Composio's bots are on Apps & accounts. */
+  /** "Choose bots" from Find a tool: a tool server opens its bot picker; Composio's bots are on Plugins & MCPs. */
   const chooseBots = (target: ChooseBotsTarget, reload?: () => Promise<void>) => {
     if (target.kind === 'composio') return onOpenConnections?.();
     setBotsNotice(null);

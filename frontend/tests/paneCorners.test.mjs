@@ -41,8 +41,8 @@ test('pane-corners: tokens only, and the block sits with the shell rules, before
 });
 
 test('pane-corners: the docked sidebar is one surface, so This Mac and the accounts line drop their own fill (design check A, B)', () => {
-  assert.match(css, /\.kw-pane-side \.kw-place-row,\n\.kw-pane-side \.border-t\.bg-surface-rail\\\/60 \{ background-color: transparent; \}/);
-  assert.match(read('components/Sidebar.tsx'), /className="p-3 border-t border-hairline bg-surface-rail\/60 /);
+  assert.match(css, /\.kw-pane-side \.kw-place-row,\n\.kw-pane-side \.plg-foot \{ background-color: transparent; \}/);
+  assert.match(read('components/Sidebar.tsx'), /className="plg-foot bg-surface-rail\/60" data-sidebar-foot/);
   // the hairlines stay
   assert.match(read('styles/placeChip.css'), /\.kw-place-row \{[^}]*border-bottom: 1px solid var\(--pc-line\);/);
 });

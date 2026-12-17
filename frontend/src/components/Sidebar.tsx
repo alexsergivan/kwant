@@ -9,7 +9,7 @@ import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
 import { statusOf, type BotStatus } from '../botStatus';
-import { listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
+import { attentionRowInput, listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -45,6 +45,8 @@ import { readSidebarWidth, saveSidebarWidth, clampSidebarWidth, SIDEBAR_MIN, SID
 import { BudgetMeter, useBudgets } from './BotBudget';
 import { PAUSED_ROW_LINE } from '../botBudget';
 import { PlaceChipRow } from './PlaceChip';
+import { PluginsRow } from './PluginsRow';
+import type { PluginCounts } from '../plugins';
 import { useBrowserWaits } from '../browserOutageStore';
 import { stoppedByOutage } from '../browserOutage';
 
@@ -172,12 +174,12 @@ export function RetryLine({ what, buttonRef, retrying, onRetry, ...data }: {
 }
 
 export interface SidebarProps {
-  /** kg5: this space's guide (Pip). It leaves the BOTS list; its DM is reached from the nook, its menu or Settings › Bots. */
+  /** kg5: this space's guide (Pip). It leaves the BOTS list; its DM is reached from the rail "?" (the perch on the phone),
+   * its menu or Settings › Bots. */
   guideId?: string | null;
-  /** The nook or perch shows: lists get 56 px more bottom padding so the last row never hides under it. */
+  /** The phone's perch shows: lists get 56 px more bottom padding so the last row never hides under it. Never on a
+   * computer, where Pip is the rail "?" and nothing sits under the list (#2282). */
   pipPad?: boolean;
-  /** Pip's nook, at the bottom of the desktop sidebar. */
-  nook?: React.ReactNode;
   space: Space;
   spaces: Space[];
   onSwitchSpace: (id: string) => void;
@@ -289,6 +291,10 @@ export interface SidebarProps {
   ideaJarActive?: boolean;
   onOpenIdeaJar?: () => void;
   onDropIdea?: (text: string) => Promise<unknown>;
+  /** plugins-page: the row at the bottom of the space's own sidebar. Without the opener it isn't drawn. */
+  onOpenPlugins?: () => void;
+  pluginsActive?: boolean;
+  pluginCounts?: PluginCounts | null;
   /** Opens Space settings → Accounts from the footer. */
   onOpenAccounts?: () => void;
   /** Opens Accounts at "Sign in with Claude", when Claude being signed out is why nothing runs. */
@@ -396,7 +402,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   drawerId,
   guideId = null,
   pipPad = false,
-  nook,
   kwants,
   channels,
   teams = [],
@@ -453,6 +458,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ideaJarActive = false,
   onOpenIdeaJar,
   onDropIdea,
+  onOpenPlugins,
+  pluginsActive = false,
+  pluginCounts = null,
   onOpenAccounts,
   onSignInClaude,
   enginesRefreshKey = 0,
@@ -478,6 +486,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // away-p1b: the Mac app opens the space menu on desktop too (its "Keep running while this Mac is off" item).
   const macApp = !phone && inDesktopApp();
   const moveServers = useMoveServers(!!space?.moved);
+  // The footer's lines. On a phone's own tab pages (Pinned, More) there is no footer.
+  const footHere = !(phone && phoneBody);
+  const pluginsRow = !phone && !!onOpenPlugins;
+  const placeLine = footHere && !!space?.moved;
+  const accountsLine = footHere && !space?.moved && !hosted && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false);
   /** Phones: the member whose actions sheet is open, and whether "Remove" is waiting for a confirm. */
   const [memberMenu, setMemberMenu] = useState<{ team?: Team; kwant: Kwant; confirmRemove?: boolean } | null>(null);
   // Cancel, Escape or Remove: focus goes back to the member's ✕ (or ⋯ on phones), or to the bot's
@@ -679,10 +692,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const att = pin?.att ?? chat?.att ?? listAtt;
     // One bot can be in two teams, so its row (and tooltip) is keyed by both
     const rowKey = `${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`;
-    const asked = chat?.needs ?? (att?.rank === 1 ? att.needs : undefined);
-    // H5 ranks 2–4 say what broke (Stuck), what waits for review (Waiting for you, 0.9 V1) or what finished (Done);
-    // a review that needs you is Waiting for you too (statusLine.ts rowStatus).
-    const attLine = att && (att.rank === 2 || att.rank === 3 || att.rank === 4 || (att.rank === 1 && att.review)) ? att.line : undefined;
+    // H5 ranks 2–4 say what broke (Stuck), what waits for review (To review) or what finished (Done); a review that
+    // needs you is Waiting for you. The chat header reads the same pieces (statusLine.ts attentionRowInput).
+    const fromAtt = attentionRowInput(att);
+    const asked = chat?.needs ?? fromAtt.asked;
+    const attLine = fromAtt.attLine;
     // Pinned to an engine that can't run, with failover off: its turn would fail, so no green dot
     const pinnedTip = pinnedCantRun(k, engines.engines);
     const status = asked ? 'needs_you' : statusOf(k.id, botStatus, pinnedTip ? false : canRun);
@@ -742,15 +756,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const tipHead = fullLine ? [k.name, tipKind, rowItem ? localClock(rowItem.timestamp) : null].filter(Boolean).join(' · ') : undefined;
     const tipId = fullLine ? `pin-tip-${rowKey.replace(':', '-')}` : undefined;
     const tipOpen = !!tipId && rowTip?.id === rowKey;
-    // A stuck or finished row opens where that happened (its thread or chat), like its Inbox card
-    // A review row opens its item in the Inbox
-    const open = asked && onOpenNeedsYou
-      ? () => onOpenNeedsYou(asked)
-      : att?.review && onOpenReview
-        ? () => onOpenReview(att.review!)
-      : attLine && att?.item && onOpenNeedsYou
-        ? () => onOpenNeedsYou({ kwant_id: k.id, line: attLine, item: att.item })
-        : () => onSelectKwant(k);
+    // bot-row-opens-chat (Oleks, Dec 16: "why when i click on StudioLead it opens Needs you?"): a row with a bot's
+    // name and face always opens that bot's chat, whatever its status says. What it waits on is one click away at the
+    // top of that chat (App's waitsHere line). Items keep opening the item: the Needs you page, the team rollup's
+    // "N needs you" (openAttention below) and the Needs you pill.
+    const open = () => onSelectKwant(k);
     // The globe steps aside while the row says it needs you in the browser (that line leads there), and
     // while the browser it shows holds an open step: one browser per chat, so every row on it hides (Mira 3)
     const botWatch = browsingBots[k.id] ?? browsingOwners[k.id];
@@ -940,7 +950,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  // team-needs-you-lands: where a waiting bot's ask opens, the same as its own row's `open` in botRow.
+  // team-needs-you-lands: where a waiting bot's ask opens (the team rollup's "N needs you"). Its own row opens its chat.
   const openAttention = (a: AttentionRow<Kwant>) => {
     if (a.needs && onOpenNeedsYou) return onOpenNeedsYou(a.needs);
     if (a.review && onOpenReview) return onOpenReview(a.review);
@@ -1368,7 +1378,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       ) : (
       /* #1801: fades at the bottom while more is below (Channels under the fold) */
-      <div ref={listRef} className={`kw-fade-bottom flex-1 overflow-y-auto p-2 space-y-4 ${pipPad && phone ? 'pb-[64px]' : ''}`} data-sidebar-list>
+      <div ref={listRef} className={`kw-fade-bottom flex-1 overflow-y-auto p-2 space-y-4 ${pipPad ? 'pb-[64px]' : ''}`} data-sidebar-list>
         {/* new-look-phone-tabs: Chats opens with who waits for you, by name; the number is on the Needs you tab only */}
         {chatsTab && phoneTop && waitingNames.length > 0 && (
           <button type="button" onClick={onOpenInbox} data-who-waits className="w-full min-h-11 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-warn-soft text-ui font-medium text-zinc-100 text-left kw-focus">
@@ -1672,45 +1682,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Desktop: a one-time tip; Settings › All spaces keeps "Use kwant bots on your phone" for later.
-          #1801: in its own slot above Pip, out of the scroll area, so it is never cut off or scrolled under the nook. */}
+          #1801: in its own slot, out of the scroll area, so it is never cut off. */}
       {section === 'all' && onOpenPhoneApp && <PhoneAppTip slot="mx-2 mt-2 shrink-0" className={navRow(false)} onOpen={onOpenPhoneApp} />}
 
-      {nook}
-
-      {/* Footer: what this space's bots run on, from the real checks */}
-      {/* On the phone's Chats tab only while nothing can run, so setup is never hidden there */}
-      {!(phone && phoneBody) && space.moved ? (
-        /* away-p1b: a space moved to the person's server says where it runs instead (Mira's 07) */
-        <div className="px-2 py-2 border-t border-hairline bg-surface-rail/60 flex" data-place-footer>
-          <PlaceLine space={space} servers={moveServers} />
+      {/* Footer, one group under one line: Plugins & MCPs (plugins-page), then what this space's bots run on, from the
+          real checks. The phone has the first in More, and the second on Chats only while nothing can run, so setup is
+          never hidden there. */}
+      {(pluginsRow || placeLine || accountsLine) && (
+        <div className="plg-foot bg-surface-rail/60" data-sidebar-foot>
+          {pluginsRow && <PluginsRow counts={pluginCounts} active={pluginsActive} className={navRow(pluginsActive)} onOpen={onOpenPlugins!} />}
+          {placeLine && (
+            /* away-p1b: a space moved to the person's server says where it runs instead (Mira's 07) */
+            <div className="flex" data-place-footer>
+              <PlaceLine space={space} servers={moveServers} />
+            </div>
+          )}
+          {accountsLine && (
+            <button
+              type="button"
+              onClick={offerClaude ? onSignInClaude : onOpenAccounts}
+              disabled={!onOpenAccounts && !offerClaude}
+              className="plg-acct min-w-0 text-meta text-zinc-400 transition-colors hover:text-zinc-300 disabled:hover:text-zinc-400 motion-reduce:transition-none kw-focus"
+              title={runsOn.length > 1 ? `Runs on ${runsOn.join(', ')}` : undefined}
+              data-accounts-line
+            >
+              <span className="plg-acct-icon" aria-hidden="true">
+                {readyCount === null ? (
+                  <Loader2 size={13} className="text-sky-400 animate-spin motion-reduce:animate-none" />
+                ) : readyCount > 0 ? (
+                  <CheckCircle2 size={13} className="text-ok" />
+                ) : (
+                  <KeyRound size={13} className="text-info" />
+                )}
+              </span>
+              {/* The prompt wraps, so its fix is never cut off */}
+              <span className={readyCount === 0 ? 'text-left' : 'truncate'}>
+                {readyCount === null
+                  ? 'Checking accounts…'
+                  : readyCount === 0
+                    ? 'No account yet · Getting started'
+                    : `${runsOn[0]} · signed in${runsOn.length > 1 ? ` +${runsOn.length - 1}` : ''}`}
+              </span>
+            </button>
+          )}
         </div>
-      ) : !hosted && !(phone && phoneBody) && engines.engines?.length !== 0 && (section !== 'chats' || canRun === false) ? (
-        <div className="p-3 border-t border-hairline bg-surface-rail/60 text-meta text-zinc-400">
-          <button
-            type="button"
-            onClick={offerClaude ? onSignInClaude : onOpenAccounts}
-            disabled={!onOpenAccounts && !offerClaude}
-            className="w-full flex items-center gap-1.5 min-w-0 hover:text-zinc-300 disabled:hover:text-zinc-500 transition-colors"
-            title={runsOn.length > 1 ? `Runs on ${runsOn.join(', ')}` : undefined}
-          >
-            {readyCount === null ? (
-              <Loader2 size={13} className="text-sky-400 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            ) : readyCount > 0 ? (
-              <CheckCircle2 size={13} className="text-ok" aria-hidden="true" />
-            ) : (
-              <KeyRound size={13} className="text-info" aria-hidden="true" />
-            )}
-            {/* The prompt wraps, so its fix is never cut off */}
-            <span className={readyCount === 0 ? 'text-left' : 'truncate'}>
-              {readyCount === null
-                ? 'Checking accounts…'
-                : readyCount === 0
-                  ? 'No account yet · Getting started'
-                  : `${runsOn[0]} · signed in${runsOn.length > 1 ? ` +${runsOn.length - 1}` : ''}`}
-            </span>
-          </button>
-        </div>
-      ) : null}
+      )}
       {memberMenu && (
         <MemberSheet
           team={memberMenu.team}

@@ -17,6 +17,9 @@
 //!   next to the prompts folder ([`plan_replies`]); the last one repeats.
 //! - `QUOTAONCE:<tag>` / `QUOTAALWAYS`: fail with Claude's usage-limit error, once / every time;
 //!   it resets in 2 s, or in `QUOTARESET:<secs>`.
+//! - `LIMIT5H:<tag>:<hour>`: once per tag, reply with nothing but Claude Code's own wording
+//!   "You've hit your 5-hour limit · resets 9pm (UTC)" (for hour 21), unflagged and exit 0, as the
+//!   real CLI did on Dec 16 (limit-5-hour-wording).
 //! - A no-tools turn (`--tools ""`) first prints claude's init line with no tools; with `TOOLSON`
 //!   the line still lists Bash (a CLI that can't turn its own tools off: no-tools-unblocks).
 //!   With `TOOLCALL` it then calls Bash anyway, even with its tools held down (L4), so no rung
@@ -143,6 +146,16 @@ if "QUOTAALWAYS" in prompt or (flag and not os.path.exists(flag)):
     print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
         "result": "Claude AI usage limit reached|%d" % (int(time.time()) + reset)}))
     sys.exit(1)
+# LIMIT5H:<tag>:<hour>: once per tag, the whole reply is Claude Code's 5-hour limit line, not
+# flagged as an error (exit 0), resetting at <hour>:00 UTC
+l5 = re.findall(r"LIMIT5H:([A-Za-z0-9_]+):([0-9]+)", prompt)
+l5_flag = l5 and os.path.join(flags, "limit5h-" + l5[-1][0])
+if l5 and not os.path.exists(l5_flag):
+    open(l5_flag, "w").close()
+    h = int(l5[-1][1]) % 24
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+        "result": "You've hit your 5-hour limit \u00b7 resets %d%s (UTC)" % (h % 12 or 12, "am" if h < 12 else "pm")}))
+    sys.exit(0)
 # CAPPED:<tag>: end like an API turn that ran out of model calls; the automatic continuation
 # answers "continued <tag>" (CAPALWAYS: and runs out again)
 cap = re.findall(r"CAP(?:PED|ALWAYS):([A-Za-z0-9_]+)", prompt)

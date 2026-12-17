@@ -184,7 +184,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
                 <span className="text-zinc-500">None found</span>
               )}
             </Tile>
-            <Tile label="Production keys" hint={!onOpenConnections && !productionCount ? 'Mark them in Connections' : undefined}>
+            <Tile label="Production keys" hint={!onOpenConnections && !productionCount ? 'Mark them in Plugins & MCPs' : undefined}>
               <span className={productionCount ? '' : 'text-zinc-500'}>{productionCount ? `${productionCount} marked` : 'None marked'}</span>
               {onOpenConnections ? (
                 <button type="button" onClick={(e) => onOpenConnections(e.currentTarget)} className="ml-1.5 text-meta font-medium text-sky-300 hover:text-sky-200">

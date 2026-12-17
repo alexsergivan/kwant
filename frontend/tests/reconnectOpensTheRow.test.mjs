@@ -1,7 +1,7 @@
 // 34h reconnect-opens-the-row (brief: autonomy/reconnect-opens-the-row/brief.md; Mira's
 // ux-pass-0942-connections/report.md section 2). A chat line's or the Inbox's "Sign in again" opens
-// Settings › Apps & accounts › Advanced on that connection's row, lit for 1.2 s, and the row has an
-// amber "Sign in again" (a URL tool server whose sign-in ran out) that runs the same sign-in as a
+// Plugins & MCPs (until plugins-page: Apps & accounts › Advanced) on that connection's row, lit for 1.2 s, and the
+// row's main button is "Sign in again" (a URL tool server whose sign-in ran out) that runs the same sign-in as a
 // bot's suggestion card (mcp.ts signInToServer).
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -32,13 +32,13 @@ const ui = await loadBundled(`
   import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
   import { renderToStaticMarkup } from 'react-dom/server.browser';
-  import { ConnectionsView, ConnectionRow, canSignInAgain, ROW_FLASH_MS } from './src/components/ConnectionsView';
+  import { PluginsPage, canSignInAgain, ROW_FLASH_MS } from './src/components/PluginsPage';
   import { ToolFailureLine } from './src/components/ToolFailureLine';
   import { parseToolFailureMeta } from './src/toolFailures';
   export * as mcp from './src/mcp';
   export { scrollInScroller, keepCentred } from './src/scrollInScroller';
   export { canSignInAgain, ROW_FLASH_MS, parseToolFailureMeta };
-  export const row = (props) => renderToStaticMarkup(React.createElement('ul', null, React.createElement(ConnectionRow, props)));
+  export const page = (props) => renderToStaticMarkup(React.createElement(PluginsPage, props));
   export const mount = (C, p) => {
     const host = document.createElement('div');
     host.setAttribute('data-scroller', 'settings');
@@ -47,9 +47,11 @@ const ui = await loadBundled(`
     Object.defineProperty(host, 'clientHeight', { value: 600 });
     document.body.appendChild(host);
     const root = createRoot(host);
-    const render = (q) => flushSync(() => root.render(React.createElement(C === 'view' ? ConnectionsView : ToolFailureLine, q)));
+    const render = (q) => flushSync(() => root.render(React.createElement(C === 'view' ? PluginsPage : ToolFailureLine, q)));
     render(p);
-    return { host, render, unmount: () => { flushSync(() => root.unmount()); host.remove(); } };
+    let gone = false;
+    const unmount = () => { if (gone) return; gone = true; flushSync(() => root.unmount()); host.remove(); };
+    return { host, render, unmount };
   };
 `);
 
@@ -59,6 +61,12 @@ const conn = (over = {}) => ({
 });
 const data = (connections) => ({ connections, counts: {}, vault: { status: 'ok', logins: 0 }, catalog: [] });
 const noop = () => {};
+const pageProps = (connections, over = {}) => ({ spaceId: 'spc', spaceName: 'Home', kwants: [], data: data(connections), onSignIn: noop, onManageTools: noop, ...over });
+/** The one row of a page that lists just `c`. */
+const rowOf = (c, over) => doc(ui.page(pageProps([c], over))).querySelector('[data-plugin-kind]');
+// The page asks nothing but the list here; Telegram's card reads its own state.
+let listed = async () => new Response('{}', { status: 200 });
+globalThis.fetch = dom.window.fetch = async (url) => (String(url) === '/api/connections' ? listed() : new Response('{}', { status: 404 }));
 // JSDOM has no layout: say a box overflows.
 const tall = (el) => {
   Object.defineProperty(el, 'scrollHeight', { value: 2000, configurable: true });
@@ -66,20 +74,30 @@ const tall = (el) => {
 };
 // Effects run after the commit: let them.
 const tick = () => new Promise((r) => setTimeout(r, 0));
+// A state set inside an effect (the row's light) commits on React's scheduler task, which on Node is a setImmediate
+// that can land after a setTimeout(0): one tick isn't always enough on a slow runner. Wait for what the test needs.
+const until = async (ok, what) => {
+  for (let i = 0; i < 50 && !ok(); i++) await tick();
+  assert.ok(ok(), `waited 50 ticks for ${what}`);
+};
+/** Mounts for one test and always unmounts after it, so a failing test can't leave its page (and focus) behind. */
+const mountFor = (t, C, p) => {
+  const v = ui.mount(C, p);
+  t.after(v.unmount);
+  return v;
+};
 const doc = (html) => new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
 
-test('the row has an amber "Sign in again" first in its strip only for a URL tool server whose sign-in ran out', () => {
-  const d = doc(ui.row({ c: conn(), onSignIn: noop, onCheck: noop, links: { onOpenTools: noop } }));
-  const strip = d.querySelector('[data-sign-in-again]').parentElement;
-  const btn = strip.firstElementChild;
-  assert.equal(btn.getAttribute('data-sign-in-again'), 'mcp:s1', 'first in the strip');
-  assert.equal(btn.textContent, 'Sign in again: Tasklane');
-  assert.equal(btn.querySelector('.sr-only').textContent, ': Tasklane', 'the name a screen reader hears starts with the words on the button');
-  assert.match(btn.className, /bg-warn/);
-  assert.match(btn.className, /min-h-\[44px\] sm:min-h-\[32px\]/);
-  assert.match(btn.className, /focus-visible:outline-sky-500/);
-  assert.match(strip.textContent, /Check now/);
-  assert.match(strip.textContent, /Manage tools/);
+test('"Sign in again" is the row\'s one primary button, only for a URL tool server whose sign-in ran out', () => {
+  const r = rowOf(conn());
+  const btn = r.querySelector('[data-sign-in-again]');
+  assert.equal(btn.getAttribute('data-sign-in-again'), 'mcp:s1');
+  assert.equal(btn.textContent, 'Sign in again');
+  assert.equal(btn.getAttribute('aria-label'), 'Sign in again to Tasklane', 'the name a screen reader hears starts with the words on the button');
+  assert.equal(r.querySelectorAll('.bg-sky-600').length, 1, 'one primary button');
+  assert.match(btn.className, /bg-sky-600/);
+  assert.match(btn.className, /kw-focus/);
+  for (const t of ['Choose bots', 'Manage tools', 'Check now', 'Needs sign-in']) assert.ok(r.textContent.includes(t), t);
 
   for (const c of [
     conn({ status: 'connected' }),
@@ -89,24 +107,34 @@ test('the row has an amber "Sign in again" first in its strip only for a URL too
     conn({ id: 'login:k1:c1', kind: 'browser_login' }),
   ]) {
     assert.equal(ui.canSignInAgain(c), false, `${c.kind} ${c.status} ${c.logins_stored}`);
-    assert.equal(doc(ui.row({ c, onSignIn: noop })).querySelector('[data-sign-in-again]'), null);
+    assert.equal(doc(ui.page(pageProps([c]))).querySelector('[data-sign-in-again]'), null);
   }
-  assert.equal(doc(ui.row({ c: conn() })).querySelector('[data-sign-in-again]'), null, 'no button without a sign-in to run');
-  assert.match(ui.row({ c: conn(), onSignIn: noop, signingIn: true }), /Waiting for sign-in…/);
-  // The strip of a row that needs a sign-in sits on its own line under the details and wraps inside the card,
-  // so the longer waiting text never overflows or moves the row (Mira F1).
-  const actions = (html) => new DOMParser().parseFromString(html, 'text/html').querySelector('[data-row-actions]').className;
-  assert.match(actions(ui.row({ c: conn(), onSignIn: noop, signingIn: true })), /max-w-full basis-full/);
-  assert.doesNotMatch(actions(ui.row({ c: conn({ status: 'connected' }), onSignIn: noop, onCheck: noop })), /basis-full/);
+  assert.equal(rowOf(conn(), { onSignIn: undefined }).querySelector('[data-sign-in-again]'), null, 'no button without a sign-in to run');
 });
 
-test('opening on a row scrolls to it, lights it for 1.2 s and puts the keyboard on "Sign in again"', async () => {
+test('while the sign-in window is open the button says so, and a failed one says why on the row', async (t) => {
+  let finish;
+  const v = mountFor(t, 'view', pageProps([conn()], { onSignIn: () => new Promise((r) => (finish = r)) }));
+  const btn = () => v.host.querySelector('[data-sign-in-again]');
+  btn().click();
+  await until(() => btn().disabled, 'the button to wait');
+  assert.equal(btn().textContent, 'Waiting for sign-in…');
+  assert.equal(btn().disabled, true);
+  finish('Tasklane closed the window.');
+  await until(() => v.host.querySelector('[data-row-said]'), 'the row to say why');
+  assert.equal(btn().textContent, 'Sign in again');
+  assert.equal(v.host.querySelector('[data-row-said]').textContent, 'Tasklane closed the window.');
+  assert.equal(v.host.querySelector('[data-plugins-said]').textContent, 'Tasklane closed the window.', 'a screen reader hears it');
+  v.unmount();
+});
+
+test('opening on a row scrolls to it, lights it for 1.2 s and puts the keyboard on "Sign in again"', async (t) => {
   scrolls.length = 0;
   const other = conn({ id: 'mcp:s2', name: 'Notes', status: 'connected' });
-  const props = { data: data([other, conn()]), loading: false, error: null, onRefresh: noop, onAddComposio: async () => null, onSignIn: noop };
-  const v = ui.mount('view', { ...props, focusConnection: { id: 'mcp:s1', seq: 1 } });
-  await tick();
+  const props = pageProps([other, conn()]);
+  const v = mountFor(t, 'view', { ...props, focusConnection: { id: 'mcp:s1', seq: 1 } });
   const lit = () => [...v.host.querySelectorAll('[data-flash]')].map((x) => x.getAttribute('data-connection'));
+  await until(() => lit().length, 'the row to light');
   assert.deepEqual(lit(), ['mcp:s1']);
   const light = (id) => v.host.querySelector(`[data-connection="${id}"] > [data-row-light]`);
   assert.match(light('mcp:s1').className, /opacity-100/);
@@ -123,38 +151,38 @@ test('opening on a row scrolls to it, lights it for 1.2 s and puts the keyboard 
   await new Promise((r) => setTimeout(r, ui.ROW_FLASH_MS + 50));
   assert.deepEqual(lit(), [], 'the light goes after 1.2 s');
   reduced = true;
+  t.after(() => { reduced = false; });
   v.render({ ...props, focusConnection: { id: 'mcp:s1', seq: 2 } });
-  await tick();
+  await until(() => lit().length, 'the row to light again');
   assert.deepEqual(scrolls[1], { scroller: 'settings', behavior: 'auto' }, 'reduced motion jumps');
   assert.match(light('mcp:s1').className, /motion-reduce:transition-none/);
-  reduced = false;
-  v.unmount();
 });
 
-test('opening before the list has loaded waits for the row', async () => {
+test('opening before the list has loaded waits for the row', async (t) => {
   scrolls.length = 0;
-  const props = { loading: true, error: null, onRefresh: noop, onAddComposio: async () => null, focusConnection: { id: 'mcp:s1', seq: 7 } };
-  const v = ui.mount('view', { ...props, data: null });
+  let arrive;
+  listed = () => new Promise((r) => (arrive = () => r(new Response(JSON.stringify(data([conn()])), { status: 200 }))));
+  const v = mountFor(t, 'view', pageProps([], { data: undefined, focusConnection: { id: 'mcp:s1', seq: 7 } }));
+  await tick();
+  assert.ok(v.host.querySelector('[data-plugins-loading]'));
   assert.equal(scrolls.length, 0);
-  await tick();
-  v.render({ ...props, loading: false, data: data([conn()]) });
-  await tick();
+  arrive();
+  await until(() => scrolls.length, 'the scroll');
   assert.deepEqual(scrolls.map((s) => s.scroller), ['settings']);
-  v.unmount();
 });
 
-test('a remembered open doesn\'t replay: remounting Advanced with the same focus scrolls and lights nothing (Rigel D1)', async () => {
+test('a remembered open doesn\'t replay: remounting the page with the same focus scrolls and lights nothing (Rigel D1)', async (t) => {
   scrolls.length = 0;
   const done = [];
-  const props = { data: data([conn()]), loading: false, error: null, onRefresh: noop, onAddComposio: async () => null, onSignIn: noop, focusConnection: { id: 'mcp:s1', seq: 31 }, onFocusConnectionDone: () => done.push(1) };
-  const v = ui.mount('view', props);
-  await tick();
+  const props = pageProps([conn()], { focusConnection: { id: 'mcp:s1', seq: 31 }, onFocusConnectionDone: () => done.push(1) });
+  const v = mountFor(t, 'view', props);
+  await until(() => scrolls.length, 'the first scroll');
   assert.equal(scrolls.length, 1, 'the first open scrolls');
   assert.equal(done.length, 1, 'the owner is told the open was shown, so it can forget it');
   v.unmount();
   document.body.focus();
-  // Settings reopened from the gear, or Advanced collapsed and expanded, with the same focus still around.
-  const v2 = ui.mount('view', props);
+  // The page left and opened again, with the same focus still around.
+  const v2 = mountFor(t, 'view', props);
   await tick();
   assert.equal(scrolls.length, 1, 'no second scroll');
   assert.equal(v2.host.querySelectorAll('[data-flash]').length, 0, 'no second light');
@@ -162,26 +190,26 @@ test('a remembered open doesn\'t replay: remounting Advanced with the same focus
   assert.equal(done.length, 1);
   v2.unmount();
   // Also on a row that has since connected.
-  const v3 = ui.mount('view', { ...props, data: data([conn({ status: 'connected' })]) });
+  const v3 = mountFor(t, 'view', { ...props, data: data([conn({ status: 'connected' })]) });
   await tick();
   assert.equal(scrolls.length, 1);
   assert.equal(v3.host.querySelectorAll('[data-flash]').length, 0);
   v3.unmount();
   // A new open still works after a remount.
-  const v4 = ui.mount('view', { ...props, focusConnection: { id: 'mcp:s1', seq: 32 } });
-  await tick();
+  const v4 = mountFor(t, 'view', { ...props, focusConnection: { id: 'mcp:s1', seq: 32 } });
+  await until(() => v4.host.querySelectorAll('[data-flash]').length, 'the new open to light');
   assert.equal(scrolls.length, 2, 'a new open scrolls');
   assert.equal(v4.host.querySelectorAll('[data-flash]').length, 1);
   v4.unmount();
 });
 
-test('the chat line\'s button hands its connection id to Connections', () => {
+test('the chat line\'s button hands its connection id to Plugins & MCPs', (t) => {
   const got = [];
   const meta = ui.parseToolFailureMeta({
     kind: 'tool_failure', kwant_id: 'k1', connection: 'Tasklane', cause: 'sign_in', line: 'Tasklane stopped working for Ben: it needs you to sign in again.',
     needs_you: true, fix: { label: 'Reconnect', opens: 'connections', connection_id: 'mcp:s1' }, resolved_at: null,
   });
-  const v = ui.mount('line', { meta, onFix: (id) => got.push(id) });
+  const v = mountFor(t, 'line', { meta, onFix: (id) => got.push(id) });
   const btn = v.host.querySelector('button');
   assert.equal(btn.textContent, 'Sign in again');
   btn.click();

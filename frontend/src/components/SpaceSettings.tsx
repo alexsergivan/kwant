@@ -54,6 +54,8 @@ import { APP_SETTINGS_PAGE_LABELS, SETTINGS_SCOPE_LABELS, SPACE_SETTINGS_TAB_LAB
 import { filterSettingRows } from '../settingsFilter';
 import { KWANT_AI_LABEL, useHosted } from '../hosted';
 import { AppsAccounts } from './AppsAccounts';
+import { PluginsLine } from './PluginsRow';
+import type { PluginCounts } from '../plugins';
 import { PhoneAppCard } from './PhoneAppCard';
 import { editorProps, useEscapeLayer } from '../escape';
 import { devTeamRefs } from '../devMode';
@@ -100,14 +102,12 @@ interface Props {
   tab: SpaceSettingsTab;
   onTab: (tab: SpaceSettingsTab) => void;
   onClose: () => void;
-  /** Apps & accounts › Advanced: tool servers, Telegram and notes from bots; gets Composio's "Choose bots". */
-  connections: (chooseComposioBots: () => void) => React.ReactNode;
+  /** Opens Plugins & MCPs: the apps, tool servers and Telegram are on their own page. */
+  onOpenPlugins: () => void;
+  /** What the line that opens it says ("4 on"); null while unknown. */
+  pluginCounts: PluginCounts | null;
   /** Apps & accounts opens at this section (seq changes to scroll there again). */
   appsSection?: { section: AppsSection; seq: number; account?: string } | null;
-  /** A bot's tool note was asked for: Advanced opens on it. */
-  toolNoteOpen?: boolean;
-  /** A bot's "suggests a connection" card: Apps & accounts opens the Connect <App> sheet with these bots ticked (seq: a fresh sheet per press). */
-  connectApp?: { slug: string; name?: string; initial: { picked: string[] }; seq: number } | null;
   /** All spaces: the app-wide settings, given the page to show (null while "Find a setting" has words: every page). */
   appSettings: React.ReactNode | ((page: AppSettingsPage | null) => React.ReactNode);
   /** All spaces: the open page (General when not given) and a way to change it (it shows in the address). */
@@ -388,7 +388,8 @@ export const SpaceSettings: React.FC<Props> = (p) => {
               {tab === 'life' && <LifeSettings key={space.id} spaceId={space.id} phone={!!p.isPhone} onOpenExport={() => onTab('import')} />}
               {tab === 'apps' && (
                 <AppsAccounts
-                  key={`${space.id}:${p.connectApp?.seq ?? 0}`}
+                  // Not the bare id: the dictation setting next to it has that key, and React then keeps old copies.
+                  key={`accounts-${space.id}`}
                   spaceName={space.name}
                   spaceMode={space.approvals}
                   kwants={p.kwants}
@@ -397,11 +398,9 @@ export const SpaceSettings: React.FC<Props> = (p) => {
                   sectionSeq={p.appsSection?.seq}
                   focusAccount={p.appsSection?.account}
                   focusClaudeSignIn={p.focusClaudeSignIn}
-                  openAdvanced={p.toolNoteOpen}
-                  initialSheet={p.connectApp ? { slug: p.connectApp.slug, name: p.connectApp.name, initial: p.connectApp.initial } : undefined}
                   onProfilesChanged={p.onProfilesChanged}
                   manageAccounts={(shared) => <AccountsTab {...p} {...shared} />}
-                  advanced={p.connections}
+                  pluginsLine={<PluginsLine spaceName={space.name} counts={p.pluginCounts} onOpen={p.onOpenPlugins} />}
                 />
               )}
               {tab === 'apps' && !hosted && <LocalDictationSetting key={space.id} spaceId={space.id} />}

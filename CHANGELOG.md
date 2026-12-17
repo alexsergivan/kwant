@@ -8,6 +8,68 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.19] - 2026-12-17
+
+kwant 0.12.19: smaller changes and fixes.
+
+### Added
+- A team's Framework now carries on by itself after each step: it loops review and fix until the review is clean, gives a step that sits idle a nudge, and shows a change that stays stuck as Stuck in Needs attention; on a Framework set to never stop, bots decide and go on instead of waiting for you (#2287)
+
+### Changed
+- Always allow on a card in a team chat now covers every bot in that team, also bots added later, so you answer it once per team instead of once per bot (#2290)
+- Tool lists in a reply now show how long the tools took and how many failed or were denied, and each tool's input and result has a copy button (#2295)
+- kwant's app now runs on React 19.3, the latest React (#2313)
+- Documented the offline MCP echo server's JSON-RPC flow, test entry points and distinction from the OAuth mock server (#1754)
+
+### Fixed
+- Clicking a bot in the sidebar always opens its chat, even when it is waiting for you: what it waits on is one click away above the message box, and a bot with a result to review says "To review" instead of "Waiting for you" (#2288)
+- A bot's chat header now says the same as its row in the sidebar, so a bot waiting for you no longer says "Standing by" at the top of its chat, and a bot whose work just finished shows "Finished" with Open in its chat (#2299)
+- Bots can push with a full path to their own folder or after a short wait: kwant waits for its pre-push check instead of telling them to try again, and Push anyway on a bot's git push now pushes that commit right away (#2292)
+- When Claude says you've hit your 5-hour limit (or another usage window), bots now wait and carry on at the reset time instead of posting that message as their answer or failing a hand-off (#2312)
+- The Docker image now includes python3, so bots' quick scripts no longer fail with "python3: command not found" (#2316)
+
+## [Mac 0.12.18] - 2026-12-16
+
+kwant 0.12.18: smaller changes and fixes.
+
+### Added
+- Plugins & MCPs has its own page, one click from the bottom of the sidebar (on a phone, in More). Connect apps, MCP servers and Telegram there, see which bots use each one and fix what needs you. Settings › Apps & accounts keeps your AI accounts and dictation. (#2215)
+
+### Changed
+- On a computer, Pip is its own face in the rail, where the "?" was, and a small dot shows when it is working, needs you or is done; it opens Pip's panel. The Pip card at the bottom of the sidebar is gone. Phones are unchanged (#2282)
+
+### Fixed
+- In Needs you, the same watchdog alert for the same bot shows as one card that says how many times it happened, and Dismiss clears them all at once (#2283)
+
+## [Mac 0.12.17] - 2026-12-16
+
+kwant 0.12.17: smaller changes and fixes.
+
+### Added
+- On kwant Cloud, the app no longer asks you to set up AI: Settings › All spaces shows a "kwant AI" page that explains how the included AI works, each bot's Engine reads "kwant AI · Automatic", first run goes straight to Pip's first answer, and server settings (Docker host, updates, model server, API keys, moving a space) say "Managed by kwant Cloud" or are left out. Your own kwant is unchanged. (#2194)
+- While a reply runs on desktop, the bar at the bottom shows how close the bot is to its nearest limit next to the cost, like "≈ $0.42 · 80% of this month", from 50% and in the warning colour from 80%. Hover it, focus it or open the bar to see what was spent of the limit and when it starts over (#2274)
+
+### Changed
+- Dollar limits now count bots on an API key, at list price. If you set a daily or monthly dollar limit, those bots now pause when they reach it. (#2228)
+
+### Fixed
+- Undo on a bot's edit of another bot puts back only what that edit changed; instructions, memory, model or tools you changed since then stay (#2248)
+- When your bots fail to load, Settings › Bots and the Connect-app sheet say so instead of "No bots yet" (#2238)
+- In an Arabic or Hebrew list, the bullets and numbers now sit on the right, next to the text (#2242)
+- With "Show more detail" on, a reply's steps open with each tool call's input and result already showing (#2233)
+- In a team chat on a phone, the Answers chip shows just who leads ("Answers: Otto leads") instead of cutting off both names (#2234)
+- When a team lead hands work on with an @mention after you answer its question, or while it keeps going by itself, the notification says who got the task instead of "replied" (#2251)
+- A guest can no longer join a pocket as a second copy of a name, or slip out of an app's keep-apart pair, by adding an invisible character; a name made only of blank-looking characters is refused like an empty one (#2258)
+- kwant's own web fetches (outcome checks, the fetch tool, quiz source checks, the sandbox browser) now treat multicast, reserved and a few more local address ranges as not public (#2254)
+- The live steps list you opened stays open when words start and when the reply lands, and keyboard focus stays on it (#2257)
+- A queue's title, line and host name, a host's pause and close text and a guest's name now refuse every invisible character, not just the common ones; emoji like ❤️ still work (#2263)
+- On desktop, pressing Esc in the Skills popover puts keyboard focus back on the Skills chip, and Tab stays inside the popover while it is open (#2265)
+- A folder a task contract must not change now covers the files inside it even when it is written without a trailing slash (src/screen as well as src/screen/), so changes there are flagged instead of shown as met; a file like src/screenshot.rs still isn't covered (#2267)
+- Moving or exporting a space no longer copies the fingerprint of a routine's webhook secret; a moved routine still needs a new webhook, as before (#2271)
+- kwant now catches a bot that says it muted, raised, lowered, activated or toggled something in your home when no Home Assistant step did it, the same way it already catches a false lock or unlock (#2269)
+- On a phone, the Skills and Model chips under the message box are now the same height as the Answers and Steps chips beside them, and still easy to tap (#2273)
+- On the Mission board, the buttons on a card (Review, Dismiss, Try again, and Send back and Cancel in the Send back form) now leave a small gap between their keyboard focus ring and the button, so you can see which one is focused (#2276)
+
 ## [Mac 0.12.16] - 2026-12-16
 
 kwant 0.12.16: smaller changes and fixes.

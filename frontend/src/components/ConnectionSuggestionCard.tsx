@@ -25,7 +25,7 @@ export interface ConnectionSuggestionViewProps {
   /** The Mac app: sign-ins open in the default browser, not a new tab. */
   mac?: boolean;
   onConnect: () => void;
-  /** Opens the Connect <App> sheet for this card's app (Settings → Apps & accounts). */
+  /** Opens the Connect <App> sheet for this card's app (Plugins & MCPs). */
   onOpenConnections?: (meta: ConnectionSuggestionMeta) => void;
   flash?: boolean;
 }

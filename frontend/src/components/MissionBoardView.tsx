@@ -1031,7 +1031,7 @@ export const Board: React.FC<{
             return (
               <button
                 key={c.key}
-                ref={(el) => (tabRefs.current[i] = el)}
+                ref={(el) => { tabRefs.current[i] = el; }}
                 type="button"
                 role="tab"
                 id={`${tabsId}-${c.key}`}

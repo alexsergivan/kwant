@@ -67,10 +67,15 @@ export function appSettingsPageForRow(row: string | null | undefined): AppSettin
 }
 
 /** Where Apps & accounts opens; the address stays settings/apps. */
-export type AppsSection = 'apps' | 'accounts' | 'advanced';
+export type AppsSection = 'apps' | 'accounts';
 
-/** Settings' old tabs (0.9.4 and before), now sections of Apps & accounts. */
-const OLD_APPS_TABS: Record<string, AppsSection> = { accounts: 'accounts', connections: 'advanced', tools: 'advanced' };
+/** Settings' old tabs (0.9.4 and before): AI accounts is a section of Apps & accounts, the other two are the
+ *  Plugins & MCPs page (0.12.16). */
+const OLD_APPS_TABS: Record<string, SpaceView> = {
+  accounts: { kind: 'settings', scope: 'space', tab: 'apps', section: 'accounts' },
+  connections: { kind: 'plugins' },
+  tools: { kind: 'plugins' },
+};
 
 export type SpaceView =
   | { kind: 'inbox'; tab: InboxTab }
@@ -80,6 +85,7 @@ export type SpaceView =
   | { kind: 'jar' }
   | { kind: 'pocket' }
   | { kind: 'routines' }
+  | { kind: 'plugins' }
   | { kind: 'settings'; scope: 'space'; tab: SpaceSettingsTab; section?: AppsSection }
   | { kind: 'settings'; scope: 'app'; page?: AppSettingsPage };
 
@@ -100,6 +106,8 @@ export function viewSegment(v: SpaceView): string {
       return 'pocket';
     case 'routines':
       return 'routines';
+    case 'plugins':
+      return 'plugins';
     case 'settings':
       if (v.scope === 'space') return `settings/${v.tab}`;
       return v.page && v.page !== 'general' ? `settings/app/${v.page}` : 'settings/app';
@@ -111,7 +119,7 @@ const LEGACY: Record<string, SpaceView> = {
   away: { kind: 'inbox', tab: 'new' },
   'while-you-were-away': { kind: 'inbox', tab: 'new' },
   'loose-ends': { kind: 'inbox', tab: 'loose' },
-  connections: { kind: 'settings', scope: 'space', tab: 'apps', section: 'advanced' },
+  connections: { kind: 'plugins' },
   'mission-board': { kind: 'board' },
   missions: { kind: 'board' },
   'parallel-universe': { kind: 'parallel' },
@@ -149,6 +157,7 @@ export function parseView(segment: string): { view: SpaceView; legacy: boolean }
   if (head === 'pocket' && !sub) return { view: { kind: 'pocket' }, legacy: false };
   // new-look 4b: Routines is a page; Settings › Routines (settings/routines) lands on it and the address follows.
   if (head === 'routines' && !sub) return { view: { kind: 'routines' }, legacy: false };
+  if (head === 'plugins' && !sub) return { view: { kind: 'plugins' }, legacy: false };
   if (head === 'settings' && sub === 'routines') return { view: { kind: 'routines' }, legacy: true };
   if (head === 'settings') {
     if (!sub) return { view: { kind: 'settings', scope: 'space', tab: 'general' }, legacy: true };
@@ -156,7 +165,7 @@ export function parseView(segment: string): { view: SpaceView; legacy: boolean }
     if ((SPACE_SETTINGS_TABS as readonly string[]).includes(sub)) {
       return { view: { kind: 'settings', scope: 'space', tab: sub as SpaceSettingsTab }, legacy: false };
     }
-    if (OLD_APPS_TABS[sub]) return { view: { kind: 'settings', scope: 'space', tab: 'apps', section: OLD_APPS_TABS[sub] }, legacy: true };
+    if (OLD_APPS_TABS[sub]) return { view: OLD_APPS_TABS[sub], legacy: true };
     return null;
   }
   return null;

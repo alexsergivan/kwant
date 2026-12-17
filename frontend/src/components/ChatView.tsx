@@ -20,7 +20,7 @@ import { agentSenderLabel, messageAbout, otherSenderLabel, senderLetter } from '
 import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash, PanelRight } from 'lucide-react';
 import { ModernAvatar, creatureFor, useKwantWorking, useModelBadge } from './ModernAvatar';
 import { StatusLine } from './StatusLine';
-import { statusLineText, type CardLine, type StatusLineValue } from '../statusLine';
+import { headStatusLine, statusLineText, type CardLine, type StatusLineValue } from '../statusLine';
 import { replyThreadStyle } from './replyThread';
 import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
@@ -316,7 +316,7 @@ export interface ChatViewProps {
   helpButton?: React.ReactNode;
   /** new-look-monitor B2a: the "N working · View" pill, first in the header's right group (desktop only). */
   monitor?: React.ReactNode;
-  /** kg5: the line under Pip's welcome while the nook or perch shows ("I live at the bottom of the sidebar."). */
+  /** kg5: the line under Pip's welcome: where Pip lives ("I’m the face in the rail." on a computer, the perch on the phone). */
   guideLiveLine?: string | null;
   /** kg6b: this space's guide (Pip) from GET /api/guide, for its tag, routing line and answer pieces. Null without one. */
   guideId?: string | null;
@@ -550,6 +550,8 @@ export interface ChatViewProps {
   onOpenAccounts?: (profileId?: string) => void;
   /** team-card-says-why: each bot's rank 2 / rank 4 attention line (cardLines), for the team home's Stuck and Done cards. */
   cardLines?: Record<string, CardLine>;
+  /** bot-row-followups: the open bot's status from its attention row (statusLine.ts attentionStatus), as its sidebar row says it. */
+  headAttention?: StatusLineValue;
   /** The space's real id (spc_…): the dictation mic asks it whether it can turn speech into text. */
   spaceId?: string;
   /** A short notice at the corner of the window (dictation stopped because you left the chat). */
@@ -883,6 +885,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendToOtherBot,
   onOpenAccounts,
   cardLines,
+  headAttention,
   spaceId,
   onToast,
   onOpenRoutineHistory,
@@ -1646,11 +1649,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const headWorking = useKwantWorking(headBotId);
   const headBadge = useModelBadge(headBotId);
   const headWaits = !!headBotId && isStreaming && (!!awaitingAnswer || !!awaitingBrowser);
-  const headLine: StatusLineValue = headWaits
-    ? { kind: 'waiting', detail: awaitingBrowser ? (awaitingTools ? 'in Tools' : 'in the browser') : 'answer the question below' }
-    : headWorking
-      ? { kind: 'working', detail: subtitle || undefined }
-      : { kind: 'standing', detail: subtitle || undefined };
+  // bot-row-followups: what waits on the person comes from the bot's attention row, the same one its sidebar row reads
+  // (App passes attentionStatus), so the header never says Standing by while the row says Waiting for you.
+  const headLine: StatusLineValue = headStatusLine({
+    waits: headWaits && (awaitingBrowser ? (awaitingTools ? 'tools' : 'browser') : 'question'),
+    working: headWorking,
+    subtitle,
+    attention: headBotId ? headAttention : undefined,
+  });
   // one-ask-one-reply F1: the group card takes over from the single scene with 2 or more working rows (D1).
   const grouped = showsGroup(working) && !discussionState?.inProgress;
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;
@@ -2231,7 +2237,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // 31u: one 2 s Copied window for the list. A click on any reply restarts it, and unmount clears it.
-  const copyTimer = useRef<ReturnType<typeof setTimeout>>();
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   const handleCopy = async (text: string, id: string) => {
     const ok = await copyText(text);
@@ -3161,7 +3167,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {guideAnswer && !underReply && <GuideAnswerPieces answer={guideAnswer} replyText={text} />}
           {!isUser && !underReply && <ReplyCheckLine outcome={outcome} onDetails={() => askDetails(msg.id)} />}
           {!isUser && guideLiveLine && parseMetaObject(msg.meta)?.kind === 'guide_welcome' && (
-            // kg5: where Pip lives, said live (the stored welcome never names the nook or perch).
+            // kg5: where Pip lives, said live (the stored welcome never names the rail or perch).
             <p className="mt-1 text-meta text-zinc-400" data-guide-live-line>{guideLiveLine}</p>
           )}
           {!isUser && !underReply && keepTarget && saysCantSeeFile(text) && (
@@ -3926,7 +3932,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
             style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
             data-composer-room={composerRoom}
-            {...(chatHidden ? { inert: '', 'aria-hidden': true } : {})}
+            {...(chatHidden ? { inert: true, 'aria-hidden': true } : {})}
             role="log"
             aria-label={`Messages in ${title}`}
             aria-busy={isStreaming}

@@ -9,6 +9,10 @@
 //!
 //! lighter-approvals adds `always_allowed_risks`: bot-wide grants keyed to what a card said was
 //! risky (a host, a program, an app's tool), kept and taken back the same way.
+//!
+//! team-always-allow adds `always_allowed_team_risks`: the same grant, pressed on a card in a team's
+//! chat (or a thread of that team), for every bot in that team, also bots that join it later. A bot
+//! counts as in the team while it leads it or is one of its members; the row goes with the team.
 
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
@@ -46,6 +50,38 @@ const CREATE_BOT_WIDE: &str = "CREATE TABLE IF NOT EXISTS always_allowed_risks (
 const BOT_WIDE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS always_allowed_risks_bot_gone AFTER DELETE ON kwants BEGIN \
     DELETE FROM always_allowed_risks WHERE kwant_id = OLD.id; END";
 
+/// team-always-allow: an "Always allow" pressed on a card in a team's chat, for every bot in that
+/// team (its lead and members, read when a call asks, so a bot added later is covered too), keyed
+/// like `always_allowed_risks`. Additive; outside exports, like the other two.
+const CREATE_TEAM_WIDE: &str = "CREATE TABLE IF NOT EXISTS always_allowed_team_risks (
+    team_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (team_id, kind, value)
+)";
+
+const TEAM_WIDE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS always_allowed_team_risks_team_gone AFTER DELETE ON teams BEGIN \
+    DELETE FROM always_allowed_team_risks WHERE team_id = OLD.id; END";
+
+/// The teams `?1` is in, by id: it leads them or is one of their members.
+const TEAMS_OF_BOT: &str = "SELECT t.id FROM teams t WHERE t.lead_kwant_id = ?1 \
+    OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(t.member_kwants) THEN t.member_kwants ELSE '[]' END) m WHERE m.value = ?1)";
+
+/// One team-wide grant, as a member bot's settings list it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TeamWideAllowed {
+    pub team_id: String,
+    pub team_name: String,
+    /// `host`, `program`, `app_tool` or `prod_floor`.
+    pub kind: String,
+    pub value: String,
+    /// The tool whose card it was answered on.
+    pub tool_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// One bot-wide grant as the bot's settings list it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BotWideAllowed {
@@ -74,7 +110,8 @@ impl Database {
     pub(super) async fn migrate_always_allowed(&self) -> Result<(), DbError> {
         sqlx::query(CREATE_ALWAYS_ALLOWED).execute(&self.pool).await?;
         sqlx::query(CREATE_BOT_WIDE).execute(&self.pool).await?;
-        for sql in TRIGGERS.iter().chain([&BOT_WIDE_TRIGGER]) {
+        sqlx::query(CREATE_TEAM_WIDE).execute(&self.pool).await?;
+        for sql in TRIGGERS.iter().chain([&BOT_WIDE_TRIGGER, &TEAM_WIDE_TRIGGER]) {
             sqlx::query(sql).execute(&self.pool).await?;
         }
         Ok(())
@@ -118,6 +155,95 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected() > 0)
+    }
+
+    /// team-always-allow: the team whose chat this is, as (id, name), when `kwant_id` (the bot that
+    /// asked) is in it: a thread of a team (`threads.team_id`), or the team's own chat
+    /// (`team-<name>` in the team's space). None for a direct chat, any other channel, a team that
+    /// no longer exists, or a bot outside the team. `chat` is a card's stored chat: `{"thread_id"}`,
+    /// `{"channel_id"}` or `{"direct_kwant_id"}`.
+    pub async fn team_of_chat(&self, chat: &serde_json::Value, kwant_id: &str) -> Result<Option<(String, String)>, DbError> {
+        match chat["thread_id"].as_str().or_else(|| chat["channel_id"].as_str()) {
+            Some(id) => self.team_of_conversation(id, kwant_id).await,
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::team_of_chat`] for a conversation id (a thread's, else a channel's; a bot's id for
+    /// its direct chat is neither, so None).
+    pub async fn team_of_conversation(&self, conversation: &str, kwant_id: &str) -> Result<Option<(String, String)>, DbError> {
+        let sql = format!("SELECT t.id, t.name FROM threads th JOIN teams t ON t.id = th.team_id WHERE th.id = ?2 AND t.id IN ({TEAMS_OF_BOT})");
+        let in_thread: Option<(String, String)> = sqlx::query_as(&sql).bind(kwant_id).bind(conversation).fetch_optional(&self.pool).await?;
+        if in_thread.is_some() {
+            return Ok(in_thread);
+        }
+        let sql = format!(
+            "SELECT t.id, t.name FROM channels c JOIN teams t ON t.space_id = c.space_id AND c.name = ('team-' || t.name) COLLATE NOCASE \
+             WHERE c.id = ?2 AND t.id IN ({TEAMS_OF_BOT}) ORDER BY t.created_at"
+        );
+        let rows: Vec<(String, String)> = sqlx::query_as(&sql).bind(kwant_id).bind(conversation).fetch_all(&self.pool).await?;
+        // Team names are unique in a space, ignoring case: two matches would be a damaged row, and
+        // a grant for every bot is only offered when the team is certain
+        Ok(match rows.len() {
+            1 => rows.into_iter().next(),
+            _ => None,
+        })
+    }
+
+    /// Stores a team-wide "Always allow" pressed on `kwant_id`'s card; false (nothing stored) when
+    /// the team no longer exists or that bot isn't in it. A second one for the same key keeps the
+    /// first one's time.
+    pub async fn save_team_wide_allowed(&self, team_id: &str, kwant_id: &str, kind: &str, value: &str, tool_name: &str) -> Result<bool, DbError> {
+        let sql = format!(
+            "INSERT OR IGNORE INTO always_allowed_team_risks (team_id, kind, value, tool_name, created_at) \
+             SELECT id, ?2, ?3, ?4, ?5 FROM teams WHERE id = ?6 AND id IN ({TEAMS_OF_BOT})"
+        );
+        let done = sqlx::query(&sql).bind(kwant_id).bind(kind).bind(value).bind(tool_name).bind(Utc::now()).bind(team_id).execute(&self.pool).await?;
+        if done.rows_affected() > 0 {
+            return Ok(true);
+        }
+        let sql = format!("SELECT COUNT(*) FROM teams WHERE id = ?2 AND id IN ({TEAMS_OF_BOT})");
+        let (there,): (i64,) = sqlx::query_as(&sql).bind(kwant_id).bind(team_id).fetch_one(&self.pool).await?;
+        Ok(there > 0)
+    }
+
+    /// Whether a team the bot is in now has a team-wide grant for this key.
+    pub async fn team_wide_allows(&self, kwant_id: &str, kind: &str, value: &str) -> Result<bool, DbError> {
+        let sql = format!("SELECT COUNT(*) FROM always_allowed_team_risks WHERE kind = ?2 AND value = ?3 AND team_id IN ({TEAMS_OF_BOT})");
+        let (n,): (i64,) = sqlx::query_as(&sql).bind(kwant_id).bind(kind).bind(value).fetch_one(&self.pool).await?;
+        Ok(n > 0)
+    }
+
+    /// The team-wide grants that cover one bot (from every team it is in), newest first.
+    pub async fn list_team_wide_allowed(&self, kwant_id: &str) -> Result<Vec<TeamWideAllowed>, DbError> {
+        let sql = format!(
+            "SELECT g.team_id, t.name, g.kind, g.value, g.tool_name, g.created_at FROM always_allowed_team_risks g \
+             JOIN teams t ON t.id = g.team_id WHERE g.team_id IN ({TEAMS_OF_BOT}) ORDER BY g.created_at DESC, t.name, g.kind, g.value"
+        );
+        let rows: Vec<(String, String, String, String, String, DateTime<Utc>)> = sqlx::query_as(&sql).bind(kwant_id).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|(team_id, team_name, kind, value, tool_name, created_at)| TeamWideAllowed { team_id, team_name, kind, value, tool_name, created_at })
+            .collect())
+    }
+
+    /// Takes back one team-wide grant, for every bot in the team; true when there was one.
+    pub async fn delete_team_wide_allowed(&self, team_id: &str, kind: &str, value: &str) -> Result<bool, DbError> {
+        let done = sqlx::query("DELETE FROM always_allowed_team_risks WHERE team_id = ? AND kind = ? AND value = ?")
+            .bind(team_id)
+            .bind(kind)
+            .bind(value)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Takes back every team-wide grant that covers this bot (the person's "take back all" for
+    /// it): the bot asks again, and so do its teammates for those keys. How many there were.
+    pub async fn delete_team_wide_allowed_for(&self, kwant_id: &str) -> Result<u64, DbError> {
+        let sql = format!("DELETE FROM always_allowed_team_risks WHERE team_id IN ({TEAMS_OF_BOT})");
+        let done = sqlx::query(&sql).bind(kwant_id).execute(&self.pool).await?;
+        Ok(done.rows_affected())
     }
 
     /// Stores an "always allow"; a second one for the same bot, conversation and tool keeps the

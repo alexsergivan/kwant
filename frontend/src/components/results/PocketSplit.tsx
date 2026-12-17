@@ -506,7 +506,7 @@ const SplitJoinBox: React.FC<{ block: PocketBlock; join: SantaInfo['join'] }> = 
                 return (
                   <button
                     key={m}
-                    ref={(el) => (radios.current[i] = el)}
+                    ref={(el) => { radios.current[i] = el; }}
                     type="button"
                     role="radio"
                     aria-checked={on}

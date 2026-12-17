@@ -153,7 +153,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
             return (
               <button
                 key={i}
-                ref={(el) => (choiceRefs.current[i] = el)}
+                ref={(el) => { choiceRefs.current[i] = el; }}
                 type="button"
                 disabled={!open || busy !== null}
                 aria-pressed={chosen}

@@ -893,7 +893,7 @@ export const toggleServerId = (selected: readonly string[], id: string): string[
 
 export const defaultKwantServerIds = (servers: Array<Pick<McpServer, 'id'>>): string[] => servers.map((s) => s.id);
 
-/** Opens Add a tool from elsewhere (Apps & accounts' Find a tool): on a built-in tool's form, a
+/** Opens Add a tool from elsewhere (Plugins & MCPs' search): on a built-in tool's form, a
  * public-directory listing's form, or Add by address. App.tsx listens. */
 export const OPEN_ADD_TOOL_EVENT = 'kwant:open-add-tool';
 export interface OpenAddTool {

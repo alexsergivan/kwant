@@ -48,7 +48,7 @@ export const DEFAULT_KINDS: Kinds = { question: true, approval: true, human_step
 export const COPY = {
   privacyLead: 'Telegram can read what you and your bots send in this chat.',
   privacyRest: "Bot chats there aren't end-to-end encrypted, so keep passwords and codes out of it.",
-  description: 'Message your bots from Telegram, and get “needs you” alerts there. It uses a Telegram bot you make, and needs no public address.',
+  description: 'Message your bots and get “needs you” alerts there. Telegram can read that chat, so keep passwords out of it.',
   rejected: "Telegram didn't accept this token. Copy it again from BotFather: it's a number, a colon, then about 35 letters and digits. Nothing was saved.",
   unreachable: "Couldn't reach Telegram from this computer. Check its connection and try again. Nothing was saved.",
   expired: 'This link expired after 10 minutes. Nothing was paired.',
