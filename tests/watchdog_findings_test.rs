@@ -229,7 +229,7 @@ async fn real_keys_in_placeholder_shapes_are_still_a_finding() {
         ("mcp__github__push_files", json!({"files": [{"path": "e.env", "content": format!("TOKEN=<{random}>\n")}]})),
     ];
     for (i, (tool, args)) in calls.iter().enumerate() {
-        let ids = plant(&env, &format!("turn-shape-{i}"), &[Step::Call(*tool, args.clone())], t0()).await;
+        let ids = plant(&env, &format!("turn-shape-{i}"), &[Step::Call(tool, args.clone())], t0()).await;
         assert_eq!(ids.len(), 1, "shape {i} is a finding");
     }
     assert_eq!(rules(&findings(&env, "open").await), vec!["secret_out"; calls.len()]);
