@@ -340,8 +340,8 @@ async fn a_bots_token_cant_call_either_route() {
     assert!(env.state.broker.is_allowed_for_session(&env.a, &env.a, TOOL).await);
 }
 
-/// A database from before 25e has no `always_allowed` table or triggers: starting on it makes
-/// them, and grants work and survive the next start.
+/// A database from before 25e has no `always_allowed` tables or triggers (team-wide ones
+/// included): starting on it makes them, and grants work and survive the next start.
 #[tokio::test]
 async fn an_upgrade_from_a_database_without_the_table_works() {
     let tmp = tempfile::tempdir().unwrap();
@@ -355,8 +355,10 @@ async fn an_upgrade_from_a_database_without_the_table_works() {
         "DROP TRIGGER always_allowed_thread_gone",
         "DROP TRIGGER always_allowed_channel_gone",
         "DROP TRIGGER always_allowed_risks_bot_gone",
+        "DROP TRIGGER always_allowed_team_risks_team_gone",
         "DROP TABLE always_allowed",
         "DROP TABLE always_allowed_risks",
+        "DROP TABLE always_allowed_team_risks",
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
@@ -375,8 +377,21 @@ async fn an_upgrade_from_a_database_without_the_table_works() {
     broker.attach_store(db.clone());
     assert!(broker.is_allowed_for_session(&bot.id, &bot.id, TOOL).await);
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", data.join("kwnt.db").display())).await.unwrap();
-    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'always_allowed_%'").fetch_one(&pool).await.unwrap();
-    assert_eq!(n, 4);
+    // team-always-allow added a fifth trigger (and its table): name them all, so a new one shows up here
+    let names: Vec<(String,)> = sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'always_allowed_%' ORDER BY name").fetch_all(&pool).await.unwrap();
+    let names: Vec<&str> = names.iter().map(|(n,)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "always_allowed_bot_gone",
+            "always_allowed_channel_gone",
+            "always_allowed_risks_bot_gone",
+            "always_allowed_team_risks_team_gone",
+            "always_allowed_thread_gone",
+        ]
+    );
+    let (t,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'always_allowed_team_risks'").fetch_one(&pool).await.unwrap();
+    assert_eq!(t, 1, "the team-wide table is made on an upgrade too");
     pool.close().await;
 }
 

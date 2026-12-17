@@ -562,6 +562,7 @@ mod tests {
             updated_at: now,
             gate: None,
             gate_note: None,
+            drive: Default::default(),
         }
     }
 

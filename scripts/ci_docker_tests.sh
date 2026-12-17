@@ -8,6 +8,7 @@
 #   scripts/ci_docker_tests.sh run         run the Docker tests (strict: a missing image fails)
 #   scripts/ci_docker_tests.sh rust-build  build what rust-tests runs (cargo nextest run --no-run)
 #   scripts/ci_docker_tests.sh rust-tests  the rust job's tests under cargo-nextest, without the Docker tests
+#   scripts/ci_docker_tests.sh rust-tests-part K N  part K of N of rust-tests (CI runs 1/2 and 2/2)
 #   scripts/ci_docker_tests.sh doc-tests   the doc tests, which nextest doesn't run (cargo test --doc)
 #   scripts/ci_docker_tests.sh tools       install what the strict rust job's tests need (apt)
 #   scripts/ci_docker_tests.sh both-ways   a browser test with Chrome hidden: fails with CI=true, skips without
@@ -190,6 +191,17 @@ rust_tests() {
   cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-fail-fast -E "$(docker_tests_filter)"
 }
 
+# CI splits rust-tests over two runners (nextest-partitions): each builds the tests (rust-build) and runs
+# part K of N. `hash:` puts each test in a part by its name, so a new test doesn't move any other test to
+# the other part. Both parts together run exactly what rust-tests runs.
+rust_tests_part() {
+  local k=${1:-} n=${2:-}
+  [[ "$k" =~ ^[1-9][0-9]*$ && "$n" =~ ^[1-9][0-9]*$ && "$k" -le "$n" ]] \
+    || { echo "rust-tests-part: need K and N with 1 <= K <= N, got '$k' '$n'" >&2; exit 2; }
+  cargo nextest run --locked "${test_cfg[@]}" --profile "$NEXTEST_PROFILE" --no-fail-fast --partition "hash:$k/$n" \
+    -E "$(docker_tests_filter)"
+}
+
 doc_tests() {
   cargo test --locked "${test_cfg[@]}" --doc
 }
@@ -199,9 +211,10 @@ case "${1:-}" in
   run) run ;;
   rust-build) rust_build ;;
   rust-tests) rust_tests ;;
+  rust-tests-part) rust_tests_part "${2:-}" "${3:-}" ;;
   doc-tests) doc_tests ;;
   tools) tools ;;
   both-ways) both_ways ;;
   list) printf '%s\n' "${DOCKER_TESTS[@]}" ;;
-  *) sed -n '2,14p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,15p' "$0" >&2; exit 2 ;;
 esac

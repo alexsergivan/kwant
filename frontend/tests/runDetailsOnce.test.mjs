@@ -108,8 +108,9 @@ test('no "kwnt_tools" anywhere: not in a step title (old saved ones too), not in
 
 test('old messages (tool_calls, no steps) keep their "Used N tools" list as before', () => {
   const t = text(m.list(JSON.stringify(calls.slice(0, 2))));
-  assert.ok(t.includes('Used 2 tools'));
-  assert.ok(t.includes('Failed') && t.includes('Done') && t.includes('4312 ms'));
+  // tool-calls-borrowed: the header adds the total time and the failed count; a row's time reads "4.3 s", not "4312 ms".
+  assert.ok(t.includes('Used 2 tools · 6.4 s · 1 failed'), t);
+  assert.ok(t.includes('Failed') && t.includes('Done') && t.includes('4.3 s') && !t.includes('4312 ms'));
 });
 
 test('matchStepCalls: by id first (also a gateway call’s step_id), else by tool name in order; leftovers kept', () => {
