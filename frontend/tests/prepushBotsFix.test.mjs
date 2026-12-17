@@ -266,13 +266,22 @@ test('a push kwant couldn\'t check never promises a re-run', async () => {
   const handed = card({ ...fx.PP_FAILED, id: 'pp_nohist', couldnt_check: true, needs_you: true, fixing: false });
   assert.equal(handed.couldnt_check, true);
   assert.equal(m.phaseOf(handed), 'P4');
-  assert.doesNotMatch(m.footer(handed, 'StudioLead'), /runs it again by itself/);
-  // An older server that still says fixing: the P7 footer says plainly that nothing runs it again
+  const p4 = m.footer(handed, 'StudioLead');
+  assert.doesNotMatch(p4, /runs it again by itself|stopped trying/);
+  // M1 (Mira's copy.md): it says who starts the re-check, and never "push it anyway" (the button is beside it)
+  assert.equal(p4, 'kwant couldn’t check this push, and nothing checks it again on its own. There’s nothing for StudioLead to fix; the lines above say what held it. Ask StudioLead to run the same push again (10 minutes or more after this card) and kwant checks it again.');
+  assert.doesNotMatch(p4, /push it anyway|override/i);
+  // Checks that ran past their time limit are never checked again, so that card doesn't offer the re-check
+  const slow = card({ ...fx.PP_FAILED, id: 'pp_nohist_slow', couldnt_check: true, needs_you: true, fixing: false, card: { ...fx.PP_FAILED.card, timed_out: true } });
+  assert.equal(slow.timed_out, true);
+  assert.equal(m.footer(slow, 'StudioLead'), 'The checks ran past their time limit, so kwant couldn’t check this push, and it won’t check this commit again. There’s nothing for StudioLead to fix.');
+  assert.equal(handed.timed_out, false);
+  // M2: a P7 card with the mark (no server makes one) says the same words as P4
   const old = card({ ...fx.PP_RECHECKING, id: 'pp_nohist_old', couldnt_check: true });
   assert.equal(m.phaseOf(old), 'P7');
   const f = m.footer(old, 'StudioLead');
   assert.doesNotMatch(f, /runs it again by itself/);
-  assert.match(f, /won't run again on its own/);
+  assert.equal(f, p4);
   // Without the mark nothing changes
   assert.equal(card(fx.PP_RECHECKING).couldnt_check, false);
 });

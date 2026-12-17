@@ -689,18 +689,20 @@ const COULDNT_RUN_TEXT: &str = "Nothing in your branch is wrong, so don't commit
      Don't ask the person to fix kwant, its engines or its checks; one short line to them at most, or nothing.";
 
 /// What the bot is told when kwant couldn't check its push at all ([`couldnt_check`]): what held
-/// it, that nothing in the branch is wrong, and never to ask the person for a token or git
-/// settings (StudioLead asked Oleks for a GitHub token, Dec 17: kwant fetches with the GitHub
-/// connection itself).
-const COULDNT_CHECK_TEXT: &str = "Nothing in your branch is wrong, so don't commit or change anything for this, and don't ask the person for a token, \
+/// it, that it isn't a problem in the branch (kwant couldn't check the branch, so it never says the
+/// branch is fine: Mira's copy.md M3), and never to ask the person for a token or git settings
+/// (StudioLead asked Oleks for a GitHub token, Dec 17: kwant fetches with the GitHub connection itself).
+const COULDNT_CHECK_TEXT: &str = "This isn't a problem in your branch, so don't commit or change anything for it, and don't ask the person for a token, \
      a login or git settings: kwant fetches with the connections it already has. kwant has told the person, and the push goes when they choose.";
 
-/// [`COULDNT_CHECK_TEXT`]'s last line: when the same push is checked again ([`gate_card`]).
-const RECHECK_TEXT: &str = "Running the same push again checks it again at most once every 10 minutes; one short line to the person at most, or nothing.";
+/// [`COULDNT_CHECK_TEXT`]'s last line: when the same push is checked again ([`gate_card`]). It says
+/// exactly what the bot may do, so it never reads as "retry every 10 minutes" (copy.md M4).
+const RECHECK_TEXT: &str = "Don't keep retrying: run the same git push again only when the person asks, and no sooner than 10 minutes after this answer; \
+     then kwant checks it again. One short line to the person at most, or nothing.";
 
 /// [`COULDNT_CHECK_TEXT`]'s last line for checks that ran past their time limit, which kwant never
-/// runs again on its own (a smaller push may fit).
-const TIMED_OUT_TEXT: &str = "The same push isn't checked again; one short line to the person at most, or nothing.";
+/// runs again on that commit (copy.md M4).
+const TIMED_OUT_TEXT: &str = "Running the same push again won't check it again, so don't retry it. One short line to the person at most, or nothing.";
 
 fn deny_text_for(row: &PrepushRow) -> String {
     let id = &row.id;
@@ -2726,14 +2728,16 @@ mod tests {
         let text = deny_text_for(&row);
         assert!(text.contains("shares no history with main") && text.contains("Nothing was pushed"), "{text}");
         assert!(text.contains("don't ask the person for a token"), "{text}");
-        assert!(text.contains("every 10 minutes"), "{text}");
+        assert!(text.contains("no sooner than 10 minutes") && text.contains("only when the person asks"), "{text}");
         assert!(!text.contains("runs it again by itself"), "{text}");
+        // M3: kwant couldn't check the branch, so it never says the branch is fine
+        assert!(!text.contains("Nothing in your branch is wrong") && text.contains("This isn't a problem in your branch"), "{text}");
         // A timeout isn't checked again, so its text doesn't say it is
         let mut slow = failed_card(&row, "the checks took longer than 12 minutes");
         slow["timed_out"] = json!(true);
         row.card = Some(slow.to_string());
         let text = deny_text_for(&row);
-        assert!(text.contains("isn't checked again") && !text.contains("every 10 minutes"), "{text}");
+        assert!(text.contains("won't check it again") && text.contains("don't retry it") && !text.contains("10 minutes"), "{text}");
         // A review that couldn't run, and a real finding, are not this
         assert!(!couldnt_check(&json!({"review_failed": true, "error": "x", "blockers": [{"source": "kwant", "title": "kwant couldn't check this push: x"}]})));
         assert!(!couldnt_check(&json!({"blockers": [{"source": "tamper", "severity": "high", "title": "A test was switched off"}]})));
