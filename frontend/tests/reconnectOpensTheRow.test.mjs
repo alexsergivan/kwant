@@ -49,7 +49,9 @@ const ui = await loadBundled(`
     const root = createRoot(host);
     const render = (q) => flushSync(() => root.render(React.createElement(C === 'view' ? PluginsPage : ToolFailureLine, q)));
     render(p);
-    return { host, render, unmount: () => { flushSync(() => root.unmount()); host.remove(); } };
+    let gone = false;
+    const unmount = () => { if (gone) return; gone = true; flushSync(() => root.unmount()); host.remove(); };
+    return { host, render, unmount };
   };
 `);
 
@@ -72,6 +74,18 @@ const tall = (el) => {
 };
 // Effects run after the commit: let them.
 const tick = () => new Promise((r) => setTimeout(r, 0));
+// A state set inside an effect (the row's light) commits on React's scheduler task, which on Node is a setImmediate
+// that can land after a setTimeout(0): one tick isn't always enough on a slow runner. Wait for what the test needs.
+const until = async (ok, what) => {
+  for (let i = 0; i < 50 && !ok(); i++) await tick();
+  assert.ok(ok(), `waited 50 ticks for ${what}`);
+};
+/** Mounts for one test and always unmounts after it, so a failing test can't leave its page (and focus) behind. */
+const mountFor = (t, C, p) => {
+  const v = ui.mount(C, p);
+  t.after(v.unmount);
+  return v;
+};
 const doc = (html) => new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
 
 test('"Sign in again" is the row\'s one primary button, only for a URL tool server whose sign-in ran out', () => {
@@ -98,30 +112,29 @@ test('"Sign in again" is the row\'s one primary button, only for a URL tool serv
   assert.equal(rowOf(conn(), { onSignIn: undefined }).querySelector('[data-sign-in-again]'), null, 'no button without a sign-in to run');
 });
 
-test('while the sign-in window is open the button says so, and a failed one says why on the row', async () => {
+test('while the sign-in window is open the button says so, and a failed one says why on the row', async (t) => {
   let finish;
-  const v = ui.mount('view', pageProps([conn()], { onSignIn: () => new Promise((r) => (finish = r)) }));
+  const v = mountFor(t, 'view', pageProps([conn()], { onSignIn: () => new Promise((r) => (finish = r)) }));
   const btn = () => v.host.querySelector('[data-sign-in-again]');
   btn().click();
-  await tick();
+  await until(() => btn().disabled, 'the button to wait');
   assert.equal(btn().textContent, 'Waiting for sign-in…');
   assert.equal(btn().disabled, true);
   finish('Tasklane closed the window.');
-  await tick();
-  await tick();
+  await until(() => v.host.querySelector('[data-row-said]'), 'the row to say why');
   assert.equal(btn().textContent, 'Sign in again');
   assert.equal(v.host.querySelector('[data-row-said]').textContent, 'Tasklane closed the window.');
   assert.equal(v.host.querySelector('[data-plugins-said]').textContent, 'Tasklane closed the window.', 'a screen reader hears it');
   v.unmount();
 });
 
-test('opening on a row scrolls to it, lights it for 1.2 s and puts the keyboard on "Sign in again"', async () => {
+test('opening on a row scrolls to it, lights it for 1.2 s and puts the keyboard on "Sign in again"', async (t) => {
   scrolls.length = 0;
   const other = conn({ id: 'mcp:s2', name: 'Notes', status: 'connected' });
   const props = pageProps([other, conn()]);
-  const v = ui.mount('view', { ...props, focusConnection: { id: 'mcp:s1', seq: 1 } });
-  await tick();
+  const v = mountFor(t, 'view', { ...props, focusConnection: { id: 'mcp:s1', seq: 1 } });
   const lit = () => [...v.host.querySelectorAll('[data-flash]')].map((x) => x.getAttribute('data-connection'));
+  await until(() => lit().length, 'the row to light');
   assert.deepEqual(lit(), ['mcp:s1']);
   const light = (id) => v.host.querySelector(`[data-connection="${id}"] > [data-row-light]`);
   assert.match(light('mcp:s1').className, /opacity-100/);
@@ -138,40 +151,38 @@ test('opening on a row scrolls to it, lights it for 1.2 s and puts the keyboard 
   await new Promise((r) => setTimeout(r, ui.ROW_FLASH_MS + 50));
   assert.deepEqual(lit(), [], 'the light goes after 1.2 s');
   reduced = true;
+  t.after(() => { reduced = false; });
   v.render({ ...props, focusConnection: { id: 'mcp:s1', seq: 2 } });
-  await tick();
+  await until(() => lit().length, 'the row to light again');
   assert.deepEqual(scrolls[1], { scroller: 'settings', behavior: 'auto' }, 'reduced motion jumps');
   assert.match(light('mcp:s1').className, /motion-reduce:transition-none/);
-  reduced = false;
-  v.unmount();
 });
 
-test('opening before the list has loaded waits for the row', async () => {
+test('opening before the list has loaded waits for the row', async (t) => {
   scrolls.length = 0;
   let arrive;
   listed = () => new Promise((r) => (arrive = () => r(new Response(JSON.stringify(data([conn()])), { status: 200 }))));
-  const v = ui.mount('view', pageProps([], { data: undefined, focusConnection: { id: 'mcp:s1', seq: 7 } }));
+  const v = mountFor(t, 'view', pageProps([], { data: undefined, focusConnection: { id: 'mcp:s1', seq: 7 } }));
   await tick();
   assert.ok(v.host.querySelector('[data-plugins-loading]'));
   assert.equal(scrolls.length, 0);
   arrive();
-  for (let i = 0; i < 50 && !scrolls.length; i++) await tick();
+  await until(() => scrolls.length, 'the scroll');
   assert.deepEqual(scrolls.map((s) => s.scroller), ['settings']);
-  v.unmount();
 });
 
-test('a remembered open doesn\'t replay: remounting the page with the same focus scrolls and lights nothing (Rigel D1)', async () => {
+test('a remembered open doesn\'t replay: remounting the page with the same focus scrolls and lights nothing (Rigel D1)', async (t) => {
   scrolls.length = 0;
   const done = [];
   const props = pageProps([conn()], { focusConnection: { id: 'mcp:s1', seq: 31 }, onFocusConnectionDone: () => done.push(1) });
-  const v = ui.mount('view', props);
-  await tick();
+  const v = mountFor(t, 'view', props);
+  await until(() => scrolls.length, 'the first scroll');
   assert.equal(scrolls.length, 1, 'the first open scrolls');
   assert.equal(done.length, 1, 'the owner is told the open was shown, so it can forget it');
   v.unmount();
   document.body.focus();
   // The page left and opened again, with the same focus still around.
-  const v2 = ui.mount('view', props);
+  const v2 = mountFor(t, 'view', props);
   await tick();
   assert.equal(scrolls.length, 1, 'no second scroll');
   assert.equal(v2.host.querySelectorAll('[data-flash]').length, 0, 'no second light');
@@ -179,26 +190,26 @@ test('a remembered open doesn\'t replay: remounting the page with the same focus
   assert.equal(done.length, 1);
   v2.unmount();
   // Also on a row that has since connected.
-  const v3 = ui.mount('view', { ...props, data: data([conn({ status: 'connected' })]) });
+  const v3 = mountFor(t, 'view', { ...props, data: data([conn({ status: 'connected' })]) });
   await tick();
   assert.equal(scrolls.length, 1);
   assert.equal(v3.host.querySelectorAll('[data-flash]').length, 0);
   v3.unmount();
   // A new open still works after a remount.
-  const v4 = ui.mount('view', { ...props, focusConnection: { id: 'mcp:s1', seq: 32 } });
-  await tick();
+  const v4 = mountFor(t, 'view', { ...props, focusConnection: { id: 'mcp:s1', seq: 32 } });
+  await until(() => v4.host.querySelectorAll('[data-flash]').length, 'the new open to light');
   assert.equal(scrolls.length, 2, 'a new open scrolls');
   assert.equal(v4.host.querySelectorAll('[data-flash]').length, 1);
   v4.unmount();
 });
 
-test('the chat line\'s button hands its connection id to Plugins & MCPs', () => {
+test('the chat line\'s button hands its connection id to Plugins & MCPs', (t) => {
   const got = [];
   const meta = ui.parseToolFailureMeta({
     kind: 'tool_failure', kwant_id: 'k1', connection: 'Tasklane', cause: 'sign_in', line: 'Tasklane stopped working for Ben: it needs you to sign in again.',
     needs_you: true, fix: { label: 'Reconnect', opens: 'connections', connection_id: 'mcp:s1' }, resolved_at: null,
   });
-  const v = ui.mount('line', { meta, onFix: (id) => got.push(id) });
+  const v = mountFor(t, 'line', { meta, onFix: (id) => got.push(id) });
   const btn = v.host.querySelector('button');
   assert.equal(btn.textContent, 'Sign in again');
   btn.click();

@@ -109,7 +109,7 @@ export function useJustPicked(icon: string, colour: string) {
   const [just, setJust] = useState<string | null>(null);
   const first = useRef(true);
   const on = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const end = () => {
     on.current = false;
     clearTimeout(timer.current);

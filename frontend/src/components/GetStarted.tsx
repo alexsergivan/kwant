@@ -174,7 +174,7 @@ const Tiles: React.FC<{
         return (
           <button
             key={c.id}
-            ref={(el) => (refs.current[i] = el)}
+            ref={(el) => { refs.current[i] = el; }}
             type="button"
             role="radio"
             aria-checked={on}
