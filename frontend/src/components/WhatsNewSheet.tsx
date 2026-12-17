@@ -22,6 +22,7 @@ import {
   subscribeOpen,
 } from '../whatsNewSheet';
 import { changelogFor, latestWhatsNew, whatsNewFor } from '../whatsNewContent';
+import { setFirstVersion } from '../whatsNew';
 
 /** kwant's own pixel bot with a teal hat: the sheet's and the Settings row's mark. */
 export const WhatsNewMark: React.FC<{ size: number }> = ({ size }) => {
@@ -301,6 +302,9 @@ export const WhatsNewHost: React.FC<{ firstVersion: string | null; onOpen: (view
   const phone = useMedia(PHONE_QUERY);
   const [open, setOpen] = useState<Open | null>(null);
   const isOpen = !!open;
+
+  // "New" stickers skip features that were already there when kwant was installed (#1802).
+  useEffect(() => setFirstVersion(firstVersion), [firstVersion]);
 
   // After an update: once per version per device, never over another dialog.
   useEffect(() => {
