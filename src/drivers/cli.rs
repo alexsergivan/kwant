@@ -4009,12 +4009,13 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
 
         #[tokio::test]
         async fn a_plan_locked_codex_turn_runs_read_only_and_is_told_why() {
-            let fake = fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The plan. Done:"}}'"#);
+            let fake = fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The card."}}'"#);
             let folder = tempfile::tempdir().unwrap();
             let mut input = locked(&["_bmad-output/"]);
             input.workspace_dir = Some(folder.path().to_path_buf());
             let out = fake.run(input).await.expect("a plan-locked codex turn runs");
-            assert_eq!(out.text, "The plan. Done:");
+            // The reply is codex's `-o` file, which the fake writes
+            assert_eq!(out.text, "The card.");
             let argv = fake.argv();
             assert!(has_pair(&argv, "--sandbox", "read-only"), "{argv:?}");
             assert!(!argv.iter().any(|a| a == "workspace-write"), "{argv:?}");
