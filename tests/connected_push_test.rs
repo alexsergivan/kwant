@@ -422,10 +422,14 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     assert!(ran.is_none(), "{held}");
     let card = env.state.db.prepush_cards(&space, 50).await.unwrap().into_iter().find(|r| r.head_sha == squashed).unwrap();
     assert_eq!(card.status, kwnt::db::dev_prepush::BLOCKED, "{card:?}");
-    let before = receive_packs();
+    // git reads the hub's refs, sees the push isn't a fast-forward and stops before it sends a pack
+    // (Rigel's replay, rigel-2333-scratch/nonff_replay.sh): so kwant asked once and sent nothing
+    let ref_reads = || hub_state.seen.lock().unwrap().iter().filter(|(p, _)| p.ends_with("/info/refs")).count();
+    let (before, reads_before) = (receive_packs(), ref_reads());
     let (s, v) = call(&env.app, "POST", &format!("/api/dev/prepush/{}/override", card.id), Some(json!({"reason": "the squash is what we want on the branch"}))).await;
     assert_eq!(s.as_u16(), 200, "{v}");
-    assert_eq!(receive_packs(), before + 1, "kwant tried once");
+    assert!(ref_reads() > reads_before, "kwant tried: it asked the hub for its refs");
+    assert_eq!(receive_packs(), before, "no pack went");
     assert_eq!(git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]), ahead, "nothing went");
     // The card stays overridden and says why, in its JSON and in the database
     assert_eq!(v["status"], kwnt::db::dev_prepush::OVERRIDDEN, "{v}");

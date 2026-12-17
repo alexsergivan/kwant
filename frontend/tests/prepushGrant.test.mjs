@@ -498,14 +498,20 @@ test('push-anyway-says-why: the bot hears why kwant\'s push didn\'t go and what 
   const msg = m.overrideMessage(c);
   assert.equal(
     msg,
-    `I let your push of ${c.branch} go anyway, for this commit only, but GitHub turned that push down: ${c.branch} on GitHub has commits this commit doesn't have, so the same push can't go. Fetch and rebase onto ${c.branch}, or push to a new branch; the new commit is checked again before it goes.`,
+    `I let your push of ${c.branch} go anyway, for this commit only, but GitHub turned that push down: ${c.branch} on GitHub has commits yours doesn't have, so the same push can't go. Fetch and rebase onto ${c.branch}, or push to a new branch; the new commit is checked again before it goes.`,
   );
   assert.doesNotMatch(msg, /run the same push again/);
   // A push that can go again (GitHub unreachable) keeps the OK; one that can't (no write) says not to retry yet.
   const un = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'unreachable', text: "kwant couldn't reach GitHub.", retry: true } });
-  assert.match(m.overrideMessage(un), /didn't go\. kwant couldn't reach GitHub\. My OK still stands for this commit\.$/);
+  assert.equal(m.overrideMessage(un), `I let your push of ${c.branch} go anyway, for this commit only, but nothing was pushed: GitHub couldn't be reached. My OK still stands for this commit, so try the same push again in a few minutes without asking me.`);
   const nw = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'no_write', text: 'The token has no write access.', retry: false } });
-  assert.match(m.overrideMessage(nw), /Don't run the same push again until that's sorted\.$/);
+  assert.match(m.overrideMessage(nw), /nothing was pushed: the GitHub connection can't write to this repo\. .*don't push it again until I say that's done\.$/);
+  assert.doesNotMatch(m.overrideMessage(nw), /The token has no write access|Ask the person/, 'the server text is not quoted twice (Mira F4)');
+  const to = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'timeout', text: 'x', retry: true } });
+  assert.match(m.overrideMessage(to), /isn't clear whether .* got there\. Fetch and check first/);
+  const ot = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'other', text: 'x', retry: false } });
+  assert.match(m.overrideMessage(ot), /gave no clear reason\. Don't run the same push again; find out why first and tell me\.$/);
+  for (const f of [un, nw, to, ot]) assert.doesNotMatch(m.overrideMessage(f), /didn't go\. Nothing was pushed/);
   // Not sent at all: the bot's own push goes on the override, and the message says why kwant didn't push it.
   const nc = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'no_connection', text: 'kwant has no GitHub connection for this bot, so it couldn\'t push this commit itself.', retry: true } });
   assert.equal(
@@ -524,10 +530,10 @@ test('push-anyway-says-why: the card shows GitHub said no, in red, and drops the
   const s = m.storyOf(o, [o], 'Quant', null, fx.PP_OVERRIDDEN_GRANT.grant.at);
   assert.equal(s.step, 'not_pushed');
   assert.equal(s.lead, `You let this push go at ${HM(fx.PP_OVERRIDDEN_GRANT.override.at)} with 1 finding open.`);
-  assert.equal(s.now, `GitHub said no to the push: ${o.branch} there has commits this one doesn't. Quant needs to rebase onto them or push to a new branch.`);
+  assert.equal(s.now, `GitHub turned the push down: ${o.branch} on GitHub has commits this one doesn't. Quant needs to rebase onto them or push to a new branch, and that push is checked again.`);
   const out = html(m.PrepushCard, { card: o, bot: 'Quant', story: s });
   assert.match(out, /data-story="not_pushed"/);
-  assert.match(out, /GitHub said no/);
+  assert.match(out, /GitHub turned the push down/);
   assert.match(out, /text-bad/);
   assert.doesNotMatch(out, /without asking/);
   assert.doesNotMatch(out, /Quant can push it now\./);
@@ -537,6 +543,15 @@ test('push-anyway-says-why: the card shows GitHub said no, in red, and drops the
   assert.equal(su.step, 'not_pushed');
   assert.equal(su.lead, m.overriddenLine(u, 'Quant'));
   assert.equal(su.now, "The push didn't go: GitHub couldn't be reached. Quant can push it again in a few minutes.");
+  // Mira F1: a timeout may have gone: calm step, the promise stays
+  const t = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'timeout', text: 'x', retry: true } });
+  const st = m.storyOf(t, [t], 'Quant', null, fx.PP_OVERRIDDEN_GRANT.grant.at);
+  assert.equal(st.step, 'pushing');
+  assert.equal(st.lead, m.overriddenLine(t, 'Quant'));
+  assert.equal(st.now, "GitHub didn't answer the push in time, so it may or may not have gone. Quant checks GitHub first and pushes again only if it's needed.");
+  assert.match(m.pushFailedLine({ kind: 'other', text: 'x', retry: false }, o, 'Quant'), /gave no clear reason\. Quant looks into it/);
+  assert.match(m.pushFailedLine({ kind: 'not_github', text: 'x', retry: true }, o, 'Quant'), /isn't an https github\.com one/);
+  assert.match(m.pushFailedLine({ kind: 'no_write', text: 'x', retry: false }, o, 'Quant'), /then tell Quant to push it again\.$/);
   // Not sent: the card stays on "pushing" and says why the bot pushes it itself.
   const n = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'no_connection', text: 'x', retry: true } });
   const sn = m.storyOf(n, [n], 'Quant', null, fx.PP_OVERRIDDEN_GRANT.grant.at);

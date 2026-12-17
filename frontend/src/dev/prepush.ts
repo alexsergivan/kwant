@@ -728,21 +728,21 @@ export function inboxLine(c: PrepushCard, bot: string): string {
 export function pushFailedLine(f: PushFailed, c: PrepushCard, bot: string): string {
   switch (f.kind) {
     case 'rejected':
-      return `GitHub said no to the push: ${c.branch} there has commits this one doesn't. ${bot} needs to rebase onto them or push to a new branch.`;
+      return `GitHub turned the push down: ${c.branch} on GitHub has commits this one doesn't. ${bot} needs to rebase onto them or push to a new branch, and that push is checked again.`;
     case 'no_write':
-      return `The push didn't go: the GitHub connection can't write to this repo. Give its token Contents: write in GitHub, then ${bot} can push it.`;
+      return `The push didn't go: the GitHub connection can't write to this repo. Give its token Contents: write in GitHub, then tell ${bot} to push it again.`;
     case 'timeout':
-      return `GitHub didn't answer the push in time, so it may not have gone. ${bot} checks before it pushes again.`;
+      return `GitHub didn't answer the push in time, so it may or may not have gone. ${bot} checks GitHub first and pushes again only if it's needed.`;
     case 'unreachable':
       return `The push didn't go: GitHub couldn't be reached. ${bot} can push it again in a few minutes.`;
     case 'other':
-      return `The push didn't go: GitHub didn't take it. ${bot} has GitHub's answer.`;
+      return `The push didn't go: GitHub didn't take it and gave no clear reason. ${bot} looks into it before it pushes again.`;
     case 'no_connection':
       return `It couldn't be pushed for you: ${bot} has no GitHub connection. ${bot} can push it itself now.`;
     case 'no_repo':
       return `It couldn't be pushed for you: the repo's git couldn't be read. ${bot} can push it itself now.`;
     case 'not_github':
-      return `It couldn't be pushed for you: the repo's push address isn't on github.com. ${bot} can push it itself now.`;
+      return `It couldn't be pushed for you: the repo's push address isn't an https github.com one. ${bot} can push it itself now.`;
     case 'server_login':
       return `${bot} can push it now, with this server's own GitHub sign-in.`;
   }
@@ -760,9 +760,15 @@ export function overrideMessage(c: PrepushCard): string {
   if (!f) return `${head}. That was my OK, so run the same push again without asking me.`;
   if (!githubSaidNo(f)) return `${head}. ${f.text} That was my OK, so run the same push again yourself without asking me.`;
   if (f.kind === 'rejected')
-    return `${head}, but GitHub turned that push down: ${c.branch} on GitHub has commits this commit doesn't have, so the same push can't go. Fetch and rebase onto ${c.branch}, or push to a new branch; the new commit is checked again before it goes.`;
-  if (f.retry) return `${head}, but that push didn't go. ${f.text} My OK still stands for this commit.`;
-  return `${head}, but that push didn't go. ${f.text} Don't run the same push again until that's sorted.`;
+    return `${head}, but GitHub turned that push down: ${c.branch} on GitHub has commits yours doesn't have, so the same push can't go. Fetch and rebase onto ${c.branch}, or push to a new branch; the new commit is checked again before it goes.`;
+  // Mira F4: one line per kind; the server's text for the bot stays on the card JSON, not quoted here
+  if (f.kind === 'no_write')
+    return `${head}, but nothing was pushed: the GitHub connection can't write to this repo. Its token needs Contents: write in GitHub first, so don't push it again until I say that's done.`;
+  if (f.kind === 'unreachable')
+    return `${head}, but nothing was pushed: GitHub couldn't be reached. My OK still stands for this commit, so try the same push again in a few minutes without asking me.`;
+  if (f.kind === 'timeout')
+    return `${head}, but GitHub took too long to answer, so it isn't clear whether ${c.branch} got there. Fetch and check first; if it isn't there, my OK still stands, so push the same commit again without asking me.`;
+  return `${head}, but nothing was pushed: GitHub didn't take it and gave no clear reason. Don't run the same push again; find out why first and tell me.`;
 }
 
 /** Characters as the server counts them (code points, not UTF-16 units: Ada Later 6). */
@@ -865,7 +871,8 @@ export function storyOf(c: PrepushCard, cards: PrepushCard[], bot: string, appro
     // push-anyway-says-why: kwant's own push didn't go; the card says why. When the same push can't go, the lead drops
     // its promise (Mira FIX 7 rule).
     const f = c.push_failed;
-    if (f && githubSaidNo(f))
+    // Mira F1: a timeout may have gone, so it stays on the calm step
+    if (f && githubSaidNo(f) && f.kind !== 'timeout')
       return { step: 'not_pushed', lead: f.retry ? lead : overriddenHead(c), now: pushFailedLine(f, c, bot), next: null, at: null, approval: null };
     if (f) return { step: 'pushing', lead, now: pushFailedLine(f, c, bot), next: null, at: null, approval: null };
     return { step: 'pushing', lead, now: `${bot} can push it now.`, next: null, at: null, approval: null };
