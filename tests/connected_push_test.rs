@@ -289,20 +289,13 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
     assert_eq!(connected_push::prompt_note(&env.state, &env.a).await, Some(connected_push::PROMPT_NOTE));
 
-    // 1. The push waits for its one card; once clear, kwant sends it and the bot reads one line
+    // 1. The push waits for its one card (prepush-friction c: the call itself waits, rather than
+    // a deny the bot polls); once clear, kwant sends it and the bot reads one line
     let push = "git push origin juno-conn";
-    let (first, _) = bash(&env, "t1", push, &folder).await;
-    assert_eq!(first["behavior"], "deny", "the first push waits for its card: {first}");
-    let row = loop {
-        let rows = env.state.db.prepush_cards(&space, 50).await.unwrap();
-        if let Some(r) = rows.into_iter().find(|r| r.head_sha == sha && r.status != kwnt::db::dev_prepush::CHECKING) {
-            break r;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    };
+    let (allowed, ran) = bash(&env, "t1", push, &folder).await;
+    assert_eq!(allowed["behavior"], "allow", "the call waited for its card: {allowed}");
+    let row = env.state.db.prepush_cards(&space, 50).await.unwrap().into_iter().find(|r| r.head_sha == sha).unwrap();
     assert_eq!(row.status, CLEAR, "{row:?}");
-    let (allowed, ran) = bash(&env, "t2", push, &folder).await;
-    assert_eq!(allowed["behavior"], "allow", "{allowed}");
     let (code, stdout, stderr) = ran.unwrap();
     assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
     assert_eq!(stdout, format!("Pushed {} to juno-conn on demo-org/demo-app with the GitHub account connected in Apps & accounts.\n", &sha[..9]));
@@ -335,15 +328,8 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     // 2. A connection that can't write: the bot is told to give its token Contents: write
     *hub_state.want.lock().unwrap() = "Basic another-token".into();
     let next = commit(&folder, "src/more.rs", &clean_review("CONNMARK2"), "More widgets");
-    let _ = bash(&env, "t3", push, &folder).await;
-    loop {
-        let rows = env.state.db.prepush_cards(&space, 50).await.unwrap();
-        if rows.iter().any(|r| r.head_sha == next && r.status == CLEAR) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let (_, ran) = bash(&env, "t4", push, &folder).await;
+    let (_, ran) = bash(&env, "t3", push, &folder).await;
+    assert!(env.state.db.prepush_cards(&space, 50).await.unwrap().iter().any(|r| r.head_sha == next && r.status == CLEAR));
     let (code, stdout, stderr) = ran.unwrap();
     assert_eq!((code, stdout.as_str()), (1, ""));
     assert_eq!(stderr, format!("{}\n", connected_push::no_write("demo-org/demo-app")));
@@ -378,5 +364,38 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     let sent = connected_push::send(&env.state, &env.a, &pinned).await.unwrap();
     assert!(sent.ok, "{sent:?}");
     assert_eq!(git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]), next);
+
+    // 4. prepush-friction (Dec 16, card pp_f418749f): the person's "push anyway" on a blocked git
+    // card. The bot's call waits for the card and gets the blocked text, not "still checking"
+    let tampered = "#[test]\n#[ignore]\nfn counts_widgets() {\n    assert_eq!(2 + 2, 4);\n}\n";
+    commit(&folder, "src/skip.rs", &clean_review("CONNSKIP"), "Note the skip");
+    let skipped = commit(&folder, "tests/widget_test.rs", tampered, "Skip the slow test");
+    let (held, ran) = bash(&env, "t5", push, &folder).await;
+    assert!(ran.is_none());
+    let held_text = held["message"].as_str().unwrap();
+    assert!(held_text.contains("blocked this push") && !held_text.contains("is checking"), "{held}");
+    let card = env.state.db.prepush_cards(&space, 50).await.unwrap().into_iter().find(|r| r.head_sha == skipped).unwrap();
+    assert_eq!(card.status, kwnt::db::dev_prepush::BLOCKED, "{card:?}");
+    // The press: kwant pushes the card's exact commit itself, once
+    let receive_packs = || hub_state.seen.lock().unwrap().iter().filter(|(p, _)| p.ends_with("/git-receive-pack")).count();
+    let before = receive_packs();
+    let override_url = format!("/api/dev/prepush/{}/override", card.id);
+    let (s, v) = call(&env.app, "POST", &override_url, Some(json!({"reason": "the slow test is skipped on purpose today"}))).await;
+    assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some(kwnt::db::dev_prepush::PUSHED)), "{v}");
+    assert_eq!(git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]), skipped, "GitHub has the overridden commit");
+    assert_eq!(receive_packs(), before + 1, "one push");
+    let grant = env.state.db.prepush_grant_of_card(&card.id).await.unwrap().expect("the override's grant");
+    assert!(grant.used_at.is_some(), "the grant is used: {grant:?}");
+    assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::PUSHED);
+    // A second press pushes nothing
+    let (s, _) = call(&env.app, "POST", &override_url, Some(json!({"reason": "the slow test is skipped on purpose today"}))).await;
+    assert_eq!(s.as_u16(), 409);
+    assert_eq!(receive_packs(), before + 1);
+    // The bot, told to push again, is told it went: no push, no new card, and nothing for the person
+    let (again, ran) = bash(&env, "t6", push, &folder).await;
+    assert!(ran.is_none());
+    assert!(again["message"].as_str().unwrap().contains("is already on juno-conn"), "{again}");
+    assert_eq!(receive_packs(), before + 1);
+    assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::PUSHED, "not asked again");
     connected_push::github_origin_for_test(None);
 }

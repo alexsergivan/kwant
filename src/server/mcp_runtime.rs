@@ -1798,13 +1798,27 @@ pub async fn permission_endpoint(
                 let decision = json!({"behavior": "deny", "message": why});
                 return rpc_result(id, json!({"content": [{"type": "text", "text": decision.to_string()}]}));
             }
-            let prepush = match (tool_name, args["input"]["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
-                ("Bash", Some(command), Some(folder)) => super::dev::prepush::check_command(&state, &session.kwant_id, command, &folder).await,
-                // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
-                _ => match mcp::split_tool_name(tool_name).filter(|(server, _)| session.ctx.servers.iter().any(|s| s.name == *server)) {
-                    Some((server, tool)) => Box::pin(super::dev::prepush::check_mcp(&state, &session.kwant_id, server, tool, &args["input"])).await,
-                    None => Ok(Default::default()),
-                },
+            // prepush-friction c: while the push's card is still checking, the call waits for it
+            // (up to HOLD_LIMIT) and gets the real answer, instead of a deny the bot polls
+            let (st, kid, input) = (&state, session.kwant_id.as_str(), &args["input"]);
+            let check = async {
+                match (tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
+                    ("Bash", Some(command), Some(folder)) => {
+                        let folder = folder.as_path();
+                        super::dev::prepush::settled(st, move || super::dev::prepush::check_command_held(st, kid, command, folder)).await
+                    }
+                    // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
+                    _ => match mcp::split_tool_name(tool_name).filter(|(server, _)| session.ctx.servers.iter().any(|s| s.name == *server)) {
+                        Some((server, tool)) => {
+                            Box::pin(super::dev::prepush::settled(st, move || Box::pin(super::dev::prepush::check_mcp_held(st, kid, server, tool, input)))).await
+                        }
+                        None => Ok(Default::default()),
+                    },
+                }
+            };
+            let prepush = tokio::select! {
+                r = check => r,
+                _ = session.ended.cancelled() => Err(super::dev::prepush::TURN_ENDED_TEXT.to_string()),
             };
             // 28k: the gate's refusal is its own text to the bot, and "Blocked before push" on the step.
             // 28q: keyed to this call's own tool-use id (the id claude puts on the step), so a

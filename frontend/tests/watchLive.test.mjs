@@ -38,6 +38,7 @@ const m = await loadBundled(`
   export const scene = (p) => r(WorkingAvatar, p);
   export const globe = (p) => r(WatchGlobe, p);
   export const row = (p) => r(BrowserSwitcherRow, p);
+  export const p = (t) => React.createElement('p', null, t);
   export const mount = (C, p) => {
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -49,7 +50,7 @@ const m = await loadBundled(`
   };
 `);
 
-const React_p = (t) => ({ $$typeof: Symbol.for('react.element'), type: 'p', key: null, ref: null, props: { children: t }, _owner: null });
+const React_p = (t) => m.p(t);
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 const bot = (id, name) => ({ id, name, title: 'Shopper', persona_prompt: '', avatar_sprite: 'coder', driver_type: 'claude', preferred_model: 'claude:sonnet' });
 const rook = bot('k_rook', 'Rook');

@@ -17,7 +17,7 @@ export function focusAfterSettings(opener: HTMLElement | null, content: HTMLElem
  * moved if it was lost with Settings (Close, Back to chats, Escape); focus elsewhere, such as on
  * the space rail, stays where it is.
  */
-export function useSettingsCover(open: boolean, content: RefObject<HTMLElement>) {
+export function useSettingsCover(open: boolean, content: RefObject<HTMLElement | null>) {
   const opener = useRef<HTMLElement | null>(null);
   const wasOpen = useRef(false);
   // A layout effect: it runs before Settings moves focus in, so what opened it is still focused.

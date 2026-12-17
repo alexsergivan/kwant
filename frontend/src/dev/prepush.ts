@@ -665,8 +665,11 @@ export function inboxLine(c: PrepushCard, bot: string): string {
   return `${bot}'s push is waiting for you: ${plural(n, 'finding')} open`;
 }
 
+/** prepush-friction d: `c` is the card the override answered with; `pushed` means kwant sent it already. */
 export const overrideMessage = (c: PrepushCard): string =>
-  `I let your push of ${c.branch} go anyway, for this commit only. That was my OK, so run the same push again without asking me.`;
+  c.status === 'pushed'
+    ? `I let your push of ${c.branch} go anyway, for this commit only, and it was pushed for you. Don't push it again; carry on from there.`
+    : `I let your push of ${c.branch} go anyway, for this commit only. That was my OK, so run the same push again without asking me.`;
 
 /** Characters as the server counts them (code points, not UTF-16 units: Ada Later 6). */
 export const reasonLength = (s: string): number => [...s.trim()].length;

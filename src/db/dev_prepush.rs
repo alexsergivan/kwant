@@ -581,6 +581,17 @@ impl Database {
         Ok(r.rows_affected() > 0)
     }
 
+    /// prepush-friction d: kwant's own push of an overridden card (on the person's press) didn't
+    /// go, so the override is back for the bot's push: `pushed` becomes `overridden` again.
+    pub async fn unuse_prepush_override(&self, id: &str) -> Result<bool, DbError> {
+        let r = sqlx::query("UPDATE dev_prepush_cards SET status = 'overridden', updated_at = ? WHERE id = ? AND status = 'pushed'")
+            .bind(now_ms())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
     /// A bot pushes the commit of a `pushed` card again: the card is `blocked` again (its
     /// override history stays). The card, or `None` when it wasn't `pushed`.
     pub async fn reblock_pushed_prepush_card(&self, id: &str) -> Result<Option<PrepushRow>, DbError> {

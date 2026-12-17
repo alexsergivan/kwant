@@ -3183,10 +3183,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // chat message: if only that fails, say the change applied (Ada Later 7).
   // 0.9.7 prepush-grant: the Inbox item goes the moment the person presses, before the server answers;
   // it comes back only if the press didn't apply.
-  const prepushAct = async (c: PrepushCardData, act: () => Promise<PrepushCardData>, message: string) => {
+  // prepush-friction d: the message is written from the card the press answered with (kwant may have pushed it).
+  const prepushAct = async (c: PrepushCardData, act: () => Promise<PrepushCardData>, messageFor: (after: PrepushCardData) => string) => {
     prepush.setActed(c.id, true);
+    let message: string;
     try {
-      prepush.put(await act());
+      const after = await act();
+      prepush.put(after);
+      message = messageFor(after);
     } catch (e) {
       prepush.setActed(c.id, false);
       if (e instanceof DevModeError && e.status === 409) void prepush.refresh(c.id);
@@ -3201,7 +3205,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     if (sent !== true) throw new DevModeError(prepushMessageNotSent(kwantNames[c.kwant_id] || 'the bot'), 0, 'message_not_sent', message);
   };
-  const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage(c));
+  const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage);
 
   const openDirectChat = () => {
     if (!openThreadId) return;

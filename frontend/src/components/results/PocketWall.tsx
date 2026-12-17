@@ -402,7 +402,7 @@ const QueueRow: React.FC<{ code: string; p: WallPhoto; captions: boolean; err: s
       data-row={p.id}
       data-leaving={leaving || undefined}
       aria-hidden={leaving || undefined}
-      {...(leaving ? { inert: '' } : {})}
+      {...(leaving ? { inert: true } : {})}
     >
       <Photo code={code} p={p} className="h-[66px] w-[88px] sm:h-[72px] sm:w-24" />
       <div className="min-w-0 text-ui leading-5 text-zinc-300 sm:text-ui sm:leading-[19px]">
@@ -476,7 +476,7 @@ const Tabs: React.FC<{ tab: 'waiting' | 'wall'; setTab: (t: 'waiting' | 'wall') 
         return (
           <button
             key={t}
-            ref={(el) => (refs.current[i] = el)}
+            ref={(el) => { refs.current[i] = el; }}
             type="button"
             role="tab"
             id={`${ids[i]}-tab`}
