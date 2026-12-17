@@ -2231,7 +2231,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // 31u: one 2 s Copied window for the list. A click on any reply restarts it, and unmount clears it.
-  const copyTimer = useRef<ReturnType<typeof setTimeout>>();
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   const handleCopy = async (text: string, id: string) => {
     const ok = await copyText(text);
@@ -3926,7 +3926,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
             style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
             data-composer-room={composerRoom}
-            {...(chatHidden ? { inert: '', 'aria-hidden': true } : {})}
+            {...(chatHidden ? { inert: true, 'aria-hidden': true } : {})}
             role="log"
             aria-label={`Messages in ${title}`}
             aria-busy={isStreaming}
