@@ -6299,8 +6299,8 @@ pub(crate) async fn resolve_approval_inner(
         if let Ok(Some(approval)) = state.db.get_approval(ticket_id).await {
             let details = serde_json::from_str::<serde_json::Value>(&approval.parameters).unwrap_or_default();
             if let Some(key) = super::mcp_runtime::card_grant(&details) {
-                state.broker.allow_bot_wide(&approval.kwant_id, &key, &approval.tool_name).await;
-                grant_saved = Some(key.details());
+                // team-always-allow: for every bot in the team when the card was in its chat
+                grant_saved = Some(super::mcp_runtime::save_card_grant(state, &approval.kwant_id, &key, &approval.tool_name, &details).await);
             }
         }
     }
@@ -7302,21 +7302,26 @@ pub async fn page_controller(
 /// [`open_page`] for a bot's call: in VM mode a browser that doesn't answer in time
 /// ([`PageRefusal::Busy`]) is tried again with backoff ([`super::browser_pages::retry_delay`])
 /// for up to [`super::browser_pages::RETRY_WINDOW`], after freeing memory once by closing or
-/// blanking other idle pages ([`super::browser_pages::relieve`]). A browser that can't be
-/// reached at all fails at once.
+/// blanking other idle pages ([`super::browser_pages::relieve`]). A browser that's full
+/// ([`PageRefusal::BrowserFull`]) is retried the same way, for up to
+/// [`super::browser_pages::BROWSER_FULL_RETRY_WINDOW`] — [`open_page`] already waits up to `wait`
+/// for room on the first attempt, so later attempts in this loop ask it for room again right
+/// away (no second `wait`-long wait stacked on top), with this loop's own backoff pacing them.
+/// Only once that's spent with still no room does the call give up, never having told the job to
+/// close anything itself. A browser that can't be reached at all fails at once.
 pub async fn open_page_steady(
     state: &AppState,
     key: &str,
     wait: std::time::Duration,
 ) -> Result<crate::sandbox::BrowserController, PageRefusal> {
     let started = std::time::Instant::now();
-    let window = state.job_pages.retry_window();
     let mut attempt = 0;
+    let mut call_wait = wait;
     // browser-outage-cause: a flip between down and back is said to the page's team
     let was_down = state.browser_service.down_since().is_some();
     let team = super::browser_pages::page_team(key).to_string();
     loop {
-        let refusal = match open_page(state, key, wait).await {
+        let refusal = match open_page(state, key, call_wait).await {
             Ok(ctrl) => {
                 if attempt > 0 {
                     tracing::info!(page = %key, attempt, "the browser answered again");
@@ -7331,17 +7336,26 @@ pub async fn open_page_steady(
             }
             Err(refusal) => refusal,
         };
+        let window = match refusal {
+            PageRefusal::Busy => state.job_pages.retry_window(),
+            PageRefusal::BrowserFull => state.job_pages.browser_full_retry_window(),
+            _ => std::time::Duration::ZERO,
+        };
         let delay = super::browser_pages::retry_delay(attempt);
-        if refusal != PageRefusal::Busy || !super::browser_pages::keep_retrying(started.elapsed(), delay, window) {
+        let retryable = matches!(refusal, PageRefusal::Busy | PageRefusal::BrowserFull);
+        if !retryable || !super::browser_pages::keep_retrying(started.elapsed(), delay, window) {
             super::browser_down::say_if_changed(state, &team, was_down);
             return Err(refusal);
         }
-        if attempt == 0 {
+        if attempt == 0 && refusal == PageRefusal::Busy {
             super::browser_pages::relieve(state, key).await;
         }
         tracing::warn!(page = %key, attempt, "the browser isn't answering; trying again in {}s", delay.as_secs());
         tokio::time::sleep(delay).await;
         attempt += 1;
+        if refusal == PageRefusal::BrowserFull {
+            call_wait = std::time::Duration::ZERO;
+        }
     }
 }
 

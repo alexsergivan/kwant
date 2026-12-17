@@ -77,7 +77,8 @@ export function approvalLine(item: AwayItem): string | null {
 /**
  * What to tell the person after they answered a card. A late Allow on a still-open card starts
  * the bot again (`resumed: "new_turn"`); an Always allow on a card with a grant saved it for the bot in every chat and
- * routine: the reply's `grant_saved {kind, target, label}` (#1712), else `saved`, the card's own grant. Otherwise null (nothing worth saying).
+ * routine: the reply's `grant_saved {kind, target, label}` (#1712), else `saved`, the card's own grant. With
+ * `grant_saved.team {id, name}` (team-always-allow) it was saved for every bot in that team. Otherwise null (nothing worth saying).
  */
 export function lateAnswerText(reply: unknown, bot: string | null, saved?: { kind?: string; value?: string; label?: string | null } | null): string | null {
   const r = (reply && typeof reply === 'object' ? reply : {}) as { resumed?: unknown; reason?: unknown; grant_saved?: unknown };
@@ -87,6 +88,11 @@ export function lateAnswerText(reply: unknown, bot: string | null, saved?: { kin
   const str = (x: unknown) => (typeof x === 'string' && x.trim() ? x : null);
   // #1712 sends grant_saved {kind, target, label} (contract.md); `value` is the earlier name.
   const what = g ? grantText(grantParts(str(g.kind), str('target' in g ? g.target : undefined) ?? str(g.value), str(g.label))) || null : null;
+  // team-always-allow: saved for every bot in the team whose chat the card was in (`grant_saved.team.name`)
+  const teamRaw = g && 'team' in g ? (g as { team?: unknown }).team : null;
+  const team = teamRaw && typeof teamRaw === 'object' ? str((teamRaw as { name?: unknown }).name) : null;
+  if (what && team && r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up, and every bot in ${team} won’t ask again before ${what}.`;
+  if (what && team) return `Every bot in ${team} won’t ask again before ${what}, in any chat or routine. You can take it back in the settings of any bot in the team.`;
   if (what && r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up and won’t ask again before ${what}.`;
   if (what) return `${who} won’t ask again before ${what}, in any chat or routine. You can take it back in ${bot ? `${bot}’s` : 'the bot’s'} settings.`;
   if (r.resumed === 'new_turn') return `Allowed. ${who} is picking the work back up.`;
