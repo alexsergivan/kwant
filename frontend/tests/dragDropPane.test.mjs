@@ -55,7 +55,7 @@ const ui = await loadBundled(`
     return { host, unmount: () => { root.unmount(); host.remove(); } };
   };
   export const act = (fn) => flushSync(fn);
-`, { liveStickers: ['0.6.9'] });
+`);
 
 const props = (extra = {}) => ({
   title: 'Frontend', subtitle: 'Pixel', messages: [], streamingText: '', streamingThinking: '', isStreaming: false,
@@ -443,27 +443,6 @@ test('a team @mention shows that team\'s bots, not a made-up face, and gives the
     assert.equal(heading(v.host), 'Drop to share with the Garden team');
     assert.ok(v.host.querySelector('.kw-dd-many [data-drop-team-icon]'), 'the Users circle');
     assert.equal(v.host.querySelector('.kw-dd-many')?.children.length, 1, 'no bot faces');
-  } finally {
-    v.unmount();
-    await endDrag();
-  }
-});
-
-test('the composer\'s "New" hint hides while the drop layer is up and comes back after, unseen (#478 M3)', async () => {
-  const v = ui.mount(props());
-  try {
-    const { list } = parts(v.host);
-    const shown = () => {
-      const el = v.host.querySelector('[data-new-tag="mention"]');
-      return !!el && !el.classList.contains('hidden');
-    };
-    assert.equal(shown(), true, 'the hint shows before the drag');
-    await fire(list, 'dragenter', dataTransfer([mkFile('a.png')]));
-    assert.equal(phase(v.host), 'over');
-    assert.equal(shown(), false, 'hidden during the drag');
-    await endDrag();
-    assert.equal(layer(v.host), null);
-    assert.equal(shown(), true, 'back after: not marked as seen');
   } finally {
     v.unmount();
     await endDrag();

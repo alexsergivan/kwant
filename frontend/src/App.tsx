@@ -253,7 +253,7 @@ import { PrepushPointers } from './components/dev/PrepushPointers';
 import { ModernAvatar, useKwantWorking } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
-import { GuideHelpButton, GuideLayer, PipPerch, PipRailHome, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
+import { GuideHelpButton, GuideLayer, PIP_PHONE_LINE, PipPerch, PipRailHome, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
 import { ShowMeLayer } from './components/ShowMe';
 import { type GuideInfo, type GuideScreen, NO_GUIDE, fetchGuide, screenTarget, setPipHidden, withoutGuide } from './guide';
 import { latestWhatsNew } from './whatsNewContent';
@@ -6117,7 +6117,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           onChangeDecision={handleChangeDecision}
           helpButton={isPhone ? <GuideHelpButton guide={guide} phone /> : undefined}
           monitor={monitorPill}
-          guideLiveLine={isPhone ? (pipPad ? 'I sit on the tab bar, above Space.' : null) : guide.id ? 'I’m the face in the rail.' : null}
+          guideLiveLine={isPhone ? (pipPad ? PIP_PHONE_LINE : null) : guide.id ? 'I’m the face in the rail.' : null}
           guideId={guide.id}
           {...readOnlyProps}
         />

@@ -213,7 +213,7 @@ test('what\'s new: shown until used once, then gone for good; no storage shows n
   assert.equal(m.isNewThing('dev-map', s, dec5), false);
   assert.equal(m.isNewThing('frameworks', s, dec5), true, 'each thing is tracked on its own');
   assert.equal(m.isNewThing('frameworks', null, dec5), false);
-  assert.match(m.newKey('mention'), /0\.6\.9/);
+  assert.match(m.newKey('dev-map'), /0\.10\.9/);
 });
 
 // ---- mention picker and bot home
@@ -288,14 +288,10 @@ test('sidebar heads have one "+" that opens the same New menu (Bot, Team, Channe
   assert.match(css, /\.kw-sl\[data-kind='working'\][^{]*\{[^}]*var\(--kw-working/);
 });
 
-test('composer: 44 px buttons on phones; "New" on @ clears when the picker opens and hides under it', () => {
+test('composer: 44 px buttons on phones; no "New" on @ since #1802 (it pointed at nothing clear)', () => {
   const c = src('ChatView.tsx');
   // one-ask-one-reply (#1818) D1: + the quiet "Stop all N" while 2 or more bots work.
   assert.equal((c.match(/w-11 h-11 sm:w-9 sm:h-9/g) || []).length, 5);
-  assert.match(c, /if \(isMentionOpen\) markNewSeen\('mention'\)/);
-  assert.match(c, /\$\{isMentionOpen \? 'hidden' : ''\}/);
-  // #266 Mira fix 3: hidden (not marked seen) while a reply streams; mounted behaviour is in newOnMentionStreaming.
-  // 0.6.13 A5: phone anchors it inside the @ button, desktop keeps its spot; both hide while streaming.
-  assert.match(c, /\{phone && !isStreaming && \(\s*<NewTag\s+id="mention"/);
-  assert.match(c, /\{!phone && !isStreaming && \(\s*<NewTag\s+id="mention"/);
+  assert.doesNotMatch(c, /<NewTag\b/, 'the composer draws no sticker');
+  assert.doesNotMatch(c, /data-new-tag-room|markNewSeen\('mention'\)/, 'and keeps no room or seen mark for one');
 });

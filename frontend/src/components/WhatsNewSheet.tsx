@@ -1,6 +1,6 @@
 // "What's new in kwant X.Y.Z" (spec: next-076/whats-new, design: Mira's whatsnew.html).
 // WhatsNewSheetView draws one version; WhatsNewHost decides when it opens. Settings opens it from the kwant card (VersionCard).
-import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, ChevronDown, ChevronLeft, ExternalLink, List, X } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { useEscapeLayer } from '../escape';
@@ -22,6 +22,7 @@ import {
   subscribeOpen,
 } from '../whatsNewSheet';
 import { changelogFor, latestWhatsNew, whatsNewFor } from '../whatsNewContent';
+import { setFirstVersion } from '../whatsNew';
 
 /** kwant's own pixel bot with a teal hat: the sheet's and the Settings row's mark. */
 export const WhatsNewMark: React.FC<{ size: number }> = ({ size }) => {
@@ -301,6 +302,13 @@ export const WhatsNewHost: React.FC<{ firstVersion: string | null; onOpen: (view
   const phone = useMedia(PHONE_QUERY);
   const [open, setOpen] = useState<Open | null>(null);
   const isOpen = !!open;
+
+  // "New" stickers skip what this install already had (#1802). Layout effect: settled before paint, so a fresh
+  // install never flashes one. Unmounted (left the space), stickers wait again until the next space says.
+  useLayoutEffect(() => {
+    setFirstVersion(firstVersion);
+    return () => setFirstVersion(null);
+  }, [firstVersion]);
 
   // After an update: once per version per device, never over another dialog.
   useEffect(() => {

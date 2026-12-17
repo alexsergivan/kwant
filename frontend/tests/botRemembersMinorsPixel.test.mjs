@@ -307,16 +307,12 @@ const chat = (strip) => ({
 });
 const stripEl = (asks) => h(m.NeedsYouStrip, { asks, onAction: () => {}, onDismiss: async () => {} });
 
-test('(c) desktop: "New" on "@" keeps 4 px clear of the Needs-you card above the field', () => {
+test('(c) since #1802 the composer has no "New" on "@" and makes no room for one, desktop or phone', () => {
   const v = mount(h(m.ChatView, chat(stripEl([blocked]))));
   try {
-    const tag = v.host.querySelector('[data-new-tag="mention"]');
-    assert.ok(tag, 'the tag shows');
-    const card = v.host.querySelector('[data-needs-you-strip]').getBoundingClientRect();
-    assert.equal(room(), 25, '792 (card bottom) + 4 - 771 (tag top)');
-    assert.ok(tag.getBoundingClientRect().top >= card.bottom + 4, 'the tag top is 4 px below the card');
-    const form = v.host.querySelector('form[data-composer-form]');
-    assert.equal(form.previousElementSibling?.hasAttribute('data-new-tag-room'), true, 'the room sits right above the field');
+    assert.equal(v.host.querySelector('[data-new-tag]'), null, 'no sticker in the chat');
+    assert.equal(v.host.querySelector('[data-new-tag-room]'), null, 'no room above the field');
+    assert.equal(room(), 0);
   } finally {
     v.unmount();
   }
@@ -330,30 +326,6 @@ test('(d) the composer asks for the answer: placeholder "Answer ShopHelper…"; 
     assert.match(v.host.querySelector('textarea[data-composer]').getAttribute('placeholder'), /^Message/);
   } finally {
     v.unmount();
-  }
-});
-
-test('(c) phone: "New" sits on the "@" column above the field (lift measured), and the card makes room too', () => {
-  const real = window.matchMedia;
-  window.matchMedia = globalThis.matchMedia = (q) => ({ matches: /max-width/.test(q), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
-  const realBtn = dom.window.HTMLButtonElement.prototype.getBoundingClientRect;
-  dom.window.HTMLButtonElement.prototype.getBoundingClientRect = function () {
-    return this.getAttribute('aria-label') === 'Mention a bot' ? rect(809, 44) : realBtn.call(this);
-  };
-  try {
-    const v = mount(h(m.ChatView, chat(stripEl([blocked]))));
-    try {
-      const tag = v.host.querySelector('[data-new-tag="mention"]');
-      assert.ok(tag?.closest('button[aria-label="Mention a bot"]'), 'phone: the tag stays on the "@" button');
-      assert.match(tag.className, /bottom-\[calc\(100%\+var\(--kw-at-lift,9px\)\+4px\)\]/, 'above the field by the measured lift + 4 px');
-      assert.equal(v.host.querySelector('form[data-composer-form]').style.getPropertyValue('--kw-at-lift'), '9px', '"@" 9 px below the field top');
-      assert.equal(room(), 25, 'the card moves up so the tag keeps 4 px from it');
-    } finally {
-      v.unmount();
-    }
-  } finally {
-    window.matchMedia = globalThis.matchMedia = real;
-    dom.window.HTMLButtonElement.prototype.getBoundingClientRect = realBtn;
   }
 });
 
@@ -388,48 +360,3 @@ const asPhone = (fn) => {
     window.matchMedia = globalThis.matchMedia = real;
   }
 };
-
-test('(c) Mira round 2: phone with the tools stacked under the text hides "New" and drops its room; back at rest, both return', () =>
-  asPhone(() => {
-    const v = mount(h(m.ChatView, chat(stripEl([blocked]))));
-    try {
-      const tag = () => v.host.querySelector('[data-new-tag="mention"]');
-      const form = () => v.host.querySelector('form[data-composer-form]');
-      assert.equal(form().dataset.stacked, 'false');
-      assert.equal(room(), 25, 'at rest: room for the tag');
-      assert.ok(!tag().classList.contains('hidden'));
-      const ta = v.host.querySelector('textarea[data-composer]');
-      m.flushSync(() => ta.focus());
-      assert.equal(form().dataset.stacked, 'true', 'focused: the tools drop under the text');
-      assert.ok(tag().classList.contains('hidden'), 'the tag hides');
-      assert.equal(room(), 0, 'and its room goes');
-      assert.equal(v.host.querySelector('[data-new-tag-room]'), null);
-      m.flushSync(() => ta.blur());
-      assert.equal(form().dataset.stacked, 'false');
-      assert.ok(!tag().classList.contains('hidden'), 'back at rest: the tag returns');
-      assert.equal(room(), 25, 'with its room');
-    } finally {
-      v.unmount();
-    }
-  }));
-
-test('(d) Mira round 2: on a phone a long bot name reads just "Answer" (aria-label keeps the name); short names and desktop keep "Answer <bot>"', () => {
-  const NAME = 'Booktun.ing Marketer'; // 20 characters, a real bot on the team
-  assert.equal(NAME.length, 20);
-  assert.equal(m.replyButtonLabel(NAME, true), 'Answer');
-  assert.equal(m.replyButtonLabel(NAME, false), `Answer ${NAME}`);
-  assert.equal(m.replyButtonLabel('ShopHelper', true), 'Answer ShopHelper');
-  assert.equal(m.replyButtonLabel('Twelve Chars', true), 'Answer Twelve Chars', '12 still fits');
-  const long = { ...blocked, kwant_name: NAME };
-  for (const phone of [true, false]) {
-    const v = mount(h(m.NeedsYouStrip, { asks: [long], onAction: () => {}, onDismiss: async () => {}, phone }));
-    try {
-      const go = v.host.querySelector('[data-strip-action="reply"]');
-      assert.equal(go.textContent.trim(), phone ? 'Answer' : `Answer ${NAME}`);
-      assert.equal(go.getAttribute('aria-label'), `Answer ${NAME}`);
-      assert.match(v.host.querySelector('h2').textContent, /Booktun\.ing Marketer needs you/);
-    } finally {
-      v.unmount();
-    }
-  }
-});

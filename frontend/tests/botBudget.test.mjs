@@ -366,9 +366,8 @@ test('wiring: bot settings, chat, sidebar, Inbox, Settings › Usage and live re
   assert.equal(m.PAUSED_ROW_LINE, 'Paused: budget reached');
   // F1: in a paused 1:1 the bar is the one place to act; the stop note is a record
   assert.match(chat, /canAct=\{!\(budgetBotId === budgetNote\.kwant_id && chatBudget\?\.state === 'paused'\)\}/);
-  // F2: the composer's "New" sticker hides while the bar shows, at both call sites
-  assert.equal(chat.match(/\$\{layerPhase \|\| budgetBanner \? 'hidden' : ''\}/g)?.length, 2);
-  assert.doesNotMatch(chat, /\$\{layerPhase \? 'hidden' : ''\}/);
+  // F2: the composer's "New" sticker that had to hide under the bar is gone since #1802: nothing left to cover it.
+  assert.doesNotMatch(chat, /<NewTag\b/);
   const app = src('App.tsx');
   assert.match(app, /<BudgetNeedsYou onRaise=\{raiseBudget\} onWaiting=\{setBudgetRows\} \/>/);
   assert.match(app, /isBudgetMessage\(m\)\) void budgetStore\.refresh\(\)/);

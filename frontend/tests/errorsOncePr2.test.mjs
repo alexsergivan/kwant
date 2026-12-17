@@ -146,10 +146,11 @@ test('the toast × is 32 px to hit at 1440 and 44 px on a phone, with the focus 
   for (const c of ['kw-focus', 'w-8', 'h-8', 'max-sm:w-11', 'max-sm:h-11']) assert.ok(btn.includes(c), c);
 });
 
-test('PX-01: the send line sits above the New tag room, never below it (the room is measured from the box above it)', () => {
+test('PX-01: the send line sits right above the field (the New tag room it once sat above is gone since #1802)', () => {
   const chat = src('components/ChatView.tsx');
-  const line = chat.indexOf('problem="chat-send"'), room = chat.indexOf('data-new-tag-room={newTagRoom}'), form = chat.indexOf('data-composer-form', room);
-  assert.ok(line > 0 && line < room && room < form);
+  const line = chat.indexOf('problem="chat-send"'), form = chat.indexOf('data-composer-form', line);
+  assert.ok(line > 0 && line < form);
+  assert.equal(chat.indexOf('data-new-tag-room'), -1);
 });
 
 test('PX-01: the text that comes back gets its full height (a phone wraps it to two lines)', () => {

@@ -119,7 +119,7 @@ test('27e: the Home template says what a 7B model handles, and Check the house r
 test('New tags: home-team and home-assistant are new in 0.9.21; older ids keep their version', () => {
   assert.equal(m.newKey('home-team'), 'kwant:new:0.9.21:home-team');
   assert.equal(m.newKey('home-assistant'), 'kwant:new:0.9.21:home-assistant');
-  assert.equal(m.newKey('mention'), 'kwant:new:0.6.9:mention');
+  assert.equal(m.newKey('frameworks'), 'kwant:new:0.10.3:frameworks');
 });
 
 test('Home Assistant is found in Add a tool by its own words', () => {
@@ -403,7 +403,7 @@ test('"other": the plain title, one next step, then the server text as a quiet d
   v.unmount();
 });
 
-test('D2: the welcome grid’s Home card has the home-team New tag; picking it clears the tag', async () => {
+test('D2: the welcome grid’s Home card draws no New tag (#1802: not a nav item); picking it still marks home-team used', async () => {
   localStorage.clear();
   const realFetch = g.fetch;
   g.fetch = g.window.fetch = async (url) =>
@@ -418,11 +418,10 @@ test('D2: the welcome grid’s Home card has the home-team New tag; picking it c
     );
     const home = v.host.querySelector('[data-template="home"]');
     assert.ok(home, 'Home card in the grid');
-    assert.ok(home.querySelector('[data-new-tag="home-team"]'), 'New on the Home card');
-    assert.equal(v.host.querySelectorAll('[data-new-tag]').length, 1, 'only on Home');
+    // #1802: a template card isn't a navigation item, so its sticker never draws; picking it still marks it used.
+    assert.equal(v.host.querySelectorAll('[data-new-tag]').length, 0, 'no New on any card');
     await click(home);
     assert.equal(m.isNewThing('home-team'), false, 'seen once picked');
-    assert.equal(v.host.querySelector('[data-template="home"] [data-new-tag]:not([data-leaving])'), null);
     v.unmount();
   } finally {
     g.fetch = g.window.fetch = realFetch;
