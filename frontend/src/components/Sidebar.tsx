@@ -89,6 +89,8 @@ export interface Kwant {
   prompt_mode?: 'standard' | 'lean';
   /** memory-off-per-bot: "off" keeps it from saving or reading its notes (they're kept); absent on older servers (on). */
   memory_mode?: 'on' | 'off';
+  /** prompt-blocks-scoped: "off" takes the bot's own browser away; absent on older servers (on). */
+  browser_mode?: 'on' | 'off';
 }
 
 export interface Channel {

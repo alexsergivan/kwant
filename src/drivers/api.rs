@@ -3540,6 +3540,7 @@ mod tests {
             kwant: crate::db::models::Kwant {
                 prompt_mode: Default::default(),
                 memory_mode: Default::default(),
+                browser_mode: Default::default(),
                 space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                 id: "k1".into(),
                 name: "Lin".into(),

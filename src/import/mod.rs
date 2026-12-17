@@ -118,6 +118,11 @@ pub struct BotSpec {
     /// with a plain reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mode: Option<String>,
+    /// `"off"` or `"on"` (prompt-blocks-scoped, #2055). Exported only for a bot with the browser
+    /// off, so an on bot's bundle is unchanged; missing imports as on, anything else stops the
+    /// import with a plain reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_mode: Option<String>,
     #[serde(default)]
     pub avatar_hint: Option<String>,
     #[serde(default)]
@@ -650,6 +655,11 @@ pub fn normalize(mut bundle: Bundle, existing: &[String]) -> Checked {
         }
         if let Some(mode) = bot.memory_mode.as_deref() {
             if let Err(why) = crate::db::models::MemoryMode::parse(mode) {
+                problems.push(Notice::new(who, format!("{}'s {why}; it says \"{}\".", bot.name, cut(mode, 40))));
+            }
+        }
+        if let Some(mode) = bot.browser_mode.as_deref() {
+            if let Err(why) = crate::db::models::BrowserMode::parse(mode) {
                 problems.push(Notice::new(who, format!("{}'s {why}; it says \"{}\".", bot.name, cut(mode, 40))));
             }
         }
