@@ -139,9 +139,17 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         let mut here = dir.clone();
         while i < a.len() && a[i].starts_with('-') {
             if a[i] == "-C" {
-                match a.get(i + 1).filter(|_| root.is_some()).and_then(|d| moved(root, &here, d)) {
-                    Some(next) => here = next,
-                    None => refused = Some(format!("kwant checks a push before it goes, and can't follow `{}` out of the bot's own folder: run `git push` from inside the repo folder.", a[i])),
+                let d = a.get(i + 1).copied().filter(|_| root.is_some());
+                // git's `-C` is a real chdir: after a symlink, `..` is the real parent, which the
+                // text can't see (`git -C l/..`, `cd l && git -C ..` with `l` a symlink out), so a
+                // `-C` with `..` is refused (Rigel's QA of #2292, D1)
+                if d.is_some_and(has_parent) {
+                    refused = Some(C_PARENT.into());
+                } else {
+                    match d.and_then(|d| moved(root, &here, d)) {
+                        Some(next) => here = next,
+                        None => refused = Some(format!("kwant checks a push before it goes, and can't follow `{}` out of the bot's own folder: run `git push` from inside the repo folder.", a[i])),
+                    }
                 }
             } else if matches!(a[i], "--git-dir" | "--work-tree") || a[i].starts_with("--git-dir=") || a[i].starts_with("--work-tree=") {
                 refused = Some(format!("kwant checks a push before it goes, and can't follow `{}`: run `git push` from inside the repo folder.", a[i]));
@@ -203,10 +211,24 @@ fn moved(root: Option<&Path>, dir: &Path, d: &str) -> Option<PathBuf> {
     if !Path::new(d).is_absolute() {
         return inside(dir, d);
     }
+    // An absolute path with `..` is refused: `cd` drops the part before `..` by its text, but
+    // `canonicalize` follows a symlink there first, so the two can land in different folders
+    // (`cd /x/link-into-the-folder/..` is `/x`)
+    if has_parent(d) {
+        return None;
+    }
     let root = root?;
     let real = Path::new(d).canonicalize().ok()?;
     real.strip_prefix(root).ok().map(Path::to_path_buf)
 }
+
+/// Whether path `d` has a `..` in it.
+fn has_parent(d: &str) -> bool {
+    Path::new(d).components().any(|c| c == Component::ParentDir)
+}
+
+/// A `git -C` with `..` in it ([`pushes_in`]).
+const C_PARENT: &str = "kwant checks a push before it goes, and can't follow `-C` with `..` in it: `cd` into the repo inside the bot's own folder, then push.";
 
 /// Whether `dir` (relative to the bot's folder) is still inside it once symlinks are followed.
 /// True without a folder (the text rules alone), and for a path that doesn't exist (git can't run
@@ -580,12 +602,39 @@ pub fn couldnt_run(row: &PrepushRow) -> bool {
         && row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| c["check_couldnt_run"] == json!(true) || only_failed_checks(&c))
 }
 
+/// The start of a [`failed_card`]'s one blocker.
+const COULDNT_CHECK: &str = "kwant couldn't check this push";
+
+/// prepush-no-history step 3: whether `card` is one kwant couldn't check at all ([`failed_card`]:
+/// the folder's git or the diff unreadable, the checks past their time limit). Nothing runs it
+/// again on its own once [`check`]'s one retry is spent, so it never says "kwant runs it again by
+/// itself": it waits for the person from the start, and the card and the bot's text say why.
+/// Cards saved before the `couldnt_check` mark are known by their one "kwant couldn't check"
+/// blocker (the stuck cards on kwant.jumpin.games, Dec 17).
+pub fn couldnt_check(card: &Value) -> bool {
+    card["couldnt_check"] == json!(true)
+        || (card["review_failed"] != json!(true)
+            && card["error"].is_string()
+            && card["blockers"].as_array().is_some_and(|l| l.len() == 1 && l[0]["source"] == "kwant" && l[0]["title"].as_str().is_some_and(|t| t.starts_with(COULDNT_CHECK))))
+}
+
+/// [`couldnt_check`] for a stored card: `failed`, with such a card.
+pub fn couldnt_check_row(row: &PrepushRow) -> bool {
+    row.status == PREPUSH_FAILED && row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| couldnt_check(&c))
+}
+
+/// How long a card kwant couldn't check (not a timeout) stays as it is before the bot's next push
+/// of the same commit checks it again ([`gate_card`]): what held it may be gone (a kwant update,
+/// a fetch that works now), and the person never has to press anything for that. At most one
+/// check per this long per commit, however often the bot pushes.
+pub const RECHECK_MS: i64 = 10 * 60 * 1000;
+
 /// Whether card `row` waits for the person: blocked or failed, and either out of the bot's tries,
 /// held on a check kwant couldn't run, or stuck on the same findings two tries in a row. The
 /// card's `needs_you` and the Inbox badge both use it, and the Inbox lists the card as one "Needs
 /// you" row from that flag (the card stays the one place its problem is said).
 pub fn needs_you(row: &PrepushRow) -> bool {
-    (row.status == BLOCKED || row.status == PREPUSH_FAILED) && (row.tries >= NEEDS_YOU_TRIES || couldnt_run(row) || repeated_findings(row))
+    (row.status == BLOCKED || row.status == PREPUSH_FAILED) && (row.tries >= NEEDS_YOU_TRIES || couldnt_run(row) || repeated_findings(row) || couldnt_check_row(row))
 }
 
 /// Whether this try's open findings are the same as the try before it's (Dec 14: kwant stops
@@ -661,9 +710,50 @@ const COULDNT_RUN_TEXT: &str = "Nothing in your branch is wrong, so don't commit
      kwant has told the person, and the push goes when they choose. \
      Don't ask the person to fix kwant, its engines or its checks; one short line to them at most, or nothing.";
 
+/// What the bot is told when kwant couldn't check its push at all ([`couldnt_check`]): what held
+/// it, that it isn't a problem in the branch (kwant couldn't check the branch, so it never says the
+/// branch is fine: Mira's copy.md M3), and never to ask the person for a token or git settings
+/// (StudioLead asked Oleks for a GitHub token, Dec 17: kwant fetches with the GitHub connection itself).
+const COULDNT_CHECK_TEXT: &str = "This isn't a problem in your branch, so don't commit or change anything for it, and don't ask the person for a token, \
+     a login or git settings: kwant fetches with the connections it already has. kwant has told the person, and the push goes when they choose.";
+
+/// [`COULDNT_CHECK_TEXT`]'s last line: when the same push is checked again ([`gate_card`]). It says
+/// exactly what the bot may do, so it never reads as "retry every 10 minutes" (copy.md M4).
+const RECHECK_TEXT: &str = "Don't keep retrying: run the same git push again only when the person asks, and no sooner than 10 minutes after this answer; \
+     then kwant checks it again. One short line to the person at most, or nothing.";
+
+/// [`COULDNT_CHECK_TEXT`]'s last line for checks that ran past their time limit, which kwant never
+/// runs again on that commit (copy.md M4).
+const TIMED_OUT_TEXT: &str = "Running the same push again won't check it again, so don't retry it. One short line to the person at most, or nothing.";
+
+/// Why kwant couldn't check a push, as plain text for [`deny_text_for`] (copy.md: "…(card <id>):
+/// <why>. Nothing was pushed."): one line, with control characters and runs of spaces as one
+/// space, backticks dropped so it can't open a code span, and cut at `max` characters.
+/// [`scan::as_data_up_to`] would print every space and ’ as `\u{..}`, which the person reads.
+fn plain_reason(why: &str, max: usize) -> String {
+    let words: Vec<String> = why
+        .split_whitespace()
+        .map(|w| w.chars().filter(|c| *c != '`' && !c.is_control()).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let line = words.join(" ");
+    let mut out: String = line.chars().take(max).collect();
+    if line.chars().count() > max {
+        out.push('…');
+    }
+    let out = out.trim_end_matches('.').trim_end().to_string();
+    if out.is_empty() { "kwant couldn't read the push".into() } else { out }
+}
+
 fn deny_text_for(row: &PrepushRow) -> String {
     let id = &row.id;
     let branch = &row.branch;
+    if couldnt_check_row(row) {
+        let card: Value = row.card.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
+        let why = plain_reason(card["error"].as_str().unwrap_or("kwant couldn't read the push"), 300);
+        let next = if card["timed_out"] == json!(true) { TIMED_OUT_TEXT } else { RECHECK_TEXT };
+        return format!("kwant couldn't check this push of {branch} (card {id}): {why}. Nothing was pushed. {COULDNT_CHECK_TEXT} {next}");
+    }
     if couldnt_run(row) {
         return format!("kwant couldn't run one of its own checks on this push of {branch} (its fresh-eyes review). Nothing was pushed. {COULDNT_RUN_TEXT}");
     }
@@ -1111,6 +1201,10 @@ async fn gate_card(
     if let Some(r) = &row {
         if r.status == CHECKING && state.db.drop_stuck_prepush_card(&r.id, STUCK_MS).await.unwrap_or(false) {
             row = None;
+        } else if couldnt_check_row(r) && !timed_out(r) && state.db.drop_failed_prepush_card(&r.id, RECHECK_MS).await.unwrap_or(false) {
+            // prepush-no-history: kwant couldn't check this commit 10+ minutes ago; the bot's push
+            // of it again checks it again (a new card), rather than repeating that card for ever
+            row = None;
         } else if r.status == RETRIED && state.db.drop_retried_prepush_card(&r.id).await.unwrap_or(false) {
             // The person asked for the checks again: a new card, back at try 1
             row = None;
@@ -1316,7 +1410,7 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
         card["auto_retried"] = json!(true);
     }
     // review-runs-elsewhere A3: a check kwant couldn't run uses none of the bot's tries
-    if card["check_couldnt_run"] == json!(true) {
+    if card["check_couldnt_run"] == json!(true) || (status == PREPUSH_FAILED && couldnt_check(&card)) {
         if let Err(e) = state.db.prepush_uncount_try(&row.id).await {
             tracing::warn!(card = %row.id, "dev: could not give a pre-push try back: {e}");
         }
@@ -1433,25 +1527,159 @@ fn couldnt_run_review(card: &Value) -> bool {
 }
 
 fn failed_card(row: &PrepushRow, why: &str) -> Value {
-    json!({"kind": "prepush", "branch": row.branch, "head_sha": row.head_sha, "error": why,
-           "blockers": [{"source": "kwant", "severity": "high", "title": format!("kwant couldn't check this push: {why}"), "file": null, "line": null}]})
+    json!({"kind": "prepush", "branch": row.branch, "head_sha": row.head_sha, "error": why, "couldnt_check": true,
+           "blockers": [{"source": "kwant", "severity": "high", "title": format!("{COULDNT_CHECK}: {why}"), "file": null, "line": null}]})
+}
+
+/// Whether stored card `row` stopped at the checks' time limit (never checked again on its own).
+fn timed_out(row: &PrepushRow) -> bool {
+    row.card.as_deref().and_then(|c| serde_json::from_str::<Value>(c).ok()).is_some_and(|c| c["timed_out"] == json!(true))
+}
+
+/// What a push is compared with (prepush-no-history, Dec 17).
+#[derive(Debug, Clone, PartialEq)]
+enum Against {
+    /// The commit the push and its base grew from: the files the push changes.
+    Shared(String),
+    /// No history shared with the base (an orphan branch, or parents neither the folder nor the
+    /// remote has): the push's tree against the base's tip, so every file that differs is checked.
+    Tip(String),
+    /// No base at all to compare with: every file in the push.
+    All,
+}
+
+impl Against {
+    /// The `base_sha` on the card.
+    fn sha(&self) -> Option<&str> {
+        match self {
+            Against::Shared(s) | Against::Tip(s) => Some(s),
+            Against::All => None,
+        }
+    }
+
+    /// `how` on the card's `compared_with`.
+    fn how(&self) -> &'static str {
+        match self {
+            Against::Shared(_) => "merge_base",
+            Against::Tip(_) => "base_tip",
+            Against::All => "all_files",
+        }
+    }
+}
+
+/// git's empty tree (sha-1), which every git knows without storing it: [`Against::All`]'s base.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// The mirror [`build`] made for one card, deleted however the check ends: done, an error, or
+/// [`attempt`]'s time limit dropping the check mid-way.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// The tip of `base` in a team folder's repo: `origin/<base>`, else the local branch.
+async fn local_tip(repo: &Repo, base: &str) -> Option<String> {
+    for r in [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")] {
+        if let Ok(s) = repo.resolve(&r).await {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// The header kwant fetches `url` with: the bot's GitHub connection for github.com (unless the
+/// server's own git already has a login there), else the host's forge connection in Loose ends,
+/// else none (a public repo).
+async fn fetch_auth(state: &AppState, kwant_id: &str, url: &str) -> Option<super::git::Auth> {
+    let host = super::repo::parse_remote(url).map(|(h, _)| h)?;
+    if host.eq_ignore_ascii_case("github.com") && !super::git::server_has_login(url).await {
+        if let Some(token) = super::connected_push::github_token(&state.db, kwant_id).await {
+            if let Some(a) = super::git::Auth::header(url, super::connected_push::basic(&token)) {
+                return Some(a);
+            }
+        }
+    }
+    let resolver: std::sync::Arc<dyn super::git::Resolver> = std::sync::Arc::new(super::git::SystemResolver);
+    super::forge::client_for_host(state, &host, resolver).await.and_then(|c| c.git_auth(url))
+}
+
+/// prepush-no-history: the folder's repo can't relate the push to `base` (shallow, `base` never
+/// fetched, commits it never got). kwant fetches `base` from the folder's `origin`, with the
+/// credentials it already has ([`fetch_auth`]), into a throwaway mirror (`key`) that borrows the
+/// folder's objects, and returns it with the base's tip. Why not, in words for the card.
+async fn fetched_base(state: &AppState, row: &PrepushRow, dir: &Path, local: &Repo, base: &str, key: &str) -> Result<(Repo, String), String> {
+    let raw = local.fetch_url_of("origin").await.map_err(|_| "the repo has no origin to fetch it from".to_string())?;
+    let url = super::git::remote_url(&raw).ok_or_else(|| "kwant doesn't fetch from this repo's origin address".to_string())?;
+    let auth = fetch_auth(state, &row.kwant_id, &url).await;
+    let mirror = Repo::mirror(&state.config.data_dir, &row.space_id, key).await.map_err(|e| format!("kwant couldn't make a copy to fetch it into ({e})"))?;
+    let shown = scan::as_data_up_to(base, 80);
+    let tip = mirror.fetch_base(&url, base, Some(&row.branch), auth.as_ref()).await.map_err(|e| match e {
+        GitError::NotFound => format!("the repo's origin has no {shown}"),
+        e => format!("{shown} couldn't be fetched from the repo's origin ({e})"),
+    })?;
+    mirror.borrow_objects(dir, &state.config.data_dir).await.map_err(|e| format!("kwant couldn't read this push next to the fetched {shown} ({e})"))?;
+    Ok((mirror, tip))
+}
+
+/// What the push is compared with, and the repo to read it in: the folder's own when it relates
+/// the push to `base` (every ordinary push: nothing is fetched), else [`fetched_base`]'s mirror.
+/// Without a shared history the push is checked against the base's tip, and with no base at all
+/// every file in it is: the checks always run (Ada, Dec 17: never skip them). The note says on the
+/// card what was compared, when it wasn't the folder's own merge base.
+async fn compare_base(state: &AppState, row: &PrepushRow, dir: &Path, local: Repo, base: &str, key: &str) -> (Repo, Against, Option<String>) {
+    let tip = local_tip(&local, base).await;
+    if let Some(t) = &tip {
+        if let Ok(mb) = local.merge_base(t, &row.head_sha).await {
+            return (local, Against::Shared(mb), None);
+        }
+    }
+    let shown = scan::as_data_up_to(base, 80);
+    match fetched_base(state, row, dir, &local, base, key).await {
+        Ok((mirror, remote)) => match mirror.merge_base(&remote, &row.head_sha).await {
+            Ok(mb) => {
+                let note = format!("Compared with {shown} as the repo's origin has it: this folder's copy didn't have the history this push grew from.");
+                (mirror, Against::Shared(mb), Some(note))
+            }
+            Err(_) => {
+                let note = format!("This push shares no history with {shown}, so every file that differs from {shown} was checked.");
+                (mirror, Against::Tip(remote), Some(note))
+            }
+        },
+        Err(why) => match tip {
+            Some(t) => {
+                let note = format!("This push shares no history with {shown} in this folder, and {why}, so every file that differs from {shown} here was checked.");
+                (local, Against::Tip(t), Some(note))
+            }
+            None => (local, Against::All, Some(format!("{shown} isn't in this folder, and {why}, so every file in the push was checked."))),
+        },
+    }
 }
 
 async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Result<Value, String> {
-    let repo = Repo::local(dir, &state.config.data_dir).await.map_err(|e| format!("the repo's git couldn't be read ({e})"))?;
-    let mut tip = None;
-    for r in [format!("refs/remotes/origin/{base}"), format!("refs/heads/{base}")] {
-        if let Ok(s) = repo.resolve(&r).await {
-            tip = Some(s);
-            break;
-        }
+    let key = format!("prepush-base-{}", row.id);
+    let _scratch = Scratch(super::git::mirror_dir(&state.config.data_dir, &row.space_id, &key));
+    let local = Repo::local(dir, &state.config.data_dir).await.map_err(|e| format!("the repo's git couldn't be read ({e})"))?;
+    let (repo, against, base_note) = compare_base(state, row, dir, local, base, &key).await;
+    if let Some(n) = &base_note {
+        tracing::info!(card = %row.id, how = against.how(), "dev: pre-push compared another way: {n}");
     }
-    let tip = tip.ok_or_else(|| format!("{} isn't in this repo, so there is nothing to compare the push with", scan::as_data_up_to(base, 80)))?;
-    let merge_base = repo.merge_base(&tip, &row.head_sha).await.map_err(|e| format!("the push shares no history with {base} ({e})"))?;
-    let mut files = if merge_base == row.head_sha { Vec::new() } else { repo.diff(Some(&merge_base), &row.head_sha).await.map_err(|e| format!("the diff couldn't be read ({e})"))? };
+    let base_sha = against.sha().map(str::to_string);
+    let compared_with = json!({"how": against.how(), "note": base_note});
+    let mut files = match &against {
+        Against::Shared(mb) if *mb == row.head_sha => Ok(Vec::new()),
+        Against::Shared(b) | Against::Tip(b) => repo.diff(Some(b), &row.head_sha).await,
+        // Every file in the push, whatever parents it has: against git's empty tree
+        Against::All => repo.diff(Some(EMPTY_TREE), &row.head_sha).await,
+    }
+    .map_err(|e| format!("the diff couldn't be read ({e})"))?;
     if files.is_empty() {
         // Nothing new to send (Mira's P0): no checks to run and no reviewer turn to spend
-        return Ok(json!({"kind": "prepush", "branch": row.branch, "head_sha": row.head_sha, "base_sha": merge_base,
+        return Ok(json!({"kind": "prepush", "branch": row.branch, "head_sha": row.head_sha, "base_sha": base_sha, "compared_with": compared_with,
                          "no_change": true, "diffstat": {"files": 0, "add": 0, "del": 0}, "blockers": []}));
     }
     let diffstat = json!({"files": files.len(), "add": files.iter().map(|f| f.additions).sum::<u64>(),
@@ -1484,7 +1712,10 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     security.findings.extend(design.1.iter().cloned());
     // The structure check: both trees are written now, while the repo is open; Archify runs on
     // them beside the reviewer turn (optional, never blocks)
-    let structure = super::structure::prepare(&repo, &merge_base, &row.head_sha, &files).await;
+    let structure = match against.sha() {
+        Some(b) => super::structure::prepare(&repo, b, &row.head_sha, &files).await,
+        None => Err(Tile::not_run("there is no base to compare the structure with")),
+    };
     drop(repo);
     let answered = answered_findings(state, row, head.as_ref().map(|c| c.message.as_str()).unwrap_or("")).await;
     let tools = scan::Config::new(&state.config.data_dir).tools_dir;
@@ -1496,7 +1727,8 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     };
     let (mut card, structure) = tokio::join!(judge(state, row, base, title, files, security, &answered), structure);
     apply_answers(&mut card, &answered);
-    card["base_sha"] = json!(merge_base);
+    card["base_sha"] = json!(base_sha);
+    card["compared_with"] = compared_with;
     card["diffstat"] = diffstat;
     card["security"]["semgrep"] = serde_json::to_value(&semgrep.0).unwrap_or(Value::Null);
     card["security"]["design"] = serde_json::to_value(&design.0).unwrap_or(Value::Null);
@@ -1968,6 +2200,8 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
         "override_used": row.status == PUSHED,
         // The checks ran a second time on their own after the first try errored
         "auto_retried": card.as_ref().is_some_and(|c| c["auto_retried"] == json!(true)),
+        // prepush-no-history: kwant couldn't check this push at all, and won't on its own
+        "couldnt_check": couldnt_check_row(row),
         "last_override": row.overridden_by.as_ref().filter(|_| row.status != OVERRIDDEN && row.status != PUSHED).map(|by| json!({"by": by, "reason": row.override_reason, "at": row.overridden_at})),
         "card": card,
         // 0.9.7: the person's Retry or Override grant on this card, and the card that replaced a
@@ -2512,6 +2746,48 @@ mod tests {
         let found = json!({"blockers": [{"source": "tamper", "severity": "high", "title": "A test was switched off"}]});
         assert!(!errored(BLOCKED, &found), "a finding is a verdict");
         assert!(!errored(CLEAR, &json!({"blockers": []})));
+    }
+
+    /// prepush-no-history (StudioLead, kwant.jumpin.games, Dec 17): a push kwant couldn't check at
+    /// all waits for the person at once, and nothing it says promises a re-run that never comes or
+    /// asks the person for a token. The card is the one stored there, before the `couldnt_check` mark.
+    #[test]
+    fn a_push_kwant_couldnt_check_says_so_and_never_asks_for_a_token() {
+        let live = json!({"auto_retried": true, "branch": "feat/song-board-land", "head_sha": "87be51d230fd1548fd704c3d9704a8f5d4b26531", "kind": "prepush",
+            "error": "the push shares no history with main (Couldn’t read this repo.)",
+            "blockers": [{"file": null, "line": null, "severity": "high", "source": "kwant", "title": "kwant couldn't check this push: the push shares no history with main (Couldn’t read this repo.)"}]});
+        let mut row = PrepushRow {
+            id: "pp_live".into(), space_id: "s".into(), kwant_id: "k".into(), folder: "/f".into(), branch: "feat/song-board-land".into(),
+            head_sha: "87be51d230fd1548fd704c3d9704a8f5d4b26531".into(), status: PREPUSH_FAILED.into(), card: Some(live.to_string()),
+            overridden_by: None, overridden_at: None, override_reason: None, tries: 1, created_at: 0, updated_at: 0, superseded_by: None, superseded_status: None,
+        };
+        assert!(couldnt_check(&live), "the stored card is known without the mark");
+        assert!(couldnt_check(&failed_card(&row, "the repo's git couldn't be read")), "a new card carries the mark");
+        assert!(needs_you(&row), "it waits for the person from the first try: nothing runs it again on its own");
+        let v = card_json(&row, None);
+        assert_eq!((v["couldnt_check"].clone(), v["needs_you"].clone(), v["fixing"].clone()), (json!(true), json!(true), json!(false)), "{v}");
+        let text = deny_text_for(&row);
+        assert!(text.contains("shares no history with main") && text.contains("Nothing was pushed"), "{text}");
+        // The reason reads as plain text: no `\u{20}` for spaces, the ’ kept as it is
+        assert!(text.contains("(card pp_live): the push shares no history with main (Couldn’t read this repo.). Nothing was pushed.") && !text.contains("\\u{"), "{text}");
+        assert_eq!(plain_reason("a\n`b`\t\u{7}  c", 300), "a b c");
+        assert_eq!(plain_reason("abcdef", 3), "abc…");
+        assert!(text.contains("don't ask the person for a token"), "{text}");
+        assert!(text.contains("no sooner than 10 minutes") && text.contains("only when the person asks"), "{text}");
+        assert!(!text.contains("runs it again by itself"), "{text}");
+        // M3: kwant couldn't check the branch, so it never says the branch is fine
+        assert!(!text.contains("Nothing in your branch is wrong") && text.contains("This isn't a problem in your branch"), "{text}");
+        // A timeout isn't checked again, so its text doesn't say it is
+        let mut slow = failed_card(&row, "the checks took longer than 12 minutes");
+        slow["timed_out"] = json!(true);
+        row.card = Some(slow.to_string());
+        let text = deny_text_for(&row);
+        assert!(text.contains("won't check it again") && text.contains("don't retry it") && !text.contains("10 minutes"), "{text}");
+        // A review that couldn't run, and a real finding, are not this
+        assert!(!couldnt_check(&json!({"review_failed": true, "error": "x", "blockers": [{"source": "kwant", "title": "kwant couldn't check this push: x"}]})));
+        assert!(!couldnt_check(&json!({"blockers": [{"source": "tamper", "severity": "high", "title": "A test was switched off"}]})));
+        row.status = BLOCKED.into();
+        assert!(!couldnt_check_row(&row), "only a failed card");
     }
 
     // review-runs-elsewhere A3/A4 (Oleks, Dec 7: "this situation is very confusing!"): a review
@@ -3264,15 +3540,18 @@ mod tests {
 mod friction_tests {
     use super::*;
 
-    /// `<tmp>/song-studio` (the bot's folder) with `web` inside, `<tmp>/other` beside it, and
-    /// `song-studio/out`, a symlink to `other`.
+    /// `<tmp>/song-studio` (the bot's folder) with `web` inside, `<tmp>/other/sub` beside it,
+    /// `song-studio/out`, a symlink to `other`, `song-studio/l`, a symlink to `other/sub`, and
+    /// `other/into`, a symlink to `song-studio/web`.
     fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let folder = base.join("song-studio");
         std::fs::create_dir_all(folder.join("web")).unwrap();
-        std::fs::create_dir_all(base.join("other")).unwrap();
+        std::fs::create_dir_all(base.join("other/sub")).unwrap();
         std::os::unix::fs::symlink(base.join("other"), folder.join("out")).unwrap();
+        std::os::unix::fs::symlink(base.join("other/sub"), folder.join("l")).unwrap();
+        std::os::unix::fs::symlink(folder.join("web"), base.join("other/into")).unwrap();
         (tmp, folder, base)
     }
 
@@ -3292,6 +3571,8 @@ mod friction_tests {
         assert_eq!(pushes_in(&format!("git -C {f}/web push origin feat/x"), Some(&folder)), push_in("web"));
         assert_eq!(pushes_in("git -C web push origin feat/x", Some(&folder)), push_in("web"));
         assert_eq!(pushes_in(&format!("cd {f}/web/ && cd .. && cd web && git push origin feat/x"), Some(&folder)), push_in("web"));
+        // `cd` (unlike `git -C`) takes `..` by its text, so `cd l/..` is back in the folder
+        assert_eq!(pushes_in("cd l/.. && git push origin feat/x", Some(&folder)), push_in(""));
     }
 
     #[test]
@@ -3313,6 +3594,26 @@ mod friction_tests {
         }
         // A symlink out of the folder, reached with -C
         assert_eq!(pushes_in("git -C out push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
+        // git's -C is a real chdir, so `..` after the symlink `l` is `other`, not the bot's
+        // folder (Rigel's QA of #2292, D1). Any -C with `..` is refused, even one that stays inside
+        for cmd in [
+            "git -C l/.. push origin feat/x",
+            "git -C l -C .. push origin feat/x",
+            "cd l && git -C .. push origin feat/x",
+            "git -C web/.. push origin feat/x",
+        ] {
+            assert_eq!(pushes_in(cmd, Some(&folder)), Parsed::Refused(C_PARENT.into()), "{cmd}");
+        }
+        assert_eq!(pushes_in(&format!("git -C {b}/other/into/.. push origin feat/x"), Some(&folder)), Parsed::Refused(C_PARENT.into()));
+        // An absolute cd with `..`: `cd` drops `into` by its text and lands in `other`, though
+        // the symlink `into` leads back into the folder
+        assert_eq!(pushes_in(&format!("cd {b}/other/into/.. && git push origin feat/x"), Some(&folder)), Parsed::Refused(OUTSIDE.into()));
+        // None of them is pinned either
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let up = format!("cd {b}/other/into/.. && git push origin feat/x");
+        for cmd in ["git -C l/.. push origin feat/x", "cd l && git -C .. push origin feat/x", up.as_str()] {
+            assert_eq!(pin_parts(cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
+        }
         // Without the folder, an absolute path is refused as before
         let f = folder.display();
         assert_eq!(pushes(&format!("cd {f}/web && git push origin feat/x")), Parsed::Refused(OUTSIDE.into()));

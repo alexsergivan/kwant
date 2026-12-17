@@ -7,6 +7,7 @@ import { compactTokens, formatCost } from './modelUsage';
 import { formatClock } from './activity';
 import type { BannerView } from './appUpdate';
 import { FAMILY_OF, parsePick, type EngineId, type RunsOn } from './engines';
+import { STATUS_WORD, type StatusKind, type StatusLineValue } from './statusLine';
 
 /** One `turn_usage` payload: the newest numbers of a running turn, per attempt. */
 export interface LiveUsage {
@@ -298,6 +299,9 @@ export interface BarInput {
   usage: LiveUsage | null;
   /** ms since the running turn started; null when resting. */
   elapsedMs: number | null;
+  /** statusbar-reads-row: the chat header's status from the bot's attention row (App's headAttention), said by the
+   *  resting action cell in its own word and kind. Never derived here: row, header and bar read one value. */
+  status?: StatusLineValue;
 }
 
 export type CellKey = 'bot' | 'model' | 'action' | 'tools' | 'speed' | 'tokens' | 'context' | 'cost' | 'elapsed';
@@ -318,6 +322,8 @@ export interface Cell {
   limit?: TurnLimit;
   /** The cost cell: the cost's own text, without the limit ("≈ $0.42"); null when only the limit shows. */
   cost?: string | null;
+  /** The action cell: its status kind, for the icon and tone (working or waiting while running; at rest the header's). */
+  kind?: StatusKind;
 }
 
 const cap = (t: string) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
@@ -357,8 +363,12 @@ export function barCells(i: BarInput): Cell[] {
   const val = (t: string): CellPart => ({ text: t, value: true });
   const out: Cell[] = [cell('bot', [word(i.bot)], i.bot)];
   if (i.model) out.push(cell('model', [word(i.model)], `on ${i.model}`));
-  const action = i.running ? cap(i.action ?? 'working on it') : 'Standing by';
-  out.push(cell('action', [word(action)], action));
+  // statusbar-reads-row: a running turn says its live action; at rest the cell says the header's status (Waiting for
+  // you, Done, Stuck, To review…), or Standing by when nothing waits.
+  const rest = i.status ?? { kind: 'standing' as const };
+  const action = i.running ? cap(i.action ?? 'working on it') : rest.word ?? STATUS_WORD[rest.kind];
+  const kind: StatusKind = i.running ? (/^waiting for/.test(i.action ?? '') ? 'waiting' : 'working') : rest.kind;
+  out.push({ ...cell('action', [word(action)], action), kind });
   const u = i.usage;
   if (u) {
     if (u.tool_calls > 0) out.push(cell('tools', [val(String(u.tool_calls)), word(u.tool_calls === 1 ? ' call' : ' calls')], plural(u.tool_calls, 'tool call')));
