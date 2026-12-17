@@ -1,5 +1,6 @@
-// home-bot-keeps-sprite: a chat opened from a link before the bot list loads (no kwants yet) still draws the home
-// bot's own creature on its replies, because the home bot's knownBots entry carries its avatar_sprite.
+// home-bot-keeps-sprite (#2343): ChatView on its own draws the home bot's own creature on its replies, even when its
+// kwants list is empty. The app today always hands ChatView a home bot that is also in that list, so this guards
+// ChatView as a component; it does not reproduce a bug people can see.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
@@ -28,7 +29,7 @@ const row = (html, id) => {
 const bodyOf = (sprite, bot) => ui.creatureFor(sprite, bot.name, bot.id).body.toLowerCase();
 const avatarBodies = (r) => [...r.matchAll(/--kw-bd-body:(#[0-9a-f]{6})/gi)].map((m) => m[1].toLowerCase());
 
-// The bot list has not loaded: kwants and teams are empty, only the chat's home knows the bot.
+// kwants and teams are empty: only the chat's home knows the bot.
 const html = ui.chat({
   title: LEAD.name, messages: [reply('byId', LEAD.id, 'On it.'), reply('byName', LEAD.name, 'Done.')],
   streamingText: '', streamingThinking: '', isStreaming: false, pendingApprovals: [],
@@ -40,7 +41,7 @@ test('the sprite changes the look, so the check below can tell a missing sprite 
   assert.notEqual(bodyOf(LEAD.avatar_sprite, LEAD), bodyOf(undefined, LEAD));
 });
 
-test("before the bot list loads, the home bot's replies wear its own creature (by id and by name)", () => {
+test("with an empty kwants list, ChatView draws the home bot's replies with its own sprite (by id and by name)", () => {
   for (const id of ['byId', 'byName']) {
     const bodies = avatarBodies(row(html, id));
     assert.ok(bodies.length >= 1, `${id}: has an avatar`);
