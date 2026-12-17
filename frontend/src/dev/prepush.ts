@@ -128,6 +128,11 @@ export interface PrepushCard {
   reviewer: { name: string; engine: string | null; model: string | null } | null;
   /** No reviewer here could run the fresh-eyes review (the server's `review_failed`). */
   review_failed: boolean;
+  /**
+   * prepush-no-history: kwant couldn't check this push at all (its git or diff unreadable), and nothing runs it again
+   * on its own. The server's `couldnt_check`; false on an older server.
+   */
+  couldnt_check: boolean;
   /** Every reviewer kwant tried, when the server sends them (review-runs-elsewhere A2). */
   review_tried: ReviewTry[];
   /** Short plain reason the review couldn't run (A3), when the server sends one. */
@@ -270,6 +275,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     findings: inner ? arr(inner.findings).map(pfinding).filter((f): f is PrepushFinding => !!f) : [],
     reviewer: rv && str(rv.name, 80) ? { name: str(rv.name, 80)!, engine: str(rv.engine, 40), model: str(rv.model, 80) } : null,
     review_failed: inner?.review_failed === true,
+    couldnt_check: raw.couldnt_check === true,
     review_tried: inner ? arr(inner.review_tried).map(reviewTry).filter((t): t is ReviewTry => !!t) : [],
     review_reason: inner ? noRerunAsk(str(inner.review_reason, 160)) : null,
     review_ran_on: inner ? reviewRanOn(inner.review_ran_on) : null,
@@ -615,6 +621,10 @@ export function footer(c: PrepushCard, bot: string): string {
     case 'P7':
       // B1: say what holds it, and that it isn't the bot's to fix (Oleks, Dec 7).
       // prepush-bots-fix: kwant runs it again by itself (PR B step 4); the person has nothing to press.
+      // prepush-no-history (Oleks, Dec 17: "seems like nothing happens"): a push kwant couldn't check at all is never
+      // re-run on its own, so it never promises that. The server sends it as needs_you (P4); this covers an older one.
+      if (c.couldnt_check)
+        return `kwant couldn't check this push, and it won't run again on its own. There's nothing for ${bot} to fix. The lines above say what held it.`;
       return reviewCouldntRun(c)
         ? `The fresh-eyes review couldn't run yet. There's nothing for ${bot} to fix. kwant runs it again by itself. Nothing for you to do.`
         : "A check couldn't run yet. kwant runs it again by itself. Nothing for you to do.";

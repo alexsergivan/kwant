@@ -258,3 +258,21 @@ test("PR B a848c93e7: each answer carries why and reviewer; the card names the r
   assert.doesNotMatch(t, /Rex: Rex/);
   assertBotOwns(host, 'PR B why/reviewer');
 });
+
+// prepush-no-history (Oleks, Dec 17: "It says ... kwant runs it again by itself ... but seems like nothing happens"):
+// a push kwant couldn't check at all is never re-run on its own, so its card never says it is.
+test('a push kwant couldn\'t check never promises a re-run', async () => {
+  // The new server: needs_you, so it is the hand-off (P4), not "Checking again"
+  const handed = card({ ...fx.PP_FAILED, id: 'pp_nohist', couldnt_check: true, needs_you: true, fixing: false });
+  assert.equal(handed.couldnt_check, true);
+  assert.equal(m.phaseOf(handed), 'P4');
+  assert.doesNotMatch(m.footer(handed, 'StudioLead'), /runs it again by itself/);
+  // An older server that still says fixing: the P7 footer says plainly that nothing runs it again
+  const old = card({ ...fx.PP_RECHECKING, id: 'pp_nohist_old', couldnt_check: true });
+  assert.equal(m.phaseOf(old), 'P7');
+  const f = m.footer(old, 'StudioLead');
+  assert.doesNotMatch(f, /runs it again by itself/);
+  assert.match(f, /won't run again on its own/);
+  // Without the mark nothing changes
+  assert.equal(card(fx.PP_RECHECKING).couldnt_check, false);
+});

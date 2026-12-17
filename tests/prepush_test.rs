@@ -1284,3 +1284,195 @@ async fn a_push_call_waits_for_its_card_and_follows_a_full_path_into_the_bots_fo
     assert!(why.contains("blocked this push of juno-held") && !why.contains("is checking"), "{why}");
     assert_eq!(settled_sha(&env, &space, &skipped).await.status, BLOCKED);
 }
+
+// ---------------------------------------------------------------------------------------------
+// prepush-no-history (StudioLead on @song-studio, kwant.jumpin.games, Dec 17): every check said
+// "Didn't run: the push shares no history with main", the card promised a re-run that never came,
+// and the bot asked Oleks for a GitHub token. The folder was a shallow clone cut at the pushed
+// commit, with no origin/main and no git login. kwant now fetches the base itself, compares an
+// orphan with the base's tip (or every file), and never skips the checks.
+
+/// A "GitHub" repo for `name`: `main` with the test and a README, served (test seam) at a public
+/// address that the folder's `origin` names. Returns its dir, the address and main's tip.
+fn served_origin(env: &Env, name: &str) -> (std::path::PathBuf, String, String) {
+    let dir = env.tmp.path().join("remotes").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(&dir, TEST_FILE, TEST_BODY, "Start with a test");
+    let main = commit(&dir, "README.md", "# demo\n", "Say what it is");
+    let url = kwnt::server::dev::git::remote_url(&format!("https://github.com/demo-org/{name}.git")).expect("a public address");
+    kwnt::server::dev::git::serve_base_for_test(&url, &dir);
+    (dir, url, main)
+}
+
+fn clone_into(env: &Env, from: &Path, name: &str, args: &[&str]) -> std::path::PathBuf {
+    let folder = env.tmp.path().join("folders").join(name);
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    let src = format!("file://{}", from.display());
+    let mut a = vec!["clone", "-q"];
+    a.extend_from_slice(args);
+    a.extend_from_slice(&[src.as_str(), folder.to_str().unwrap()]);
+    git(env.tmp.path(), &a);
+    folder
+}
+
+fn card_of(row: &kwnt::db::dev_prepush::PrepushRow) -> Value {
+    serde_json::from_str(row.card.as_deref().unwrap_or("null")).unwrap()
+}
+
+/// The folder's repo as kwant must leave it: refs, the shallow list, no alternates of its own.
+fn folder_state(folder: &Path) -> (String, Option<String>, bool) {
+    let refs = git(folder, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let shallow = std::fs::read_to_string(folder.join(".git/shallow")).ok();
+    (refs, shallow, folder.join(".git/objects/info/alternates").exists())
+}
+
+#[tokio::test]
+async fn a_shallow_clone_is_compared_with_the_base_kwant_fetches_itself() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let (origin, url, main) = served_origin(&env, "shallow-app");
+    git(&origin, &["checkout", "-q", "-b", "juno-shallow"]);
+    commit(&origin, "src/one.rs", &format!("{}pub fn one() -> u32 {{ 1 }}\n", clean_review("SHALLOWMARK")), "Part one");
+    let sha = commit(&origin, "src/two.rs", "pub fn two() -> u32 { 2 }\n", "Part two");
+    git(&origin, &["checkout", "-q", "main"]);
+    // The bot's folder: one commit deep, no main, no origin/main (StudioLead's folder)
+    let folder = clone_into(&env, &origin, "shallow", &["--depth", "1", "--branch", "juno-shallow"]);
+    git(&folder, &["remote", "set-url", "origin", &url]);
+    assert_eq!(git(&folder, &["rev-parse", "--is-shallow-repository"]), "true");
+    let before = folder_state(&folder);
+    env.state.db.put_dev_mode(&space, true, "demo-org/shallow-app", "main", None, None).await.unwrap();
+
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some(), "the push waits for its check");
+    let row = settled(&env, &space, "juno-shallow").await;
+    let card = card_of(&row);
+    assert_eq!(row.status, CLEAR, "{card}");
+    assert_eq!(row.head_sha, sha);
+    assert_eq!(card["compared_with"]["how"], "merge_base", "{card}");
+    assert_eq!(card["base_sha"], json!(main), "compared from where the branch grew out of main: {card}");
+    assert_eq!(card["diffstat"]["files"], 2, "only the push's own files: {card}");
+    assert!(card["compared_with"]["note"].as_str().unwrap().contains("origin"), "{card}");
+    assert_ne!(card["couldnt_check"], true);
+    assert_eq!(invocations_with("SHALLOWMARK").len(), 1, "the fresh-eyes review ran");
+    // The folder is read, never written; the scratch copy is gone
+    assert_eq!(folder_state(&folder), before, "kwant never fetches into the bot's folder");
+    let scratch = kwnt::server::dev::git::mirror_dir(&env.state.config.data_dir, &space, &format!("prepush-base-{}", row.id));
+    assert!(!scratch.exists(), "the copy made for the check is deleted: {}", scratch.display());
+    assert_eq!(prepush::gate(&env.state, &env.a, "git push", &folder).await, None, "a clear card lets the push go");
+}
+
+#[tokio::test]
+async fn a_folder_without_origin_main_fetches_it_and_a_remote_without_it_checks_every_file() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/nomain-app", "main", None, None).await.unwrap();
+
+    // The folder has its branch's whole history, but main was never fetched into it
+    let (origin, url, _) = served_origin(&env, "nomain-app");
+    let start = git(&origin, &["rev-list", "--max-parents=0", "main"]);
+    git(&origin, &["checkout", "-q", "-b", "juno-nomain", &start]);
+    let sha = commit(&origin, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("NOMAINMARK")), "Count widgets");
+    git(&origin, &["checkout", "-q", "main"]);
+    let folder = clone_into(&env, &origin, "nomain", &["--single-branch", "--branch", "juno-nomain"]);
+    git(&folder, &["remote", "set-url", "origin", &url]);
+    assert!(git(&folder, &["for-each-ref", "refs/remotes/origin/main", "refs/heads/main"]).is_empty(), "no main in the folder");
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-nomain").await;
+    let card = card_of(&row);
+    assert_eq!(row.status, CLEAR, "{card}");
+    assert_eq!(row.head_sha, sha);
+    assert_eq!((card["compared_with"]["how"].as_str(), card["base_sha"].as_str()), (Some("merge_base"), Some(start.as_str())), "{card}");
+    assert_eq!(card["diffstat"]["files"], 1, "{card}");
+
+    // The remote has no main at all: nothing to compare with, so every file in the push is checked
+    let bare = env.tmp.path().join("remotes").join("trunk-only");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "-b", "trunk"]);
+    commit(&bare, TEST_FILE, TEST_BODY, "Start with a test");
+    git(&bare, &["checkout", "-q", "-b", "juno-trunk"]);
+    let lone = commit(&bare, "src/lone.rs", &format!("{}pub fn lone() -> u32 {{ 1 }}\n", clean_review("TRUNKMARK")), "Lone part");
+    let trunk_url = kwnt::server::dev::git::remote_url("https://github.com/demo-org/trunk-only.git").unwrap();
+    kwnt::server::dev::git::serve_base_for_test(&trunk_url, &bare);
+    let folder = clone_into(&env, &bare, "trunk", &["--single-branch", "--branch", "juno-trunk"]);
+    git(&folder, &["remote", "set-url", "origin", &trunk_url]);
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-trunk").await;
+    let card = card_of(&row);
+    assert_eq!(row.head_sha, lone);
+    assert_ne!(row.status, PREPUSH_FAILED, "the checks ran: {card}");
+    assert_ne!(card["couldnt_check"], true, "{card}");
+    assert_eq!(card["compared_with"]["how"], "all_files", "{card}");
+    assert_eq!(card["diffstat"]["files"], 2, "every file of the push, parents or not: {card}");
+    let note = card["compared_with"]["note"].as_str().unwrap();
+    assert!(note.contains("every file in the push was checked") && note.contains("has no main"), "{note}");
+    assert_eq!(invocations_with("TRUNKMARK").len(), 1, "the fresh-eyes review ran");
+}
+
+#[tokio::test]
+async fn an_orphan_branch_is_checked_against_the_base_tip() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/orphan-app", "main", None, None).await.unwrap();
+    let folder = repo(&env, "orphan");
+    let main = git(&folder, &["rev-parse", "main"]);
+    // A branch with no history shared with main; it keeps the test file as main has it
+    git(&folder, &["checkout", "-q", "--orphan", "juno-orphan"]);
+    let sha = commit(&folder, "src/fresh.rs", &format!("{}pub fn fresh() -> u32 {{ 1 }}\n", clean_review("ORPHANMARK")), "Start fresh");
+
+    // No origin to fetch from: main as the folder has it
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some());
+    let row = settled_sha(&env, &space, &sha).await;
+    let card = card_of(&row);
+    assert_eq!(row.status, CLEAR, "{card}");
+    assert_eq!((card["compared_with"]["how"].as_str(), card["base_sha"].as_str()), (Some("base_tip"), Some(main.as_str())), "{card}");
+    assert_eq!(card["diffstat"]["files"], 1, "only the file that differs from main: {card}");
+    let note = card["compared_with"]["note"].as_str().unwrap();
+    assert!(note.contains("shares no history with main") && note.contains("no origin"), "{note}");
+
+    // With an origin: main as the origin has it, still against its tip
+    let (_, url, remote_main) = served_origin(&env, "orphan-app");
+    git(&folder, &["remote", "add", "origin", &url]);
+    let next = commit(&folder, "src/more.rs", "pub fn more() -> u32 { 2 }\n", "More");
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some());
+    let row = settled_sha(&env, &space, &next).await;
+    let card = card_of(&row);
+    assert_ne!(row.status, PREPUSH_FAILED, "{card}");
+    assert_eq!((card["compared_with"]["how"].as_str(), card["base_sha"].as_str()), (Some("base_tip"), Some(remote_main.as_str())), "{card}");
+    // fresh.rs, more.rs, and the README main has and the orphan doesn't
+    assert_eq!(card["diffstat"]["files"], 3, "{card}");
+    assert_eq!(invocations_with("ORPHANMARK").len(), 2, "the review ran both times");
+}
+
+#[tokio::test]
+async fn a_push_kwant_couldnt_check_waits_for_the_person_and_is_checked_again_after_ten_minutes() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let folder = repo(&env, "recheck");
+    git(&folder, &["checkout", "-q", "-b", "juno-recheck"]);
+    let sha = commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("RECHECKMARK")), "Count widgets");
+    let key = folder.canonicalize().unwrap().to_string_lossy().into_owned();
+    // The card stored on kwant.jumpin.games (0.12.19), before the fix
+    let live = json!({"auto_retried": true, "branch": "juno-recheck", "head_sha": sha, "kind": "prepush",
+        "error": "the push shares no history with main (Couldn’t read this repo.)",
+        "blockers": [{"file": null, "line": null, "severity": "high", "source": "kwant", "title": "kwant couldn't check this push: the push shares no history with main (Couldn’t read this repo.)"}]});
+    let db = &env.state.db;
+    let stuck = db.insert_prepush_card(&space, &env.a, &key, "juno-recheck", &sha, CHECKING, None, false).await.unwrap().unwrap();
+    db.finish_prepush_card(&stuck.id, PREPUSH_FAILED, &live.to_string()).await.unwrap().unwrap();
+
+    // It waits for the person, says so plainly, and never asks them for a token
+    let (_, v) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", stuck.id), None).await;
+    assert_eq!((v["needs_you"].clone(), v["fixing"].clone(), v["couldnt_check"].clone()), (json!(true), json!(false), json!(true)), "{v}");
+    let text = prepush::gate(&env.state, &env.a, "git push", &folder).await.expect("held");
+    assert!(text.contains("couldn't check this push") && text.contains("don't ask the person for a token"), "{text}");
+    assert!(!text.contains("runs it again by itself"), "{text}");
+    assert_eq!(db.prepush_cards(&space, 10).await.unwrap().len(), 1, "a fresh card isn't checked again on every push");
+
+    // Ten minutes on, the bot's push of the same commit checks it again, and this time it goes
+    db.age_prepush_card(&stuck.id, prepush::RECHECK_MS + 1_000).await.unwrap();
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some(), "a new check");
+    let row = settled_sha(&env, &space, &sha).await;
+    assert_ne!(row.id, stuck.id, "a new card");
+    assert_eq!(row.status, CLEAR, "{:?}", row.card);
+    assert_eq!(prepush::gate(&env.state, &env.a, "git push", &folder).await, None);
+}
