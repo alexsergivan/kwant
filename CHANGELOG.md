@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- When Push anyway can't push a bot's commit (say GitHub already has newer commits on that branch), the card now says why in plain words and the bot is told to rebase or push to a new branch instead of running the same push again; a bot's push of the same commit from another checkout of the same repo now uses your Push anyway too
+
 ## [Mac 0.12.19] - 2026-12-17
 
 kwant 0.12.19: smaller changes and fixes.

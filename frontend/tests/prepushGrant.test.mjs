@@ -483,3 +483,66 @@ test('18d: prepush sentences with "at" say the day when it was not today', () =>
   assert.equal(m.clearedParts(clear, NEXT).after, ' after 5 checks passed · Nov 9, 2:02\u00a0PM');
   assert.equal(m.overriddenHead({ ...over, override: null }, NEXT), 'You let this push go with 1 finding open.');
 });
+
+// push-anyway-says-why (live case: StudioLead pp_e1264dfd, feat/song-board-land): kwant's own push on Push anyway was
+// turned down as non-fast-forward, nobody was told, and the bot was asked to run the same push again.
+const REJECTED = {
+  kind: 'rejected',
+  text: "Nothing was pushed: feat/song-board-land on GitHub has commits this push doesn't have. Fetch and rebase onto it, or push to a new branch.",
+  retry: false,
+};
+
+test('push-anyway-says-why: the bot hears why kwant\'s push didn\'t go and what to do, never "run the same push again"', () => {
+  const c = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: REJECTED });
+  assert.deepEqual(c.push_failed, REJECTED);
+  const msg = m.overrideMessage(c);
+  assert.equal(
+    msg,
+    `I let your push of ${c.branch} go anyway, for this commit only, but GitHub turned that push down: ${c.branch} on GitHub has commits this commit doesn't have, so the same push can't go. Fetch and rebase onto ${c.branch}, or push to a new branch; the new commit is checked again before it goes.`,
+  );
+  assert.doesNotMatch(msg, /run the same push again/);
+  // A push that can go again (GitHub unreachable) keeps the OK; one that can't (no write) says not to retry yet.
+  const un = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'unreachable', text: "kwant couldn't reach GitHub.", retry: true } });
+  assert.match(m.overrideMessage(un), /didn't go\. kwant couldn't reach GitHub\. My OK still stands for this commit\.$/);
+  const nw = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'no_write', text: 'The token has no write access.', retry: false } });
+  assert.match(m.overrideMessage(nw), /Don't run the same push again until that's sorted\.$/);
+  // Not sent at all: the bot's own push goes on the override, and the message says why kwant didn't push it.
+  const nc = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'no_connection', text: 'kwant has no GitHub connection for this bot, so it couldn\'t push this commit itself.', retry: true } });
+  assert.equal(
+    m.overrideMessage(nc),
+    `I let your push of ${c.branch} go anyway, for this commit only. kwant has no GitHub connection for this bot, so it couldn't push this commit itself. That was my OK, so run the same push again yourself without asking me.`,
+  );
+  // Only an overridden card carries it; an unknown kind reads as "other"; an empty text is dropped.
+  assert.equal(card({ ...fx.PP_PUSHED, push_failed: REJECTED }).push_failed, null);
+  assert.equal(card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'weird', text: 'x', retry: true } }).push_failed.kind, 'other');
+  assert.equal(card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'rejected', text: '' } }).push_failed, null);
+  assert.equal(card(fx.PP_OVERRIDDEN_GRANT).push_failed, null, 'an older server sends none');
+});
+
+test('push-anyway-says-why: the card shows GitHub said no, in red, and drops the "goes without asking" promise', () => {
+  const o = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: REJECTED });
+  const s = m.storyOf(o, [o], 'Quant', null, fx.PP_OVERRIDDEN_GRANT.grant.at);
+  assert.equal(s.step, 'not_pushed');
+  assert.equal(s.lead, `You let this push go at ${HM(fx.PP_OVERRIDDEN_GRANT.override.at)} with 1 finding open.`);
+  assert.equal(s.now, `GitHub said no to the push: ${o.branch} there has commits this one doesn't. Quant needs to rebase onto them or push to a new branch.`);
+  const out = html(m.PrepushCard, { card: o, bot: 'Quant', story: s });
+  assert.match(out, /data-story="not_pushed"/);
+  assert.match(out, /GitHub said no/);
+  assert.match(out, /text-bad/);
+  assert.doesNotMatch(out, /without asking/);
+  assert.doesNotMatch(out, /Quant can push it now\./);
+  // Retryable: the promise stays, since the same push can still go.
+  const u = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'unreachable', text: "kwant couldn't reach GitHub.", retry: true } });
+  const su = m.storyOf(u, [u], 'Quant', null, fx.PP_OVERRIDDEN_GRANT.grant.at);
+  assert.equal(su.step, 'not_pushed');
+  assert.equal(su.lead, m.overriddenLine(u, 'Quant'));
+  assert.equal(su.now, "The push didn't go: GitHub couldn't be reached. Quant can push it again in a few minutes.");
+  // Not sent: the card stays on "pushing" and says why the bot pushes it itself.
+  const n = card({ ...fx.PP_OVERRIDDEN_GRANT, push_failed: { kind: 'no_connection', text: 'x', retry: true } });
+  const sn = m.storyOf(n, [n], 'Quant', null, fx.PP_OVERRIDDEN_GRANT.grant.at);
+  assert.equal(sn.step, 'pushing');
+  assert.equal(sn.now, "It couldn't be pushed for you: Quant has no GitHub connection. Quant can push it itself now.");
+  // Every kind has a line that names something.
+  for (const kind of ['rejected', 'no_write', 'timeout', 'unreachable', 'other', 'no_connection', 'no_repo', 'not_github', 'server_login'])
+    assert.ok(m.pushFailedLine({ kind, text: 'x', retry: false }, o, 'Quant').length > 20, kind);
+});

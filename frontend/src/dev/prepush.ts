@@ -144,11 +144,40 @@ export interface PrepushCard {
   fresh_eyes: FreshEyes | null;
   error: string | null;
   grant: PrepushGrant | null;
+  /**
+   * push-anyway-says-why: why kwant's own push on the person's Push anyway didn't go, while the override still stands.
+   * `retry`: the bot's push of the same commit can still go. Null when it went, never ran, or on an older server.
+   */
+  push_failed: PushFailed | null;
   /** On a superseded card: the newer card that replaced it. */
   superseded_by: string | null;
   created_at: number | null;
   updated_at: number | null;
 }
+
+/** push-anyway-says-why: GitHub was asked and said no (or didn't answer). */
+const GITHUB_SAID = ['rejected', 'no_write', 'timeout', 'unreachable', 'other'] as const;
+/** push-anyway-says-why: kwant couldn't send it at all, so the bot's own push goes on the override. */
+const NOT_SENT = ['no_connection', 'no_repo', 'not_github', 'server_login'] as const;
+export type PushFailedKind = (typeof GITHUB_SAID)[number] | (typeof NOT_SENT)[number];
+export interface PushFailed {
+  kind: PushFailedKind;
+  /** kwant's plain line for the bot. */
+  text: string;
+  retry: boolean;
+}
+
+function pushFailed(v: unknown): PushFailed | null {
+  if (!isObj(v)) return null;
+  const kinds: readonly string[] = [...GITHUB_SAID, ...NOT_SENT];
+  const kind = typeof v.kind === 'string' && kinds.includes(v.kind) ? (v.kind as PushFailedKind) : 'other';
+  const text = str(v.text, 600);
+  if (!text) return null;
+  return { kind, text, retry: v.retry === true };
+}
+
+/** Whether GitHub was asked (and said no), rather than kwant not sending it at all. */
+export const githubSaidNo = (f: PushFailed): boolean => (GITHUB_SAID as readonly string[]).includes(f.kind);
 
 const SOURCES = ['review', 'gitleaks', 'packages', 'tamper', 'semgrep', 'design', 'structure', 'kwant'] as const;
 
@@ -285,6 +314,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     fresh_eyes: inner ? parseFreshEyes(inner.fresh_eyes) : null,
     error: inner ? str(inner.error, 400) : null,
     grant: grant(raw.grant),
+    push_failed: status === 'overridden' ? pushFailed(raw.push_failed) : null,
     superseded_by: status === 'superseded' ? str(raw.superseded_by, 120) : null,
     created_at: num(raw.created_at),
     updated_at: num(raw.updated_at),
@@ -691,11 +721,49 @@ export function inboxLine(c: PrepushCard, bot: string): string {
   return `${bot}'s push is waiting for you: ${plural(n, 'finding')} open`;
 }
 
-/** prepush-friction d: `c` is the card the override answered with; `pushed` means kwant sent it already. */
-export const overrideMessage = (c: PrepushCard): string =>
-  c.status === 'pushed'
-    ? `I let your push of ${c.branch} go anyway, for this commit only, and it was pushed for you. Don't push it again; carry on from there.`
-    : `I let your push of ${c.branch} go anyway, for this commit only. That was my OK, so run the same push again without asking me.`;
+/**
+ * push-anyway-says-why: what the person reads on the card when kwant's own push didn't go (Mira words it).
+ * GitHub said no: what it said, and whose job the next step is. Not sent: why, and that the bot can push it itself.
+ */
+export function pushFailedLine(f: PushFailed, c: PrepushCard, bot: string): string {
+  switch (f.kind) {
+    case 'rejected':
+      return `GitHub said no to the push: ${c.branch} there has commits this one doesn't. ${bot} needs to rebase onto them or push to a new branch.`;
+    case 'no_write':
+      return `The push didn't go: the GitHub connection can't write to this repo. Give its token Contents: write in GitHub, then ${bot} can push it.`;
+    case 'timeout':
+      return `GitHub didn't answer the push in time, so it may not have gone. ${bot} checks before it pushes again.`;
+    case 'unreachable':
+      return `The push didn't go: GitHub couldn't be reached. ${bot} can push it again in a few minutes.`;
+    case 'other':
+      return `The push didn't go: GitHub didn't take it. ${bot} has GitHub's answer.`;
+    case 'no_connection':
+      return `It couldn't be pushed for you: ${bot} has no GitHub connection. ${bot} can push it itself now.`;
+    case 'no_repo':
+      return `It couldn't be pushed for you: the repo's git couldn't be read. ${bot} can push it itself now.`;
+    case 'not_github':
+      return `It couldn't be pushed for you: the repo's push address isn't on github.com. ${bot} can push it itself now.`;
+    case 'server_login':
+      return `${bot} can push it now, with this server's own GitHub sign-in.`;
+  }
+}
+
+/**
+ * prepush-friction d: `c` is the card the override answered with; `pushed` means kwant sent it already.
+ * push-anyway-says-why: when kwant's push didn't go, the bot hears why and what to do instead, and is never told to run
+ * a push again that can't go.
+ */
+export function overrideMessage(c: PrepushCard): string {
+  const head = `I let your push of ${c.branch} go anyway, for this commit only`;
+  if (c.status === 'pushed') return `${head}, and it was pushed for you. Don't push it again; carry on from there.`;
+  const f = c.push_failed;
+  if (!f) return `${head}. That was my OK, so run the same push again without asking me.`;
+  if (!githubSaidNo(f)) return `${head}. ${f.text} That was my OK, so run the same push again yourself without asking me.`;
+  if (f.kind === 'rejected')
+    return `${head}, but GitHub turned that push down: ${c.branch} on GitHub has commits this commit doesn't have, so the same push can't go. Fetch and rebase onto ${c.branch}, or push to a new branch; the new commit is checked again before it goes.`;
+  if (f.retry) return `${head}, but that push didn't go. ${f.text} My OK still stands for this commit.`;
+  return `${head}, but that push didn't go. ${f.text} Don't run the same push again until that's sorted.`;
+}
 
 /** Characters as the server counts them (code points, not UTF-16 units: Ada Later 6). */
 export const reasonLength = (s: string): number => [...s.trim()].length;
@@ -753,6 +821,7 @@ export type StoryStep =
   | 'asks' // a floor or payment approval still has to be answered
   | 'pushed' // the push went
   | 'blocked' // the new push was blocked again
+  | 'not_pushed' // push-anyway-says-why: kwant pushed it on the override and GitHub said no
   | 'expired' // the grant's window ran out before the push it covered
   | 'replaced'; // a newer push replaced this one before it went
 
@@ -793,6 +862,12 @@ export function storyOf(c: PrepushCard, cards: PrepushCard[], bot: string, appro
       return { step: 'expired', lead: overriddenHead(c), now: `${bot} didn't push within 2 hours, so your OK ran out. Its push asks you as usual.`, next: null, at: null, approval: null };
     // Round 3: while a floor or payment approval waits, the lead promises nothing (same rule as expired).
     if (approval) return { step: 'asks', lead: overriddenHead(c), now: asksLine(bot, approval), next: null, at: null, approval };
+    // push-anyway-says-why: kwant's own push didn't go; the card says why. When the same push can't go, the lead drops
+    // its promise (Mira FIX 7 rule).
+    const f = c.push_failed;
+    if (f && githubSaidNo(f))
+      return { step: 'not_pushed', lead: f.retry ? lead : overriddenHead(c), now: pushFailedLine(f, c, bot), next: null, at: null, approval: null };
+    if (f) return { step: 'pushing', lead, now: pushFailedLine(f, c, bot), next: null, at: null, approval: null };
     return { step: 'pushing', lead, now: `${bot} can push it now.`, next: null, at: null, approval: null };
   }
   // retried

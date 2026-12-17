@@ -286,6 +286,7 @@ const STORY_LED: Record<Story['step'], 'ok' | 'off' | 'run' | 'bad' | 'warn'> = 
   asks: 'warn',
   pushed: 'ok',
   blocked: 'bad',
+  not_pushed: 'bad',
   expired: 'off',
   replaced: 'off',
 };
@@ -321,8 +322,8 @@ const StoryLine: React.FC<{ story: Story; card: Card; bot: string; onOpenCard?: 
       <p role="status" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta">
         {/* The light stays beside the first line of text when a long line wraps on a phone (round 2). */}
         <span data-story-text className="flex min-w-0 items-start gap-2">
-          <Led s={STORY_LED[story.step]} className={`mt-[5px] shrink-0 ${story.step === 'pushed' || story.step === 'blocked' ? '' : 'dv-led-still'}`} />
-          <span data-story-now className={`min-w-0 [overflow-wrap:anywhere] ${story.step === 'pushed' ? 'font-medium text-ok' : story.step === 'blocked' ? 'text-bad' : 'text-zinc-200'}`}>
+          <Led s={STORY_LED[story.step]} className={`mt-[5px] shrink-0 ${story.step === 'pushed' || story.step === 'blocked' || story.step === 'not_pushed' ? '' : 'dv-led-still'}`} />
+          <span data-story-now className={`min-w-0 [overflow-wrap:anywhere] ${story.step === 'pushed' ? 'font-medium text-ok' : story.step === 'blocked' || story.step === 'not_pushed' ? 'text-bad' : 'text-zinc-200'}`}>
             {story.step === 'asks' ? `${bot}'s push still needs your OK.` : story.now}
           </span>
         </span>

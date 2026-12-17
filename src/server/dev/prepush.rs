@@ -1161,8 +1161,55 @@ async fn gate_one(state: &AppState, kwant_id: &str, space_id: &str, base: &str, 
     let on_remote = repo.resolve(&format!("refs/remotes/origin/{branch}")).await.is_ok_and(|s| s == sha);
     drop(repo);
     let key = dir.canonicalize().unwrap_or(dir.clone()).to_string_lossy().into_owned();
+    // push-anyway-says-why (d): the person let this commit go on a card made in another checkout
+    // of the same repo (a worktree): that override covers this push of it too
+    if let Some(card) = override_elsewhere(state, kwant_id, space_id, &key, &branch, &sha, &dir).await {
+        let grant = grant_for(state, kwant_id, &card).await;
+        let note = note_for(&card);
+        return Ok((Checked { id: card.id, status: card.status, branch, head_sha: sha, grant, note }, local_src));
+    }
     let checked = gate_card(state, kwant_id, space_id, base, &key, &branch, &sha, on_remote, || Source::Git(dir.clone())).await?;
     Ok((checked, local_src))
+}
+
+/// push-anyway-says-why (d, Dec 17 live watch: StudioLead pushed the overridden commit again from
+/// its worktree, the grant didn't match the folder, and the push failed again): the `overridden`
+/// card of the person's Override grant still waiting for this bot's push of commit `sha` to
+/// `branch`, made in another folder that is a checkout of the same repo as `dir` (one shared git
+/// dir, or the same push address for `origin`). Never another commit, branch, bot or repo, and not
+/// when this folder's own card of the commit already lets it go (or it went).
+#[allow(clippy::too_many_arguments)]
+async fn override_elsewhere(state: &AppState, kwant_id: &str, space_id: &str, key: &str, branch: &str, sha: &str, dir: &Path) -> Option<PrepushRow> {
+    if let Ok(Some(own)) = state.db.prepush_card_of(space_id, key, branch, sha).await {
+        if [CLEAR, OVERRIDDEN, PUSHED].contains(&own.status.as_str()) {
+            return None;
+        }
+    }
+    let card = state.db.live_override_elsewhere(space_id, kwant_id, key, branch, sha).await.ok().flatten()?;
+    same_repo(state, dir, Path::new(&card.folder)).await.then_some(card)
+}
+
+/// Whether folders `a` and `b` are checkouts of one repo: a worktree of the other (the same
+/// common git dir), or a clone with the same push address for `origin`.
+pub async fn same_repo(state: &AppState, a: &Path, b: &Path) -> bool {
+    let (a2, b2) = (a.to_path_buf(), b.to_path_buf());
+    let commons = tokio::task::spawn_blocking(move || Some((super::git::own_git_dirs(&a2).ok()?.1, super::git::own_git_dirs(&b2).ok()?.1))).await.ok().flatten();
+    if commons.is_some_and(|(x, y)| x == y) {
+        return true;
+    }
+    match (push_address(state, a).await, push_address(state, b).await) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// The push address of `origin` in `dir`, without a trailing `/` or `.git`.
+async fn push_address(state: &AppState, dir: &Path) -> Option<String> {
+    let repo = Repo::local(dir, &state.config.data_dir).await.ok()?;
+    let raw = repo.push_url("origin").await.ok()?;
+    let t = raw.trim().trim_end_matches('/');
+    let t = t.strip_suffix(".git").unwrap_or(t);
+    (!t.is_empty()).then(|| t.to_string())
 }
 
 /// Whether a push's source is `HEAD` or a local branch that no tag shares a name with: only
@@ -2198,6 +2245,9 @@ pub fn card_json(row: &PrepushRow, grant: Option<&PrepushGrantRow>) -> Value {
         // (`pushed`). A card blocked again after that keeps it in `last_override`.
         "override": row.overridden_by.as_ref().filter(|_| row.status == OVERRIDDEN || row.status == PUSHED).map(|by| json!({"by": by, "reason": row.override_reason, "at": row.overridden_at})),
         "override_used": row.status == PUSHED,
+        // push-anyway-says-why: why kwant's own push on the person's press didn't go, while the
+        // override still stands
+        "push_failed": row.push_failed.as_deref().filter(|_| row.status == OVERRIDDEN).and_then(|p| serde_json::from_str::<Value>(p).ok()),
         // The checks ran a second time on their own after the first try errored
         "auto_retried": card.as_ref().is_some_and(|c| c["auto_retried"] == json!(true)),
         // prepush-no-history: kwant couldn't check this push at all, and won't on its own
@@ -2443,7 +2493,8 @@ pub async fn override_card(
 /// as it is afterwards: `pushed` when it went (the app's message to the bot then says so, and a
 /// push of it again gets [`already_pushed_text`]); `overridden` when kwant couldn't send it (no
 /// connection, a remote that isn't GitHub, an MCP card) or the send failed, so the bot's own
-/// push still goes on the override as before, and hears why if kwant's send fails again.
+/// push still goes on the override as before, and hears why if kwant's send fails again. Either
+/// way the card keeps why ([`push_failed_json`]), so the person and the bot are told.
 pub async fn push_overridden(state: &AppState, row: PrepushRow, grant: &PrepushGrantRow) -> PrepushRow {
     if row.folder.starts_with("mcp:") || row.status != OVERRIDDEN {
         return row;
@@ -2454,8 +2505,8 @@ pub async fn push_overridden(state: &AppState, row: PrepushRow, grant: &PrepushG
     if !state.db.use_prepush_override(&row.id).await.unwrap_or(false) {
         return state.db.prepush_card(&row.id).await.ok().flatten().unwrap_or(row);
     }
-    let sent = super::connected_push::send(state, &row.kwant_id, &push).await;
-    let went = sent.as_ref().is_some_and(|s| s.ok);
+    let sent = super::connected_push::try_send(state, &row.kwant_id, &push).await;
+    let went = sent.as_ref().is_ok_and(|s| s.ok);
     if went {
         if let Err(e) = state.db.use_prepush_grant(&grant.id, &row.id).await {
             tracing::warn!(card = %row.id, "dev: could not mark the override's grant used: {e}");
@@ -2463,14 +2514,49 @@ pub async fn push_overridden(state: &AppState, row: PrepushRow, grant: &PrepushG
     } else if let Err(e) = state.db.unuse_prepush_override(&row.id).await {
         tracing::warn!(card = %row.id, "dev: could not give the override back after kwant's push didn't go: {e}");
     }
+    // push-anyway-says-why (Dec 17 live watch: four presses since Dec 15 pushed nothing, and the
+    // reason only reached the log): the card keeps why, for the person and the bot
+    let failed = push_failed_json(&sent).map(|v| v.to_string());
+    if let Err(e) = state.db.set_prepush_push_failed(&row.id, failed.as_deref()).await {
+        tracing::warn!(card = %row.id, "dev: could not save why kwant's push of an overridden card didn't go: {e}");
+    }
     let now = state.db.prepush_card(&row.id).await.ok().flatten().unwrap_or(row);
     notify(state, &now);
     match &sent {
-        Some(s) if s.ok => tracing::info!(card = %now.id, kwant = %now.kwant_id, "dev: kwant pushed an overridden card's commit itself"),
-        Some(s) => tracing::warn!(card = %now.id, kwant = %now.kwant_id, "dev: kwant's push of an overridden card didn't go: {}", s.text.trim_end()),
-        None => {}
+        Ok(s) if s.ok => tracing::info!(card = %now.id, kwant = %now.kwant_id, "dev: kwant pushed an overridden card's commit itself"),
+        Ok(s) => tracing::warn!(card = %now.id, kwant = %now.kwant_id, "dev: kwant's push of an overridden card didn't go: {}", s.text.trim_end()),
+        Err(why) => tracing::info!(card = %now.id, kwant = %now.kwant_id, "dev: kwant couldn't push an overridden card itself ({})", why.key()),
     }
     now
+}
+
+/// push-anyway-says-why: what the card keeps when kwant's own push on "Push anyway" didn't go:
+/// `{kind, text, retry}`. `kind` is a [`super::connected_push::failed_key`] when GitHub was asked
+/// (`rejected`, `no_write`, `timeout`, `unreachable`, `other`) or a
+/// [`super::connected_push::NotSent`] key when kwant couldn't send it at all; `text` is the plain
+/// line for the bot; `retry` says whether the bot's push of the same commit can still go (the
+/// override stands for it). `None` when the push went.
+pub fn push_failed_json(sent: &Result<super::connected_push::Sent, super::connected_push::NotSent>) -> Option<Value> {
+    use super::connected_push::NotSent;
+    let (kind, text, retry) = match sent {
+        Ok(s) if s.ok => return None,
+        Ok(s) => {
+            let kind = s.why.unwrap_or("other");
+            // A rejected push (the branch has commits this one doesn't), a token that can't write
+            // or a push GitHub turned down goes no better the second time
+            (kind, s.text.trim_end().to_string(), matches!(kind, "unreachable" | "timeout"))
+        }
+        Err(why) => {
+            let text = match why {
+                NotSent::NoConnection => "kwant has no GitHub connection for this bot, so it couldn't push this commit itself.",
+                NotSent::NoRepo => "kwant couldn't read this repo's git or its push address, so it couldn't push this commit itself.",
+                NotSent::NotGithub => "This repo's push address isn't a plain https github.com one, so kwant couldn't push this commit itself.",
+                NotSent::ServerLogin => "This server's own git signs in to GitHub for this repo, so kwant left the push to it.",
+            };
+            (why.key(), text.to_string(), true)
+        }
+    };
+    Some(json!({"kind": kind, "text": text, "retry": retry}))
 }
 
 /// `POST /api/dev/prepush/:id/retry`: the person asks for the checks of a `blocked` or `failed`
@@ -2667,6 +2753,7 @@ mod tests {
             updated_at: 0,
             superseded_by: None,
             superseded_status: None,
+            push_failed: None,
         };
         let failed = failed_card(&row, "no main here");
         let rows = checks(PREPUSH_FAILED, Some(&failed));
@@ -2731,7 +2818,7 @@ mod tests {
         let row = PrepushRow {
             id: "pp".into(), space_id: "s".into(), kwant_id: "k".into(), folder: "/f".into(), branch: "juno-x".into(), head_sha: "a".repeat(40),
             status: CHECKING.into(), card: None, overridden_by: None, overridden_at: None, override_reason: None, tries: 1, created_at: 0, updated_at: 0,
-            superseded_by: None, superseded_status: None,
+            superseded_by: None, superseded_status: None, push_failed: None,
         };
         assert!(errored(PREPUSH_FAILED, &failed_card(&row, "the repo's git couldn't be read")));
         let mut slow = failed_card(&row, "the checks took longer than 12 minutes");
@@ -2759,7 +2846,7 @@ mod tests {
         let mut row = PrepushRow {
             id: "pp_live".into(), space_id: "s".into(), kwant_id: "k".into(), folder: "/f".into(), branch: "feat/song-board-land".into(),
             head_sha: "87be51d230fd1548fd704c3d9704a8f5d4b26531".into(), status: PREPUSH_FAILED.into(), card: Some(live.to_string()),
-            overridden_by: None, overridden_at: None, override_reason: None, tries: 1, created_at: 0, updated_at: 0, superseded_by: None, superseded_status: None,
+            overridden_by: None, overridden_at: None, override_reason: None, tries: 1, created_at: 0, updated_at: 0, superseded_by: None, superseded_status: None, push_failed: None,
         };
         assert!(couldnt_check(&live), "the stored card is known without the mark");
         assert!(couldnt_check(&failed_card(&row, "the repo's git couldn't be read")), "a new card carries the mark");
@@ -3199,6 +3286,40 @@ mod tests {
         assert_eq!(b[0]["check_failed"], true);
     }
 
+    // push-anyway-says-why: what the card keeps when kwant's push on "Push anyway" didn't go
+    #[test]
+    fn a_push_that_didnt_go_keeps_why_and_whether_the_same_push_can_go() {
+        use super::super::connected_push::{failed, NotSent, Sent};
+        let ok: Result<Sent, NotSent> = Ok(Sent { ok: true, text: "Pushed".into(), why: None });
+        assert_eq!(push_failed_json(&ok), None);
+        let rejected = push_failed_json(&Ok(failed("demo-org/demo-app", "juno-x", GitError::Rejected))).unwrap();
+        assert_eq!(rejected["kind"], "rejected");
+        assert_eq!(rejected["retry"], false);
+        assert!(rejected["text"].as_str().unwrap().contains("juno-x on demo-org/demo-app has commits this push doesn't have"), "{rejected}");
+        for (e, kind, retry) in [(GitError::Auth, "no_write", false), (GitError::Unreachable, "unreachable", true), (GitError::Timeout, "timeout", true), (GitError::Failed, "other", false)] {
+            let v = push_failed_json(&Ok(failed("demo-org/demo-app", "juno-x", e))).unwrap();
+            assert_eq!((v["kind"].as_str(), v["retry"].as_bool()), (Some(kind), Some(retry)), "{v}");
+            assert!(v["text"].as_str().is_some_and(|t| !t.is_empty()));
+        }
+        // kwant couldn't send it at all: a plain reason, and the bot's own push still goes
+        for why in [NotSent::NoConnection, NotSent::NoRepo, NotSent::NotGithub, NotSent::ServerLogin] {
+            let v = push_failed_json(&Err(why)).unwrap();
+            assert_eq!((v["kind"].as_str(), v["retry"].as_bool()), (Some(why.key()), Some(true)), "{v}");
+            let text = v["text"].as_str().unwrap();
+            assert!(text.ends_with('.') && !text.contains('{') && !text.contains("None"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_card_says_why_kwants_push_didnt_go_only_while_the_override_stands() {
+        let why = json!({"kind": "rejected", "text": "Nothing was pushed: juno-x on o/r has commits this push doesn't have.", "retry": false});
+        let stands = PrepushRow { overridden_by: Some("person".into()), override_reason: Some("ship it today".into()), push_failed: Some(why.to_string()), ..row(OVERRIDDEN, None) };
+        assert_eq!(card_json(&stands, None)["push_failed"], why);
+        let went = PrepushRow { status: PUSHED.into(), ..stands.clone() };
+        assert!(card_json(&went, None)["push_failed"].is_null());
+        assert!(card_json(&row(OVERRIDDEN, None), None)["push_failed"].is_null());
+    }
+
     fn row(status: &str, card: Option<Value>) -> PrepushRow {
         PrepushRow {
             id: "pp_1".into(),
@@ -3217,6 +3338,7 @@ mod tests {
             updated_at: 0,
             superseded_by: None,
             superseded_status: None,
+            push_failed: None,
         }
     }
 
