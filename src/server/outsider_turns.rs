@@ -122,6 +122,18 @@ pub(in crate::server) fn resume_as_outsider(chat: &Value, opts: &mut TurnOpts) {
     }
 }
 
+/// late-approval-reaches-outsider: the reply of a turn resumed as an outsider's
+/// ([`resume_as_outsider`]) goes where its first turn's would: a guest's page, a customer's
+/// Telegram chat. Any other chat (a person's own, a Santa maker's) already shows it.
+pub(in crate::server) async fn deliver_resumed(state: &AppState, chat: &Value, kwant: &Kwant, result: Result<String, String>) {
+    let Some(thread_id) = chat["thread_id"].as_str() else { return };
+    match chat["purpose"].as_str() {
+        Some(super::telegram::customers::PURPOSE) => super::telegram::customers::deliver_resumed(state, kwant, thread_id, result).await,
+        Some(super::desk_turns::PURPOSE) => super::desk_turns::deliver_resumed(state, kwant, thread_id, result).await,
+        _ => {}
+    }
+}
+
 /// One turn answering an outsider, as both places run it.
 pub(in crate::server) struct OutsiderTurn<'a> {
     pub kwant: &'a Kwant,

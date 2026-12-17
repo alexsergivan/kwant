@@ -1071,13 +1071,17 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let mut opts = super::routes::TurnOpts::routed_as(chat["agent"].as_str(), chat["effort"].as_str());
     // A customer's or a guest's turn goes on as one: the person allowed this call, not the ones after it
     super::outsider_turns::resume_as_outsider(&chat, &mut opts);
+    let st = state.clone();
     tokio::spawn(async move {
-        let _job = job;
-        let _ = super::routes::try_kwant_turn(&scope, &target, prompt, opts).await;
+        let job = job;
+        let result = super::routes::try_kwant_turn(&scope, &target, prompt, opts).await;
         // The grant was for this turn: unused, it must not let the same call through later
         if broker.drop_grant(&target.id, &conversation, &tool_name, &arguments).await {
             tracing::info!(kwant = %target.id, tool = %tool_name, "dropped a late-Allow grant the resumed turn didn't use");
         }
+        drop(job);
+        // A guest's or a customer's reply goes to them, as their first turn's would
+        super::outsider_turns::deliver_resumed(&st, &chat, &target, result).await;
     });
     with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
 }
@@ -1217,9 +1221,13 @@ pub async fn retry_expired(state: &AppState, ticket_id: &str) -> Option<Value> {
     let mut opts = super::routes::TurnOpts::routed_as(chat["agent"].as_str(), chat["effort"].as_str());
     // A customer's or a guest's turn goes on as one: the person allowed this call, not the ones after it
     super::outsider_turns::resume_as_outsider(&chat, &mut opts);
+    let st = state.clone();
     tokio::spawn(async move {
-        let _job = job;
-        let _ = super::routes::try_kwant_turn(&scope, &target, prompt, opts).await;
+        let job = job;
+        let result = super::routes::try_kwant_turn(&scope, &target, prompt, opts).await;
+        drop(job);
+        // A guest's or a customer's reply goes to them, as their first turn's would
+        super::outsider_turns::deliver_resumed(&st, &chat, &target, result).await;
     });
     Some(json!({"ticket_id": ticket_id, "status": "retried", "resumed": "new_turn"}))
 }

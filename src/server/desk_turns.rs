@@ -212,22 +212,7 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         },
         Err(_) => None,
     };
-    let step = match result {
-        Ok(reply) => match outsider::handoff_reason(&reply, desk::REASON_MAX) {
-            // santa-public round 4: nobody reads a make desk, so its bot's `[[person]]` is Santa's
-            // own line, never a wait for a host
-            Some(_) if maker => say_instead(state, code, guest, santa_desk::NO_HOST, cost).await,
-            Some(why) => hand_off(state, code, guest, &asked_why(&label, why), desk::HANDOFF, cost).await,
-            None => {
-                let app_url = outsider::app_url(state, &kwant.space_id).await;
-                match outsider::plain_reply(&reply, app_url.as_deref()) {
-                    Some(out) => pocket::server_event(state, code, "answer", &json!({ "guest": guest, "text": out, "cost_usd": cost })).await.map(|_| ()),
-                    None => no_reply(state, code, guest, maker, &label, NoReply::Empty, cost).await,
-                }
-            }
-        },
-        Err(_) => no_reply(state, code, guest, maker, &label, NoReply::Failed, None).await,
-    };
+    let step = deliver(state, code, guest, maker, &label, &kwant, result, cost).await;
     match step {
         Ok(()) => true,
         Err(e) => {
@@ -237,6 +222,46 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
             }
             false
         }
+    }
+}
+
+/// What a guest turn's result puts on the guest's page: the reply's plain text, the hand-off, or
+/// why no reply came.
+#[allow(clippy::too_many_arguments)]
+async fn deliver(state: &AppState, code: &str, guest: &str, maker: bool, label: &str, kwant: &Kwant, result: Result<String, String>, cost: Option<f64>) -> pocket::PResult<()> {
+    match result {
+        Ok(reply) => match outsider::handoff_reason(&reply, desk::REASON_MAX) {
+            // santa-public round 4: nobody reads a make desk, so its bot's `[[person]]` is Santa's
+            // own line, never a wait for a host
+            Some(_) if maker => say_instead(state, code, guest, santa_desk::NO_HOST, cost).await,
+            Some(why) => hand_off(state, code, guest, &asked_why(label, why), desk::HANDOFF, cost).await,
+            None => {
+                let app_url = outsider::app_url(state, &kwant.space_id).await;
+                match outsider::plain_reply(&reply, app_url.as_deref()) {
+                    Some(out) => pocket::server_event(state, code, "answer", &json!({ "guest": guest, "text": out, "cost_usd": cost })).await.map(|_| ()),
+                    None => no_reply(state, code, guest, maker, label, NoReply::Empty, cost).await,
+                }
+            }
+        },
+        Err(_) => no_reply(state, code, guest, maker, label, NoReply::Failed, None).await,
+    }
+}
+
+/// late-approval-reaches-outsider: a guest turn resumed after a late Allow or a Retry
+/// ([`outsider::deliver_resumed`]) reaches the guest the way [`run_one`]'s does. Nothing when
+/// the guest, their thread or the desk is gone.
+pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, thread_id: &str, result: Result<String, String>) {
+    for code in state.db.pocket_codes_open_of_kit(desk::ID).await.unwrap_or_default() {
+        let Ok(Some(s)) = pocket::snapshot(state, &code).await else { continue };
+        let Some(guest) = desk::guest_of_thread(&s.kit_state, thread_id) else { continue };
+        if !s.players.iter().any(|p| p.id == guest) {
+            return;
+        }
+        let (maker, label) = (desk::makes_santa(&s.spec), desk::bot_label(&s.spec));
+        if deliver(state, &code, &guest, maker, &label, kwant, result, None).await.is_err() {
+            tracing::info!(code = %code, "a resumed guest turn's reply found no guest to reach");
+        }
+        return;
     }
 }
 
