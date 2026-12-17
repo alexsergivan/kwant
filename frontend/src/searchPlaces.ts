@@ -132,8 +132,11 @@ export function matchPlaces(
   const pages = ranked(lists.pages ?? [], (p) => {
     const r = matchRank(t, p.label);
     if (r !== -1) return r;
-    const w = matchRank(t, ...(p.words ?? []), p.path);
-    return w === -1 ? -1 : 3;
+    // Other words and where it sits count only from the start of a word ("ba" is not "kanban"), and every word
+    // typed must be there: "settings usage" finds Settings › All spaces › Usage.
+    const all = [p.path, p.label, ...(p.words ?? [])].filter(Boolean).join(' ');
+    const typed = t.split(/\s+/).filter(Boolean);
+    return typed.every((w) => { const x = matchRank(w, all); return x === 0 || x === 1; }) ? 3 : -1;
   });
   return {
     bots: both.slice(0, limit).map((e) => e.row),
