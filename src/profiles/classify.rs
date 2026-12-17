@@ -204,14 +204,16 @@ pub fn has_cli_limit_line(lower: &str) -> bool {
 }
 
 /// The bundle's `Wvo` rule on lowercased `lower`: a model family, at most 40 more characters (no
-/// `·`), then " requires usage credits." ("Fable 5 requires usage credits.").
+/// `·`), then " requires usage credits." ("Fable 5 requires usage credits."). Unlike the bundle,
+/// the name also refuses `:`, `,` and `;`, so "Sonnet is cheaper: Fable 5 requires usage credits."
+/// stays an answer (QA N2).
 fn requires_usage_credits(lower: &str) -> bool {
     const KEY: &str = " requires usage credits.";
     CLI_CREDIT_MODELS.iter().filter_map(|m| lower.strip_prefix(m)).any(|rest| {
         rest.find(KEY).is_some_and(|j| {
             let name = &rest[..j];
             name.is_empty()
-                || (name.starts_with(' ') && (2..=41).contains(&name.chars().count()) && !name.contains(['·', '\n']))
+                || (name.starts_with(' ') && (2..=41).contains(&name.chars().count()) && !name.contains(['·', '\n', ':', ',', ';']))
         })
     })
 }
@@ -878,6 +880,9 @@ mod tests {
             "Opus 4.5 requires usage credits on your plan, so I used Sonnet.",
             "Fable 5 requires usage credits for long runs; here is the cost table.",
             "Your seat type decides the price.",
+            // QA N2: a sentence that only ends in the model rule
+            "Sonnet is cheaper: Fable 5 requires usage credits.",
+            "Opus, for now, requires usage credits.",
             // Apostrophes are allowed only as one possessive first word of the window
             "You've hit your client's editor's word limit.",
             "You've hit your don't-care limit.",
