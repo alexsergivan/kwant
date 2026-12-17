@@ -29,7 +29,7 @@ jobs:
           - name: main
             sha: e3688f9162e13f50bb22124f42b818758963112c
           - name: pool
-            sha: 71835ad14b4bb6bbd56a4f3a12357d8622dee7f6
+            sha: 71835ad141830cf0f1eeace256df19b881c09e95
     steps:
       - uses: actions/checkout@v7
         with:
