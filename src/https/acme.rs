@@ -70,6 +70,8 @@ impl Client {
                 roots.add(c).map_err(|e| unreadable(&e))?;
             }
         }
+        // rustls 0.23.49 deprecates the ring provider (no post-quantum); moving to a post-quantum provider is a separate item.
+        #[allow(deprecated)]
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
