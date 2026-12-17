@@ -1976,6 +1976,98 @@ impl Repo {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// prepush-no-history (Dec 17, StudioLead's song-studio push): a push kwant can't compare with its
+// base in the bot's own repo (a shallow clone, a base branch never fetched there, commits sent
+// through the GitHub connection that the folder never got) is compared in a throwaway mirror
+// that has the remote's base and borrows the folder's objects. git never writes to the folder.
+
+impl Repo {
+    /// The address `git fetch <remote>` uses in this team folder's repo (`remote get-url`), as
+    /// written there. The caller passes it through [`remote_url`] before anything is fetched.
+    pub async fn fetch_url_of(&self, remote: &str) -> Result<String, GitError> {
+        if !ok_remote(remote) {
+            return Err(GitError::Refused);
+        }
+        let out = self.text(&["remote", "get-url", remote]).await?;
+        let url = out.trim_end_matches(['\n', '\r']);
+        if url.is_empty() || url.contains(['\n', '\r']) {
+            return Err(GitError::NotFound);
+        }
+        Ok(url.to_string())
+    }
+
+    /// Brings `url`'s `branch`, with its whole history, into this mirror (a throwaway one made for
+    /// one check, [`mirror_dir`] of its own key) and returns the branch's tip. `also`, when given,
+    /// is fetched too if the remote has it (the pushed branch: the parents of a commit the folder
+    /// got without its history may be there and nowhere else); its failing changes nothing. The
+    /// fetch is [`Self::fetch`]'s: the address checked and pinned, the size cap, no redirects.
+    pub async fn fetch_base(&self, url: &str, branch: &str, also: Option<&str>, auth: Option<&Auth>) -> Result<String, GitError> {
+        if self.local || !ok_branch(branch) {
+            return Err(GitError::Refused);
+        }
+        let heads = format!("refs/heads/{branch}");
+        let also = also.filter(|a| *a != branch && ok_branch(a));
+        #[cfg(feature = "test-seams")]
+        if let Some((from, _)) = test_sources::get(url) {
+            if remote_url(url).as_deref() != Some(url) {
+                return Err(GitError::Refused);
+            }
+            let from = from.to_str().ok_or(GitError::Refused)?.to_string();
+            let one = |b: &str| {
+                let spec = format!("+refs/heads/{b}:refs/heads/{b}");
+                let (dir, from) = (self.dir.clone(), from.clone());
+                async move {
+                    let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", &from, &spec];
+                    run("git", Some(&dir), &args, Opts { timeout: FETCH_TIMEOUT, file: true, ..Opts::read() }).await.map(|_| ())
+                }
+            };
+            one(branch).await.map_err(|e| if e == GitError::Failed { GitError::NotFound } else { e })?;
+            if let Some(a) = also {
+                let _ = one(a).await;
+            }
+            return self.resolve(&heads).await;
+        }
+        self.fetch(url, branch, auth).await?;
+        let tip = self.resolve(&heads).await?;
+        if let Some(a) = also {
+            let _ = self.fetch(url, a, auth).await;
+        }
+        Ok(tip)
+    }
+
+    /// Lets this mirror read team folder `folder`'s objects too (`objects/info/alternates` → its
+    /// main repo's `objects`), without the folder's `shallow` list: a commit there whose parents
+    /// the folder never got is read with the parents this mirror fetched. git never runs in, or
+    /// writes to, the folder's repo. The folder's git dir is checked as [`local_git_dir`] checks it
+    /// (its own, not one of kwant's mirrors, no alternates of its own, no symlinks), and this
+    /// mirror's own objects win over the folder's for any id both have.
+    pub async fn borrow_objects(&self, folder: &Path, data_dir: &Path) -> Result<(), GitError> {
+        if self.local {
+            return Err(GitError::Refused);
+        }
+        let (folder, data_dir) = (folder.to_path_buf(), data_dir.to_path_buf());
+        let objects = tokio::task::spawn_blocking(move || -> Result<PathBuf, GitError> {
+            local_git_dir(&folder, &data_dir)?;
+            let (_, common) = own_git_dirs(&folder)?;
+            std::fs::canonicalize(common.join("objects")).map_err(|_| GitError::NotFound)
+        })
+        .await
+        .map_err(|_| GitError::Failed)??;
+        let objects = objects.to_str().filter(|o| !o.contains(['\n', '\r'])).ok_or(GitError::Refused)?.to_string();
+        let info = self.dir.join("objects").join("info");
+        tokio::fs::create_dir_all(&info).await.map_err(|_| GitError::Failed)?;
+        tokio::fs::write(info.join("alternates"), format!("{objects}\n")).await.map_err(|_| GitError::Failed)
+    }
+}
+
+/// Test-only: [`Repo::fetch_base`] of `url` fetches the local repo `from` instead (`test-seams`).
+/// The address is still checked by [`remote_url`] first.
+#[cfg(feature = "test-seams")]
+pub fn serve_base_for_test(url: &str, from: &Path) {
+    test_sources::put(url, from.to_path_buf(), None);
+}
+
 /// [`check_remote`] with this server's resolver and git, for a push's address.
 pub async fn checked_push_remote(url: &str) -> Result<Vec<String>, GitError> {
     checked(url).await

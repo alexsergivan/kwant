@@ -102,7 +102,10 @@ pub fn classify(
     now: DateTime<Utc>,
 ) -> Option<(FailClass, Option<DateTime<Utc>>)> {
     let lower = text.to_lowercase();
-    let quota = QUOTA_PATTERNS.iter().any(|p| lower.contains(p)) || hit_your_limit(&lower) || status == Some(402);
+    let quota = QUOTA_PATTERNS.iter().any(|p| lower.contains(p))
+        || hit_your_limit(&lower)
+        || has_cli_limit_line(&lower)
+        || status == Some(402);
     if quota {
         return Some((FailClass::Quota, Some(quota_reset(text, &lower, now))));
     }
@@ -157,7 +160,69 @@ pub fn is_limit_line(text: &str) -> bool {
         return false;
     }
     let lower = t.to_lowercase();
-    LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p)) || opens_with_hit_your_limit(&lower)
+    LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p)) || opens_like_cli_limit(&lower)
+}
+
+/// Claude Code's own list of the openers of its usage refusals: `KTr` in the 2.1.296 bundle
+/// (`function nxs(e){return KTr.some((n)=>e.startsWith(n))||Wvo.some(...)}`), lowercased, with
+/// straight apostrophes, in the bundle's order. Its first two, "You've hit your" and "You've
+/// reached your", are left out here: a bot's own answer can open with them ("You've hit your word
+/// limit for chapter 3…", QA F1), so they must also name a limit, see [`opens_with_hit_your_limit`].
+const CLI_LIMIT_OPENERS: &[&str] = &[
+    "you're out of usage credits",
+    "your org is out of usage · add funds to continue",
+    "your org is out of usage · contact your admin",
+    "your seat type doesn't include usage credits",
+    "your seat type doesn't include usage",
+    "your usage allocation has been disabled by your admin",
+    "your group's usage limit is set to $0",
+    "fable 5 requires usage credits",
+    "you're out of extra usage",
+    "your seat type doesn't include extra usage",
+];
+
+/// The model families of the bundle's other opener rule, `Wvo`:
+/// `/^(?:Fable|Haiku|Mythos|Opus|Sonnet)(?: [^\u00B7\n]{1,40})? requires usage credits\./`.
+const CLI_CREDIT_MODELS: &[&str] = &["fable", "haiku", "mythos", "opus", "sonnet"];
+
+/// Whether trimmed, lowercased `lower` opens like one of Claude Code's usage refusals: one of
+/// [`CLI_LIMIT_OPENERS`], "<model> requires usage credits.", or "You've hit/reached your <window>
+/// limit" (see [`opens_with_hit_your_limit`]), with only a separator (or nothing) after the opener.
+/// limit-other-wordings: each of these used to be saved as the bot's reply.
+fn opens_like_cli_limit(lower: &str) -> bool {
+    let lower = lower.replace('\u{2019}', "'");
+    let lower = lower.as_str();
+    opens_with_hit_your_limit(lower)
+        || CLI_LIMIT_OPENERS.iter().any(|o| lower.strip_prefix(o).is_some_and(separator_follows))
+        || requires_usage_credits(lower)
+}
+
+/// Whether any line of lowercased `lower` opens like a Claude Code usage refusal
+/// ([`opens_like_cli_limit`]). For error text, which can carry the line among others.
+pub fn has_cli_limit_line(lower: &str) -> bool {
+    lower.lines().any(|l| opens_like_cli_limit(l.trim()))
+}
+
+/// The bundle's `Wvo` rule on lowercased `lower`: a model family, at most 40 more characters (no
+/// `·`), then " requires usage credits." ("Fable 5 requires usage credits."). Unlike the bundle,
+/// the name also refuses `:`, `,` and `;`, so "Sonnet is cheaper: Fable 5 requires usage credits."
+/// stays an answer (QA N2).
+fn requires_usage_credits(lower: &str) -> bool {
+    const KEY: &str = " requires usage credits.";
+    CLI_CREDIT_MODELS.iter().filter_map(|m| lower.strip_prefix(m)).any(|rest| {
+        rest.find(KEY).is_some_and(|j| {
+            let name = &rest[..j];
+            name.is_empty()
+                || (name.starts_with(' ') && (2..=41).contains(&name.chars().count()) && !name.contains(['·', '\n', ':', ',', ';']))
+        })
+    })
+}
+
+/// Whether what follows a limit wording is nothing, or a separator the CLI puts before the rest
+/// (" · resets 9pm", ". Switch to another model", "…"), not a sentence of an answer that carries on.
+fn separator_follows(tail: &str) -> bool {
+    let tail = tail.trim_start();
+    tail.is_empty() || tail.starts_with(['·', '∙', '•', '|', '.', '…'])
 }
 
 /// Longest window name [`hit_your_limit`] accepts between "hit your " and "limit".
@@ -178,28 +243,44 @@ pub fn hit_your_limit(lower: &str) -> bool {
 }
 
 /// The `<window>` of "hit your <window> limit": empty or at most two short words of letters,
-/// digits, `-`, `.` and `_`, no sentence break, and no word "rate" ("rate-", "api-rate ").
+/// digits, `-`, `.` and `_`, no sentence break, and no word "rate" ("rate-", "api-rate "). A
+/// possessive first word may add one more ("channel's monthly spend", limit-other-wordings); an
+/// apostrophe anywhere else is not a window.
 fn limit_window_ok(window: &str) -> bool {
-    window.chars().count() <= LIMIT_WINDOW_MAX_CHARS
-        && window.split_whitespace().count() <= 2
-        && window.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_'))
+    let words: Vec<&str> = window.split_whitespace().collect();
+    let possessive = words.first().is_some_and(|w| w.ends_with("'s") || w.ends_with("\u{2019}s"));
+    let words_ok = words.len() <= 2 || (possessive && words.len() == 3);
+    let apostrophes = |w: &str| w.chars().filter(|c| matches!(c, '\'' | '\u{2019}')).count();
+    let apostrophes_ok = words.iter().enumerate().all(|(i, w)| match apostrophes(w) {
+        0 => true,
+        1 => i == 0 && possessive,
+        _ => false,
+    });
+    let max_chars = if possessive { LIMIT_WINDOW_MAX_CHARS + 8 } else { LIMIT_WINDOW_MAX_CHARS };
+    window.chars().count() <= max_chars
+        && words_ok
+        && apostrophes_ok
+        && window.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_' | '\'' | '\u{2019}'))
         && !window.contains(". ")
         && !window.split(|c: char| !c.is_alphanumeric()).any(|w| w == "rate")
 }
 
-/// Whether trimmed, lowercased `lower` is shaped like the CLI's own limit sentence: it opens with
-/// "You've hit your <window> limit" and only a separator (or nothing) follows "limit". A real
-/// answer that says "You've hit your word limit for chapter 3, so I trimmed…" is not one (QA F1).
+/// Whether trimmed, lowercased `lower` (straight apostrophes) is shaped like the CLI's own limit
+/// sentence: it opens with "You've hit your <window> limit" or "You've reached your <window>
+/// limit" ("You've hit your team's shared budget." too) and only a separator (or nothing)
+/// follows. A real answer that says "You've hit your word limit for chapter 3, so I trimmed…" is
+/// not one (QA F1).
 fn opens_with_hit_your_limit(lower: &str) -> bool {
-    let Some(rest) = ["you've hit your ", "you\u{2019}ve hit your ", "you have hit your "]
+    let Some(rest) = ["you've hit your ", "you have hit your ", "you've reached your ", "you have reached your "]
         .iter()
         .find_map(|k| lower.strip_prefix(k))
     else {
         return false;
     };
-    let Some(j) = rest.find("limit") else { return false };
-    let tail = rest[j + "limit".len()..].trim_start();
-    limit_window_ok(&rest[..j]) && (tail.is_empty() || tail.starts_with(['·', '∙', '•', '|', '.']))
+    ["limit", "shared budget"].iter().any(|noun| {
+        rest.find(noun)
+            .is_some_and(|j| limit_window_ok(&rest[..j]) && separator_follows(&rest[j + noun.len()..]))
+    })
 }
 
 /// "resets 3am (Europe/Berlin)", "resets 5pm", "resets Mon 3:30pm (UTC)", "resets Nov 4, 9am",
@@ -729,6 +810,96 @@ mod tests {
             assert!(!is_limit_line(text), "{text}");
         }
         assert!(!is_limit_line(""));
+    }
+
+    /// limit-other-wordings: Claude Code 2.1.296's other usage refusals (its `KTr`/`Wvo` openers),
+    /// each a quota refusal and a limit line, never the bot's reply (Rigel, #2312 QA follow-up).
+    #[test]
+    fn other_cli_limit_wordings_are_quota_and_limit_lines() {
+        for text in [
+            // The seven Rigel found at bad4f13eb
+            "You've reached your Fable limit.",
+            "You've hit your channel's monthly spend limit.",
+            "You've hit your team's shared budget. /model to switch models.",
+            "You're out of usage credits\u{2026}",
+            "You're out of extra usage\u{2026}",
+            "Your org is out of usage · add funds to continue",
+            "Fable 5 requires usage credits.",
+            // The rest of the CLI's own list, as it prints them
+            "You're out of usage credits. Switch to another model",
+            "You're out of extra usage · resets 9pm (UTC)",
+            "Your org is out of usage · contact your admin",
+            "Your seat type doesn't include usage credits",
+            "Your seat type doesn't include extra usage",
+            "Your usage allocation has been disabled by your admin",
+            "Your group's usage limit is set to $0",
+            "Opus 4.5 requires usage credits. Switch models to continue.",
+            "Sonnet requires usage credits.",
+            // Curly apostrophes, "you have", and a reset time after a possessive window
+            "You\u{2019}ve reached your Fable limit.",
+            "You\u{2019}re out of usage credits",
+            "You have reached your weekly limit · resets Mon 3am (UTC)",
+            "You've hit your org's monthly usage limit · resets Nov 1",
+            "  You've hit your channel's monthly spend limit · /usage-credits to raise it.\n",
+        ] {
+            let (class, at) = classify(None, text, now()).unwrap_or_else(|| panic!("not classified: {text}"));
+            assert_eq!(class, FailClass::Quota, "{text}");
+            assert!(at.unwrap() > now(), "{text}");
+            assert!(is_limit_line(text), "not a limit line: {text}");
+            assert!(has_cli_limit_line(&text.to_lowercase()), "{text}");
+        }
+        // Among other lines of error text, as stderr carries it
+        let stderr = "Error: request failed\nYou're out of extra usage · resets 9pm (UTC)\n";
+        assert_eq!(classify(None, stderr, now()).unwrap().0, FailClass::Quota);
+        let (_, at) = classify(None, "You're out of extra usage · resets 9pm (UTC)", now()).unwrap();
+        assert_eq!(at.unwrap(), Utc.with_ymd_and_hms(2026, 10, 16, 21, 0, 0).unwrap());
+    }
+
+    /// limit-other-wordings: the openers and the possessive window don't swallow real answers.
+    /// Rigel's eight prose lines (limit-5-hour-wording/qa-probe, QA F1) and answers that start the
+    /// same way as the new openers stay ordinary replies.
+    #[test]
+    fn answers_that_open_like_a_limit_line_stay_answers() {
+        for text in [
+            // QA F1 corpus
+            "You've hit your word limit for chapter 3, so I trimmed the last scene.",
+            "You've hit your character limit: the KDP title field allows 200.",
+            "X says you've hit your daily post limit, so the thread goes out tomorrow.",
+            "You've hit your GitHub API limit; the release check will run again in an hour.",
+            "You've hit your storage limit on the droplet (97% used).",
+            "Heads up: you hit your KDP upload limit today.",
+            "You've hit your budget limit for this campaign.",
+            "You hit your unlimited plan's fair-use cap.",
+            // The new openers and the possessive window, carried on as a sentence
+            "You've reached your daily goal, nice work.",
+            "You've reached your word limit for the blurb, so I cut two lines.",
+            "You've hit your client's word limit, so I trimmed the intro.",
+            "You've hit your team's shared budget for ads this month, so I paused the campaign.",
+            "You're out of usage credits, so I paused the run until you top up.",
+            "Your org is out of usage credits on OpenAI; Anthropic still works.",
+            "Opus 4.5 requires usage credits on your plan, so I used Sonnet.",
+            "Fable 5 requires usage credits for long runs; here is the cost table.",
+            "Your seat type decides the price.",
+            // QA N2: a sentence that only ends in the model rule
+            "Sonnet is cheaper: Fable 5 requires usage credits.",
+            "Opus 4.5, for now, requires usage credits.",
+            "Sonnet is fine; Fable 5 requires usage credits.",
+            // Apostrophes are allowed only as one possessive first word of the window
+            "You've hit your client's editor's word limit.",
+            "You've hit your don't-care limit.",
+            // Never bare "limit", "budget" or "credits"
+            "You've hit your budget.",
+            "Out of credits for this week, see you Monday.",
+        ] {
+            assert!(!is_limit_line(text), "limit line: {text}");
+            assert!(!has_cli_limit_line(&text.to_lowercase()), "{text}");
+        }
+        // Rate limits stay rate limits with a possessive window too
+        assert!(!is_limit_line("You've hit your org's rate limit. Please slow down."));
+        assert_eq!(
+            classify(None, "You've hit your org's rate limit. Please slow down.", now()).unwrap().0,
+            FailClass::Transient
+        );
     }
 
     #[test]
