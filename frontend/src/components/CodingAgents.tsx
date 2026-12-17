@@ -34,7 +34,7 @@ export interface ScopeSpace {
 const errText = (e: unknown, fallback: string) => (e instanceof ConnectionError || e instanceof Error ? e.message : fallback);
 
 const btn =
-  'inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-lg text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50';
+  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 rounded-lg text-meta font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50';
 const quiet = `${btn} text-zinc-300 border border-zinc-800 hover:bg-zinc-800 hover:text-zinc-100`;
 const primary = `${btn} text-white bg-sky-600 hover:bg-sky-700`;
 
@@ -62,7 +62,7 @@ export const CopyButton: React.FC<{ text: string; label: string }> = ({ text, la
   );
 };
 
-const CodeBox: React.FC<{ text: string; label: string }> = ({ text, label }) => (
+export const CodeBox: React.FC<{ text: string; label: string }> = ({ text, label }) => (
   <div className="flex items-start gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2">
     <pre
       tabIndex={0}
