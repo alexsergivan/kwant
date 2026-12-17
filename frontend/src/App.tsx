@@ -119,7 +119,7 @@ import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
 import { showToast, type ToastTone } from './toastStore';
 import { notSentTo, plainError, type PlainContext, type PlainError } from './plainWords';
-import { openTurnSince, watchConnection, type ConnectionState } from './connection';
+import { keepStreamOpen, openTurnSince, streamSignInCheck, watchConnection, type ConnectionState } from './connection';
 import { ConnectionBar } from './components/ConnectionBar';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
 import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeData';
@@ -219,7 +219,7 @@ import { pinAfterPick } from './modelPick';
 import { useEngines } from './useEngines';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
-import { PersonCancelledError, personFetch } from './auth';
+import { PersonCancelledError, UNAUTHORIZED_EVENT, personFetch } from './auth';
 import { ContinueError, continueChatApi, continueErrorLine, continuedLine, forkOf } from './continueChat';
 import { OPEN_ADD_TOOL_EVENT, type OpenAddTool, signInToServer } from './mcp';
 import type { McpServerFocus } from './components/McpServersModal';
@@ -1791,7 +1791,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // Connect to SSE stream
   useEffect(() => {
-    const sse = new EventSource(eventsUrl(space.id));
     let dropped = false;
     // #1815: about 3 s of errors without a reconnect shows the offline bar; the reconnect clears it ("Back online").
     const link = watchConnection(setConnection);
@@ -1834,13 +1833,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       setTurns(next);
     };
 
-    sse.onerror = () => {
+    const onStreamError = () => {
       dropped = true;
       link.error();
     };
     // First connect and every reconnect: running turns from the server. After a drop, also
     // whatever changed meanwhile in the open chat, the open bot's conversations and open hand-offs.
-    sse.onopen = () => {
+    const onStreamOpen = () => {
       link.open();
       hydrateFromServer();
       if (dropped) {
@@ -1851,7 +1850,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       dropped = false;
     };
 
-    sse.onmessage = (e) => {
+    const onStreamMessage = (e: MessageEvent) => {
       try {
         const event = JSON.parse(e.data);
         if (event.type === 'waiting_updated' || event.type === 'WaitingUpdated') {
@@ -2480,8 +2479,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     };
 
+    // QA F1/F2 (#2321): a closed stream (a proxy's 502 while kwant restarts) is reopened, a blip in about 1 s; signed
+    // out from another device, the sign-in screen takes over instead of a bar that never clears.
+    const stream = keepStreamOpen({
+      open: () => {
+        const sse = new EventSource(eventsUrl(space.id));
+        sse.onmessage = onStreamMessage;
+        return sse;
+      },
+      onOpen: onStreamOpen,
+      onError: onStreamError,
+      signedIn: () => streamSignInCheck(),
+      onSignedOut: () => window.dispatchEvent(new Event(UNAUTHORIZED_EVENT)),
+    });
+
     return () => {
-      sse.close();
+      stream.dispose();
       link.dispose();
       setConnection('online');
       clearAllTurns();

@@ -3,7 +3,7 @@
  *
  * - `online`: nothing shows.
  * - `offline`: the stream has failed for `graceMs` (about 3 s) without coming back: one quiet "Offline ·
- *   reconnecting…" bar. The browser keeps reconnecting by itself, so there is nothing for the person to do.
+ *   reconnecting…" bar. `keepStreamOpen` keeps reconnecting by itself, so there is nothing for the person to do.
  * - `back`: the stream opened again after the bar showed: "Back online" for `backMs`, then `online`.
  *
  * A blip shorter than the grace never shows anything, and repeated errors while offline never start the clock
@@ -77,6 +77,110 @@ export function watchConnection(
       back = stop(back);
     },
   };
+}
+
+/**
+ * QA F1/F2 (#2321): keeps the event stream open by reopening it ourselves after every error.
+ *
+ * A browser gives up on an EventSource for good after a non-200 answer (a reverse proxy's 502 while kwant restarts),
+ * and otherwise waits its own fixed time before retrying (Chromium 3 s, Firefox 5 s), the same length as the
+ * offline grace. So on each error the stream is closed and a new one opened after `delays` (1 s, then longer), and a
+ * blip reconnects well inside the grace. Before each new stream `signedIn()` asks the server whether this browser
+ * is still signed in; when it is not (a 401 or 403 on the stream, signed out from another device), `onSignedOut`
+ * runs once and nothing reopens, so the sign-in screen takes over instead of a stuck "reconnecting…".
+ */
+export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 5000];
+
+export interface StreamLike {
+  onopen: ((ev: Event) => unknown) | null;
+  onerror: ((ev: Event) => unknown) | null;
+  close(): void;
+}
+
+export interface KeptStream {
+  /** Closes the stream and stops reopening it. */
+  dispose(): void;
+}
+
+/** 'out' only when the server says so; anything else (no answer, a 502) is 'unknown' and the stream is tried again. */
+export type SignInCheck = 'in' | 'out' | 'unknown';
+
+export function keepStreamOpen({
+  open,
+  onOpen,
+  onError,
+  signedIn = async () => 'unknown',
+  onSignedOut = () => undefined,
+  delays = RECONNECT_DELAYS_MS,
+  timers = browserTimers,
+}: {
+  open: () => StreamLike;
+  onOpen: () => void;
+  onError: () => void;
+  signedIn?: () => Promise<SignInCheck>;
+  onSignedOut?: () => void;
+  delays?: readonly number[];
+  timers?: Timers;
+}): KeptStream {
+  let failures = 0;
+  let done = false;
+  let retry: unknown = null;
+  let stream: StreamLike | null = null;
+  const start = () => {
+    if (done) return;
+    const s = open();
+    stream = s;
+    s.onopen = () => {
+      if (done || stream !== s) return;
+      failures = 0;
+      onOpen();
+    };
+    s.onerror = () => {
+      if (done || stream !== s) return;
+      s.close();
+      stream = null;
+      onError();
+      const wait = delays[Math.min(failures, delays.length - 1)];
+      failures += 1;
+      retry = timers.set(() => {
+        retry = null;
+        signedIn()
+          .catch((): SignInCheck => 'unknown')
+          .then((state) => {
+            if (done) return;
+            if (state === 'out') {
+              done = true;
+              onSignedOut();
+              return;
+            }
+            start();
+          });
+      }, wait);
+    };
+  };
+  start();
+  return {
+    dispose() {
+      done = true;
+      if (retry !== null) timers.clear(retry);
+      retry = null;
+      stream?.close();
+      stream = null;
+    },
+  };
+}
+
+/** Whether this browser is still signed in, from /api/auth/status (not guarded, so it answers when signed out). */
+export async function streamSignInCheck(send: typeof fetch = (...a) => fetch(...a)): Promise<SignInCheck> {
+  try {
+    const res = await send('/api/auth/status', { cache: 'no-store' });
+    if (res.status === 401 || res.status === 403) return 'out';
+    if (!res.ok) return 'unknown';
+    const s = (await res.json()) as { auth_required?: unknown; authenticated?: unknown };
+    return s.auth_required === true && s.authenticated === false ? 'out' : 'in';
+  } catch {
+    return 'unknown';
+  }
 }
 
 /** The running turn's start in the open chat, from the server: the turn the live steps belong to, else its earliest. */

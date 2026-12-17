@@ -14,7 +14,7 @@ const ui = await loadBundled(`
   import { ChatView } from './src/components/ChatView';
   import { ConnectionBar } from './src/components/ConnectionBar';
   import { Clock } from './src/components/WorkingClock';
-  export { watchConnection, openTurnSince, OFFLINE_GRACE_MS, BACK_ONLINE_MS } from './src/connection';
+  export { watchConnection, openTurnSince, keepStreamOpen, streamSignInCheck, OFFLINE_GRACE_MS, BACK_ONLINE_MS, RECONNECT_DELAYS_MS } from './src/connection';
   export { liveTurnStart } from './src/workingStrip';
   export { applyTurnEvent } from './src/threads';
   export const bar = (state) => renderToStaticMarkup(React.createElement(ConnectionBar, { state }));
@@ -181,4 +181,102 @@ test('a queued turn that starts counts from its start, as the server\'s since do
   assert.ok(Date.parse(started.t.since) > Date.now() - 5_000, 'the wait in line is not run time');
   const again = ui.applyTurnEvent(started, { type: 'TurnStarted', data: { turn_id: 't', kwant_id: 'k', context_id: 'c' } });
   assert.equal(again.t.since, started.t.since, 'a repeated start keeps the first');
+});
+
+/** Streams the test opens: each one can open, fail, or close like an EventSource. */
+function fakeStreams() {
+  const made = [];
+  return {
+    made,
+    open: () => {
+      const s = { onopen: null, onerror: null, closed: false, close() { this.closed = true; } };
+      made.push(s);
+      return s;
+    },
+    last: () => made[made.length - 1],
+  };
+}
+const flush = () => new Promise((r) => setImmediate(r));
+
+test('QA F1: a stream closed by a 502 is reopened; the reconnect clears the bar and Send works again', async () => {
+  const timers = fakeTimers();
+  const seen = [];
+  const w = ui.watchConnection((s) => seen.push(s), { timers });
+  const streams = fakeStreams();
+  const kept = ui.keepStreamOpen({ open: streams.open, onOpen: () => w.open(), onError: () => w.error(), timers, signedIn: async () => 'unknown' });
+  streams.last().onopen();
+  assert.deepEqual(seen, []);
+  // kwant stops behind the proxy: every try is a 502, which closes an EventSource for good.
+  for (let i = 0; i < 4; i++) {
+    const s = streams.last();
+    s.onerror();
+    assert.equal(s.closed, true, 'the dead stream is closed, not left to the browser');
+    timers.tick(ui.RECONNECT_DELAYS_MS[Math.min(i, ui.RECONNECT_DELAYS_MS.length - 1)]);
+    await flush();
+  }
+  assert.deepEqual(seen, ['offline'], 'one bar for the whole outage');
+  assert.equal(streams.made.length, 5, 'a new stream after every failure');
+  // kwant answers 200 again: the next stream opens.
+  streams.last().onopen();
+  assert.deepEqual(seen, ['offline', 'back']);
+  timers.tick(ui.BACK_ONLINE_MS);
+  assert.deepEqual(seen, ['offline', 'back', 'online']);
+  // A later drop starts again from the short wait.
+  streams.last().onerror();
+  timers.tick(ui.RECONNECT_DELAYS_MS[0]);
+  await flush();
+  assert.equal(streams.made.length, 6);
+  kept.dispose();
+  w.dispose();
+  assert.equal(streams.last().closed, true);
+  assert.equal(timers.pending(), 0);
+});
+
+test('QA F2: a one-off stream cut reconnects in about 1 s, inside the 3 s grace, so nothing shows', async () => {
+  assert.ok(ui.RECONNECT_DELAYS_MS[0] <= 1000 && ui.RECONNECT_DELAYS_MS[0] < ui.OFFLINE_GRACE_MS);
+  const timers = fakeTimers();
+  const seen = [];
+  const w = ui.watchConnection((s) => seen.push(s), { timers });
+  const streams = fakeStreams();
+  ui.keepStreamOpen({ open: streams.open, onOpen: () => w.open(), onError: () => w.error(), timers });
+  streams.last().onopen();
+  for (let run = 0; run < 5; run++) {
+    streams.last().onerror();
+    timers.tick(ui.RECONNECT_DELAYS_MS[0]);
+    await flush();
+    streams.last().onopen();
+    timers.tick(5000);
+  }
+  assert.deepEqual(seen, [], '5 of 5 blips show no bar change');
+});
+
+test('QA F1: signed out from another device, the stream stops and the sign-in screen takes over', async () => {
+  const timers = fakeTimers();
+  const streams = fakeStreams();
+  let out = 0;
+  ui.keepStreamOpen({ open: streams.open, onOpen: () => {}, onError: () => {}, timers, signedIn: async () => 'out', onSignedOut: () => out++ });
+  streams.last().onerror();
+  timers.tick(ui.RECONNECT_DELAYS_MS[0]);
+  await flush();
+  assert.equal(out, 1);
+  assert.equal(streams.made.length, 1, 'no new stream once signed out');
+  assert.equal(timers.pending(), 0);
+});
+
+test('the sign-in check: only the server saying "not signed in" (or 401/403) counts as signed out', async () => {
+  const answer = (status, body) => async () => new Response(JSON.stringify(body ?? {}), { status });
+  assert.equal(await ui.streamSignInCheck(answer(200, { auth_required: true, authenticated: false })), 'out');
+  assert.equal(await ui.streamSignInCheck(answer(401)), 'out');
+  assert.equal(await ui.streamSignInCheck(answer(403)), 'out');
+  assert.equal(await ui.streamSignInCheck(answer(200, { auth_required: true, authenticated: true })), 'in');
+  assert.equal(await ui.streamSignInCheck(answer(200, { auth_required: false, authenticated: false })), 'in');
+  assert.equal(await ui.streamSignInCheck(answer(502)), 'unknown');
+  assert.equal(await ui.streamSignInCheck(async () => { throw new TypeError('Failed to fetch'); }), 'unknown');
+});
+
+test('App.tsx opens the event stream through keepStreamOpen, not a bare EventSource it never reopens', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /keepStreamOpen\(\{/);
+  assert.match(app, /onSignedOut: \(\) => window\.dispatchEvent\(new Event\(UNAUTHORIZED_EVENT\)\)/);
+  assert.doesNotMatch(app, /sse\.onerror =/);
 });
