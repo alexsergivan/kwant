@@ -893,10 +893,13 @@ async fn a_finished_jobs_idle_page_closes_to_make_room_when_the_real_count_cant_
     }
 
     state.job_pages.set_real_pids(None); // the container can't be read
-    // Two blanked team pages (26 each) plus the new job's own page and context (60): 112, exactly
-    // at budget once the finished job's page (20 more, 132 total before) closes.
+    // The finished job's own team page was created to host it and never navigated, so it prices
+    // as blanked too (26), same as the two idle teams': three blanked team pages (26 each) plus
+    // the finished job's page (20) plus the new job's own page and context (60): 158. Budget 138
+    // is exactly what's left once just the finished job's page (20) closes - the loop stops right
+    // there, before it would ever need to touch the idle teams' pages.
     state.job_pages.set_page_budget(
-        2 * browser_pages::BLANKED_TEAM_PAGE_PIDS + browser_pages::TEAM_PAGE_PIDS + browser_pages::JOB_PAGE_PIDS,
+        3 * browser_pages::BLANKED_TEAM_PAGE_PIDS + browser_pages::TEAM_PAGE_PIDS + browser_pages::JOB_PAGE_PIDS,
     );
 
     let tenth = new_team(&state, "new-team").await;

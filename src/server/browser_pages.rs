@@ -152,14 +152,17 @@ fn still_over_budget(blanked: &std::collections::HashSet<String>, real: Option<u
 }
 
 /// What a job is told when the browser holds as many pages as it can run (its process budget),
-/// every one is held or in use, and it didn't free up even after kwant closed what it could and
-/// kept retrying on its own for a while. Never tells the job what to close or to say "continue":
-/// that's kwant's own job, not the person's or another job's.
+/// every one is held or in use, and it didn't free up even after kwant made room where it could
+/// and kept retrying on its own for a while. Never tells the job what to close or to say
+/// "continue" (that's kwant's own job, not the person's or another job's), and never promises a
+/// further retry kwant itself won't make: unlike [`crate::sandbox::service::BROWSER_BUSY`], a
+/// full browser isn't retried again at the reply level once this is returned
+/// ([`super::busy_retry`] only retries [`crate::sandbox::service::BROWSER_BUSY_CODE`]).
 pub fn browser_full_message() -> String {
     "The browser is full: it has as many pages open as it can run, and every one is in use by a \
-     job or waiting for a person. Kwant already closed what it could and waited for room on its \
-     own, but none freed up in time, so this step is postponed; it will be tried again once a \
-     page is free, and nothing is wrong with the browser."
+     job or waiting for a person. Kwant already made room where it could and kept retrying this \
+     step on its own for a few minutes; that wasn't enough this time. Try again in a few minutes; \
+     nothing is wrong with the browser."
         .to_string()
 }
 
