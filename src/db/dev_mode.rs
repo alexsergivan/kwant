@@ -1357,4 +1357,67 @@ mod tests {
         let r = db.dev_repo(SPACE, &ghe).await.unwrap().unwrap();
         assert_eq!((r.branch.as_str(), r.last_seen_sha.as_deref()), ("release", None), "a new branch starts over");
     }
+
+    /// dev-repo-map-follows-repo: draws and saves `map` as `key`'s project map.
+    async fn draw_map(db: &Database, key: &str, map: &str) {
+        let now = Utc::now();
+        let drawing = r#"{"kind":"drawing","by_bot_id":"ada","since":"2026-12-17T17:00:00Z"}"#;
+        assert!(db.claim_project_map_draw(SPACE, key, "d1", drawing, r#"{"parts":[]}"#, now, now - chrono::Duration::minutes(20)).await.unwrap());
+        assert!(db.save_project_map(SPACE, key, "d1", map, now).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_repo_drops_its_project_map() {
+        let (db, _tmp) = db().await;
+        let key = repo_key("github.com", "demo-org/app");
+        let other = repo_key("github.com", "demo-org/site");
+        for (k, r) in [(&key, "demo-org/app"), (&other, "demo-org/site")] {
+            db.add_dev_repo(SPACE, k.as_str(), None, r, Some("github.com"), "main", None, BY_HAND).await.unwrap();
+        }
+        draw_map(&db, &key, r#"{"version":1,"n":1}"#).await;
+        draw_map(&db, &other, r#"{"version":1,"n":2}"#).await;
+        assert!(db.delete_dev_repo(SPACE, &key).await.unwrap());
+        assert!(db.project_map(SPACE, &key).await.unwrap().is_none(), "the removed repo's map goes with it");
+        assert_eq!(db.project_map(SPACE, &other).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"n":2}"#), "another repo's map stays");
+        // Adding the repo back starts with no map
+        db.add_dev_repo(SPACE, &key, None, "demo-org/app", Some("github.com"), "main", None, BY_HAND).await.unwrap();
+        assert!(db.project_map(SPACE, &key).await.unwrap().is_none());
+        // No such row: false, and nothing is removed
+        draw_map(&db, "github.com/demo-org/gone", r#"{"version":1}"#).await;
+        assert!(!db.delete_dev_repo(SPACE, "github.com/demo-org/gone").await.unwrap());
+        assert!(db.project_map(SPACE, "github.com/demo-org/gone").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn rekeying_a_repo_moves_its_project_map() {
+        let (db, _tmp) = db().await;
+        let gh = repo_key("github.com", "demo-org/app");
+        let ghe = repo_key("ghe.example.com", "demo-org/app");
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_MIGRATION).await.unwrap();
+        draw_map(&db, &gh, r#"{"version":1,"n":1}"#).await;
+        assert!(db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        let row = db.project_map(SPACE, &ghe).await.unwrap().unwrap();
+        assert_eq!((row.repo_key.as_str(), row.map.as_deref()), (ghe.as_str(), Some(r#"{"version":1,"n":1}"#)));
+        assert!(db.project_map(SPACE, &gh).await.unwrap().is_none(), "nothing stays under the old key");
+        // A refused rekey (taken key) moves no map
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_HAND).await.unwrap();
+        draw_map(&db, &gh, r#"{"version":1,"n":9}"#).await;
+        assert!(!db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        assert_eq!(db.project_map(SPACE, &gh).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"n":9}"#));
+        assert_eq!(db.project_map(SPACE, &ghe).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"n":1}"#));
+    }
+
+    #[tokio::test]
+    async fn rekeying_replaces_a_stale_map_at_the_new_key() {
+        let (db, _tmp) = db().await;
+        let gh = repo_key("github.com", "demo-org/app");
+        let ghe = repo_key("ghe.example.com", "demo-org/app");
+        db.add_dev_repo(SPACE, &gh, None, "demo-org/app", Some("github.com"), "main", None, BY_MIGRATION).await.unwrap();
+        draw_map(&db, &gh, r#"{"version":1,"from":"gh"}"#).await;
+        // An orphan map at the new key, with no repo row (left by an install before this fix)
+        draw_map(&db, &ghe, r#"{"version":1,"from":"orphan"}"#).await;
+        assert!(db.rekey_dev_repo(SPACE, &gh, &ghe, "ghe.example.com").await.unwrap());
+        assert_eq!(db.project_map(SPACE, &ghe).await.unwrap().unwrap().map.as_deref(), Some(r#"{"version":1,"from":"gh"}"#));
+        assert!(db.project_map(SPACE, &gh).await.unwrap().is_none());
+    }
 }
