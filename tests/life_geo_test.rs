@@ -222,8 +222,9 @@ fn nominatim_gate_check_allows_one_late_arrival() {
     for ok in [[0, 1000, 2000], [170, 1000, 2000], [400, 1000, 2000], [0, 1400, 2000], [0, 1000, 2450]] {
         assert_eq!(nominatim_spaced(at(ok)), Ok(()), "arrivals at {ok:?} ms are the gate's 1 s slots");
     }
-    // No gate (all within a few ms), two in one slot, or slots half as long as the limit.
-    for bad in [[0, 2, 5], [0, 0, 1000], [0, 1000, 1000], [0, 500, 1000]] {
+    // No gate (all within a few ms), two in one slot, slots half as long as the limit, or two sends 400 ms apart
+    // inside a 2 s span ([0, 400, 2000]: only the gap half of the check catches that one).
+    for bad in [[0, 2, 5], [0, 0, 1000], [0, 1000, 1000], [0, 500, 1000], [0, 400, 2000]] {
         assert!(nominatim_spaced(at(bad)).is_err(), "arrivals at {bad:?} ms break 1 request a second");
     }
 }
