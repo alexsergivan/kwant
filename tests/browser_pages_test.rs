@@ -840,8 +840,13 @@ async fn a_finished_jobs_idle_page_closes_to_make_room_when_the_real_count_can_b
     open_page(&state, &busy_team, "upload").await.expect("the finished job's page opens");
     drop(turn);
     let busy_key = job_page_key(&busy_team, "k", "upload").unwrap();
-    // The oldest page, so `make_browser_room` tries it first: closing it alone must be enough.
+    // The oldest pages, so `make_browser_room` tries them first: closing the job page alone must
+    // be enough. Its team's own context page needs backdating too - without it, the context page's
+    // `at` is only ever set lazily (the first `open_pages` call, i.e. this one), in whatever order
+    // the sessions map happens to iterate, which could tie it with (or put it after) the idle
+    // teams' pages and make this test flaky.
     state.browser_service.set_page_used_at(&busy_key, Duration::from_secs(600));
+    state.browser_service.set_page_used_at(&busy_team, Duration::from_secs(600));
 
     // A few other teams' panels, idle and blanked, same as the live incident - they have room to
     // spare and must never be touched to make this room.
@@ -882,7 +887,9 @@ async fn a_finished_jobs_idle_page_closes_to_make_room_when_the_real_count_cant_
     open_page(&state, &busy_team, "upload").await.expect("the finished job's page opens");
     drop(turn);
     let busy_key = job_page_key(&busy_team, "k", "upload").unwrap();
+    // Backdate the team's own context page too - see the sibling test above for why.
     state.browser_service.set_page_used_at(&busy_key, Duration::from_secs(600));
+    state.browser_service.set_page_used_at(&busy_team, Duration::from_secs(600));
 
     let mut idle_teams = Vec::new();
     for i in 0..2 {
