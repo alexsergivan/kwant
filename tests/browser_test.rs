@@ -88,6 +88,7 @@ async fn the_browser_tool_tells_the_bot_to_use_file_tools_for_a_path() {
     let controller = BrowserController::new(65530);
     let err = kwnt::tools::sandbox::browser_navigate_with_controller(
         Some(&controller),
+        None,
         &json!({"url": "/Users/oleksandr.ivanchenko/dev/KORB/web"}),
     )
     .await

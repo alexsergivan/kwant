@@ -7604,11 +7604,17 @@ fn browser_unavailable(state: &AppState) -> (StatusCode, Json<serde_json::Value>
 /// routes it calls (screenshot, restart, navigate/page/act/interact) between stream retries, so
 /// [`BROWSER_DOWN_RETRY`](crate::sandbox::service::BROWSER_DOWN_RETRY), a bot's "retry this step
 /// … or end your turn", becomes [`BROWSER_UNREACHABLE_VIEW`](crate::sandbox::service::BROWSER_UNREACHABLE_VIEW)
-/// there (#1853 design check D1). Bots keep it: the `browser_*` tools call the handlers directly
-/// and the `/bot/` routes don't pass through here. Local mode's own reasons pass unchanged.
-fn person_reason(reason: String) -> String {
+/// there (#1853 design check D1). [`VM_NEEDS_DOCKER`](crate::sandbox::service::VM_NEEDS_DOCKER),
+/// a bot's "ask the person to open Settings › Computer…", becomes the Settings card's own line
+/// (computer-mode-honest F2): a person reading their own pane is told once, in the card's words,
+/// never in the words meant to tell a bot who to ask. Bots keep it: the `browser_*` tools call the
+/// handlers directly and the `/bot/` routes don't pass through here. Local mode's own reasons pass
+/// unchanged.
+pub(crate) fn person_reason(reason: String) -> String {
     if reason == crate::sandbox::service::BROWSER_DOWN_RETRY {
         crate::sandbox::service::BROWSER_UNREACHABLE_VIEW.to_string()
+    } else if reason == crate::sandbox::service::VM_NEEDS_DOCKER {
+        crate::sandbox::service::VM_NEEDS_DOCKER_LINE.to_string()
     } else {
         reason
     }
@@ -8722,6 +8728,10 @@ pub async fn execute_tool(
 
     let runner = match controller {
         Some(ctrl) => state.tools.clone().with_browser(ctrl),
+        // #1799: say the real reason (e.g. Docker missing) in the step, not always the generic
+        // "kwant is bringing it back on its own" retry message.
+        None if tool_name.starts_with("browser_") => state.tools.clone()
+            .with_browser_unavailable_reason(state.browser_service.unavailable_reason()),
         None => state.tools.clone(),
     };
 
@@ -8775,7 +8785,7 @@ mod tests {
     /// person's words there. Busy and local mode's own reasons pass unchanged.
     #[test]
     fn the_persons_routes_never_say_a_bots_retry_line() {
-        use crate::sandbox::service::{BROWSER_BUSY, BROWSER_DOWN_RETRY, BROWSER_UNREACHABLE_VIEW};
+        use crate::sandbox::service::{BROWSER_BUSY, BROWSER_DOWN_RETRY, BROWSER_UNREACHABLE_VIEW, VM_NEEDS_DOCKER, VM_NEEDS_DOCKER_LINE};
         use axum::{http::StatusCode, Json};
         use serde_json::json;
         let refused = |error: &str| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": error, "is_running": false})));
@@ -8790,6 +8800,10 @@ mod tests {
             assert_eq!(super::for_person(refused(kept)).1 .0["error"], kept);
             assert_eq!(super::person_reason(kept.into()), kept);
         }
+        // computer-mode-honest F2: the bot's "ask the person to…" sentence becomes the card's own
+        // line, not the generic "nothing to do here" meant for a self-healing outage.
+        assert_eq!(super::for_person(refused(VM_NEEDS_DOCKER)).1 .0["error"], VM_NEEDS_DOCKER_LINE);
+        assert_eq!(super::person_reason(VM_NEEDS_DOCKER.into()), VM_NEEDS_DOCKER_LINE);
         let other = (StatusCode::CONFLICT, Json(json!({"status": "human control"})));
         assert_eq!(super::for_person(other).1 .0, json!({"status": "human control"}));
     }
