@@ -342,6 +342,12 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     let pinned = pass.push.clone().expect("a pinned push");
     env.state.db.set_kwant_mcp_servers(&env.a, &[]).await.unwrap();
     assert_eq!(connected_push::send(&env.state, &env.a, &pinned).await, None, "not on the list");
+    // push-anyway-says-why: and why, for the person's Push anyway card
+    let none = connected_push::try_send(&env.state, &env.a, &pinned).await;
+    assert_eq!(none, Err(connected_push::NotSent::NoConnection));
+    let line = prepush::push_failed_json(&none).unwrap();
+    assert_eq!((line["kind"].as_str(), line["retry"].as_bool()), (Some("no_connection"), Some(true)), "{line}");
+    assert!(line["text"].as_str().unwrap().contains("no GitHub connection for this bot"), "{line}");
     assert_eq!(connected_push::prompt_note(&env.state, &env.a).await, None);
     env.state.db.set_kwant_mcp_servers(&env.a, std::slice::from_ref(&github.id)).await.unwrap();
     for other in [
@@ -353,6 +359,7 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     ] {
         git(&folder, &["remote", "set-url", "origin", &other]);
         assert_eq!(connected_push::send(&env.state, &env.a, &pinned).await, None, "{other}");
+        assert_eq!(connected_push::try_send(&env.state, &env.a, &pinned).await, Err(connected_push::NotSent::NotGithub), "{other}");
     }
     // A rewrite the bot planted moves the push off GitHub: kwant sends nothing
     git(&folder, &["remote", "set-url", "origin", &remote]);
@@ -397,5 +404,73 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     assert!(again["message"].as_str().unwrap().contains("is already on juno-conn"), "{again}");
     assert_eq!(receive_packs(), before + 1);
     assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::PUSHED, "not asked again");
+
+    // 5. push-anyway-says-why (Dec 17 live watch, card pp_e1264dfd): another bot pushed commits to
+    // the branch on GitHub file by file, and this bot's commit is a squash that doesn't have them.
+    // The person presses Push anyway; GitHub turns kwant's push down (not a fast-forward)
+    let other = env.tmp.path().join("folders").join("frontend-bot");
+    git(env.tmp.path(), &["clone", "-q", "-b", "juno-conn", origin_repo.to_str().unwrap(), other.to_str().unwrap()]);
+    commit(&other, "src/board.rs", "pub fn board() {}\n", "Board, file 1");
+    commit(&other, "src/board_view.rs", "pub fn view() {}\n", "Board, file 2");
+    git(&other, &["push", "-q", "origin", "juno-conn"]);
+    let ahead = git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]);
+    // The bot's squash: the same change as `skipped`, as a new commit on its parent
+    git(&folder, &["commit", "-q", "--amend", "-m", "Skip the slow test (squashed)"]);
+    let squashed = git(&folder, &["rev-parse", "HEAD"]);
+    assert_ne!(squashed, skipped);
+    let (held, ran) = bash(&env, "t7", push, &folder).await;
+    assert!(ran.is_none(), "{held}");
+    let card = env.state.db.prepush_cards(&space, 50).await.unwrap().into_iter().find(|r| r.head_sha == squashed).unwrap();
+    assert_eq!(card.status, kwnt::db::dev_prepush::BLOCKED, "{card:?}");
+    // git reads the hub's refs, sees the push isn't a fast-forward and stops before it sends a pack
+    // (Rigel's replay, rigel-2333-scratch/nonff_replay.sh): so kwant asked once and sent nothing
+    let ref_reads = || hub_state.seen.lock().unwrap().iter().filter(|(p, _)| p.ends_with("/info/refs")).count();
+    let (before, reads_before) = (receive_packs(), ref_reads());
+    let (s, v) = call(&env.app, "POST", &format!("/api/dev/prepush/{}/override", card.id), Some(json!({"reason": "the squash is what we want on the branch"}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert!(ref_reads() > reads_before, "kwant tried: it asked the hub for its refs");
+    assert_eq!(receive_packs(), before, "no pack went");
+    assert_eq!(git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]), ahead, "nothing went");
+    // The card stays overridden and says why, in its JSON and in the database
+    assert_eq!(v["status"], kwnt::db::dev_prepush::OVERRIDDEN, "{v}");
+    assert_eq!(v["push_failed"]["kind"], "rejected", "{v}");
+    assert_eq!(v["push_failed"]["retry"], false, "the same push can't go: {v}");
+    let why = v["push_failed"]["text"].as_str().unwrap();
+    assert!(why.contains("juno-conn on demo-org/demo-app has commits this push doesn't have"), "{why}");
+    let (s, again) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", card.id), None).await;
+    assert_eq!((s.as_u16(), &again["push_failed"]), (200, &v["push_failed"]), "{again}");
+    let grant = env.state.db.prepush_grant_of_card(&card.id).await.unwrap().expect("the override's grant");
+    assert!(grant.used_at.is_none(), "the grant waits for the bot's push: {grant:?}");
+
+    // 6. The bot pushes again from a worktree of the same repo (another folder), as StudioLead did.
+    // Another commit there isn't covered by the person's override
+    let wt = env.tmp.path().join("folders").join("conn-push");
+    git(&folder, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "juno-conn"]);
+    let wt_key = wt.canonicalize().unwrap().to_string_lossy().into_owned();
+    commit(&wt, "src/later.rs", &clean_review("CONNLATER"), "Something later");
+    let later = git(&wt, &["rev-parse", "HEAD"]);
+    assert!(env.state.db.live_override_elsewhere(&space, &env.a, &wt_key, "juno-conn", &later).await.unwrap().is_none(), "another commit");
+    assert!(env.state.db.live_override_elsewhere(&space, &env.a, &wt_key, "juno-other", &squashed).await.unwrap().is_none(), "another branch");
+    let found = env.state.db.live_override_elsewhere(&space, &env.a, &wt_key, "juno-conn", &squashed).await.unwrap().expect("the same commit");
+    assert_eq!(found.id, card.id);
+    if let Ok(pass) = prepush::check_command(&env.state, &env.a, "git push origin HEAD:juno-conn", &wt).await {
+        assert!(!pass.overrides.contains(&card.id), "{:?}", pass.overrides);
+    }
+    assert!(env.state.db.prepush_grant_of_card(&card.id).await.unwrap().unwrap().used_at.is_none(), "still waiting");
+    // Once GitHub's branch no longer has the other bot's commits (here they are dropped), the same
+    // commit is a fast-forward, and the person's override covers it from the worktree
+    git(&origin_repo, &["update-ref", "refs/heads/juno-conn", &git(&folder, &["rev-parse", "HEAD~1"])]);
+    git(&wt, &["checkout", "-q", "--detach", &squashed]);
+    let cards_before = env.state.db.prepush_cards(&space, 200).await.unwrap().iter().filter(|r| r.folder == wt_key && r.head_sha == squashed).count();
+    assert_eq!(cards_before, 0);
+    let (allowed, ran) = bash(&env, "t8", push, &wt).await;
+    assert_eq!(allowed["behavior"], "allow", "the override covers the same commit from the worktree: {allowed}");
+    let (code, stdout, stderr) = ran.unwrap();
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    assert_eq!(git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]), squashed, "GitHub has the squash");
+    assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::PUSHED);
+    assert_eq!(env.state.db.prepush_cards(&space, 200).await.unwrap().iter().filter(|r| r.folder == wt_key && r.head_sha == squashed).count(), 0, "no new card for the worktree");
+    let (_, after) = call(&env.app, "GET", &format!("/api/dev/prepush/{}", card.id), None).await;
+    assert!(after["push_failed"].is_null(), "a pushed card says nothing failed: {after}");
     connected_push::github_origin_for_test(None);
 }
