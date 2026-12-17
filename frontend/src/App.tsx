@@ -128,6 +128,7 @@ import { browserTabDoc, createTabSignal } from './tabSignal';
 import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
+import { readRecentChats, rememberChat, searchPages, type PlaceTarget } from './searchPlaces';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
 import { auditShortLine, auditTurnLine } from './auditor';
@@ -2810,6 +2811,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
 
   const handleSelectTeam = (team: Team) => {
+    rememberChat(space.id, { kind: 'team', id: team.id });
     setOpenThreadId(null);
     setPage('chat');
     setPhoneView('chat');
@@ -2861,11 +2863,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     isChannelRef.current = true;
     const matchedTeam = teamOfChannel(teams, channel);
     setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
+    // A team's own channel is that team's chat: search lists it as the team.
+    rememberChat(space.id, matchedTeam ? { kind: 'team', id: matchedTeam.id } : { kind: 'channel', id: channel.id });
     setMessages(messagesCacheRef.current[channel.id] || []);
     playSfx('click');
   };
 
   const handleSelectKwant = (kwant: Kwant) => {
+    rememberChat(space.id, { kind: 'bot', id: kwant.id });
     prepushReturnRef.current = null;
     setOpenThreadId(null);
     setPage('chat');
@@ -6627,6 +6632,19 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             onClose={() => setIsSearchOpen(false)}
             kwants={kwants}
             channels={channels}
+            teams={teams}
+            pages={searchPages({ missionBoard, devDesk: devOn, ideaJar: true, pocketApps: true, parallel: true, plugins: true, life: lifeOn })}
+            recent={readRecentChats(space.id)}
+            onOpenPlace={(t: PlaceTarget) => {
+              if (t.kind === 'bot') handleSelectKwant(t.kwant);
+              else if (t.kind === 'team') handleSelectTeam(t.team);
+              else if (t.kind === 'channel') handleSelectChannel(t.channel);
+              else {
+                // Like the sidebar's Routines row: no card's Edit or Pause focus carries over.
+                setRoutineFocus(null);
+                applyViewRef.current(t.page.view);
+              }
+            }}
             onJump={handleJump}
             onOpenNote={(kwantId, noteId) => {
               const k = kwants.find((x) => x.id === kwantId);

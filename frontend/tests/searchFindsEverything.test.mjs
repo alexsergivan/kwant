@@ -54,7 +54,11 @@ const channels = [
 const pages = m.searchPages({ missionBoard: true, devDesk: true, plugins: true });
 const HIT = { message_id: 'msg1', channel_id: 'c1', channel_name: 'general', kwant_id: null, author: 'Baker', snippet: 'the <mark>board</mark> meeting', created_at: '2026-11-30T08:00:00Z' };
 
+let mounted = null;
 async function mount(props = {}) {
+  // A failed test never leaves its rows for the next one.
+  mounted?.unmount();
+  document.body.innerHTML = '';
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   const opened = [];
   const jumps = [];
@@ -72,6 +76,7 @@ async function mount(props = {}) {
     }),
   );
   await settle();
+  mounted = root;
   return { root, opened, jumps };
 }
 
@@ -172,14 +177,14 @@ test('arrow keys move through every group and wrap; Enter opens the highlighted 
   assert.equal(input().getAttribute('aria-activedescendant'), opts()[0].id);
   await key('ArrowDown');
   assert.equal(input().getAttribute('aria-activedescendant'), opts()[1].id);
-  await key('ArrowDown');
-  assert.equal(opts()[2].getAttribute('aria-selected'), 'true', 'into the Channels group');
+  const firstChannel = opts().findIndex((o) => o.dataset.place === 'channel');
+  assert.ok(firstChannel > 1);
+  for (let i = 1; i < firstChannel; i++) await key('ArrowDown');
+  assert.equal(opts()[firstChannel].getAttribute('aria-selected'), 'true', 'into the Channels group');
   await key('Enter');
   assert.equal(opened.at(-1).kind, 'channel');
   assert.equal(opened.at(-1).channel.id, 'c2');
-  await key('ArrowUp');
-  await key('ArrowUp');
-  await key('ArrowUp');
+  for (let i = 0; i <= firstChannel; i++) await key('ArrowUp');
   assert.equal(opts()[n - 1].getAttribute('aria-selected'), 'true', 'up from the top wraps to the last row');
   await key('Enter');
   assert.equal(jumps.at(-1).message_id, 'msg1', 'the last row is the chat line');
