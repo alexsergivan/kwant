@@ -623,7 +623,8 @@ async fn on_approval(state: &AppState, id: &str, tool_name: &str, details: &Valu
         Some(plain) => format!("<b>{}</b> wants to {}", text::escape(&who), text::escape(&clip(&plain, 120))),
         None => {
             let mut named = format!("<b>{}</b> wants to use <code>{}</code>", text::escape(&who), text::escape(&clip(tool, 80)));
-            if let Some(server) = server {
+            // kwant's own server is never named, "on kwnt_tools" means nothing to the person (#1810)
+            if let Some(server) = server.filter(|s| !crate::mcp::is_own_server(s)) {
                 named.push_str(&format!(" on <code>{}</code>", text::escape(&clip(server, 60))));
             }
             named
