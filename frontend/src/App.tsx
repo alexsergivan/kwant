@@ -125,7 +125,7 @@ import { setKnownBots } from './botLooks';
 import { clearMoods, moodOutput, moodTurnEnded, moodTurnStarted, restingUntil, setMoodNeedsYou, setMoodResting } from './kwantMood';
 import { noteSpaceBots } from './avatarLife';
 import { browserTabDoc, createTabSignal } from './tabSignal';
-import { downSinceFlipped } from './browserOutage';
+import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
 import { approvalsDiffers } from './components/Sidebar';
@@ -206,8 +206,8 @@ import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, type AttentionRow, type NeedsYouRow } from './chatsTab';
-import { cardLines } from './statusLine';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
+import { attentionStatus, busyStatus, cardLines } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -956,8 +956,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
   // H5: the chat open now is read; when it closes, the time it was last seen stays.
   const readChat = page === 'chat' && !isChannel && selectedId ? selectedId : null;
+  // bot-row-followups: when this chat was last seen before it opened, and when it opened, so the chat can still offer the
+  // finished item its row showed (opening counts it as read, so attention drops it to rank 6).
+  const openedAtRef = useRef(openedAt);
+  openedAtRef.current = openedAt;
+  const [chatOpenedFrom, setChatOpenedFrom] = useState<{ kwantId: string; since: number; until: number } | null>(null);
   useEffect(() => {
     if (!readChat) return;
+    setChatOpenedFrom({ kwantId: readChat, since: openedAtRef.current[readChat] ?? 0, until: Date.now() });
     setOpenedAt((prev) => ({ ...prev, [readChat]: Date.now() }));
     return () => setOpenedAt((prev) => ({ ...prev, [readChat]: Date.now() }));
   }, [readChat]);
@@ -5642,21 +5648,49 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // when that isn't already on screen here: a review (Needs you page), an ask in a thread or another chat, a browser
   // step, or a stuck run's item. An ask already in this chat's strip is left to the strip.
   const botWaits = !isChannel && page === 'chat' && currentKwant ? attention?.find((a) => a.kwant.id === currentKwant.id) : undefined;
+  // bot-row-followups: the chat header's status from the same attention row and rule as the sidebar row (a working
+  // bot says Working for ranks 2–4, statusLine.ts listRowAttention), never from the live turn alone.
+  const headAttention = botWaits
+    ? attentionStatus(botWaits, {
+        working: !!busyKwants[botWaits.kwant.id] && busyStatus(busyKwants[botWaits.kwant.id]).kind === 'working',
+        stopped: !!botWaits.item && stoppedByOutage(botWaits.item),
+      })
+    : undefined;
+  const openedFinished =
+    botWaits && chatOpenedFrom?.kwantId === botWaits.kwant.id
+      ? unreadFinished(awayDone?.finished ?? [], botWaits.kwant.id, chatOpenedFrom.since, chatOpenedFrom.until)
+      : undefined;
+  const chatWait = chatWaits(botWaits, { inStrip: !!botWaits && asks.some((x) => x.kwant_id === botWaits.kwant.id), finished: openedFinished });
   const waitsHere =
-    botWaits && botWaits.rank <= 3 && (botWaits.review || botWaits.needs || botWaits.item) && !asks.some((x) => x.kwant_id === botWaits.kwant.id)
+    botWaits && chatWait
       ? {
           kwantId: botWaits.kwant.id,
           name: botWaits.kwant.name,
           avatar: botWaits.kwant.avatar_sprite,
-          text: waitsText(botWaits, (id) => {
-            const st = latestOpenStep(humanSteps, id);
-            return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
-          }),
-          openLabel: botWaits.rank === 3 ? `Open ${botWaits.kwant.name}’s result` : botWaits.review && !botWaits.needs ? `Open ${botWaits.kwant.name}’s review` : undefined,
-          calm: botWaits.rank === 3,
+          // bot-row-followups: a finished item reads "Finished: <title>" in the calm colour, and Open lands where it finished.
+          text:
+            chatWait.kind === 'finished'
+              ? finishedLine(chatWait.item)
+              : waitsText(chatWait.row, (id) => {
+                  const st = latestOpenStep(humanSteps, id);
+                  return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
+                }),
+          openLabel:
+            chatWait.kind === 'finished'
+              ? `Open what ${botWaits.kwant.name} finished`
+              : chatWait.row.rank === 3
+                ? `Open ${botWaits.kwant.name}’s result`
+                : chatWait.row.review && !chatWait.row.needs
+                  ? `Open ${botWaits.kwant.name}’s review`
+                  : undefined,
+          calm: chatWait.calm,
           onOpen: () => {
             playSfx('click');
-            openAttention(botWaits);
+            if (chatWait.kind === 'finished') {
+              setChatOpenedFrom(null);
+              return openNeedsRow({ kwant_id: botWaits.kwant.id, line: finishedLine(chatWait.item), item: chatWait.item });
+            }
+            openAttention(chatWait.row);
           },
         }
       : null;
@@ -5836,6 +5870,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         <ChatView
           spaceId={space.id}
           cardLines={teamCardLines}
+          headAttention={headAttention}
           movedComposer={movedComposer}
           sheetTail={chatStatusBar}
           sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
