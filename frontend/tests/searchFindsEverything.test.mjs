@@ -121,6 +121,8 @@ test('matchPlaces: name starts first, then a word, then inside; a team chat is n
   assert.equal(m.matchPlaces('#gen', { kwants, channels }).channels[0].key, 'channel-c1', 'the # label matches');
   assert.equal(m.matchPlaces('tasks', { kwants, pages }).pages[0].key, 'page-board', 'other words for a page');
   assert.equal(m.matchPlaces('usage', { kwants, pages }).pages[0].page.path, 'Settings › All spaces');
+  assert.equal(m.matchPlaces('settings usage', { kwants, pages }).pages[0].page.id, 'settings-app-usage', 'path and name together');
+  assert.ok(!m.matchPlaces('ba', { kwants, pages }).pages.some((r) => r.page.id === 'board'), 'a hidden word matches only from its start');
   assert.deepEqual(m.matchPlaces('  ', { kwants, teams, channels, pages }), { bots: [], channels: [], pages: [] });
   assert.equal(m.matchRank('a.b', 'xa.b'), 2, 'the term is text, never a pattern');
   const many = Array.from({ length: 9 }, (_, i) => bot(`b${i}`, `Bot ${i}`));
