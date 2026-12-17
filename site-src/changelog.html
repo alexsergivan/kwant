@@ -27,6 +27,18 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01219" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.19</p>
+      <h2>Smaller changes in 0.12.19</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01219" class="span3"><h3>Smaller changes in 0.12.19</h3><p>Clicking a bot in the sidebar now always opens its chat, even when it is waiting for you. What it waits on shows in the line above the message box, with Open. A bot with a result for you says "To review"; only real questions and approvals say Waiting for you. A bot's chat header now says the same as its row in the sidebar, so a bot that waits for you no longer says "Standing by" at the top of its chat. A bot whose work just finished shows "Finished" with Open in its chat, so that work stays one click away. Press Always allow on a card in a team chat and it now covers every bot in that team, also bots you add later, so you answer the same card once for the team instead of once per bot. A team's Framework no longer stops after a step: it carries on by itself and loops review and fix until the review is clean. A step that sits idle gets a nudge; if it stays stuck, it shows as Stuck in Needs attention. On a Framework set to never stop, bots decide and say what they decided instead of waiting for you. Bots can push with a full path to their own folder, and kwant now waits for its pre-push check instead of telling them to try again. Push anyway on a bot's git push now pushes that commit right away. A reply's folded tool list now says how many tools it used and how long they took, such as "Used 3 tools · 2.4 s", plus how many failed or were denied. Times read like 840 ms, 1.2 s or 1 m 15 s, and each tool's input and result has a quiet copy button. When Claude says you've hit your 5-hour limit, or another usage window, kwant now knows it's a limit. The bot waits and carries on by itself at the reset time, and a job handed to another bot waits too instead of failing. The Docker image now includes python3. Bots' quick scripts and routines no longer fail with "python3: command not found". The image is about 35 MB larger.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-01218" class="fgroup">
   <div class="wrap">
     <div class="section-head">

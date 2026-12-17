@@ -33,18 +33,34 @@
 //! ([`crate::sandbox::service::BrowserService::open_session`]). Never a page that's watched, held
 //! for a person, or mid-download or -chooser ([`connections_closable`]).
 //!
-//! The browser's process budget (31b). kwant's browser container can't fork past
-//! [`BROWSER_PIDS_LIMIT`] processes and threads, and every open page holds a share of them (its
-//! renderer, its context's network and storage, and one DevTools proxy process per connection).
-//! Measured on kwnt-browser:v5: about 116 idle, 30-54 for a team page (its new context) and 13-32
-//! for a job page, so three busy teams' 15 pages sat at about 444 and 17 at 496. Past the limit
-//! Chrome can't start a page's processes and the browser fails in ways that look unrelated (a
-//! download that never ends, `net::ERR_EMPTY_RESPONSE`, BROWSER_BUSY). So before a new job page
-//! opens, the pages of every team are kept under [`PAGE_PID_BUDGET`] ([`pids_with`]): the least
-//! recently used idle job page of any team is closed to make room, and when none can close the
-//! job is told plainly that the browser is full ([`browser_full_message`]). Freezing or blanking
-//! a page frees none of its processes (blanking briefly adds one), so only closing makes room. A
-//! team page is never refused or closed; it counts, so job pages give way to it.
+//! The browser's process budget (31b, then browser-full). kwant's browser container can't fork
+//! past [`BROWSER_PIDS_LIMIT`] processes and threads, and every open page holds a share of them
+//! (its renderer, its context's network and storage, and one DevTools proxy process per
+//! connection). Measured on kwnt-browser:v5: about 116 idle, 30-54 for a team page (its new
+//! context) and 13-32 for a job page. Past the limit Chrome can't start a page's processes and the
+//! browser fails in ways that look unrelated (a download that never ends,
+//! `net::ERR_EMPTY_RESPONSE`, BROWSER_BUSY).
+//!
+//! [`make_browser_room`] first asks the container itself how many processes and threads it really
+//! holds ([`crate::sandbox::service::BrowserService::real_pids`], a `docker stats` read): the live
+//! case that the estimate missed was eight idle team pages never freed, each still charged its
+//! full new-context price long after going to about:blank. `real_pids` reads `None` when kwant
+//! doesn't run its own browser container (an external `browser_cdp_url`, as on kwant.jumpin.games,
+//! or docker not answering), and then [`pids_with_rest`]'s estimate is the fallback, crediting a
+//! page the browser itself reports at about:blank right now ([`crate::sandbox::service::BrowserService::live_pages`])
+//! at [`BLANKED_TEAM_PAGE_PIDS`] rather than the full [`TEAM_PAGE_PIDS`] — including one blanked by
+//! an earlier run, which a kwant restart would otherwise forget for two hours; a merely frozen one
+//! still counts in full, since freezing alone measured no drop. Either way, when there's no room
+//! the least recently used idle job page of any team is closed first; a team page now gives way
+//! too, once it has no job page of its own team still open and isn't watched or held for a person
+//! ([`restable`]) — idle past [`IDLE_BLANK`], or already at about:blank with nothing on it to lose
+//! even if this run just started. Closing a page, unlike freezing or blanking, frees its processes;
+//! each close is credited against a real reading too, so one that's over budget doesn't refuse
+//! forever once pages start closing. A call that finds the browser full keeps retrying by itself,
+//! with backoff, for up to [`BROWSER_FULL_RETRY_WINDOW`] ([`super::routes::open_page_steady`]);
+//! only once that's spent with still no room is the job told plainly that the step was postponed
+//! ([`browser_full_message`]) — never what to close or to say "continue", since closing pages is
+//! kwant's own job.
 
 use super::continuity::SelfScope;
 use super::AppState;
@@ -76,6 +92,16 @@ pub const JOB_PAGE_PIDS: u64 = 20;
 /// What every open page of the browser together may hold: room for three teams' pages and ten job
 /// pages, or two teams with all eight of theirs.
 pub const PAGE_PID_BUDGET: u64 = BROWSER_PIDS_LIMIT - BROWSER_IDLE_PIDS - PIDS_HEADROOM;
+/// A team page that's been sent to about:blank: what it still holds once idle, measured about 26
+/// (its context and connections, no renderer for a live site left; blanking itself briefly adds
+/// about 11 for the new blank renderer, which is not what's left once idle). Used only in the
+/// estimate, when the real count can't be read; a page that's merely frozen still counts at
+/// [`TEAM_PAGE_PIDS`].
+pub const BLANKED_TEAM_PAGE_PIDS: u64 = 26;
+/// What the browser's real process and thread count ([`crate::sandbox::service::BrowserService::real_pids`])
+/// may hold: the same headroom as [`PAGE_PID_BUDGET`] without subtracting the idle baseline, since
+/// the real count already includes it.
+pub const REAL_PIDS_BUDGET: u64 = BROWSER_PIDS_LIMIT - PIDS_HEADROOM;
 
 /// What one open page holds of the budget.
 pub fn page_pids(key: &str) -> u64 {
@@ -86,20 +112,56 @@ pub fn page_pids(key: &str) -> u64 {
     }
 }
 
-/// What the browser's pages would hold with `key` open beside the `open` ones: a job page whose
-/// team has no page open yet opens its team's page (the context) too.
-pub fn pids_with(open: &[String], key: &str) -> u64 {
-    let others: u64 = open.iter().filter(|k| *k != key).map(|k| page_pids(k)).sum();
+/// What opening `key` would add beside the `open` ones: a job page whose team has no page open
+/// yet opens its team's page (the context) too.
+fn pids_added(open: &[String], key: &str) -> u64 {
     let team = page_team(key);
     let team_too = is_job_page(key) && !open.iter().any(|k| k == team);
-    others + page_pids(key) + if team_too { TEAM_PAGE_PIDS } else { 0 }
+    page_pids(key) + if team_too { TEAM_PAGE_PIDS } else { 0 }
 }
 
-/// What a job is told when the browser holds as many pages as it can run (its process budget)
-/// and every one is held or in use.
+/// What the browser's pages would hold with `key` open beside the `open` ones.
+pub fn pids_with(open: &[String], key: &str) -> u64 {
+    let others: u64 = open.iter().filter(|k| *k != key).map(|k| page_pids(k)).sum();
+    others + pids_added(open, key)
+}
+
+/// What one open page holds, crediting a page in `blanked` at [`BLANKED_TEAM_PAGE_PIDS`] rather
+/// than the full [`TEAM_PAGE_PIDS`] (a job page is never in `blanked`, and never priced as one).
+fn priced(key: &str, blanked: &std::collections::HashSet<String>) -> u64 {
+    if !is_job_page(key) && blanked.contains(key) { BLANKED_TEAM_PAGE_PIDS } else { page_pids(key) }
+}
+
+/// Same as [`pids_with`], but a page in `blanked` counts at [`BLANKED_TEAM_PAGE_PIDS`] rather than
+/// the full [`TEAM_PAGE_PIDS`].
+fn pids_with_rest(blanked: &std::collections::HashSet<String>, open: &[String], key: &str) -> u64 {
+    let others: u64 = open.iter().filter(|k| *k != key).map(|k| priced(k, blanked)).sum();
+    others + pids_added(open, key)
+}
+
+/// Whether the browser still can't take `key` open beside the `open` ones: the real process count
+/// when it can be read, credited for `freed` pids already closed since it was read (closing a page
+/// doesn't change what a stale `real` reading says, so without this a real count found over budget
+/// never budges no matter how much is closed), else the estimate (crediting a page in `blanked`
+/// less).
+fn still_over_budget(blanked: &std::collections::HashSet<String>, real: Option<u64>, freed: u64, budget: u64, open: &[String], key: &str) -> bool {
+    match real {
+        Some(real) => real.saturating_sub(freed) + pids_added(open, key) > REAL_PIDS_BUDGET,
+        None => pids_with_rest(blanked, open, key) > budget,
+    }
+}
+
+/// What a job is told when the browser holds as many pages as it can run (its process budget),
+/// every one is held or in use, and it didn't free up even after kwant made room where it could
+/// and kept retrying on its own for a while. Never tells the job what to close or to say
+/// "continue" (that's kwant's own job, not the person's or another job's), and never promises a
+/// further retry kwant itself won't make: unlike [`crate::sandbox::service::BROWSER_BUSY`], a
+/// full browser isn't retried again at the reply level once this is returned
+/// ([`super::busy_retry`] only retries [`crate::sandbox::service::BROWSER_BUSY_CODE`]).
 pub fn browser_full_message() -> String {
     "The browser is full: it has as many pages open as it can run, and every one is in use by a \
-     job or waiting for a person. Try again in a minute, or finish a job that has a page open; \
+     job or waiting for a person. Kwant already made room where it could and kept retrying this \
+     step on its own for a few minutes; that wasn't enough this time. Try again in a few minutes; \
      nothing is wrong with the browser."
         .to_string()
 }
@@ -125,6 +187,10 @@ pub const IDLE_BLANK: Duration = Duration::from_secs(2 * 60 * 60);
 pub const CONN_IDLE_CLOSE: Duration = IDLE_FREEZE;
 /// How long a bot's browser call keeps retrying a browser that doesn't answer (VM mode).
 pub const RETRY_WINDOW: Duration = Duration::from_secs(45);
+/// How long a bot's browser call keeps retrying by itself, with backoff, when the browser is
+/// full (31b) before it gives up and says the step was postponed. Includes the first,
+/// already-waited [`PAGE_WAIT`].
+pub const BROWSER_FULL_RETRY_WINDOW: Duration = Duration::from_secs(180);
 /// The first wait between retries; each next one doubles, up to [`RETRY_MAX_DELAY`].
 pub const RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 pub const RETRY_MAX_DELAY: Duration = Duration::from_secs(8);
@@ -163,11 +229,18 @@ pub struct JobPages {
     wait_ms: AtomicU64,
     /// Tests only: the retry window in ms (0 = [`RETRY_WINDOW`]).
     retry_ms: AtomicU64,
+    /// Tests only: the browser-full retry window in ms (0 = [`BROWSER_FULL_RETRY_WINDOW`]).
+    browser_full_retry_ms: AtomicU64,
     /// Tests only: the page budget (0 = [`PAGE_PID_BUDGET`]).
     budget: AtomicU64,
     /// Held, after a team's lock, while room is made in the whole browser and a page opened, so
     /// two teams opening at once never pass [`PAGE_PID_BUDGET`] together.
     room: Arc<tokio::sync::Mutex<()>>,
+    /// Tests only: stands in for [`crate::sandbox::service::BrowserService::real_pids`] so a real
+    /// container's process count can be simulated. `None` (the default) means no override: ask
+    /// the browser service for real. `Some(None)` simulates it being unreadable (falls back to
+    /// the estimate); `Some(Some(n))` simulates a real reading of `n`.
+    real_pids: std::sync::Mutex<Option<Option<u64>>>,
 }
 
 impl JobPages {
@@ -200,6 +273,18 @@ impl JobPages {
         }
     }
 
+    /// Tests: a shorter browser-full retry window than [`BROWSER_FULL_RETRY_WINDOW`].
+    pub fn set_browser_full_retry_window(&self, window: Duration) {
+        self.browser_full_retry_ms.store((window.as_millis() as u64).max(1), Ordering::Relaxed);
+    }
+
+    pub fn browser_full_retry_window(&self) -> Duration {
+        match self.browser_full_retry_ms.load(Ordering::Relaxed) {
+            0 => BROWSER_FULL_RETRY_WINDOW,
+            ms => Duration::from_millis(ms),
+        }
+    }
+
     /// Tests: a smaller page budget than [`PAGE_PID_BUDGET`].
     pub fn set_page_budget(&self, pids: u64) {
         self.budget.store(pids.max(1), Ordering::Relaxed);
@@ -215,6 +300,18 @@ impl JobPages {
     /// The lock held while room is made in the whole browser (see [`JobPages::room`]).
     pub fn room_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.room.clone()
+    }
+
+    /// Tests: simulate the container's real process count (`Some(n)`) or it being unreadable
+    /// (`None`), standing in for [`crate::sandbox::service::BrowserService::real_pids`].
+    pub fn set_real_pids(&self, real: Option<u64>) {
+        *self.real_pids.lock().unwrap_or_else(|e| e.into_inner()) = Some(real);
+    }
+
+    /// `Some(reading)` when a test has overridden the real-pids reading, else `None` (ask the
+    /// browser service for real).
+    pub fn real_pids_override(&self) -> Option<Option<u64>> {
+        *self.real_pids.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -448,6 +545,19 @@ pub async fn close_page(state: &AppState, key: &str) {
     tracing::info!(page = %key, "closed a job's browser page");
 }
 
+/// browser-full: closes a team page (its controller first, cookies kept, then the page and its
+/// browser context). The team's next browser call opens a fresh one.
+async fn close_team_page(state: &AppState, key: &str) {
+    let ctrl = state.browser_controllers.lock().await.remove(key);
+    if let Some(ctrl) = ctrl {
+        ctrl.persist_cookies().await;
+    }
+    if let Err(e) = state.browser_service.close_team_page(key).await {
+        tracing::debug!("couldn't close the team page {key}: {e}");
+    }
+    tracing::info!(page = %key, "closed an idle team's browser page to stay under the browser's process limit");
+}
+
 /// Before a new job page opens in `team`: makes room under [`MAX_JOB_PAGES_PER_TEAM`] by closing
 /// the least recently used page that can be closed. `false` when every page is held or in use.
 /// The caller holds the team's [`JobPages::team_lock`] until the new page is open.
@@ -470,26 +580,43 @@ pub async fn make_room(state: &AppState, team: &str, key: &str) -> bool {
     to_close == 0
 }
 
-/// 31b: before a new job page `key` opens: keeps every team's open pages under the browser's
-/// process budget ([`JobPages::page_budget`], [`pids_with`]) by closing the least recently used
-/// job pages of any team that can be closed ([`closable`]). Never a team page or `key`; another
-/// team's page only when its team's lock is free (a page that team is opening or closing is left
-/// to it). `false` when the budget can't be met. Local mode (the person's own Chrome) has no such
-/// limit. The caller holds its team's [`JobPages::team_lock`] and then [`JobPages::room_lock`]
-/// until the new page is open.
+/// browser-full (was 31b): before a new job page `key` opens: asks the browser's real process
+/// count ([`crate::sandbox::service::BrowserService::real_pids`], a test can override it with
+/// [`JobPages::set_real_pids`]) and, only when that can't be read, falls back to the estimate
+/// ([`JobPages::page_budget`], [`pids_with_rest`]). When still over, makes room by closing, least
+/// recently used first: an idle job page of any team that can be closed ([`closable`]), or a team
+/// page idle past [`IDLE_BLANK`] with none of its own job pages left open and that may be put to
+/// rest ([`restable`]) — never `key`'s own team page, and never another team's page while its
+/// team's lock is held (a page that team is opening or closing is left to it). A team page the
+/// browser itself reports at about:blank right now (`live_pages`) gives way without waiting out
+/// `IDLE_BLANK` even when this run has never touched it (kept from before a restart): there's
+/// nothing on it to lose. `false` when the budget still can't be met. Local mode (the person's own
+/// Chrome) has no such limit. The caller holds its team's [`JobPages::team_lock`] and then
+/// [`JobPages::room_lock`] until the new page is open.
 pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
     if state.browser_service.mode() == crate::sandbox::computer::ComputerMode::Local {
         return true;
     }
     let budget = state.job_pages.page_budget();
+    let real = match state.job_pages.real_pids_override() {
+        Some(fake) => fake,
+        None => state.browser_service.real_pids().await,
+    };
     let pages = state.browser_service.live_pages().await;
-    let mut open: Vec<String> = pages.iter().map(|(k, _)| k.clone()).collect();
-    if pids_with(&open, key) <= budget {
+    let blanked: std::collections::HashSet<String> = pages
+        .iter()
+        .filter(|(k, _, live_blank)| *live_blank || state.browser_service.rest_of(k) == Some(Rest::Blank))
+        .map(|(k, ..)| k.clone())
+        .collect();
+    let mut open: Vec<String> = pages.iter().map(|(k, ..)| k.clone()).collect();
+    if !still_over_budget(&blanked, real, 0, budget, &open, key) {
         return true;
     }
     let team = page_team(key);
-    for (page, _) in pages {
-        if page == key || !is_job_page(&page) {
+    let now = Instant::now();
+    let mut freed = 0u64;
+    for (page, at, live_blank) in pages {
+        if page == key || (!is_job_page(&page) && page == team) {
             continue;
         }
         let other_team = (page_team(&page) != team).then(|| state.job_pages.team_lock(page_team(&page)));
@@ -500,17 +627,33 @@ pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
             },
             None => None,
         };
-        if !closable(state, &page).await {
+        let closed = if is_job_page(&page) {
+            if closable(state, &page).await {
+                close_page(state, &page).await;
+                true
+            } else {
+                false
+            }
+        } else {
+            let idle_enough = live_blank || now.duration_since(at) >= IDLE_BLANK;
+            let no_jobs_left = !open.iter().any(|k| is_job_page(k) && page_team(k) == page.as_str());
+            if idle_enough && no_jobs_left && restable(state, &page).await {
+                close_team_page(state, &page).await;
+                true
+            } else {
+                false
+            }
+        };
+        if !closed {
             continue;
         }
-        close_page(state, &page).await;
+        freed += priced(&page, &blanked);
         open.retain(|k| *k != page);
-        tracing::info!(page = %page, for_page = %key, "browser: closed the least recently used idle job page to stay under the browser's process limit");
-        if pids_with(&open, key) <= budget {
+        if !still_over_budget(&blanked, real, freed, budget, &open, key) {
             return true;
         }
     }
-    tracing::warn!(page = %key, "the browser is at its page budget and every job page is held or in use");
+    tracing::warn!(page = %key, "the browser is at its page budget and every page is held or in use");
     false
 }
 
@@ -689,6 +832,9 @@ mod tests {
         assert_eq!(pages.retry_window(), RETRY_WINDOW);
         pages.set_retry_window(Duration::from_millis(5));
         assert_eq!(pages.retry_window(), Duration::from_millis(5));
+        assert_eq!(pages.browser_full_retry_window(), BROWSER_FULL_RETRY_WINDOW);
+        pages.set_browser_full_retry_window(Duration::from_millis(5));
+        assert_eq!(pages.browser_full_retry_window(), Duration::from_millis(5));
     }
 
     #[test]
@@ -762,6 +908,10 @@ mod tests {
         assert_eq!(pids_with(&["t".into(), "t#k#c".into()], "t#k#c"), TEAM_PAGE_PIDS + JOB_PAGE_PIDS);
         assert_eq!(pids_with(&["u".into()], "t"), 2 * TEAM_PAGE_PIDS);
         assert!(browser_full_message().contains("nothing is wrong with the browser"));
+        // never asks the job (or the person, through it) to close anything itself or say "continue"
+        let lower = browser_full_message().to_lowercase();
+        assert!(!lower.contains("close"), "{lower}");
+        assert!(!lower.contains("continue"), "{lower}");
         let pages = JobPages::default();
         assert_eq!(pages.page_budget(), PAGE_PID_BUDGET);
         pages.set_page_budget(60);
