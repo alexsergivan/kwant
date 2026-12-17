@@ -387,6 +387,13 @@ async fn a_late_allow_on_a_guest_turn_reaches_the_guest() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["resumed"], "new_turn", "{v}");
     wait_for_invocation("[The person allowed a tool call you asked for earlier]").await;
+    // The resumed turn reads the guest's note, as their first turn did: its reply goes to Ann
+    for prompt in invocations_with("[The person allowed a tool call you asked for earlier]") {
+        assert_eq!(prompt.matches(CUSTOMER_NOTE).count(), 1, "{prompt}");
+        assert!(prompt.contains("The message above is from Ann") && prompt.contains("Only your final reply goes back to Ann"), "{prompt}");
+        assert!(prompt.contains("The host's facts (the house guide):") && prompt.contains("Wi-Fi: sea-view-77"), "{prompt}");
+        assert!(prompt.contains("Confirm a booking, a refund, a late check-out or an early check-in yourself"), "{prompt}");
+    }
     let mut seen = Vec::new();
     for _ in 0..600 {
         seen = bots(&state_of(&d, &code, &key).await);

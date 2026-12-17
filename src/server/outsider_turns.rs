@@ -134,6 +134,23 @@ pub(in crate::server) async fn deliver_resumed(state: &AppState, chat: &Value, k
     }
 }
 
+/// late-approval-reaches-outsider: a resumed outsider turn's prompt (a late Allow's, a Retry's)
+/// ends with the same note as the outsider's own turns ([`outsider_note`]): the bot reads that its
+/// final reply goes to them, with the never rules and the facts, as their first turn did. Any
+/// other chat's prompt is unchanged.
+pub(in crate::server) async fn with_resumed_note(state: &AppState, chat: &Value, kwant: &Kwant, prompt: String) -> String {
+    let Some(thread_id) = chat["thread_id"].as_str() else { return prompt };
+    let note = match chat["purpose"].as_str() {
+        Some(super::telegram::customers::PURPOSE) => super::telegram::customers::resumed_note(state, kwant, thread_id).await,
+        Some(super::desk_turns::PURPOSE) => super::desk_turns::resumed_note(state, kwant, thread_id).await,
+        _ => None,
+    };
+    match note {
+        Some(note) => format!("{prompt}\n\n{note}"),
+        None => prompt,
+    }
+}
+
 /// One turn answering an outsider, as both places run it.
 pub(in crate::server) struct OutsiderTurn<'a> {
     pub kwant: &'a Kwant,

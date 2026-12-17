@@ -344,6 +344,12 @@ async fn a_retried_expired_call_on_a_customer_turn_reaches_the_customer() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["resumed"], "new_turn", "{v}");
     wait_for("the retried turn", || async { !invocations_with("[The person pressed Retry on a tool call").is_empty() }).await;
+    // The retried turn reads the customer's note, as their first turn did: its reply goes to Ann
+    for prompt in invocations_with("[The person pressed Retry on a tool call") {
+        assert_eq!(prompt.matches(CUSTOMER_NOTE).count(), 1, "{prompt}");
+        assert!(prompt.contains("The message above is from Ann, one of the business's customers, writing on Telegram"), "{prompt}");
+        assert!(prompt.contains("Only your final reply goes back to Ann"), "{prompt}");
+    }
     wait_for("the retried turn's reply to reach Ann", || async { to_ann().len() >= 2 }).await;
     let sent = to_ann();
     assert_eq!(sent.len(), 2, "{sent:?}");
