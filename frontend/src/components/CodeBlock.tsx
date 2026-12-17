@@ -74,7 +74,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ language, value, icon, lab
   // 31s: "copied" is the 2 s result window; copyFailed says the clipboard refused (or there is none).
   const [copyFailed, setCopyFailed] = useState(false);
   // 31u: one 2 s window per block. A new click restarts it, and unmount clears it.
-  const copyTimer = React.useRef<ReturnType<typeof setTimeout>>();
+  const copyTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   React.useEffect(() => () => clearTimeout(copyTimer.current), []);
   const handleCopy = async () => {
     const ok = await copyText(value);

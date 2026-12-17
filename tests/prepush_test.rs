@@ -1243,3 +1243,44 @@ async fn an_answered_finding_whose_title_has_a_colon_clears_and_the_push_goes() 
     assert_eq!(answers[0]["finding"], title);
     assert_eq!(answers[0]["verdict"], "cleared");
 }
+
+/// prepush-friction (Dec 16 live watch: ~30 of 52 "Blocked before push" steps polled a card still
+/// checking, 7 used an absolute `cd`, 4 a `sleep`, 1 `git -C`): a push call waits for its card and
+/// gets the real answer, and a full path into the bot's own folder or a wait first is a push there.
+#[tokio::test]
+async fn a_push_call_waits_for_its_card_and_follows_a_full_path_into_the_bots_folder() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    let folder = repo(&env, "song-studio");
+    let abs = folder.canonicalize().unwrap();
+    git(&folder, &["checkout", "-q", "-b", "juno-held"]);
+    let sha = commit(&folder, "src/widgets.rs", &format!("{}pub fn count() -> u32 {{ 4 }}\n", clean_review("HELDMARK")), "Count widgets");
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+
+    // The live case: an absolute cd into the bot's own folder, after a wait
+    let push = format!("sleep 90; cd {} && git push origin juno-held", abs.display());
+    // Without the hold the call is told to come back
+    let first = prepush::check_command(&env.state, &env.a, &push, &folder).await.unwrap_err();
+    assert!(first.contains("is checking this push of juno-held"), "{first}");
+    // With it, the same call waits for the card and goes, pinned, in the bot's folder
+    let pass = prepush::settled(&env.state, || prepush::check_command_held(&env.state, &env.a, &push, &folder)).await.expect("held until clear");
+    assert_eq!(pass.pinned, Some(format!("cd {} && git push origin {sha}:refs/heads/juno-held", abs.display())));
+    assert_eq!(pass.push.as_ref().map(|p| p.dir.clone()), Some(abs.clone()));
+    let rows = env.state.db.prepush_cards(&space, 50).await.unwrap();
+    assert_eq!(rows.iter().filter(|r| r.head_sha == sha).map(|r| r.status.as_str()).collect::<Vec<_>>(), [CLEAR], "one card");
+    // git -C the folder: the same card, no new check
+    let pass = prepush::check_command(&env.state, &env.a, &format!("git -C {} push origin juno-held", abs.display()), &folder).await.unwrap();
+    assert_eq!(pass.pinned, Some(format!("cd {} && git push origin {sha}:refs/heads/juno-held", abs.display())));
+    assert_eq!(invocations_with("HELDMARK").len(), 1, "one reviewer turn");
+    // Out of the folder: refused as before, with no card
+    let out = prepush::check_command(&env.state, &env.a, "cd /etc && git push origin juno-held", &folder).await.unwrap_err();
+    assert!(out.contains("only inside the bot's own folder"), "{out}");
+
+    // A card that ends blocked: the held call gets the blocked text, never "still checking"
+    let tampered = TEST_BODY.replace("#[test]\n", "#[test]\n#[ignore]\n");
+    let skipped = commit(&folder, TEST_FILE, &tampered, "Skip the slow test");
+    let push = format!("cd {} && git push origin juno-held", abs.display());
+    let why = prepush::settled(&env.state, || prepush::check_command_held(&env.state, &env.a, &push, &folder)).await.unwrap_err();
+    assert!(why.contains("blocked this push of juno-held") && !why.contains("is checking"), "{why}");
+    assert_eq!(settled_sha(&env, &space, &skipped).await.status, BLOCKED);
+}

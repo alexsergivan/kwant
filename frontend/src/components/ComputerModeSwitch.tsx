@@ -186,7 +186,7 @@ export const ComputerModeControl: React.FC<{ api: ComputerModeApi }> = ({ api })
           return (
             <button
               key={id}
-              ref={(el) => (refs.current[id] = el)}
+              ref={(el) => { refs.current[id] = el; }}
               type="button"
               role="radio"
               aria-checked={checked}

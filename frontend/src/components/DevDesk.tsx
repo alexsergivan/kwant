@@ -659,7 +659,7 @@ export const DevDeskView: React.FC<DevDeskViewProps> = ({ spaceId, onBack, onSav
               return (
                 <button
                   key={t.key}
-                  ref={(el) => (tabRefs.current[i] = el)}
+                  ref={(el) => { tabRefs.current[i] = el; }}
                   type="button"
                   role="tab"
                   id={`${tabsId}-${t.key}`}

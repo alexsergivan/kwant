@@ -175,7 +175,8 @@ test('P2: a sent video is a player with no autoplay; other files keep their card
     { id: ID, name: 'clip.mp4', mime: 'video/mp4', size: 8 * MB },
     { id: ID2, name: 'report.pdf', mime: 'application/pdf', size: MB },
   ]);
-  assert.match(html, new RegExp(`<video src="/api/attachments/${ID}/content" controls="" preload="metadata" playsinline=""`));
+  // React 19 writes playsInline in its camelCase in static markup; HTML attribute names ignore case.
+  assert.match(html, new RegExp(`<video src="/api/attachments/${ID}/content" controls="" preload="metadata" playsinline=""`, 'i'));
   assert.doesNotMatch(html, /autoplay/i);
   assert.match(html, /aria-label="Download clip.mp4"/);
   assert.match(html, /MP4 · 8\.0 MB/);

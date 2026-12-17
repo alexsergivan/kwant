@@ -227,6 +227,24 @@ jobs:
         run: |
           scripts/test_kwnt_init.sh composes
           scripts/test_kwnt_init.sh image kwnt-ci:test
+      # Bots' shell steps reach for python3 (JSON edits, quick scripts): 17 failed with "python3: command not
+      # found" from Dec 10 to Dec 16 2026. This runs the image's python3 as its own user (kwnt), offline, with
+      # the stdlib modules those steps used.
+      - name: The image's python3 runs with its stdlib, as user kwnt
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --entrypoint sh kwnt-ci:test -c 'command -v python3; python3 --version'
+          docker run --rm --network none --entrypoint python3 kwnt-ci:test -c '
+          import getpass, json, pathlib, sqlite3, ssl, tempfile, urllib.request
+          assert getpass.getuser() == "kwnt", getpass.getuser()
+          d = pathlib.Path(tempfile.mkdtemp())
+          (d / "a.json").write_text(json.dumps({"ok": [1, 2]}))
+          assert json.loads((d / "a.json").read_text()) == {"ok": [1, 2]}
+          db = sqlite3.connect(":memory:")
+          assert db.execute("select sqlite_version()").fetchone()[0]
+          assert urllib.request.Request("https://example.com").host == "example.com"
+          print("ok", ssl.OPENSSL_VERSION, "sqlite", sqlite3.sqlite_version)
+          '
       # watch-videos part B: the image carries its own ffmpeg and ffprobe (packaging/ffmpeg/build.sh), so bots
       # can look inside videos with nothing installed on the host. Each test clip is read the way
       # src/server/video.rs reads one (forced demuxer, file protocol only, no network): the probe, a JPEG
