@@ -125,7 +125,7 @@ import { setKnownBots } from './botLooks';
 import { clearMoods, moodOutput, moodTurnEnded, moodTurnStarted, restingUntil, setMoodNeedsYou, setMoodResting } from './kwantMood';
 import { noteSpaceBots } from './avatarLife';
 import { browserTabDoc, createTabSignal } from './tabSignal';
-import { downSinceFlipped } from './browserOutage';
+import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
 import { approvalsDiffers } from './components/Sidebar';
@@ -206,8 +206,8 @@ import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, type AttentionRow, type NeedsYouRow } from './chatsTab';
-import { cardLines } from './statusLine';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
+import { attentionStatus, busyStatus, cardLines, headStatusLine } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -250,7 +250,7 @@ import { DEV_CARD_EVENT, DevDeskView, type DevCardEvent } from './components/Dev
 import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/TicketsTab';
 import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
-import { ModernAvatar } from './components/ModernAvatar';
+import { ModernAvatar, useKwantWorking } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
 import { GuideHelpButton, GuideLayer, PipPerch, PipRailHome, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
@@ -956,8 +956,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
   // H5: the chat open now is read; when it closes, the time it was last seen stays.
   const readChat = page === 'chat' && !isChannel && selectedId ? selectedId : null;
+  // bot-row-followups: when this chat was last seen before it opened, and when it opened, so the chat can still offer the
+  // finished item its row showed (opening counts it as read, so attention drops it to rank 6).
+  const openedAtRef = useRef(openedAt);
+  openedAtRef.current = openedAt;
+  const [chatOpenedFrom, setChatOpenedFrom] = useState<{ kwantId: string; since: number; until: number } | null>(null);
   useEffect(() => {
     if (!readChat) return;
+    setChatOpenedFrom({ kwantId: readChat, since: openedAtRef.current[readChat] ?? 0, until: Date.now() });
     setOpenedAt((prev) => ({ ...prev, [readChat]: Date.now() }));
     return () => setOpenedAt((prev) => ({ ...prev, [readChat]: Date.now() }));
   }, [readChat]);
@@ -3177,10 +3183,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // chat message: if only that fails, say the change applied (Ada Later 7).
   // 0.9.7 prepush-grant: the Inbox item goes the moment the person presses, before the server answers;
   // it comes back only if the press didn't apply.
-  const prepushAct = async (c: PrepushCardData, act: () => Promise<PrepushCardData>, message: string) => {
+  // prepush-friction d: the message is written from the card the press answered with (kwant may have pushed it).
+  const prepushAct = async (c: PrepushCardData, act: () => Promise<PrepushCardData>, messageFor: (after: PrepushCardData) => string) => {
     prepush.setActed(c.id, true);
+    let message: string;
     try {
-      prepush.put(await act());
+      const after = await act();
+      prepush.put(after);
+      message = messageFor(after);
     } catch (e) {
       prepush.setActed(c.id, false);
       if (e instanceof DevModeError && e.status === 409) void prepush.refresh(c.id);
@@ -3195,7 +3205,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     if (sent !== true) throw new DevModeError(prepushMessageNotSent(kwantNames[c.kwant_id] || 'the bot'), 0, 'message_not_sent', message);
   };
-  const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage(c));
+  const prepushOverride = (c: PrepushCardData, reason: string) => prepushAct(c, () => prepushApi.override(c.id, reason), overrideMessage);
 
   const openDirectChat = () => {
     if (!openThreadId) return;
@@ -5634,10 +5644,64 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
       })
     : null;
+  // bot-row-opens-chat: a bot's row always opens its chat, so the chat carries the one click to what the bot waits on
+  // when that isn't already on screen here: a review (Needs you page), an ask in a thread or another chat, a browser
+  // step, or a stuck run's item. An ask already in this chat's strip is left to the strip.
+  const botWaits = !isChannel && page === 'chat' && currentKwant ? attention?.find((a) => a.kwant.id === currentKwant.id) : undefined;
+  // bot-row-followups: the chat header's status from the same attention row and rule as the sidebar row (a working
+  // bot says Working for ranks 2–4, statusLine.ts listRowAttention), never from the live turn alone.
+  const headAttention = botWaits
+    ? attentionStatus(botWaits, {
+        working: !!busyKwants[botWaits.kwant.id] && busyStatus(busyKwants[botWaits.kwant.id]).kind === 'working',
+        stopped: !!botWaits.item && stoppedByOutage(botWaits.item),
+      })
+    : undefined;
+  // statusbar-reads-row F1 (Mira): the bar takes the header's rule, so a bot working in another chat says Working there
+  // too. Same hook as the header (ChatView headWorking).
+  const headBotWorking = useKwantWorking(!isChannel && page === 'chat' ? currentKwant?.id : undefined);
+  const openedFinished =
+    botWaits && chatOpenedFrom?.kwantId === botWaits.kwant.id
+      ? unreadFinished(awayDone?.finished ?? [], botWaits.kwant.id, chatOpenedFrom.since, chatOpenedFrom.until)
+      : undefined;
+  const chatWait = chatWaits(botWaits, { inStrip: !!botWaits && asks.some((x) => x.kwant_id === botWaits.kwant.id), finished: openedFinished });
+  const waitsHere =
+    botWaits && chatWait
+      ? {
+          kwantId: botWaits.kwant.id,
+          name: botWaits.kwant.name,
+          avatar: botWaits.kwant.avatar_sprite,
+          // bot-row-followups: a finished item reads "Finished: <title>" in the calm colour, and Open lands where it finished.
+          text:
+            chatWait.kind === 'finished'
+              ? finishedLine(chatWait.item)
+              : waitsText(chatWait.row, (id) => {
+                  const st = latestOpenStep(humanSteps, id);
+                  return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
+                }),
+          openLabel:
+            chatWait.kind === 'finished'
+              ? `Open what ${botWaits.kwant.name} finished`
+              : chatWait.row.rank === 3
+                ? `Open ${botWaits.kwant.name}’s result`
+                : chatWait.row.review && !chatWait.row.needs
+                  ? `Open ${botWaits.kwant.name}’s review`
+                  : undefined,
+          calm: chatWait.calm,
+          onOpen: () => {
+            playSfx('click');
+            if (chatWait.kind === 'finished') {
+              setChatOpenedFrom(null);
+              return openNeedsRow({ kwant_id: botWaits.kwant.id, line: finishedLine(chatWait.item), item: chatWait.item });
+            }
+            openAttention(chatWait.row);
+          },
+        }
+      : null;
   const needsYouStrip = (
     <NeedsYouStrip
       elsewhere={
-        teamWaitsElsewhere && {
+        waitsHere ??
+        (teamWaitsElsewhere && {
           kwantId: teamWaitsElsewhere.row.kwant.id,
           name: teamWaitsElsewhere.row.kwant.name,
           avatar: teamWaitsElsewhere.row.kwant.avatar_sprite,
@@ -5646,7 +5710,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             playSfx('click');
             openAttention(teamWaitsElsewhere.row);
           },
-        }
+        })
       }
       asks={asks}
       onAction={runAsk}
@@ -5782,7 +5846,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // new-look-layers 1a: one status bar, at the bottom of the main sheet. In a chat it is the bot's line; on a page view it
   // holds only the update chip (plan.md L4). The phone has none.
   const sheetStatusBar = (inChat: boolean) => (
-    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} profiles={profiles} spaceId={space.id} />}</>
+    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} status={inChat ? headStatusLine({ working: headBotWorking, attention: headAttention }) : undefined} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} profiles={profiles} spaceId={space.id} />}</>
   );
   const chatStatusBar = isPhone ? null : sheetStatusBar(true);
   const pageStatusBar = isPhone ? null : sheetStatusBar(false);
@@ -5809,6 +5873,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         <ChatView
           spaceId={space.id}
           cardLines={teamCardLines}
+          headAttention={headAttention}
           movedComposer={movedComposer}
           sheetTail={chatStatusBar}
           sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}

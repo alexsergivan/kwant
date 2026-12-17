@@ -1344,8 +1344,9 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     // This bot drives the browser now, so its site rules are the ones that hold. Its job page
     // opens here (waiting for room when its team's pages are all in use), so the tool below
     // finds it open
-    // A browser that doesn't answer is retried here for up to a minute (VM mode), so the tool
-    // below doesn't wait all over again
+    // A browser that doesn't answer is retried here for up to a minute (VM mode); a browser
+    // that's full is retried here too, for up to a few minutes, so the tool below doesn't wait
+    // all over again and the bot is never told to ask the person to close anything itself
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
     note_browser_down(state, scope, &opened);
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see

@@ -128,6 +128,13 @@ export interface PrepushCard {
   reviewer: { name: string; engine: string | null; model: string | null } | null;
   /** No reviewer here could run the fresh-eyes review (the server's `review_failed`). */
   review_failed: boolean;
+  /**
+   * prepush-no-history: kwant couldn't check this push at all (its git or diff unreadable), and nothing runs it again
+   * on its own. The server's `couldnt_check`; false on an older server.
+   */
+  couldnt_check: boolean;
+  /** The checks ran past their time limit (the inner card's `timed_out`): that commit is never checked again. */
+  timed_out: boolean;
   /** Every reviewer kwant tried, when the server sends them (review-runs-elsewhere A2). */
   review_tried: ReviewTry[];
   /** Short plain reason the review couldn't run (A3), when the server sends one. */
@@ -270,6 +277,8 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     findings: inner ? arr(inner.findings).map(pfinding).filter((f): f is PrepushFinding => !!f) : [],
     reviewer: rv && str(rv.name, 80) ? { name: str(rv.name, 80)!, engine: str(rv.engine, 40), model: str(rv.model, 80) } : null,
     review_failed: inner?.review_failed === true,
+    couldnt_check: raw.couldnt_check === true,
+    timed_out: inner?.timed_out === true,
     review_tried: inner ? arr(inner.review_tried).map(reviewTry).filter((t): t is ReviewTry => !!t) : [],
     review_reason: inner ? noRerunAsk(str(inner.review_reason, 160)) : null,
     review_ran_on: inner ? reviewRanOn(inner.review_ran_on) : null,
@@ -597,6 +606,17 @@ export function hhmm(ms: number | null): string | null {
   return timeText(ms);
 }
 
+/**
+ * prepush-no-history M1/M2 (Mira's copy.md): the footer of a push kwant couldn't check. Nothing checks it again on its
+ * own; the bot's same push 10 minutes or more after the card does, unless the checks ran past their time limit.
+ * No "push it anyway": the "Push anyway…" button is beside it.
+ */
+function couldntCheckLine(c: PrepushCard, bot: string): string {
+  return c.timed_out
+    ? `The checks ran past their time limit, so kwant couldn’t check this push, and it won’t check this commit again. There’s nothing for ${bot} to fix.`
+    : `kwant couldn’t check this push, and nothing checks it again on its own. There’s nothing for ${bot} to fix; the lines above say what held it. Ask ${bot} to run the same push again (10 minutes or more after this card) and kwant checks it again.`;
+}
+
 export function footer(c: PrepushCard, bot: string): string {
   switch (phaseOf(c)) {
     case 'P0':
@@ -608,6 +628,9 @@ export function footer(c: PrepushCard, bot: string): string {
     case 'P3':
       return `The push waits. When ${bot} pushes the fix, every check runs again. Nothing for you to do.`;
     case 'P4':
+      // prepush-no-history M1 (Mira's copy.md): no bot tried anything on a push kwant couldn't check, so it says who
+      // starts the re-check instead of "the bots stopped trying".
+      if (c.couldnt_check) return couldntCheckLine(c, bot);
       // prepush-bots-fix: only after kwant handed it off. No "try again": the lines above say what is stuck.
       return `The bots stopped trying, so the push is waiting for you. It’s also in your Inbox.`;
     case 'P6':
@@ -615,6 +638,9 @@ export function footer(c: PrepushCard, bot: string): string {
     case 'P7':
       // B1: say what holds it, and that it isn't the bot's to fix (Oleks, Dec 7).
       // prepush-bots-fix: kwant runs it again by itself (PR B step 4); the person has nothing to press.
+      // prepush-no-history (Oleks, Dec 17: "seems like nothing happens"): a push kwant couldn't check at all is never
+      // re-run on its own, so it never promises that. The server sends it as needs_you (P4); M2: same words here.
+      if (c.couldnt_check) return couldntCheckLine(c, bot);
       return reviewCouldntRun(c)
         ? `The fresh-eyes review couldn't run yet. There's nothing for ${bot} to fix. kwant runs it again by itself. Nothing for you to do.`
         : "A check couldn't run yet. kwant runs it again by itself. Nothing for you to do.";
@@ -665,8 +691,11 @@ export function inboxLine(c: PrepushCard, bot: string): string {
   return `${bot}'s push is waiting for you: ${plural(n, 'finding')} open`;
 }
 
+/** prepush-friction d: `c` is the card the override answered with; `pushed` means kwant sent it already. */
 export const overrideMessage = (c: PrepushCard): string =>
-  `I let your push of ${c.branch} go anyway, for this commit only. That was my OK, so run the same push again without asking me.`;
+  c.status === 'pushed'
+    ? `I let your push of ${c.branch} go anyway, for this commit only, and it was pushed for you. Don't push it again; carry on from there.`
+    : `I let your push of ${c.branch} go anyway, for this commit only. That was my OK, so run the same push again without asking me.`;
 
 /** Characters as the server counts them (code points, not UTF-16 units: Ada Later 6). */
 export const reasonLength = (s: string): number => [...s.trim()].length;

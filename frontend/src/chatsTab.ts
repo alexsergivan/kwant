@@ -297,3 +297,45 @@ export function needsElsewhere<K extends { id: string }>(
 /** The line's words: "PublishPrep needs you in its thread", "…, and 1 more elsewhere". */
 export const elsewhereText = (name: string, e: Pick<NeedsElsewhere<unknown>, 'where' | 'more'>): string =>
   `${name} needs you ${e.where}${e.more ? `, and ${e.more} more elsewhere` : ''}`;
+
+/** bot-row-followups: a bot's newest finished item not read before its chat opened (`since`, the time that chat was last
+ *  seen) and not after it opened (`until`: one that lands while you watch is in the chat already), as attentionRows picks
+ *  rank 4. The open chat counts as read, so the chat keeps this one to offer it. */
+export function unreadFinished(finished: AwayItem[], kwantId: string, since: number, until = Number.POSITIVE_INFINITY): AwayItem | undefined {
+  let best: AwayItem | undefined;
+  for (const i of finished) {
+    if (i.kwant_id !== kwantId || ts(i) <= since || ts(i) > until) continue;
+    if (!best || ts(i) > ts(best)) best = i;
+  }
+  return best;
+}
+
+/** What the bot's own chat offers in its one quiet line (NeedsYouStrip `elsewhere`), so a row click never leaves an item
+ *  out of reach. Ranks 1–3 with an item, a review or an ask; nothing when that ask is already in this chat's strip
+ *  (`inStrip`). Otherwise the finished item it had when the chat opened (rank 4, read once open): "Finished: <title>". */
+export type ChatWaits<K> = { kind: 'attention'; row: AttentionRow<K>; calm: boolean } | { kind: 'finished'; item: AwayItem; calm: true };
+export function chatWaits<K extends { id: string }>(
+  row: AttentionRow<K> | undefined,
+  opts: { inStrip: boolean; finished?: AwayItem },
+): ChatWaits<K> | null {
+  if (row && row.rank <= 3 && (row.review || row.needs || row.item)) return opts.inStrip ? null : { kind: 'attention', row, calm: row.rank === 3 };
+  if (row && row.rank <= 3) return null;
+  return opts.finished ? { kind: 'finished', item: opts.finished, calm: true } : null;
+}
+
+/**
+ * bot-row-opens-chat: the one line at the top of a bot's own chat, naming what it waits on there
+ * ("A result is ready to review", "StudioLead's work waits for your review", "Lin needs you in its thread", "Ben got stuck").
+ */
+export function waitsText<K extends { id: string; name: string }>(
+  a: AttentionRow<K>,
+  stepIn: (kwantId: string) => 'thread' | 'chat' | 'channel' | null = () => null,
+): string {
+  const name = a.kwant.name;
+  // Rank 3 is optional (a result it made on its own); it reads as ready, never as a wait.
+  if (a.rank === 3) return 'A result is ready to review';
+  if (a.review && !a.needs) return `${name}’s work waits for your review`;
+  if (a.rank === 2) return `${name} got stuck`;
+  const e = needsElsewhere([a], new Set(), stepIn);
+  return e ? elsewhereText(name, e) : `${name} needs you`;
+}

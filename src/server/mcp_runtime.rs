@@ -563,6 +563,19 @@ impl BrokerApprover {
         if let Some(key) = &floor_grant {
             details["grant"] = key.details();
         }
+        // team-always-allow: a card in a team's chat (or a thread of that team) offers its grant
+        // for every bot in that team, so the person isn't asked again by each of them
+        let grant_team = match (&self.chat, floor_grant.is_some() || bot_wide.is_some()) {
+            (Some(chat), true) => self.db.team_of_chat(chat, &req.kwant_id).await.unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "could not tell whether a card is in a team's chat; its Always allow covers this bot");
+                None
+            }),
+            _ => None,
+        };
+        if let Some((id, name)) = &grant_team {
+            details["grant_team"] = json!({"id": id, "name": name});
+        }
+        let grant_team = grant_team.map(|(id, _)| id);
         let record = NewApproval {
             turn_id: req.turn_id.clone(),
             kwant_id: req.kwant_id.clone(),
@@ -606,10 +619,14 @@ impl BrokerApprover {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, reason = ?payment, "a payment: asking whatever the approvals say");
         } else if let Some((f, _)) = &floor {
             if let Some(key) = &floor_grant {
-                if self.broker.is_allowed_bot_wide(&req.kwant_id, key).await {
-                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %key.target, "ran without a card: production step always allowed for this bot in this space");
+                let mine = self.broker.is_allowed_bot_wide(&req.kwant_id, key).await;
+                if mine || self.broker.is_allowed_team_wide(&req.kwant_id, key).await {
+                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %key.target, team = !mine, "ran without a card: production step always allowed for this bot in this space");
                     let mut record = record.clone();
                     record.parameters["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
+                    if !mine {
+                        record.parameters["prod_floor"]["allowed_by_grant"]["scope"] = json!("team");
+                    }
                     if let Err(e) = self.db.save_auto_allowed(&record).await {
                         tracing::warn!(error = %e, "could not record a production step that ran on its grant");
                     }
@@ -624,8 +641,8 @@ impl BrokerApprover {
         } else if let Some(key) = bot_wide.as_ref() {
             // lighter-approvals: the person chose "Always allow" for this host, program or app
             // tool on an earlier card of this bot, in any chat
-            if !off && self.broker.is_allowed_bot_wide(&req.kwant_id, key).await {
-                tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = key.kind, "ran without a card: always allowed for this bot");
+            if !off && (self.broker.is_allowed_bot_wide(&req.kwant_id, key).await || self.broker.is_allowed_team_wide(&req.kwant_id, key).await) {
+                tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = key.kind, "ran without a card: always allowed for this bot or its team");
                 return (ApprovalOutcome::Allowed, "allowed", None);
             }
         }
@@ -721,7 +738,7 @@ impl BrokerApprover {
             // So does a production step's, unless its card offered the floor's own grant (0.12.14)
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if floor.is_some() => {
                 if let Some(key) = &floor_grant {
-                    self.broker.allow_bot_wide(&req.kwant_id, key, &req.tool_name).await;
+                    self.broker.allow_from_card(&req.kwant_id, key, &req.tool_name, grant_team.as_deref()).await;
                 }
                 ApprovalOutcome::Allowed
             }
@@ -729,7 +746,9 @@ impl BrokerApprover {
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if home => ApprovalOutcome::Allowed,
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
                 match bot_wide.as_ref() {
-                    Some(key) => self.broker.allow_bot_wide(&req.kwant_id, key, &req.tool_name).await,
+                    Some(key) => {
+                        self.broker.allow_from_card(&req.kwant_id, key, &req.tool_name, grant_team.as_deref()).await;
+                    }
                     None => self.broker.allow_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await,
                 }
                 ApprovalOutcome::Allowed
@@ -1022,8 +1041,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
         match card_grant(&details) {
             Some(key) => {
-                state.broker.allow_bot_wide(&kwant.id, &key, &approval.tool_name).await;
-                grant_saved = Some(key.details());
+                grant_saved = Some(save_card_grant(state, &kwant.id, &key, &approval.tool_name, &details).await);
             }
             None if details.get("prod_floor").is_none() => state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await,
             None => {}
@@ -1062,6 +1080,19 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         }
     });
     with_grant(Some(json!({"ticket_id": ticket_id, "resolved": true, "status": status, "resumed": "new_turn"})))
+}
+
+/// team-always-allow: saves the grant a card offered ([`card_grant`]) the way the card said: for
+/// every bot in its team when it carries `grant_team` and that team still exists, else for this
+/// bot in every chat. The reply's `grant_saved`: the key's details, with `team {id, name}` when
+/// it was saved team-wide.
+pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str, details: &Value) -> Value {
+    let team = details["grant_team"]["id"].as_str().filter(|t| !t.is_empty());
+    let mut saved = key.details();
+    if state.broker.allow_from_card(kwant_id, key, tool_name, team).await {
+        saved["team"] = details["grant_team"].clone();
+    }
+    saved
 }
 
 /// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment
@@ -1798,13 +1829,27 @@ pub async fn permission_endpoint(
                 let decision = json!({"behavior": "deny", "message": why});
                 return rpc_result(id, json!({"content": [{"type": "text", "text": decision.to_string()}]}));
             }
-            let prepush = match (tool_name, args["input"]["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
-                ("Bash", Some(command), Some(folder)) => super::dev::prepush::check_command(&state, &session.kwant_id, command, &folder).await,
-                // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
-                _ => match mcp::split_tool_name(tool_name).filter(|(server, _)| session.ctx.servers.iter().any(|s| s.name == *server)) {
-                    Some((server, tool)) => Box::pin(super::dev::prepush::check_mcp(&state, &session.kwant_id, server, tool, &args["input"])).await,
-                    None => Ok(Default::default()),
-                },
+            // prepush-friction c: while the push's card is still checking, the call waits for it
+            // (up to HOLD_LIMIT) and gets the real answer, instead of a deny the bot polls
+            let (st, kid, input) = (&state, session.kwant_id.as_str(), &args["input"]);
+            let check = async {
+                match (tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
+                    ("Bash", Some(command), Some(folder)) => {
+                        let folder = folder.as_path();
+                        super::dev::prepush::settled(st, move || super::dev::prepush::check_command_held(st, kid, command, folder)).await
+                    }
+                    // claude calls the bot's MCP servers itself: a write to a GitHub branch asks here (6a)
+                    _ => match mcp::split_tool_name(tool_name).filter(|(server, _)| session.ctx.servers.iter().any(|s| s.name == *server)) {
+                        Some((server, tool)) => {
+                            Box::pin(super::dev::prepush::settled(st, move || Box::pin(super::dev::prepush::check_mcp_held(st, kid, server, tool, input)))).await
+                        }
+                        None => Ok(Default::default()),
+                    },
+                }
+            };
+            let prepush = tokio::select! {
+                r = check => r,
+                _ = session.ended.cancelled() => Err(super::dev::prepush::TURN_ENDED_TEXT.to_string()),
             };
             // 28k: the gate's refusal is its own text to the bot, and "Blocked before push" on the step.
             // 28q: keyed to this call's own tool-use id (the id claude puts on the step), so a
