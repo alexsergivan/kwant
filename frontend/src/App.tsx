@@ -130,6 +130,7 @@ import { browserTabDoc, createTabSignal } from './tabSignal';
 import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
+import { openSearchPick, readRecentChats, rememberChat, searchPages, type PlaceTarget } from './searchPlaces';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
 import { auditShortLine, auditTurnLine } from './auditor';
@@ -2836,6 +2837,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   };
 
   const handleSelectTeam = (team: Team) => {
+    rememberChat(space.id, { kind: 'team', id: team.id });
     setOpenThreadId(null);
     setPage('chat');
     setPhoneView('chat');
@@ -2887,11 +2889,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     isChannelRef.current = true;
     const matchedTeam = teamOfChannel(teams, channel);
     setSelectedTeamId(matchedTeam ? matchedTeam.id : null);
+    // A team's own channel is that team's chat: search lists it as the team.
+    rememberChat(space.id, matchedTeam ? { kind: 'team', id: matchedTeam.id } : { kind: 'channel', id: channel.id });
     setMessages(messagesCacheRef.current[channel.id] || []);
     playSfx('click');
   };
 
   const handleSelectKwant = (kwant: Kwant) => {
+    rememberChat(space.id, { kind: 'bot', id: kwant.id });
     prepushReturnRef.current = null;
     setOpenThreadId(null);
     setPage('chat');
@@ -3813,6 +3818,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     } catch {
       pushToast(`Couldn’t load that ${what}.`, undefined, 'bad');
     }
+  };
+
+  // #1812: every search pick goes through openSearchPick, so a chat or message picked from Settings closes Settings.
+  const searchPickTo = {
+    settingsOpen: !!spaceSettingsTab,
+    closeSettings: closeSpaceSettings,
+    openPlace: (t: PlaceTarget) => {
+      if (t.kind === 'bot') handleSelectKwant(t.kwant);
+      else if (t.kind === 'team') handleSelectTeam(t.team);
+      else if (t.kind === 'channel') handleSelectChannel(t.channel);
+      else {
+        // Like the sidebar's Routines row: no card's Edit or Pause focus carries over.
+        setRoutineFocus(null);
+        applyViewRef.current(t.page.view);
+      }
+    },
+    jump: (hit: SearchHit) => void handleJump(hit),
   };
 
   /** 0.9.5 F: a done item's Open in chat, and a routine run's History row: the chat, at the answer. */
@@ -6659,7 +6681,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             onClose={() => setIsSearchOpen(false)}
             kwants={kwants}
             channels={channels}
-            onJump={handleJump}
+            teams={teams}
+            pages={searchPages({ missionBoard, devDesk: devOn, ideaJar: true, pocketApps: true, parallel: true, plugins: true, life: lifeOn })}
+            recent={readRecentChats(space.id)}
+            onOpenPlace={(place: PlaceTarget) => openSearchPick({ place }, searchPickTo)}
+            onJump={(hit) => openSearchPick({ hit }, searchPickTo)}
             onOpenNote={(kwantId, noteId) => {
               const k = kwants.find((x) => x.id === kwantId);
               if (k) openAgentSettings(k, 'memory', noteId);
