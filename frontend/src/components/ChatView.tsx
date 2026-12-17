@@ -1190,7 +1190,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const keepTarget = useMemo<KeepTarget | undefined>(() => (spaceId ? { space: spaceId, bot: keepBot } : undefined), [spaceId, keepBot]);
   const knownBots = useMemo(() => {
     const all: Array<{ id: string; name: string; avatar_sprite?: string }> = [...activeKwants, ...(teamMembers ?? [])];
-    if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name });
+    if (home?.kind === 'bot' && home.bot) all.push({ id: home.bot.id, name: home.bot.name, avatar_sprite: home.bot.avatar_sprite });
     return all;
   }, [activeKwants, teamMembers, home]);
   // B2b Panel › Files: the files FileTiles show in this chat, newest first
