@@ -585,6 +585,10 @@ export interface ChatViewProps {
   awaitingBot?: { id: string; name: string } | null;
   /** The running reply's steps so far (thinking, tools, waits). */
   liveActivity?: LiveActivity | null;
+  /** #1815: when the running turn started, from the server (/api/turns): the clock and the row's time survive a refresh. */
+  liveSince?: string | null;
+  /** #1815: the live connection to kwant is lost (the "Offline · reconnecting…" bar shows): Send waits, the text stays. */
+  offline?: boolean;
   /** one-ask-one-reply F1 (#1808): every bot working in this chat, one row per turn. 2 or more draw the group card. */
   working?: WorkingRow[] | null;
   /** Turn ids whose Stop was pressed and that haven't ended yet ("Stopping…"). */
@@ -901,6 +905,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   awaitingTools,
   awaitingBot,
   liveActivity,
+  liveSince,
+  offline = false,
   working,
   workingStopping,
   onStopTurn,
@@ -1661,7 +1667,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const liveStartKey = `${contextKey ?? ''}|${streamingSpeakerName ?? ''}`;
   if (!isStreaming || queued) liveStartRef.current = null;
   else if (liveStartRef.current === null || liveStartRef.current.key !== liveStartKey) liveStartRef.current = { key: liveStartKey, at: Date.now() };
-  const liveStartedAt = liveStartRef.current === null ? null : liveTurnStart(liveActivity, liveStartRef.current.at);
+  const liveStartedAt = liveStartRef.current === null ? null : liveTurnStart(liveActivity, liveStartRef.current.at, liveSince);
   // What the live bubble holds before its first words: a pending approval reads as "waiting for your OK", not loading.
   const bubble = liveBubble({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser, writing });
   // 36d: the scene is the one working status: getting started, a step, writing. Queued and waiting on the person stay plain.
@@ -1748,6 +1754,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
       title={title}
       live={liveActivity}
+      since={liveSince}
       queued={!!queued}
       awaitingAnswer={!!awaitingAnswer}
       awaitingBrowser={!!awaitingBrowser}
@@ -2355,7 +2362,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // Send waits for dictation to finish, like it waits for uploads.
-  const canSend = !removed && !dict.busy && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
+  // #1815: and for the connection to come back; the text stays in the box meanwhile.
+  const canSend = !removed && !dict.busy && !offline && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
   // The line under the field: too long or a file shows at once; an empty idea only once Enter was tried.
   const ideaLine = (ideaError && ideaError.text === inputVal ? ideaError.line : null) ?? (ideaBlocked && (ideaTried || ideaLength(inputVal) > 0 || uploads.length > 0) ? ideaBlocked : null);
   const stillUploading = uploads.some((u) => u.state === 'uploading');
@@ -2364,6 +2372,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (e) e.preventDefault();
     // #1814: a deleted bot gets nothing; the text stays in the box.
     if (removed || dict.busy) return;
+    // #1815: offline, Send waits: nothing is sent and the text stays.
+    if (offline) return;
     dict.noteSent();
     // A reply in progress doesn't block the next message (it waits its turn); a team discussion does.
     if (ideaMode) {
@@ -4057,6 +4067,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     }
                     audit={liveAudit}
                     live={liveActivity}
+                    since={liveSince}
                     writing={writing}
                     phone={phone}
                     footer={liveNote}
@@ -4589,11 +4600,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               <JarIcon size={phone ? 18 : 17} />
             </button>
-          ) : !(phone && !stacked && dict.view !== 'hidden') && (askOnly || !(isStreaming && (discussionState?.inProgress || (!canSend && !dict.busy)))) && (
+          ) : !(phone && !stacked && dict.view !== 'hidden') && (askOnly || !(isStreaming && (discussionState?.inProgress || (!canSend && !dict.busy && !offline)))) && (
             <button
               type="submit"
-              aria-label={dict.busy ? 'Send (waiting for dictation)' : stillUploading ? 'Send (waiting for uploads)' : askOnly ? 'Send (answers the question)' : isStreaming ? 'Send (waits for the current reply)' : 'Send'}
-              title={dict.busy ? 'Waiting for dictation to finish' : stillUploading ? 'Waiting for uploads to finish' : undefined}
+              aria-label={offline ? 'Send (waiting for the connection)' : dict.busy ? 'Send (waiting for dictation)' : stillUploading ? 'Send (waiting for uploads)' : askOnly ? 'Send (answers the question)' : isStreaming ? 'Send (waits for the current reply)' : 'Send'}
+              title={offline ? 'Waiting for the connection to come back' : dict.busy ? 'Waiting for dictation to finish' : stillUploading ? 'Waiting for uploads to finish' : undefined}
               disabled={!canSend}
               data-send-ready={canSend ? 'true' : 'false'}
               className={`${phone ? 'w-11 h-11 ml-1.5 focus-visible:outline-accent-ink' : 'w-11 h-11 sm:w-9 sm:h-9 focus-visible:outline-sky-300'} rounded-xl flex items-center justify-center flex-shrink-0 transition-[transform,filter,box-shadow,background-color] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${

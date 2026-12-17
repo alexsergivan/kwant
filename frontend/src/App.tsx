@@ -119,6 +119,8 @@ import { playSfx } from './audio/chiptune';
 import { haptic, messageHaptic } from './haptics';
 import { showToast, type ToastTone } from './toastStore';
 import { notSentTo, plainError, type PlainContext, type PlainError } from './plainWords';
+import { openTurnSince, watchConnection, type ConnectionState } from './connection';
+import { ConnectionBar } from './components/ConnectionBar';
 import { clearAllTurns, forgetLastRuns, resetTurns, turnEnded, turnRunsOn, turnStarted } from './kwantActivity';
 import { setBadgeBots, setBadgeEngines, setBadgeProfiles } from './modelBadgeData';
 import { setKnownBots } from './botLooks';
@@ -428,6 +430,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // Chat the last send or discussion started in; untagged events (team discussions) go here.
   const streamingContextIdRef = useRef<string | null>(null);
   const [turns, setTurns] = useState<TurnMap>({});
+  // #1815: the live connection to kwant, as the quiet "Offline · reconnecting…" bar shows it.
+  const [connection, setConnection] = useState<ConnectionState>('online');
   // one-ask-one-reply F1: the turns whose row Stop was pressed, until they leave `turns`.
   const [stoppingTurns, setStoppingTurns] = useState<Set<string>>(() => new Set());
   // Chats where a held reply is being decided ("Team is deciding…"), from decide_updated.
@@ -1789,6 +1793,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   useEffect(() => {
     const sse = new EventSource(eventsUrl(space.id));
     let dropped = false;
+    // #1815: about 3 s of errors without a reconnect shows the offline bar; the reconnect clears it ("Back online").
+    const link = watchConnection(setConnection);
     /** Turns whose TurnComplete came: their live steps can go once the reply is on screen. */
     const completed = new Set<string>();
 
@@ -1830,10 +1836,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
     sse.onerror = () => {
       dropped = true;
+      link.error();
     };
     // First connect and every reconnect: running turns from the server. After a drop, also
     // whatever changed meanwhile in the open chat, the open bot's conversations and open hand-offs.
     sse.onopen = () => {
+      link.open();
       hydrateFromServer();
       if (dropped) {
         refreshContext(openCtxRef.current);
@@ -2474,6 +2482,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
     return () => {
       sse.close();
+      link.dispose();
+      setConnection('online');
       clearAllTurns();
       clearMoods();
     };
@@ -6072,6 +6082,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           awaitingTools={awaitingToolsHere}
           awaitingBot={awaitingBotHere}
           liveActivity={isCurrentContextStreaming ? activityHere : null}
+          liveSince={isCurrentContextStreaming ? openTurnSince(turns, openCtx, activityHere?.turnId) : null}
+          offline={connection === 'offline'}
           liveAudit={liveAudit}
           renderHumanStep={renderHumanStep}
           contextKey={openCtx}
@@ -6672,6 +6684,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       <p role="status" aria-live="polite" className="sr-only" data-jar-live>
         {jarAnnouncement}
       </p>
+      <ConnectionBar state={connection} />
       <NeedsYouPill items={pill.items} rev={pill.rev} spriteOf={spriteOf} onOpen={openPill} onDismiss={dismissPill} />
       <WhatsNewHost firstVersion={space.first_version ?? null} onOpen={(v) => applyViewRef.current(v)} />
       {!isPhone && pipHome('rail')}
