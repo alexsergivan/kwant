@@ -79,7 +79,7 @@ export function searchPages(on: PageSwitches): SearchPage[] {
   return pages;
 }
 
-/** 0: a name starts with the term, 1: one of its words does, 2: it's inside; -1: no match. */
+/** 0: a name is the term, 1: it starts with it, 2: one of its words does, 3: it's inside; -1: no match. */
 export function matchRank(term: string, ...texts: Array<string | undefined | null>): number {
   const t = term.trim().toLowerCase();
   if (!t) return -1;
@@ -87,7 +87,7 @@ export function matchRank(term: string, ...texts: Array<string | undefined | nul
   for (const raw of texts) {
     if (!raw) continue;
     const s = raw.toLowerCase();
-    const r = s.startsWith(t) ? 0 : new RegExp(`(^|[^\\p{L}\\p{N}])${escape(t)}`, 'u').test(s) ? 1 : s.includes(t) ? 2 : -1;
+    const r = s === t ? 0 : s.startsWith(t) ? 1 : new RegExp(`(^|[^\\p{L}\\p{N}])${escape(t)}`, 'u').test(s) ? 2 : s.includes(t) ? 3 : -1;
     if (r !== -1 && (best === -1 || r < best)) best = r;
   }
   return best;
@@ -119,12 +119,13 @@ export function matchPlaces(
     const r = matchRank(t, x.name);
     // Its role counts too, below any name match.
     const role = matchRank(t, x.title);
-    return r !== -1 ? r : role !== -1 ? 3 : -1;
+    return r !== -1 ? r : role !== -1 ? 4 : -1;
   });
   const teamRows: PlaceRow[] = teams.map((team) => ({ kind: 'team', key: `team-${team.id}`, team }));
   const botRows: PlaceRow[] = bots.map((kwant) => ({ kind: 'bot', key: `bot-${kwant.id}`, kwant }));
+  // A whole name typed ("baker") wins over a longer one that starts with it ("bakery-crew"), bot or team.
   const byRank = (row: PlaceRow) =>
-    row.kind === 'team' ? matchRank(t, row.team.name) : row.kind === 'bot' ? (matchRank(t, row.kwant.name) === -1 ? 3 : matchRank(t, row.kwant.name)) : 9;
+    row.kind === 'team' ? matchRank(t, row.team.name) : row.kind === 'bot' ? (matchRank(t, row.kwant.name) === -1 ? 4 : matchRank(t, row.kwant.name)) : 9;
   const both = [...teamRows, ...botRows].map((row, i) => ({ row, i, r: byRank(row) })).sort((a, b) => a.r - b.r || a.i - b.i);
   const channels = ranked(
     (lists.channels ?? []).filter((c) => !isTeamChannel(c)),
@@ -137,7 +138,7 @@ export function matchPlaces(
     // typed must be there: "settings usage" finds Settings › All spaces › Usage.
     const all = [p.path, p.label, ...(p.words ?? [])].filter(Boolean).join(' ');
     const typed = t.split(/\s+/).filter(Boolean);
-    return typed.every((w) => { const x = matchRank(w, all); return x === 0 || x === 1; }) ? 3 : -1;
+    return typed.every((w) => { const x = matchRank(w, all); return x >= 0 && x <= 2; }) ? 4 : -1;
   });
   return {
     bots: both.slice(0, limit).map((e) => e.row),
@@ -194,4 +195,21 @@ export function recentRows(recent: RecentChat[], lists: { kwants: Kwant[]; teams
     }
   }
   return rows;
+}
+
+/** What search hands back: a place row, or a message hit. */
+export type SearchPick<Hit> = { place: PlaceTarget } | { hit: Hit };
+
+/**
+ * #1812 F1: the one way a search pick opens. A chat or message picked while Settings is up closes Settings first,
+ * or the chat changes underneath and stays hidden. A page opens its own view, which closes or replaces Settings.
+ */
+export function openSearchPick<Hit>(
+  pick: SearchPick<Hit>,
+  to: { settingsOpen: boolean; closeSettings: () => void; openPlace: (t: PlaceTarget) => void; jump: (hit: Hit) => void },
+): void {
+  const isPage = 'place' in pick && pick.place.kind === 'page';
+  if (to.settingsOpen && !isPage) to.closeSettings();
+  if ('place' in pick) to.openPlace(pick.place);
+  else to.jump(pick.hit);
 }

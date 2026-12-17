@@ -125,9 +125,18 @@ test('matchPlaces: name starts first, then a word, then inside; a team chat is n
   assert.equal(m.matchPlaces('settings usage', { kwants, pages }).pages[0].page.id, 'settings-app-usage', 'path and name together');
   assert.ok(!m.matchPlaces('ba', { kwants, pages }).pages.some((r) => r.page.id === 'board'), 'a hidden word matches only from its start');
   assert.deepEqual(m.matchPlaces('  ', { kwants, teams, channels, pages }), { bots: [], channels: [], pages: [] });
-  assert.equal(m.matchRank('a.b', 'xa.b'), 2, 'the term is text, never a pattern');
+  assert.equal(m.matchRank('a.b', 'xa.b'), 3, 'the term is text, never a pattern');
   const many = Array.from({ length: 9 }, (_, i) => bot(`b${i}`, `Bot ${i}`));
   assert.equal(m.matchPlaces('bot', { kwants: many }).bots.length, m.PLACE_ROWS);
+});
+
+test('F2: a whole name typed ranks above a longer name that starts with it, bot or team', () => {
+  const crew = [{ id: 't2', name: 'bakery-crew', icon: 'users', lead_kwant_id: 'k1', member_kwants: ['k1'] }];
+  assert.deepEqual(m.matchPlaces('baker', { kwants, teams: crew }).bots.map((r) => r.key), ['bot-k1', 'team-t2'], 'the bot Baker first');
+  assert.deepEqual(m.matchPlaces('BAKER ', { kwants, teams: crew }).bots.map((r) => r.key), ['bot-k1', 'team-t2'], 'case and spaces aside');
+  assert.deepEqual(m.matchPlaces('bakery-crew', { kwants, teams: crew }).bots.map((r) => r.key), ['team-t2'], 'and the team when its whole name is typed');
+  assert.equal(m.matchRank('baker', 'Baker'), 0);
+  assert.equal(m.matchRank('baker', 'bakery-crew'), 1);
 });
 
 test('rememberChat keeps the newest five, once each, per space', () => {
@@ -234,4 +243,60 @@ test('without onOpenPlace search stays as it was: no place groups, no recent lis
   await type('ba');
   assert.ok(!groupNames().includes('Bots & teams'));
   root.unmount();
+});
+
+// F1 (#1812 QA): a chat picked from search while Settings is up must close Settings, or it changes underneath.
+const settingsSpy = (settingsOpen) => {
+  const log = [];
+  return {
+    log,
+    to: {
+      settingsOpen,
+      closeSettings: () => log.push('close settings'),
+      openPlace: (t) => log.push(`open ${t.kind} ${t.kwant?.id ?? t.team?.id ?? t.channel?.id ?? t.page?.id}`),
+      jump: (hit) => log.push(`jump ${hit.message_id}`),
+    },
+  };
+};
+
+test('F1: a bot, team, channel or message picked while Settings is up closes Settings first', () => {
+  for (const [place, opened] of [
+    [{ kind: 'bot', kwant: kwants[0] }, 'open bot k1'],
+    [{ kind: 'team', team: teams[0] }, 'open team t1'],
+    [{ kind: 'channel', channel: channels[1] }, 'open channel c2'],
+  ]) {
+    const s = settingsSpy(true);
+    m.openSearchPick({ place }, s.to);
+    assert.deepEqual(s.log, ['close settings', opened], place.kind);
+  }
+  const hit = settingsSpy(true);
+  m.openSearchPick({ hit: HIT }, hit.to);
+  assert.deepEqual(hit.log, ['close settings', 'jump msg1'], 'a message hit too');
+  const page = settingsSpy(true);
+  m.openSearchPick({ place: { kind: 'page', page: pages.find((p) => p.id === 'settings-app-usage') } }, page.to);
+  assert.deepEqual(page.log, ['open page settings-app-usage'], 'a page opens its own view, Settings or not');
+  const closed = settingsSpy(false);
+  m.openSearchPick({ place: { kind: 'bot', kwant: kwants[0] } }, closed.to);
+  assert.deepEqual(closed.log, ['open bot k1'], 'nothing to close when Settings is not up');
+});
+
+test('F1: from Settings, Ctrl K "baker" Enter closes Settings and opens the bot Baker', async () => {
+  const s = settingsSpy(true);
+  await mount({
+    teams: [...teams, { id: 't2', name: 'bakery-crew', icon: 'users', lead_kwant_id: 'k1', member_kwants: ['k1'] }],
+    onOpenPlace: (place) => m.openSearchPick({ place }, s.to),
+    onJump: (hit) => m.openSearchPick({ hit }, s.to),
+  });
+  await type('baker');
+  await key('Enter');
+  assert.deepEqual(s.log, ['close settings', 'open bot k1']);
+});
+
+test('F1: App sends every search pick through openSearchPick, with Settings open or closed', async () => {
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const modal = app.slice(app.indexOf('<SearchModal'), app.indexOf('/>', app.indexOf('onOpenNote=', app.indexOf('<SearchModal'))));
+  assert.match(modal, /onOpenPlace=\{\(place: PlaceTarget\) => openSearchPick\(\{ place \}, searchPickTo\)\}/);
+  assert.match(modal, /onJump=\{\(hit\) => openSearchPick\(\{ hit \}, searchPickTo\)\}/);
+  assert.match(app, /settingsOpen: !!spaceSettingsTab,\s+closeSettings: closeSpaceSettings,/);
 });

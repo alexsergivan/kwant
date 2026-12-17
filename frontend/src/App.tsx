@@ -128,7 +128,7 @@ import { browserTabDoc, createTabSignal } from './tabSignal';
 import { downSinceFlipped, stoppedByOutage } from './browserOutage';
 import { setBrowserWaits } from './browserOutageStore';
 import { recentWork, teamMembersLeadFirst, type ChatHome } from './botHome';
-import { readRecentChats, rememberChat, searchPages, type PlaceTarget } from './searchPlaces';
+import { openSearchPick, readRecentChats, rememberChat, searchPages, type PlaceTarget } from './searchPlaces';
 import { approvalsDiffers } from './components/Sidebar';
 import { botStatuses, busyLines } from './botStatus';
 import { auditShortLine, auditTurnLine } from './auditor';
@@ -3794,6 +3794,23 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
+  // #1812: every search pick goes through openSearchPick, so a chat or message picked from Settings closes Settings.
+  const searchPickTo = {
+    settingsOpen: !!spaceSettingsTab,
+    closeSettings: closeSpaceSettings,
+    openPlace: (t: PlaceTarget) => {
+      if (t.kind === 'bot') handleSelectKwant(t.kwant);
+      else if (t.kind === 'team') handleSelectTeam(t.team);
+      else if (t.kind === 'channel') handleSelectChannel(t.channel);
+      else {
+        // Like the sidebar's Routines row: no card's Edit or Pause focus carries over.
+        setRoutineFocus(null);
+        applyViewRef.current(t.page.view);
+      }
+    },
+    jump: (hit: SearchHit) => void handleJump(hit),
+  };
+
   /** 0.9.5 F: a done item's Open in chat, and a routine run's History row: the chat, at the answer. */
   // 26d: a waiting routine run's "Open the card" lands on its approval card in the routine's chat.
   const openRunCard = (n: NotifiedChat) => {
@@ -6635,17 +6652,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             teams={teams}
             pages={searchPages({ missionBoard, devDesk: devOn, ideaJar: true, pocketApps: true, parallel: true, plugins: true, life: lifeOn })}
             recent={readRecentChats(space.id)}
-            onOpenPlace={(t: PlaceTarget) => {
-              if (t.kind === 'bot') handleSelectKwant(t.kwant);
-              else if (t.kind === 'team') handleSelectTeam(t.team);
-              else if (t.kind === 'channel') handleSelectChannel(t.channel);
-              else {
-                // Like the sidebar's Routines row: no card's Edit or Pause focus carries over.
-                setRoutineFocus(null);
-                applyViewRef.current(t.page.view);
-              }
-            }}
-            onJump={handleJump}
+            onOpenPlace={(place: PlaceTarget) => openSearchPick({ place }, searchPickTo)}
+            onJump={(hit) => openSearchPick({ hit }, searchPickTo)}
             onOpenNote={(kwantId, noteId) => {
               const k = kwants.find((x) => x.id === kwantId);
               if (k) openAgentSettings(k, 'memory', noteId);
