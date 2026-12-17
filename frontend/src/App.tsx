@@ -92,7 +92,6 @@ import { type ChatTarget, type NotifiedChat, notifiedPlace, planOpenTarget } fro
 import { ParallelPage } from './components/ParallelUniverseView';
 import { PluginsPage, type PluginsPageProps } from './components/PluginsPage';
 import { PLUGINS_NAME, usePluginCounts } from './plugins';
-import { BusinessView } from './business/BusinessView';
 import { IdeaJarView, deleteIdea, dropIdea, emitIdeaUpdated, isIdeaCommand, onIdeaUpdated, useIdeaJarBadge } from './components/ideas';
 import { ideasApi, takeArrivedText } from './ideas';
 import { IdeaDropToast, type IdeaDropToastState } from './components/IdeaDropToast';
@@ -272,6 +271,7 @@ const McpServersModal = lazy(() => import('./components/McpServersModal').then((
 const ChannelInstructionsModal = lazy(() =>
   import('./components/ChannelInstructionsModal').then((m) => ({ default: m.ChannelInstructionsModal })),
 );
+const BusinessView = lazy(() => import('./business/BusinessView').then((m) => ({ default: m.BusinessView })));
 const SearchModal = lazy(() => import('./components/SearchModal').then((m) => ({ default: m.SearchModal })));
 /** No composer starters (kwant Cloud first run: Pip's own starters are the one row). */
 const NO_SUGGESTIONS: never[] = [];
@@ -6148,22 +6148,24 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const businessPage = (
-    <BusinessView
-      key={space.id}
-      spaceId={space.id}
-      kwants={kwants}
-      phone={isPhone}
-      onBack={backToList}
-      onBotsAdded={(bots) => setKwants((prev) => [...prev, ...bots.filter((b) => !prev.some((k) => k.id === b.id))])}
-      onOpenBot={(id) => {
-        const k = kwants.find((x) => x.id === id);
-        if (k) handleSelectKwant(k);
-        else pushToast('That bot no longer exists.');
-      }}
-      onOpenInbox={() => showPage('inbox')}
-      onOpenConnectors={() => openSpaceSettings('apps')}
-      onOpenRoutines={() => openSpaceSettings('routines')}
-    />
+    <Suspense fallback={<main className="flex-1" aria-busy="true" />}>
+      <BusinessView
+        key={space.id}
+        spaceId={space.id}
+        kwants={kwants}
+        phone={isPhone}
+        onBack={backToList}
+        onBotsAdded={(bots) => setKwants((prev) => [...prev, ...bots.filter((b) => !prev.some((k) => k.id === b.id))])}
+        onOpenBot={(id) => {
+          const k = kwants.find((x) => x.id === id);
+          if (k) handleSelectKwant(k);
+          else pushToast('That bot no longer exists.');
+        }}
+        onOpenInbox={() => showPage('inbox')}
+        onOpenConnectors={() => openSpaceSettings('apps')}
+        onOpenRoutines={() => openSpaceSettings('routines')}
+      />
+    </Suspense>
   );
   const mainPane = needsSetup ? setupChecklist : page === 'today' && lifeOn ? todayPage : page === 'business' ? businessPage : page === 'routines' ? routinesPage : page === 'plugins' ? pluginsPage : page === 'pocket' ? pocketPage : page === 'parallel' ? parallel : page === 'board' && missionBoard ? missionsPage : page === 'dev' && devOn ? devDeskPage : page === 'jar' ? jarPage : page === 'inbox' ? inbox : !loaded ? (
     <main className="flex-1 flex items-center justify-center text-meta text-zinc-500">

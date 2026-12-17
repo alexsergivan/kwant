@@ -339,12 +339,24 @@ export const WhatsNewHost: React.FC<{ firstVersion: string | null; onOpen: (view
     setOpen({ entry, updatedFrom: null });
   }, [req]);
 
+  // The CHANGELOG section comes from its own file: "All changes" appears once it's here.
+  const [notes, setNotes] = useState<{ version: string; text: string | null } | null>(null);
+  useEffect(() => {
+    if (!open || open.notes !== undefined) return;
+    const version = open.entry.version;
+    let live = true;
+    void changelogFor(version).then((text) => live && setNotes({ version, text }));
+    return () => {
+      live = false;
+    };
+  }, [open]);
+
   if (!open) return null;
   return (
     <WhatsNewSheetView
       key={open.entry.version}
       entry={open.entry}
-      changelog={open.notes ?? changelogFor(open.entry.version)}
+      changelog={open.notes ?? (notes?.version === open.entry.version ? notes.text : null)}
       notesOnly={open.notes !== undefined}
       phone={phone}
       updatedFrom={open.updatedFrom}

@@ -12,6 +12,7 @@ import { errText, isFn, siteOf, type AppId, type DeskProps, type Props } from '.
 import { Dock, OttoWindow, PlanCard, RightRail } from './DeskParts';
 import { TaskSheet } from './TaskSheet';
 import { Widgets } from './Widgets';
+import './business.css';
 
 const START: Array<{ id: StartKind; title: 'startIdea' | 'startSite' | 'startFind' | 'startFuzzy'; sub: 'startIdeaSub' | 'startSiteSub' | 'startFindSub' | 'startFuzzySub'; ph: 'ideaPh' | 'sitePh' | 'findPh' | 'fuzzyPh' }> = [
   { id: 'idea', title: 'startIdea', sub: 'startIdeaSub', ph: 'ideaPh' },

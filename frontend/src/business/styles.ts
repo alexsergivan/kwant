@@ -26,7 +26,7 @@ export const WEB_STYLES: WebStyle[] = [
     avoid: ['accessib', 'barrierefrei', 'anzian', 'senior'],
     tokens: '--glass: white at 15% opacity; --blur:15px; --edge: 1px solid white at 20% opacity; vivid gradient background',
     rules: ['Panels of frosted glass over a vivid gradient or photo', 'Check text contrast on the busiest part of the background (4.5:1)', 'Use glass for 2-3 layers at most; content stays on solid cards'] },
-  { id: 'clay', name: 'Claymorphism (cartoon)', fits: ['bambin', 'kids', 'kinder', 'scuola', 'school', 'schule', 'gioc', 'game', 'spiel', 'pet', 'animal', 'tier', 'cartoon', 'cartoon', 'fumett', 'educa'],
+  { id: 'clay', name: 'Claymorphism (cartoon)', fits: ['bambin', 'kids', 'kinder', 'scuola', 'school', 'schule', 'gioc', 'game', 'spiel', 'pet', 'animal', 'tier', 'cartoon', 'fumett', 'educa'],
     avoid: ['banca', 'bank', 'legal', 'avvocat', 'anwalt', 'medic'],
     tokens: '--radius:24px; --shadow:inset -2px -2px 8px rgba(0,0,0,.12), 6px 6px 14px rgba(0,0,0,.12); pastels #FDBCB4 #ADD8E6 #98FF98 #E6E6FA',
     rules: ['Puffy rounded shapes with inner and outer soft shadows', 'Rounded friendly display font (e.g. Nunito, Baloo) for headings', 'Soft bounce on hover: cubic-bezier(.34,1.56,.64,1), 200ms'] },

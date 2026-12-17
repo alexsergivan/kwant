@@ -1,5 +1,8 @@
+### Added
+- Business: a desk for starting and running a business with Otto. A business card, Otto's chat, a dock of tools, a
+  right rail with suggested tasks and activity, and widgets below, at any window size. It loads only when you open
+  it (#2303)
+
 ### Changed
-- Business: a new desk that works at any window size: business card, Otto's chat, a dock of tools, a right
-  rail with suggested tasks and activity, widgets below. Lighter bot instructions (no repeated rules, no front
-  matter), and the website bot runs on a Sonnet-class model
-- Business: the Activity and Team pill glides, the search unrolls from its icon in smaller windows, and handing a task over shows its progress in the button.
+- The app's code is about 100 KB (gzip) smaller: the release notes behind What's new › All changes are their own
+  file, fetched the first time the sheet opens (#2303)
