@@ -116,6 +116,7 @@ test('matchPlaces: name starts first, then a word, then inside; a team chat is n
   const g = m.matchPlaces('bak', { kwants, teams, channels, pages });
   assert.deepEqual(g.bots.map((r) => r.key), ['team-t1', 'bot-k1'], 'team and bot that start with it, team first');
   assert.deepEqual(g.channels.map((r) => r.key), ['channel-c2'], 'team-bakery-crew is found as the team');
+  assert.equal(m.matchPlaces('@bak', { kwants, teams }).bots[0].key, 'team-t1', '@ is how the sidebar writes a team');
   assert.equal(m.matchPlaces('backend', { kwants }).bots[0].key, 'bot-k3', 'a role matches too');
   assert.equal(m.matchPlaces('lead', { kwants }).bots[0].key, 'bot-k2');
   assert.equal(m.matchPlaces('#gen', { kwants, channels }).channels[0].key, 'channel-c1', 'the # label matches');
@@ -200,6 +201,8 @@ test('a team row opens the team, a page row its view; ids never collide', async 
   const opts = [...document.querySelectorAll('[role="option"]')];
   assert.equal(new Set(opts.map((o) => o.id)).size, opts.length);
   opts[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(opts[0].textContent, '@Bakery crewTeam', 'the team reads as in the sidebar');
+  assert.ok(opts[0].className.includes('flex items-center'), 'the row centres its line in the 44 px phone box');
   assert.equal(opened[0].kind, 'team');
   assert.equal(opened[0].team.id, 't1');
   await type('dev desk');
