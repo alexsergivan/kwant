@@ -882,7 +882,8 @@ mod tests {
             "Your seat type decides the price.",
             // QA N2: a sentence that only ends in the model rule
             "Sonnet is cheaper: Fable 5 requires usage credits.",
-            "Opus, for now, requires usage credits.",
+            "Opus 4.5, for now, requires usage credits.",
+            "Sonnet is fine; Fable 5 requires usage credits.",
             // Apostrophes are allowed only as one possessive first word of the window
             "You've hit your client's editor's word limit.",
             "You've hit your don't-care limit.",
