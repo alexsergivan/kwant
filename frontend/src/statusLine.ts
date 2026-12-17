@@ -92,6 +92,9 @@ export function rowStatus(r: RowStatusInput): StatusLineValue {
     if (r.attLine && r.attRank === 2 && r.attStopped) return { kind: 'waiting', word: 'Stopped', detail: r.busyLine.replace(/^Stopped:\s*/, '') || undefined };
     if (r.attLine && r.attRank === 2) return { kind: 'stuck', detail: unprefix(r.busyLine) };
     if (r.attLine && r.attRank === 4) return { kind: 'done', detail: unprefix(r.busyLine) };
+    // bot-row-opens-chat (Oleks, Dec 16: "there is nothing waiting for you from StudioLead"): rank 3 is a result to
+    // review (Worked ahead, a picked task in review), not an ask. A calm word, no amber and no hand. Only rank 1 waits.
+    if (r.attLine && r.attRank === 3) return { kind: 'standing', word: 'To review', detail: r.busyLine.replace(/^To review:\s*/, '') || undefined };
     if (r.attLine) return { kind: 'waiting', detail: r.busyLine };
     if (r.warn) {
       const b = busyStatus(r.busyLine);

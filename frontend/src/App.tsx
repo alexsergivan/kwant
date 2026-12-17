@@ -206,7 +206,7 @@ import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
-import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, type AttentionRow, type NeedsYouRow } from './chatsTab';
+import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, type AttentionRow, type NeedsYouRow } from './chatsTab';
 import { cardLines } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
@@ -5634,10 +5634,33 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
       })
     : null;
+  // bot-row-opens-chat: a bot's row always opens its chat, so the chat carries the one click to what the bot waits on
+  // when that isn't already on screen here: a review (Needs you page), an ask in a thread or another chat, a browser
+  // step, or a stuck run's item. An ask already in this chat's strip is left to the strip.
+  const botWaits = !isChannel && page === 'chat' && currentKwant ? attention?.find((a) => a.kwant.id === currentKwant.id) : undefined;
+  const waitsHere =
+    botWaits && botWaits.rank <= 3 && (botWaits.review || botWaits.needs || botWaits.item) && !asks.some((x) => x.kwant_id === botWaits.kwant.id)
+      ? {
+          kwantId: botWaits.kwant.id,
+          name: botWaits.kwant.name,
+          avatar: botWaits.kwant.avatar_sprite,
+          text: waitsText(botWaits, (id) => {
+            const st = latestOpenStep(humanSteps, id);
+            return !st ? null : st.thread_id ? 'thread' : st.channel_id ? 'channel' : 'chat';
+          }),
+          openLabel: botWaits.rank === 3 ? `Open ${botWaits.kwant.name}’s result` : botWaits.review && !botWaits.needs ? `Open ${botWaits.kwant.name}’s review` : undefined,
+          calm: botWaits.rank === 3,
+          onOpen: () => {
+            playSfx('click');
+            openAttention(botWaits);
+          },
+        }
+      : null;
   const needsYouStrip = (
     <NeedsYouStrip
       elsewhere={
-        teamWaitsElsewhere && {
+        waitsHere ??
+        (teamWaitsElsewhere && {
           kwantId: teamWaitsElsewhere.row.kwant.id,
           name: teamWaitsElsewhere.row.kwant.name,
           avatar: teamWaitsElsewhere.row.kwant.avatar_sprite,
@@ -5646,7 +5669,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             playSfx('click');
             openAttention(teamWaitsElsewhere.row);
           },
-        }
+        })
       }
       asks={asks}
       onAction={runAsk}

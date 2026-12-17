@@ -297,3 +297,20 @@ export function needsElsewhere<K extends { id: string }>(
 /** The line's words: "PublishPrep needs you in its thread", "…, and 1 more elsewhere". */
 export const elsewhereText = (name: string, e: Pick<NeedsElsewhere<unknown>, 'where' | 'more'>): string =>
   `${name} needs you ${e.where}${e.more ? `, and ${e.more} more elsewhere` : ''}`;
+
+/**
+ * bot-row-opens-chat: the one line at the top of a bot's own chat, naming what it waits on there
+ * ("A result is ready to review", "StudioLead's work waits for your review", "Lin needs you in its thread", "Ben got stuck").
+ */
+export function waitsText<K extends { id: string; name: string }>(
+  a: AttentionRow<K>,
+  stepIn: (kwantId: string) => 'thread' | 'chat' | 'channel' | null = () => null,
+): string {
+  const name = a.kwant.name;
+  // Rank 3 is optional (a result it made on its own); it reads as ready, never as a wait.
+  if (a.rank === 3) return 'A result is ready to review';
+  if (a.review && !a.needs) return `${name}’s work waits for your review`;
+  if (a.rank === 2) return `${name} got stuck`;
+  const e = needsElsewhere([a], new Set(), stepIn);
+  return e ? elsewhereText(name, e) : `${name} needs you`;
+}
