@@ -90,6 +90,8 @@ async fn connect(
     sni: &str,
     roots: Arc<rustls::RootCertStore>,
 ) -> Result<(hyper::client::conn::http1::SendRequest<Body>, CertificateDer<'static>), String> {
+    // rustls 0.23.49 deprecates the ring provider (no post-quantum); moving to a post-quantum provider is a separate item.
+    #[allow(deprecated)]
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()

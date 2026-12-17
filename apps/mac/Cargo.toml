@@ -42,6 +42,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 # Turns WebKit's media off in an AppImage without GStreamer plugins (already in the tree via wry)
+# Held at 2.0 for now: tauri 2.13+ / wry 0.58 need webkit2gtk 3, so this line holds the tauri family at
+# tauri 2.12.7, tauri-build 2.7.6, tauri-plugin-dialog 2.8.4. Moving to 3 is plan item M1 (Kit), one PR with tauri.
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
 
 # tauri::test (a mock app with the real access control) for the IPC scope test
