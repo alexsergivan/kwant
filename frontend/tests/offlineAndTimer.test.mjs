@@ -114,6 +114,13 @@ test('the bar: quiet words, not red, nothing to press, always a polite live regi
   assert.doesNotMatch(on, /Offline|Back online/);
 });
 
+test('the bar sits below the safe area: under the phone header, on the desktop header row', () => {
+  const wrapper = ui.bar('offline').match(/<div[^>]*class="([^"]*)"/)[1];
+  assert.match(wrapper, /(^| )top-\[calc\(env\(safe-area-inset-top\)\+4\.25rem\)\]/, 'phone: under the header, like IdeaDropToast');
+  assert.match(wrapper, /(^| )sm:top-\[calc\(env\(safe-area-inset-top\)\+0\.875rem\)\]/, 'desktop: centred on the header row');
+  assert.doesNotMatch(wrapper, /(^| )top-2( |$)/, 'never a bare top offset under the notch');
+});
+
 const props = (extra = {}) => ({
   title: 'Support', messages: [], streamingText: '', streamingThinking: '', isStreaming: false,
   pendingApprovals: [], onSendMessage: async () => true, onResolveApproval: () => {},
