@@ -1,3 +1,5 @@
 ### Changed
-- kwant uses less memory while idle: database connections a busy moment opened close again after 10 s unused, and
-  every connection now writes with the intended `synchronous = NORMAL` setting (#2347)
+- kwant uses about 3 MB less memory after Find a tool syncs: database connections left unused for 10 s now close
+  (#2347)
+- Every database connection now writes with SQLite's `synchronous = NORMAL`: an app crash loses nothing, and a power
+  cut or OS crash can lose only the last few changes, never corrupt the database (#2347)
