@@ -43,7 +43,7 @@ pub mod words;
 
 use crate::config::Config;
 use crate::db::pocket::{NewPlayer, NewPocket, PinCounters, PlayerRow, PocketRow, ENDED, OPEN};
-use crate::db::Database;
+use crate::db::{Database, Held};
 use crate::server::AppState;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -224,7 +224,11 @@ pub fn make_setting_value(raw: &str) -> Result<&'static str, String> {
 
 /// `pocket_make` is on. Missing, unreadable or anything but `on` is off (fail closed).
 pub async fn make_on(db: &Database) -> bool {
-    matches!(db.get_setting(MAKE_SETTING).await, Ok(Some(v)) if v.trim() == "on")
+    make_from(db.get_setting(MAKE_SETTING).await)
+}
+
+fn make_from(stored: Result<Option<String>, crate::db::DbError>) -> bool {
+    matches!(stored, Ok(Some(v)) if v.trim() == "on")
 }
 
 /// santa-public: what `pocket_made_with` may be set to: `on` or `off`.
@@ -350,9 +354,19 @@ pub async fn switch(db: &Database) -> Switch {
     switch_with(db, make_on(db).await).await
 }
 
+/// [`switch`] read on one held connection (pool-idle-batch: the listener's 5 s tick).
+pub async fn switch_held(c: &mut Held) -> Switch {
+    let make = make_from(c.get_setting(MAKE_SETTING).await);
+    switch_from(c.get_setting(SETTING).await, make)
+}
+
 /// `pocket_apps` as stored now, read as if `pocket_make` were `make`.
 async fn switch_with(db: &Database, make: bool) -> Switch {
-    match db.get_setting(SETTING).await {
+    switch_from(db.get_setting(SETTING).await, make)
+}
+
+fn switch_from(stored: Result<Option<String>, crate::db::DbError>, make: bool) -> Switch {
+    match stored {
         Ok(Some(v)) => Switch::parse_with(&v, make),
         Ok(None) => Switch::parse_with(DEFAULT, make),
         Err(_) => Switch::Off,
@@ -385,6 +399,15 @@ pub async fn any_live(db: &Database, switch: &Switch) -> Option<bool> {
         return Some(false);
     }
     let kits = db.pocket_kits_stored().await.ok()?;
+    Some(kits.iter().any(|k| switch.allows(k)))
+}
+
+/// [`any_live`] read on one held connection (pool-idle-batch: the listener's 5 s tick).
+pub async fn any_live_held(c: &mut Held, switch: &Switch) -> Option<bool> {
+    if !switch.any() {
+        return Some(false);
+    }
+    let kits = c.pocket_kits_stored().await.ok()?;
     Some(kits.iter().any(|k| switch.allows(k)))
 }
 

@@ -376,8 +376,7 @@ impl Database {
     /// pocket-default-on: the kits that have a pocket stored now (open or ended, until the sweep
     /// or a delete removes it), for whether the guest port should listen.
     pub async fn pocket_kits_stored(&self) -> Result<Vec<String>, DbError> {
-        let rows: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT kit FROM pocket_apps").fetch_all(&self.pool).await?;
-        Ok(rows.into_iter().map(|(k,)| k).collect())
+        kits_stored_in(&self.pool).await
     }
 
     pub async fn pocket_get(&self, code: &str) -> Result<Option<PocketRow>, DbError> {
@@ -403,8 +402,7 @@ impl Database {
     }
 
     pub async fn pocket_codes_open(&self) -> Result<Vec<String>, DbError> {
-        let rows: Vec<(String,)> = sqlx::query_as("SELECT code FROM pocket_apps WHERE state = 'open'").fetch_all(&self.pool).await?;
-        Ok(rows.into_iter().map(|r| r.0).collect())
+        codes_open_in(&self.pool).await
     }
 
     /// pa13a: codes of open pockets of one kit (the front desk's Needs-you items and restarts).
@@ -1224,4 +1222,27 @@ impl Database {
         let done = sqlx::query("DELETE FROM made_kits WHERE id = ?").bind(id).execute(&self.pool).await?;
         Ok(done.rows_affected() > 0)
     }
+}
+
+/// pool-idle-batch: the pocket listener's 5 s reads, on its one held connection.
+impl super::Held {
+    /// [`Database::pocket_kits_stored`] on this connection.
+    pub async fn pocket_kits_stored(&mut self) -> Result<Vec<String>, DbError> {
+        kits_stored_in(&mut *self.0).await
+    }
+
+    /// [`Database::pocket_codes_open`] on this connection.
+    pub async fn pocket_codes_open(&mut self) -> Result<Vec<String>, DbError> {
+        codes_open_in(&mut *self.0).await
+    }
+}
+
+async fn kits_stored_in<'e, E: sqlx::SqliteExecutor<'e>>(ex: E) -> Result<Vec<String>, DbError> {
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT kit FROM pocket_apps").fetch_all(ex).await?;
+    Ok(rows.into_iter().map(|(k,)| k).collect())
+}
+
+async fn codes_open_in<'e, E: sqlx::SqliteExecutor<'e>>(ex: E) -> Result<Vec<String>, DbError> {
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT code FROM pocket_apps WHERE state = 'open'").fetch_all(ex).await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
 }
