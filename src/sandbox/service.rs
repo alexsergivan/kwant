@@ -774,24 +774,33 @@ impl BrowserService {
 
     /// [`Self::open_pages`] whose page is still there in the browser (31b): after the container
     /// restarts, pages kept from before stay listed until reused or closed, and must not count
-    /// toward the browser's process budget. Every open page when the browser can't be asked.
-    pub async fn live_pages(&self) -> Vec<(String, std::time::Instant)> {
-        let alive: Option<std::collections::HashSet<String>> = {
+    /// toward the browser's process budget. Also says, for each, whether the browser itself
+    /// reports it at about:blank right now (browser-full): a team page blanked by an earlier run
+    /// still shows blank to a fresh CDP read, which survives a restart that empties [`Self::rested`]
+    /// (that map remembers only what *this* run blanked). Every open page, none reported blank,
+    /// when the browser can't be asked.
+    pub async fn live_pages(&self) -> Vec<(String, std::time::Instant, bool)> {
+        let info: Option<HashMap<String, bool>> = {
             let lock = self.state.lock().await;
             let Some(state) = lock.as_ref() else { return Vec::new() };
             match state.browser.send_cdp_command("Target.getTargets", json!({})).await {
                 Ok(targets) => {
-                    let live: std::collections::HashSet<&str> = targets["targetInfos"].as_array().into_iter().flatten()
-                        .filter_map(|t| t["targetId"].as_str()).collect();
-                    Some(state.sessions.iter().filter(|(_, s)| live.contains(s.target.as_str())).map(|(k, _)| k.clone()).collect())
+                    let live: HashMap<&str, bool> = targets["targetInfos"].as_array().into_iter().flatten()
+                        .filter_map(|t| Some((t["targetId"].as_str()?, t["url"].as_str() == Some("about:blank"))))
+                        .collect();
+                    Some(
+                        state.sessions.iter()
+                            .filter_map(|(k, s)| live.get(s.target.as_str()).map(|&blank| (k.clone(), blank)))
+                            .collect(),
+                    )
                 }
                 Err(_) => None,
             }
         };
         let pages = self.open_pages().await;
-        match alive {
-            Some(alive) => pages.into_iter().filter(|(k, _)| alive.contains(k)).collect(),
-            None => pages,
+        match info {
+            Some(info) => pages.into_iter().filter_map(|(k, at)| info.get(&k).map(|&blank| (k, at, blank))).collect(),
+            None => pages.into_iter().map(|(k, at)| (k, at, false)).collect(),
         }
     }
 

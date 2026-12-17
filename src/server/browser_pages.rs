@@ -44,16 +44,20 @@
 //! [`make_browser_room`] first asks the container itself how many processes and threads it really
 //! holds ([`crate::sandbox::service::BrowserService::real_pids`], a `docker stats` read): the live
 //! case that the estimate missed was eight idle team pages never freed, each still charged its
-//! full new-context price long after going to about:blank. When the real count can't be read (no
-//! managed container: an external `browser_cdp_url`, or docker not answering), [`pids_with_rest`]'s
-//! estimate is the fallback, now crediting a team page that's been blanked at
-//! [`BLANKED_TEAM_PAGE_PIDS`] rather than the full [`TEAM_PAGE_PIDS`]; a merely frozen one still
-//! counts in full, since freezing alone measured no drop. Either way, when there's no room the
-//! least recently used idle job page of any team is closed first; a team page now gives way too,
-//! once it's been idle past [`IDLE_BLANK`], has no job page of its own team still open, and isn't
-//! watched or held for a person ([`restable`]) — closing it, unlike freezing or blanking, does
-//! free its processes. Only when nothing more can close is the job told plainly that the browser
-//! is full ([`browser_full_message`]).
+//! full new-context price long after going to about:blank. `real_pids` reads `None` when kwant
+//! doesn't run its own browser container (an external `browser_cdp_url`, as on kwant.jumpin.games,
+//! or docker not answering), and then [`pids_with_rest`]'s estimate is the fallback, crediting a
+//! page the browser itself reports at about:blank right now ([`crate::sandbox::service::BrowserService::live_pages`])
+//! at [`BLANKED_TEAM_PAGE_PIDS`] rather than the full [`TEAM_PAGE_PIDS`] — including one blanked by
+//! an earlier run, which a kwant restart would otherwise forget for two hours; a merely frozen one
+//! still counts in full, since freezing alone measured no drop. Either way, when there's no room
+//! the least recently used idle job page of any team is closed first; a team page now gives way
+//! too, once it has no job page of its own team still open and isn't watched or held for a person
+//! ([`restable`]) — idle past [`IDLE_BLANK`], or already at about:blank with nothing on it to lose
+//! even if this run just started. Closing a page, unlike freezing or blanking, frees its processes;
+//! each close is credited against a real reading too, so one that's over budget doesn't refuse
+//! forever once pages start closing. Only when nothing more can close is the job told plainly that
+//! the browser is full ([`browser_full_message`]).
 
 use super::continuity::SelfScope;
 use super::AppState;
@@ -85,10 +89,12 @@ pub const JOB_PAGE_PIDS: u64 = 20;
 /// What every open page of the browser together may hold: room for three teams' pages and ten job
 /// pages, or two teams with all eight of theirs.
 pub const PAGE_PID_BUDGET: u64 = BROWSER_PIDS_LIMIT - BROWSER_IDLE_PIDS - PIDS_HEADROOM;
-/// A team page that's been sent to about:blank: what it holds once idle, measured about 11 (its
-/// context and connections, no renderer for a live site left). Used only in the estimate, when the
-/// real count can't be read; a page that's merely frozen still counts at [`TEAM_PAGE_PIDS`].
-pub const BLANKED_TEAM_PAGE_PIDS: u64 = 11;
+/// A team page that's been sent to about:blank: what it still holds once idle, measured about 26
+/// (its context and connections, no renderer for a live site left; blanking itself briefly adds
+/// about 11 for the new blank renderer, which is not what's left once idle). Used only in the
+/// estimate, when the real count can't be read; a page that's merely frozen still counts at
+/// [`TEAM_PAGE_PIDS`].
+pub const BLANKED_TEAM_PAGE_PIDS: u64 = 26;
 /// What the browser's real process and thread count ([`crate::sandbox::service::BrowserService::real_pids`])
 /// may hold: the same headroom as [`PAGE_PID_BUDGET`] without subtracting the idle baseline, since
 /// the real count already includes it.
@@ -117,29 +123,28 @@ pub fn pids_with(open: &[String], key: &str) -> u64 {
     others + pids_added(open, key)
 }
 
-/// Same as [`pids_with`], but a team page that's been blanked counts at
-/// [`BLANKED_TEAM_PAGE_PIDS`] rather than the full [`TEAM_PAGE_PIDS`].
-fn pids_with_rest(state: &AppState, open: &[String], key: &str) -> u64 {
-    let others: u64 = open
-        .iter()
-        .filter(|k| *k != key)
-        .map(|k| {
-            if !is_job_page(k) && state.browser_service.rest_of(k) == Some(Rest::Blank) {
-                BLANKED_TEAM_PAGE_PIDS
-            } else {
-                page_pids(k)
-            }
-        })
-        .sum();
+/// What one open page holds, crediting a page in `blanked` at [`BLANKED_TEAM_PAGE_PIDS`] rather
+/// than the full [`TEAM_PAGE_PIDS`] (a job page is never in `blanked`, and never priced as one).
+fn priced(key: &str, blanked: &std::collections::HashSet<String>) -> u64 {
+    if !is_job_page(key) && blanked.contains(key) { BLANKED_TEAM_PAGE_PIDS } else { page_pids(key) }
+}
+
+/// Same as [`pids_with`], but a page in `blanked` counts at [`BLANKED_TEAM_PAGE_PIDS`] rather than
+/// the full [`TEAM_PAGE_PIDS`].
+fn pids_with_rest(blanked: &std::collections::HashSet<String>, open: &[String], key: &str) -> u64 {
+    let others: u64 = open.iter().filter(|k| *k != key).map(|k| priced(k, blanked)).sum();
     others + pids_added(open, key)
 }
 
 /// Whether the browser still can't take `key` open beside the `open` ones: the real process count
-/// when it can be read, else the estimate (crediting a blanked team page less).
-fn still_over_budget(state: &AppState, real: Option<u64>, budget: u64, open: &[String], key: &str) -> bool {
+/// when it can be read, credited for `freed` pids already closed since it was read (closing a page
+/// doesn't change what a stale `real` reading says, so without this a real count found over budget
+/// never budges no matter how much is closed), else the estimate (crediting a page in `blanked`
+/// less).
+fn still_over_budget(blanked: &std::collections::HashSet<String>, real: Option<u64>, freed: u64, budget: u64, open: &[String], key: &str) -> bool {
     match real {
-        Some(real) => real + pids_added(open, key) > REAL_PIDS_BUDGET,
-        None => pids_with_rest(state, open, key) > budget,
+        Some(real) => real.saturating_sub(freed) + pids_added(open, key) > REAL_PIDS_BUDGET,
+        None => pids_with_rest(blanked, open, key) > budget,
     }
 }
 
@@ -555,10 +560,12 @@ pub async fn make_room(state: &AppState, team: &str, key: &str) -> bool {
 /// recently used first: an idle job page of any team that can be closed ([`closable`]), or a team
 /// page idle past [`IDLE_BLANK`] with none of its own job pages left open and that may be put to
 /// rest ([`restable`]) — never `key`'s own team page, and never another team's page while its
-/// team's lock is held (a page that team is opening or closing is left to it). `false` when the
-/// budget still can't be met. Local mode (the person's own Chrome) has no such limit. The caller
-/// holds its team's [`JobPages::team_lock`] and then [`JobPages::room_lock`] until the new page is
-/// open.
+/// team's lock is held (a page that team is opening or closing is left to it). A team page the
+/// browser itself reports at about:blank right now (`live_pages`) gives way without waiting out
+/// `IDLE_BLANK` even when this run has never touched it (kept from before a restart): there's
+/// nothing on it to lose. `false` when the budget still can't be met. Local mode (the person's own
+/// Chrome) has no such limit. The caller holds its team's [`JobPages::team_lock`] and then
+/// [`JobPages::room_lock`] until the new page is open.
 pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
     if state.browser_service.mode() == crate::sandbox::computer::ComputerMode::Local {
         return true;
@@ -569,13 +576,19 @@ pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
         None => state.browser_service.real_pids().await,
     };
     let pages = state.browser_service.live_pages().await;
-    let mut open: Vec<String> = pages.iter().map(|(k, _)| k.clone()).collect();
-    if !still_over_budget(state, real, budget, &open, key) {
+    let blanked: std::collections::HashSet<String> = pages
+        .iter()
+        .filter(|(k, _, live_blank)| *live_blank || state.browser_service.rest_of(k) == Some(Rest::Blank))
+        .map(|(k, ..)| k.clone())
+        .collect();
+    let mut open: Vec<String> = pages.iter().map(|(k, ..)| k.clone()).collect();
+    if !still_over_budget(&blanked, real, 0, budget, &open, key) {
         return true;
     }
     let team = page_team(key);
     let now = Instant::now();
-    for (page, at) in pages {
+    let mut freed = 0u64;
+    for (page, at, live_blank) in pages {
         if page == key || (!is_job_page(&page) && page == team) {
             continue;
         }
@@ -595,7 +608,7 @@ pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
                 false
             }
         } else {
-            let idle_enough = now.duration_since(at) >= IDLE_BLANK;
+            let idle_enough = live_blank || now.duration_since(at) >= IDLE_BLANK;
             let no_jobs_left = !open.iter().any(|k| is_job_page(k) && page_team(k) == page.as_str());
             if idle_enough && no_jobs_left && restable(state, &page).await {
                 close_team_page(state, &page).await;
@@ -607,8 +620,9 @@ pub async fn make_browser_room(state: &AppState, key: &str) -> bool {
         if !closed {
             continue;
         }
+        freed += priced(&page, &blanked);
         open.retain(|k| *k != page);
-        if !still_over_budget(state, real, budget, &open, key) {
+        if !still_over_budget(&blanked, real, freed, budget, &open, key) {
             return true;
         }
     }
