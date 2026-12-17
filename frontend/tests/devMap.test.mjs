@@ -8,6 +8,7 @@ import test, { afterEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
+import { until } from './heldTimers.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/s/sp1/dev', pretendToBeVisual: true });
 const g = globalThis;
@@ -397,6 +398,8 @@ test('the Dev desk shows Map between Building and Worktrees with a New tag; a se
   assert.ok(tab.querySelector('[data-new-tag="dev-map"]'), 'ink New tag');
   await click(tab);
   assert.equal(tab.getAttribute('aria-selected'), 'true');
+  // React 19 holds a Suspense reveal up to 300 ms after its fallback shows; wait for the lazy Map panel.
+  await until(() => parts(host).length > 0);
   assert.equal(parts(host).length, 16);
   assert.equal(tab.querySelector('[data-new-tag="dev-map"]')?.dataset.leaving ?? '', '', 'seen once opened');
   mounted.pop()();

@@ -8,6 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.18] - 2026-12-16
+
+kwant 0.12.18: smaller changes and fixes.
+
+### Added
+- Plugins & MCPs has its own page, one click from the bottom of the sidebar (on a phone, in More). Connect apps, MCP servers and Telegram there, see which bots use each one and fix what needs you. Settings › Apps & accounts keeps your AI accounts and dictation. (#2215)
+
+### Changed
+- On a computer, Pip is its own face in the rail, where the "?" was, and a small dot shows when it is working, needs you or is done; it opens Pip's panel. The Pip card at the bottom of the sidebar is gone. Phones are unchanged (#2282)
+
+### Fixed
+- In Needs you, the same watchdog alert for the same bot shows as one card that says how many times it happened, and Dismiss clears them all at once (#2283)
+
 ## [Mac 0.12.17] - 2026-12-16
 
 kwant 0.12.17: smaller changes and fixes.

@@ -45,14 +45,14 @@
   },
   "bytes": {
     "appInitialGz": {
-      "max": 1514460,
+      "max": 1538861,
       "main": 1442343,
-      "why": "re-baselined Dec 14 2026: main 444f7d74a (kwant 0.12.11) as built by ui-perf job 151387561335 (push to main); max = floor(main x 1.05). The Dec 12 base had 11 KB left and away-p1b-move-ui (#1728, Move space) adds 14.5 KB gz of new code."
+      "why": "re-baselined Dec 14 2026: main 444f7d74a (kwant 0.12.11) as built by ui-perf job 151387561335 (push to main); max = floor(main x 1.05). The Dec 12 base had 11 KB left and away-p1b-move-ui (#1728, Move space) adds 14.5 KB gz of new code. Raised Dec 16 2026 by +24,401 B (1,514,460 -> 1,538,861): React 19.3 react-dom client, +24.4 KB gz, Dec 16 (react-19, autonomy/react-19/impl.md; our src +84 B)."
     },
     "appAllGz": {
-      "max": 1608945,
+      "max": 1633347,
       "main": 1532329,
-      "why": "re-baselined Dec 14 2026: main 444f7d74a (kwant 0.12.11) as built by ui-perf job 151387561335 (push to main); max = floor(main x 1.05). The Dec 12 base had 11 KB left and away-p1b-move-ui (#1728, Move space) adds 14.5 KB gz of new code."
+      "why": "re-baselined Dec 14 2026: main 444f7d74a (kwant 0.12.11) as built by ui-perf job 151387561335 (push to main); max = floor(main x 1.05). The Dec 12 base had 11 KB left and away-p1b-move-ui (#1728, Move space) adds 14.5 KB gz of new code. Raised Dec 16 2026 by +24,402 B (1,608,945 -> 1,633,347): React 19.3 react-dom client, +24.4 KB gz, Dec 16 (react-19, autonomy/react-19/impl.md; our src +84 B)."
     },
     "appRichGz": {
       "max": 1045296,

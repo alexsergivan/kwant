@@ -536,7 +536,7 @@ export const SavedPasswordsPanel: React.FC<{
   return (
     <div className="flex-1 flex flex-col p-3 gap-2 overflow-hidden bg-zinc-950" data-saved-passwords>
       {store && state.problem !== 'needs-token' && (
-        <div className={importBusy ? 'opacity-50 pointer-events-none' : undefined} aria-disabled={importBusy || undefined} ref={(el) => el?.toggleAttribute('inert', importBusy)}>
+        <div className={importBusy ? 'opacity-50 pointer-events-none' : undefined} aria-disabled={importBusy || undefined} ref={(el) => { el?.toggleAttribute('inert', importBusy); }}>
           <PasswordStoreBar store={store} onUnlock={openUnlock} onChanged={state.reload} />
         </div>
       )}

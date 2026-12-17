@@ -351,6 +351,15 @@ test('the chat messages to the bot say its next push needs no second OK (Mira FI
   );
 });
 
+test('prepush-friction d: when kwant pushed the overridden commit itself, the message says so and asks for no second push', () => {
+  const c = card({ ...fx.PP_NEEDS_YOU, status: 'pushed' });
+  assert.equal(
+    m.overrideMessage(c),
+    `I let your push of ${c.branch} go anyway, for this commit only, and it was pushed for you. Don't push it again; carry on from there.`,
+  );
+  assert.doesNotMatch(m.overrideMessage(c), /run the same push again/);
+});
+
 test('the new card after an override push names Push anyway as the OK (Mira FIX 4)', () => {
   const p = card({ ...fx.PP_NEXT_PUSHED, grant: { ...fx.PP_NEXT_PUSHED.grant, kind: 'override' } });
   const out = html(m.PrepushCard, { card: p, bot: 'Quant' });

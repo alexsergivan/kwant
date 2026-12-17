@@ -1882,6 +1882,11 @@ impl Driver for CliDriver {
         if let Some(ref dir) = input.workspace_dir {
             if dir.exists() {
                 cmd.current_dir(dir);
+                // framework-runs-itself: a team bot's commits need an author; the repo's or the
+                // user's own identity wins
+                if input.team_context.is_some() {
+                    cmd.envs(git_identity_env(&input.kwant.name, dir).await);
+                }
             }
         }
         let mut codex_out_file: Option<String> = None;
@@ -2521,11 +2526,110 @@ fn lost_connection(text: &str) -> bool {
     ["connection error", "econnrefused", "econnreset", "socket hang up", "unable to connect"].iter().any(|w| t.contains(w))
 }
 
+/// A bot's slug for its git email: lowercase letters and digits, anything else one `-`.
+fn bot_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-').to_string();
+    if slug.is_empty() {
+        "bot".into()
+    } else {
+        slug
+    }
+}
+
+/// The git identity a team bot's turn gets: its name and `<slug>@kwnt.local`, only for the parts
+/// nobody set (`has_name`, `has_email`: the environment, the repo or the user already has one).
+fn git_identity_pairs(name: &str, has_name: bool, has_email: bool) -> Vec<(&'static str, String)> {
+    let mut pairs = Vec::new();
+    let name = name.trim();
+    if !has_name {
+        let name = if name.is_empty() { "kwnt bot" } else { name };
+        pairs.push(("GIT_AUTHOR_NAME", name.to_string()));
+        pairs.push(("GIT_COMMITTER_NAME", name.to_string()));
+    }
+    if !has_email {
+        let email = format!("{}@kwnt.local", bot_slug(name));
+        pairs.push(("GIT_AUTHOR_EMAIL", email.clone()));
+        pairs.push(("GIT_COMMITTER_EMAIL", email));
+    }
+    pairs
+}
+
+/// framework-runs-itself: the git identity for a team bot's turn in `dir` (see
+/// [`git_identity_pairs`]); an identity already in the environment, the repo or the user's config
+/// wins, so this only fills a gap that would make `git commit` fail.
+async fn git_identity_env(name: &str, dir: &Path) -> Vec<(&'static str, String)> {
+    let env_has = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let has_name = env_has("GIT_AUTHOR_NAME") || git_config_set(dir, "user.name").await;
+    let has_email = env_has("GIT_AUTHOR_EMAIL") || git_config_set(dir, "user.email").await;
+    git_identity_pairs(name, has_name, has_email)
+}
+
+/// Whether git in `dir` (its repo, the user's config) has `key` set.
+async fn git_config_set(dir: &Path, key: &str) -> bool {
+    let mut git = crate::server::dev::git::host_git_command("git");
+    git.arg("-C").arg(dir).args(["config", "--get", key]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    match tokio::time::timeout(std::time::Duration::from_secs(5), git.output()).await {
+        Ok(Ok(out)) => out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        // No git, or it hung: nothing to commit with, so the identity costs nothing
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::models::{Kwant, Message};
     use crate::drivers::activity::ActivityLog;
+
+    // framework-runs-itself 7: a team bot's commit has an author when nobody set one
+    #[test]
+    fn a_team_bot_gets_a_git_identity_only_where_none_is_set() {
+        assert_eq!(bot_slug("Studio Lead"), "studio-lead");
+        assert_eq!(bot_slug("  Ünï  Dev!! 2 "), "n-dev-2");
+        assert_eq!(bot_slug("???"), "bot");
+        let all = git_identity_pairs("Studio Lead", false, false);
+        assert_eq!(
+            all,
+            vec![
+                ("GIT_AUTHOR_NAME", "Studio Lead".to_string()),
+                ("GIT_COMMITTER_NAME", "Studio Lead".to_string()),
+                ("GIT_AUTHOR_EMAIL", "studio-lead@kwnt.local".to_string()),
+                ("GIT_COMMITTER_EMAIL", "studio-lead@kwnt.local".to_string()),
+            ]
+        );
+        // The repo's or the user's own identity wins, part by part
+        assert!(git_identity_pairs("Studio Lead", true, true).is_empty());
+        assert_eq!(git_identity_pairs("Studio Lead", true, false).len(), 2);
+        assert!(git_identity_pairs("Studio Lead", true, false).iter().all(|(k, _)| k.ends_with("_EMAIL")));
+    }
+
+    #[tokio::test]
+    async fn a_repos_own_git_identity_wins_over_the_bots() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = crate::server::dev::git::host_git_command_blocking("git").arg("-C").arg(dir.path()).args(args).output().map(|o| o.status.success());
+            ok.unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            return; // no git on this machine
+        }
+        assert!(git(&["config", "user.name", "Repo Person"]));
+        assert!(git(&["config", "user.email", "person@example.com"]));
+        assert!(git_config_set(dir.path(), "user.name").await);
+        assert!(git_config_set(dir.path(), "user.email").await);
+        if std::env::var_os("GIT_AUTHOR_NAME").is_none() && std::env::var_os("GIT_AUTHOR_EMAIL").is_none() {
+            assert!(git_identity_env("Studio Lead", dir.path()).await.is_empty());
+        }
+        assert!(!git_config_set(dir.path(), "kwnt.nothing-here").await);
+    }
 
     // Plan decision 5: native .exe first, Claude's own install, then npm .cmd shims.
     #[test]
@@ -3584,6 +3688,29 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert_eq!((out.text.as_str(), out.is_error), ("boom boom", true));
             let fake = Fake::new("claude", &format!("echo '{CLAUDE_RESULT}'"));
             assert!(!fake.run(turn(false)).await.unwrap().is_error);
+        }
+
+        /// limit-5-hour-wording: Claude Code's "You've hit your 5-hour limit · resets 9pm (UTC)" as
+        /// its whole result, flagged as an error or not, is a quota refusal with the reset time, never
+        /// the reply (Oleks's kwant, Dec 16 18:56: it was saved as StudioLead's reply four times)
+        #[tokio::test]
+        async fn a_5_hour_limit_result_is_a_refusal_not_the_reply() {
+            for is_error in [false, true] {
+                let line = format!(
+                    r#"{{"type":"result","subtype":"success","is_error":{is_error},"num_turns":1,"result":"You\u0027ve hit your 5-hour limit · resets 9pm (UTC)"}}"#
+                );
+                let fake = Fake::new("claude", &format!("printf '%s\\n' '{line}'"));
+                let started = chrono::Utc::now();
+                let out = fake.run(turn(false)).await.unwrap();
+                let failure = out.failure.unwrap_or_else(|| panic!("is_error {is_error}: replied {:?}", out.text));
+                assert_eq!(failure.class, crate::profiles::FailClass::Quota, "is_error {is_error}");
+                assert!(out.text.is_empty(), "is_error {is_error}: {:?}", out.text);
+                assert!(failure.detail.contains("5-hour limit"), "{}", failure.detail);
+                // The next 21:00 UTC (the line names its zone), never the 60-minute fallback
+                let at = failure.retry_at.expect("a reset time");
+                assert!(at > started && at <= chrono::Utc::now() + chrono::Duration::hours(24), "{at}");
+                assert_eq!(at.format("%H:%M:%S").to_string(), "21:00:00", "{at}");
+            }
         }
 
         #[tokio::test]
