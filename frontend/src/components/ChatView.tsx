@@ -31,12 +31,10 @@ import { ChatHome, answerTarget, goodAt, recipientsOf, teamAnswerLine } from '..
 import { moodNoticed } from '../kwantMood';
 import { perkBot } from '../avatarLife';
 import { newestReplyIds } from '../avatarFaces';
-import { NewTag } from './NewTag';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
 import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
 import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
-import { isNewThing, markNewSeen, subscribeNew } from '../whatsNew';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
 import { placeSettled } from '../settledPlace';
 import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
@@ -182,8 +180,6 @@ const warmPickers = () => {
 // chat-scroll-holds-place: 33q's lazy rows only where they hold still (not WebKit, see lazyRowsHold).
 const LAZY_ROWS = typeof navigator === 'undefined' || lazyRowsHold(navigator.userAgent);
 
-/** 31q: px the desktop mention tag keeps clear below the composer's top hairline. */
-const NEW_TAG_CLEAR = 4;
 /** new-look-composer C1: the gap between the last message and the floating composer's top edge. */
 const STREAM_CLEAR = 16;
 
@@ -1085,59 +1081,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const { byBot: budgetsByBot } = useBudgets();
   const chatBudget = budgetBotId ? budgetsByBot[budgetBotId] : undefined;
-  // 31x: a paused budget is a lasting state (its banner replaces the tag until it clears), not a passing overlay,
-  // so like streaming it makes no room; the room comes back when the budget clears and "mention" is still new.
-  const budgetPaused = chatBudget?.state === 'paused';
-  // 31q: "New" on "@" sits above the field (desktop 6 px, #478; phone 4 px, bot-remembers-minors c). With nothing else above the field it poked
-  // past the composer's top edge into the chat and covered whatever scrolled under it. While it shows, the
-  // composer grows by exactly that overhang (+4 px clear of the hairline), so the tag never sits on a message;
-  // when it goes, so does the room. The chat's own follow-the-bottom pin handles the list getting shorter.
-  const mentionNew = useSyncExternalStore(subscribeNew, () => isNewThing('mention'), () => false);
-  const [newTagRoom, setNewTagRoom] = useState(0);
-  const newTagRoomRef = useRef(0);
-  useLayoutEffect(() => {
-    const wrap = composerWrapRef.current;
-    const set = (v: number) => {
-      newTagRoomRef.current = v;
-      setNewTagRoom(v);
-    };
-    // Round 2 (Mira): on a phone with the tools stacked under the text, "New" hides and its room goes with it.
-    if (!wrap || isStreaming || budgetPaused || !mentionNew || (phone && stacked)) return set(0);
-    const measure = () => {
-      const tag = wrap.querySelector<HTMLElement>('[data-new-tag="mention"]');
-      if (!tag) return set(0);
-      const form = wrap.querySelector<HTMLElement>('[data-composer-form]');
-      // bot-remembers-minors c (phone): "New" stays on the "@" button's column but sits above the field, 4 px
-      // clear of its edge, as on desktop (31q). How far "@" is below the field's top changes with the layout
-      // (one row, or stacked under the text while typing), so it is measured, never assumed.
-      if (phone && form) {
-        const at = tag.closest('button');
-        if (at) form.style.setProperty('--kw-at-lift', `${Math.round(at.getBoundingClientRect().top - form.getBoundingClientRect().top)}px`);
-      }
-      const r = tag.getBoundingClientRect();
-      // Hidden for a moment (picker, dictation, drop layer): keep the room, so the chat doesn't jump.
-      if (r.height === 0) return;
-      // bot-remembers-minors c: clear of the composer's top hairline, and of any box above the field inside the
-      // composer (the Needs-you card, the working line): the room sits right above the field, so it parts them.
-      let top = wrap.getBoundingClientRect().top + wrap.clientTop;
-      for (const el of wrap.querySelectorAll<HTMLElement>(':scope > *, :scope > [data-needs-you-slot] > *')) {
-        if (el === form || !form || el.hasAttribute('data-new-tag-room') || !(el.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-        const b = el.getBoundingClientRect();
-        if (b.height > 0) top = Math.max(top, b.bottom);
-      }
-      const edge = top + NEW_TAG_CLEAR;
-      const over = edge - r.top;
-      const next = Math.max(0, Math.ceil(newTagRoomRef.current + over));
-      if (Math.abs(next - newTagRoomRef.current) >= 1) set(next);
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrap);
-    const form = wrap.querySelector('[data-composer-form]');
-    if (form) ro.observe(form);
-    return () => ro.disconnect();
-  }, [phone, isStreaming, budgetPaused, mentionNew, stacked]);
   // new-look-composer C1: the floating composer's height, measured; the stream is padded by it (plus STREAM_CLEAR),
   // so the last message never sits under the card. While the reader follows the bottom, a taller composer (a second
   // line, a reply chip, the Needs-you card) keeps the newest line in view.
@@ -1443,10 +1386,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     setSelectedIndex(0);
   }, [mentionQuery]);
-  // The picker opening by any route (typing "@" or the button) counts as using the new mention: "New" goes.
-  useEffect(() => {
-    if (isMentionOpen) markNewSeen('mention');
-  }, [isMentionOpen]);
 
   const afterRender = useAfterRender();
   // QA F1: a slow send that fails after the person moved to another chat must not put its text into that chat.
@@ -1457,7 +1396,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const cursorPos = textareaRef.current?.selectionStart ?? inputVal.length;
     const textBefore = inputVal.slice(0, mentionStartIndex);
     const textAfter = inputVal.slice(cursorPos);
-    markNewSeen('mention');
     chipClose.current = 'pick';
     const mentionText = `@${item.handle ?? item.name} `;
     const newVal = `${textBefore}${mentionText}${textAfter}`;
@@ -3630,7 +3568,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   //   (a typed "@Qu" stays: the person wrote a name); closing by typing words that aren't a name drops only the "@".
   // The @ button and a hand-typed "@" never set chipUndo, so they keep today's behaviour (Rigel F2: second tap closes).
   const answersChipTap = () => {
-    markNewSeen('mention');
     if (isMentionOpen && chipUndo.current) {
       chipClose.current = 'dismiss';
       setMentionQuery(null);
@@ -4336,7 +4273,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }
           />
         )}
-        {newTagRoom > 0 && <div aria-hidden="true" data-new-tag-room={newTagRoom} style={{ height: newTagRoom }} />}
         <form
           onSubmit={handleSubmit}
           aria-label={`Message ${title}`}
@@ -4523,38 +4459,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
           <button
             type="button"
-            onClick={() => {
-              markNewSeen('mention');
-              insertAt();
-            }}
+            onClick={() => insertAt()}
             title="Mention a bot: it answers instead of the default"
             aria-label="Mention a bot"
             disabled={!!removed}
             className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
-            {/* Phone (spec A5): "New" anchors to the @ button's column, centred over the "@", never on an Ask chip.
-                bot-remembers-minors c: it sits above the field, 4 px clear of its edge (31q, as on desktop), never
-                on the border or over the glyph; --kw-at-lift is how far this button's top is below the field's
-                top (measured; 9 px when on one row). Same hide rules as desktop's tag below. */}
-            {phone && !isStreaming && (
-              <NewTag id="mention" className={`absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+var(--kw-at-lift,9px)+4px)] ${stacked || removed ? 'hidden' : ''} ${isMentionOpen ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`} />
-            )}
           </button>
           {stacked && <span className="flex-1" aria-hidden="true" />}
-          {/* "New" sits just above the field's top edge, over the "@" button: never on or inside the border.
-              Only the send button follows "@" when it shows: 44px on phones / 36px from sm, plus a 6px gap;
-              11px is the form's border + padding. Hidden (not marked as seen) while a reply streams, so it
-              never sits on the working strip's edge and comes back after the turn; hidden while the mention
-              picker is open, so it never peeks under it; hidden (not marked as seen) while the drop layer is up,
-              so it never outshines the drop card (#478 Mira M3). */}
-          {!phone && !isStreaming && (
-            <NewTag
-              id="mention"
-              className={`absolute bottom-full mb-1.5 [--kw-cbtn-step:50px] sm:[--kw-cbtn-step:42px] ${isMentionOpen || removed ? 'hidden' : ''} ${dict.popOpen ? 'hidden' : ''} ${layerPhase || budgetBanner ? 'hidden' : ''}`}
-              style={{ right: dict.view === 'hidden' ? 'calc(11px + var(--kw-cbtn-step))' : 'calc(11px + 2 * var(--kw-cbtn-step))' }}
-            />
-          )}
 
           {grouped && !askOnly && !inputVal.trim() ? (
             // D1: while 2 or more bots work, Send is "Stop all": quiet, never red (nothing failed); typing brings Send back.
