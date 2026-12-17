@@ -1707,16 +1707,18 @@ mod pool_idle_timeout {
     async fn every_pooled_connection_runs_with_synchronous_normal() {
         let tmp = tempfile::tempdir().unwrap();
         let db = Database::init(tmp.path()).await.unwrap();
-        assert_eq!(db.pool.options().get_idle_timeout(), Some(POOL_IDLE_TIMEOUT));
-        assert_eq!(db.pool.options().get_max_connections(), 10, "max 10 stays");
         // Held at once, so all but at most one are connections the pool opened after start
         let mut held = Vec::new();
         for _ in 0..4 {
             held.push(db.pool.acquire().await.unwrap());
         }
+        let mut seen = Vec::new();
         for conn in held.iter_mut() {
-            assert_eq!(synchronous_of(conn).await, 1, "NORMAL (1) on every connection, not FULL (2)");
+            seen.push(synchronous_of(conn).await);
         }
+        assert_eq!(seen, vec![1, 1, 1, 1], "NORMAL (1) on every connection, not FULL (2)");
+        assert_eq!(db.pool.options().get_idle_timeout(), Some(POOL_IDLE_TIMEOUT));
+        assert_eq!(db.pool.options().get_max_connections(), 10, "max 10 stays");
     }
 
     #[tokio::test]
