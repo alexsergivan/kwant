@@ -196,6 +196,63 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::Arc;
 
+    /// Waits until `idle` connections sit in the pool's idle queue (sqlx gives one back on a
+    /// spawned task, a moment after it is dropped).
+    async fn settled(pool: &sqlx::SqlitePool, idle: usize) {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while pool.num_idle() != idle {
+            assert!(std::time::Instant::now() < until, "{} idle of {}, wanted {idle}", pool.num_idle(), pool.size());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// pool-idle-batch: one reconcile tick takes one pooled connection, however many things it
+    /// reads. sqlx's idle queue is first in, first out, so the test marks each idle connection
+    /// with its place in the queue (a temp table lives on its own connection), runs one tick, and
+    /// reads which connection comes next: the tick moved as many to the back as it took. Before,
+    /// it took one per read (3 here, 4 on a Mac), and its every-5-s reads kept that many open.
+    #[tokio::test]
+    async fn a_reconcile_tick_reads_on_one_pooled_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::init(tmp.path()).await.unwrap();
+        let config = crate::config::Config { data_dir: tmp.path().to_path_buf(), pocket_port: Some(0), ..Default::default() };
+        let state = AppState::new(
+            config.clone(),
+            db,
+            crate::tools::ToolRunner::new(tmp.path().join("workspace")),
+            crate::broker::PermissionBroker::new(),
+            crate::router::LayaRouter::new(config.laya_url.clone()),
+        );
+        state.db.set_setting(super::super::SETTING, "on").await.unwrap();
+        let pool = state.db.pool_for_tests().clone();
+        settled(&pool, pool.size() as usize).await;
+        // Every connection the pool has, held at once, so each gets its mark
+        let mut held = vec![pool.acquire().await.unwrap()];
+        while held.len() < 6 || pool.num_idle() > 0 {
+            held.push(pool.acquire().await.unwrap());
+        }
+        let n = held.len();
+        for (i, c) in held.iter_mut().enumerate() {
+            sqlx::query("CREATE TEMP TABLE queue_mark (n INTEGER)").execute(&mut **c).await.unwrap();
+            sqlx::query("INSERT INTO queue_mark VALUES (?)").bind(i as i64).execute(&mut **c).await.unwrap();
+        }
+        // Back one at a time, so the queue holds them in mark order
+        for i in 0..n {
+            drop(held.remove(0));
+            settled(&pool, i + 1).await;
+        }
+
+        reconcile(&state).await;
+        settled(&pool, n).await;
+        assert_eq!(pool.size() as usize, n, "the tick opened no new connection");
+
+        let mut next = pool.acquire().await.unwrap();
+        let mark: i64 = sqlx::query_scalar("SELECT n FROM queue_mark").fetch_one(&mut *next).await.unwrap();
+        assert_eq!(mark, 1, "one reconcile tick took {mark} pooled connections in a row; it should take one");
+        assert!(state.pocket.on.load(Ordering::SeqCst), "the tick still read the switch");
+        state.pocket.listener.stop();
+    }
+
     /// pocket-tick-panic-isolated: a panicking arm doesn't end the supervisor. The tick arm
     /// panics on every other run; the loop keeps running all three arms and ends only on cancel.
     #[tokio::test]

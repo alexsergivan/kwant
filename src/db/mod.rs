@@ -491,6 +491,12 @@ impl Database {
         self.pool.begin_with("BEGIN IMMEDIATE").await
     }
 
+    /// Test hook: the pool itself, for tests that look at which connection a read used.
+    #[cfg(test)]
+    pub(crate) fn pool_for_tests(&self) -> &Pool<Sqlite> {
+        &self.pool
+    }
+
     async fn seed_defaults(&self) -> Result<(), DbError> {
         // Starters seeded before souls existed get one, unless the user has rewritten them. Only the
         // legacy ones: today's starters are made with their soul, and a person's own bot that happens
