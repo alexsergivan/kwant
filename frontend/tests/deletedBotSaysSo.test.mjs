@@ -113,7 +113,7 @@ test('the words: the text kept is said only when there is text', () => {
 
 test('ChatView sends nothing for a removed bot, the text stays in the box', () => {
   const chat = src('components/ChatView.tsx');
-  assert.match(chat, /if \(removed \|\| dict\.busy\) return;/);
+  assert.match(chat, /if \(removed \|\| dict\.busy(?: \|\| offline)?\) return;/);
   assert.match(chat, /const canSend = !removed && /);
 });
 

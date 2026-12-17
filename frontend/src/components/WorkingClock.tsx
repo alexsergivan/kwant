@@ -29,7 +29,7 @@ export function useThrottledText(text: string, gapMs = 3000): string {
 }
 
 /** "Working · 0:09": its own component, so the second tick redraws only the clock. Text, not motion: it counts under reduced motion too. */
-export const Clock: React.FC<{ live?: LiveActivity | null }> = ({ live }) => {
+export const Clock: React.FC<{ live?: LiveActivity | null; since?: string | null }> = ({ live, since }) => {
   const mountedAt = useRef(Date.now());
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -38,7 +38,7 @@ export const Clock: React.FC<{ live?: LiveActivity | null }> = ({ live }) => {
   }, []);
   return (
     <span className="tabular-nums" aria-hidden="true" data-working-elapsed="">
-      Working · {formatElapsed(now - turnStart(live, mountedAt.current))}
+      Working · {formatElapsed(now - turnStart(live, mountedAt.current, since))}
     </span>
   );
 };

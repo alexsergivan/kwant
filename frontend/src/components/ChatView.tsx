@@ -37,6 +37,7 @@ import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
 import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
 import { isNewThing, markNewSeen, subscribeNew } from '../whatsNew';
+import { useConnection } from '../connection';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
 import { placeSettled } from '../settledPlace';
 import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
@@ -587,6 +588,8 @@ export interface ChatViewProps {
   awaitingBot?: { id: string; name: string } | null;
   /** The running reply's steps so far (thinking, tools, waits). */
   liveActivity?: LiveActivity | null;
+  /** #1815: when the open chat's running turn started, by the server, so a refresh keeps the real elapsed time. */
+  turnSince?: string | null;
   /** one-ask-one-reply F1 (#1808): every bot working in this chat, one row per turn. 2 or more draw the group card. */
   working?: WorkingRow[] | null;
   /** Turn ids whose Stop was pressed and that haven't ended yet ("Stopping…"). */
@@ -904,6 +907,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   awaitingTools,
   awaitingBot,
   liveActivity,
+  turnSince,
   working,
   workingStopping,
   onStopTurn,
@@ -1667,7 +1671,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const liveStartKey = `${contextKey ?? ''}|${streamingSpeakerName ?? ''}`;
   if (!isStreaming || queued) liveStartRef.current = null;
   else if (liveStartRef.current === null || liveStartRef.current.key !== liveStartKey) liveStartRef.current = { key: liveStartKey, at: Date.now() };
-  const liveStartedAt = liveStartRef.current === null ? null : liveTurnStart(liveActivity, liveStartRef.current.at);
+  const liveStartedAt = liveStartRef.current === null ? null : liveTurnStart(liveActivity, liveStartRef.current.at, turnSince);
   // What the live bubble holds before its first words: a pending approval reads as "waiting for your OK", not loading.
   const bubble = liveBubble({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser, writing });
   // 36d: the scene is the one working status: getting started, a step, writing. Queued and waiting on the person stay plain.
@@ -1754,6 +1758,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
       title={title}
       live={liveActivity}
+      since={turnSince}
       queued={!!queued}
       awaitingAnswer={!!awaitingAnswer}
       awaitingBrowser={!!awaitingBrowser}
@@ -2361,15 +2366,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // Send waits for dictation to finish, like it waits for uploads.
-  const canSend = !removed && !dict.busy && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
+  // #1815: while kwant can't be reached, Send waits and the text stays in the box.
+  const offline = useConnection() === 'offline';
+  const canSend = !removed && !dict.busy && !offline && (ideaMode ? !ideaBlocked : composerReady(inputVal, uploads));
   // The line under the field: too long or a file shows at once; an empty idea only once Enter was tried.
   const ideaLine = (ideaError && ideaError.text === inputVal ? ideaError.line : null) ?? (ideaBlocked && (ideaTried || ideaLength(inputVal) > 0 || uploads.length > 0) ? ideaBlocked : null);
   const stillUploading = uploads.some((u) => u.state === 'uploading');
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    // #1814: a deleted bot gets nothing; the text stays in the box.
-    if (removed || dict.busy) return;
+    // #1814: a deleted bot gets nothing; the text stays in the box. Nor does a message while offline (#1815).
+    if (removed || dict.busy || offline) return;
     dict.noteSent();
     // A reply in progress doesn't block the next message (it waits its turn); a team discussion does.
     if (ideaMode) {
@@ -4063,6 +4070,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     }
                     audit={liveAudit}
                     live={liveActivity}
+                    since={turnSince}
                     writing={writing}
                     phone={phone}
                     footer={liveNote}
@@ -4598,8 +4606,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ) : !(phone && !stacked && dict.view !== 'hidden') && (askOnly || !(isStreaming && (discussionState?.inProgress || (!canSend && !dict.busy)))) && (
             <button
               type="submit"
-              aria-label={dict.busy ? 'Send (waiting for dictation)' : stillUploading ? 'Send (waiting for uploads)' : askOnly ? 'Send (answers the question)' : isStreaming ? 'Send (waits for the current reply)' : 'Send'}
-              title={dict.busy ? 'Waiting for dictation to finish' : stillUploading ? 'Waiting for uploads to finish' : undefined}
+              aria-label={offline ? 'Send (waiting to reconnect)' : dict.busy ? 'Send (waiting for dictation)' : stillUploading ? 'Send (waiting for uploads)' : askOnly ? 'Send (answers the question)' : isStreaming ? 'Send (waits for the current reply)' : 'Send'}
+              title={offline ? 'Offline · reconnecting…' : dict.busy ? 'Waiting for dictation to finish' : stillUploading ? 'Waiting for uploads to finish' : undefined}
               disabled={!canSend}
               data-send-ready={canSend ? 'true' : 'false'}
               className={`${phone ? 'w-11 h-11 ml-1.5 focus-visible:outline-accent-ink' : 'w-11 h-11 sm:w-9 sm:h-9 focus-visible:outline-sky-300'} rounded-xl flex items-center justify-center flex-shrink-0 transition-[transform,filter,box-shadow,background-color] duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${
