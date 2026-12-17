@@ -364,13 +364,31 @@ const GROK_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// [`GROK_DISALLOWED_TOOLS`]): pre-allowed, it could read kwnt's own API on this machine in every
 /// approval mode. grok bots read pages with kwnt's `browser_*` tools, which go through approvals.
 pub fn grok_builtin_rules(folder: Option<&Path>) -> Vec<String> {
+    grok_edit_rules(folder, None)
+}
+
+/// [`grok_builtin_rules`] for a turn that may hold a plan lock (#1880): with `plan_lock`, edits are
+/// allowed only under its planning paths inside the folder (none for kwant default), so headless
+/// grok refuses every other edit, as it refuses its shell.
+pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> Vec<String> {
     let mut rules = Vec::new();
     // grok matches paths lexically, so the folder's real path keeps a symlinked folder working
     if let Some(dir) = folder.and_then(|d| d.canonicalize().ok()) {
         let dir = dir.display().to_string().replace(')', "\\)");
-        for tool in ["Edit", "Write"] {
-            rules.push("--allow".into());
-            rules.push(format!("{tool}({dir}/**)"));
+        let places: Vec<String> = match plan_lock {
+            None => vec![format!("{dir}/**")],
+            Some(paths) => paths
+                .iter()
+                .map(|p| p.trim_end_matches('/'))
+                .filter(|p| !p.is_empty() && !p.contains(['*', '(', ')', '?', '[', ']']) && !p.split('/').any(|c| c == ".."))
+                .map(|p| format!("{dir}/{p}/**"))
+                .collect(),
+        };
+        for place in places {
+            for tool in ["Edit", "Write"] {
+                rules.push("--allow".into());
+                rules.push(format!("{tool}({place})"));
+            }
         }
     }
     rules
@@ -576,6 +594,37 @@ pub fn read_only_refusal(tool_kind: &str, input: &TurnInput) -> Option<String> {
         "claude" if input.mcp.is_some() => None,
         "codex" => None,
         other => Some(format!("this turn may only read, and kwnt can't hold the {other} CLI to reading, so it didn't run it")),
+    }
+}
+
+/// Why this driver won't run a plan-locked turn ([`TurnInput::plan_lock`], #1880), or `None` when it
+/// can hold its own tools to the lock: claude through its hooks (with the turn's MCP context),
+/// codex in its read-only sandbox, grok with edit rules for the planning paths only. Any other CLI
+/// has file and shell tools kwant can't see, so the turn waits for the plan's approval.
+pub fn plan_lock_refusal(tool_kind: &str, input: &TurnInput) -> Option<String> {
+    if input.plan_lock.is_none() || input.no_tools {
+        return None;
+    }
+    match tool_kind {
+        "claude" if input.mcp.is_some() => None,
+        "codex" | "grok" => None,
+        other => Some(format!(
+            "the plan waits for the person's approval, and kwnt can't hold the {other} CLI to planning until then, so it didn't run it"
+        )),
+    }
+}
+
+/// codex's sandbox for a turn ([`codex_read_only_args`] aside): read-only for a plan-locked turn
+/// (#1880; codex exec has no approval hook, and its workspace-write sandbox always lets it write
+/// the whole folder, so the planning paths can't be its only writable place), else workspace-write
+/// when the bot's folder exists, else codex's own default.
+pub fn codex_sandbox_args(input: &TurnInput) -> Vec<String> {
+    if input.plan_lock.is_some() {
+        vec!["--sandbox".into(), "read-only".into()]
+    } else if input.workspace_dir.as_deref().is_some_and(|d| d.exists()) {
+        vec!["--sandbox".into(), "workspace-write".into()]
+    } else {
+        Vec::new()
     }
 }
 
@@ -1166,7 +1215,7 @@ impl CliDriver {
             args.push(super::grok::gateway_allow_rule());
         }
         if !input.no_tools {
-            args.extend(grok_builtin_rules(input.workspace_dir.as_deref()));
+            args.extend(grok_edit_rules(input.workspace_dir.as_deref(), input.plan_lock.as_deref()));
         }
         args.push("--output-format".into());
         args.push("streaming-json".into());
@@ -1810,7 +1859,10 @@ impl Driver for CliDriver {
     ) -> Result<TurnOutput, DriverError> {
         let start = Instant::now();
         let mut input = kwnt_only_without_tools(&self.tool_kind, input);
-        if let Some(why) = no_tools_refusal(&self.tool_kind, &input).or_else(|| read_only_refusal(&self.tool_kind, &input)) {
+        if let Some(why) = no_tools_refusal(&self.tool_kind, &input)
+            .or_else(|| read_only_refusal(&self.tool_kind, &input))
+            .or_else(|| plan_lock_refusal(&self.tool_kind, &input))
+        {
             tracing::warn!(cli = %self.tool_kind, "{why}");
             return Err(DriverError::Execution(why));
         }
@@ -1923,7 +1975,12 @@ impl Driver for CliDriver {
             "codex" => {
                 let out_file = format!("/tmp/kwnt_codex_{}.txt", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
                 // B2a: codex's sandbox keeps writes in its own folder; linked ones are named, read only
-                let full_prompt = format!("[System Context: {}{}]\n\n{}", system_prompt, linked_block(&input), effective_prompt);
+                // #1880: a locked turn hears why its writes fail
+                let locked_note = match (&input.plan_lock, input.no_tools || input.read_only) {
+                    (Some(_), false) => format!("\n\n{}", crate::server::plan_lock::READ_ONLY_NOTE),
+                    _ => String::new(),
+                };
+                let full_prompt = format!("[System Context: {}{}{}]\n\n{}", system_prompt, linked_block(&input), locked_note, effective_prompt);
                 // Fail closed: without the names, the user's own servers would run with no
                 // approval card (and despite a per-kwant opt-out). Same for a user server named
                 // like the gateway, which can't be switched off while the gateway uses its name.
@@ -1981,10 +2038,11 @@ impl Driver for CliDriver {
                 } else if input.read_only {
                     // A Dev mode brief (J7): reading only, whatever the ticket says
                     cmd.args(codex_read_only_args());
-                } else if input.workspace_dir.as_deref().is_some_and(|d| d.exists()) {
+                } else {
                     // codex exec has no approval hook: its sandbox keeps file writes (and shell
-                    // commands' writes) inside the bot's working folder instead of read-only everywhere
-                    cmd.arg("--sandbox").arg("workspace-write");
+                    // commands' writes) inside the bot's working folder instead of read-only
+                    // everywhere, and stops them all while the plan waits for the person (#1880)
+                    cmd.args(codex_sandbox_args(&input));
                 }
                 if let Some(gateway) = input.mcp.as_ref().and_then(|c| c.gateway.as_ref()) {
                     cmd.env(crate::mcp::GATEWAY_TOKEN_ENV, &gateway.token);
@@ -3086,6 +3144,34 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     }
 
     #[test]
+    fn a_plan_locked_grok_turn_may_edit_only_its_planning_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().display().to_string();
+        let paths = ["specs/".to_string(), ".specify/".to_string()];
+        let rules = grok_edit_rules(Some(tmp.path()), Some(&paths[..]));
+        assert_eq!(
+            rules,
+            [
+                "--allow".to_string(),
+                format!("Edit({real}/specs/**)"),
+                "--allow".into(),
+                format!("Write({real}/specs/**)"),
+                "--allow".into(),
+                format!("Edit({real}/.specify/**)"),
+                "--allow".into(),
+                format!("Write({real}/.specify/**)"),
+            ]
+        );
+        assert!(!rules.iter().any(|r| r.ends_with(&format!("({real}/**)"))), "not the whole folder");
+        // kwant default has no planning paths: no edit at all; odd paths are dropped
+        assert!(grok_edit_rules(Some(tmp.path()), Some(&[][..])).is_empty());
+        let odd = ["".to_string(), "../x/".into(), "a*/".into()];
+        assert!(grok_edit_rules(Some(tmp.path()), Some(&odd[..])).is_empty());
+        // Approved: the whole folder again
+        assert_eq!(grok_edit_rules(Some(tmp.path()), None), grok_builtin_rules(Some(tmp.path())));
+    }
+
+    #[test]
     fn engine_schedulers_and_sessions_are_switched_off() {
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
@@ -3241,6 +3327,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             delivery: None,
             fresh_eyes: false,
             expects: String::new(),
+            plan_lock: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3324,6 +3411,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             delivery: None,
             fresh_eyes: false,
             expects: String::new(),
+            plan_lock: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3379,6 +3467,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 delivery: None,
                 fresh_eyes: false,
                 expects: String::new(),
+                plan_lock: None,
             }
         }
 
@@ -3884,6 +3973,56 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(read_only_refusal("grok", &ro).is_some(), "an approver doesn't make grok read-only");
             // A turn that isn't read-only is never refused here
             assert_eq!(read_only_refusal("grok", &turn(false)), None);
+        }
+
+        fn locked(paths: &[&str]) -> TurnInput {
+            TurnInput { plan_lock: Some(paths.iter().map(|p| p.to_string()).collect()), ..turn(false) }
+        }
+
+        /// #1880: a plan-locked turn runs only where kwnt can hold the CLI's own tools to planning.
+        #[test]
+        fn only_claude_with_its_hooks_codex_and_grok_run_a_plan_locked_turn() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut l = locked(&["_bmad-output/"]);
+            assert!(plan_lock_refusal("claude", &l).unwrap().contains("plan waits"), "claude without its hooks");
+            assert_eq!(plan_lock_refusal("codex", &l), None);
+            assert_eq!(plan_lock_refusal("grok", &l), None);
+            for kind in ["gemini", "opencode", "aider", ""] {
+                assert!(plan_lock_refusal(kind, &l).unwrap().contains("plan waits"), "{kind}");
+            }
+            l.mcp = Some(mcp_context(tmp.path()));
+            assert_eq!(plan_lock_refusal("claude", &l), None);
+            // Not locked (or approved), or no tools at all: never refused here
+            assert_eq!(plan_lock_refusal("gemini", &turn(false)), None);
+            assert_eq!(plan_lock_refusal("gemini", &TurnInput { no_tools: true, ..locked(&["_bmad-output/"]) }), None);
+        }
+
+        #[test]
+        fn a_plan_locked_codex_turn_gets_the_read_only_sandbox_and_after_approval_workspace_write() {
+            let folder = tempfile::tempdir().unwrap();
+            let mut l = locked(&["_bmad-output/"]);
+            l.workspace_dir = Some(folder.path().to_path_buf());
+            assert_eq!(codex_sandbox_args(&l), ["--sandbox", "read-only"]);
+            l.plan_lock = None;
+            assert_eq!(codex_sandbox_args(&l), ["--sandbox", "workspace-write"], "approved: writes again");
+            l.workspace_dir = None;
+            assert!(codex_sandbox_args(&l).is_empty());
+            assert_eq!(codex_sandbox_args(&locked(&[])), ["--sandbox", "read-only"], "kwant default: no planning paths");
+        }
+
+        #[tokio::test]
+        async fn a_plan_locked_codex_turn_runs_read_only_and_is_told_why() {
+            let fake = fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The card."}}'"#);
+            let folder = tempfile::tempdir().unwrap();
+            let mut input = locked(&["_bmad-output/"]);
+            input.workspace_dir = Some(folder.path().to_path_buf());
+            let out = fake.run(input).await.expect("a plan-locked codex turn runs");
+            // The reply is codex's `-o` file, which the fake writes
+            assert_eq!(out.text, "The card.");
+            let argv = fake.argv();
+            assert!(has_pair(&argv, "--sandbox", "read-only"), "{argv:?}");
+            assert!(!argv.iter().any(|a| a == "workspace-write"), "{argv:?}");
+            assert!(argv.iter().any(|a| a.contains("[Plan lock]")), "the prompt says why writes fail: {argv:?}");
         }
 
         #[tokio::test]

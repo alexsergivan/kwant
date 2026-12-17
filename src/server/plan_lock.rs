@@ -10,6 +10,13 @@
 //! A locked turn may still write the Framework's planning documents ([`planning_paths`]): Spec
 //! Kit's `specs/`, OpenSpec's `openspec/`… and commit them when nothing else is staged. kwant
 //! default keeps its plan in the chat, so its locked turns write and commit nothing.
+//!
+//! plan-lock-every-engine (#1880): the same lock holds on every engine, not only claude's own tools.
+//! - Every engine's app (MCP) tools go through kwant's gateway, [`crate::mcp::session`], which asks
+//!   [`check_mcp`] before each call: claude, codex, grok and the API engines alike.
+//! - codex and grok have no hook kwant can answer for their own shell and file tools, so a locked
+//!   turn starts them held ([`crate::drivers::TurnInput::plan_lock`]): codex in its read-only
+//!   sandbox, grok with edit rules for the planning paths only. Every other CLI refuses a locked turn.
 
 use crate::mcp::{builtin_tools, shell_risk};
 use serde_json::Value;
@@ -28,6 +35,13 @@ impl PlanLock {
     /// The lock for a change that runs Framework `framework_id`.
     pub fn for_framework(framework_id: &str) -> Self {
         Self { paths: planning_paths(framework_id) }
+    }
+
+    /// The lock whose planning paths are `paths` (a driver's [`crate::drivers::TurnInput::plan_lock`]);
+    /// paths no Framework uses get none, the strictest lock.
+    pub fn from_paths(paths: &[String]) -> Self {
+        let same = |known: &[&str]| known.len() == paths.len() && known.iter().zip(paths).all(|(k, p)| k == p);
+        Self { paths: PLANNING_PATHS.iter().map(|(_, known)| *known).find(|known| same(known)).unwrap_or(&[]) }
     }
 }
 
@@ -49,6 +63,12 @@ const PLANNING_PATHS: &[(&str, &[&str])] = &[
 pub fn planning_paths(framework_id: &str) -> &'static [&'static str] {
     PLANNING_PATHS.iter().find(|(id, _)| *id == framework_id).map(|(_, p)| *p).unwrap_or(&[])
 }
+
+/// What a locked codex turn reads in its prompt: its sandbox refuses every write, so the plan goes
+/// in the reply.
+pub const READ_ONLY_NOTE: &str = "[Plan lock] The person hasn't approved the plan yet (the change stops before the build), \
+     so this turn runs read-only: file edits, commits and commands that write all fail. Read what you need, \
+     post the plan in your reply and end with `Done:`.";
 
 /// What a refused call's step shows (as [`crate::mcp::PREPUSH_BLOCKED_STEP_DETAIL`] does).
 pub const STEP_DETAIL: &str = "Waits for the plan's approval; nothing ran";
@@ -73,6 +93,23 @@ pub fn of(turn_id: &str) -> Option<PlanLock> {
 /// Turn `turn_id` ended.
 pub fn release(turn_id: &str) {
     locked().remove(turn_id);
+}
+
+/// A lock [`hold_while`] holds until it is dropped.
+#[must_use = "the lock is released when this is dropped"]
+pub struct Held(String);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        release(&self.0);
+    }
+}
+
+/// [`hold`] for a driver that calls tools under its own turn id (the API engines, #1880): the
+/// lock lasts until the returned guard is dropped, an aborted turn included.
+pub fn hold_while(turn_id: &str, lock: PlanLock) -> Held {
+    hold(turn_id, lock);
+    Held(turn_id.to_string())
 }
 
 /// The text the model reads when a call is refused.
@@ -105,15 +142,33 @@ pub async fn check(turn_id: &str, tool: &str, input: &Value, cwd: Option<&Path>)
     .unwrap_or(Some(fallback))
 }
 
+/// [`check`] for an app (MCP) tool, from kwant's gateway on every engine: why turn `turn_id` may
+/// not call `server`'s `tool` (`read_only`: the server marks it so) with `input`, in folder `cwd`.
+pub async fn check_mcp(turn_id: &str, server: &str, tool: &str, read_only: bool, input: &Value, cwd: Option<&Path>) -> Option<String> {
+    let lock = of(turn_id)?;
+    let (server, tool, input, cwd) = (server.to_string(), tool.to_string(), input.clone(), cwd.map(Path::to_path_buf));
+    let fallback = message(&lock);
+    tokio::task::spawn_blocking(move || {
+        let folder = builtin_tools::canonical_folder(cwd.as_deref());
+        mcp_refusal(&lock, &server, &tool, read_only, &input, folder.as_deref())
+    })
+    .await
+    .unwrap_or(Some(fallback))
+}
+
 /// Why a locked turn may not run claude's tool `tool` with `input` in `folder` (canonical: symlinks
 /// followed), or `None` when it may:
 /// - `Write`, `Edit`, `MultiEdit`, `NotebookEdit`: only a file inside the folder and under the
 ///   planning paths;
 /// - `Bash`: a command that only reads, or one whose every simple command is allowed ([`simple_allowed`]);
-/// - every other tool (Read, Grep, Task, MCP tools…) as usual.
+/// - an app tool `mcp__<server>__<tool>`: as [`mcp_refusal`] says;
+/// - every other tool (Read, Grep, Task…) as usual.
 ///
 /// With no folder, every write and every Bash command that doesn't only read is refused.
 pub fn refusal(lock: &PlanLock, tool: &str, input: &Value, folder: Option<&Path>) -> Option<String> {
+    if let Some((server, name)) = crate::mcp::split_tool_name(tool) {
+        return mcp_refusal(lock, server, name, false, input, folder);
+    }
     let allowed = match tool {
         "Write" | "Edit" | "MultiEdit" => input["file_path"].as_str().is_some_and(|p| planning(lock, folder, p)),
         "NotebookEdit" => input["notebook_path"].as_str().is_some_and(|p| planning(lock, folder, p)),
@@ -121,6 +176,95 @@ pub fn refusal(lock: &PlanLock, tool: &str, input: &Value, folder: Option<&Path>
         _ => return None,
     };
     (!allowed).then(|| message(lock))
+}
+
+/// App tool name words that commit, push, merge or swap the folder's files: never while locked
+/// (a lookup aside: `list_commits`, `get_pull_request`).
+const GIT_WORDS: &[&str] = &["commit", "push", "merge", "rebase", "revert", "checkout", "restore", "stash", "cherry", "pull", "clone"];
+/// App tool name words that run a command: its `command` (or `cmd`, `script`) goes by the Bash rules.
+const SHELL_WORDS: &[&str] = &["bash", "shell", "sh", "zsh", "terminal", "exec", "execute", "command", "cmd", "script", "ssh"];
+/// App tool name words that change a file or folder: every path it names must be a planning path.
+const FILE_WORDS: &[&str] = &[
+    "write", "edit", "create", "delete", "remove", "rm", "move", "mv", "rename", "replace", "insert", "append", "mkdir",
+    "save", "upload", "update", "put", "copy", "cp", "touch", "patch", "apply", "multiedit", "set", "add", "change",
+    "modify", "overwrite", "truncate", "chmod", "unlink", "symlink", "link",
+];
+/// First words of an app tool that only looks something up (with none of the words above).
+const LOOKUP_WORDS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "query", "view", "show", "describe", "diff", "status", "log", "stat", "ls", "cat", "grep", "glob"];
+/// Argument keys that name a file or folder.
+const PATH_KEYS: &[&str] = &[
+    "path", "paths", "file_path", "filepath", "file", "files", "filename", "notebook_path", "source", "destination", "old_path",
+    "new_path", "dir", "directory", "folder",
+];
+/// Argument keys that hold a command to run.
+const COMMAND_KEYS: &[&str] = &["command", "cmd", "script"];
+/// Argument keys that move where a command runs.
+const CWD_KEYS: &[&str] = &["cwd", "workdir", "working_directory", "workingDirectory", "dir", "directory"];
+
+/// Why a locked turn may not call app (MCP) tool `tool` of `server` with `input` in `folder`, or
+/// `None` when it may. One rule for every engine, read from the tool's name words
+/// ([`crate::mcp::session::name_words`]) and its arguments:
+/// 1. a tool the server marks read-only, or whose name starts with a lookup word and has no
+///    command or file word below, runs;
+/// 2. one that commits, pushes or merges (`git_commit`, `push_files`, kwant's `github__push`) waits;
+/// 3. kwant's own tools (posting, asking, teammates) run;
+/// 4. one that runs a command (`execute_shell`, `run_command`, `bash`) goes by the Bash rules
+///    ([`bash_allowed`]) in the bot's folder, and waits when it names another folder, an argv list
+///    or no command;
+/// 5. one that changes files (`write_file`, `edit_file`, `create_directory`, `move_file`) runs only
+///    when every path it names is a planning path, and a patch (`apply_patch`) always waits, since
+///    its paths sit inside its text;
+/// 6. anything else (a browser click, a message, an issue) runs, as claude's other tools do.
+pub fn mcp_refusal(lock: &PlanLock, server: &str, tool: &str, read_only: bool, input: &Value, folder: Option<&Path>) -> Option<String> {
+    let words = crate::mcp::session::name_words(tool);
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    let lookup = words.first().is_some_and(|w| LOOKUP_WORDS.contains(&w.as_str())) && !has(SHELL_WORDS) && !has(FILE_WORDS);
+    if read_only || lookup {
+        return None;
+    }
+    let refused = Some(message(lock));
+    if has(GIT_WORDS) {
+        return refused;
+    }
+    if server == crate::mcp::SELF_SERVER_NAME || server == crate::mcp::RESERVED_SERVER_NAME {
+        return None;
+    }
+    if has(SHELL_WORDS) {
+        let moved = CWD_KEYS.iter().filter_map(|k| input.get(*k)).any(|v| match (v.as_str(), folder) {
+            (Some(dir), Some(f)) => !same_folder(f, dir),
+            _ => true,
+        });
+        let command = COMMAND_KEYS.iter().find_map(|k| input.get(*k)).and_then(Value::as_str);
+        return match command {
+            Some(c) if !moved && bash_allowed(lock, folder, c) => None,
+            _ => refused,
+        };
+    }
+    if words.iter().any(|w| w == "patch") {
+        return refused;
+    }
+    if has(FILE_WORDS) {
+        let mut paths = Vec::new();
+        for key in PATH_KEYS {
+            match input.get(*key) {
+                Some(Value::String(p)) => paths.push(p.as_str()),
+                Some(Value::Array(list)) => {
+                    for v in list {
+                        // `files: [{"path": …}]` (GitHub's push_files) or plain strings
+                        match v.as_str().or_else(|| v["path"].as_str()) {
+                            Some(p) => paths.push(p),
+                            None => return refused,
+                        }
+                    }
+                }
+                Some(_) => return refused,
+                None => {}
+            }
+        }
+        // A write that names no file (an issue, a message) changes no code
+        return (!paths.is_empty() && !paths.iter().all(|p| planning(lock, folder, p))).then(|| message(lock));
+    }
+    None
 }
 
 /// Whether `path` (absolute, or relative to `folder`) is inside `folder` and under a planning path
@@ -609,5 +753,100 @@ mod tests {
         steps[6] = ("analyze", "skipped");
         steps[7] = ("implement", "now");
         assert!(!locks_code(m, &change("spec-kit", "before_build", &steps)));
+    }
+
+    fn bmad() -> PlanLock {
+        PlanLock::for_framework("bmad")
+    }
+
+    #[cfg(unix)]
+    fn app(lock: &PlanLock, folder: &Path, server: &str, tool: &str, input: Value) -> Option<String> {
+        mcp_refusal(lock, server, tool, false, &input, Some(folder))
+    }
+
+    /// #1880: an app tool on any engine (Codex, the API engines, claude's `mcp__…`) writes only
+    /// planning documents while the plan waits.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_tool_writes_only_planning_documents_while_locked() {
+        let (_tmp, f) = folder();
+        let b = bmad();
+        assert!(app(&b, &f, "fs", "write_file", json!({"path": "orders.py", "content": "x"})).is_some());
+        assert!(app(&b, &f, "fs", "edit_file", json!({"path": f.join("src/orders.py").to_string_lossy()})).is_some());
+        assert!(app(&b, &f, "fs", "writeFile", json!({"file_path": "tests/test_orders.py"})).is_some(), "camelCase names too");
+        assert_eq!(app(&b, &f, "fs", "write_file", json!({"path": "_bmad-output/planning-artifacts/prd.md"})), None);
+        assert_eq!(app(&b, &f, "fs", "create_directory", json!({"path": "_bmad-output/stories"})), None);
+        assert!(app(&b, &f, "fs", "move_file", json!({"source": "_bmad-output/a.md", "destination": "orders.py"})).is_some());
+        assert!(app(&b, &f, "fs", "write_file", json!({"path": "_bmad-output/../orders.py"})).is_some());
+        assert!(app(&b, &f, "fs", "write_file", json!({"path": 7})).is_some(), "a path kwant can't read waits");
+        assert!(app(&b, &f, "gh", "push_files", json!({"files": [{"path": "_bmad-output/a.md"}]})).is_some(), "a push always waits");
+        assert!(app(&b, &f, "git", "git_commit", json!({"message": "plan"})).is_some());
+        assert!(app(&b, &f, "fs", "apply_patch", json!({"patch": "*** Update File: _bmad-output/a.md"})).is_some());
+        assert!(app(&kwant(), &f, "fs", "write_file", json!({"path": "_bmad-output/a.md"})).is_some(), "kwant default: no planning paths");
+        // No folder: no file write
+        assert!(mcp_refusal(&b, "fs", "write_file", false, &json!({"path": "_bmad-output/a.md"}), None).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_shell_tool_goes_by_the_bash_rules() {
+        let (_tmp, f) = folder();
+        let b = bmad();
+        assert_eq!(app(&b, &f, "sh", "run_command", json!({"command": "ls -la"})), None);
+        assert_eq!(app(&b, &f, "sh", "execute_shell", json!({"cmd": "mkdir -p _bmad-output/stories"})), None);
+        assert!(app(&b, &f, "sh", "run_command", json!({"command": "echo x > orders.py"})).is_some());
+        assert!(app(&b, &f, "sh", "bash", json!({"command": "git commit -am wip"})).is_some());
+        assert!(app(&b, &f, "sh", "run_command", json!({"command": ["ls"]})).is_some(), "an argv list waits");
+        assert!(app(&b, &f, "sh", "run_command", json!({})).is_some());
+        assert!(app(&b, &f, "sh", "run_command", json!({"command": "ls", "cwd": "/tmp"})).is_some(), "another folder waits");
+        assert_eq!(app(&b, &f, "sh", "run_command", json!({"command": "ls", "cwd": f.to_string_lossy()})), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lookups_read_only_tools_and_kwants_own_tools_run_while_locked() {
+        let (_tmp, f) = folder();
+        let b = bmad();
+        for tool in ["read_file", "list_directory", "get_file_contents", "search_code", "list_commits", "get_pull_request"] {
+            assert_eq!(app(&b, &f, "fs", tool, json!({"path": "orders.py"})), None, "{tool}");
+        }
+        assert_eq!(mcp_refusal(&b, "fs", "write_file", true, &json!({"path": "orders.py"}), Some(&f)), None, "the server says read-only");
+        assert_eq!(app(&b, &f, crate::mcp::SELF_SERVER_NAME, "post_update", json!({"text": "plan"})), None);
+        assert!(app(&b, &f, crate::mcp::SELF_SERVER_NAME, "github_push", json!({})).is_some(), "kwant's own push waits too");
+        assert_eq!(app(&b, &f, "browser", "click", json!({"ref": "e1"})), None, "a tool that changes no file runs");
+        assert_eq!(app(&b, &f, "linear", "create_issue", json!({"title": "x"})), None, "a write with no path changes no code");
+        // claude's mcp__ names go by the same rule
+        assert!(refusal(&b, "mcp__fs__write_file", &json!({"path": "orders.py"}), Some(&f)).is_some());
+        assert_eq!(refusal(&b, "mcp__fs__write_file", &json!({"path": "_bmad-output/prd.md"}), Some(&f)), None);
+    }
+
+    #[test]
+    fn a_drivers_planning_paths_find_their_lock_and_the_guard_releases_it() {
+        let paths = |l: &[&str]| l.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(PlanLock::from_paths(&paths(&["_bmad-output/"])), bmad());
+        assert_eq!(PlanLock::from_paths(&paths(&["specs/", ".specify/"])), spec_kit());
+        assert_eq!(PlanLock::from_paths(&[]), kwant());
+        assert_eq!(PlanLock::from_paths(&paths(&["src/"])).paths, &[] as &[&str], "unknown paths: the strictest lock");
+        let turn = "plan-lock-guard";
+        {
+            let _held = hold_while(turn, bmad());
+            assert_eq!(of(turn), Some(bmad()));
+        }
+        assert_eq!(of(turn), None, "released when the turn's guard drops");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_mcp_refuses_only_until_the_plan_is_approved() {
+        let (_tmp, f) = folder();
+        let turn = "plan-lock-check-mcp";
+        let input = json!({"path": "orders.py"});
+        assert_eq!(check_mcp(turn, "fs", "write_file", false, &input, Some(&f)).await, None, "not locked");
+        hold(turn, bmad());
+        assert!(check_mcp(turn, "fs", "write_file", false, &input, Some(&f)).await.is_some());
+        let plan = json!({"path": "_bmad-output/prd.md"});
+        assert_eq!(check_mcp(turn, "fs", "write_file", false, &plan, Some(&f)).await, None);
+        release(turn);
+        assert_eq!(check_mcp(turn, "fs", "write_file", false, &input, Some(&f)).await, None, "approved: everything runs");
     }
 }

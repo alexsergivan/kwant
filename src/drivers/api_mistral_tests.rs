@@ -186,6 +186,7 @@ fn tests_turn(prompt: &str) -> TurnInput {
         delivery: None,
         fresh_eyes: false,
         expects: String::new(),
+        plan_lock: None,
     }
 }
 
