@@ -4,7 +4,7 @@
 //!
 //! A fake claude CLI on PATH answers as the bot named in its system prompt ("You are <name>, …")
 //! from files under `$KWNT_TEST_BEHAVE` (`<name>`, `<name>.answer` after the person's card,
-//! `<name>.resume` after hand-offs). A reply whose first line is `WAIT:<file>` holds the turn open
+//! `<name>.resume` after hand-offs, `<name>.decide` for a held reply's decided reply). A reply whose first line is `WAIT:<file>` holds the turn open
 //! until that file exists: meanwhile the test asks kwant about tool calls the way claude does, with
 //! the turn's own permission token. Every bot here has approvals off, so a call the plan lock
 //! doesn't refuse is allowed without a card. Its own test binary: it changes PATH.
@@ -43,6 +43,7 @@ file="$KWNT_TEST_BEHAVE/$me"
 case "$last" in
   *"finished the task you delegated"*|*"tasks you delegated have ended"*) [ -f "$file.resume" ] && file="$file.resume" ;;
   *"answered the question you asked earlier"*) [ -f "$file.answer" ] && file="$file.answer" ;;
+  *"[Decide first]"*) [ -f "$file.decide" ] && file="$file.decide" ;;
 esac
 if [ ! -f "$file" ]; then
   echo '{"type":"result","is_error":false,"num_turns":1,"result":"Done."}'
@@ -225,6 +226,20 @@ async fn turn_of(env: &Env, kwant_id: &str) -> (String, PathBuf) {
     panic!("timed out waiting for {kwant_id}'s turn to ask kwant about its tools");
 }
 
+/// [`turn_of`] for a turn of bot `kwant_id` other than `turn_id`.
+async fn turn_of_other_than(env: &Env, kwant_id: &str, turn_id: &str) -> (String, PathBuf) {
+    for _ in 0..300 {
+        let found = env.state.mcp_sessions.lock().await.iter().find(|(_, s)| s.kwant_id == kwant_id && s.turn_id != turn_id).map(|(t, s)| (t.clone(), s.cwd.clone()));
+        if let Some((token, cwd)) = found {
+            let cwd = cwd.expect("the turn runs in a folder");
+            std::fs::create_dir_all(&cwd).unwrap();
+            return (token, cwd);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for another turn of {kwant_id}");
+}
+
 /// What kwant answers claude's permission prompt for `tool` with `input` (`{"behavior": …}`).
 async fn ask(env: &Env, token: &str, tool: &str, input: Value) -> Value {
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -350,4 +365,33 @@ async fn spec_kit_writes_its_specs_before_the_stop_but_no_code() {
     assert!(h["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or("").contains("`specs/`"), "{h}");
     release("Nblc");
     settle(&env, &channel).await;
+}
+
+/// #1880: the held reply's decided reply is no stage turn (it has a purpose), and grok's edited
+/// orders.py there with the plan still waiting. It holds the same lock: BMad's documents may be
+/// written, code may not.
+#[tokio::test]
+async fn a_held_replys_decided_reply_writes_no_code_before_the_stop() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "pl-decide", "Nbld", "Nbdd", Some("bmad"), "before_build").await;
+    behave("Nbld", &format!("WAIT:{}\nThe brief is drafted.\n\nTwo decisions for you:\n1. A, B or C?\n2. Commas or tabs?", release_file("Nbldh").display()));
+    behave("Nbld.decide", &format!("WAIT:{}\nI picked A and commas.\nDone: the brief is in _bmad-output/.", release_file("Nbld").display()));
+    say_in(&env, &channel, "@Nbld add CSV export to the orders table").await;
+    // The held turn is a stage turn, locked since #1782; the decided reply is another turn
+    let (held_token, _) = turn_of(&env, &ids[0]).await;
+    let held_turn = env.state.mcp_sessions.lock().await.get(&held_token).map(|s| s.turn_id.clone()).expect("the held turn's session");
+    release("Nbldh");
+    wait_for("the decided reply", || async { prompts_of("Nbld").iter().any(|p| p.contains("[Decide first]")) }).await;
+    let (token, folder) = turn_of_other_than(&env, &ids[0], &held_turn).await;
+
+    denied_for_the_plan(&ask(&env, &token, "Write", write(&folder.join("orders.py"))).await);
+    denied_for_the_plan(&ask(&env, &token, "Bash", json!({"command": "git commit -am 'Add CSV export'"})).await);
+    let h = hook(&env, &token, "Edit", json!({"file_path": folder.join("orders.py"), "old_string": "a", "new_string": "b"}), &folder).await;
+    assert_eq!(h["hookSpecificOutput"]["permissionDecision"], "deny", "{h}");
+    allowed(&ask(&env, &token, "Write", write(&folder.join("_bmad-output/brief-orders-csv/brief-orders-csv.md"))).await);
+    allowed(&ask(&env, &token, "Read", json!({"file_path": folder.join("orders.py")})).await);
+    release("Nbld");
+    settle(&env, &channel).await;
+    let c = the_change(&env, &team_id).await;
+    assert!(c["steps"].as_array().is_some_and(|s| s.iter().any(|st| st["status"] == "now" || st["status"] == "waiting")), "{c}");
 }

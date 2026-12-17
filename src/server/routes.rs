@@ -2702,7 +2702,15 @@ fn turn_start_boxed<'a>(
     Box::pin(async move {
         let step = match stage {
             Some((message, asks_change)) => Some(stage_step_and_lock(scope, target_kwant, message, asks_change, with_tools, turn_id).await),
-            None => None,
+            None => {
+                // #1880: a turn the stage engine doesn't read (the held reply's decided reply, a
+                // teammate's view for it, any purpose turn) runs in the same chat while the plan
+                // waits, so it gets the same lock: grok's decided reply edited orders.py unlocked
+                if with_tools {
+                    hold_code_lock(scope, turn_id).await;
+                }
+                None
+            }
         };
         // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): its future
         // (now with the chat's media sink) is large
@@ -2731,11 +2739,17 @@ async fn stage_step_and_lock(
 ) -> String {
     let step = super::stage_engine::before_turn(scope, target_kwant, stage_message, asks_change).await;
     if with_tools {
-        if let Some(lock) = super::stage_engine::code_lock(scope).await {
-            super::plan_lock::hold(turn_id, lock);
-        }
+        hold_code_lock(scope, turn_id).await;
     }
     step
+}
+
+/// Holds the plan lock under `turn_id` when the chat's open change hasn't passed its stop before
+/// the build ([`super::stage_engine::code_lock`]).
+async fn hold_code_lock(scope: &TurnScope, turn_id: &str) {
+    if let Some(lock) = super::stage_engine::code_lock(scope).await {
+        super::plan_lock::hold(turn_id, lock);
+    }
 }
 
 /// df3a: whether the person's message `m` asks for a change (a fix, an addition): the turn's
