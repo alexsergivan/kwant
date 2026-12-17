@@ -94,6 +94,15 @@ pub struct TurnInput {
     /// refuses it. Never retried without it.
     #[serde(default)]
     pub read_only: bool,
+    /// #1880: the turn's chat waits for the person to approve the plan (its Framework change stops
+    /// before the build), so the turn holds a [`crate::server::plan_lock`] lock; these are its
+    /// planning paths (relative to the folder, each ending in `/`; empty for kwant default). App
+    /// tools are checked through kwant's gateway on every engine; this tells a CLI driver to hold
+    /// its own tools too: codex runs in its read-only sandbox, grok may edit only under these paths,
+    /// and every other CLI refuses the turn ([`crate::drivers::cli::plan_lock_refusal`]). claude's
+    /// own tools are checked by its hooks, and the API engines have none of their own that write.
+    #[serde(default)]
+    pub plan_lock: Option<Vec<String>>,
     /// project-map-linked (B2a): the local folders the person linked to this team's Dev project,
     /// canonical and existing. Bots only read them in B2a: claude gets `--add-dir` for each (its
     /// every call goes through kwant's checks, which refuse writes there), codex a prompt line and
@@ -1503,6 +1512,7 @@ pub(crate) mod tests {
             delivery: None,
             fresh_eyes: false,
             expects: String::new(),
+            plan_lock: None,
         }
     }
 

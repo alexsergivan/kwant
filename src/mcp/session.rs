@@ -89,6 +89,8 @@ pub struct McpToolSession {
     secrets: Vec<String>,
     /// 15c: this turn's identical failing calls (one session per turn).
     repeats: super::repeat_guard::RepeatGuard,
+    /// The folder the turn works in, for the plan lock's path rules (#1880).
+    cwd: Option<std::path::PathBuf>,
 }
 
 /// The outcome of one call, already redacted; `text` goes back to the model.
@@ -135,7 +137,8 @@ impl McpToolSession {
     /// (redacted) errors are returned so the user can be told.
     pub async fn open(ctx: &McpTurnContext, cwd: Option<&Path>) -> (Self, Vec<String>) {
         let secrets = ctx.secret_values();
-        let mut session = Self { ctx: ctx.clone(), clients: Vec::new(), tools: Vec::new(), secrets, repeats: Default::default() };
+        let mut session =
+            Self { ctx: ctx.clone(), clients: Vec::new(), tools: Vec::new(), secrets, repeats: Default::default(), cwd: cwd.map(Path::to_path_buf) };
         let mut problems = Vec::new();
         let connections = ctx.servers.iter().map(|s| async move {
             let client = McpClient::connect(s, cwd).await?;
@@ -340,36 +343,47 @@ impl McpToolSession {
                 let held = || {
                     crate::server::activity::refused_as(&caller.turn_id, name, called_as, step_id, &arguments, super::PREPUSH_BLOCKED_STEP_DETAIL)
                 };
-                match self.ctx.approver.prepush_gate(&req).await {
-                    Err(why) => {
-                        held();
-                        ("denied", why)
-                    }
-                    Ok(pass) => {
-                        // A push the person's Retry or Override covers skips the ordinary card (0.9.7)
-                        // 29o: and a Deny may come with the person's reason
-                        let (outcome, reason) = super::hear_deny_reason(async {
-                            match &pass.grant {
-                                Some(g) => self.ctx.approver.decide_granted(req, g).await,
-                                None => self.ctx.approver.decide(req).await,
-                            }
-                        })
-                        .await;
-                        if !outcome.allowed() {
-                            (outcome.record_status(), outcome.refusal(reason.as_deref()))
-                        } else if let Some(why) = self.ctx.approver.prepush_use(&pass.overrides).await {
+                // #1880: the plan waits for the person, so no code edit or commit yet, on any
+                // engine (claude, codex, grok and the API engines all call app tools through here),
+                // before any card or rule
+                let plan_lock =
+                    crate::server::plan_lock::check_mcp(&caller.turn_id, server, &t.tool.name, t.tool.read_only, &arguments, self.cwd.as_deref()).await;
+                if let Some(why) = plan_lock {
+                    tracing::info!(kwant = %caller.kwant_id, turn = %caller.turn_id, tool = %name, "plan lock: refused an app tool call before the plan's approval");
+                    crate::server::activity::refused_as(&caller.turn_id, name, called_as, step_id, &arguments, crate::server::plan_lock::STEP_DETAIL);
+                    ("denied", why)
+                } else {
+                    match self.ctx.approver.prepush_gate(&req).await {
+                        Err(why) => {
                             held();
                             ("denied", why)
-                        } else {
-                            match client.call_tool(&t.tool.name, arguments.clone()).await {
-                                Ok(r) if r.is_error => ("error", r.text),
-                                // 26h: files it returned are saved in the chat and named, never sent as base64.
-                                // kwnt's own tools are not (bot-remembers-minors): read_attachment hands back
-                                // the person's own file, and a screenshot shares itself only when asked, so
-                                // nothing is posted as the bot's new file; the CLI's media hook skips them too
-                                Ok(r) if !super::media::saves_media_for(server) => ("ok", r.text),
-                                Ok(r) => ("ok", super::media::finish(&r, server, server_url, &t.tool.name, self.ctx.media.as_deref()).await),
-                                Err(e) => ("error", format!("Tool call failed: {e}")),
+                        }
+                        Ok(pass) => {
+                            // A push the person's Retry or Override covers skips the ordinary card (0.9.7)
+                            // 29o: and a Deny may come with the person's reason
+                            let (outcome, reason) = super::hear_deny_reason(async {
+                                match &pass.grant {
+                                    Some(g) => self.ctx.approver.decide_granted(req, g).await,
+                                    None => self.ctx.approver.decide(req).await,
+                                }
+                            })
+                            .await;
+                            if !outcome.allowed() {
+                                (outcome.record_status(), outcome.refusal(reason.as_deref()))
+                            } else if let Some(why) = self.ctx.approver.prepush_use(&pass.overrides).await {
+                                held();
+                                ("denied", why)
+                            } else {
+                                match client.call_tool(&t.tool.name, arguments.clone()).await {
+                                    Ok(r) if r.is_error => ("error", r.text),
+                                    // 26h: files it returned are saved in the chat and named, never sent as base64.
+                                    // kwnt's own tools are not (bot-remembers-minors): read_attachment hands back
+                                    // the person's own file, and a screenshot shares itself only when asked, so
+                                    // nothing is posted as the bot's new file; the CLI's media hook skips them too
+                                    Ok(r) if !super::media::saves_media_for(server) => ("ok", r.text),
+                                    Ok(r) => ("ok", super::media::finish(&r, server, server_url, &t.tool.name, self.ctx.media.as_deref()).await),
+                                    Err(e) => ("error", format!("Tool call failed: {e}")),
+                                }
                             }
                         }
                     }
@@ -457,7 +471,7 @@ const CHANGE_WORDS: &[&str] = &[
 ];
 
 /// The words of a tool name: split at `_`, `-`, `.`, spaces and camelCase, lowercased.
-fn name_words(name: &str) -> Vec<String> {
+pub(crate) fn name_words(name: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut prev_lower = false;

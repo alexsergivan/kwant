@@ -107,6 +107,7 @@ async fn test_mock_driver_streaming() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let handle = tokio::spawn(async move {
@@ -180,6 +181,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let solo_prompt = input_solo.format_system_prompt();
@@ -241,6 +243,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let team_prompt = input_team.format_system_prompt();
@@ -280,6 +283,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     };
 
     let ws_prompt = input_workspace.format_system_prompt();

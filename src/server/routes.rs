@@ -3972,6 +3972,8 @@ async fn run_kwant_turn_inner(
             delivery,
             fresh_eyes: opts.fresh_eyes,
             expects,
+            // #1880: held above by `turn_start_boxed` while the plan waits for the person
+            plan_lock: super::plan_lock::of(&tag.turn_id).map(|l| l.paths.iter().map(|p| p.to_string()).collect()),
         };
 
         let had_state = state.db.list_profile_states().await.unwrap_or_default();
