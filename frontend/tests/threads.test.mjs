@@ -319,7 +319,7 @@ test('isStaleDelegationFetch: a live update after the fetch went out wins; one b
 
 test('App refetches open hand-offs on a reconnect, and live updates and stops guard against older fetches', async () => {
   const app = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const onopen = app.slice(app.indexOf('sse.onopen'), app.indexOf('sse.onmessage'));
+  const onopen = app.slice(app.indexOf('const onStreamOpen = () =>'), app.indexOf('const onStreamMessage = (e: MessageEvent) =>'));
   assert.match(onopen, /if \(dropped\) \{[^}]*refreshOpenDelegations\(\);/, 'only after a drop');
   const refresh = app.slice(app.indexOf('const refreshOpenDelegations'), app.indexOf('// Connect to SSE stream'));
   assert.match(refresh, /delegationsToRefresh\(delegationsRef\.current, delegationsFetchedRef\.current\)/);
