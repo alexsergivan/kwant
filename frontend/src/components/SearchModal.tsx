@@ -93,8 +93,8 @@ const NO_PLACES = { bots: [] as PlaceRow[], channels: [] as PlaceRow[], pages: [
 const hasWord = (s: string) => /[\p{L}\p{N}]/u.test(s.trim());
 
 /** A page row's icon: the one its sidebar row or Settings uses. */
-function pageIcon(page: SearchPage): React.ReactNode {
-  const p = { size: 14, 'aria-hidden': true as const, className: 'text-zinc-400 shrink-0' };
+function pageIcon(page: SearchPage, size = 14): React.ReactNode {
+  const p = { size, 'aria-hidden': true as const, className: 'text-zinc-400 shrink-0' };
   switch (page.view.kind) {
     case 'inbox':
       return <Inbox {...p} />;
@@ -376,7 +376,7 @@ export const SearchModal: React.FC<{
           <Users size={12} className="text-zinc-400" />
         </span>
       );
-      name = r.team.name;
+      name = `@${r.team.name}`;
       meta = 'Team';
     } else if (r.kind === 'channel') {
       lead = (
@@ -387,13 +387,23 @@ export const SearchModal: React.FC<{
       name = placeLabel(r.channel);
       meta = r.channel.description || undefined;
     } else {
-      lead = <span className="w-5 h-5 flex items-center justify-center shrink-0">{pageIcon(r.page)}</span>;
+      lead = (
+        <span className="w-5 h-5 rounded-md bg-zinc-800 flex items-center justify-center shrink-0" aria-hidden="true">
+          {pageIcon(r.page, 12)}
+        </span>
+      );
       name = r.page.label;
       meta = r.page.path;
     }
     return (
-      <div key={r.key} {...props} data-place={r.kind} onClick={() => pick({ kind: 'place', key: r.key, place: r })}>
-        <div className="flex items-center gap-2 min-w-0">
+      <div
+        key={r.key}
+        {...props}
+        className={`${props.className} flex items-center`}
+        data-place={r.kind}
+        onClick={() => pick({ kind: 'place', key: r.key, place: r })}
+      >
+        <div className="flex-1 flex items-center gap-2 min-w-0">
           {lead}
           <span className="text-meta font-medium text-zinc-200 truncate">{name}</span>
           {meta && <span className="text-meta text-zinc-500 truncate min-w-0">{meta}</span>}

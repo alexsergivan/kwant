@@ -111,7 +111,8 @@ export function matchPlaces(
   lists: { kwants: Kwant[]; teams?: Team[]; channels?: Channel[]; pages?: SearchPage[] },
   limit = PLACE_ROWS,
 ): PlaceGroups {
-  const t = term.trim();
+  // The sidebar writes a team as @name and a channel as #name, so either sign typed first is not part of the name.
+  const t = term.trim().replace(/^[@#]/, '');
   if (!/[\p{L}\p{N}]/u.test(t)) return { bots: [], channels: [], pages: [] };
   const teams = ranked(lists.teams ?? [], (x) => matchRank(t, x.name));
   const bots = ranked(lists.kwants, (x) => {
