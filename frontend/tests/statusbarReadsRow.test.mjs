@@ -53,6 +53,21 @@ test('a running turn keeps its live action text, even with an attention row', ()
   assert.equal(w.kind, 'waiting');
 });
 
+test('F1: not running here, the bot works in another chat: the bar says Working, like the header', () => {
+  const status = sb.headStatusLine({ working: true, attention: undefined });
+  const a = action(sb.barCells({ ...base, action: null, running: false, status }));
+  assert.equal(a.text, 'Working');
+  assert.equal(a.kind, 'working');
+  const html = ui.cell({ cell: a, bot, running: false, waiting: false, usage: null });
+  assert.match(html, /data-kind="working"/);
+  assert.match(html, /text-working/);
+  // An ask still wins over Working (attention first), and nothing at all stays Standing by.
+  const asked = sb.headStatusLine({ working: true, attention: { kind: 'waiting' } });
+  assert.equal(action(sb.barCells({ ...base, action: null, running: false, status: asked })).text, 'Waiting for you');
+  const idle = sb.headStatusLine({ working: false });
+  assert.equal(action(sb.barCells({ ...base, action: null, running: false, status: idle })).text, 'Standing by');
+});
+
 test('the resting cell draws the kind\'s tone and icon: warn + hand for Waiting for you, muted dot at rest', () => {
   const waiting = action(sb.barCells({ ...base, action: null, running: false, status: { kind: 'waiting' } }));
   const html = ui.cell({ cell: waiting, bot, running: false, waiting: false, usage: null });
@@ -71,7 +86,8 @@ test('the resting cell draws the kind\'s tone and icon: warn + hand for Waiting 
 test('App passes the header\'s own value to the bar; StatusBar does not re-derive attention', () => {
   const app = src('App.tsx');
   const bar = app.slice(app.indexOf('<StatusBar '), app.indexOf('/>', app.indexOf('<StatusBar ')));
-  assert.match(bar, /status=\{inChat \? headAttention : undefined\}/);
+  assert.match(bar, /status=\{inChat \? headStatusLine\(\{ working: headBotWorking, attention: headAttention \}\) : undefined\}/);
+  assert.match(app, /const headBotWorking = useKwantWorking\(/);
   const comp = src('components/StatusBar.tsx');
   assert.doesNotMatch(comp, /attentionStatus|attentionRowInput/);
   assert.doesNotMatch(src('statusBar.ts'), /: 'Standing by'/);

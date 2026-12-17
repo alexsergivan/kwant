@@ -207,7 +207,7 @@ import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry,
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
-import { attentionStatus, busyStatus, cardLines } from './statusLine';
+import { attentionStatus, busyStatus, cardLines, headStatusLine } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
 import { Space, eventsUrl, getCurrentSpace, pickInitialChat } from './spaces';
@@ -250,7 +250,7 @@ import { DEV_CARD_EVENT, DevDeskView, type DevCardEvent } from './components/Dev
 import { DEV_TICKET_EVENT, DEV_TICKET_PROGRESS_EVENT } from './components/dev/TicketsTab';
 import { PrepushNeedsYou, PrepushThread, jumpToCard, threadCards, usePrepushCards, type PrepushEventDetail } from './components/dev/PrepushThread';
 import { PrepushPointers } from './components/dev/PrepushPointers';
-import { ModernAvatar } from './components/ModernAvatar';
+import { ModernAvatar, useKwantWorking } from './components/ModernAvatar';
 import { PREPUSH_EVENT, messageNotSent as prepushMessageNotSent, needsYou as prepushNeedsYou, overrideMessage, prepushApi, type PrepushCard as PrepushCardData } from './dev/prepush';
 import { StepReview } from './components/ShowOnce';
 import { GuideHelpButton, GuideLayer, PipPerch, PipRailHome, closeGuidePanel, guidePanelOpen, openGuidePanel, usePipPad } from './components/PipHome';
@@ -5656,6 +5656,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         stopped: !!botWaits.item && stoppedByOutage(botWaits.item),
       })
     : undefined;
+  // statusbar-reads-row F1 (Mira): the bar takes the header's rule, so a bot working in another chat says Working there
+  // too. Same hook as the header (ChatView headWorking).
+  const headBotWorking = useKwantWorking(!isChannel && page === 'chat' ? currentKwant?.id : undefined);
   const openedFinished =
     botWaits && chatOpenedFrom?.kwantId === botWaits.kwant.id
       ? unreadFinished(awayDone?.finished ?? [], botWaits.kwant.id, chatOpenedFrom.since, chatOpenedFrom.until)
@@ -5843,7 +5846,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // new-look-layers 1a: one status bar, at the bottom of the main sheet. In a chat it is the bot's line; on a page view it
   // holds only the update chip (plan.md L4). The phone has none.
   const sheetStatusBar = (inChat: boolean) => (
-    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} status={inChat ? headAttention : undefined} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} profiles={profiles} spaceId={space.id} />}</>
+    <>{!isPhone && <StatusBar bot={inChat ? barBot : null} contextId={inChat ? openCtx || null : null} turn={inChat ? barTurn : null} action={inChat ? barAction : null} status={inChat ? headStatusLine({ working: headBotWorking, attention: headAttention }) : undefined} steps={inChat && barTurn ? activityHere?.steps ?? null : null} engines={engines.engines} profiles={profiles} spaceId={space.id} />}</>
   );
   const chatStatusBar = isPhone ? null : sheetStatusBar(true);
   const pageStatusBar = isPhone ? null : sheetStatusBar(false);
