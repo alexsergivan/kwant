@@ -113,7 +113,7 @@ test('starters and the composer\'s "@" sticker are gone', () => {
 });
 
 test('Pip\'s phone line says where Pip is: the perch at the bottom right above the tabs; in a chat, the header "?"', () => {
-  assert.equal(m.PIP_PHONE_LINE, 'I sit at the bottom right, above the tabs. In a chat, tap ? at the top.');
+  assert.equal(m.PIP_PHONE_LINE, 'Outside a chat I sit at the bottom right, above the tabs. In a chat, tap the ? at the top right.');
   const app = src('App.tsx');
   assert.doesNotMatch(app, /above Space/);
   assert.match(app, /guideLiveLine=\{isPhone \? \(pipPad \? PIP_PHONE_LINE : null\)/);

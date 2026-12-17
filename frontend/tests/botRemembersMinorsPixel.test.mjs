@@ -360,3 +360,24 @@ const asPhone = (fn) => {
     window.matchMedia = globalThis.matchMedia = real;
   }
 };
+
+test('(d) Mira round 2: on a phone a long bot name reads just "Answer" (aria-label keeps the name); short names and desktop keep "Answer <bot>"', () => {
+  const NAME = 'Booktun.ing Marketer'; // 20 characters, a real bot on the team
+  assert.equal(NAME.length, 20);
+  assert.equal(m.replyButtonLabel(NAME, true), 'Answer');
+  assert.equal(m.replyButtonLabel(NAME, false), `Answer ${NAME}`);
+  assert.equal(m.replyButtonLabel('ShopHelper', true), 'Answer ShopHelper');
+  assert.equal(m.replyButtonLabel('Twelve Chars', true), 'Answer Twelve Chars', '12 still fits');
+  const long = { ...blocked, kwant_name: NAME };
+  for (const phone of [true, false]) {
+    const v = mount(h(m.NeedsYouStrip, { asks: [long], onAction: () => {}, onDismiss: async () => {}, phone }));
+    try {
+      const go = v.host.querySelector('[data-strip-action="reply"]');
+      assert.equal(go.textContent.trim(), phone ? 'Answer' : `Answer ${NAME}`);
+      assert.equal(go.getAttribute('aria-label'), `Answer ${NAME}`);
+      assert.match(v.host.querySelector('h2').textContent, /Booktun\.ing Marketer needs you/);
+    } finally {
+      v.unmount();
+    }
+  }
+});
