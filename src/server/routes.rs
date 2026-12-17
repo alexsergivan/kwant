@@ -2675,13 +2675,23 @@ pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
 }
 
-/// [`turn_start_boxed`]'s future: the stage step's text and the permission session.
-type TurnStart<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = (Option<String>, Option<(crate::mcp::McpTurnContext, String)>)> + Send + 'a>>;
+/// What [`turn_start_boxed`] hands the turn: the stage step's text, the permission session, and
+/// the turn's plan lock, read before a turn with no session drops it (#1880 F1).
+struct TurnStarted {
+    stage_step: Option<String>,
+    mcp_turn: Option<(crate::mcp::McpTurnContext, String)>,
+    plan_lock: Option<super::plan_lock::PlanLock>,
+}
+
+/// [`turn_start_boxed`]'s future.
+type TurnStart<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = TurnStarted> + Send + 'a>>;
 
 /// A turn's claude permission session ([`super::mcp_runtime::prepare_turn_with_opts`], none for a
 /// no-tools turn) and, first, for a stage turn (`stage`: its person's message and whether it asks
 /// for a change), its "[Framework step]" text and plan lock ([`stage_step_and_lock`]), so the lock
-/// is held before the session exists (#1784). A turn with no session drops the lock here.
+/// is held before the session exists (#1784). A turn with no session drops the lock here, after
+/// reading it into [`TurnStarted::plan_lock`]: the driver still holds its own tools to it (codex's
+/// read-only sandbox, grok's planning-path rules), with kwant's own tools off too (#1880 F1).
 ///
 /// One boxed future, built in this non-inlined fn and awaited once where `run_kwant_turn_inner`
 /// already awaited the session (#2005): a second await there kept that fn's locals alive across it
@@ -2719,12 +2729,22 @@ fn turn_start_boxed<'a>(
         } else {
             None
         };
-        // No permission session to end the turn and drop the lock: drop it here
-        if mcp_turn.is_none() {
-            super::plan_lock::release(turn_id);
-        }
-        (step, mcp_turn)
+        // No permission session to end the turn and drop the lock: drop it here, once the turn
+        // has it, so a locked codex or grok turn with no session still starts locked (#1880 F1)
+        let plan_lock = take_plan_lock(turn_id, mcp_turn.is_some());
+        TurnStarted { stage_step: step, mcp_turn, plan_lock }
     })
+}
+
+/// The plan lock turn `turn_id` holds, for its driver ([`crate::drivers::TurnInput::plan_lock`]).
+/// With no permission session (`has_session` false: no apps and kwant's own tools off, or a
+/// no-tools turn) nothing else ends the lock, so it is released here; the turn still gets it.
+fn take_plan_lock(turn_id: &str, has_session: bool) -> Option<super::plan_lock::PlanLock> {
+    let lock = super::plan_lock::of(turn_id);
+    if !has_session {
+        super::plan_lock::release(turn_id);
+    }
+    lock
 }
 
 /// df3a + #1784: a stage turn's "[Framework step]" text, and (for a turn with tools) its plan lock
@@ -3841,7 +3861,7 @@ async fn run_kwant_turn_inner(
         let stage = opts
             .stage_turn()
             .then(|| (stage_message.as_ref(), stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m))));
-        let (stage_step, mcp_turn) =
+        let TurnStarted { stage_step, mcp_turn, plan_lock } =
             turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
             if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
@@ -3986,8 +4006,9 @@ async fn run_kwant_turn_inner(
             delivery,
             fresh_eyes: opts.fresh_eyes,
             expects,
-            // #1880: held above by `turn_start_boxed` while the plan waits for the person
-            plan_lock: super::plan_lock::of(&tag.turn_id).map(|l| l.paths.iter().map(|p| p.to_string()).collect()),
+            // #1880: held by `turn_start_boxed` while the plan waits for the person; read there,
+            // as a turn with no permission session has already dropped it (F1)
+            plan_lock: plan_lock.map(|l| l.paths.iter().map(|p| p.to_string()).collect()),
         };
 
         let had_state = state.db.list_profile_states().await.unwrap_or_default();
