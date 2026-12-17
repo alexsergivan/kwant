@@ -192,6 +192,7 @@ More in the [quickstart](https://kwant.si/docs/quickstart), [install](https://kw
 - **New in 0.12.16.** Smaller changes and fixes.
 - **New in 0.12.17.** Smaller changes and fixes.
 - **New in 0.12.18.** **Plugins & MCPs has its own page**: one click from the bottom of the sidebar (on a phone, in More), where you connect apps, MCP servers and Telegram and see which bots use each one.
+- **New in 0.12.19.** **Always allow, once per team**: Always allow on a card in a team chat covers every bot in that team, also bots added later. **Frameworks carry on by themselves**: a team's Framework goes on after each step, loops review and fix until the review is clean, and shows a change that stays stuck as Stuck.
 
 0.11 added a new look with calmer colours, five text sizes and a Light theme, a pixel buddy for each bot, a tidier sidebar, a Panel beside your chat, and conversations you can rename. Every change is in the [CHANGELOG](CHANGELOG.md).
 

@@ -110,6 +110,44 @@ export function rowStatus(r: RowStatusInput): StatusLineValue {
   return { kind: 'standing', detail: r.title || undefined };
 }
 
+/** bot-row-followups (Oleks, Dec 16: PublishPrep's chat header said "Standing by" while its row said "Waiting for you"):
+ *  what a bot's attention row hands to rowStatus. The sidebar row and the chat header both read it, so they can't drift.
+ *  `asked` is an open ask (rank 1, not a review); `attLine` is the attention line for ranks 2–4 and a review that needs you. */
+export function attentionRowInput<A extends { rank: number; line?: string; review?: unknown; needs?: { line: string } }>(
+  att: A | undefined,
+): { asked?: A['needs']; attLine?: string } {
+  const asked = att?.rank === 1 ? att.needs : undefined;
+  const attLine = att && (att.rank === 2 || att.rank === 3 || att.rank === 4 || (att.rank === 1 && att.review)) ? att.line : undefined;
+  return { asked, attLine };
+}
+
+/** A bot's status from its attention row alone (ranks 1–4), in the sidebar row's words; none for ranks 5 and up. A working
+ *  bot's line is Working for ranks 2–4, as listRowAttention has it for the row. `stopped`: the rank-2 run stopped on the
+ *  browser outage (amber "Stopped"). */
+export function attentionStatus<A extends { rank: number; line?: string; review?: unknown; needs?: { line: string } }>(
+  att: A | undefined,
+  opts: { working?: boolean; stopped?: boolean } = {},
+): StatusLineValue | undefined {
+  if (!att || att.rank > 4 || (opts.working && att.rank !== 1)) return undefined;
+  const { asked, attLine } = attentionRowInput(att);
+  const busyLine = asked ? asked.line : attLine;
+  if (!busyLine) return att.rank === 1 ? { kind: 'waiting' } : undefined;
+  return rowStatus({ busyLine, warn: att.rank === 1, asked: !!asked, attRank: att.rank, attLine: !asked, attStopped: opts.stopped, status: att.rank === 1 ? 'needs_you' : 'available' });
+}
+
+/** The bot chat's header line. A live turn that waits on an answer or a browser step says so first; then what waits on
+ *  the person (attentionStatus, the row's own words); then Working or Standing by with the bot's subtitle. */
+export function headStatusLine(h: {
+  waits?: false | 'question' | 'browser' | 'tools';
+  working?: boolean;
+  subtitle?: string;
+  attention?: StatusLineValue;
+}): StatusLineValue {
+  if (h.waits) return { kind: 'waiting', detail: h.waits === 'tools' ? 'in Tools' : h.waits === 'browser' ? 'in the browser' : 'answer the question below' };
+  if (h.attention) return h.attention;
+  return h.working ? { kind: 'working', detail: h.subtitle || undefined } : { kind: 'standing', detail: h.subtitle || undefined };
+}
+
 /** A bot's line from its status alone (chat header, team cards), with an optional detail. */
 export function botStatusLine(status: RowStatusInput['status'] | undefined, opts: { working?: boolean; busyLine?: string; done?: boolean } = {}): StatusLineValue {
   if (opts.busyLine) return rowStatus({ busyLine: opts.busyLine, warn: status === 'needs_you', asked: false, attLine: false, status: status ?? 'available' });

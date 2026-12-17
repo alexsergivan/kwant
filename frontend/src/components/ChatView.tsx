@@ -20,7 +20,7 @@ import { agentSenderLabel, messageAbout, otherSenderLabel, senderLetter } from '
 import { ArrowDown, ArrowUp, AtSign, Paperclip, Sparkles, ChevronDown, ChevronRight, Check, ChevronLeft, User, Users, Square, Settings2, Folder, GitBranch, Pencil, Pin, Monitor, CircleSlash, PanelRight } from 'lucide-react';
 import { ModernAvatar, creatureFor, useKwantWorking, useModelBadge } from './ModernAvatar';
 import { StatusLine } from './StatusLine';
-import { statusLineText, type CardLine, type StatusLineValue } from '../statusLine';
+import { headStatusLine, statusLineText, type CardLine, type StatusLineValue } from '../statusLine';
 import { replyThreadStyle } from './replyThread';
 import { botLooksRev, subscribeBotLooks } from '../botLooks';
 import { WorkingAvatar } from './WorkingAvatar';
@@ -555,6 +555,8 @@ export interface ChatViewProps {
   onOpenAccounts?: (profileId?: string) => void;
   /** team-card-says-why: each bot's rank 2 / rank 4 attention line (cardLines), for the team home's Stuck and Done cards. */
   cardLines?: Record<string, CardLine>;
+  /** bot-row-followups: the open bot's status from its attention row (statusLine.ts attentionStatus), as its sidebar row says it. */
+  headAttention?: StatusLineValue;
   /** The space's real id (spc_…): the dictation mic asks it whether it can turn speech into text. */
   spaceId?: string;
   /** A short notice at the corner of the window (dictation stopped because you left the chat). */
@@ -888,6 +890,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendToOtherBot,
   onOpenAccounts,
   cardLines,
+  headAttention,
   spaceId,
   onToast,
   onOpenRoutineHistory,
@@ -1651,11 +1654,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const headWorking = useKwantWorking(headBotId);
   const headBadge = useModelBadge(headBotId);
   const headWaits = !!headBotId && isStreaming && (!!awaitingAnswer || !!awaitingBrowser);
-  const headLine: StatusLineValue = headWaits
-    ? { kind: 'waiting', detail: awaitingBrowser ? (awaitingTools ? 'in Tools' : 'in the browser') : 'answer the question below' }
-    : headWorking
-      ? { kind: 'working', detail: subtitle || undefined }
-      : { kind: 'standing', detail: subtitle || undefined };
+  // bot-row-followups: what waits on the person comes from the bot's attention row, the same one its sidebar row reads
+  // (App passes attentionStatus), so the header never says Standing by while the row says Waiting for you.
+  const headLine: StatusLineValue = headStatusLine({
+    waits: headWaits && (awaitingBrowser ? (awaitingTools ? 'tools' : 'browser') : 'question'),
+    working: headWorking,
+    subtitle,
+    attention: headBotId ? headAttention : undefined,
+  });
   // one-ask-one-reply F1: the group card takes over from the single scene with 2 or more working rows (D1).
   const grouped = showsGroup(working) && !discussionState?.inProgress;
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;

@@ -9,7 +9,7 @@ import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
 import { statusOf, type BotStatus } from '../botStatus';
-import { listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
+import { attentionRowInput, listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -692,10 +692,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const att = pin?.att ?? chat?.att ?? listAtt;
     // One bot can be in two teams, so its row (and tooltip) is keyed by both
     const rowKey = `${pin ? 'pin' : chat ? 'chat' : team?.id ?? 'none'}:${k.id}`;
-    const asked = chat?.needs ?? (att?.rank === 1 ? att.needs : undefined);
-    // H5 ranks 2–4 say what broke (Stuck), what waits for review (Waiting for you, 0.9 V1) or what finished (Done);
-    // a review that needs you is Waiting for you too (statusLine.ts rowStatus).
-    const attLine = att && (att.rank === 2 || att.rank === 3 || att.rank === 4 || (att.rank === 1 && att.review)) ? att.line : undefined;
+    // H5 ranks 2–4 say what broke (Stuck), what waits for review (To review) or what finished (Done); a review that
+    // needs you is Waiting for you. The chat header reads the same pieces (statusLine.ts attentionRowInput).
+    const fromAtt = attentionRowInput(att);
+    const asked = chat?.needs ?? fromAtt.asked;
+    const attLine = fromAtt.attLine;
     // Pinned to an engine that can't run, with failover off: its turn would fail, so no green dot
     const pinnedTip = pinnedCantRun(k, engines.engines);
     const status = asked ? 'needs_you' : statusOf(k.id, botStatus, pinnedTip ? false : canRun);
