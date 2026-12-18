@@ -78,7 +78,9 @@ fn branch_name(w: &str) -> Option<String> {
 /// folder for the turn, set by the host): `[cd <dir> && ...] [git -C <dir>] git fetch [-q|--quiet]
 /// [-p|--prune] [<remote> [<branch>...]] [2>&1]` or `git pull --ff-only [-q|--quiet] [<remote>
 /// [<branch>]] [2>&1]`, plain words only, each `cd` inside the folder (`sleep <n>`, `true` and `:`
-/// before it are dropped). Whatever follows the fetch's `&&` or `;` is kept as written in
+/// before it are dropped). The fetch may start with `timeout <n>[s]` and end in `| tail -<n>` or
+/// `| head -<n>` (`-n <n>` too), which kwant drops (Ada's addendum: 7 of the 9 live failed steps,
+/// Dec 14-18, had these shapes). Whatever follows the fetch's `&&` or `;` is kept as written in
 /// [`PinnedFetch::rest`]. `None` for anything else (another flag, a refspec, a pipe, `$`, `||`),
 /// which runs as the bot wrote it.
 pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
@@ -98,11 +100,23 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
     // The segments before the fetch are plain words, so the first `&&` or `;` after each is
     // the shell's own (never inside quotes)
     let mut pos = 0;
-    let (last, rest) = loop {
+    let (mut w, rest) = loop {
         let tail = &command[pos..];
         let cut = [tail.find("&&"), tail.find(';')].into_iter().flatten().min();
         let seg = tail[..cut.unwrap_or(tail.len())].trim();
-        let w: Vec<&str> = seg.split_whitespace().collect();
+        let mut w: Vec<&str> = seg.split_whitespace().collect();
+        // Ada's addendum (Dec 16-18 live steps): `timeout <n>[s] git fetch ...`; kwant's fetch
+        // keeps its own limit
+        let timeout = match w.as_slice() {
+            ["timeout", n, "git", ..] => {
+                let n = n.strip_suffix('s').unwrap_or(*n);
+                !n.is_empty() && n.len() <= 5 && n.chars().all(|c| c.is_ascii_digit())
+            }
+            _ => false,
+        };
+        if timeout {
+            w.drain(..2);
+        }
         match w.as_slice() {
             ["sleep", n] if n.chars().all(|c| c.is_ascii_digit()) => {}
             ["true" | ":"] => {}
@@ -112,7 +126,7 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
             }
             ["git", ..] => {
                 let rest = cut.map(|c| tail[c..].trim()).filter(|r| !r.trim_start_matches(['&', ';']).trim().is_empty());
-                break (seg, rest.map(str::to_string));
+                break (w.clone(), rest.map(str::to_string));
             }
             _ => return None,
         }
@@ -120,7 +134,17 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
         pos += c + if tail[c..].starts_with("&&") { 2 } else { 1 };
     };
     let shell = cd.then(|| here.clone());
-    let mut w: Vec<&str> = last.split_whitespace().collect();
+    // `... [2>&1] | tail -<n>` (or `head`, `-n <n>`): kwant prints one line, so the filter
+    // changes nothing. Any other pipe runs as written.
+    fn digits(n: &str) -> bool {
+        !n.is_empty() && n.len() <= 6 && n.chars().all(|c| c.is_ascii_digit())
+    }
+    let cut = match w.as_slice() {
+        [.., "|", "tail" | "head", "-n", n] if digits(n) => 4,
+        [.., "|", "tail" | "head", n] if n.strip_prefix('-').is_some_and(digits) => 3,
+        _ => 0,
+    };
+    w.truncate(w.len() - cut);
     if w.last() == Some(&"2>&1") {
         w.pop();
     }
@@ -405,6 +429,22 @@ mod tests {
         let semi = parse("git -C app fetch origin; git branch -r", t.path()).unwrap();
         assert_eq!((semi.dir, semi.cd, semi.rest.as_deref()), (PathBuf::from("app"), None, Some("; git branch -r")));
         assert_eq!(parse("git fetch origin main &&", t.path()).unwrap().rest, None);
+        // Ada's addendum: the live shapes of Dec 16-18 (StudioLead 17:05, 17:55, Dec 18 09:20
+        // and 09:24; StudioFrontend 17:51), verbatim up to a made-up rest
+        let live = [
+            ("timeout 30 git fetch origin main 2>&1 | tail -3; git log --oneline -1 origin/main", f("", "origin", &["main"], false, false, false), "; git log --oneline -1 origin/main"),
+            ("timeout 30 git fetch origin main 2>&1 | tail -2; git log --oneline -1 origin/main", f("", "origin", &["main"], false, false, false), "; git log --oneline -1 origin/main"),
+            ("timeout 60 git fetch origin main 2>&1 | tail -3; git cat-file -t 1dde279 2>&1", f("", "origin", &["main"], false, false, false), "; git cat-file -t 1dde279 2>&1"),
+            ("git fetch -q origin 2>&1 | tail -2; git log --oneline origin/main | head -5; git status -sb", f("", "origin", &[], false, true, false), "; git log --oneline origin/main | head -5; git status -sb"),
+        ];
+        for (c, want, rest) in live {
+            let got = parse(c, t.path()).unwrap_or_else(|| panic!("{c}"));
+            assert_eq!(got.rest.as_deref(), Some(rest), "{c}");
+            assert_eq!(bare(Some(got)), want, "{c}");
+        }
+        assert_eq!(p("timeout 30s git fetch origin main"), f("", "origin", &["main"], false, false, false));
+        assert_eq!(p("cd app && timeout 30 git fetch origin main | head -n 5"), f("app", "origin", &["main"], false, false, false));
+        assert_eq!(p("git fetch origin main 2>&1 | tail -n 2"), f("", "origin", &["main"], false, false, false));
     }
 
     #[test]
@@ -425,7 +465,16 @@ mod tests {
             "git fetch origin main > out.txt",
             "git fetch origin main & echo hi",
             "git fetch origin main || true",
-            "git fetch origin main 2>&1 | tail -5",
+            "git fetch origin main | grep x",
+            "timeout 30s git fetch $X",
+            "timeout 30 git fetch origin $X 2>&1 | tail -3",
+            "timeout -k 5 30 git fetch origin main",
+            "timeout 30 cd app && git fetch origin",
+            "timeout 30 git push origin main",
+            "git fetch origin main | tail -3 | cat",
+            "git fetch origin main | tail +3",
+            "git fetch origin main | tail -f",
+            "git fetch origin main 2>&1|tail -3",
             "git fetch origin main >/dev/null 2>&1",
             "cd app",
             "rm -rf x && git fetch origin",

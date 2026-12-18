@@ -250,7 +250,8 @@ pub const PROMPT_NOTE: &str = "\n\n[Pushing to and fetching from GitHub]\n\
     (`-q` and `--prune` are fine), or `git pull --ff-only origin <branch>`, and kwant fetches with that account into \
     `origin/<branch>`, even in a shallow clone; to branch from GitHub's latest main, run \
     `git fetch origin main && git checkout -b <new> origin/main`. kwant doesn't run other forms (`git ls-remote`, \
-    `git fetch --all`, a plain `git pull`, a fetch piped into another command), so use these. Git on the server \
+    `git fetch --all`, a plain `git pull`, a fetch piped into anything but `tail`/`head`, a fetch after another \
+    command), so use these. Git on the server \
     needs no login of its own: never ask the person to add a token or reconnect GitHub for a push or a fetch.";
 
 /// [`PROMPT_NOTE`] for `kwant_id`'s turn, or `None` (Dev mode off, or no GitHub connection).
