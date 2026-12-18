@@ -1340,6 +1340,14 @@ async fn supersede_beside(state: &AppState, newer: &PrepushRow) {
     }
 }
 
+/// prepush-wait-closes-with-card (Dec 18 live watch: a bot's "waiting on you on the pre-push
+/// card" question was reminded 13 minutes after the person pressed Push anyway): card `row` was
+/// settled (overridden, retried, or a later card came back clear), so what its bot asked the
+/// person about this branch's pre-push card closes ([`crate::server::waiting::prepush_card_settled`]).
+async fn settled_waits(state: &AppState, row: &PrepushRow) {
+    crate::server::waiting::prepush_card_settled(state, &row.kwant_id, &row.branch).await;
+}
+
 /// Uses the person's grant for the push it covers (0.9.7): true when this push may go without
 /// the ordinary card; false when another push used it first or it expired (the push asks as
 /// usual). Tells open pages about the cards it shows on.
@@ -1482,6 +1490,11 @@ pub async fn check(state: AppState, row: PrepushRow, src: Source, base: String, 
             notify(&state, &r);
             if (status == BLOCKED || status == PREPUSH_FAILED) && !needs_you(&r) {
                 resume_author(&state, &r, origin).await;
+            }
+            // prepush-wait-closes-with-card: the branch's push is clear, so the bot no longer
+            // waits on the person over its pre-push card
+            if status == CLEAR {
+                settled_waits(&state, &r).await;
             }
         }
         Ok(None) => {}
@@ -2474,6 +2487,7 @@ pub async fn override_card(
                 }
             };
             notify(&state, &r);
+            settled_waits(&state, &r).await;
             // prepush-friction d (Dec 16: two "push anyway" presses pushed nothing, since the
             // grant waited for the bot to retry the exact same call): kwant sends it now
             let r = match grant {
@@ -2580,6 +2594,7 @@ pub async fn retry_card(
                 tracing::warn!(card = %r.id, "dev: could not save the retry's grant: {e}");
             }
             notify(&state, &r);
+            settled_waits(&state, &r).await;
             axum::Json(card_json_of(&state, &r).await).into_response()
         }
         Ok(None) => route_error(axum::http::StatusCode::CONFLICT, "conflict", "only a blocked or failed card can be checked again"),

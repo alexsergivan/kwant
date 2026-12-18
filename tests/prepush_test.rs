@@ -1476,3 +1476,161 @@ async fn a_push_kwant_couldnt_check_waits_for_the_person_and_is_checked_again_af
     assert_eq!(row.status, CLEAR, "{:?}", row.card);
     assert_eq!(prepush::gate(&env.state, &env.a, "git push", &folder).await, None);
 }
+
+// ---- prepush-wait-closes-with-card (Dec 18 live watch) ----
+// StudioLead asked "Blocked: pushing `feat/song-board-land` is waiting on you on the pre-push card
+// …" (Dec 17 06:13); Oleks pressed Push anyway on a later card of that branch (Dec 18 05:56), and
+// kwant still reminded him at 06:13 and kept the question in Needs you. Settling a pre-push card
+// of a branch now closes what that bot asked the person about the branch's pre-push card.
+
+/// What bot `kwant` waits on the person for: a question card with its waiting row (`card` true)
+/// or a plain `Blocked: …` item, in thread `chat` of its direct chat (one plain item per chat).
+/// `due` puts its one reminder in the past. Returns `(question id, waiting id)`.
+async fn waits_on(env: &Env, kwant: &str, chat: &str, text: &str, card: bool, due: bool) -> (Option<String>, String) {
+    use kwnt::db::questions::QuestionPlace;
+    use kwnt::db::waiting::NewWaitingItem;
+    let place = QuestionPlace { kwant_id: kwant.into(), direct_kwant_id: Some(kwant.into()), thread_id: Some(chat.into()), ..Default::default() };
+    let q = match card {
+        true => Some(env.state.db.create_question(&place, text, &["Done".into(), "Not yet".into()]).await.unwrap()),
+        false => None,
+    };
+    let item = NewWaitingItem {
+        kwant_id: kwant.into(),
+        channel_id: None,
+        direct_kwant_id: Some(kwant.into()),
+        thread_id: Some(chat.into()),
+        question_id: q.as_ref().map(|q| q.id.clone()),
+        message_id: None,
+        question: text.into(),
+        due_at: due.then(|| chrono::Utc::now() - chrono::Duration::minutes(1)),
+    };
+    let w = env.state.db.add_waiting(&item).await.unwrap().expect("a new waiting item");
+    (q.map(|q| q.id), w.id)
+}
+
+async fn question_status(env: &Env, id: &Option<String>) -> String {
+    env.state.db.get_question(id.as_deref().unwrap()).await.unwrap().unwrap().status
+}
+
+async fn waiting_status(env: &Env, id: &str) -> String {
+    env.state.db.get_waiting(id).await.unwrap().unwrap().status
+}
+
+/// The ids of the `waiting_updated` close events on `rx` so far, with their reason.
+fn closes_seen(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Vec<(String, String)> {
+    let mut seen = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let RuntimeEvent::WaitingUpdated { item } = e {
+            if item["status"] == "closed" {
+                seen.push((item["id"].as_str().unwrap_or("").to_string(), item["reason"].as_str().unwrap_or("").to_string()));
+            }
+        }
+    }
+    seen
+}
+
+const LIVE_ASK: &str = "Blocked: pushing `juno-land` is waiting on you on the pre-push card in kwant (the push shares no history with main). \
+    Accept or dismiss it there and say continue, and I'll open the PR.";
+
+#[tokio::test]
+async fn push_anyway_closes_the_bots_question_about_that_branchs_pre_push_card_and_no_reminder_goes() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let folder = repo(&env, "landwait");
+    // T0: card A of juno-land is blocked, and the bot asks the person about it (due already)
+    let card_a = blocked_card(&env, &space, &folder, "juno-land", "LANDMARK").await;
+    let asked = waits_on(&env, &env.a, "t-land", LIVE_ASK, true, true).await;
+    // These stay open: another branch (a longer name), another bot's ask about the same branch,
+    // and the bot's ask about the branch that isn't about its pre-push card
+    let other_branch = waits_on(&env, &env.a, "t-land2", "Blocked: pushing `juno-land-2` is waiting on you on the pre-push card.", true, true).await;
+    let other_bot = waits_on(&env, &env.b, "t-landb", LIVE_ASK, true, false).await;
+    let no_card = waits_on(&env, &env.a, "t-token", "Blocked: pushing `juno-land` needs your GitHub token first.", true, false).await;
+
+    // T1: the person presses Push anyway on card A (kwant can't push it: no GitHub connection)
+    let mut rx = env.state.event_sender.subscribe();
+    let (s, v) = call(&env.app, "POST", &format!("/api/dev/prepush/{}/override", card_a.id), Some(json!({"reason": "the branch is new, push it anyway"}))).await;
+    assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some(OVERRIDDEN)), "{v}");
+    assert_eq!(question_status(&env, &asked.0).await, "cancelled", "the question closes with the card");
+    assert_eq!(waiting_status(&env, &asked.1).await, "closed");
+    assert_eq!(closes_seen(&mut rx), [(asked.1.clone(), "answered".to_string())], "one close event, for that item only");
+
+    // The bot asks again after T1 (a plain Blocked line); card B of the same branch comes later
+    // (T2), so the ask predates the card the person settles (T3), as on the live server
+    let again = waits_on(&env, &env.a, "t-land", "Blocked: pushing juno-land still waits on you on the pre-push card: GitHub said no.", false, true).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let sha_b = commit(&folder, "src/more.rs", "pub fn more() {}\n", "More");
+    assert!(prepush::gate(&env.state, &env.a, "git push origin juno-land", &folder).await.is_some());
+    let card_b = settled_sha(&env, &space, &sha_b).await;
+    assert_eq!(card_b.status, BLOCKED, "{card_b:?}");
+    assert!(env.state.db.get_waiting(&again.1).await.unwrap().unwrap().created_at.timestamp_millis() < card_b.created_at);
+    assert_eq!(waiting_status(&env, &again.1).await, "open", "a new blocked card of the branch settles nothing");
+    let (s, v) = call(&env.app, "POST", &format!("/api/dev/prepush/{}/override", card_b.id), Some(json!({"reason": "the branch is new, push it anyway"}))).await;
+    assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some(OVERRIDDEN)), "{v}");
+    assert_eq!(waiting_status(&env, &again.1).await, "closed");
+    assert_eq!(closes_seen(&mut rx), [(again.1.clone(), "answered".to_string())]);
+
+    // The others are untouched
+    for (q, w) in [&other_branch, &other_bot, &no_card] {
+        assert_eq!(question_status(&env, q).await, "open");
+        assert_eq!(waiting_status(&env, w).await, "open");
+    }
+    // Reminders fall due: only the one still waiting (another branch) is taken to be sent
+    kwnt::server::waiting::run_due(&env.state, chrono::Utc::now()).await;
+    assert_eq!(waiting_status(&env, &other_branch.1).await, "reminded");
+    assert_eq!(waiting_status(&env, &asked.1).await, "closed");
+    assert_eq!(waiting_status(&env, &again.1).await, "closed");
+}
+
+#[tokio::test]
+async fn run_the_checks_again_closes_the_bots_question_about_that_branchs_pre_push_card() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let folder = repo(&env, "retrywait");
+    let card = blocked_card(&env, &space, &folder, "juno-land", "RETRYWAITMARK").await;
+    let asked = waits_on(&env, &env.a, "t-retry", LIVE_ASK, true, true).await;
+    let plain = waits_on(&env, &env.a, "t-retry-plain", "Blocked: `juno-land` waits on you on the prepush card.", false, true).await;
+    let other_bot = waits_on(&env, &env.b, "t-retry-b", LIVE_ASK, false, false).await;
+
+    let (s, v) = call(&env.app, "POST", &format!("/api/dev/prepush/{}/retry", card.id), None).await;
+    assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some("retried")), "{v}");
+    assert_eq!(question_status(&env, &asked.0).await, "cancelled");
+    assert_eq!(waiting_status(&env, &asked.1).await, "closed");
+    assert_eq!(waiting_status(&env, &plain.1).await, "closed");
+    assert_eq!(waiting_status(&env, &other_bot.1).await, "open", "another bot's ask stays");
+    assert_eq!(kwnt::server::waiting::run_due(&env.state, chrono::Utc::now()).await, 0, "no reminder goes");
+}
+
+#[tokio::test]
+async fn a_later_clear_card_of_the_branch_closes_the_bots_question_and_a_blocked_one_does_not() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let folder = repo(&env, "clearwait");
+    blocked_card(&env, &space, &folder, "juno-land", "CLEARWAITMARK").await;
+    let asked = waits_on(&env, &env.a, "t-clear", LIVE_ASK, true, true).await;
+    let push = "git push origin juno-land";
+
+    // A newer commit that is still blocked supersedes the card but settles nothing
+    let still = commit(&folder, "src/more.rs", "pub fn more() {}\n", "More");
+    assert!(prepush::check_command(&env.state, &env.a, push, &folder).await.is_err());
+    assert_eq!(settled_sha(&env, &space, &still).await.status, BLOCKED);
+    assert_eq!(question_status(&env, &asked.0).await, "open");
+
+    // The bot brings the test back: its card comes back clear, and the question closes
+    let fixed = commit(&folder, TEST_FILE, TEST_BODY, "Bring the test back");
+    assert!(prepush::check_command(&env.state, &env.a, push, &folder).await.is_err(), "checking first");
+    assert_eq!(settled_sha(&env, &space, &fixed).await.status, CLEAR);
+    let mut status = String::new();
+    for _ in 0..50 {
+        status = question_status(&env, &asked.0).await;
+        if status != "open" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(status, "cancelled");
+    assert_eq!(waiting_status(&env, &asked.1).await, "closed");
+    assert_eq!(kwnt::server::waiting::run_due(&env.state, chrono::Utc::now()).await, 0, "no reminder goes");
+}

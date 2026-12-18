@@ -203,6 +203,27 @@ impl Database {
         .await?)
     }
 
+    /// The plain items of `kwant_id` (a reply that asked or said `Blocked: …`; no question card,
+    /// not a stop) still waiting and opened at or before `at`, oldest first
+    /// (prepush-wait-closes-with-card).
+    pub async fn open_plain_waiting_of(&self, kwant_id: &str, at: DateTime<Utc>) -> Result<Vec<WaitingItem>, DbError> {
+        let rows = sqlx::query_as::<_, WaitingItem>(
+            "SELECT * FROM waiting_on_person WHERE kwant_id = ? AND question_id IS NULL AND kind IS NULL AND status != 'closed' ORDER BY created_at",
+        )
+        .bind(kwant_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().filter(|w| w.created_at <= at).collect())
+    }
+
+    /// Closes one item; `None` when it was already closed (or isn't there).
+    pub async fn close_waiting_item(&self, id: &str) -> Result<Option<WaitingItem>, DbError> {
+        Ok(sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed' WHERE id = ? AND status != 'closed' RETURNING *")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     /// Records that a bot's work stopped in one chat: its earlier stopped item and its "waiting
     /// on a reply" item there close (this says more), and one new item opens. Never reminded.
     /// Returns the new item and the ones it replaced.
