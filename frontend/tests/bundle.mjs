@@ -61,6 +61,18 @@ const richStubs = {
   },
 };
 
+// React 19's react-dom/server.browser also loads the streaming renderer, which opens a MessageChannel at load time
+// and keeps the test process alive after its last test. Tests only use renderToStaticMarkup, so point the import at
+// React's own legacy browser renderer (the module renderToStaticMarkup comes from), which opens nothing.
+export const serverBrowserLegacy = {
+  name: 'kwnt-server-browser-legacy',
+  setup(b) {
+    b.onResolve({ filter: /^react-dom\/server\.browser$/ }, () => ({
+      path: `${root}node_modules/react-dom/cjs/react-dom-server-legacy.browser.production.js`,
+    }));
+  },
+};
+
 /** `opts.whatsNew`: { entries, changelog } to bundle instead of src/whatsnew and CHANGELOG.md.
  * `opts.liveStickers`: release versions whose "New" stickers should still show (see liveStickerContent). */
 export async function loadBundled(contents, opts = {}) {
@@ -74,7 +86,7 @@ export async function loadBundled(contents, opts = {}) {
     jsx: 'automatic',
     logLevel: 'silent',
     define: { 'process.env.NODE_ENV': '"production"' },
-    plugins: [virtual(opts.whatsNew), richStubs],
+    plugins: [virtual(opts.whatsNew), richStubs, serverBrowserLegacy],
   });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 }

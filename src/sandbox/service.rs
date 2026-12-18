@@ -49,6 +49,29 @@ pub const BROWSER_UNREACHABLE_VIEW: &str = "This browser stopped answering. kwan
 /// Docker or ask the person to restart the host).
 pub const BROWSER_DOWN_RETRY: &str = "kwant's own browser is down right now, not yours to fix. \
 kwant is bringing it back on its own: retry this step in a minute, or end your turn.";
+/// What a bot (and `require_browser` in `tools/sandbox.rs`) is told when VM mode can't reach a
+/// browser because Docker itself isn't installed or running: unlike [`BROWSER_DOWN_RETRY`], this
+/// won't fix itself on retry, so the message points at a person instead (computer-mode-honest,
+/// #1799): installing Docker is a person's call, not a bot's, so the bot is told who to ask and
+/// where, never told to install it itself.
+pub const VM_NEEDS_DOCKER: &str = "VM needs Docker on this computer, and it isn't installed or running. \
+Retrying won't fix this: ask the person to open Settings › Computer and either install Docker or switch to Local.";
+/// [`VM_NEEDS_DOCKER`] in the person's own words, for their browser panel and restart/status
+/// routes (`person_reason`, computer-mode-honest F2): the same line the Settings card already
+/// shows (`VM_NEEDS_DOCKER_LINE`, frontend/src/computerMode.ts), never the bot-facing sentence
+/// above, which tells a bot who to ask rather than telling the person what to do.
+pub const VM_NEEDS_DOCKER_LINE: &str = "VM needs Docker on this computer. Install it, or use Local.";
+
+/// Whether a `docker:`-prefixed [`BrowserService::docker`] error means Docker itself is missing or
+/// stopped, as opposed to any other Docker command failing (a failed build, a taken name or port,
+/// a port lookup on an exited container): `docker()` prefixes *every* Docker failure with
+/// `docker:` (computer-mode-honest, #1799), so only these shapes may return [`VM_NEEDS_DOCKER`].
+fn docker_really_missing(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("docker:")
+        && ["no such file", "not found", "cannot connect to the docker daemon", "is the docker daemon running"]
+            .iter().any(|shape| lower.contains(shape))
+}
 
 /// How a page was put to rest by the idle sweep (see `browser_pages::rest_idle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,6 +445,21 @@ impl BrowserService {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// browser-full: the container's real process and thread count right now — the same counter
+    /// `--pids-limit` caps — read with `docker stats` (its `PIDs` column), so
+    /// [`crate::server::browser_pages::make_browser_room`] can refuse on what the browser
+    /// actually holds instead of only ever on its page-count estimate. `None` for an external
+    /// `KWNT_BROWSER_CDP_URL` browser (there's no container of kwant's own to name), in local
+    /// mode, or when docker doesn't answer in time: callers fall back to the estimate, the same
+    /// as they would on a real failure.
+    pub async fn real_pids(&self) -> Option<u64> {
+        if self.mode() != ComputerMode::Vm || self.endpoint.is_some() {
+            return None;
+        }
+        let name = managed_container_name(&self.root);
+        Self::docker(&["stats", "--no-stream", "--format", "{{.PIDs}}", &name], 5).await.ok()?.trim().parse().ok()
+    }
+
     async fn managed_endpoint(&self) -> Result<String, BrowserError> {
         let name = managed_container_name(&self.root);
         let found = Self::docker(&["inspect", "--format",
@@ -582,6 +620,10 @@ impl BrowserService {
         if self.mode() != ComputerMode::Local {
             if self.last_outage() == Some(Outage::Busy) {
                 return BROWSER_BUSY.into();
+            }
+            let last = self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if last.is_some_and(|reason| docker_really_missing(&reason)) {
+                return VM_NEEDS_DOCKER.into();
             }
             return BROWSER_DOWN_RETRY.into();
         }
@@ -759,24 +801,33 @@ impl BrowserService {
 
     /// [`Self::open_pages`] whose page is still there in the browser (31b): after the container
     /// restarts, pages kept from before stay listed until reused or closed, and must not count
-    /// toward the browser's process budget. Every open page when the browser can't be asked.
-    pub async fn live_pages(&self) -> Vec<(String, std::time::Instant)> {
-        let alive: Option<std::collections::HashSet<String>> = {
+    /// toward the browser's process budget. Also says, for each, whether the browser itself
+    /// reports it at about:blank right now (browser-full): a team page blanked by an earlier run
+    /// still shows blank to a fresh CDP read, which survives a restart that empties [`Self::rested`]
+    /// (that map remembers only what *this* run blanked). Every open page, none reported blank,
+    /// when the browser can't be asked.
+    pub async fn live_pages(&self) -> Vec<(String, std::time::Instant, bool)> {
+        let info: Option<HashMap<String, bool>> = {
             let lock = self.state.lock().await;
             let Some(state) = lock.as_ref() else { return Vec::new() };
             match state.browser.send_cdp_command("Target.getTargets", json!({})).await {
                 Ok(targets) => {
-                    let live: std::collections::HashSet<&str> = targets["targetInfos"].as_array().into_iter().flatten()
-                        .filter_map(|t| t["targetId"].as_str()).collect();
-                    Some(state.sessions.iter().filter(|(_, s)| live.contains(s.target.as_str())).map(|(k, _)| k.clone()).collect())
+                    let live: HashMap<&str, bool> = targets["targetInfos"].as_array().into_iter().flatten()
+                        .filter_map(|t| Some((t["targetId"].as_str()?, t["url"].as_str() == Some("about:blank"))))
+                        .collect();
+                    Some(
+                        state.sessions.iter()
+                            .filter_map(|(k, s)| live.get(s.target.as_str()).map(|&blank| (k.clone(), blank)))
+                            .collect(),
+                    )
                 }
                 Err(_) => None,
             }
         };
         let pages = self.open_pages().await;
-        match alive {
-            Some(alive) => pages.into_iter().filter(|(k, _)| alive.contains(k)).collect(),
-            None => pages,
+        match info {
+            Some(info) => pages.into_iter().filter_map(|(k, at)| info.get(&k).map(|&blank| (k, at, blank))).collect(),
+            None => pages.into_iter().map(|(k, at)| (k, at, false)).collect(),
         }
     }
 
@@ -936,6 +987,13 @@ impl BrowserService {
         self.page_use.lock().unwrap_or_else(|e| e.into_inner()).get(key).copied()
     }
 
+    /// Tests only: backdates a page's last use so idle-based behaviour (how long it's rested, or
+    /// the browser's process budget) can be tested without waiting for real time to pass.
+    pub fn set_page_used_at(&self, key: &str, ago: Duration) {
+        let at = std::time::Instant::now().checked_sub(ago).unwrap_or_else(std::time::Instant::now);
+        self.page_use.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), at);
+    }
+
     /// The team's job pages that are open (or kept from an earlier run), each with when it was
     /// last used, oldest first. A kept page this run hasn't used yet counts as used now.
     pub async fn job_pages(&self, team: &str) -> Vec<(String, std::time::Instant)> {
@@ -984,6 +1042,32 @@ impl BrowserService {
             state.controllers.remove(key);
             if let Some(session) = state.sessions.remove(key) {
                 let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
+                self.save_sessions(&state.sessions).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// browser-full: closes a team's page and disposes its browser context, for a team whose
+    /// chats have been idle for hours and have no job page open (so nothing else uses the
+    /// context). Its sign-ins are already on disk by the time this is called (the caller persists
+    /// cookies first, as [`Self::close_page`]'s caller does); the team's next browser call opens
+    /// a fresh context and page, restoring them (`open_session`'s `fresh_context` path). A job key
+    /// is a no-op, like [`Self::close_page`] is for a team key.
+    pub async fn close_team_page(&self, key: &str) -> Result<(), BrowserError> {
+        if is_job_page(key) { return Ok(()); }
+        self.page_use.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.rested.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.pages_seen.forget(key);
+        let mut lock = self.state.lock().await;
+        if let Some(state) = lock.as_mut() {
+            state.controllers.remove(key);
+            if let Some(session) = state.sessions.remove(key) {
+                Self::close_popups(&state.browser, &session.target).await;
+                let _ = state.browser.send_cdp_command("Target.closeTarget", json!({"targetId": session.target})).await;
+                if !session.context.is_empty() {
+                    let _ = state.browser.send_cdp_command("Target.disposeBrowserContext", json!({"browserContextId": session.context})).await;
+                }
                 self.save_sessions(&state.sessions).await?;
             }
         }
@@ -1269,7 +1353,7 @@ mod image_tests {
 
 #[cfg(test)]
 mod outage_reason_tests {
-    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY, BROWSER_DOWN_RETRY};
+    use super::{BrowserService, ComputerMode, Outage, BROWSER_BUSY, BROWSER_DOWN_RETRY, VM_NEEDS_DOCKER};
 
     #[test]
     fn a_busy_browser_says_retry_and_an_unreachable_one_is_kwants_own_problem() {
@@ -1282,6 +1366,47 @@ mod outage_reason_tests {
         assert_eq!(service.unavailable_reason(), BROWSER_BUSY);
         *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
         assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY);
+    }
+
+    /// #1799: Docker missing or not running doesn't self-heal like a busy or momentarily
+    /// unreachable browser does, so it gets its own message pointing at a person instead of
+    /// telling a bot to retry (computer-mode-honest). Only a `last_error` that actually names
+    /// Docker triggers it: an unreachable outage from some other cause (a bad `KWNT_BROWSER_CDP_URL`,
+    /// say) keeps the generic message, as the test above checks.
+    #[test]
+    fn docker_missing_in_vm_mode_points_at_a_person_not_a_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = BrowserService::new(tmp.path().into(), Some("http://127.0.0.1:9".into()));
+        *service.mode.write().unwrap() = ComputerMode::Vm;
+        *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
+        *service.last_error.lock().unwrap() = Some("docker: No such file or directory (os error 2)".into());
+        assert_eq!(service.unavailable_reason(), VM_NEEDS_DOCKER);
+        *service.last_error.lock().unwrap() =
+            Some("Protocol error: docker: Cannot connect to the Docker daemon".into());
+        assert_eq!(service.unavailable_reason(), VM_NEEDS_DOCKER);
+        // A different unreachable cause (no Docker involved) still gets the generic message.
+        *service.last_error.lock().unwrap() = Some("connection refused".into());
+        assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY);
+    }
+
+    /// #2304 F1: `docker()` prefixes every Docker failure with `docker:`, not only a missing or
+    /// stopped one. A failed build, a taken container name or port, or a port lookup on an exited
+    /// container are kwant's own outages (self-heals on retry), not a reason to send a person to
+    /// install something they already have.
+    #[test]
+    fn a_docker_command_that_merely_failed_is_still_kwants_own_outage_not_a_missing_docker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = BrowserService::new(tmp.path().into(), Some("http://127.0.0.1:9".into()));
+        *service.mode.write().unwrap() = ComputerMode::Vm;
+        *service.last_outage.lock().unwrap() = Some(Outage::Unreachable);
+        for reason in [
+            "docker: container exited",
+            "docker: registry.example.com: 429 Too Many Requests",
+            "docker: no space left on device",
+        ] {
+            *service.last_error.lock().unwrap() = Some(reason.into());
+            assert_eq!(service.unavailable_reason(), BROWSER_DOWN_RETRY, "{reason:?} should not claim Docker is missing");
+        }
     }
 
     /// Nobody, bot or person, is ever told to fix kwant's own host (review-runs-elsewhere,

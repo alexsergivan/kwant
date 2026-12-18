@@ -291,6 +291,10 @@ export interface PipHomeProps extends Omit<PeekProps, 'phone'> {
 
 // ---------- the perch (phone) ----------
 
+/** The line under Pip's welcome on a phone (#1802): says where Pip really is. The perch sits at the bottom right,
+ * just above the tab bar, on the lists; inside a chat the perch steps aside and the header's "?" opens Pip. */
+export const PIP_PHONE_LINE = 'Outside a chat I sit at the bottom right, above the tabs. In a chat, tap the ? at the top right.';
+
 export function PipPerch(props: PipHomeProps) {
   const { guide, progress, applying, planDone } = props;
   const { hidden } = usePipPrefs();

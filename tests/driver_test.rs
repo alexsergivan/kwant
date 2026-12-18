@@ -67,6 +67,7 @@ async fn test_mock_driver_streaming() {
     let dummy_kwant = Kwant {
         prompt_mode: Default::default(),
         memory_mode: Default::default(),
+        browser_mode: Default::default(),
         space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
         id: "k-1".into(),
         name: "CyberMage".into(),
@@ -139,6 +140,7 @@ fn test_turn_input_format_system_prompt_with_and_without_team_context() {
     let kwant = Kwant {
         prompt_mode: Default::default(),
         memory_mode: Default::default(),
+        browser_mode: Default::default(),
         space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
         id: "k-1".into(),
         name: "Architect".into(),

@@ -359,6 +359,59 @@ async fn a_tool_call_waits_for_the_host_even_with_approvals_off() {
     assert!(text.contains("TOOLDENIED") && !text.contains("TOOL["), "the tool never ran: {text}");
 }
 
+/// late-approval-reaches-outsider: the host allows a guest turn's call after its card stopped
+/// waiting. The resumed turn answers as the guest's, and its reply reaches the guest's page (not
+/// only the bot's thread), as a normal guest turn's does.
+#[tokio::test]
+async fn a_late_allow_on_a_guest_turn_reaches_the_guest() {
+    let d = setup().await;
+    d.env.state.approval_wait_ms.store(300, std::sync::atomic::Ordering::Relaxed);
+    let (code, _) = desk(&d, json!({})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let marker = call_tool_marker("memory_search", json!({ "query": "late door code" }));
+    let r = say(&d, &code, &key, &format!("What's the door code? {marker} ASKFIRST REPLYTAG:late13")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Nobody answers in time: the turn ends and its reply reaches the guest; the card waits
+    wait_msg(&d, &code, &key, "bot", "answer late13").await;
+    common::wait_for("the waiting card", || {
+        let db = d.env.state.db.clone();
+        let a = d.env.a.clone();
+        async move { !db.list_approvals(&SpaceId::default_space(), Some("waiting"), Some(&a)).await.unwrap().is_empty() }
+    })
+    .await;
+    let card = d.env.state.db.list_approvals(&SpaceId::default_space(), Some("waiting"), Some(&d.env.a)).await.unwrap().remove(0);
+    let bots = |s: &Value| msgs(s).into_iter().filter(|m| m["from"] == "bot").collect::<Vec<_>>();
+    assert_eq!(bots(&state_of(&d, &code, &key).await).len(), 1);
+
+    let (s, v) = call(&d.env.app, "POST", &format!("/api/approvals/{}/resolve", card.id), Some(json!({ "decision": "allow_once" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["resumed"], "new_turn", "{v}");
+    wait_for_invocation("[The person allowed a tool call you asked for earlier]").await;
+    // The resumed turn reads the guest's note, as their first turn did: its reply goes to Ann
+    for prompt in invocations_with("[The person allowed a tool call you asked for earlier]") {
+        assert_eq!(prompt.matches(CUSTOMER_NOTE).count(), 1, "{prompt}");
+        assert!(prompt.contains("The message above is from Ann") && prompt.contains("Only your final reply goes back to Ann"), "{prompt}");
+        assert!(prompt.contains("The host's facts (the house guide):") && prompt.contains("Wi-Fi: sea-view-77"), "{prompt}");
+        assert!(prompt.contains("Confirm a booking, a refund, a late check-out or an early check-in yourself"), "{prompt}");
+    }
+    let mut seen = Vec::new();
+    for _ in 0..600 {
+        seen = bots(&state_of(&d, &code, &key).await);
+        if seen.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(StdDuration::from_millis(100)).await;
+    }
+    assert_eq!(seen.len(), 2, "the resumed turn's reply reaches the guest: {seen:?}");
+    let text = seen[1]["text"].as_str().unwrap_or("");
+    assert!(text.contains("answer "), "the bot's own reply: {text}");
+    assert!(!text.contains(&card.id) && !text.contains("/api/"), "nothing into kwant: {text}");
+}
+
+async fn wait_for_invocation(needle: &str) {
+    common::wait_for("the resumed turn", || async { !invocations_with(needle).is_empty() }).await;
+}
+
 // ---- Limits: no model call past them ----
 
 #[tokio::test]

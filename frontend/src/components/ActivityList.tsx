@@ -7,7 +7,7 @@ import {
   ShownStatus,
   LiveActivity,
   SavedActivity,
-  activitySummary,
+  activitySummaryParts,
   shownStepCount,
   foldAnswers,
   formatDuration,
@@ -26,6 +26,7 @@ import { RecordedToolCall, formatArgs } from '../mcp';
 import { matchStepCalls } from '../stepCalls';
 import { useMoreDetail } from '../moreDetail';
 import { ToolCallsList } from './ToolCallsList';
+import { SaidAs, ToolTime } from './SaidAs';
 import { useLiveStepsToggle, type LiveStepsKeep } from '../liveStepsKeep';
 
 /** "Running `cargo test`" with the quoted part in mono. */
@@ -91,11 +92,12 @@ function useNow(on: boolean): number {
   return now;
 }
 
-const stepTime = (s: ActivityStep, now: number): string | null => {
-  if (typeof s.duration_ms === 'number') return s.kind === 'note' ? null : formatDuration(s.duration_ms);
+/** A step's time in ms, drawn with formatDuration's words (ToolTime) and said in full; null when it has none. */
+const stepTime = (s: ActivityStep, now: number): number | null => {
+  if (typeof s.duration_ms === 'number') return s.kind === 'note' || formatDuration(s.duration_ms) === null ? null : s.duration_ms;
   if (!isOpenStep(s)) return null;
   const started = Date.parse(s.started_at);
-  return Number.isFinite(started) && now - started >= 1000 ? formatDuration(now - started) : null;
+  return Number.isFinite(started) && now - started >= 1000 ? now - started : null;
 };
 
 /** Live thinking text: follows the end while the person hasn't scrolled up. */
@@ -275,7 +277,7 @@ const StepRow: React.FC<{
           {mark.text}
         </span>
       )}
-      {time && <span className="flex-shrink-0 font-mono text-meta text-zinc-400 tabular-nums">{time}</span>}
+      {time !== null && <span className="flex-shrink-0 font-mono text-meta text-zinc-400 tabular-nums"><ToolTime ms={time} /></span>}
     </>
   );
 
@@ -565,7 +567,7 @@ export const LiveActivityList: React.FC<{
   );
 };
 
-/** On a saved reply: "Worked 0:41 · 12 steps", opening to the list. `children` go under the steps. */
+/** On a saved reply: "Worked 41 s · 12 steps" ("Worked 1 m 25 s" past a minute), opening to the list. `children` go under the steps. */
 export const SavedActivityList: React.FC<{
   activity: SavedActivity;
   idBase: string;
@@ -621,8 +623,8 @@ export const SavedActivityList: React.FC<{
         <ListTree size={13} className={`flex-shrink-0 max-sm:mt-[1.5px] ${unanswered ? 'text-warn' : failed ? 'text-bad' : 'text-sky-400/80'}`} aria-hidden="true" />
         {/* 28z: on a phone two lines at most, left-aligned, and a line only breaks between " · " parts ("you said no to 1" stays whole). */}
         <span className="min-w-0 text-left break-words max-sm:line-clamp-2 sm:truncate" data-steps-summary="">
-          {activitySummary(activity).split(' · ').map((part, i) => (
-            <React.Fragment key={i}>{i > 0 && ' · '}<span className="whitespace-nowrap">{part}</span></React.Fragment>
+          {activitySummaryParts(activity).map((part, i) => (
+            <React.Fragment key={i}>{i > 0 && ' · '}<span className="whitespace-nowrap">{part.said ? <SaidAs shown={part.text} said={part.said} /> : part.text}</span></React.Fragment>
           ))}
         </span>
         <ChevronRight size={13} className={`flex-shrink-0 max-sm:mt-[1.5px] text-zinc-400 transition-transform motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} aria-hidden="true" />

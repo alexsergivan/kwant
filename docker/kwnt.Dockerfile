@@ -77,8 +77,11 @@ FROM debian:bookworm-slim AS runtime
 ARG KWNT_CLIS=""
 # kwnt needs CA certificates, and git (2.31+) with ssh for Dev mode, which reads every watched repo
 # with git; the CLIs' own tools want a few more basics. tini is PID 1 (see ENTRYPOINT).
+# python3 (Debian's, no pip) is there for every bot, CLI or not: Claude Code, Codex and kwnt's own
+# shell tool reach for it for JSON edits and quick scripts, and without it 17 bot steps failed with
+# "python3: command not found" from Dec 10 to Dec 16 2026 (a daily routine every morning).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git openssh-client tini \
+ && apt-get install -y --no-install-recommends ca-certificates git openssh-client tini python3 \
       $(if [ -n "$KWNT_CLIS" ]; then echo curl procps ripgrep less; fi) \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --create-home --home-dir /home/kwnt --shell /bin/bash kwnt \

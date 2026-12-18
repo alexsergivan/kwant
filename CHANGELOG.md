@@ -8,6 +8,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.20] - 2026-12-17
+
+kwant 0.12.20: smaller changes and fixes.
+
+### Fixed
+- kwant's pre-push check now refuses a bot's `git -C` with `..` and an absolute `cd` with `..`: through a symlink, either could run git in another repo while it looked like a push from the bot's own folder (#2310)
+- The browser no longer tells a bot it's full while it still has room: kwant now checks how much the browser really runs before refusing a page, and closes a team's long-idle page to make room when it's truly full, so routines that use the browser stop failing on it (#2294)
+- Bots now also wait out Claude's other usage limits, such as a model's own limit, a spend limit, a shared team budget or running out of usage credits, and carry on at the reset time Claude gives, or after an hour when it gives none, instead of posting the message as their answer (#2318)
+- The status bar under a bot's chat now says what its sidebar row and chat header say: "Waiting for you" when the bot waits on you and "Working" when it works in another chat, instead of "Standing by" (#2327)
+- A push from a shallow clone, a folder without the base branch or an orphan branch is now checked instead of failing with a no-shared-history error: kwant fetches the base itself, and a push it still can't check waits for you, says plainly why and never promises a re-run (#2329)
+- When the browser really is full, kwant keeps closing pages and retrying a step on its own for a few minutes before giving up, and never tells a job to close a page or say "continue" itself (#2294)
+
+## [Mac 0.12.19] - 2026-12-17
+
+kwant 0.12.19: smaller changes and fixes.
+
+### Added
+- A team's Framework now carries on by itself after each step: it loops review and fix until the review is clean, gives a step that sits idle a nudge, and shows a change that stays stuck as Stuck in Needs attention; on a Framework set to never stop, bots decide and go on instead of waiting for you (#2287)
+
+### Changed
+- Always allow on a card in a team chat now covers every bot in that team, also bots added later, so you answer it once per team instead of once per bot (#2290)
+- Tool lists in a reply now show how long the tools took and how many failed or were denied, and each tool's input and result has a copy button (#2295)
+- kwant's app now runs on React 19.3, the latest React (#2313)
+- Documented the offline MCP echo server's JSON-RPC flow, test entry points and distinction from the OAuth mock server (#1754)
+
+### Fixed
+- Clicking a bot in the sidebar always opens its chat, even when it is waiting for you: what it waits on is one click away above the message box, and a bot with a result to review says "To review" instead of "Waiting for you" (#2288)
+- A bot's chat header now says the same as its row in the sidebar, so a bot waiting for you no longer says "Standing by" at the top of its chat, and a bot whose work just finished shows "Finished" with Open in its chat (#2299)
+- Bots can push with a full path to their own folder or after a short wait: kwant waits for its pre-push check instead of telling them to try again, and Push anyway on a bot's git push now pushes that commit right away (#2292)
+- When Claude says you've hit your 5-hour limit (or another usage window), bots now wait and carry on at the reset time instead of posting that message as their answer or failing a hand-off (#2312)
+- The Docker image now includes python3, so bots' quick scripts no longer fail with "python3: command not found" (#2316)
+
+## [Mac 0.12.18] - 2026-12-16
+
+kwant 0.12.18: smaller changes and fixes.
+
+### Added
+- Plugins & MCPs has its own page, one click from the bottom of the sidebar (on a phone, in More). Connect apps, MCP servers and Telegram there, see which bots use each one and fix what needs you. Settings › Apps & accounts keeps your AI accounts and dictation. (#2215)
+
+### Changed
+- On a computer, Pip is its own face in the rail, where the "?" was, and a small dot shows when it is working, needs you or is done; it opens Pip's panel. The Pip card at the bottom of the sidebar is gone. Phones are unchanged (#2282)
+
+### Fixed
+- In Needs you, the same watchdog alert for the same bot shows as one card that says how many times it happened, and Dismiss clears them all at once (#2283)
+
 ## [Mac 0.12.17] - 2026-12-16
 
 kwant 0.12.17: smaller changes and fixes.

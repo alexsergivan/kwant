@@ -14,7 +14,7 @@ const m = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ModernApprovalCard } from './src/components/ModernApprovalCard';
   import { AlwaysAllowedList } from './src/components/ApprovalsSetting';
-  export { grantOf, shortGrantLabel } from './src/components/ModernApprovalCard';
+  export { grantOf, grantWho, shortGrantLabel } from './src/components/ModernApprovalCard';
   export { untilClock } from './src/clock';
   export * from './src/alwaysAllowed';
   export { approvalFromAway, upsertApproval, markApprovalWaiting, lateAnswerText } from './src/approvals';
@@ -111,6 +111,65 @@ test('a grant brings "Always allow for <bot>" to a command on your computer too 
   assert.match(text(m.card(shell)), /Always allow for Mia/);
   const old = { ...shell, details: { ...shell.details, always_allow: undefined } };
   assert.doesNotMatch(text(m.card(old)), /Always allow/, 'no grant: never remembered, as today');
+});
+
+test('team-always-allow: a card in a team’s chat offers "Always allow for the team", names the team on its line, title and aria-label', () => {
+  const html = m.card(bashCard({ always_allow: host, grant_team: { id: 't1', name: 'Song Studio' } }));
+  const t = text(html);
+  assert.match(t, /Always allow for the team/);
+  assert.doesNotMatch(t, /Always allow for Mia/);
+  assert.match(t, /Always allow: every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev\./);
+  assert.match(html, /title="Every bot in Song Studio won’t ask again before going online to api\.brightsky\.dev, in any chat or routine\."/);
+  // WCAG 2.5.3 Label in Name: the accessible name starts with the visible label, then names the team
+  assert.match(html, /aria-label="Always allow for the team \(every bot in Song Studio\)"/);
+  // Mira (Dec 16): the visible label is short enough for 320 px whatever the team is called; it still truncates
+  assert.match(html, /<span class="[^"]*\btruncate\b[^"]*\bmin-w-0\b[^"]*">Always allow for the team<\/span>/);
+  // The line under the card gets a third line on phones so what is allowed is never cut off; two on desktop
+  assert.match(html, /<p[^>]*class="[^"]*\bline-clamp-3 sm:line-clamp-2\b[^"]*"[^>]*data-approval-always-line=""/);
+  // A direct chat keeps the bot's name on the button
+  assert.match(m.card(bashCard({ always_allow: host })), /">Always allow for Mia<\/span>/);
+  // No grant: a team never widens a per-chat Always this session
+  assert.match(text(m.card(bashCard({ grant_team: { id: 't1', name: 'Song Studio' } }))), /Always this session/);
+  assert.equal(m.grantWho('Mia', null), 'Mia');
+  assert.equal(m.grantWho(null, null, true), 'This bot');
+  assert.equal(m.grantWho('Mia', 'Song Studio', true), 'Every bot in Song Studio');
+});
+
+test('team-always-allow: the toast after Always allow names the team when the server saved it for every bot in it', () => {
+  const saved = { kind: 'host', target: 'api.brightsky.dev', label: 'api.brightsky.dev in every chat', team: { id: 't1', name: 'Song Studio' } };
+  assert.equal(
+    m.lateAnswerText({ ok: true, grant_saved: saved }, 'Mia'),
+    'Every bot in Song Studio won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in the settings of any bot in the team.',
+  );
+  assert.equal(
+    m.lateAnswerText({ ok: true, resumed: 'new_turn', grant_saved: saved }, 'Mia'),
+    'Allowed. Mia is picking the work back up, and every bot in Song Studio won’t ask again before going online to api.brightsky.dev.',
+  );
+  assert.equal(m.lateAnswerText({ ok: true, grant_saved: { ...saved, team: null } }, 'Mia'), 'Mia won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in Mia’s settings.');
+});
+
+test('team-always-allow: the list keeps team rows, says they are for every bot in the team, and Take back sends their id', async () => {
+  const teamRow = {
+    id: 'team:t1:prod_floor:spc_default:push_main', scope: 'team', team_id: 't1', team_name: 'Song Studio', kind: 'prod_floor',
+    target: 'spc_default:push_main', value: 'spc_default:push_main', label: 'pushing to main in Default', tool_name: 'mcp__github__merge_pull_request',
+    conversation: null, conversation_kind: 'team', conversation_label: 'every bot in Song Studio', created_at: '2026-12-05T11:00:00Z',
+  };
+  const [row] = m.parseAlwaysAllowed([teamRow]);
+  assert.equal(row.scope, 'team');
+  assert.equal(row.id, teamRow.id);
+  assert.equal(row.team_name, 'Song Studio');
+  assert.equal(m.grantWhere(row), 'for every bot in Song Studio');
+  assert.deepEqual(m.parseAlwaysAllowed([{ ...teamRow, id: '' }, { ...teamRow, team_name: undefined }, { ...teamRow, kind: 'nope' }]), [], 'a row that can’t be named or taken back is skipped');
+  assert.match(text(m.list([row])), /for every bot in Song Studio/);
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ revoked: 1, always_allowed: [] }), { status: 200 }); };
+  try {
+    assert.deepEqual(await m.alwaysAllowedApi.revoke('k1', row), []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(sent, [{ id: teamRow.id }]);
 });
 
 test('no grant keeps today’s buttons; a payment or an always-ask card never gets one', () => {
@@ -303,4 +362,38 @@ test('0.12.14: a prod_floor grant is listed by the server’s words and taken ba
   assert.deepEqual(sent, [{ kind: 'prod_floor', value: 'spc_1:destructive' }]);
   const g = m.grantOf({ id: 'a', tool_name: 'execute_shell', details: { grant: { kind: 'prod_floor', target: 'spc_1:destructive', label: 'deleting data' } } });
   assert.deepEqual(g, { kind: 'prod_floor', value: 'spc_1:destructive', label: 'deleting data' });
+});
+
+test('team-always-allow (Ada): Take back all says beforehand that it also ends the team grants that cover this bot', () => {
+  const team = (team_name, value) => ({
+    id: `team:t:prod_floor:${value}`, scope: 'team', team_id: 't', team_name, kind: 'prod_floor', target: value, value,
+    label: 'pushing to main in Default', tool_name: 'mcp__github__merge_pull_request', conversation: null,
+    conversation_kind: 'team', conversation_label: `every bot in ${team_name}`, created_at: '2026-12-05T11:00:00Z',
+  });
+  const bot = { scope: 'bot', kind: 'host', value: 'api.brightsky.dev', target: 'api.brightsky.dev', label: 'api.brightsky.dev in every chat', tool_name: 'Bash', conversation: null, conversation_kind: 'unknown', conversation_label: '', created_at: '2026-12-05T11:00:00Z' };
+  assert.equal(m.takeBackAllTeamNote([bot]), null);
+  assert.equal(m.takeBackAllTeamNote([bot, team('Song Studio', 'a')]), 'Also ends 1 grant that covers every bot in Song Studio.');
+  assert.equal(m.takeBackAllTeamNote([team('Song Studio', 'a'), team('Song Studio', 'b')]), 'Also ends 2 grants that cover every bot in Song Studio.');
+  assert.equal(
+    m.takeBackAllTeamNote([team('Song Studio', 'a'), team('Mix', 'b'), team('Mix', 'c')]),
+    'Also ends 1 grant that covers every bot in Song Studio and 2 that cover every bot in Mix.',
+  );
+  const rows = m.parseAlwaysAllowed([bot, team('Song Studio', 'a')]);
+  const html = m.list(rows);
+  assert.match(text(html), /Take back all also ends 1 grant that covers every bot in Song Studio\./);
+  // renderToStaticMarkup writes a bare data-* prop as ="true" (Rigel, Dec 16)
+  const btn = html.match(/<button[^>]*data-take-back-all="true"[^>]*>/)?.[0] ?? '';
+  assert.ok(btn, 'the button is there');
+  const line = html.match(/<p id="([^"]+)"[^>]*data-take-back-all-team="true"/);
+  assert.ok(line, 'the line is there');
+  assert.match(btn, new RegExp(`aria-describedby="${line[1]}"`), 'a screen reader hears it on the button');
+  // Bot grants only: no line, nothing described
+  const plain = m.list(m.parseAlwaysAllowed([bot, { ...bot, value: 'x.dev', target: 'x.dev', label: 'x.dev in every chat' }]));
+  assert.doesNotMatch(plain, /data-take-back-all-team/);
+  const plainBtn = plain.match(/<button[^>]*data-take-back-all="true"[^>]*>/)?.[0] ?? '';
+  assert.ok(plainBtn, 'Take back all is still there with two bot grants');
+  assert.doesNotMatch(plainBtn, /aria-describedby/);
+  // Two teams read as a list in the done message too (Mira)
+  assert.equal(m.andList(['Song Studio', 'Mix']), 'Song Studio and Mix');
+  assert.equal(m.andList(['A', 'B', 'C']), 'A, B and C');
 });

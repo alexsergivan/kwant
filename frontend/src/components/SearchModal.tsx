@@ -1,5 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FolderOpen, Hash, Loader2, MessageSquare, NotebookPen, Pin, Search, X } from 'lucide-react';
+import {
+  Blocks,
+  CalendarClock,
+  Code2,
+  FileText,
+  FolderOpen,
+  Hash,
+  History,
+  Inbox,
+  KanbanSquare,
+  Lightbulb,
+  LayoutGrid,
+  Loader2,
+  MessageSquare,
+  NotebookPen,
+  Pin,
+  Search,
+  Settings,
+  Split,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   ExtraFile,
   ExtraNote,
@@ -9,6 +30,7 @@ import {
   continuityApi,
   formatWhen,
   groupHits,
+  placeLabel,
   plainSnippet,
   snippetParts,
 } from '../continuity';
@@ -21,7 +43,8 @@ import { DocViewerOpen, DocViewerSheet } from './DocViewerSheet';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { ModernAvatar } from './ModernAvatar';
 import { SpaceGlyph } from './Spaces';
-import type { Channel, Kwant } from './Sidebar';
+import type { Channel, Kwant, Team } from './Sidebar';
+import { matchPlaces, recentRows, type PlaceRow, type PlaceTarget, type RecentChat, type SearchPage } from '../searchPlaces';
 
 /** Renders a server snippet as text without its markdown; only the `<mark>` hits become elements. */
 export const Snippet: React.FC<{ text: string }> = ({ text }) => (
@@ -44,6 +67,7 @@ const EXTRA_ROWS = 5;
 const NO_EXTRA: ExtraResults = { notes: [], files: [] };
 
 type Row =
+  | { kind: 'place'; key: string; place: PlaceRow }
   | { kind: 'note'; key: string; note: ExtraNote }
   | { kind: 'file'; key: string; file: ExtraFile }
   | { kind: 'hit'; key: string; hit: SearchHit };
@@ -65,7 +89,37 @@ const fileKey = (f: ExtraFile) => `file-${f.id ?? f.url}`;
 const hitDomId = (key: string) =>
   key.startsWith('msg-') ? `search-hit-${key.slice(4)}` : `search-${key.replace(/[^\w-]/g, '_')}`;
 
-/** Search chats, Memory notes and files; picking a row opens it where it lives. */
+const NO_PLACES = { bots: [] as PlaceRow[], channels: [] as PlaceRow[], pages: [] as PlaceRow[] };
+const hasWord = (s: string) => /[\p{L}\p{N}]/u.test(s.trim());
+
+/** A page row's icon: the one its sidebar row or Settings uses. */
+function pageIcon(page: SearchPage, size = 14): React.ReactNode {
+  const p = { size, 'aria-hidden': true as const, className: 'text-zinc-400 shrink-0' };
+  switch (page.view.kind) {
+    case 'inbox':
+      return <Inbox {...p} />;
+    case 'board':
+      return <KanbanSquare {...p} />;
+    case 'dev':
+      return <Code2 {...p} />;
+    case 'jar':
+      return <Lightbulb {...p} />;
+    case 'pocket':
+      return <LayoutGrid {...p} />;
+    case 'parallel':
+      return <Split {...p} />;
+    case 'plugins':
+      return <Blocks {...p} />;
+    case 'routines':
+      return <CalendarClock {...p} />;
+    case 'settings':
+      return page.view.scope === 'space' && page.view.tab === 'routines' ? <CalendarClock {...p} /> : <Settings {...p} />;
+    default:
+      return <FileText {...p} />;
+  }
+}
+
+/** Search bots, teams, channels, pages, chats, Memory notes and files; picking a row opens it where it lives. */
 export const SearchModal: React.FC<{
   isOpen: boolean;
   onClose: () => void;
@@ -75,7 +129,14 @@ export const SearchModal: React.FC<{
   onJump: (hit: SearchHit) => void;
   /** Opens that bot's Memory tab at the note. Absent: notes aren't listed. */
   onOpenNote?: (kwantId: string, noteId: string) => void;
-}> = ({ isOpen, onClose, kwants, channels = [], onJump, onOpenNote }) => {
+  /** #1812: opens a bot's chat, a team, a channel or a page. Absent: no Bots & teams, Channels, Pages or recent list. */
+  onOpenPlace?: (target: PlaceTarget) => void;
+  teams?: Team[];
+  /** The pages this space shows (searchPages). */
+  pages?: SearchPage[];
+  /** Chats opened lately, newest first; listed while the box is empty. */
+  recent?: RecentChat[];
+}> = ({ isOpen, onClose, kwants, channels = [], onJump, onOpenNote, onOpenPlace, teams = [], pages = [], recent = [] }) => {
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   // 33p: the term these hits came from; groups order by it, not the live input, so they don't jump while typing.
@@ -111,6 +172,8 @@ export const SearchModal: React.FC<{
     const term = q.trim();
     const seq = ++seqRef.current;
     setRefused(null);
+    // A new term starts on its first row; results landing later never move the highlight.
+    setActiveKey(null);
     if (!/[\p{L}\p{N}]/u.test(term)) {
       setHits(null);
       setExtra(null);
@@ -128,7 +191,6 @@ export const SearchModal: React.FC<{
           setHits(r);
           setHitsTerm(term);
           setError(null);
-          setActiveKey(null);
           setLoading(false);
         },
         (e) => {
@@ -158,13 +220,25 @@ export const SearchModal: React.FC<{
   const groups = useMemo(() => groupHits(hits ?? [], kwantName, hitsTerm), [hits, hitsTerm, kwantName]);
   const notes = useMemo(() => (onOpenNote ? (extra?.notes ?? []).slice(0, EXTRA_ROWS) : []), [extra, onOpenNote]);
   const files = useMemo(() => (extra?.files ?? []).slice(0, EXTRA_ROWS), [extra]);
+  // Matched here from lists the app already has, on every keystroke: these rows are there before the server answers,
+  // so Enter opens the first hit at once.
+  const places = useMemo(
+    () => (onOpenPlace ? matchPlaces(q, { kwants, teams, channels, pages }) : NO_PLACES),
+    [onOpenPlace, q, kwants, teams, channels, pages],
+  );
+  const recentList = useMemo(
+    () => (onOpenPlace && !hasWord(q) ? recentRows(recent, { kwants, teams, channels }) : []),
+    [onOpenPlace, q, recent, kwants, teams, channels],
+  );
+  const placeCount = places.bots.length + places.channels.length + places.pages.length;
   const flat = useMemo<Row[]>(
     () => [
+      ...[...recentList, ...places.bots, ...places.channels, ...places.pages].map((place): Row => ({ kind: 'place', key: place.key, place })),
       ...notes.map((note): Row => ({ kind: 'note', key: `note-${note.kwant_id}-${note.id}`, note })),
       ...files.map((file): Row => ({ kind: 'file', key: fileKey(file), file })),
       ...groups.flatMap((g) => g.hits.map((hit): Row => ({ kind: 'hit', key: `msg-${hit.message_id}`, hit }))),
     ],
-    [notes, files, groups],
+    [recentList, places, notes, files, groups],
   );
   const active = Math.max(0, activeKey ? flat.findIndex((r) => r.key === activeKey) : 0);
 
@@ -227,7 +301,11 @@ export const SearchModal: React.FC<{
   };
 
   const pick = (r: Row) => {
-    if (r.kind === 'hit') {
+    if (r.kind === 'place') {
+      const { key: _key, ...target } = r.place;
+      onOpenPlace?.(target as PlaceTarget);
+      onClose();
+    } else if (r.kind === 'hit') {
       onJump(r.hit);
       onClose();
     } else if (r.kind === 'note') {
@@ -255,7 +333,7 @@ export const SearchModal: React.FC<{
   };
 
   const settled = !loading && !extraLoading;
-  const nothing = hits !== null && hits.length === 0 && notes.length === 0 && files.length === 0 && settled && !error;
+  const nothing = hits !== null && hits.length === 0 && placeCount === 0 && notes.length === 0 && files.length === 0 && settled && !error;
   const emptyGlyph = Object.values(SPACE_PIXEL_ICONS).find((i) => i.name === 'box');
 
   let index = -1;
@@ -282,13 +360,72 @@ export const SearchModal: React.FC<{
     </p>
   );
 
+  const searchLabel = onOpenPlace ? 'Search bots, chats, pages and files' : 'Search chats, notes and files';
+  const placeRow = (r: PlaceRow) => {
+    const { props } = rowProps(r.key);
+    let lead: React.ReactNode;
+    let name: string;
+    let meta: string | undefined;
+    if (r.kind === 'bot') {
+      lead = <ModernAvatar role={r.kwant.avatar_sprite || r.kwant.name} name={r.kwant.name} size={20} kwantId={r.kwant.id} modelBadge={false} />;
+      name = r.kwant.name;
+      meta = r.kwant.title || undefined;
+    } else if (r.kind === 'team') {
+      lead = (
+        <span className="w-5 h-5 rounded-md bg-zinc-800 flex items-center justify-center shrink-0" aria-hidden="true">
+          <Users size={12} className="text-zinc-400" />
+        </span>
+      );
+      name = `@${r.team.name}`;
+      meta = 'Team';
+    } else if (r.kind === 'channel') {
+      lead = (
+        <span className="w-5 h-5 rounded-md bg-zinc-800 flex items-center justify-center shrink-0" aria-hidden="true">
+          <Hash size={12} className="text-zinc-400" />
+        </span>
+      );
+      name = placeLabel(r.channel);
+      meta = r.channel.description || undefined;
+    } else {
+      lead = (
+        <span className="w-5 h-5 rounded-md bg-zinc-800 flex items-center justify-center shrink-0" aria-hidden="true">
+          {pageIcon(r.page, 12)}
+        </span>
+      );
+      name = r.page.label;
+      meta = r.page.path;
+    }
+    return (
+      <div
+        key={r.key}
+        {...props}
+        className={`${props.className} flex items-center`}
+        data-place={r.kind}
+        onClick={() => pick({ kind: 'place', key: r.key, place: r })}
+      >
+        <div className="flex-1 flex items-center gap-2 min-w-0">
+          {lead}
+          <span className="text-meta font-medium text-zinc-200 truncate">{name}</span>
+          {meta && <span className="text-meta text-zinc-500 truncate min-w-0">{meta}</span>}
+        </div>
+      </div>
+    );
+  };
+  const placeGroup = (label: string, icon: React.ReactNode, rows: PlaceRow[], name: string) =>
+    rows.length > 0 && (
+      <div role="group" aria-label={label} className="mb-2" data-search-group={name}>
+        {groupTitle(icon, label)}
+        {rows.map(placeRow)}
+      </div>
+    );
+
   return (
     <>
       <div className="kw-dialog fixed inset-0 z-50 bg-scrim backdrop-blur-sm flex items-start justify-center p-2 sm:p-4 sm:pt-[12vh]" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Search chats, notes and files"
+          aria-label={searchLabel}
           onKeyDown={onKeyDown}
           className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full max-h-[86vh] flex flex-col text-zinc-100 shadow-2xl overflow-hidden"
         >
@@ -302,12 +439,12 @@ export const SearchModal: React.FC<{
               ref={inputRef}
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search chats, notes and files…"
+              placeholder={`${searchLabel}…`}
               role="combobox"
               aria-expanded={flat.length > 0}
               aria-controls="search-results"
               aria-activedescendant={flat[active] ? hitDomId(flat[active].key) : undefined}
-              aria-label="Search chats, notes and files"
+              aria-label={searchLabel}
               className="flex-1 min-w-0 bg-transparent py-3.5 text-body sm:text-ui text-zinc-100 placeholder-zinc-500 focus:outline-none"
             />
             <button
@@ -326,9 +463,18 @@ export const SearchModal: React.FC<{
                 {error}
               </p>
             )}
-            {!hits && !error && !loading && (
-              <p className="m-3 text-meta text-zinc-500">Type a word to search every chat, your bots’ notes and your files.<span className="max-sm:hidden"> ↑↓ to move, Enter to open.</span></p>
+            {!hits && !error && !loading && recentList.length === 0 && placeCount === 0 && (
+              <p className="m-3 text-meta text-zinc-500">
+                {onOpenPlace
+                  ? 'Type a word to find a bot, team, channel or page, and to search every chat, your bots’ notes and your files.'
+                  : 'Type a word to search every chat, your bots’ notes and your files.'}
+                <span className="max-sm:hidden"> ↑↓ to move, Enter to open.</span>
+              </p>
             )}
+            {placeGroup('Recent chats', <History size={11} aria-hidden="true" />, recentList, 'recent')}
+            {placeGroup('Bots & teams', <Users size={11} aria-hidden="true" />, places.bots, 'bots')}
+            {placeGroup('Channels', <Hash size={11} aria-hidden="true" />, places.channels, 'channels')}
+            {placeGroup('Pages', <FileText size={11} aria-hidden="true" />, places.pages, 'pages')}
             {nothing && (
               <div className="m-3 flex flex-col items-center gap-2 py-4 text-center" role="status">
                 {emptyGlyph && <SpaceGlyph rows={emptyGlyph.rows} px={36} colour="var(--kw-info)" />}

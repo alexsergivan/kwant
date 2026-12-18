@@ -302,7 +302,7 @@ export interface KeyFieldProps {
   keyUrl: string;
   phone: boolean;
   phase: KeyPhase;
-  inputRef: React.RefObject<HTMLInputElement>;
+  inputRef: React.RefObject<HTMLInputElement | null>;
   onSubmit: (key: string) => void;
   onCancel: () => void;
 }

@@ -1287,3 +1287,105 @@ async fn the_leads_recap_after_a_handoff_finishes_no_step() {
     assert_eq!(statuses(c), spec_kit(2, "now"), "Specify done by its bot, Clarify still now after the lead's recap: {c}");
     assert!(c["closed_at"].is_null(), "the recap doesn't end the change: {c}");
 }
+
+// ── framework-runs-itself ───────────────────────────────────────────────────────────────────
+
+/// The prompts `name` got from the watchdog.
+fn carry_ons(name: &str) -> Vec<String> {
+    prompts_of(name).into_iter().filter(|p| p.contains("Carry on with the")).collect()
+}
+
+/// The day it broke (Dec 16, 16:31): a Superpowers lead on "never" ended Brainstorm with `Done:`
+/// on its second line and about 1,000 characters after it. The Plan turn starts by itself, and the
+/// Brainstorm block didn't ask the person to approve.
+#[tokio::test]
+async fn a_done_on_line_two_moves_the_brainstorm_on_by_itself() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "fr-superpowers", &[("FrA", "Tech Lead"), ("FrB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    let tail = "The design covers the studio's track list, the mixer and the export flow. ".repeat(14);
+    behave(
+        "FrA",
+        &format!(
+            "I settled the open questions myself and wrote the design up.\n\
+             Done: docs/superpowers/specs/2026-12-16-song-studio-ux-design.md approved\n\n{tail}\n\nNext I'll turn it into a plan."
+        ),
+    );
+    behave("FrA.next", "Plan drafted: 6 tasks, tests first.");
+    // It reads as a change (router::delivery::keyword_plan), so it opens one; "redesign the song studio" read as nothing and opened none
+    say_in(&env, &channel, "@FrA update the song studio").await;
+    wait_for("the lead's Plan turn", || async { step_prompts("FrA").len() >= 2 }).await;
+    settle(&env, &channel).await;
+
+    let tl = step_prompts("FrA");
+    assert_eq!(tl.len(), 2, "one Brainstorm turn, then one Plan turn: {tl:?}");
+    assert!(tl[0].contains("step \"Brainstorm\""), "{}", tl[0]);
+    assert!(tl[0].contains("its stop choice is \\\"never\\\"") || tl[0].contains("its stop choice is \"never\""), "{}", tl[0]);
+    assert!(!tl[0].contains("no Done line"), "never asks for no approval: {}", tl[0]);
+    assert!(tl[1].contains("step \"Plan\"") && tl[1].contains("step is next"), "kwnt started it, nobody asked: {}", tl[1]);
+    assert_eq!(person_messages(&env, &channel).await, 1, "the person wrote once");
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c)[..3], [pair("brainstorm", "done"), pair("plan", "now"), pair("build", "upcoming")]);
+    assert!(c["closed_at"].is_null(), "{c}");
+}
+
+/// The watchdog: a step that sits "now" with nothing running gets a turn after 10 minutes, at most
+/// 3, then the change shows Stuck in Needs attention and nudging stops. It reads the database only,
+/// so the clock is passed in.
+#[tokio::test]
+async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "fr-watchdog", &[("FwA", "Tech Lead"), ("FwB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    behave("FwA", "Here's what I have so far on the design.");
+    say_in(&env, &channel, "@FwA update the song studio").await;
+    wait_for("the lead's Brainstorm turn", || async { !step_prompts("FwA").is_empty() }).await;
+    settle(&env, &channel).await;
+    let open = env.state.db.open_framework_changes(50).await.unwrap();
+    let change_id = open.iter().find(|c| c.team_id == team_id).expect("the change").change_id.clone();
+
+    let t0 = chrono::Utc::now();
+    let min = chrono::Duration::minutes;
+    assert!(stage_engine::drive(&env.state, t0 + min(9)).await.is_empty(), "not idle for 10 minutes yet");
+    for n in 1..=3usize {
+        let nudged = stage_engine::drive(&env.state, t0 + min(11 * n as i64)).await;
+        assert_eq!(nudged, std::slice::from_ref(&change_id), "nudge {n}");
+        wait_for("the watchdog's turn", move || async move { carry_ons("FwA").len() >= n }).await;
+        settle(&env, &channel).await;
+    }
+    let turns = carry_ons("FwA");
+    assert!(turns[0].contains("Carry on with the Brainstorm for “update the song studio”"), "{}", turns[0]);
+    assert!(turns[0].contains("end your reply with `Done:` when the step is done"), "{}", turns[0]);
+    assert!(turns[0].contains("[Framework step]"), "the step's block comes with it: {}", turns[0]);
+
+    assert!(stage_engine::drive(&env.state, t0 + min(44)).await.is_empty(), "the fourth time it is stuck, not nudged");
+    let c = env.state.db.framework_change(&change_id).await.unwrap().unwrap();
+    assert_eq!(c.drive.nudges, 3);
+    assert!(c.drive.stuck_at.is_some());
+    assert!(c.drive.stuck_line.as_deref().is_some_and(|l| l.starts_with("Stuck at the Brainstorm of")), "{:?}", c.drive.stuck_line);
+    assert!(c.closed_at.is_none());
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    let row = rows.iter().find(|r| r.id == change_id).expect("a Stuck row in Needs attention");
+    assert_eq!((row.kind.as_str(), row.status.as_str(), row.channel_id.as_deref()), ("delegation", "stuck", Some(channel.as_str())));
+    assert_eq!(row.body, c.drive.stuck_line);
+
+    assert!(stage_engine::drive(&env.state, t0 + min(120)).await.is_empty(), "nudging stops");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(carry_ons("FwA").len(), 3);
+    assert_eq!(person_messages(&env, &channel).await, 1, "the person wrote once");
+
+    // The person dismisses the row; when the change gets stuck again later, it shows again
+    env.state.db.close_attention("delegation", &change_id, None, "dismissed").await.unwrap();
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    assert!(rows.iter().all(|r| r.id != change_id), "dismissed");
+    env.state.db.set_framework_change_drive(&change_id, &Default::default()).await.unwrap();
+    for n in 1..=3usize {
+        let nudged = stage_engine::drive(&env.state, t0 + min(120 + 11 * n as i64)).await;
+        assert_eq!(nudged, std::slice::from_ref(&change_id), "nudge {n} after the reset");
+        wait_for("the watchdog's turn", move || async move { carry_ons("FwA").len() >= 3 + n }).await;
+        settle(&env, &channel).await;
+    }
+    assert!(stage_engine::drive(&env.state, t0 + min(164)).await.is_empty(), "stuck again");
+    let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
+    assert!(rows.iter().any(|r| r.id == change_id), "the new Stuck row shows although the old one was dismissed");
+}

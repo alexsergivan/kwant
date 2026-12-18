@@ -111,6 +111,19 @@ const DELEGATIONS_STUCK: &str = "
       AND EXISTS (SELECT 1 FROM threads t WHERE t.id = d.thread_id)
       AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'delegation' AND x.ref_id = d.id)";
 
+/// framework-runs-itself: a team's Framework change the watchdog marked stuck (its step stayed
+/// "now" after the last nudge), shown as the same Stuck row as a hand-off (kind "delegation", the
+/// change's id), with the stuck line as its body. `?1` is unused (the slots are numbered up to ?3).
+const CHANGES_STUCK: &str = "
+    SELECT 'delegation' AS kind, f.change_id AS id, f.lead_bot_id AS kwant_id, k.name AS kwant_name, f.title,
+           'stuck' AS status, json_extract(f.drive, '$.stuck_line') AS body, f.updated_at AS at, NULL AS thread_id,
+           f.context_id AS channel_id, NULL AS direct_kwant_id, NULL AS choices, NULL AS routine_id
+    FROM framework_changes f LEFT JOIN kwants k ON k.id = f.lead_bot_id
+    WHERE f.closed_at IS NULL AND json_extract(f.drive, '$.stuck_at') IS NOT NULL
+      AND COALESCE(k.space_id, 'spc_default') = ?3
+      AND k.id IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM attention_closed x WHERE x.kind = 'delegation' AND x.ref_id = f.change_id)";
+
 /// `?1` = since. A routine posts in its channel, or the kwant's direct chat when it has none, or
 /// one of its kwant's threads (routine-inbox-tidy: the item opens that thread while it exists;
 /// once it is gone, the direct chat as before).
@@ -284,6 +297,14 @@ impl Database {
                 .fetch_all(&self.pool)
                 .await?,
         );
+        rows.extend(
+            sqlx::query_as::<_, AwayRow>(&format!("{CHANGES_STUCK} ORDER BY f.updated_at DESC, f.rowid DESC LIMIT ?2"))
+                .bind(stuck_before)
+                .bind(limit)
+                .bind(space.as_str())
+                .fetch_all(&self.pool)
+                .await?,
+        );
         Ok(newest(rows, limit))
     }
 
@@ -298,7 +319,8 @@ impl Database {
             + self.count(ROUTINE_RUNS_ENDED, FINISHED_RUNS, space, since).await?;
         let failed = self.count(DELEGATIONS_ENDED, FAILED_DELEGATIONS, space, since).await?
             + self.count(ROUTINE_RUNS_ENDED, FAILED_RUNS, space, since).await?
-            + self.count(DELEGATIONS_STUCK, "1", space, stuck_before).await?;
+            + self.count(DELEGATIONS_STUCK, "1", space, stuck_before).await?
+            + self.count(CHANGES_STUCK, "1", space, stuck_before).await?;
         Ok((finished, failed))
     }
 
@@ -327,6 +349,13 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// framework-runs-itself: `(kind, ref_id)` may show in Needs attention again (a change the
+    /// watchdog marked stuck after the person dismissed its earlier Stuck row).
+    pub async fn reopen_attention(&self, kind: &str, ref_id: &str) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM attention_closed WHERE kind = ? AND ref_id = ?").bind(kind).bind(ref_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Why `(kind, ref_id)` left Needs attention, if it did through [`Self::close_attention`].
     pub async fn attention_closed_reason(&self, kind: &str, ref_id: &str) -> Result<Option<String>, DbError> {
         Ok(sqlx::query_scalar("SELECT reason FROM attention_closed WHERE kind = ? AND ref_id = ?")
@@ -337,10 +366,13 @@ impl Database {
     }
 
     /// The bot behind a failed or stuck item the person can dismiss: a hand-off's specialist, a
-    /// routine run's bot. `None` when there is no such item.
+    /// routine run's bot, a stuck Framework change's lead. `None` when there is no such item.
     pub async fn attention_item_owner(&self, kind: &str, ref_id: &str) -> Result<Option<String>, DbError> {
         let sql = match kind {
-            "delegation" => "SELECT specialist_kwant_id FROM delegations WHERE id = ? AND status IN ('failed', 'interrupted', 'running')",
+            "delegation" => {
+                "SELECT specialist_kwant_id FROM delegations WHERE id = ?1 AND status IN ('failed', 'interrupted', 'running') \
+                 UNION ALL SELECT lead_bot_id FROM framework_changes WHERE change_id = ?1 AND closed_at IS NULL"
+            }
             "routine_run" => "SELECT rt.kwant_id FROM routine_runs r JOIN routines rt ON rt.id = r.routine_id WHERE r.id = ? AND r.status IN ('error', 'incomplete', 'needs_you')",
             _ => return Ok(None),
         };

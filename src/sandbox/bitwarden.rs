@@ -422,7 +422,9 @@ pub struct BitwardenStore {
     config_path: PathBuf,
     config: std::sync::RwLock<Option<BitwardenConfig>>,
     session: tokio::sync::Mutex<Option<Session>>,
-    http: reqwest::Client,
+    /// Built on first use: a client loads the system TLS roots (~0.6 MB of heap), and most
+    /// servers never connect Bitwarden (heap-growth-find, fresh-machine `idle_anon_mb`).
+    http: std::sync::OnceLock<reqwest::Client>,
     rng: SystemRandom,
     /// The device id sent before any account is set up: random, and the same on every try while
     /// kwnt runs, so the code Bitwarden emails for a new device matches the device that types it.
@@ -466,14 +468,21 @@ impl BitwardenStore {
             config_path,
             config: std::sync::RwLock::new(config),
             session: tokio::sync::Mutex::new(None),
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap_or_default(),
+            http: std::sync::OnceLock::new(),
             rng: SystemRandom::new(),
             pending_device_id: uuid::Uuid::new_v4().to_string(),
         }
+    }
+
+    /// The client Bitwarden is reached with, built the first time it is.
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default()
+        })
     }
 
     pub fn config(&self) -> Option<BitwardenConfig> {
@@ -736,7 +745,7 @@ impl BitwardenStore {
     async fn prelogin(&self, ep: &Endpoints, email: &str, status: &mut Option<u16>) -> Result<(Kdf, String), UnlockError> {
         let mut last = String::new();
         for url in [format!("{}/accounts/prelogin", ep.identity), format!("{}/accounts/prelogin", ep.api)] {
-            let resp = Self::client_headers(self.http.post(&url))
+            let resp = Self::client_headers(self.http().post(&url))
                 .json(&json!({ "email": email }))
                 .send()
                 .await
@@ -753,7 +762,7 @@ impl BitwardenStore {
     }
 
     async fn token_request(&self, ep: &Endpoints, email: &str, form: Vec<(&str, String)>, status_out: &mut Option<u16>) -> Result<Value, UnlockError> {
-        let mut rb = Self::client_headers(self.http.post(format!("{}/connect/token", ep.identity))).form(&form);
+        let mut rb = Self::client_headers(self.http().post(format!("{}/connect/token", ep.identity))).form(&form);
         if form.iter().any(|(k, v)| *k == "grant_type" && v == "password") {
             rb = rb.header("Auth-Email", URL_SAFE_NO_PAD.encode(email));
         }
@@ -847,7 +856,7 @@ impl BitwardenStore {
             self.renew(s).await?;
         }
         for attempt in 0..2 {
-            let mut rb = Self::client_headers(self.http.request(method.clone(), format!("{}{path}", s.ep.api)))
+            let mut rb = Self::client_headers(self.http().request(method.clone(), format!("{}{path}", s.ep.api)))
                 .bearer_auth(s.access.as_str());
             if let Some(b) = body {
                 rb = rb.json(b);
@@ -1126,6 +1135,16 @@ pub async fn register_test_account(server: &str, email: &str, password: &str, it
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// heap-growth-find: a vault without Bitwarden never loads the TLS roots for it.
+    #[test]
+    fn the_bitwarden_client_is_built_on_the_first_call_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BitwardenStore::open(dir.path());
+        assert!(store.http.get().is_none());
+        let _ = store.http();
+        assert!(store.http.get().is_some());
+    }
 
     // Computed by an independent implementation (Node's crypto) for password
     // "DUMMY-master-pw-1", email "Dummy@kwnt.test", PBKDF2 600000.

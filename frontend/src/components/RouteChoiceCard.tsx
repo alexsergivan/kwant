@@ -101,7 +101,7 @@ export const RouteChoiceCard: React.FC<RouteChoiceCardProps> = ({ meta, messageI
             return (
               <button
                 key={o.key}
-                ref={(el) => (refs.current[i] = el)}
+                ref={(el) => { refs.current[i] = el; }}
                 type="button"
                 disabled={!open || busy !== null}
                 aria-pressed={chosen}

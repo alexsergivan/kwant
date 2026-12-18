@@ -30,7 +30,8 @@ const m = await loadBundled(`
 `);
 
 const at = (sec) => `2026-12-07T21:40:${String(sec).padStart(2, '0')}Z`;
-const text = (html) => html.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+// time-reads-one-way: the drawn text, without a time's screen-reader twin.
+const text = (html) => html.replace(/<span class=\"sr-only\">[^<]*<\/span>/g, '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const count = (hay, needle) => hay.split(needle).length - 1;
 
 // The case from #1810: a call that failed, then the same tool again, and it worked. Ids as an API driver sends them.
@@ -59,12 +60,12 @@ test('steps + tool_calls: every call is drawn once, inside its step; no nested "
   assert.equal((html.match(/<li[^>]*data-step-status/g) ?? []).length, 3, 'three rows, one per call');
 });
 
-test('one status word and one duration per call: the step’s ("Retried", 4.3s), never the call’s ("Failed", 4312 ms)', () => {
+test('one status word and one duration per call: the step’s ("Retried", 4.3 s), never the call’s ("Failed", 4312 ms)', () => {
   const t = text(m.saved({ activity, toolCalls: calls }));
   assert.ok(t.includes('Retried'), 'the timeline’s word');
   assert.ok(!t.includes('Failed'), 'not the call list’s word');
   assert.ok(!/\bDone\b/.test(t), 'no call-list "Done" either');
-  assert.ok(t.includes('4.3s') && t.includes('2.1s') && t.includes('300 ms'));
+  assert.ok(t.includes('4.3 s') && t.includes('2.1 s') && t.includes('300 ms'));
   for (const ms of ['4312 ms', '2088 ms', '291 ms']) assert.ok(!t.includes(ms), `no second clock (${ms})`);
 });
 
@@ -108,8 +109,9 @@ test('no "kwnt_tools" anywhere: not in a step title (old saved ones too), not in
 
 test('old messages (tool_calls, no steps) keep their "Used N tools" list as before', () => {
   const t = text(m.list(JSON.stringify(calls.slice(0, 2))));
-  assert.ok(t.includes('Used 2 tools'));
-  assert.ok(t.includes('Failed') && t.includes('Done') && t.includes('4312 ms'));
+  // tool-calls-borrowed: the header adds the total time and the failed count; a row's time reads "4.3 s", not "4312 ms".
+  assert.ok(t.includes('Used 2 tools · 6.4 s · 1 failed'), t);
+  assert.ok(t.includes('Failed') && t.includes('Done') && t.includes('4.3 s') && !t.includes('4312 ms'));
 });
 
 test('matchStepCalls: by id first (also a gateway call’s step_id), else by tool name in order; leftovers kept', () => {

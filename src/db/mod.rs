@@ -251,6 +251,8 @@ impl Database {
             .await;
         // memory-off-per-bot (#2055): whether a bot keeps notes; additive, every old row is on.
         let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'on';").execute(&pool).await;
+        // prompt-blocks-scoped (#2055): whether a bot may use its browser; additive, every old row is on.
+        let _ = sqlx::query("ALTER TABLE kwants ADD COLUMN browser_mode TEXT NOT NULL DEFAULT 'on';").execute(&pool).await;
         // The chat a card that outlived its turn resumes in (see `park_approval`)
         let _ = sqlx::query("ALTER TABLE approvals ADD COLUMN resume TEXT;").execute(&pool).await;
 
@@ -662,6 +664,17 @@ impl Database {
     /// Returns whether the bot exists.
     pub async fn set_memory_mode(&self, id: &str, mode: crate::db::models::MemoryMode) -> Result<bool, DbError> {
         let done = sqlx::query("UPDATE kwants SET memory_mode = ? WHERE id = ?")
+            .bind(mode.as_str())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Sets whether a kwant may use its bot browser (prompt-blocks-scoped, #2055). Its browser
+    /// site rules and pages are never touched. Returns whether the bot exists.
+    pub async fn set_browser_mode(&self, id: &str, mode: crate::db::models::BrowserMode) -> Result<bool, DbError> {
+        let done = sqlx::query("UPDATE kwants SET browser_mode = ? WHERE id = ?")
             .bind(mode.as_str())
             .bind(id)
             .execute(&self.pool)
