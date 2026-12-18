@@ -155,14 +155,14 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
     if !super::prepush::stays_inside(Some(root.as_path()), &here) {
         return None;
     }
-    let (pull, rest) = match w.as_slice() {
-        ["git", "fetch", rest @ ..] => (false, rest),
-        ["git", "pull", rest @ ..] => (true, rest),
+    let (pull, args) = match w.as_slice() {
+        ["git", "fetch", a @ ..] => (false, a),
+        ["git", "pull", a @ ..] => (true, a),
         _ => return None,
     };
     let (mut quiet, mut prune, mut ff_only) = (false, false, false);
     let mut words = Vec::new();
-    for a in rest {
+    for a in args {
         if !plain(a) {
             return None;
         }
