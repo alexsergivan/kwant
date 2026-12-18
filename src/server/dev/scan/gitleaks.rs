@@ -109,7 +109,7 @@ impl Source {
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The verified binary's path, fetching it first if needed. `Err` is the tile's reason.
