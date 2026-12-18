@@ -8761,6 +8761,19 @@ pub async fn execute_tool(
             Some(push) => super::dev::connected_push::send(state, team_id.unwrap_or("default"), push).await,
             None => None,
         };
+        // git-fetch-connection: a pinned fetch from GitHub goes with the bot's GitHub connection
+        // too, and the command that runs only prints how it went (and merges a pull)
+        let fetched = match (&pass.push, &sent) {
+            (None, None) => super::dev::connected_fetch::run(state, team_id.unwrap_or("default"), &command, &workspace).await,
+            _ => None,
+        };
+        if let Some(fetched) = fetched {
+            let mut args = args.clone();
+            args["command"] = serde_json::Value::String(fetched.bash_command());
+            let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+            out["command"] = serde_json::Value::String(command);
+            return Ok(out);
+        }
         let mut out = match sent {
             Some(sent) => serde_json::json!({
                 "command": command,

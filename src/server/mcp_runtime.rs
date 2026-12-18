@@ -1885,7 +1885,13 @@ pub async fn permission_endpoint(
                                 Some(push) => super::dev::connected_push::send(&state, &session.kwant_id, push).await,
                                 None => None,
                             };
-                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(pass.pinned);
+                            // git-fetch-connection: a pinned fetch from GitHub is fetched by kwant with the
+                            // connection, and the bot's command only prints how it went
+                            let fetched = match (&pass.push, tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
+                                (None, "Bash", Some(command), Some(folder)) => super::dev::connected_fetch::run(&state, &session.kwant_id, command, &folder).await,
+                                _ => None,
+                            };
+                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(fetched.as_ref().map(super::dev::connected_fetch::Fetched::bash_command)).or(pass.pinned);
                             if let (Some(command), Some(input)) = (command, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
                                 // What goes is the commit kwant checked, even if a parallel call commits
                                 input.insert("command".into(), Value::String(command));

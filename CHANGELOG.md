@@ -8,8 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.22] - 2026-12-18
+
+kwant 0.12.22: smaller changes and fixes.
+
+### Changed
+- The server's Docker images now use Debian 13, Node 26 LTS and Python 3.15 (#2298)
+- kwant now closes database connections it hasn't used for 10 seconds, and every database connection writes with SQLite's `synchronous = NORMAL`: an app crash still loses nothing, and a power cut or OS crash can lose only the last few changes, never corrupt the database (#2347)
+- Pocket apps' background check every 5 s now reads the database on one connection instead of one per read, and the Ollama check every 15 s does the same, so database connections left unused can close while kwant is idle (#2356)
+
 ### Fixed
-- When you've said to always merge, the coding steps now merge the pull request themselves instead of waiting for you, and a rule like "always merge your code" no longer starts a new plan (#2368)
+- When a Framework change is set to stop before the build, bots on Codex, grok and API engines now also stay on planning documents until you approve the plan, as Claude bots already did, even with their own tools off, instead of writing or committing code early; other engines wait for your approval (#2324)
+- A bot's question about a blocked push now closes once you settle that push's card (Push anyway, Run the checks again, or a later clear check of the same branch), so kwant no longer reminds you about it (#2364)
 
 ## [Mac 0.12.21] - 2026-12-18
 
