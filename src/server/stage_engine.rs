@@ -218,6 +218,50 @@ fn missing_rules(instructions: Option<&str>) -> Vec<&'static str> {
     pack_rules().iter().filter(|r| !have.contains(r.as_str())).map(String::as_str).collect()
 }
 
+// ── Merging the person has always allowed (steps-honour-always-merge) ──────────────────────
+
+/// The Coding pack's merge rule and kwant default's build step's last line (the pack's rule is
+/// this with "- " before it).
+pub const NEVER_MERGE: &str = "Never merge, push to the main branch, force-push, delete branches or tag a release. You merge.";
+/// What [`NEVER_MERGE`] says when the person has always allowed merging: a merge is how the change
+/// lands, so only merging and pushing to the main branch go; the rest stays theirs.
+pub const MERGE_OK: &str = "Never force-push, delete branches or tag a release. The person has said to merge without asking: \
+    once the pull request's checks pass, merge it yourself and say so.";
+/// Superpowers' Finish step 5 (packs/methods/superpowers/stages/finish.md).
+pub const FINISH_NEVER_MERGE: &str =
+    "5. Never merge, push to the main branch, force-push or delete the branch. The person decides how it's integrated: wait for them.";
+/// What Finish step 5 says when the person has always allowed merging.
+pub const FINISH_MERGE_OK: &str = "5. The person has said to merge without asking: once the full test suite passes and the pull \
+    request's checks are green (or the repo has no CI), squash-merge it yourself and say so. Never force-push or delete the branch.";
+/// Added when the team's own pinned instructions carry the pack's merge rule and the person has
+/// since always allowed merging: the step goes by the newer word.
+pub const MERGE_OK_OVER_TEAM: &str = "The person has since said to merge without asking: on this change, merge the pull request \
+    yourself once its checks pass, whatever the team's instructions say about merging. Force-pushing, deleting branches and \
+    tagging a release still need them.";
+
+/// `text` with its never-merge lines saying to merge, for a bot the person always allowed to.
+fn merge_swapped(text: &str) -> String {
+    text.replace(FINISH_NEVER_MERGE, FINISH_MERGE_OK).replace(NEVER_MERGE, MERGE_OK)
+}
+
+/// Whether the person has always allowed `bot` to merge to the main branch: a bot-wide "Always
+/// allow" on a merge's floor card (`prod_floor`, `<space>:push_main`, in the bot's or the team's
+/// space) or the same grant pressed team-wide for a team the bot is in.
+pub async fn merge_ok(state: &AppState, bot: &str, spaces: &[&str]) -> bool {
+    let kind = crate::mcp::risk_key::PROD_FLOOR;
+    let values: Vec<String> = spaces.iter().filter(|s| !s.is_empty()).map(|s| format!("{s}:push_main")).collect();
+    let bot_wide = state.db.list_bot_wide_allowed(bot).await.unwrap_or_default();
+    if bot_wide.iter().any(|g| g.kind == kind && values.contains(&g.value)) {
+        return true;
+    }
+    for v in &values {
+        if state.db.team_wide_allows(bot, kind, v).await.unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
 /// kwant default's plan step 5 ends with this approval line (packs/methods/kwant/stages/plan.md).
 pub const WAIT_FOR_OK: &str = "For anything bigger, wait for the person's OK.";
 /// What a step prompt says instead when the change doesn't stop after this step (`never`, or not
@@ -467,10 +511,23 @@ fn role_label<'a>(method: &'a Method, role_id: &str) -> &'a str {
 /// ([`super::frameworks::stage_block`]), the pack's rules the team's pinned `instructions` lack,
 /// and on the last step the request for proof. Pure, so the pack-rules test can read every step.
 /// `stops`: the change stops for the person after this step ([`stops_after`]).
-pub fn step_block(method: &Method, step_id: &str, hat_label: &str, instructions: Option<&str>, last: bool, fallback: Option<&str>, stops: bool) -> Option<String> {
+/// `merge_ok`: the person has always allowed this bot to merge ([`merge_ok`]), so the never-merge
+/// lines say to merge once the checks pass instead (steps-honour-always-merge).
+#[allow(clippy::too_many_arguments)]
+pub fn step_block(
+    method: &Method,
+    step_id: &str,
+    hat_label: &str,
+    instructions: Option<&str>,
+    last: bool,
+    fallback: Option<&str>,
+    stops: bool,
+    merge_ok: bool,
+) -> Option<String> {
     // The plan's approval line says what really happens: a stop when the change's stop choice
     // has one here (df3b), else a hand-on line, so there is no stop the person didn't choose
     let text = super::frameworks::stage_block(&method.id, step_id, hat_label)?;
+    let text = if merge_ok { merge_swapped(&text) } else { text };
     let mut block = match (stops, text.contains(WAIT_FOR_OK)) {
         (true, true) => text.replace(WAIT_FOR_OK, GATE_LINE),
         (true, false) => format!("{text}\n\n{GATE_LINE}"),
@@ -482,7 +539,11 @@ pub fn step_block(method: &Method, step_id: &str, hat_label: &str, instructions:
     let missing = missing_rules(instructions);
     if !missing.is_empty() {
         block.push_str("\n\nOn every step, never without the person:\n");
-        block.push_str(&missing.join("\n"));
+        let lines: Vec<String> = missing.iter().map(|r| if merge_ok { merge_swapped(r) } else { (*r).to_string() }).collect();
+        block.push_str(&lines.join("\n"));
+    }
+    if merge_ok && instructions.is_some_and(|i| i.contains(NEVER_MERGE)) {
+        block.push_str(&format!("\n\n{MERGE_OK_OVER_TEAM}"));
     }
     if last {
         block.push_str(
@@ -1080,13 +1141,100 @@ async fn team_in(state: &AppState, team_id: &str, channel_id: Option<&str>, thre
     Some(TeamTurn { team, framework_id: setting.framework_id, stop_mode: setting.stop_mode, context_id, members })
 }
 
+// ── A standing rule isn't a change (steps-honour-always-merge) ────────────────────────────
+
+/// How a standing rule opens: how to work from now on. "whenever"/"every time" are left out: they
+/// open a feature ("whenever a user signs up, add them to the list") as often as a rule.
+const RULE_OPENERS: &[&[&str]] = &[
+    &["always"],
+    &["never"],
+    &["from", "now", "on"],
+    &["from", "today", "on"],
+    &["from", "here", "on"],
+    &["don't", "ever"],
+    &["dont", "ever"],
+    &["do", "not", "ever"],
+    &["going", "forward"],
+];
+/// Words a rule may start with before its opener ("please always…", "ok so from now on…",
+/// "remember to always…", "I want you to always…"), and that alone fill a clause out ("thanks!").
+const RULE_FILLER: &[&str] = &[
+    "please", "pls", "ok", "okay", "so", "and", "also", "just", "remember", "to", "you", "we", "should", "must", "make",
+    "sure", "i", "want", "need", "team", "hey", "hi", "guys", "folks", "everyone", "all", "again", "thanks", "thank",
+    "thx", "ty", "rule", "note", "important", "reminder", "yes", "yeah", "bots",
+];
+/// Words that report a fault: "never loads" or "always fails at login" is a bug to fix, not a rule.
+const RULE_FAULTS: &[&str] = &[
+    "fail", "fails", "failed", "failing", "crash", "crashes", "crashed", "crashing", "broken", "breaks", "broke", "bug",
+    "bugs", "error", "errors", "wrong", "stuck", "hangs", "freezes", "loads", "loading", "shows", "appears", "missing",
+];
+/// The change verbs a rule about how the bots land their work may use: "always merge your code",
+/// "never push to main". Any other change verb ("make the header blue", "fix login") is a request.
+const RULE_VERBS: &[&str] = &["merge", "squash", "squash-merge", "rebase", "push", "force-push", "commit", "tag"];
+/// What a rule is about: how work lands. A rule names one of these or a [`RULE_VERBS`] verb;
+/// "never show the price on the page" names neither, so it stays a request.
+const RULE_NOUNS: &[&str] = &[
+    "pr", "prs", "mr", "mrs", "pull", "branch", "branches", "main", "master", "commits", "ci", "checks",
+];
+/// Longer than this, a message is more than a rule.
+const RULE_MAX_WORDS: usize = 40;
+
+fn rule_words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter(|w| !w.starts_with('@'))
+        .flat_map(|w| {
+            w.to_lowercase()
+                .replace(['\u{2019}', '\u{2018}'], "'")
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// One clause of a rule: filler, then an opener; about how work lands ([`RULE_VERBS`],
+/// [`RULE_NOUNS`]); no fault; and no change verb but those, so "always merge your code and fix
+/// login" or "from now on, make the header blue" stay requests.
+fn rule_clause(words: &[String]) -> bool {
+    let start = words.iter().position(|w| !RULE_FILLER.contains(&w.as_str())).unwrap_or(words.len());
+    let rest = &words[start..];
+    let Some(open) = RULE_OPENERS.iter().find(|o| rest.len() > o.len() && rest.iter().zip(o.iter()).all(|(w, o)| w == o)) else {
+        return false;
+    };
+    // "never mind": calls the last ask off, no rule
+    if rest[open.len()] == "mind" || rest.iter().any(|w| RULE_FAULTS.contains(&w.as_str())) {
+        return false;
+    }
+    let change_verbs = crate::router::delivery::CHANGE_VERBS;
+    let about_landing = rest.iter().any(|w| RULE_VERBS.contains(&w.as_str()) || RULE_NOUNS.contains(&w.as_str()));
+    about_landing && rest.iter().all(|w| !change_verbs.contains(&w.as_str()) || RULE_VERBS.contains(&w.as_str()))
+}
+
+/// Whether the person's `text` only sets a standing rule for how the bots land their work: every
+/// sentence opens with "always", "never", "from now on", "don't ever"… (after "please", "ok",
+/// "remember to"…, and @names) and is about merging, pushing, committing or the branch, or only
+/// thanks. Such a message isn't a change to plan, even with a change verb in it ("always merge
+/// your code"): it goes to the lead as a normal turn, which saves the rule. A rule about anything
+/// else ("from now on, make the header blue") or with a request in it ("always merge, and fix the
+/// login") stays a change, as before.
+pub fn standing_rule(text: &str) -> bool {
+    let clauses: Vec<Vec<String>> =
+        text.split(['.', '!', '?', ';', '\n']).map(rule_words).filter(|w| !w.is_empty()).collect();
+    if clauses.is_empty() || clauses.iter().map(Vec::len).sum::<usize>() > RULE_MAX_WORDS {
+        return false;
+    }
+    let filler = |c: &Vec<String>| c.iter().all(|w| RULE_FILLER.contains(&w.as_str()));
+    clauses.iter().any(|c| rule_clause(c)) && clauses.iter().all(|c| rule_clause(c) || filler(c))
+}
+
 /// #1785: whether the person's message `text` in team `team_id`'s chat `channel_id` starts a new
 /// change there, so its lead should get it: the team walks Framework steps, the chat has no open
 /// change of the team's (a stale one [`before_turn`] ends counts as none), and the words ask for a
 /// change as its caller reads them without a plan. A follow-up inside an open change routes as before.
 pub(super) async fn starts_change(state: &AppState, team_id: &str, channel_id: &str, text: &str) -> bool {
     use crate::router::delivery::{keyword_plan, Deliverable};
-    if keyword_plan(text, &[]).kind != Deliverable::Change || team_in(state, team_id, Some(channel_id), None).await.is_none() {
+    if standing_rule(text) || keyword_plan(text, &[]).kind != Deliverable::Change || team_in(state, team_id, Some(channel_id), None).await.is_none() {
         return false;
     }
     let open = state.db.open_framework_change(channel_id).await.ok().flatten().filter(|c| c.team_id == team_id);
@@ -1113,6 +1261,24 @@ async fn save(state: &AppState, c: &mut Change) {
     if let Err(e) = state.db.update_framework_change(c).await {
         tracing::warn!(change = %c.change_id, "couldn't save a change's steps: {e}");
     }
+    if let Some(closed_at) = c.closed_at {
+        close_waits(state, c, closed_at).await;
+    }
+}
+
+/// steps-honour-always-merge: change `c` closed at `closed_at`. What its lead asked the person in
+/// its chat while it ran, with no card (a step's "Which feature should the plan cover?"), ends with
+/// reason `change_closed`, so no reminder comes about a change that is over. A question card ends
+/// on its own (its gate's card is cancelled with the change); an ask after the close stays.
+async fn close_waits(state: &AppState, c: &Change, closed_at: chrono::DateTime<chrono::Utc>) {
+    match state.db.close_plain_waiting_during(&c.lead_bot_id, &c.context_id, c.created_at, closed_at).await {
+        Ok(rows) if !rows.is_empty() => {
+            tracing::info!(change = %c.change_id, closed = rows.len(), "a closed change closed what its lead waited on the person for");
+            super::waiting::closed(state, &rows, super::waiting::REASON_CHANGE_CLOSED);
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(change = %c.change_id, "couldn't close a closed change's waits: {e}"),
+    }
 }
 
 /// A change's step moved: the watchdog's count for the old step ends (its nudges, retry and
@@ -1136,8 +1302,10 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let folder = scope.workspace_dir.as_deref();
     let _one = LOCK.lock().await;
     let mut open = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id);
-    // Only the person's own message in the team chat starts a change
+    // Only the person's own message in the team chat starts a change; a standing rule ("always
+    // merge your code") starts none, whatever read it as a change
     let person = person.filter(|_| scope.channel_id.is_some() && scope.delegation_depth == 0);
+    let asks_change = asks_change && person.is_none_or(|m| !standing_rule(&m.text));
     if let Some(msg) = person {
         if let Some(mut old) = open.take_if(|c| replaceable(c, chrono::Utc::now()) && asks_change) {
             end_change(state, &mut old, false).await;
@@ -1222,7 +1390,8 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let last = now + 1 == c.steps.len();
     let fallback = c.fallback_reason.as_deref().filter(|_| tt.framework_id != DEFAULT_ID);
     let stops = stops_after(method, &c.steps, &c.stop_mode, now);
-    let mut block = step_block(method, step_id, hat, tt.team.instructions.as_deref(), last, fallback, stops).unwrap_or_default();
+    let merge = merge_ok(state, &kwant.id, &[kwant.space_id.as_str(), tt.team.space_id.as_str()]).await;
+    let mut block = step_block(method, step_id, hat, tt.team.instructions.as_deref(), last, fallback, stops, merge).unwrap_or_default();
     // framework-runs-itself: in `never` nothing waits for a yes
     if c.stop_mode == "never" {
         block = never_block(&block);
@@ -2197,7 +2366,7 @@ mod tests {
         for m in methods::builtin().iter().filter(|m| m.available) {
             for (i, s) in m.stages.iter().enumerate() {
                 for p in pinned {
-                    let block = step_block(m, &s.id, role_label(m, &s.role_id), p, i + 1 == m.stages.len(), None, false).unwrap();
+                    let block = step_block(m, &s.id, role_label(m, &s.role_id), p, i + 1 == m.stages.len(), None, false, false).unwrap();
                     let prompt = format!("[Team instructions]\n{}\n{block}", p.unwrap_or(""));
                     for rule in pack_rules() {
                         assert!(prompt.contains(rule.as_str()), "{}/{} with {p:?} lost {rule}", m.id, s.id);
@@ -2206,7 +2375,7 @@ mod tests {
             }
         }
         // A pinned copy isn't repeated
-        let block = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false).unwrap();
+        let block = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, false).unwrap();
         assert!(!block.contains("never without the person"), "{block}");
     }
 
@@ -2245,8 +2414,8 @@ mod tests {
 
     #[test]
     fn the_last_step_asks_for_proof_and_the_plan_doesnt() {
-        let plan = step_block(kwant(), "plan", "Lead", None, false, None, true).unwrap();
-        let build = step_block(kwant(), "build", "Developer", None, true, None, false).unwrap();
+        let plan = step_block(kwant(), "plan", "Lead", None, false, None, true, false).unwrap();
+        let build = step_block(kwant(), "build", "Developer", None, true, None, false, false).unwrap();
         assert!(plan.starts_with("\n\n[Framework step]\n") && plan.contains("You are wearing the Lead hat"));
         assert!(!plan.contains("last step"));
         assert!(build.contains("last step") && build.contains("test result: ok"));
@@ -2313,10 +2482,10 @@ mod tests {
     fn the_plan_prompt_waits_only_when_the_change_stops_there() {
         let coding = crate::teams::templates::get("coding").expect("the coding template");
         for instructions in [None, Some(coding.instructions.as_str())] {
-            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, false).unwrap();
+            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, false, false).unwrap();
             assert!(!block.contains("wait for the person's OK"), "{block}");
             assert!(block.contains(HAND_ON) && !block.contains(GATE_LINE), "{block}");
-            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, true).unwrap();
+            let block = step_block(kwant(), "plan", "Lead", instructions, false, None, true, false).unwrap();
             assert!(!block.contains("wait for the person's OK") && !block.contains(HAND_ON), "{block}");
             assert!(block.contains(GATE_LINE), "{block}");
         }
@@ -2779,7 +2948,7 @@ mod tests {
     fn a_never_change_decides_its_approvals_itself() {
         for m in ["superpowers", "bmad", "openspec", "spec-kit", "kwant"].map(method) {
             for (i, s) in m.stages.iter().enumerate() {
-                let block = step_block(m, &s.id, role_label(m, &s.role_id), None, i + 1 == m.stages.len(), None, false).unwrap();
+                let block = step_block(m, &s.id, role_label(m, &s.role_id), None, i + 1 == m.stages.len(), None, false, false).unwrap();
                 let never = never_block(&block);
                 assert!(never.ends_with(NEVER_LINE), "{}/{}", m.id, s.id);
                 for gone in ["no Done line", "wait for their yes", "Their yes sets", "Then wait for the person's yes", "Their yes approves the breakdown"] {
@@ -2791,7 +2960,7 @@ mod tests {
             }
         }
         let sp = method("superpowers");
-        let brainstorm = never_block(&step_block(sp, "brainstorm", "Lead", None, false, None, false).unwrap());
+        let brainstorm = never_block(&step_block(sp, "brainstorm", "Lead", None, false, None, false, false).unwrap());
         assert!(brainstorm.contains("Don't wait for a yes: end with your `Done:` line."), "{brainstorm}");
         assert!(brainstorm.contains("End your reply with `Done: design docs/superpowers/specs/<file> approved`."), "{brainstorm}");
         assert_eq!(never_block(""), "");
@@ -2983,6 +3152,119 @@ mod tests {
         }
         for action in ["Delete the old migrations?", "Which colour for the header?", "Should I rename lib.rs?"] {
             assert!(!asks_approval(action), "{action}");
+        }
+    }
+
+    // ── steps-honour-always-merge ───────────────────────────────────────────────────────────
+
+    /// Dec 18 07:43: song-studio's Superpowers Finish said "Never merge … wait for them" although
+    /// Oleks had pressed Always allow on merging. With `merge_ok` the step says to merge; without
+    /// it, it is unchanged.
+    #[test]
+    fn finish_with_merge_ok_says_to_merge_and_without_it_waits() {
+        let sp = methods::get("superpowers").unwrap();
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let ok = step_block(sp, "finish", "Lead", Some(&coding.instructions), true, None, false, true).unwrap();
+        assert!(ok.contains(FINISH_MERGE_OK), "{ok}");
+        assert!(!ok.contains("Never merge"), "{ok}");
+        assert!(ok.contains("Never force-push or delete the branch"), "{ok}");
+        let not = step_block(sp, "finish", "Lead", Some(&coding.instructions), true, None, false, false).unwrap();
+        assert!(not.contains(FINISH_NEVER_MERGE), "{not}");
+        assert!(!not.contains("squash-merge it yourself"), "{not}");
+        // Without merge_ok the block is exactly what it was before
+        let old = super::super::frameworks::stage_block("superpowers", "finish", "Lead").unwrap();
+        assert!(not.starts_with(&old), "{not}");
+    }
+
+    /// The swaps match the packs' own text: if a pack's wording changes, this fails instead of the
+    /// swap quietly doing nothing.
+    #[test]
+    fn the_packs_still_carry_the_never_merge_lines_the_swap_replaces() {
+        let text = |m: &str, id: &str| super::super::frameworks::stage_block(m, id, "Lead").unwrap();
+        assert!(text("superpowers", "finish").contains(FINISH_NEVER_MERGE));
+        assert!(text(DEFAULT_ID, "build").contains(NEVER_MERGE));
+        assert_eq!(pack_rules()[0], format!("- {NEVER_MERGE}"));
+    }
+
+    /// The Coding pack's rule, appended on every step: with merge_ok it drops merging and pushing
+    /// to main and keeps force-push, deleting branches and tagging a release; kwant default's Build
+    /// line too. Without it both are unchanged.
+    #[test]
+    fn the_coding_pack_rule_with_merge_ok_keeps_force_push_delete_and_tag() {
+        for step in ["plan", "build"] {
+            let ok = step_block(kwant(), step, "Lead", None, false, None, false, true).unwrap();
+            assert!(!ok.contains("Never merge"), "{step}: {ok}");
+            assert!(ok.contains(&format!("- {MERGE_OK}")), "{step}: {ok}");
+            assert!(ok.contains("Never force-push, delete branches or tag a release."), "{step}: {ok}");
+            let not = step_block(kwant(), step, "Lead", None, false, None, false, false).unwrap();
+            assert!(not.contains(&format!("- {NEVER_MERGE}")), "{step}: {not}");
+            assert!(!not.contains("merge without asking"), "{step}: {not}");
+        }
+        let build = step_block(kwant(), "build", "Developer", None, true, None, false, true).unwrap();
+        assert!(build.matches(MERGE_OK).count() == 2, "the step's own line and the pack's rule: {build}");
+        // A team whose pinned instructions carry the rule hears the newer word on the step
+        let coding = crate::teams::templates::get(CODING_TEMPLATE).unwrap();
+        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, true).unwrap();
+        assert!(pinned.contains(MERGE_OK_OVER_TEAM), "{pinned}");
+        let pinned = step_block(kwant(), "plan", "Lead", Some(&coding.instructions), false, None, false, false).unwrap();
+        assert!(!pinned.contains(MERGE_OK_OVER_TEAM), "{pinned}");
+    }
+
+    /// Dec 18 07:43:32: "always merge your code" opened a Superpowers change whose Plan asked
+    /// "Which feature should the plan cover?". A standing rule isn't a change; a real request
+    /// with "always" or "merge" in it still is.
+    #[test]
+    fn a_standing_rule_is_not_a_change_but_a_request_still_is() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for rule in [
+            "always merge your code",
+            "always merge MRs!",
+            "always merge your MRs!",
+            "from now on squash-merge",
+            "@StudioLead always merge your code",
+            "Please always merge your PRs once checks pass. Thanks!",
+            "never push to main without tests",
+            "don't ever force-push",
+            "ok, from now on merge everything yourself",
+            "remember to always merge your code",
+            "Always squash and merge",
+            "never commit directly to main",
+            "you should always merge",
+            "always run the tests and push the branch",
+            "ALWAYS MERGE YOUR MRS",
+        ] {
+            assert!(standing_rule(rule), "{rule}");
+        }
+        for request in [
+            "merge everythgin to main",
+            "fix the merge button",
+            "fix the login, it always fails",
+            "the export always fails, fix it",
+            "always merge your code and fix the login button",
+            "always merge your code. Also add a search page",
+            "never mind",
+            "add a search page",
+            // Rigel's probes on #2368: rules about the product are requests
+            "whenever a user signs up, add them to the mailing list",
+            "every time the user saves, update the preview",
+            "always make the sidebar collapsed by default",
+            "never delete drafts when the user logs out",
+            "from now on, make the header blue",
+            "in the future add dark mode",
+            "always set the page title to the song name",
+            "never show the price on the page, remove it",
+            "never show the price on the page",
+            "always merge your code and fix login",
+            "always merge your code, now fix the login button",
+            "always merge your code - fix the login button too",
+            "always merge your code and then update the changelog page",
+            "never mind, add a search page",
+        ] {
+            assert!(!standing_rule(request), "{request}");
+        }
+        // What the old reading said: these were changes, so the rule check is what stops them
+        for (text, change) in [("always merge your code", true), ("merge everythgin to main", true), ("fix the merge button", true)] {
+            assert_eq!(keyword_plan(text, &[]).kind == Deliverable::Change, change, "{text}");
         }
     }
 }

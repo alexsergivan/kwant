@@ -199,6 +199,8 @@ pub const REASON_RESUMED: &str = "resumed";
 pub const REASON_PLACE_GONE: &str = "place_gone";
 pub const REASON_DISMISSED: &str = "dismissed";
 pub const REASON_CHANNEL_ARCHIVED: &str = "channel_archived";
+/// steps-honour-always-merge: the Framework change the item asked about closed.
+pub const REASON_CHANGE_CLOSED: &str = "change_closed";
 
 /// A waiting item's kind as the event and `GET /api/waiting` name it.
 fn kind_of(w: &WaitingItem) -> &'static str {

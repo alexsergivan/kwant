@@ -216,6 +216,34 @@ impl Database {
         Ok(rows.into_iter().filter(|w| w.created_at <= at).collect())
     }
 
+    /// steps-honour-always-merge: a Framework change in channel `channel_id` closed. The plain
+    /// items (a reply that asked; no question card, not a stop) `kwant_id` (its lead) opened in
+    /// that chat, any thread of it included, from `from` (the change's start) to `to` (its close)
+    /// end: they asked about a change that is over. Returns the items it closed.
+    pub async fn close_plain_waiting_during(
+        &self,
+        kwant_id: &str,
+        channel_id: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<WaitingItem>, DbError> {
+        let open = sqlx::query_as::<_, WaitingItem>(
+            "SELECT * FROM waiting_on_person WHERE kwant_id = ? AND channel_id = ? AND question_id IS NULL AND kind IS NULL \
+             AND status != 'closed' ORDER BY created_at",
+        )
+        .bind(kwant_id)
+        .bind(channel_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut closed = Vec::new();
+        for w in open.into_iter().filter(|w| w.created_at >= from && w.created_at <= to) {
+            if let Some(row) = self.close_waiting_item(&w.id).await? {
+                closed.push(row);
+            }
+        }
+        Ok(closed)
+    }
+
     /// Closes one item; `None` when it was already closed (or isn't there).
     pub async fn close_waiting_item(&self, id: &str) -> Result<Option<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed' WHERE id = ? AND status != 'closed' RETURNING *")
