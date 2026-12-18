@@ -8,9 +8,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
-### Fixed
-- Bots can open the web app they're running with localhost in their browser
-
 ## [Mac 0.12.23] - 2026-12-18
 
 kwant 0.12.23: smaller changes and fixes.

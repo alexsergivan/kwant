@@ -1515,6 +1515,11 @@ pub struct BrowserController {
     /// never the browser's own address (see [`Self::navigate`]). Defaults to `false` (local, no
     /// rewrite) until a caller that knows otherwise sets it with [`Self::set_browser_elsewhere`].
     browser_elsewhere: Arc<AtomicBool>,
+    /// Stands in for [`Self::own_address_toward_browser`]'s routing-table lookup in a test
+    /// ([`Self::set_own_address_for_test`]): a fake CDP endpoint is on loopback too, so the real
+    /// lookup can never return an address elsewhere there. Never set outside `test-seams`.
+    #[cfg(feature = "test-seams")]
+    own_address_for_test: Arc<std::sync::Mutex<Option<std::net::IpAddr>>>,
 }
 
 /// Stops media in a page that is put to rest, so a feed or video doesn't keep decoding. Media it
@@ -1605,6 +1610,8 @@ impl BrowserController {
             watchers: Arc::default(),
             downloads: Arc::default(),
             browser_elsewhere: Arc::default(),
+            #[cfg(feature = "test-seams")]
+            own_address_for_test: Arc::default(),
         }
     }
 
@@ -2214,7 +2221,9 @@ impl BrowserController {
             return Err(BrowserError::SiteRule(refusal));
         }
         let navigated = match (navigated, &workspace) {
-            (Err(BrowserError::Navigation(_)), Some((_, port))) => Err(BrowserError::WorkspaceUnreachable(*port)),
+            (Err(BrowserError::Navigation(reason)), Some((_, port))) if Self::is_refusal(&reason) => {
+                Err(BrowserError::WorkspaceUnreachable(*port))
+            }
             (other, _) => other,
         };
         let mut result = navigated?;
@@ -2233,6 +2242,24 @@ impl BrowserController {
     /// bot's own workspace, not the browser's own address.
     pub fn set_browser_elsewhere(&self, elsewhere: bool) {
         self.browser_elsewhere.store(elsewhere, Ordering::SeqCst);
+    }
+
+    /// Stands in for the real routing-table lookup in [`Self::own_address_toward_browser`]: a
+    /// test's fake CDP endpoint is on loopback too, so that lookup alone can never exercise a
+    /// browser genuinely elsewhere. Never called outside `test-seams`.
+    #[cfg(feature = "test-seams")]
+    pub fn set_own_address_for_test(&self, addr: std::net::IpAddr) {
+        *self.own_address_for_test.lock().unwrap() = Some(addr);
+    }
+
+    /// Whether a rewritten address's navigation failure is a refusal to connect — nothing
+    /// listening there — rather than something that did answer (a download, a bad certificate, a
+    /// redirect loop, a timeout): only a refusal means "start the server on all addresses", the
+    /// advice [`BrowserError::WorkspaceUnreachable`] gives.
+    fn is_refusal(reason: &str) -> bool {
+        ["ERR_CONNECTION_REFUSED", "ERR_ADDRESS_UNREACHABLE", "ERR_CONNECTION_RESET"]
+            .iter()
+            .any(|needle| reason.contains(needle))
     }
 
     /// Whether `host` is a loopback address: `localhost`/`*.localhost`, `127.0.0.0/8`, `0.0.0.0`,
@@ -2269,7 +2296,20 @@ impl BrowserController {
             return (address, None);
         }
         let Some(port) = url.port_or_known_default() else { return (address, None) };
+        // Decide on the address the way `url::Url` reads it, not the original spelling: a host
+        // kwnt's own string-matching missed (`2130706433`, `0x7f000001`, `%6cocalhost`, ...) is
+        // still kwnt's own port or API once parsed, so the rewrite must not grant new reach there.
+        if crate::mcp::shell_risk::kwnt_url(&format!("http://127.0.0.1:{port}{}", url.path())) {
+            return (address, None);
+        }
         let Some(own) = self.own_address_toward_browser().await else { return (address, None) };
+        // A loopback (or unspecified) "own address" means the browser and kwnt share this
+        // computer's network after all (e.g. a loopback CDP endpoint): rewriting onto another
+        // loopback address would change nothing useful and silently drop the real error, so fail
+        // safe and leave the address, and the old error, alone.
+        if own.is_loopback() || own.is_unspecified() {
+            return (address, None);
+        }
         if url.set_ip_host(own).is_err() {
             return (address, None);
         }
@@ -2284,6 +2324,10 @@ impl BrowserController {
     /// `connect` only asks the routing table). `None` with no route, or a name that doesn't
     /// resolve.
     async fn own_address_toward_browser(&self) -> Option<std::net::IpAddr> {
+        #[cfg(feature = "test-seams")]
+        if let Some(addr) = *self.own_address_for_test.lock().unwrap() {
+            return Some(addr);
+        }
         let endpoint = self.endpoint.clone();
         tokio::task::spawn_blocking(move || {
             use std::net::ToSocketAddrs;
