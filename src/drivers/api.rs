@@ -2408,6 +2408,11 @@ impl Driver for ApiDriver {
                 kwant_name: input.kwant.name.clone(),
                 turn_id: uuid::Uuid::new_v4().to_string(),
             };
+            // #1880: this turn's app tools go by the plan lock under the driver's own turn id,
+            // until the turn ends (or is aborted)
+            let _plan_lock = input.plan_lock.as_deref().map(|paths| {
+                crate::server::plan_lock::hold_while(&caller.turn_id, crate::server::plan_lock::PlanLock::from_paths(paths))
+            });
             let history = self.conversation_history(&request, &input).await;
             let messages = if anthropic {
                 let now = Prefix {
@@ -3571,6 +3576,7 @@ mod tests {
             delivery: None,
             fresh_eyes: false,
             expects: String::new(),
+            plan_lock: None,
         }
     }
 
@@ -4686,6 +4692,56 @@ printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
     #[cfg(unix)]
     fn caller() -> Caller {
         Caller { kwant_id: "k1".into(), kwant_name: "Ada".into(), turn_id: "t1".into() }
+    }
+
+    /// #1880: an API engine's app tool call goes by the plan lock (held under the driver's own turn
+    /// id while the turn runs): a write outside `_bmad-output/` never reaches the server, a planning
+    /// write does, and once the lock is released (the plan approved) every write does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_plan_locked_api_turn_writes_only_planning_documents() {
+        use crate::server::plan_lock::{hold_while, PlanLock};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::mcp::McpTurnContext {
+            servers: vec![silent_tool_server(dir.path())],
+            approver: Arc::new(crate::mcp::FixedApprover(true)),
+            config_dir: dir.path().to_path_buf(),
+            permission_url: None,
+            gateway: None,
+            max_tool_iterations: 4,
+            approvals: crate::mcp::Approvals::Off,
+            records: Default::default(),
+            kwnt_only: false,
+            media: None,
+        };
+        let (session, problems) = McpToolSession::open(&ctx, Some(dir.path())).await;
+        assert!(problems.is_empty(), "{problems:?}");
+        let tools = TurnTools(Some(session));
+        let who = Caller { kwant_id: "k1".into(), kwant_name: "Ada".into(), turn_id: "plan-lock-api-turn".into() };
+        let calls = || server_read(dir.path()).into_iter().filter(|m| m["method"] == "tools/call").count();
+        /// Whether the call reached the server (which never answers it).
+        async fn reaches(tools: &TurnTools, who: &Caller, id: &str, args: &str) -> bool {
+            let call = tools.get().unwrap().call(who, id, "mcp__silent__slow_write", args);
+            tokio::time::timeout(Duration::from_millis(300), call).await.is_err()
+        }
+
+        let held = hold_while(&who.turn_id, PlanLock::from_paths(&["_bmad-output/".to_string()]));
+        let out = tools.get().unwrap().call(&who, "c1", "mcp__silent__slow_write", r#"{"path": "orders.py"}"#).await;
+        assert_eq!(out.status, "denied", "{}", out.text);
+        assert!(out.text.contains("hasn't approved the plan"), "{}", out.text);
+        assert!(out.text.contains("_bmad-output/"), "{}", out.text);
+        assert_eq!(calls(), 0, "the refused write never reached the server");
+        assert!(reaches(&tools, &who, "c2", r#"{"path": "_bmad-output/planning-artifacts/prd.md"}"#).await, "a planning write runs");
+        assert_eq!(wait_for_read(dir.path(), "tools/call").await.iter().filter(|m| m["method"] == "tools/call").count(), 1);
+
+        drop(held);
+        assert!(reaches(&tools, &who, "c3", r#"{"path": "orders.py"}"#).await, "approved: the code write runs");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while calls() < 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(calls(), 2);
+        tools.finish().await;
     }
 
     /// mcp-cancel-api-turns: a stopped API turn is aborted mid-call, as routes.rs does with

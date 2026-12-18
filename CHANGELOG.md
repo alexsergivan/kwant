@@ -8,6 +8,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.21] - 2026-12-18
+
+kwant 0.12.21: smaller changes and fixes.
+
+### Added
+- A hosted kwant runs every bot on its own "kwant AI" account, keeps the cost the gateway reports for each call, and keeps each call under its size limit by compacting long conversations and tool results first; when this month's AI is used up, a message is still too long or the AI is unavailable, it shows a plain sentence instead of an error (#2200, #2202)
+- Each bot has a Browser switch under More options: with it off, the bot gets no browser tools and no browser section in its prompt, so each of its messages costs about 2,000 fewer tokens, and a browser call it still makes is refused (#2302)
+- When kwant loses its live connection, a quiet "Offline · reconnecting…" line shows after a few seconds, Send waits and keeps your text, and "Back online" shows once it reconnects; a bot's Working clock also keeps counting from the start of its turn after you refresh the page (#2321)
+- Search (Ctrl K) now finds your bots, teams, channels and pages such as Settings, Routines and the Mission board, shown above the chat results; with the box empty it lists the chats you opened last, and Enter opens the first hit (#2328)
+
+### Changed
+- kwant's libraries, build tools and pinned Rust toolchain are updated to their newest compatible versions (#2297)
+- A tool call's time now reads the same in a reply's Details, its tool list and the Tools panel ("8.4 s", "1 m 15 s"), instead of "8.4s" in Details and "75.0 s" in the panel (#2334)
+- kwant uses less memory at idle: the connections for push notifications, Find a tool, Composio, MCP sign-in, Bitwarden and agents in a VM are set up the first time they are needed, not at start (#2342)
+- A reply's finished "Worked" time now reads like its tool times ("Worked 1 m 25 s", not "1:25"), and screen readers say these times in minutes and seconds ("1 minute 25 seconds") instead of "1 m 25 s" (#2358)
+
+### Fixed
+- The Computer card in Settings never shows a mode you can't use as selected; when VM needs Docker it says so in one plain line with the install command to copy, and a bot's browser call no longer says Docker needs installing when Docker is running but one of its commands failed (#1799, #2304)
+- Settings, Search, New bot and the other panels that load when you first open them open right away again, instead of about 0.2 s late (#2322)
+- The watchdog no longer flags placeholders such as `<your token>` as keys, and doesn't repeat the same alert (#2315)
+- When Push anyway can't push a bot's commit, for example because GitHub already has newer commits on that branch, the card now says why in plain words and the bot is told to rebase or push to a new branch instead of running the same push again; a push of the same commit from another checkout of the same repo now uses your Push anyway too (#2333)
+- Removing a watched repo in Dev mode now also removes its project map, and a repo moved to GitHub Enterprise keeps its map (#2337)
+- "New" stickers tell the truth: a fresh install shows none, and later at most one shows, the newest, on the sidebar or tab it points to. The sticker next to "For example" / "Try asking" is gone, and Pip's phone welcome says where Pip really is (#2336)
+- Telegram approval requests no longer show kwant's internal tool server name (#2340)
+- A reply's "Used N tools" time is now how long the tools took, not the sum of calls that ran at the same time (#2344)
+- A guest or Telegram customer now gets the reply when you allow or retry their bot's tool call after the request timed out (#2355)
+
 ## [Mac 0.12.20] - 2026-12-17
 
 kwant 0.12.20: smaller changes and fixes.

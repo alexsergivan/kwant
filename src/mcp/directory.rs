@@ -913,19 +913,6 @@ fn pack(mut items: Vec<Item>) -> Vec<Item> {
     items
 }
 
-/// Hands memory the allocator holds but nothing uses back to the system. A full sync parses the
-/// whole registry page by page on tokio's worker threads, and glibc keeps what those threads
-/// freed in their own arenas: CI measured ~12 MB of it still resident 30 s after a 75,000-entry
-/// sync. Elsewhere (macOS, musl) a no-op.
-fn give_back_freed_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: malloc_trim only walks glibc's own arenas and releases free pages; it takes a
-    // plain integer and touches no memory of ours.
-    unsafe {
-        libc::malloc_trim(0);
-    }
-}
-
 /// The allocator's own count, for the sync's log line: what's in use (heap and mmap) and what it
 /// holds free, in MB, and this process's resident anonymous memory (RssAnon). Linux glibc only.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1184,7 +1171,7 @@ impl Directory {
                 let synced = self.sync_once(&registry).await;
                 let untrimmed = heap_now();
                 // The pages, rows and the copy this sync replaced are all freed by now.
-                give_back_freed_memory();
+                crate::heap::give_back_freed_memory();
                 self.log_memory(before, untrimmed, heap_now());
                 let wait = match synced {
                     Ok(_) => {
@@ -1626,7 +1613,7 @@ mod tests {
         assert_eq!(again.iter().map(|i| parts_of(&i.key)).collect::<Vec<_>>(), before);
         assert!(!Arc::ptr_eq(&again[0].key.text, &packed[0].key.text));
         drop(packed);
-        give_back_freed_memory();
+        crate::heap::give_back_freed_memory();
         assert_eq!(again.iter().map(|i| parts_of(&i.key)).collect::<Vec<_>>(), before);
     }
 

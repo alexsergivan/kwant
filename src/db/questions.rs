@@ -283,6 +283,16 @@ impl Database {
         .await?)
     }
 
+    /// The open questions `kwant_id` asked at or before `at`, oldest first
+    /// (prepush-wait-closes-with-card: what a settled pre-push card of that bot may close).
+    pub async fn open_questions_of(&self, kwant_id: &str, at: DateTime<Utc>) -> Result<Vec<Question>, DbError> {
+        let rows = sqlx::query_as::<_, Question>("SELECT * FROM questions WHERE status = 'open' AND kwant_id = ? ORDER BY created_at")
+            .bind(kwant_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().filter(|q| q.created_at <= at).collect())
+    }
+
     /// Closes an open question; `false` when it wasn't open any more (someone else closed it).
     pub async fn close_question(&self, id: &str, status: &str, answer: Option<&str>) -> Result<bool, DbError> {
         let done = sqlx::query(

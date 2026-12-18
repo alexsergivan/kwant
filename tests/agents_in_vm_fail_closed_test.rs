@@ -65,6 +65,7 @@ fn turn(folder: Option<&Path>) -> TurnInput {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     }
 }
 

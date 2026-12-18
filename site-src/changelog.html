@@ -27,6 +27,18 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01221" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.21</p>
+      <h2>Smaller changes in 0.12.21</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01221" class="span3"><h3>Smaller changes in 0.12.21</h3><p>The Computer card in Settings never shows a mode you can't use as selected. When VM needs Docker, it says so in one plain line, with the install command in a box you can copy. A bot's browser call no longer says Docker needs installing when Docker is running and only one of its commands failed. Settings, Search, New bot and the other panels that load when you first open them open right away again, instead of about 0.2 s late. The watchdog no longer flags placeholders such as <your token> as keys, and it doesn't repeat the same alert. Each bot now has a Browser switch under More options. With it off, the bot gets no browser tools and no browser section in its prompt, so each of its messages costs about 2,000 fewer tokens, and a browser call it still makes is refused. When kwant loses its live connection, a quiet "Offline · reconnecting…" line shows after a few seconds. Send waits and keeps your text, and "Back online" shows once it reconnects. A bot's Working clock now keeps counting after you refresh the page instead of starting again at 0:00. Search (Ctrl K) now finds your bots, teams, channels and pages such as Settings, Routines and the Mission board, above the chat results. With the box empty it lists the chats you opened last, and Enter opens the first hit. When Push anyway can't push a bot's commit, for example because GitHub already has newer commits on that branch, the card now says why in plain words. The bot is told to rebase or push to a new branch instead of running the same push again. A push of the same commit from another checkout of the same repo now uses your Push anyway too. A tool call's time now reads the same in a reply's Details, its tool list and the Tools panel (8.4 s, 1 m 15 s), and a call under a second shows 840 ms instead of 0.8 s. Removing a watched repo in Dev mode now also removes its project map, and a repo moved to GitHub Enterprise keeps its map. New stickers tell the truth: none on a fresh install, then at most one, the newest, on the sidebar or tab it points to, and Pip's phone welcome says where Pip really is. Approval requests on Telegram no longer show the name of kwant's internal tool server. kwant uses less memory at idle: connections for push notifications, Find a tool, Composio, MCP sign-in, Bitwarden and VM agents start on first use. The "Used N tools" time over a reply's tool list counts calls that ran side by side once, so it no longer reads longer than the tools took. When you allow or retry a bot's tool call late, the guest or Telegram customer who asked now gets the reply, not just your thread. A reply's finished time now reads like its tool times (Worked 1 m 25 s, not 1:25), and screen readers say these times in minutes and seconds.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-01220" class="fgroup">
   <div class="wrap">
     <div class="section-head">
