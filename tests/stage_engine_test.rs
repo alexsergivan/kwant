@@ -1389,3 +1389,134 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
     let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
     assert!(rows.iter().any(|r| r.id == change_id), "the new Stuck row shows although the old one was dismissed");
 }
+
+// ── steps-honour-always-merge ───────────────────────────────────────────────────────────────
+
+/// The person's Always allow on merging, as the floor card saves it (dev/floor.rs `grant_key`).
+const MERGE_GRANT: (&str, &str, &str) = ("prod_floor", "spc_default:push_main", "mcp__github__merge_pull_request");
+
+/// Dec 18 07:43: StudioLead had the person's Always allow on merging, yet its steps said "Never
+/// merge … You merge." With the grant, bot-wide or team-wide, the step block says to merge once
+/// the checks pass; without it, the never-merge line stays.
+#[tokio::test]
+async fn with_always_allow_on_merging_the_step_says_to_merge() {
+    let env = setup().await;
+    let merge_line = "Never force-push, delete branches or tag a release. The person has said to merge without asking";
+    let never_line = "Never merge, push to the main branch, force-push, delete branches or tag a release. You merge.";
+
+    // Bot-wide grant, Superpowers team without instructions: the pack rules come with the block
+    let (team_id, channel, ids) = team(&env, "am-bot-wide", &[("AmA", "Tech Lead"), ("AmB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    let (kind, value, tool) = MERGE_GRANT;
+    env.state.db.save_bot_wide_allowed(&ids[0], kind, value, tool).await.unwrap();
+    behave("AmA", "Here's what I have so far on the design.");
+    say_in(&env, &channel, "@AmA update the song studio").await;
+    wait_for("the lead's Brainstorm turn", || async { !step_prompts("AmA").is_empty() }).await;
+    settle(&env, &channel).await;
+    let tl = step_prompts("AmA");
+    assert!(tl[0].contains(merge_line), "bot-wide grant: {}", tl[0]);
+    assert!(!tl[0].contains(never_line), "bot-wide grant: {}", tl[0]);
+
+    // No grant: the same team shape keeps the never-merge line
+    let (team_id, channel, _) = team(&env, "am-none", &[("AnA", "Tech Lead"), ("AnB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    behave("AnA", "Here's what I have so far on the design.");
+    say_in(&env, &channel, "@AnA update the song studio").await;
+    wait_for("the lead's Brainstorm turn", || async { !step_prompts("AnA").is_empty() }).await;
+    settle(&env, &channel).await;
+    let tl = step_prompts("AnA");
+    assert!(tl[0].contains(never_line), "no grant: {}", tl[0]);
+    assert!(!tl[0].contains(merge_line), "no grant: {}", tl[0]);
+
+    // Team-wide grant on a Coding pack team whose pinned instructions say "Never merge": the block
+    // says the person has since allowed it
+    let bots = coding_pack("Amt");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let (team_id, channel, ids) = team(&env, "am-team-wide", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    assert!(env.state.db.save_team_wide_allowed(&team_id, &ids[0], kind, value, tool).await.unwrap());
+    behave("AmtLead", "Plan: a small CLI and its tests.");
+    say_in_team(&env, &team_id, &channel, TODO_CLI).await;
+    wait_for("the lead's Plan turn", || async { !step_prompts("AmtLead").is_empty() }).await;
+    settle(&env, &channel).await;
+    let tl = step_prompts("AmtLead");
+    assert!(tl[0].contains("The person has since said to merge without asking"), "team-wide grant: {}", tl[0]);
+}
+
+/// Dec 18 07:47: "always merge your code" opened a new Superpowers change whose Plan step asked
+/// "Which feature should the plan cover?". A standing rule starts no change; a request to merge
+/// still does.
+#[tokio::test]
+async fn always_merge_your_code_is_a_rule_and_merge_everything_to_main_is_a_change() {
+    let env = setup().await;
+    let bots = coding_pack("Ar");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "am-rule", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    behave("ArLead", "Noted: I'll merge my own pull requests once their checks pass.");
+
+    who_gets(&env, &team_id, &channel, "always merge your code", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "a standing rule starts no change");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+    }
+
+    behave("ArLead", "Plan: merge the open branches into main.");
+    let got = who_gets(&env, &team_id, &channel, "merge everythgin to main", &names).await;
+    assert_eq!(got, ["ArLead"], "the request goes to the lead");
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "a request to merge is a change: {list:?}");
+    assert!(step_prompts("ArLead").first().is_some_and(|p| p.contains("[Framework step]")), "the lead starts the steps");
+}
+
+/// The open waits `kwant` has in `channel`.
+async fn plain_waits(env: &Env, channel: &str, kwant: &str) -> Vec<kwnt::db::waiting::WaitingItem> {
+    env.state.db.list_waiting(None).await.unwrap().into_iter().filter(|w| w.kwant_id == kwant && w.channel_id.as_deref() == Some(channel)).collect()
+}
+
+/// Dec 18: the Plan step of the change "always merge your code" opened asked "Which feature should
+/// the plan cover?"; the lead ended the change at 07:58, but the wait stayed open and would have
+/// reminded the person the next day. Closing a change closes the plain waits its lead opened in
+/// that chat during it; another bot's wait there stays.
+#[tokio::test]
+async fn closing_a_change_closes_the_plan_steps_wait() {
+    let env = setup().await;
+    let (team_id, channel, ids) = team(&env, "am-wait", &[("AwA", "Tech Lead"), ("AwB", "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    behave("AwA", "Done: docs/superpowers/specs/2026-12-18-merge-rule-design.md written");
+    behave("AwA.next", "I can't write the plan yet: there's no feature in the request.\n\nWhich feature should the plan cover?");
+    say_in(&env, &channel, "@AwA update the song studio").await;
+    wait_for("the lead's Plan turn", || async { step_prompts("AwA").len() >= 2 }).await;
+    settle(&env, &channel).await;
+
+    let lead_waits = plain_waits(&env, &channel, &ids[0]).await;
+    assert_eq!(lead_waits.len(), 1, "the Plan step's question waits on the person: {lead_waits:?}");
+    assert!(lead_waits[0].question.contains("Which feature should the plan cover?"), "{:?}", lead_waits[0]);
+    let other = kwnt::db::waiting::NewWaitingItem {
+        kwant_id: ids[1].clone(),
+        channel_id: Some(channel.clone()),
+        direct_kwant_id: None,
+        thread_id: None,
+        question_id: None,
+        message_id: None,
+        question: "Which port should the dev server use?".into(),
+        due_at: None,
+    };
+    env.state.db.add_waiting(&other).await.unwrap().expect("another bot's wait");
+
+    // The watchdog carries the Plan on; the lead ends the change: the request needs no steps
+    let done = "That was a working rule, not a feature.\nDone: no steps left";
+    behave("AwA", done);
+    behave("AwA.next", done);
+    let nudged = stage_engine::drive(&env.state, chrono::Utc::now() + chrono::Duration::minutes(11)).await;
+    assert_eq!(nudged.len(), 1, "the idle Plan is carried on");
+    wait_for("the watchdog's turn", || async { !carry_ons("AwA").is_empty() }).await;
+    settle(&env, &channel).await;
+
+    let c = &changes(&env, &team_id).await[0];
+    assert!(!c["closed_at"].is_null(), "the lead's Done closed the change: {c}");
+    assert!(plain_waits(&env, &channel, &ids[0]).await.is_empty(), "the Plan step's wait closed with the change");
+    let theirs = plain_waits(&env, &channel, &ids[1]).await;
+    assert_eq!(theirs.len(), 1, "another bot's wait in the chat stays: {theirs:?}");
+}
