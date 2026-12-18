@@ -190,11 +190,7 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         sender_id: format!("{SOURCE}:{code}:{guest}"),
         meta: json!({ "source": SOURCE, "from_customer": player.name, "pocket_code": code, "guest_id": guest }),
         texts: &texts,
-        note: match desk::booking_facts(&s.spec, &s.kit_state, guest, chrono::Utc::now()) {
-            _ if maker => santa_desk::maker_note(&player.name, &never, desk::guide(&s.spec), chrono::Utc::now().date_naive()),
-            Some(booking) => booking_note(&player.name, &never, desk::guide(&s.spec), &booking),
-            None => desk_note(&player.name, &never, desk::guide(&s.spec)),
-        },
+        note: guest_note(&s, guest, &player.name, maker, &never),
         opts: if maker { santa_desk::maker_opts } else { guest_opts },
         extra_meta: json!({ "pocket_code": code, "guest_reply": true }),
     };
@@ -212,22 +208,7 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         },
         Err(_) => None,
     };
-    let step = match result {
-        Ok(reply) => match outsider::handoff_reason(&reply, desk::REASON_MAX) {
-            // santa-public round 4: nobody reads a make desk, so its bot's `[[person]]` is Santa's
-            // own line, never a wait for a host
-            Some(_) if maker => say_instead(state, code, guest, santa_desk::NO_HOST, cost).await,
-            Some(why) => hand_off(state, code, guest, &asked_why(&label, why), desk::HANDOFF, cost).await,
-            None => {
-                let app_url = outsider::app_url(state, &kwant.space_id).await;
-                match outsider::plain_reply(&reply, app_url.as_deref()) {
-                    Some(out) => pocket::server_event(state, code, "answer", &json!({ "guest": guest, "text": out, "cost_usd": cost })).await.map(|_| ()),
-                    None => no_reply(state, code, guest, maker, &label, NoReply::Empty, cost).await,
-                }
-            }
-        },
-        Err(_) => no_reply(state, code, guest, maker, &label, NoReply::Failed, None).await,
-    };
+    let step = deliver(state, code, guest, maker, &label, &kwant, result, cost).await;
     match step {
         Ok(()) => true,
         Err(e) => {
@@ -237,6 +218,68 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
             }
             false
         }
+    }
+}
+
+/// What a guest turn's result puts on the guest's page: the reply's plain text, the hand-off, or
+/// why no reply came.
+#[allow(clippy::too_many_arguments)]
+async fn deliver(state: &AppState, code: &str, guest: &str, maker: bool, label: &str, kwant: &Kwant, result: Result<String, String>, cost: Option<f64>) -> pocket::PResult<()> {
+    match result {
+        Ok(reply) => match outsider::handoff_reason(&reply, desk::REASON_MAX) {
+            // santa-public round 4: nobody reads a make desk, so its bot's `[[person]]` is Santa's
+            // own line, never a wait for a host
+            Some(_) if maker => say_instead(state, code, guest, santa_desk::NO_HOST, cost).await,
+            Some(why) => hand_off(state, code, guest, &asked_why(label, why), desk::HANDOFF, cost).await,
+            None => {
+                let app_url = outsider::app_url(state, &kwant.space_id).await;
+                match outsider::plain_reply(&reply, app_url.as_deref()) {
+                    Some(out) => pocket::server_event(state, code, "answer", &json!({ "guest": guest, "text": out, "cost_usd": cost })).await.map(|_| ()),
+                    None => no_reply(state, code, guest, maker, label, NoReply::Empty, cost).await,
+                }
+            }
+        },
+        Err(_) => no_reply(state, code, guest, maker, label, NoReply::Failed, None).await,
+    }
+}
+
+/// late-approval-reaches-outsider: a guest turn resumed after a late Allow or a Retry
+/// ([`outsider::deliver_resumed`]) reaches the guest the way [`run_one`]'s does. Nothing when
+/// the guest, their thread or the desk is gone.
+pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, thread_id: &str, result: Result<String, String>) {
+    let Some((code, s, guest, _)) = guest_of_thread(state, thread_id).await else { return };
+    let (maker, label) = (desk::makes_santa(&s.spec), desk::bot_label(&s.spec));
+    if deliver(state, &code, &guest, maker, &label, kwant, result, None).await.is_err() {
+        tracing::info!(code = %code, "a resumed guest turn's reply found no guest to reach");
+    }
+}
+
+/// late-approval-reaches-outsider: the note a resumed guest turn's prompt ends with, the one
+/// [`run_one`] would give this guest now ([`outsider::resumed_note`]). `None` when the guest,
+/// their thread or the desk is gone.
+pub(in crate::server) async fn resumed_note(state: &AppState, kwant: &Kwant, thread_id: &str) -> Option<String> {
+    let (_, s, guest, name) = guest_of_thread(state, thread_id).await?;
+    let never = outsider::never_rules(state, &kwant.space_id, &kwant.id).await;
+    Some(guest_note(&s, &guest, &name, desk::makes_santa(&s.spec), &never))
+}
+
+/// The open desk, the guest (still a player) and their name, for the bot's thread with them.
+async fn guest_of_thread(state: &AppState, thread_id: &str) -> Option<(String, std::sync::Arc<pocket::Snapshot>, String, String)> {
+    for code in state.db.pocket_codes_open_of_kit(desk::ID).await.unwrap_or_default() {
+        let Ok(Some(s)) = pocket::snapshot(state, &code).await else { continue };
+        let Some(guest) = desk::guest_of_thread(&s.kit_state, thread_id) else { continue };
+        let name = s.players.iter().find(|p| p.id == guest)?.name.clone();
+        return Some((code, s, guest, name));
+    }
+    None
+}
+
+/// The note after a guest's messages: the make desk's, the booking desk's or the guide's.
+fn guest_note(s: &pocket::Snapshot, guest: &str, name: &str, maker: bool, never: &[String]) -> String {
+    match desk::booking_facts(&s.spec, &s.kit_state, guest, chrono::Utc::now()) {
+        _ if maker => santa_desk::maker_note(name, never, desk::guide(&s.spec), chrono::Utc::now().date_naive()),
+        Some(booking) => booking_note(name, never, desk::guide(&s.spec), &booking),
+        None => desk_note(name, never, desk::guide(&s.spec)),
     }
 }
 

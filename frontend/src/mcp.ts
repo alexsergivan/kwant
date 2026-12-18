@@ -673,6 +673,8 @@ export interface RecordedToolCall {
   status?: 'ok' | 'error' | 'denied' | 'allowed' | string;
   result?: string;
   duration_ms?: number;
+  /** tool-call-wall-span: the call's start as epoch ms; older records have none. */
+  started_at?: number;
 }
 
 /** Reads a message's `tool_calls` (a JSON string from the API, or already parsed). */

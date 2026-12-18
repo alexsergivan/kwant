@@ -385,7 +385,7 @@ test('ui-perf: the picker, the Skills sheet, the catalog and ModelPicker stay ou
   const chat = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
   for (const mod of ['./BigModelPicker', './SkillsSheet', '../modelCatalog', './ModelPicker', './composerPickers'])
     assert.doesNotMatch(chat, new RegExp(`^import [^;]*from '${mod.replace(/[./]/g, '\\$&')}'`, 'm'), mod);
-  assert.match(chat, /lazy\(\(\) => loadPickers\(\)/);
+  assert.match(chat, /lazyPreload\('modelPicker', \(\) => loadPickers\(\)/);
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /from '\.\/modelCatalog'/);
 });

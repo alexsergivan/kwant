@@ -7,7 +7,7 @@ use super::{
 };
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// OpenAI-compatible APIs reject function names outside `^[a-zA-Z0-9_-]{1,64}$`.
 fn valid_function_name(name: &str) -> bool {
@@ -278,6 +278,9 @@ impl McpToolSession {
         raw_arguments: &str,
     ) -> CallOutcome {
         let start = Instant::now();
+        // tool-call-wall-span: the call's start on the wall clock, so the folded "Used N tools"
+        // header can show how long calls that ran at the same time took, not their sum
+        let started_at = epoch_ms();
         let arguments: Value = if raw_arguments.trim().is_empty() {
             json!({})
         } else {
@@ -297,6 +300,7 @@ impl McpToolSession {
                 "tool": tool,
                 "arguments": arguments,
                 "status": "error",
+                "started_at": started_at,
                 "duration_ms": start.elapsed().as_millis() as u64,
                 "result": truncate_text(&stopped.text, RECORD_RESULT_MAX_CHARS),
                 "repeat_stopped": stopped.count,
@@ -398,6 +402,7 @@ impl McpToolSession {
             "tool": tool,
             "arguments": arguments,
             "status": status,
+            "started_at": started_at,
             "duration_ms": start.elapsed().as_millis() as u64,
         });
         if status != "denied" && status != "unanswered" {
@@ -525,6 +530,11 @@ fn local_address_with(arguments: &serde_json::Value, resolve: &dyn Fn(&str, u16)
         }
     }
     walk(arguments, 0, resolve)
+}
+
+/// Now as epoch milliseconds (0 if the clock reads before 1970).
+fn epoch_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 #[cfg(test)]

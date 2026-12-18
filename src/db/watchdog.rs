@@ -107,8 +107,11 @@ impl Database {
         Ok(())
     }
 
-    /// Records `f` unless its bot has this rule muted at `f.at` or the same finding is already
-    /// there, in one statement. The new row's id, or `None` when nothing was recorded.
+    /// Records `f` unless its bot has this rule muted at `f.at`, the same finding is already there
+    /// (same dedupe key), or an open finding of the same bot and rule already shows the same
+    /// evidence (a repeat in a later turn: watchdog-placeholders), in one statement. Once that one
+    /// is dismissed, a repeat opens a new finding. The new row's id, or `None` when nothing was
+    /// recorded.
     pub async fn record_watchdog_finding(&self, f: &NewFinding) -> Result<Option<i64>, DbError> {
         let at = stamp(f.at);
         let done = sqlx::query(
@@ -117,6 +120,10 @@ impl Database {
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
              WHERE NOT EXISTS (
                 SELECT 1 FROM watchdog_mutes WHERE kwant_id = ? AND rule = ? AND (until IS NULL OR until > ?)
+             )
+             AND NOT EXISTS (
+                SELECT 1 FROM watchdog_findings
+                 WHERE kwant_id = ? AND rule = ? AND state = 'open' AND evidence = ?
              )",
         )
         .bind(&f.kwant_id)
@@ -132,6 +139,9 @@ impl Database {
         .bind(&f.kwant_id)
         .bind(&f.rule)
         .bind(&at)
+        .bind(&f.kwant_id)
+        .bind(&f.rule)
+        .bind(&f.evidence)
         .execute(&self.pool)
         .await?;
         Ok((done.rows_affected() > 0).then(|| done.last_insert_rowid()))

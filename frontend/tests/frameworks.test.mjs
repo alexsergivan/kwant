@@ -142,7 +142,8 @@ test('card: one row per coding team with its Framework and stop line, the select
   assert.match(rows[0].textContent, /web.*kwant default · Stops before building/);
   assert.equal(rows[0].querySelector('b')?.textContent, 'kwant default', 'Mira fix 4: the Framework name is bold');
   assert.equal(host.querySelector('#fw-default').value, 'kwant');
-  assert.ok(host.querySelector('[data-new-tag="frameworks"]'), 'New sticker until the first sheet open');
+  // #1802: a settings heading isn't a navigation item, so its sticker never draws; opening the sheet still marks it used.
+  assert.equal(host.querySelector('[data-new-tag="frameworks"]'), null, 'no New sticker on the settings card');
   await click(rows[0].querySelector('button'));
   assert.ok(document.querySelector('[data-framework-sheet]'));
   assert.equal(localStorage.getItem('kwant:new:0.10.3:frameworks') !== null, true, 'opening the sheet marks it seen');
