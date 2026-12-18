@@ -3779,6 +3779,16 @@ async fn run_kwant_turn_inner(
                             prompt, nav.url, nav.title, clickable.join(" | "), preview
                         )
                     };
+                    if let Some(note) = &nav.workspace_note {
+                        final_prompt = format!("{}\n\n[Sandbox Browser Note: {}]", final_prompt, note);
+                    }
+                }
+                Err(crate::sandbox::BrowserError::WorkspaceUnreachable(port)) => {
+                    page_failed = true;
+                    final_prompt = format!(
+                        "{}\n\n[Sandbox Browser State: Tried to open {} in the right-panel bot browser, but nothing answered on port {} in your workspace. Tell the user to start the server listening on all addresses (e.g. `next dev -H 0.0.0.0`, `vite --host`), then try again. Do not say the address looks wrong.]",
+                        prompt, target_url, port
+                    );
                 }
                 Err(crate::sandbox::BrowserError::Navigation(reason)) => {
                     page_failed = true;
@@ -7697,6 +7707,9 @@ fn browser_request_failed(error: crate::sandbox::BrowserError) -> (StatusCode, J
             "error": format!("The site could not be reached ({}). The browser is working; check the address.", reason)
         })));
     }
+    if matches!(error, crate::sandbox::BrowserError::WorkspaceUnreachable(_)) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": error.to_string()})));
+    }
     tracing::warn!("Sandbox browser request failed: {}", error);
     if crate::sandbox::outage(&error) == crate::sandbox::Outage::Busy {
         return browser_busy();
@@ -7811,6 +7824,9 @@ pub async fn navigate_sandbox(
     page["team_id"] = json!(super::browser_pages::page_team(&team_id));
     page["requested_url"] = json!(payload.url);
     page["status_code"] = json!(nav.status_code);
+    if let Some(note) = &nav.workspace_note {
+        page["note"] = json!(note);
+    }
     Ok(Json(page))
 }
 

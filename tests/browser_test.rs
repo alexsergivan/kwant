@@ -13,6 +13,7 @@ fn test_browser_controller_serialization_and_helpers() {
         url: "https://example.com".into(),
         title: "Example Domain".into(),
         status_code: 200,
+        workspace_note: None,
     };
 
     let json = serde_json::to_string(&nav).unwrap();
@@ -1072,4 +1073,129 @@ async fn a_browser_without_a_fixed_viewport_gets_no_override_on_reconnect() {
     assert_eq!(page_size(&ctrl).await, "1280x713");
     assert!(connections.load(Ordering::SeqCst) >= 2);
     assert!(!log.lock().await.iter().any(|(_, m)| m.starts_with("Emulation.")));
+}
+
+/// On kwant.jumpin.games the bot browser is its own container next to kwnt: a bot's own dev
+/// server on `localhost` means the browser's container, never the bot's workspace, so a bot
+/// opening `http://localhost:3101/...` got `ERR_CONNECTION_REFUSED` (kwant.jumpin.games live
+/// watch, Dec 2026). [`BrowserController::navigate`] rewrites a loopback host to kwnt's own
+/// address on the network the sandbox browser reaches it on, once [`BrowserController::set_browser_elsewhere`]
+/// marks the session as not sharing this computer's network — keeping the port, path and query.
+#[tokio::test]
+async fn navigate_rewrites_loopback_to_kwnts_own_address_when_the_browser_is_elsewhere() {
+    let (ctrl, log) = recording_browser(json!(null)).await;
+    ctrl.set_browser_elsewhere(true);
+    for input in [
+        "http://localhost:3101/settings?x=1",
+        "http://127.0.0.1:3101/settings?x=1",
+        "http://127.5.6.7:3101/settings?x=1",
+        "http://sub.localhost:3101/settings?x=1",
+        "http://[::1]:3101/settings?x=1",
+        "http://0.0.0.0:3101/settings?x=1",
+    ] {
+        log.lock().await.clear();
+        let nav = ctrl.navigate(input).await.unwrap_or_else(|e| panic!("{input}: {e}"));
+        let sent = log.lock().await.iter()
+            .find(|(m, _)| m == "Page.navigate")
+            .unwrap_or_else(|| panic!("{input}: no Page.navigate was sent"))
+            .1["url"].as_str().unwrap().to_string();
+        // The fake CDP endpoint is on 127.0.0.1, so that's what kwnt's own address resolves to here
+        assert_eq!(sent, "http://127.0.0.1:3101/settings?x=1", "{input}");
+        assert_eq!(nav.url, sent, "{input}");
+        let note = nav.workspace_note.unwrap_or_else(|| panic!("{input}: no workspace_note"));
+        assert!(note.contains(&sent), "{input}: {note}");
+    }
+}
+
+/// A non-loopback address is never rewritten, and neither is a loopback one in local mode (the
+/// default before [`BrowserController::set_browser_elsewhere`] is called): only a bot talking to
+/// a browser elsewhere needs its own workspace instead of `localhost`.
+#[tokio::test]
+async fn navigate_leaves_non_loopback_addresses_and_local_mode_alone() {
+    let (ctrl, log) = recording_browser(json!(null)).await;
+    ctrl.set_browser_elsewhere(true);
+    let nav = ctrl.navigate("https://example.com/path?q=1").await.unwrap();
+    let sent = log.lock().await.iter().find(|(m, _)| m == "Page.navigate").unwrap().1["url"].as_str().unwrap().to_string();
+    assert_eq!(sent, "https://example.com/path?q=1");
+    assert!(nav.workspace_note.is_none());
+
+    let (ctrl, log) = recording_browser(json!(null)).await;
+    // browser_elsewhere left at its default: local mode, unchanged
+    let nav = ctrl.navigate("http://localhost:3101/settings").await.unwrap();
+    let sent = log.lock().await.iter().find(|(m, _)| m == "Page.navigate").unwrap().1["url"].as_str().unwrap().to_string();
+    assert_eq!(sent, "http://localhost:3101/settings");
+    assert!(nav.workspace_note.is_none());
+}
+
+/// The rewrite can't become a new way to reach kwnt's own app port or API: those loopback
+/// addresses are left exactly as a bot could already (not) reach them today.
+#[tokio::test]
+async fn navigate_never_rewrites_kwnts_own_app_port_or_api() {
+    let (ctrl, log) = recording_browser(json!(null)).await;
+    ctrl.set_browser_elsewhere(true);
+    for kwnt_address in ["http://localhost:8799/", "http://localhost:3101/api/private"] {
+        log.lock().await.clear();
+        let nav = ctrl.navigate(kwnt_address).await.unwrap();
+        let sent = log.lock().await.iter().find(|(m, _)| m == "Page.navigate").unwrap().1["url"].as_str().unwrap().to_string();
+        assert_eq!(sent, kwnt_address, "{kwnt_address}");
+        assert!(nav.workspace_note.is_none(), "{kwnt_address}");
+    }
+}
+
+/// A fake CDP whose `Page.navigate` always answers with `errorText`, as Chrome does when nothing
+/// listens on the requested address.
+async fn refusing_browser() -> BrowserController {
+    let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_port = http_listener.local_addr().unwrap().port();
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_port = ws_listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = http_listener.accept().await {
+            let mut buf = vec![0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let body = json!({"webSocketDebuggerUrl": format!("ws://127.0.0.1:{ws_port}/devtools/page/test")}).to_string();
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = ws_listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut ws) = accept_async(stream).await else { return };
+                while let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) = ws.next().await {
+                    let msg: Value = serde_json::from_str(&txt).unwrap();
+                    let result = match msg["method"].as_str().unwrap() {
+                        "Page.navigate" => json!({"errorText": "net::ERR_CONNECTION_REFUSED"}),
+                        _ => json!({}),
+                    };
+                    let reply = json!({"id": msg["id"], "result": result}).to_string();
+                    let _ = ws.send(tokio_tungstenite::tungstenite::Message::Text(reply)).await;
+                }
+            });
+        }
+    });
+    BrowserController::new(http_port)
+}
+
+/// After the rewrite, a dev server bound to loopback only (not `-H 0.0.0.0`) still refuses the
+/// sandbox browser: the bot hears the port, not "check the address" (its address was right).
+#[tokio::test]
+async fn nothing_answering_after_the_workspace_rewrite_names_the_port_not_the_address() {
+    let ctrl = refusing_browser().await;
+    ctrl.set_browser_elsewhere(true);
+    match ctrl.navigate("http://localhost:3101/settings").await {
+        Err(BrowserError::WorkspaceUnreachable(port)) => assert_eq!(port, 3101),
+        other => panic!("expected WorkspaceUnreachable(3101), got {other:?}"),
+    }
+}
+
+/// Local mode (the browser shares this computer, so `set_browser_elsewhere` is never called)
+/// keeps today's wording: the address itself wasn't rewritten, so "check the address" still fits.
+#[tokio::test]
+async fn a_refused_address_in_local_mode_still_says_check_the_address() {
+    let ctrl = refusing_browser().await;
+    match ctrl.navigate("http://localhost:3101/settings").await {
+        Err(BrowserError::Navigation(reason)) => assert!(reason.contains("ERR_CONNECTION_REFUSED"), "{reason}"),
+        other => panic!("expected Navigation(_), got {other:?}"),
+    }
 }

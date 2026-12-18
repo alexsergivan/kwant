@@ -663,6 +663,11 @@ pub enum BrowserError {
     /// A key press kwnt can't describe to Chrome as a real key (see [`key_press_params`]).
     #[error("{0}")]
     UnsupportedKey(String),
+    /// A loopback address `navigate` rewrote to the bot's own workspace (see
+    /// [`BrowserController::navigate`]), and nothing answered there: the dev server is bound to
+    /// loopback only, not the address the sandbox browser can reach.
+    #[error("Nothing answered on port {0} in your workspace. Start the server listening on all addresses (e.g. `next dev -H 0.0.0.0`, `vite --host`), then open it again.")]
+    WorkspaceUnreachable(u16),
 }
 
 /// The `KeyboardEvent.code` (and whether Shift is held, on a US layout) for a key a bot or the
@@ -1290,6 +1295,10 @@ pub struct NavigationResult {
     pub url: String,
     pub title: String,
     pub status_code: u16,
+    /// Set once, by [`BrowserController::navigate`], when it rewrote a loopback address to the
+    /// bot's own workspace: the sentence to tell the bot so it isn't surprised by the real address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_note: Option<String>,
 }
 
 /// A password the person typed into a page, waiting for them to confirm saving it. The origin is
@@ -1501,6 +1510,11 @@ pub struct BrowserController {
     /// The bot session's own download/chooser connection (see [`super::browser_downloads`]),
     /// started once this controller has a working folder to land downloads in.
     downloads: Arc<std::sync::Mutex<Option<super::browser_downloads::DownloadCenter>>>,
+    /// Whether this session's browser does not share this computer's network (a container or
+    /// remote CDP endpoint): a loopback host in a URL the bot opens then means its own workspace,
+    /// never the browser's own address (see [`Self::navigate`]). Defaults to `false` (local, no
+    /// rewrite) until a caller that knows otherwise sets it with [`Self::set_browser_elsewhere`].
+    browser_elsewhere: Arc<AtomicBool>,
 }
 
 /// Stops media in a page that is put to rest, so a feed or video doesn't keep decoding. Media it
@@ -1590,6 +1604,7 @@ impl BrowserController {
             needs_wake: Arc::default(),
             watchers: Arc::default(),
             downloads: Arc::default(),
+            browser_elsewhere: Arc::default(),
         }
     }
 
@@ -2180,9 +2195,16 @@ impl BrowserController {
 
     /// A bot opens `target_url`: its site rules are checked first, and a redirect they refuse
     /// fails the same way. The person's own navigation is [`Self::navigate_unlocked`].
+    ///
+    /// When this session's browser doesn't share this computer's network, a loopback address
+    /// (`localhost`, `127.0.0.0/8`, `[::1]`, `0.0.0.0`, `*.localhost`) is rewritten to kwnt's own
+    /// address on the network the browser reaches it on first (see
+    /// [`Self::rewrite_loopback_for_workspace`]): to that browser, `localhost` means its own
+    /// container, never the bot's workspace.
     pub async fn navigate(&self, target_url: &str) -> Result<NavigationResult, BrowserError> {
         let _permit = self.control.try_read().map_err(|_| BrowserError::HumanControl)?;
-        let address = web_address(target_url)?;
+        let address = web_address(target_url)?.into_owned();
+        let (address, workspace) = self.rewrite_loopback_for_workspace(address).await;
         self.site_guard.set_actor(super::site_guard::Actor::Bot);
         self.site_guard.check(&address).await.map_err(BrowserError::SiteRule)?;
         let _ = self.site_guard.take_refusal();
@@ -2191,7 +2213,12 @@ impl BrowserController {
             self.leave_refused_page().await;
             return Err(BrowserError::SiteRule(refusal));
         }
-        let result = navigated?;
+        let navigated = match (navigated, &workspace) {
+            (Err(BrowserError::Navigation(_)), Some((_, port))) => Err(BrowserError::WorkspaceUnreachable(*port)),
+            (other, _) => other,
+        };
+        let mut result = navigated?;
+        result.workspace_note = workspace.map(|(note, _)| note);
         // Bot navigation only: the person decides banners themselves in the live view
         if let Some(clicked) = self.reject_consent().await {
             tracing::debug!("Declined cookie banner via \"{}\"", clicked);
@@ -2199,6 +2226,79 @@ impl BrowserController {
         }
         self.persist_cookies().await;
         Ok(result)
+    }
+
+    /// Marks whether this session's browser does not share this computer's network (a container
+    /// or remote CDP endpoint), so `navigate` knows a loopback address in a bot's URL means the
+    /// bot's own workspace, not the browser's own address.
+    pub fn set_browser_elsewhere(&self, elsewhere: bool) {
+        self.browser_elsewhere.store(elsewhere, Ordering::SeqCst);
+    }
+
+    /// Whether `host` is a loopback address: `localhost`/`*.localhost`, `127.0.0.0/8`, `0.0.0.0`,
+    /// `[::1]` or `[::]`.
+    fn is_loopback_host(host: &url::Host<&str>) -> bool {
+        match host {
+            url::Host::Domain(d) => *d == "localhost" || d.ends_with(".localhost"),
+            url::Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+            url::Host::Ipv6(ip) => ip.is_loopback() || ip.is_unspecified(),
+        }
+    }
+
+    /// Rewrites a loopback host in `address` to kwnt's own address on the network the sandbox
+    /// browser reaches it on, keeping the scheme, port, path and query: in container/remote
+    /// browser mode, `localhost` in a bot's own address means its workspace, never the browser's
+    /// own container. A no-op unless [`Self::set_browser_elsewhere`] marked this session's browser
+    /// as not sharing this computer's network, and never rewrites an address that already reaches
+    /// kwnt's own app port or API ([`crate::mcp::shell_risk::kwnt_url`]), so this can't become a
+    /// new way to reach them. Returns the address to navigate to, and — when it rewrote — the note
+    /// for the bot and the port to name if nothing answers there.
+    async fn rewrite_loopback_for_workspace(&self, address: String) -> (String, Option<(String, u16)>) {
+        if !self.browser_elsewhere.load(Ordering::SeqCst) {
+            return (address, None);
+        }
+        if crate::mcp::shell_risk::kwnt_url(&address) {
+            return (address, None);
+        }
+        let Ok(mut url) = url::Url::parse(&address) else { return (address, None) };
+        if !matches!(url.scheme(), "http" | "https") {
+            return (address, None);
+        }
+        let loopback = url.host().is_some_and(|h| Self::is_loopback_host(&h));
+        if !loopback {
+            return (address, None);
+        }
+        let Some(port) = url.port_or_known_default() else { return (address, None) };
+        let Some(own) = self.own_address_toward_browser().await else { return (address, None) };
+        if url.set_ip_host(own).is_err() {
+            return (address, None);
+        }
+        let rewritten = url.to_string();
+        let note = format!("localhost in the bot browser means your workspace, so I opened {rewritten}.");
+        (rewritten, Some((note, port)))
+    }
+
+    /// kwnt's own address on the network it reaches this session's browser on, as that browser
+    /// would see it: the local end of a connection toward its CDP endpoint, picked by the same
+    /// routing the browser's reply would need to retrace (no packet is actually sent; UDP
+    /// `connect` only asks the routing table). `None` with no route, or a name that doesn't
+    /// resolve.
+    async fn own_address_toward_browser(&self) -> Option<std::net::IpAddr> {
+        let endpoint = self.endpoint.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::net::ToSocketAddrs;
+            let url = reqwest::Url::parse(&endpoint).ok()?;
+            let host = url.host_str()?.to_string();
+            let port = url.port_or_known_default()?;
+            let addr = (host.as_str(), port).to_socket_addrs().ok()?.next()?;
+            let bind = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+            let socket = std::net::UdpSocket::bind(bind).ok()?;
+            socket.connect(addr).ok()?;
+            socket.local_addr().ok().map(|a| a.ip())
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// After a page the site rules refused: Chrome shows its own error page in its place, so
@@ -2269,6 +2369,7 @@ impl BrowserController {
             url,
             title,
             status_code: 200,
+            workspace_note: None,
         })
     }
 

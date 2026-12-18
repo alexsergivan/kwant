@@ -966,7 +966,7 @@ mod tests {
     #[test]
     fn a_link_that_opens_is_ok_with_the_page_title() {
         let (turn, _rx) = link_turn("turn-link-opened");
-        let nav = crate::sandbox::NavigationResult { url: "https://roast.example/shop".into(), title: "RoastCo · Shop".into(), status_code: 200 };
+        let nav = crate::sandbox::NavigationResult { url: "https://roast.example/shop".into(), title: "RoastCo · Shop".into(), status_code: 200, workspace_note: None };
         open_link(&turn, "https://roast.example/shop", Ok(nav));
         let saved = turn.finish().unwrap();
         let s = &saved["steps"][0];
@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(FailedBefore::of_turn(own.as_ref(), page_failed), FailedBefore::of_turn(main.as_ref(), page_failed));
         // A link that opened leaves nothing behind either
         let (turn, _rx) = link_turn("turn-link-follow-ok");
-        let nav = crate::sandbox::NavigationResult { url: "https://roast.example/".into(), title: "RoastCo".into(), status_code: 200 };
+        let nav = crate::sandbox::NavigationResult { url: "https://roast.example/".into(), title: "RoastCo".into(), status_code: 200, workspace_note: None };
         open_link(&turn, "https://roast.example/", Ok(nav));
         let own = without_link_open(turn.finish().as_ref());
         assert_eq!(seen(own.as_ref()), seen(None));
