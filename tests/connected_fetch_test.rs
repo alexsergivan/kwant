@@ -212,21 +212,28 @@ async fn bash(env: &Env, token: &str, command: &str, folder: &Path) -> (Value, O
     let (s, v) = call(&env.app, "POST", &format!("/api/mcp/permission/{token}"), Some(ask)).await;
     assert!(s.is_success(), "{s} {v}");
     let decision: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    let ran = (decision["behavior"] == "allow").then(|| {
-        let out = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(decision["updatedInput"]["command"].as_str().unwrap())
-            .current_dir(folder)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_ASKPASS", "")
-            .env_remove("SSH_ASKPASS")
-            .output()
-            .unwrap();
-        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
-    });
-    (decision, ran)
+    if decision["behavior"] != "allow" {
+        return (decision, None);
+    }
+    // Awaited, never blocking: the fake GitHub runs on this test's runtime, so a blocking wait
+    // here would leave git's request to it unanswered forever. Capped so a hang fails fast.
+    let child = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(decision["updatedInput"]["command"].as_str().unwrap())
+        .current_dir(folder)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ASKPASS", "")
+        .env_remove("SSH_ASKPASS")
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), child)
+        .await
+        .unwrap_or_else(|_| panic!("`{command}` still running after 60 s"))
+        .unwrap();
+    let ran = (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+    (decision, Some(ran))
 }
 
 /// Every folder under `dir` whose name starts with `prefix`.
@@ -246,7 +253,8 @@ fn dirs_named(dir: &Path, prefix: &str) -> Vec<PathBuf> {
     out
 }
 
-#[tokio::test]
+// Several threads: the fake GitHub must answer while the test waits on git (#2369 CI hang)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bots_git_fetch_from_github_goes_with_the_connected_account_into_its_shallow_clone() {
     let logs = capture_logs();
     let env = setup().await;
