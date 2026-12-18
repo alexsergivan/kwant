@@ -207,7 +207,7 @@ fn piped_on(command: &str, segment: &str) -> bool {
 /// `dir` after `cd d` (or `git -C d`), relative to the bot's folder: `d` relative, kept inside by
 /// its text ([`inside`]); `d` absolute, only with the folder (`root`, canonical) and only when it
 /// is the folder or inside it once symlinks are followed. `None` for anything else.
-fn moved(root: Option<&Path>, dir: &Path, d: &str) -> Option<PathBuf> {
+pub(super) fn moved(root: Option<&Path>, dir: &Path, d: &str) -> Option<PathBuf> {
     if !Path::new(d).is_absolute() {
         return inside(dir, d);
     }
@@ -223,7 +223,7 @@ fn moved(root: Option<&Path>, dir: &Path, d: &str) -> Option<PathBuf> {
 }
 
 /// Whether path `d` has a `..` in it.
-fn has_parent(d: &str) -> bool {
+pub(super) fn has_parent(d: &str) -> bool {
     Path::new(d).components().any(|c| c == Component::ParentDir)
 }
 
@@ -233,7 +233,7 @@ const C_PARENT: &str = "kwant checks a push before it goes, and can't follow `-C
 /// Whether `dir` (relative to the bot's folder) is still inside it once symlinks are followed.
 /// True without a folder (the text rules alone), and for a path that doesn't exist (git can't run
 /// there, so the push fails on its own).
-fn stays_inside(root: Option<&Path>, dir: &Path) -> bool {
+pub(super) fn stays_inside(root: Option<&Path>, dir: &Path) -> bool {
     let Some(root) = root else { return true };
     match root.join(dir).canonicalize() {
         Ok(real) => real.starts_with(root),
