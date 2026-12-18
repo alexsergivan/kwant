@@ -96,8 +96,9 @@ const hash = (s) => {
 };
 
 function pickCreature(role, name) {
-  // An explicitly chosen style wins over hints in the name
-  const chosen = ROLE_CREATURES[role];
+  // An explicitly chosen style wins over hints in the name. Own keys only: a look saved as `constructor` or
+  // `__proto__` would otherwise read a built-in and break the avatar; it falls back to the name rules instead.
+  const chosen = isStyleId(role) ? ROLE_CREATURES[role] : undefined;
   if (chosen) return { ...PALETTES[chosen[0]], accessory: chosen[1] };
   const norm = `${role} ${name}`.toLowerCase();
   const rules = [

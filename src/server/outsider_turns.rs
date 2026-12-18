@@ -122,6 +122,35 @@ pub(in crate::server) fn resume_as_outsider(chat: &Value, opts: &mut TurnOpts) {
     }
 }
 
+/// late-approval-reaches-outsider: the reply of a turn resumed as an outsider's
+/// ([`resume_as_outsider`]) goes where its first turn's would: a guest's page, a customer's
+/// Telegram chat. Any other chat (a person's own, a Santa maker's) already shows it.
+pub(in crate::server) async fn deliver_resumed(state: &AppState, chat: &Value, kwant: &Kwant, result: Result<String, String>) {
+    let Some(thread_id) = chat["thread_id"].as_str() else { return };
+    match chat["purpose"].as_str() {
+        Some(super::telegram::customers::PURPOSE) => super::telegram::customers::deliver_resumed(state, kwant, thread_id, result).await,
+        Some(super::desk_turns::PURPOSE) => super::desk_turns::deliver_resumed(state, kwant, thread_id, result).await,
+        _ => {}
+    }
+}
+
+/// late-approval-reaches-outsider: a resumed outsider turn's prompt (a late Allow's, a Retry's)
+/// ends with the same note as the outsider's own turns ([`outsider_note`]): the bot reads that its
+/// final reply goes to them, with the never rules and the facts, as their first turn did. Any
+/// other chat's prompt is unchanged.
+pub(in crate::server) async fn with_resumed_note(state: &AppState, chat: &Value, kwant: &Kwant, prompt: String) -> String {
+    let Some(thread_id) = chat["thread_id"].as_str() else { return prompt };
+    let note = match chat["purpose"].as_str() {
+        Some(super::telegram::customers::PURPOSE) => super::telegram::customers::resumed_note(state, kwant, thread_id).await,
+        Some(super::desk_turns::PURPOSE) => super::desk_turns::resumed_note(state, kwant, thread_id).await,
+        _ => None,
+    };
+    match note {
+        Some(note) => format!("{prompt}\n\n{note}"),
+        None => prompt,
+    }
+}
+
 /// One turn answering an outsider, as both places run it.
 pub(in crate::server) struct OutsiderTurn<'a> {
     pub kwant: &'a Kwant,

@@ -121,6 +121,6 @@ test('ChatView reply Copy: one timer ref for the list, restarted by each click, 
   const src = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('const handleCopy = async (text: string, id: string)'), src.indexOf('const patchUpload'));
   assert.match(fn, /clearTimeout\(copyTimer\.current\);\s*copyTimer\.current = setTimeout\(\(\) => setCopiedId\(null\), 2000\);/);
-  assert.match(src, /const copyTimer = useRef<ReturnType<typeof setTimeout>>\(\);/);
+  assert.match(src, /const copyTimer = useRef<ReturnType<typeof setTimeout> \| undefined>\(undefined\);/);
   assert.match(src, /useEffect\(\(\) => \(\) => clearTimeout\(copyTimer\.current\), \[\]\);/);
 });

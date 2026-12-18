@@ -62,7 +62,7 @@ export interface DictationOptions {
   touch: boolean;
   /** The box's text now. */
   value: string;
-  textareaRef: RefObject<HTMLTextAreaElement>;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
   setValue: (v: string) => void;
   onToast?: (title: string) => void;
   /** Always let Whisper hear the language itself (no browser-language hint), so speech is written as spoken, never translated. */
@@ -85,8 +85,8 @@ export interface Dictation {
   why: string | null;
   popOpen: boolean;
   announce: { text: string; n: number };
-  micRef: RefObject<HTMLButtonElement>;
-  popRef: RefObject<HTMLDivElement>;
+  micRef: RefObject<HTMLButtonElement | null>;
+  popRef: RefObject<HTMLDivElement | null>;
   toggle: () => void;
   cancel: () => void;
   retry: () => void;

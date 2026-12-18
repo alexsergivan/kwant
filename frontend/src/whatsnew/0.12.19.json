@@ -1,0 +1,22 @@
+{
+  "version": "0.12.19",
+  "date": "2026-12-17",
+  "highlights": [
+    {
+      "title": "A bot's row opens its chat",
+      "text": "Clicking a bot in the sidebar always opens its chat. What it waits on is one click away, and a result for you says To review.",
+      "id": "bot-row-opens-chat",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "A bot's chat header now says the same as its sidebar row, and a bot whose work just finished keeps an Open line in its chat.",
+    "Always allow on a card in a team chat now covers every bot in that team, also bots added later.",
+    "A team's Framework now carries on by itself after each step, and a change that stays stuck shows as Stuck.",
+    "Push anyway on a bot's git push now pushes right away, and bots no longer get told to try again during the pre-push check.",
+    "A reply's tool list now shows how long the tools took and how many failed, and you can copy a tool's input or result.",
+    "When Claude's 5-hour limit runs out, bots now wait and carry on at the reset instead of posting the limit message as their answer.",
+    "Bots on the Docker image can run Python scripts: python3 is now included."
+  ]
+}

@@ -27,6 +27,7 @@ fn turn(store: &Database, engine: &str, folder: &Path) -> TurnInput {
         kwant: Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Ada".into(),
@@ -55,6 +56,7 @@ fn turn(store: &Database, engine: &str, folder: &Path) -> TurnInput {
         no_tools: false,
         read_only: false,
         delivery: None,
+        plan_lock: None,
     }
 }
 

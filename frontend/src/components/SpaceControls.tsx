@@ -208,7 +208,7 @@ interface ExplainerProps {
   on: boolean;
   disabled: boolean;
   phone: boolean;
-  anchor: React.RefObject<HTMLButtonElement>;
+  anchor: React.RefObject<HTMLButtonElement | null>;
   onClose: (refocus: boolean) => void;
   onTurnOn: () => void;
   onOpenDesk?: () => void;

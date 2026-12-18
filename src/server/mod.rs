@@ -16,6 +16,7 @@ pub mod engine_routes;
 pub mod model_catalog_routes;
 pub mod engine_login;
 pub mod hosted;
+pub mod hosted_ai;
 pub mod auth;
 pub mod signin;
 pub mod continuity;

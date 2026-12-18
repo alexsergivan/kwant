@@ -13,7 +13,7 @@ export const moreBelow = (el: { scrollTop: number; clientHeight: number; scrollH
   el.scrollTop + el.clientHeight < el.scrollHeight - 1;
 
 /** #1801: keeps `data-more-below` on a vertical scroller ("true" while there is more below), for .kw-fade-bottom. */
-export function useMoreBelow<T extends HTMLElement>(ref: React.RefObject<T>) {
+export function useMoreBelow<T extends HTMLElement>(ref: React.RefObject<T | null>) {
   const update = () => {
     const el = ref.current;
     if (el) el.dataset.moreBelow = String(moreBelow(el));

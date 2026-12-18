@@ -609,7 +609,7 @@ const JoinBox: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m:
             return (
               <button
                 key={m}
-                ref={(el) => (radios.current[i] = el)}
+                ref={(el) => { radios.current[i] = el; }}
                 type="button"
                 role="radio"
                 aria-checked={on}

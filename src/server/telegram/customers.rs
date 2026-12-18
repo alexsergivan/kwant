@@ -500,16 +500,48 @@ async fn run_turn(state: &AppState, runner: &Arc<CustomerRunner>, chat_id: i64, 
     if chat.stopped_at.is_some() {
         return;
     }
+    deliver(state, runner, &chat, &kwant, result).await;
+}
+
+/// What a customer turn's result sends the customer: the reply's plain text, or the hand-off.
+async fn deliver(state: &AppState, runner: &CustomerRunner, chat: &CustomerChat, kwant: &Kwant, result: Result<String, String>) {
     match result {
         Ok(reply) => match handoff_reason(&reply) {
-            Some(why) => hand_off(state, runner, &chat, &kwant, &why).await,
-            None => match customer_text(state, space, &reply).await {
-                Some(out) => runner.enqueue(chat_id, &out),
-                None => hand_off(state, runner, &chat, &kwant, "The bot's reply had nothing it could send.").await,
+            Some(why) => hand_off(state, runner, chat, kwant, &why).await,
+            None => match customer_text(state, &runner.space, &reply).await {
+                Some(out) => runner.enqueue(chat.chat_id, &out),
+                None => hand_off(state, runner, chat, kwant, "The bot's reply had nothing it could send.").await,
             },
         },
-        Err(_) => hand_off(state, runner, &chat, &kwant, "The bot couldn't answer this message.").await,
+        Err(_) => hand_off(state, runner, chat, kwant, "The bot couldn't answer this message.").await,
     }
+}
+
+/// late-approval-reaches-outsider: a customer turn resumed after a late Allow or a Retry
+/// ([`crate::server::outsider_turns::deliver_resumed`]) reaches the customer the way
+/// [`run_turn`]'s does. Nothing when customer chats aren't running, or the chat is gone or
+/// stopped.
+pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, thread_id: &str, result: Result<String, String>) {
+    let Some(runner) = runner(state, &kwant.space_id) else {
+        tracing::info!(kwant = %kwant.id, "a resumed customer turn's reply: customer chats aren't running, so it stays in the thread");
+        return;
+    };
+    let chats = state.db.customer_chats(&runner.space).await.unwrap_or_default();
+    let Some(chat) = chats.into_iter().find(|c| c.thread_id == thread_id && c.kwant_id == kwant.id) else { return };
+    if chat.stopped_at.is_some() {
+        return;
+    }
+    deliver(state, &runner, &chat, kwant, result).await;
+}
+
+/// late-approval-reaches-outsider: the note a resumed customer turn's prompt ends with, the one
+/// [`run_turn`] gives this customer ([`crate::server::outsider_turns::resumed_note`]). `None` when
+/// the chat is gone or stopped.
+pub(in crate::server) async fn resumed_note(state: &AppState, kwant: &Kwant, thread_id: &str) -> Option<String> {
+    let chats = state.db.customer_chats(&kwant.space_id).await.unwrap_or_default();
+    let chat = chats.into_iter().find(|c| c.thread_id == thread_id && c.kwant_id == kwant.id && c.stopped_at.is_none())?;
+    let never = never_rules(state, &kwant.space_id, &kwant.id).await;
+    Some(customer_note(&chat.first_name, &never))
 }
 
 /// The reason after [`HANDOFF_MARK`] when the reply hands the chat to the person.

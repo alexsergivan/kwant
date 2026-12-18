@@ -8,6 +8,78 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.22] - 2026-12-18
+
+kwant 0.12.22: smaller changes and fixes.
+
+### Changed
+- The server's Docker images now use Debian 13, Node 26 LTS and Python 3.15 (#2298)
+- kwant now closes database connections it hasn't used for 10 seconds, and every database connection writes with SQLite's `synchronous = NORMAL`: an app crash still loses nothing, and a power cut or OS crash can lose only the last few changes, never corrupt the database (#2347)
+- Pocket apps' background check every 5 s now reads the database on one connection instead of one per read, and the Ollama check every 15 s does the same, so database connections left unused can close while kwant is idle (#2356)
+
+### Fixed
+- When a Framework change is set to stop before the build, bots on Codex, grok and API engines now also stay on planning documents until you approve the plan, as Claude bots already did, even with their own tools off, instead of writing or committing code early; other engines wait for your approval (#2324)
+- A bot's question about a blocked push now closes once you settle that push's card (Push anyway, Run the checks again, or a later clear check of the same branch), so kwant no longer reminds you about it (#2364)
+
+## [Mac 0.12.21] - 2026-12-18
+
+kwant 0.12.21: smaller changes and fixes.
+
+### Added
+- A hosted kwant runs every bot on its own "kwant AI" account, keeps the cost the gateway reports for each call, and keeps each call under its size limit by compacting long conversations and tool results first; when this month's AI is used up, a message is still too long or the AI is unavailable, it shows a plain sentence instead of an error (#2200, #2202)
+- Each bot has a Browser switch under More options: with it off, the bot gets no browser tools and no browser section in its prompt, so each of its messages costs about 2,000 fewer tokens, and a browser call it still makes is refused (#2302)
+- When kwant loses its live connection, a quiet "Offline · reconnecting…" line shows after a few seconds, Send waits and keeps your text, and "Back online" shows once it reconnects; a bot's Working clock also keeps counting from the start of its turn after you refresh the page (#2321)
+- Search (Ctrl K) now finds your bots, teams, channels and pages such as Settings, Routines and the Mission board, shown above the chat results; with the box empty it lists the chats you opened last, and Enter opens the first hit (#2328)
+
+### Changed
+- kwant's libraries, build tools and pinned Rust toolchain are updated to their newest compatible versions (#2297)
+- A tool call's time now reads the same in a reply's Details, its tool list and the Tools panel ("8.4 s", "1 m 15 s"), instead of "8.4s" in Details and "75.0 s" in the panel (#2334)
+- kwant uses less memory at idle: the connections for push notifications, Find a tool, Composio, MCP sign-in, Bitwarden and agents in a VM are set up the first time they are needed, not at start (#2342)
+- A reply's finished "Worked" time now reads like its tool times ("Worked 1 m 25 s", not "1:25"), and screen readers say these times in minutes and seconds ("1 minute 25 seconds") instead of "1 m 25 s" (#2358)
+
+### Fixed
+- The Computer card in Settings never shows a mode you can't use as selected; when VM needs Docker it says so in one plain line with the install command to copy, and a bot's browser call no longer says Docker needs installing when Docker is running but one of its commands failed (#1799, #2304)
+- Settings, Search, New bot and the other panels that load when you first open them open right away again, instead of about 0.2 s late (#2322)
+- The watchdog no longer flags placeholders such as `<your token>` as keys, and doesn't repeat the same alert (#2315)
+- When Push anyway can't push a bot's commit, for example because GitHub already has newer commits on that branch, the card now says why in plain words and the bot is told to rebase or push to a new branch instead of running the same push again; a push of the same commit from another checkout of the same repo now uses your Push anyway too (#2333)
+- Removing a watched repo in Dev mode now also removes its project map, and a repo moved to GitHub Enterprise keeps its map (#2337)
+- "New" stickers tell the truth: a fresh install shows none, and later at most one shows, the newest, on the sidebar or tab it points to. The sticker next to "For example" / "Try asking" is gone, and Pip's phone welcome says where Pip really is (#2336)
+- Telegram approval requests no longer show kwant's internal tool server name (#2340)
+- A reply's "Used N tools" time is now how long the tools took, not the sum of calls that ran at the same time (#2344)
+- A guest or Telegram customer now gets the reply when you allow or retry their bot's tool call after the request timed out (#2355)
+
+## [Mac 0.12.20] - 2026-12-17
+
+kwant 0.12.20: smaller changes and fixes.
+
+### Fixed
+- kwant's pre-push check now refuses a bot's `git -C` with `..` and an absolute `cd` with `..`: through a symlink, either could run git in another repo while it looked like a push from the bot's own folder (#2310)
+- The browser no longer tells a bot it's full while it still has room: kwant now checks how much the browser really runs before refusing a page, and closes a team's long-idle page to make room when it's truly full, so routines that use the browser stop failing on it (#2294)
+- Bots now also wait out Claude's other usage limits, such as a model's own limit, a spend limit, a shared team budget or running out of usage credits, and carry on at the reset time Claude gives, or after an hour when it gives none, instead of posting the message as their answer (#2318)
+- The status bar under a bot's chat now says what its sidebar row and chat header say: "Waiting for you" when the bot waits on you and "Working" when it works in another chat, instead of "Standing by" (#2327)
+- A push from a shallow clone, a folder without the base branch or an orphan branch is now checked instead of failing with a no-shared-history error: kwant fetches the base itself, and a push it still can't check waits for you, says plainly why and never promises a re-run (#2329)
+- When the browser really is full, kwant keeps closing pages and retrying a step on its own for a few minutes before giving up, and never tells a job to close a page or say "continue" itself (#2294)
+
+## [Mac 0.12.19] - 2026-12-17
+
+kwant 0.12.19: smaller changes and fixes.
+
+### Added
+- A team's Framework now carries on by itself after each step: it loops review and fix until the review is clean, gives a step that sits idle a nudge, and shows a change that stays stuck as Stuck in Needs attention; on a Framework set to never stop, bots decide and go on instead of waiting for you (#2287)
+
+### Changed
+- Always allow on a card in a team chat now covers every bot in that team, also bots added later, so you answer it once per team instead of once per bot (#2290)
+- Tool lists in a reply now show how long the tools took and how many failed or were denied, and each tool's input and result has a copy button (#2295)
+- kwant's app now runs on React 19.3, the latest React (#2313)
+- Documented the offline MCP echo server's JSON-RPC flow, test entry points and distinction from the OAuth mock server (#1754)
+
+### Fixed
+- Clicking a bot in the sidebar always opens its chat, even when it is waiting for you: what it waits on is one click away above the message box, and a bot with a result to review says "To review" instead of "Waiting for you" (#2288)
+- A bot's chat header now says the same as its row in the sidebar, so a bot waiting for you no longer says "Standing by" at the top of its chat, and a bot whose work just finished shows "Finished" with Open in its chat (#2299)
+- Bots can push with a full path to their own folder or after a short wait: kwant waits for its pre-push check instead of telling them to try again, and Push anyway on a bot's git push now pushes that commit right away (#2292)
+- When Claude says you've hit your 5-hour limit (or another usage window), bots now wait and carry on at the reset time instead of posting that message as their answer or failing a hand-off (#2312)
+- The Docker image now includes python3, so bots' quick scripts no longer fail with "python3: command not found" (#2316)
+
 ## [Mac 0.12.18] - 2026-12-16
 
 kwant 0.12.18: smaller changes and fixes.

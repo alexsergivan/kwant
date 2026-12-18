@@ -97,7 +97,7 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
   const wrap = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const items = useRef<(HTMLButtonElement | null)[]>([]);
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
 
   useLayoutEffect(() => {
     if (!open) return setFlip(false);
@@ -184,7 +184,7 @@ const CopyData: React.FC<{ block: SmartBlock; messageId: string }> = ({ block, m
           {FORMATS.map((f, i) => (
             <button
               key={f}
-              ref={(el) => (items.current[i] = el)}
+              ref={(el) => { items.current[i] = el; }}
               type="button"
               role="menuitem"
               tabIndex={-1}

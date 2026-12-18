@@ -364,13 +364,31 @@ const GROK_MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// [`GROK_DISALLOWED_TOOLS`]): pre-allowed, it could read kwnt's own API on this machine in every
 /// approval mode. grok bots read pages with kwnt's `browser_*` tools, which go through approvals.
 pub fn grok_builtin_rules(folder: Option<&Path>) -> Vec<String> {
+    grok_edit_rules(folder, None)
+}
+
+/// [`grok_builtin_rules`] for a turn that may hold a plan lock (#1880): with `plan_lock`, edits are
+/// allowed only under its planning paths inside the folder (none for kwant default), so headless
+/// grok refuses every other edit, as it refuses its shell.
+pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> Vec<String> {
     let mut rules = Vec::new();
     // grok matches paths lexically, so the folder's real path keeps a symlinked folder working
     if let Some(dir) = folder.and_then(|d| d.canonicalize().ok()) {
         let dir = dir.display().to_string().replace(')', "\\)");
-        for tool in ["Edit", "Write"] {
-            rules.push("--allow".into());
-            rules.push(format!("{tool}({dir}/**)"));
+        let places: Vec<String> = match plan_lock {
+            None => vec![format!("{dir}/**")],
+            Some(paths) => paths
+                .iter()
+                .map(|p| p.trim_end_matches('/'))
+                .filter(|p| !p.is_empty() && !p.contains(['*', '(', ')', '?', '[', ']']) && !p.split('/').any(|c| c == ".."))
+                .map(|p| format!("{dir}/{p}/**"))
+                .collect(),
+        };
+        for place in places {
+            for tool in ["Edit", "Write"] {
+                rules.push("--allow".into());
+                rules.push(format!("{tool}({place})"));
+            }
         }
     }
     rules
@@ -576,6 +594,37 @@ pub fn read_only_refusal(tool_kind: &str, input: &TurnInput) -> Option<String> {
         "claude" if input.mcp.is_some() => None,
         "codex" => None,
         other => Some(format!("this turn may only read, and kwnt can't hold the {other} CLI to reading, so it didn't run it")),
+    }
+}
+
+/// Why this driver won't run a plan-locked turn ([`TurnInput::plan_lock`], #1880), or `None` when it
+/// can hold its own tools to the lock: claude through its hooks (with the turn's MCP context),
+/// codex in its read-only sandbox, grok with edit rules for the planning paths only. Any other CLI
+/// has file and shell tools kwant can't see, so the turn waits for the plan's approval.
+pub fn plan_lock_refusal(tool_kind: &str, input: &TurnInput) -> Option<String> {
+    if input.plan_lock.is_none() || input.no_tools {
+        return None;
+    }
+    match tool_kind {
+        "claude" if input.mcp.is_some() => None,
+        "codex" | "grok" => None,
+        other => Some(format!(
+            "the plan waits for the person's approval, and kwnt can't hold the {other} CLI to planning until then, so it didn't run it"
+        )),
+    }
+}
+
+/// codex's sandbox for a turn ([`codex_read_only_args`] aside): read-only for a plan-locked turn
+/// (#1880; codex exec has no approval hook, and its workspace-write sandbox always lets it write
+/// the whole folder, so the planning paths can't be its only writable place), else workspace-write
+/// when the bot's folder exists, else codex's own default.
+pub fn codex_sandbox_args(input: &TurnInput) -> Vec<String> {
+    if input.plan_lock.is_some() {
+        vec!["--sandbox".into(), "read-only".into()]
+    } else if input.workspace_dir.as_deref().is_some_and(|d| d.exists()) {
+        vec!["--sandbox".into(), "workspace-write".into()]
+    } else {
+        Vec::new()
     }
 }
 
@@ -1166,7 +1215,7 @@ impl CliDriver {
             args.push(super::grok::gateway_allow_rule());
         }
         if !input.no_tools {
-            args.extend(grok_builtin_rules(input.workspace_dir.as_deref()));
+            args.extend(grok_edit_rules(input.workspace_dir.as_deref(), input.plan_lock.as_deref()));
         }
         args.push("--output-format".into());
         args.push("streaming-json".into());
@@ -1810,7 +1859,10 @@ impl Driver for CliDriver {
     ) -> Result<TurnOutput, DriverError> {
         let start = Instant::now();
         let mut input = kwnt_only_without_tools(&self.tool_kind, input);
-        if let Some(why) = no_tools_refusal(&self.tool_kind, &input).or_else(|| read_only_refusal(&self.tool_kind, &input)) {
+        if let Some(why) = no_tools_refusal(&self.tool_kind, &input)
+            .or_else(|| read_only_refusal(&self.tool_kind, &input))
+            .or_else(|| plan_lock_refusal(&self.tool_kind, &input))
+        {
             tracing::warn!(cli = %self.tool_kind, "{why}");
             return Err(DriverError::Execution(why));
         }
@@ -1882,6 +1934,11 @@ impl Driver for CliDriver {
         if let Some(ref dir) = input.workspace_dir {
             if dir.exists() {
                 cmd.current_dir(dir);
+                // framework-runs-itself: a team bot's commits need an author; the repo's or the
+                // user's own identity wins
+                if input.team_context.is_some() {
+                    cmd.envs(git_identity_env(&input.kwant.name, dir).await);
+                }
             }
         }
         let mut codex_out_file: Option<String> = None;
@@ -1918,7 +1975,12 @@ impl Driver for CliDriver {
             "codex" => {
                 let out_file = format!("/tmp/kwnt_codex_{}.txt", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
                 // B2a: codex's sandbox keeps writes in its own folder; linked ones are named, read only
-                let full_prompt = format!("[System Context: {}{}]\n\n{}", system_prompt, linked_block(&input), effective_prompt);
+                // #1880: a locked turn hears why its writes fail
+                let locked_note = match (&input.plan_lock, input.no_tools || input.read_only) {
+                    (Some(_), false) => format!("\n\n{}", crate::server::plan_lock::READ_ONLY_NOTE),
+                    _ => String::new(),
+                };
+                let full_prompt = format!("[System Context: {}{}{}]\n\n{}", system_prompt, linked_block(&input), locked_note, effective_prompt);
                 // Fail closed: without the names, the user's own servers would run with no
                 // approval card (and despite a per-kwant opt-out). Same for a user server named
                 // like the gateway, which can't be switched off while the gateway uses its name.
@@ -1976,10 +2038,11 @@ impl Driver for CliDriver {
                 } else if input.read_only {
                     // A Dev mode brief (J7): reading only, whatever the ticket says
                     cmd.args(codex_read_only_args());
-                } else if input.workspace_dir.as_deref().is_some_and(|d| d.exists()) {
+                } else {
                     // codex exec has no approval hook: its sandbox keeps file writes (and shell
-                    // commands' writes) inside the bot's working folder instead of read-only everywhere
-                    cmd.arg("--sandbox").arg("workspace-write");
+                    // commands' writes) inside the bot's working folder instead of read-only
+                    // everywhere, and stops them all while the plan waits for the person (#1880)
+                    cmd.args(codex_sandbox_args(&input));
                 }
                 if let Some(gateway) = input.mcp.as_ref().and_then(|c| c.gateway.as_ref()) {
                     cmd.env(crate::mcp::GATEWAY_TOKEN_ENV, &gateway.token);
@@ -2521,11 +2584,110 @@ fn lost_connection(text: &str) -> bool {
     ["connection error", "econnrefused", "econnreset", "socket hang up", "unable to connect"].iter().any(|w| t.contains(w))
 }
 
+/// A bot's slug for its git email: lowercase letters and digits, anything else one `-`.
+fn bot_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-').to_string();
+    if slug.is_empty() {
+        "bot".into()
+    } else {
+        slug
+    }
+}
+
+/// The git identity a team bot's turn gets: its name and `<slug>@kwnt.local`, only for the parts
+/// nobody set (`has_name`, `has_email`: the environment, the repo or the user already has one).
+fn git_identity_pairs(name: &str, has_name: bool, has_email: bool) -> Vec<(&'static str, String)> {
+    let mut pairs = Vec::new();
+    let name = name.trim();
+    if !has_name {
+        let name = if name.is_empty() { "kwnt bot" } else { name };
+        pairs.push(("GIT_AUTHOR_NAME", name.to_string()));
+        pairs.push(("GIT_COMMITTER_NAME", name.to_string()));
+    }
+    if !has_email {
+        let email = format!("{}@kwnt.local", bot_slug(name));
+        pairs.push(("GIT_AUTHOR_EMAIL", email.clone()));
+        pairs.push(("GIT_COMMITTER_EMAIL", email));
+    }
+    pairs
+}
+
+/// framework-runs-itself: the git identity for a team bot's turn in `dir` (see
+/// [`git_identity_pairs`]); an identity already in the environment, the repo or the user's config
+/// wins, so this only fills a gap that would make `git commit` fail.
+async fn git_identity_env(name: &str, dir: &Path) -> Vec<(&'static str, String)> {
+    let env_has = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    let has_name = env_has("GIT_AUTHOR_NAME") || git_config_set(dir, "user.name").await;
+    let has_email = env_has("GIT_AUTHOR_EMAIL") || git_config_set(dir, "user.email").await;
+    git_identity_pairs(name, has_name, has_email)
+}
+
+/// Whether git in `dir` (its repo, the user's config) has `key` set.
+async fn git_config_set(dir: &Path, key: &str) -> bool {
+    let mut git = crate::server::dev::git::host_git_command("git");
+    git.arg("-C").arg(dir).args(["config", "--get", key]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    match tokio::time::timeout(std::time::Duration::from_secs(5), git.output()).await {
+        Ok(Ok(out)) => out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        // No git, or it hung: nothing to commit with, so the identity costs nothing
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::models::{Kwant, Message};
     use crate::drivers::activity::ActivityLog;
+
+    // framework-runs-itself 7: a team bot's commit has an author when nobody set one
+    #[test]
+    fn a_team_bot_gets_a_git_identity_only_where_none_is_set() {
+        assert_eq!(bot_slug("Studio Lead"), "studio-lead");
+        assert_eq!(bot_slug("  Ünï  Dev!! 2 "), "n-dev-2");
+        assert_eq!(bot_slug("???"), "bot");
+        let all = git_identity_pairs("Studio Lead", false, false);
+        assert_eq!(
+            all,
+            vec![
+                ("GIT_AUTHOR_NAME", "Studio Lead".to_string()),
+                ("GIT_COMMITTER_NAME", "Studio Lead".to_string()),
+                ("GIT_AUTHOR_EMAIL", "studio-lead@kwnt.local".to_string()),
+                ("GIT_COMMITTER_EMAIL", "studio-lead@kwnt.local".to_string()),
+            ]
+        );
+        // The repo's or the user's own identity wins, part by part
+        assert!(git_identity_pairs("Studio Lead", true, true).is_empty());
+        assert_eq!(git_identity_pairs("Studio Lead", true, false).len(), 2);
+        assert!(git_identity_pairs("Studio Lead", true, false).iter().all(|(k, _)| k.ends_with("_EMAIL")));
+    }
+
+    #[tokio::test]
+    async fn a_repos_own_git_identity_wins_over_the_bots() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = crate::server::dev::git::host_git_command_blocking("git").arg("-C").arg(dir.path()).args(args).output().map(|o| o.status.success());
+            ok.unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            return; // no git on this machine
+        }
+        assert!(git(&["config", "user.name", "Repo Person"]));
+        assert!(git(&["config", "user.email", "person@example.com"]));
+        assert!(git_config_set(dir.path(), "user.name").await);
+        assert!(git_config_set(dir.path(), "user.email").await);
+        if std::env::var_os("GIT_AUTHOR_NAME").is_none() && std::env::var_os("GIT_AUTHOR_EMAIL").is_none() {
+            assert!(git_identity_env("Studio Lead", dir.path()).await.is_empty());
+        }
+        assert!(!git_config_set(dir.path(), "kwnt.nothing-here").await);
+    }
 
     // Plan decision 5: native .exe first, Claude's own install, then npm .cmd shims.
     #[test]
@@ -2982,6 +3144,34 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     }
 
     #[test]
+    fn a_plan_locked_grok_turn_may_edit_only_its_planning_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().display().to_string();
+        let paths = ["specs/".to_string(), ".specify/".to_string()];
+        let rules = grok_edit_rules(Some(tmp.path()), Some(&paths[..]));
+        assert_eq!(
+            rules,
+            [
+                "--allow".to_string(),
+                format!("Edit({real}/specs/**)"),
+                "--allow".into(),
+                format!("Write({real}/specs/**)"),
+                "--allow".into(),
+                format!("Edit({real}/.specify/**)"),
+                "--allow".into(),
+                format!("Write({real}/.specify/**)"),
+            ]
+        );
+        assert!(!rules.iter().any(|r| r.ends_with(&format!("({real}/**)"))), "not the whole folder");
+        // kwant default has no planning paths: no edit at all; odd paths are dropped
+        assert!(grok_edit_rules(Some(tmp.path()), Some(&[][..])).is_empty());
+        let odd = ["".to_string(), "../x/".into(), "a*/".into()];
+        assert!(grok_edit_rules(Some(tmp.path()), Some(&odd[..])).is_empty());
+        // Approved: the whole folder again
+        assert_eq!(grok_edit_rules(Some(tmp.path()), None), grok_builtin_rules(Some(tmp.path())));
+    }
+
+    #[test]
     fn engine_schedulers_and_sessions_are_switched_off() {
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
@@ -3042,6 +3232,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let kwant = Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Architect".into(),
@@ -3136,6 +3327,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             delivery: None,
             fresh_eyes: false,
             expects: String::new(),
+            plan_lock: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3179,6 +3371,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let kwant = Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "k1".into(),
             name: "Architect".into(),
@@ -3218,6 +3411,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             delivery: None,
             fresh_eyes: false,
             expects: String::new(),
+            plan_lock: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3242,6 +3436,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 kwant: Kwant {
                     prompt_mode: Default::default(),
                     memory_mode: Default::default(),
+                    browser_mode: Default::default(),
                     space_id: crate::db::spaces::DEFAULT_SPACE_ID.into(),
                     id: "k1".into(),
                     name: "Vega".into(),
@@ -3272,6 +3467,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 delivery: None,
                 fresh_eyes: false,
                 expects: String::new(),
+                plan_lock: None,
             }
         }
 
@@ -3586,6 +3782,29 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!fake.run(turn(false)).await.unwrap().is_error);
         }
 
+        /// limit-5-hour-wording: Claude Code's "You've hit your 5-hour limit · resets 9pm (UTC)" as
+        /// its whole result, flagged as an error or not, is a quota refusal with the reset time, never
+        /// the reply (Oleks's kwant, Dec 16 18:56: it was saved as StudioLead's reply four times)
+        #[tokio::test]
+        async fn a_5_hour_limit_result_is_a_refusal_not_the_reply() {
+            for is_error in [false, true] {
+                let line = format!(
+                    r#"{{"type":"result","subtype":"success","is_error":{is_error},"num_turns":1,"result":"You\u0027ve hit your 5-hour limit · resets 9pm (UTC)"}}"#
+                );
+                let fake = Fake::new("claude", &format!("printf '%s\\n' '{line}'"));
+                let started = chrono::Utc::now();
+                let out = fake.run(turn(false)).await.unwrap();
+                let failure = out.failure.unwrap_or_else(|| panic!("is_error {is_error}: replied {:?}", out.text));
+                assert_eq!(failure.class, crate::profiles::FailClass::Quota, "is_error {is_error}");
+                assert!(out.text.is_empty(), "is_error {is_error}: {:?}", out.text);
+                assert!(failure.detail.contains("5-hour limit"), "{}", failure.detail);
+                // The next 21:00 UTC (the line names its zone), never the 60-minute fallback
+                let at = failure.retry_at.expect("a reset time");
+                assert!(at > started && at <= chrono::Utc::now() + chrono::Duration::hours(24), "{at}");
+                assert_eq!(at.format("%H:%M:%S").to_string(), "21:00:00", "{at}");
+            }
+        }
+
         #[tokio::test]
         async fn no_tools_claude_that_offers_a_tool_is_stopped() {
             let init = r#"{"type":"system","subtype":"init","tools":["Bash"],"mcp_servers":[],"skills":[],"slash_commands":[]}"#;
@@ -3754,6 +3973,56 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(read_only_refusal("grok", &ro).is_some(), "an approver doesn't make grok read-only");
             // A turn that isn't read-only is never refused here
             assert_eq!(read_only_refusal("grok", &turn(false)), None);
+        }
+
+        fn locked(paths: &[&str]) -> TurnInput {
+            TurnInput { plan_lock: Some(paths.iter().map(|p| p.to_string()).collect()), ..turn(false) }
+        }
+
+        /// #1880: a plan-locked turn runs only where kwnt can hold the CLI's own tools to planning.
+        #[test]
+        fn only_claude_with_its_hooks_codex_and_grok_run_a_plan_locked_turn() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut l = locked(&["_bmad-output/"]);
+            assert!(plan_lock_refusal("claude", &l).unwrap().contains("plan waits"), "claude without its hooks");
+            assert_eq!(plan_lock_refusal("codex", &l), None);
+            assert_eq!(plan_lock_refusal("grok", &l), None);
+            for kind in ["gemini", "opencode", "aider", ""] {
+                assert!(plan_lock_refusal(kind, &l).unwrap().contains("plan waits"), "{kind}");
+            }
+            l.mcp = Some(mcp_context(tmp.path()));
+            assert_eq!(plan_lock_refusal("claude", &l), None);
+            // Not locked (or approved), or no tools at all: never refused here
+            assert_eq!(plan_lock_refusal("gemini", &turn(false)), None);
+            assert_eq!(plan_lock_refusal("gemini", &TurnInput { no_tools: true, ..locked(&["_bmad-output/"]) }), None);
+        }
+
+        #[test]
+        fn a_plan_locked_codex_turn_gets_the_read_only_sandbox_and_after_approval_workspace_write() {
+            let folder = tempfile::tempdir().unwrap();
+            let mut l = locked(&["_bmad-output/"]);
+            l.workspace_dir = Some(folder.path().to_path_buf());
+            assert_eq!(codex_sandbox_args(&l), ["--sandbox", "read-only"]);
+            l.plan_lock = None;
+            assert_eq!(codex_sandbox_args(&l), ["--sandbox", "workspace-write"], "approved: writes again");
+            l.workspace_dir = None;
+            assert!(codex_sandbox_args(&l).is_empty());
+            assert_eq!(codex_sandbox_args(&locked(&[])), ["--sandbox", "read-only"], "kwant default: no planning paths");
+        }
+
+        #[tokio::test]
+        async fn a_plan_locked_codex_turn_runs_read_only_and_is_told_why() {
+            let fake = fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The card."}}'"#);
+            let folder = tempfile::tempdir().unwrap();
+            let mut input = locked(&["_bmad-output/"]);
+            input.workspace_dir = Some(folder.path().to_path_buf());
+            let out = fake.run(input).await.expect("a plan-locked codex turn runs");
+            // The reply is codex's `-o` file, which the fake writes
+            assert_eq!(out.text, "The card.");
+            let argv = fake.argv();
+            assert!(has_pair(&argv, "--sandbox", "read-only"), "{argv:?}");
+            assert!(!argv.iter().any(|a| a == "workspace-write"), "{argv:?}");
+            assert!(argv.iter().any(|a| a.contains("[Plan lock]")), "the prompt says why writes fail: {argv:?}");
         }
 
         #[tokio::test]

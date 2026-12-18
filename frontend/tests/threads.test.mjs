@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
 import { build } from 'esbuild';
+import { serverBrowserLegacy } from './bundle.mjs';
 
 const load = async (path) => {
   const source = await readFile(new URL(path, import.meta.url), 'utf8');
@@ -220,6 +221,7 @@ const card = await (async () => {
     // cb4: the card's markdown can load KaTeX (its CSS) and mermaid lazily; neither is needed here.
     loader: { '.css': 'empty' },
     external: ['mermaid'],
+    plugins: [serverBrowserLegacy],
   });
   return import(`data:text/javascript;base64,${Buffer.from(out.outputFiles[0].text).toString('base64')}`);
 })();
@@ -317,7 +319,7 @@ test('isStaleDelegationFetch: a live update after the fetch went out wins; one b
 
 test('App refetches open hand-offs on a reconnect, and live updates and stops guard against older fetches', async () => {
   const app = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const onopen = app.slice(app.indexOf('sse.onopen'), app.indexOf('sse.onmessage'));
+  const onopen = app.slice(app.indexOf('const onStreamOpen = () =>'), app.indexOf('const onStreamMessage = (e: MessageEvent) =>'));
   assert.match(onopen, /if \(dropped\) \{[^}]*refreshOpenDelegations\(\);/, 'only after a drop');
   const refresh = app.slice(app.indexOf('const refreshOpenDelegations'), app.indexOf('// Connect to SSE stream'));
   assert.match(refresh, /delegationsToRefresh\(delegationsRef\.current, delegationsFetchedRef\.current\)/);

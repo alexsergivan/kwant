@@ -72,7 +72,7 @@ export const MentionPopover: React.FC<MentionPopoverProps> = ({
                 role="option"
                 id={`kw-mention-${index}`}
                 aria-selected={isSelected}
-                ref={(el) => (itemRefs.current[index] = el)}
+                ref={(el) => { itemRefs.current[index] = el; }}
                 onClick={() => onSelect(item)}
                 onMouseDown={(e) => {
                   // Prevent input blur before click event fires

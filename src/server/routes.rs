@@ -208,6 +208,10 @@ pub struct CreateKwantRequest {
     /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     memory_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (prompt-blocks-scoped, #2055); absent or null leaves it as it is (a new
+    /// bot may browse). Read raw so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    browser_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: NewKwant,
     #[serde(flatten)]
@@ -228,6 +232,10 @@ pub struct UpdateKwantRequest {
     /// keeps notes). Read raw so a wrong type gets the same plain 400 as a wrong name.
     #[serde(default)]
     memory_mode: Option<serde_json::Value>,
+    /// `"on"` or `"off"` (prompt-blocks-scoped, #2055); absent or null leaves it as it is. Read raw
+    /// so a wrong type gets the same plain 400 as a wrong name.
+    #[serde(default)]
+    browser_mode: Option<serde_json::Value>,
     #[serde(flatten)]
     base: UpdateKwant,
     #[serde(flatten)]
@@ -348,6 +356,7 @@ pub async fn create_kwant(
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let browser_mode = BrowserMode::from_json(payload.browser_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let (covers, avoids) = payload.scope.cleaned()?;
     let account = payload.binding.profile_id.as_ref().and_then(Option::as_deref);
@@ -375,6 +384,9 @@ pub async fn create_kwant(
     }
     if let Some(mode) = memory_mode.filter(|m| m.is_off()) {
         state.db.set_memory_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = browser_mode.filter(|m| m.is_off()) {
+        state.db.set_browser_mode(&kwant.id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     ensure_general(&state, &space, &kwant.id).await;
     kwant_view_json(&state, &kwant.id).await.map_err(IntoResponse::into_response)
@@ -424,6 +436,7 @@ pub async fn update_kwant(
     }
     let prompt_mode = PromptMode::from_json(payload.prompt_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let memory_mode = MemoryMode::from_json(payload.memory_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
+    let browser_mode = BrowserMode::from_json(payload.browser_mode.as_ref()).map_err(|msg| api_error(StatusCode::BAD_REQUEST, &msg))?;
     let (allowed_sites, blocked_sites) = payload.browser.normalized()?;
     let space = state
         .db
@@ -463,6 +476,9 @@ pub async fn update_kwant(
     }
     if let Some(mode) = memory_mode {
         state.db.set_memory_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
+    }
+    if let Some(mode) = browser_mode {
+        state.db.set_browser_mode(&id, mode).await.map_err(|e| db_error(&e, ""))?;
     }
     // #1814: other open tabs of the space show the new name without a reload
     let _ = state.event_sender.send(RuntimeEvent::BotUpdated {
@@ -2675,13 +2691,23 @@ pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
 }
 
-/// [`turn_start_boxed`]'s future: the stage step's text and the permission session.
-type TurnStart<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = (Option<String>, Option<(crate::mcp::McpTurnContext, String)>)> + Send + 'a>>;
+/// What [`turn_start_boxed`] hands the turn: the stage step's text, the permission session, and
+/// the turn's plan lock, read before a turn with no session drops it (#1880 F1).
+struct TurnStarted {
+    stage_step: Option<String>,
+    mcp_turn: Option<(crate::mcp::McpTurnContext, String)>,
+    plan_lock: Option<super::plan_lock::PlanLock>,
+}
+
+/// [`turn_start_boxed`]'s future.
+type TurnStart<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = TurnStarted> + Send + 'a>>;
 
 /// A turn's claude permission session ([`super::mcp_runtime::prepare_turn_with_opts`], none for a
 /// no-tools turn) and, first, for a stage turn (`stage`: its person's message and whether it asks
 /// for a change), its "[Framework step]" text and plan lock ([`stage_step_and_lock`]), so the lock
-/// is held before the session exists (#1784). A turn with no session drops the lock here.
+/// is held before the session exists (#1784). A turn with no session drops the lock here, after
+/// reading it into [`TurnStarted::plan_lock`]: the driver still holds its own tools to it (codex's
+/// read-only sandbox, grok's planning-path rules), with kwant's own tools off too (#1880 F1).
 ///
 /// One boxed future, built in this non-inlined fn and awaited once where `run_kwant_turn_inner`
 /// already awaited the session (#2005): a second await there kept that fn's locals alive across it
@@ -2702,7 +2728,15 @@ fn turn_start_boxed<'a>(
     Box::pin(async move {
         let step = match stage {
             Some((message, asks_change)) => Some(stage_step_and_lock(scope, target_kwant, message, asks_change, with_tools, turn_id).await),
-            None => None,
+            None => {
+                // #1880: a turn the stage engine doesn't read (the held reply's decided reply, a
+                // teammate's view for it, any purpose turn) runs in the same chat while the plan
+                // waits, so it gets the same lock: grok's decided reply edited orders.py unlocked
+                if with_tools {
+                    hold_code_lock(scope, turn_id).await;
+                }
+                None
+            }
         };
         // A no-tools turn starts no MCP server, kwant's own included. Boxed (26h): its future
         // (now with the chat's media sink) is large
@@ -2711,12 +2745,22 @@ fn turn_start_boxed<'a>(
         } else {
             None
         };
-        // No permission session to end the turn and drop the lock: drop it here
-        if mcp_turn.is_none() {
-            super::plan_lock::release(turn_id);
-        }
-        (step, mcp_turn)
+        // No permission session to end the turn and drop the lock: drop it here, once the turn
+        // has it, so a locked codex or grok turn with no session still starts locked (#1880 F1)
+        let plan_lock = take_plan_lock(turn_id, mcp_turn.is_some());
+        TurnStarted { stage_step: step, mcp_turn, plan_lock }
     })
+}
+
+/// The plan lock turn `turn_id` holds, for its driver ([`crate::drivers::TurnInput::plan_lock`]).
+/// With no permission session (`has_session` false: no apps and kwant's own tools off, or a
+/// no-tools turn) nothing else ends the lock, so it is released here; the turn still gets it.
+fn take_plan_lock(turn_id: &str, has_session: bool) -> Option<super::plan_lock::PlanLock> {
+    let lock = super::plan_lock::of(turn_id);
+    if !has_session {
+        super::plan_lock::release(turn_id);
+    }
+    lock
 }
 
 /// df3a + #1784: a stage turn's "[Framework step]" text, and (for a turn with tools) its plan lock
@@ -2731,11 +2775,17 @@ async fn stage_step_and_lock(
 ) -> String {
     let step = super::stage_engine::before_turn(scope, target_kwant, stage_message, asks_change).await;
     if with_tools {
-        if let Some(lock) = super::stage_engine::code_lock(scope).await {
-            super::plan_lock::hold(turn_id, lock);
-        }
+        hold_code_lock(scope, turn_id).await;
     }
     step
+}
+
+/// Holds the plan lock under `turn_id` when the chat's open change hasn't passed its stop before
+/// the build ([`super::stage_engine::code_lock`]).
+async fn hold_code_lock(scope: &TurnScope, turn_id: &str) {
+    if let Some(lock) = super::stage_engine::code_lock(scope).await {
+        super::plan_lock::hold(turn_id, lock);
+    }
 }
 
 /// df3a: whether the person's message `m` asks for a change (a fix, an addition): the turn's
@@ -3418,13 +3468,17 @@ async fn run_kwant_turn_inner(
 
     {
         let space = SpaceId::new(&target_kwant.space_id);
+        // A space made or moved in since the start gets its "kwant AI" account now (hosted only)
+        if state.config.hosted {
+            super::hosted_ai::seed_space(state, &space).await;
+        }
         let profile_engines = super::profile_turn::profile_engines(state, &space).await;
         let host_off = super::profile_turn::host_off(state, &space).await;
         let mut available_models =
             crate::drivers::detect_available_models(&db, &state.engines, &profile_engines, &host_off).await;
         // A bot pinned to Custom API runs on its account even when that account's last check
         // failed, so the reply says what is wrong with it (no account, server down, key refused)
-        let pin = opts.pin.as_deref().unwrap_or(&target_kwant.preferred_model);
+        let pin = super::hosted_ai::turn_pin(state, opts.pin.as_deref().unwrap_or(&target_kwant.preferred_model));
         let pinned_family = crate::router::parse_pin(pin).family;
         let pinned_custom = pinned_family.as_deref() == Some(crate::profiles::Engine::Custom.as_str());
         let pinned_ollama = pinned_family.as_deref() == Some("local_ollama");
@@ -3791,6 +3845,7 @@ async fn run_kwant_turn_inner(
         // One order across every engine of the space: the bot's own account first, then the rest by
         // priority (known-limited ones left out up front). A skill replay stays on its own engine.
         let mut global = super::profile_turn::plan_global(state, engine, &target_kwant.id).await;
+        super::hosted_ai::keep_hosted(state, &mut global.attempts);
         if opts.rehearse.is_some() {
             global.attempts.retain(|a| a.as_ref().is_none_or(|p| crate::profiles::Engine::parse(&p.engine) == engine));
             global.all_out_until = None;
@@ -3800,7 +3855,9 @@ async fn run_kwant_turn_inner(
         // pip-smarter P2: the turn's screen is the default `screen` of its kwant_help calls
         let self_scope = (engine.is_some() && !opts.no_tools && super::continuity::agent_tools_enabled(state).await)
             .then(|| super::continuity::SelfScope { guide_screen: guide_screen.clone().map(Into::into), ..turn_scope.clone() });
-        let browser_sign_in = self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
+        // prompt-blocks-scoped (#2055): no sign-in-through-the-browser rule for a bot whose browser is off
+        let browser_sign_in =
+            !target_kwant.browser_mode.is_off() && self_scope.as_ref().is_some_and(super::continuity::offers_browser_sign_in);
         // space-docs-for-every-bot: the space_docs tool exists only where the own tools do
         let own_tools = self_scope.is_some();
         let card_opts = super::mcp_runtime::TurnApprovalOpts {
@@ -3827,7 +3884,7 @@ async fn run_kwant_turn_inner(
         let stage = opts
             .stage_turn()
             .then(|| (stage_message.as_ref(), stage_message.as_ref().is_some_and(|m| delivery_kind_is_change(&opts, m))));
-        let (stage_step, mcp_turn) =
+        let TurnStarted { stage_step, mcp_turn, plan_lock } =
             turn_start_boxed(scope, target_kwant, stage, !opts.no_tools, &tag.turn_id, workspace_dir.clone(), self_scope, card_opts).await;
         if let (Some((_, token)), false) = (&mcp_turn, linked_dirs.is_empty()) {
             if let Some(session) = state.mcp_sessions.lock().await.get_mut(token) {
@@ -3898,6 +3955,8 @@ async fn run_kwant_turn_inner(
             browser_sign_in,
             &lessons,
             !opts.fresh_eyes,
+            // prompt-blocks-scoped (#2055): these two turns' tool lists leave the Pocket tools out
+            !opts.fresh_eyes && opts.purpose.as_deref() != Some(super::missions::watch::PURPOSE),
         )
         .await;
         let skills = super::skills::prompt_block(state, &target_kwant.id, &prompt, with_tools).await;
@@ -3972,6 +4031,9 @@ async fn run_kwant_turn_inner(
             delivery,
             fresh_eyes: opts.fresh_eyes,
             expects,
+            // #1880: held by `turn_start_boxed` while the plan waits for the person; read there,
+            // as a turn with no permission session has already dropped it (F1)
+            plan_lock: plan_lock.map(|l| l.paths.iter().map(|p| p.to_string()).collect()),
         };
 
         let had_state = state.db.list_profile_states().await.unwrap_or_default();
@@ -6299,8 +6361,8 @@ pub(crate) async fn resolve_approval_inner(
         if let Ok(Some(approval)) = state.db.get_approval(ticket_id).await {
             let details = serde_json::from_str::<serde_json::Value>(&approval.parameters).unwrap_or_default();
             if let Some(key) = super::mcp_runtime::card_grant(&details) {
-                state.broker.allow_bot_wide(&approval.kwant_id, &key, &approval.tool_name).await;
-                grant_saved = Some(key.details());
+                // team-always-allow: for every bot in the team when the card was in its chat
+                grant_saved = Some(super::mcp_runtime::save_card_grant(state, &approval.kwant_id, &key, &approval.tool_name, &details).await);
             }
         }
     }
@@ -7302,21 +7364,26 @@ pub async fn page_controller(
 /// [`open_page`] for a bot's call: in VM mode a browser that doesn't answer in time
 /// ([`PageRefusal::Busy`]) is tried again with backoff ([`super::browser_pages::retry_delay`])
 /// for up to [`super::browser_pages::RETRY_WINDOW`], after freeing memory once by closing or
-/// blanking other idle pages ([`super::browser_pages::relieve`]). A browser that can't be
-/// reached at all fails at once.
+/// blanking other idle pages ([`super::browser_pages::relieve`]). A browser that's full
+/// ([`PageRefusal::BrowserFull`]) is retried the same way, for up to
+/// [`super::browser_pages::BROWSER_FULL_RETRY_WINDOW`] — [`open_page`] already waits up to `wait`
+/// for room on the first attempt, so later attempts in this loop ask it for room again right
+/// away (no second `wait`-long wait stacked on top), with this loop's own backoff pacing them.
+/// Only once that's spent with still no room does the call give up, never having told the job to
+/// close anything itself. A browser that can't be reached at all fails at once.
 pub async fn open_page_steady(
     state: &AppState,
     key: &str,
     wait: std::time::Duration,
 ) -> Result<crate::sandbox::BrowserController, PageRefusal> {
     let started = std::time::Instant::now();
-    let window = state.job_pages.retry_window();
     let mut attempt = 0;
+    let mut call_wait = wait;
     // browser-outage-cause: a flip between down and back is said to the page's team
     let was_down = state.browser_service.down_since().is_some();
     let team = super::browser_pages::page_team(key).to_string();
     loop {
-        let refusal = match open_page(state, key, wait).await {
+        let refusal = match open_page(state, key, call_wait).await {
             Ok(ctrl) => {
                 if attempt > 0 {
                     tracing::info!(page = %key, attempt, "the browser answered again");
@@ -7331,17 +7398,26 @@ pub async fn open_page_steady(
             }
             Err(refusal) => refusal,
         };
+        let window = match refusal {
+            PageRefusal::Busy => state.job_pages.retry_window(),
+            PageRefusal::BrowserFull => state.job_pages.browser_full_retry_window(),
+            _ => std::time::Duration::ZERO,
+        };
         let delay = super::browser_pages::retry_delay(attempt);
-        if refusal != PageRefusal::Busy || !super::browser_pages::keep_retrying(started.elapsed(), delay, window) {
+        let retryable = matches!(refusal, PageRefusal::Busy | PageRefusal::BrowserFull);
+        if !retryable || !super::browser_pages::keep_retrying(started.elapsed(), delay, window) {
             super::browser_down::say_if_changed(state, &team, was_down);
             return Err(refusal);
         }
-        if attempt == 0 {
+        if attempt == 0 && refusal == PageRefusal::Busy {
             super::browser_pages::relieve(state, key).await;
         }
         tracing::warn!(page = %key, attempt, "the browser isn't answering; trying again in {}s", delay.as_secs());
         tokio::time::sleep(delay).await;
         attempt += 1;
+        if refusal == PageRefusal::BrowserFull {
+            call_wait = std::time::Duration::ZERO;
+        }
     }
 }
 
@@ -7585,11 +7661,17 @@ fn browser_unavailable(state: &AppState) -> (StatusCode, Json<serde_json::Value>
 /// routes it calls (screenshot, restart, navigate/page/act/interact) between stream retries, so
 /// [`BROWSER_DOWN_RETRY`](crate::sandbox::service::BROWSER_DOWN_RETRY), a bot's "retry this step
 /// … or end your turn", becomes [`BROWSER_UNREACHABLE_VIEW`](crate::sandbox::service::BROWSER_UNREACHABLE_VIEW)
-/// there (#1853 design check D1). Bots keep it: the `browser_*` tools call the handlers directly
-/// and the `/bot/` routes don't pass through here. Local mode's own reasons pass unchanged.
-fn person_reason(reason: String) -> String {
+/// there (#1853 design check D1). [`VM_NEEDS_DOCKER`](crate::sandbox::service::VM_NEEDS_DOCKER),
+/// a bot's "ask the person to open Settings › Computer…", becomes the Settings card's own line
+/// (computer-mode-honest F2): a person reading their own pane is told once, in the card's words,
+/// never in the words meant to tell a bot who to ask. Bots keep it: the `browser_*` tools call the
+/// handlers directly and the `/bot/` routes don't pass through here. Local mode's own reasons pass
+/// unchanged.
+pub(crate) fn person_reason(reason: String) -> String {
     if reason == crate::sandbox::service::BROWSER_DOWN_RETRY {
         crate::sandbox::service::BROWSER_UNREACHABLE_VIEW.to_string()
+    } else if reason == crate::sandbox::service::VM_NEEDS_DOCKER {
+        crate::sandbox::service::VM_NEEDS_DOCKER_LINE.to_string()
     } else {
         reason
     }
@@ -8007,9 +8089,10 @@ pub async fn act_sandbox_bot(
 /// `POST /api/sandbox/:id/bot/:kwant_id/cite`.
 pub async fn cite_sandbox_bot(
     State(state): State<AppState>,
-    Path((team_id, _kwant_id)): Path<(String, String)>,
+    Path((team_id, kwant_id)): Path<(String, String)>,
     payload: Json<CitePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refuse_browser_off(&state, &kwant_id).await?;
     cite_sandbox(State(state), Path(team_id), payload).await
 }
 
@@ -8047,6 +8130,7 @@ pub async fn cite_sandbox_bot_chat(
     Path((team_id, kwant_id, chat)): Path<(String, String, String)>,
     payload: Json<CitePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refuse_browser_off(&state, &kwant_id).await?;
     let page = super::browser_pages::call_page(&team_id, Some(&kwant_id), Some(&chat));
     cite_sandbox(State(state), Path(page), payload).await
 }
@@ -8058,6 +8142,9 @@ async fn navigate_as(
     by: Option<BotCall>,
     payload: Json<NavigatePayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(b) = &by {
+        refuse_browser_off(&state, &b.kwant).await?;
+    }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
     refuse_while_held(&state, &page, by.is_some()).await?;
     let result = navigate_sandbox(State(state.clone()), Path(page.clone()), payload).await;
@@ -8070,6 +8157,9 @@ async fn page_as(
     by: Option<BotCall>,
     query: Query<PageQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(b) = &by {
+        refuse_browser_off(&state, &b.kwant).await?;
+    }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
     let result = get_sandbox_page(State(state.clone()), Path(page.clone()), query).await;
     // A page held for the person's step was already asked about
@@ -8085,6 +8175,9 @@ async fn act_as(
     by: Option<BotCall>,
     payload: Json<InteractPayload>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(b) = &by {
+        refuse_browser_off(&state, &b.kwant).await?;
+    }
     let page = by.as_ref().map_or_else(|| team_id.clone(), BotCall::page_in(&team_id));
     refuse_while_held(&state, &page, by.is_some()).await?;
     let caller = match &by {
@@ -8100,6 +8193,15 @@ async fn act_as(
 /// where their step is instead.
 pub const HELD_FOR_BOT: &str = "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions and end your turn; you get a new one when they finish.";
 pub const HELD_FOR_PERSON: &str = "This browser is set aside for the step a bot asked you to do (a sign-in or human check). Take control in the browser panel to use it, or press Done or Decline on the card in the chat first.";
+
+/// prompt-blocks-scoped (#2055): a bot whose browser is off is refused on its own browser API
+/// (the shell route its prompt no longer names). The person's plain route is never checked.
+async fn refuse_browser_off(state: &AppState, kwant: &str) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if super::continuity::browser_off(state, kwant).await {
+        return Err((StatusCode::FORBIDDEN, Json(json!({"error": super::continuity::BROWSER_OFF_TEXT}))));
+    }
+    Ok(())
+}
 
 /// A bot action on a browser page the person was handed for a step waits until they finish it.
 /// `team_id`: the page key (only that page is held; the team's other pages aren't).
@@ -8703,6 +8805,10 @@ pub async fn execute_tool(
 
     let runner = match controller {
         Some(ctrl) => state.tools.clone().with_browser(ctrl),
+        // #1799: say the real reason (e.g. Docker missing) in the step, not always the generic
+        // "kwant is bringing it back on its own" retry message.
+        None if tool_name.starts_with("browser_") => state.tools.clone()
+            .with_browser_unavailable_reason(state.browser_service.unavailable_reason()),
         None => state.tools.clone(),
     };
 
@@ -8756,7 +8862,7 @@ mod tests {
     /// person's words there. Busy and local mode's own reasons pass unchanged.
     #[test]
     fn the_persons_routes_never_say_a_bots_retry_line() {
-        use crate::sandbox::service::{BROWSER_BUSY, BROWSER_DOWN_RETRY, BROWSER_UNREACHABLE_VIEW};
+        use crate::sandbox::service::{BROWSER_BUSY, BROWSER_DOWN_RETRY, BROWSER_UNREACHABLE_VIEW, VM_NEEDS_DOCKER, VM_NEEDS_DOCKER_LINE};
         use axum::{http::StatusCode, Json};
         use serde_json::json;
         let refused = |error: &str| (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": error, "is_running": false})));
@@ -8771,6 +8877,10 @@ mod tests {
             assert_eq!(super::for_person(refused(kept)).1 .0["error"], kept);
             assert_eq!(super::person_reason(kept.into()), kept);
         }
+        // computer-mode-honest F2: the bot's "ask the person to…" sentence becomes the card's own
+        // line, not the generic "nothing to do here" meant for a self-healing outage.
+        assert_eq!(super::for_person(refused(VM_NEEDS_DOCKER)).1 .0["error"], VM_NEEDS_DOCKER_LINE);
+        assert_eq!(super::person_reason(VM_NEEDS_DOCKER.into()), VM_NEEDS_DOCKER_LINE);
         let other = (StatusCode::CONFLICT, Json(json!({"status": "human control"})));
         assert_eq!(super::for_person(other).1 .0, json!({"status": "human control"}));
     }

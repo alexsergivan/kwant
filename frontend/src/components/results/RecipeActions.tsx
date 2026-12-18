@@ -10,7 +10,7 @@ import { actionClass } from './SmartActions';
 /** A copy chip that says "Copied" (emerald check) for 2 s, with its own words for screen readers. */
 function useCopied() {
   const [said, setSaid] = useState<{ ok: boolean; shown: string; sr: string } | null>(null);
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = async (text: string, shown: string, sr: string) => {
     try {
