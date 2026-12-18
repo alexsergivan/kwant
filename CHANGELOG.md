@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- When you've said to always merge, the coding steps now merge the pull request themselves instead of waiting for you, and a rule like "always merge your code" no longer starts a new plan
+- When you've said to always merge, the coding steps now merge the pull request themselves instead of waiting for you, and a rule like "always merge your code" no longer starts a new plan (#2368)
 
 ## [Mac 0.12.21] - 2026-12-18
 
