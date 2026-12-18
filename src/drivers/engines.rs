@@ -406,16 +406,18 @@ pub struct ProbeEnv {
 
 impl ProbeEnv {
     /// This host: CLIs on PATH, keys from Settings or else the env (as turns use them).
+    ///
+    /// pool-idle-batch: the five settings are read on one held connection, not one each (the
+    /// Ollama watcher builds this every 15 s, see [`crate::db::Held`]).
     pub async fn from_settings(db: &crate::db::Database) -> Self {
-        async fn key(db: &crate::db::Database, setting: &str, var: &str) -> Option<String> {
-            db.get_setting(setting)
-                .await
-                .ok()
-                .flatten()
-                .or_else(|| std::env::var(var).ok())
-                .filter(|k| !k.trim().is_empty())
+        async fn key(c: &mut Option<crate::db::Held>, name: &str, var: &str) -> Option<String> {
+            setting(c, name).await.or_else(|| std::env::var(var).ok()).filter(|k| !k.trim().is_empty())
         }
-        let ollama_url = db.get_setting("ollama_url").await.ok().flatten();
+        async fn setting(c: &mut Option<crate::db::Held>, name: &str) -> Option<String> {
+            c.as_mut()?.get_setting(name).await.ok().flatten()
+        }
+        let mut c = db.hold().await.ok();
+        let ollama_url = setting(&mut c, "ollama_url").await;
         let ollama_installed = super::find_cli_binary("ollama").is_some();
         let named = |u: Option<String>| u.is_some_and(|u| !u.trim().is_empty());
         let ollama_configured = ollama_installed || named(ollama_url.clone()) || named(std::env::var("OLLAMA_URL").ok());
@@ -424,10 +426,10 @@ impl ProbeEnv {
             claude_config_dir: None,
             codex_bin: super::find_cli_binary("codex"),
             grok_bin: super::find_cli_binary("grok"),
-            anthropic_key: key(db, "anthropic_api_key", "ANTHROPIC_API_KEY").await,
-            openai_key: key(db, "openai_api_key", "OPENAI_API_KEY").await,
-            xai_key: key(db, "xai_api_key", "XAI_API_KEY").await,
-            mistral_key: key(db, "mistral_api_key", "MISTRAL_API_KEY").await,
+            anthropic_key: key(&mut c, "anthropic_api_key", "ANTHROPIC_API_KEY").await,
+            openai_key: key(&mut c, "openai_api_key", "OPENAI_API_KEY").await,
+            xai_key: key(&mut c, "xai_api_key", "XAI_API_KEY").await,
+            mistral_key: key(&mut c, "mistral_api_key", "MISTRAL_API_KEY").await,
             ollama_root: super::ollama_root(ollama_url.as_deref()),
             ollama_installed,
             ollama_configured,

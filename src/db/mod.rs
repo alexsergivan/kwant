@@ -152,6 +152,26 @@ pub enum DbError {
     Conflict(String),
 }
 
+/// pool-idle-batch: one pooled connection kept for a few reads in a row. sqlx gives a
+/// connection back to the pool on a spawned task, and its idle queue is first in, first out, so
+/// separate [`Database`] reads in a row each take a different connection, and a background tick
+/// that does that every few seconds keeps all of them younger than [`POOL_IDLE_TIMEOUT`]. A tick
+/// that reads several things reads them through one of these instead: it keeps one connection
+/// open, not one per read. Dropped, the connection goes back to the pool.
+pub struct Held(sqlx::pool::PoolConnection<Sqlite>);
+
+impl Held {
+    /// [`Database::get_setting`] on this connection.
+    pub async fn get_setting(&mut self, key: &str) -> Result<Option<String>, DbError> {
+        setting_in(&mut *self.0, key).await
+    }
+}
+
+async fn setting_in<'e, E: sqlx::SqliteExecutor<'e>>(ex: E, key: &str) -> Result<Option<String>, DbError> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ?").bind(key).fetch_optional(ex).await?;
+    Ok(row.map(|r| r.0))
+}
+
 #[derive(Clone, Debug)]
 pub struct Database {
     pool: Pool<Sqlite>,
@@ -491,6 +511,22 @@ impl Database {
     /// up, so the lock is free before the caller returns.
     async fn begin_write(&self) -> Result<sqlx::Transaction<'static, Sqlite>, sqlx::Error> {
         self.pool.begin_with("BEGIN IMMEDIATE").await
+    }
+
+    /// pool-idle-batch: one pooled connection for a few reads in a row (see [`Held`]).
+    pub async fn hold(&self) -> Result<Held, DbError> {
+        Ok(Held(self.pool.acquire().await?))
+    }
+
+    /// How many connections the pool has open right now, idle or in use.
+    pub fn pool_size(&self) -> u32 {
+        self.pool.size()
+    }
+
+    /// Test hook: the pool itself, for tests that look at which connection a read used.
+    #[cfg(test)]
+    pub(crate) fn pool_for_tests(&self) -> &Pool<Sqlite> {
+        &self.pool
     }
 
     async fn seed_defaults(&self) -> Result<(), DbError> {
@@ -967,11 +1003,7 @@ impl Database {
 
     // Settings CRUD
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>, DbError> {
-        let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ?")
-            .bind(key)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.map(|r| r.0))
+        setting_in(&self.pool, key).await
     }
 
     /// Saves `value` only when `key` is missing or blank, in one statement so two tabs saving at
