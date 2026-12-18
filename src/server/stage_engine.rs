@@ -1143,22 +1143,18 @@ async fn team_in(state: &AppState, team_id: &str, channel_id: Option<&str>, thre
 
 // ── A standing rule isn't a change (steps-honour-always-merge) ────────────────────────────
 
-/// How a standing rule opens: how to work from now on.
+/// How a standing rule opens: how to work from now on. "whenever"/"every time" are left out: they
+/// open a feature ("whenever a user signs up, add them to the list") as often as a rule.
 const RULE_OPENERS: &[&[&str]] = &[
     &["always"],
     &["never"],
     &["from", "now", "on"],
     &["from", "today", "on"],
     &["from", "here", "on"],
-    &["every", "time"],
-    &["each", "time"],
-    &["whenever"],
     &["don't", "ever"],
     &["dont", "ever"],
     &["do", "not", "ever"],
     &["going", "forward"],
-    &["in", "future"],
-    &["in", "the", "future"],
 ];
 /// Words a rule may start with before its opener ("please always…", "ok so from now on…",
 /// "remember to always…", "I want you to always…"), and that alone fill a clause out ("thanks!").
@@ -1171,6 +1167,14 @@ const RULE_FILLER: &[&str] = &[
 const RULE_FAULTS: &[&str] = &[
     "fail", "fails", "failed", "failing", "crash", "crashes", "crashed", "crashing", "broken", "breaks", "broke", "bug",
     "bugs", "error", "errors", "wrong", "stuck", "hangs", "freezes", "loads", "loading", "shows", "appears", "missing",
+];
+/// The change verbs a rule about how the bots land their work may use: "always merge your code",
+/// "never push to main". Any other change verb ("make the header blue", "fix login") is a request.
+const RULE_VERBS: &[&str] = &["merge", "squash", "squash-merge", "rebase", "push", "force-push", "commit", "tag"];
+/// What a rule is about: how work lands. A rule names one of these or a [`RULE_VERBS`] verb;
+/// "never show the price on the page" names neither, so it stays a request.
+const RULE_NOUNS: &[&str] = &[
+    "pr", "prs", "mr", "mrs", "pull", "branch", "branches", "main", "master", "commits", "ci", "checks",
 ];
 /// Longer than this, a message is more than a rule.
 const RULE_MAX_WORDS: usize = 40;
@@ -1189,8 +1193,9 @@ fn rule_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// One clause of a rule: filler, then an opener, no fault, and no second request after an
-/// "and"/"then" ("always merge your code and fix the login" asks for a fix too).
+/// One clause of a rule: filler, then an opener; about how work lands ([`RULE_VERBS`],
+/// [`RULE_NOUNS`]); no fault; and no change verb but those, so "always merge your code and fix
+/// login" or "from now on, make the header blue" stay requests.
 fn rule_clause(words: &[String]) -> bool {
     let start = words.iter().position(|w| !RULE_FILLER.contains(&w.as_str())).unwrap_or(words.len());
     let rest = &words[start..];
@@ -1201,21 +1206,18 @@ fn rule_clause(words: &[String]) -> bool {
     if rest[open.len()] == "mind" || rest.iter().any(|w| RULE_FAULTS.contains(&w.as_str())) {
         return false;
     }
-    !rest.iter().enumerate().any(|(i, w)| {
-        let after = &rest[i + 1..];
-        ["and", "then", "plus", "also"].contains(&w.as_str())
-            && after.len() >= 3
-            && !RULE_OPENERS.iter().any(|o| after.first().is_some_and(|f| f == o[0]))
-            && crate::router::delivery::keyword_plan(&after.join(" "), &[]).kind == crate::router::delivery::Deliverable::Change
-    })
+    let change_verbs = crate::router::delivery::CHANGE_VERBS;
+    let about_landing = rest.iter().any(|w| RULE_VERBS.contains(&w.as_str()) || RULE_NOUNS.contains(&w.as_str()));
+    about_landing && rest.iter().all(|w| !change_verbs.contains(&w.as_str()) || RULE_VERBS.contains(&w.as_str()))
 }
 
-/// Whether the person's `text` only sets a standing rule for how to work: every sentence opens
-/// with "always", "never", "from now on", "every time", "don't ever"… (after "please", "ok",
-/// "remember to"…, and @names), or only thanks. Such a message isn't a change to plan, even with a
-/// change verb in it ("always merge your code"): it goes to the lead as a normal turn, which saves
-/// the rule. "fix the login, it always fails" or "always merge, and fix the login button" are
-/// requests, so they stay changes.
+/// Whether the person's `text` only sets a standing rule for how the bots land their work: every
+/// sentence opens with "always", "never", "from now on", "don't ever"… (after "please", "ok",
+/// "remember to"…, and @names) and is about merging, pushing, committing or the branch, or only
+/// thanks. Such a message isn't a change to plan, even with a change verb in it ("always merge
+/// your code"): it goes to the lead as a normal turn, which saves the rule. A rule about anything
+/// else ("from now on, make the header blue") or with a request in it ("always merge, and fix the
+/// login") stays a change, as before.
 pub fn standing_rule(text: &str) -> bool {
     let clauses: Vec<Vec<String>> =
         text.split(['.', '!', '?', ';', '\n']).map(rule_words).filter(|w| !w.is_empty()).collect();
@@ -3222,10 +3224,14 @@ mod tests {
             "@StudioLead always merge your code",
             "Please always merge your PRs once checks pass. Thanks!",
             "never push to main without tests",
-            "Every time you finish, merge it",
             "don't ever force-push",
             "ok, from now on merge everything yourself",
             "remember to always merge your code",
+            "Always squash and merge",
+            "never commit directly to main",
+            "you should always merge",
+            "always run the tests and push the branch",
+            "ALWAYS MERGE YOUR MRS",
         ] {
             assert!(standing_rule(rule), "{rule}");
         }
@@ -3238,6 +3244,21 @@ mod tests {
             "always merge your code. Also add a search page",
             "never mind",
             "add a search page",
+            // Rigel's probes on #2368: rules about the product are requests
+            "whenever a user signs up, add them to the mailing list",
+            "every time the user saves, update the preview",
+            "always make the sidebar collapsed by default",
+            "never delete drafts when the user logs out",
+            "from now on, make the header blue",
+            "in the future add dark mode",
+            "always set the page title to the song name",
+            "never show the price on the page, remove it",
+            "never show the price on the page",
+            "always merge your code and fix login",
+            "always merge your code, now fix the login button",
+            "always merge your code - fix the login button too",
+            "always merge your code and then update the changelog page",
+            "never mind, add a search page",
         ] {
             assert!(!standing_rule(request), "{request}");
         }

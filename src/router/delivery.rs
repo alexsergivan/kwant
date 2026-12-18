@@ -186,7 +186,7 @@ const SEE_WORDS: &[&str] = &[
 /// Words that only lean visual: "fix the design" is a change, "the design?" is something to see.
 const LOOK_WORDS: &[&str] = &["look", "looks", "design", "designs", "visual", "visually", "appearance"];
 /// Verbs that ask for a change.
-const CHANGE_VERBS: &[&str] = &[
+pub(crate) const CHANGE_VERBS: &[&str] = &[
     "fix", "add", "make", "build", "change", "update", "implement", "create", "remove", "delete", "rename",
     "refactor", "deploy", "push", "commit", "ship", "write", "edit", "redo", "merge", "move", "replace", "install",
     "upgrade", "migrate", "convert", "rewrite", "clean", "finish", "set", "wire", "hook", "connect", "publish",
