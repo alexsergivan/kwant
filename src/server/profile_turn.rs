@@ -208,7 +208,8 @@ pub async fn driver_for(
         let protocol = crate::drivers::custom::Protocol::parse(&endpoint.protocol)
             .ok_or_else(|| format!("Custom API account \"{}\" has an unknown protocol", p.name))?;
         let chat = crate::drivers::custom::chat_url(&endpoint.base_url, protocol);
-        return Ok((Box::new(ApiDriver::for_custom(key, chat, endpoint.base_url)), None));
+        let driver = ApiDriver::for_custom(key, chat, endpoint.base_url).hosted_ai(super::hosted_ai::is_hosted_account(state, p));
+        return Ok((Box::new(driver), None));
     }
     if p.kind == "api_key" {
         let key = state

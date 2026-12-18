@@ -94,6 +94,7 @@ async fn claude(state: &AppState, p: &LlmProfile) -> Result<UsageReading, CheckE
         kwant: Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             space_id: p.space_id.clone(),
             id: "usage-check".into(),
             name: "UsageCheck".into(),

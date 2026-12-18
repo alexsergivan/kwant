@@ -27,6 +27,18 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01220" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.20</p>
+      <h2>Smaller changes in 0.12.20</h2>
+    </div>
+    <ul class="flist">
+      <li id="fixes-01220" class="span3"><h3>Smaller changes in 0.12.20</h3><p>The browser no longer tells a bot it's full while it still has room. kwant now checks how much the browser is really running before it refuses a page, and when it's truly full it closes a team's long-idle page to make room. Routines that open web pages stop failing on it. When Claude says a model's limit is reached, a spend limit or shared team budget is hit, or usage credits have run out, kwant now knows it's a limit. The bot waits and carries on by itself at the reset time, or after an hour when Claude gives none, instead of posting that message as its answer. The status bar under a bot's chat now says what its sidebar row and chat header say: Waiting for you when the bot waits on you, Working when it works in another chat, instead of Standing by. kwant's pre-push check now handles a push from a shallow clone, a folder without the base branch or an orphan branch: it fetches the base itself and checks the push instead of failing. A push it still can't check waits for you, says plainly why and never promises a re-run.</p></li>
+    </ul>
+  </div>
+</section>
+
 <section id="new-01219" class="fgroup">
   <div class="wrap">
     <div class="section-head">

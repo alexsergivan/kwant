@@ -18,8 +18,8 @@ const store = () => {
 };
 const at = (y, mo, d, h = 12) => new Date(y, mo - 1, d, h).getTime();
 
-// Stickers from before the bundled What's new (0.7.6 on) have no dated entry: retired for good.
-const UNDATED = ['mention', 'starters'];
+// The two 0.6.9 stickers (mention, starters) had no dated entry and are gone for good since #1802.
+const UNDATED = [];
 
 test('guard: every NewId names its release, and every one after 0.6.9 has a dated bundled What\'s new entry', () => {
   const files = new Set(readdirSync(new URL('../src/whatsnew/', import.meta.url)).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)));
@@ -39,10 +39,11 @@ test('guard: every NewId names its release, and every one after 0.6.9 has a date
   }
 });
 
-test('today (Dec 6, 2026): mention, starters, home-team and home-assistant are gone; the December ones still show', () => {
+test('today (Dec 6, 2026): home-team and home-assistant are gone; the December ones still show', () => {
   const now = at(2026, 12, 6, 11);
   const s = store();
-  for (const id of ['mention', 'starters', 'home-team', 'home-assistant']) assert.equal(m.isNewThing(id, s, now), false, `${id} retired`);
+  assert.ok(!m.NEW_IDS.includes('mention') && !m.NEW_IDS.includes('starters'), '0.6.9 stickers removed (#1802)');
+  for (const id of ['home-team', 'home-assistant']) assert.equal(m.isNewThing(id, s, now), false, `${id} retired`);
   for (const id of ['frameworks', 'pocket-apps', 'new-pocket-app', 'dev-map']) assert.equal(m.isNewThing(id, s, now), true, `${id} still new`);
 });
 

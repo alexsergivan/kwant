@@ -610,8 +610,8 @@ test('Mira round 1 fixes: transcribing wraps, phone 6 px gaps, desktop one-line 
   // 3. bad and warn: desktop text pt-[5px], icon mt-[7px]; phone keeps mt-0.5
   assert.equal((mic.match(/\$\{phone \? 'mt-0\.5' : 'mt-\[7px\]'\}/g) || []).length, 2);
   assert.equal((mic.match(/\$\{phone \? '' : 'pt-\[5px\]'\}/g) || []).length, 2);
-  // 4. both mention New tags hide while the setup popover is open
-  assert.equal((chat.match(/\$\{dict\.popOpen \? 'hidden' : ''\}/g) || []).length, 2);
+  // 4. the mention New tags that hid under the setup popover are gone since #1802
+  assert.doesNotMatch(chat, /<NewTag\b/);
 });
 
 // ---------------------------------------------------------------------------------------------------

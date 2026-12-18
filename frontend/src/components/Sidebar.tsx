@@ -89,6 +89,8 @@ export interface Kwant {
   prompt_mode?: 'standard' | 'lean';
   /** memory-off-per-bot: "off" keeps it from saving or reading its notes (they're kept); absent on older servers (on). */
   memory_mode?: 'on' | 'off';
+  /** prompt-blocks-scoped: "off" takes the bot's own browser away; absent on older servers (on). */
+  browser_mode?: 'on' | 'off';
 }
 
 export interface Channel {
@@ -1348,6 +1350,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onOpenSpaceSettings();
               }}
               data-space-settings-open
+              data-preload="settings"
               aria-label={`Settings for ${space.name}`}
               title={`Settings for ${space.name}`}
               className={headerGhost}
@@ -1394,7 +1397,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
         {showChats && !(phone && phoneTop) && (
         <div className="space-y-0.5" data-utility-rows>
-          <button type="button" onClick={onOpenSearch} className={navRow(false)} data-search-row>
+          <button type="button" onClick={onOpenSearch} className={navRow(false)} data-search-row data-preload="search">
             <Search size={15} className="text-zinc-500" aria-hidden="true" />
             <span className="truncate flex-1">Search {space.name}</span>
             {!phone && <kbd className="shrink-0 rounded border border-hairline-strong px-1 text-meta font-sans text-zinc-400">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
