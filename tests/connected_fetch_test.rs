@@ -385,6 +385,32 @@ async fn a_bots_git_fetch_from_github_goes_with_the_connected_account_into_its_s
     assert_eq!(git(&folder, &["rev-parse", "HEAD"]), next, "studio-board moved to GitHub's main");
     check_no_token("pull", &allowed, &stdout);
 
+    // 3b. Rigel R1: the form bots write, chained and with `2>&1`: kwant fetches, and the rest of
+    // the command runs as the bot wrote it, where its `cd` took it
+    let later = commit(&lead, "src/mix.js", "export const mix = 2;\n", "Mixer");
+    git(&lead, &["push", "-q", origin_repo.to_str().unwrap(), "main"]);
+    let chained = format!("cd {} && git fetch origin main 2>&1 && git checkout -q -b studio-mix origin/main && git rev-parse --abbrev-ref HEAD", folder.display());
+    let (allowed, ran) = bash(&env, "f3b", &chained, &folder).await;
+    let (code, stdout, stderr) = ran.unwrap();
+    assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
+    assert_eq!(stdout, format!("kwant fetched origin/main ({}) from demo-org/demo-app with the GitHub account connected in Apps & accounts.\nstudio-mix\n", &later[..7]));
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), later, "branched from GitHub's latest main");
+    check_no_token("chained fetch", &allowed, &stdout);
+
+    // 3c. Rigel R2: the copy from the mirror reads the bot's repo config, but whatever its
+    // `insteadOf` makes of the mirror's path, git reads nothing off this machine
+    let data = format!("{}/", env.state.config.data_dir.display());
+    let moved = format!("url.http://127.0.0.1:{decoy_port}/.insteadOf");
+    git(&folder, &["config", &moved, &data]);
+    let (_, ran) = bash(&env, "f3c", fetch, &folder).await;
+    let (code, stdout, stderr) = ran.unwrap();
+    assert_eq!((code, stdout.as_str()), (1, ""));
+    assert!(stderr.starts_with("kwant fetched demo-org/demo-app from GitHub but couldn't write it into this repo's git"), "{stderr}");
+    assert_eq!(decoy_hits.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing left this machine");
+    assert!(!leak.exists(), "no helper asked");
+    assert!(dirs_named(&env.state.config.data_dir, "fetch-").is_empty());
+    git(&folder, &["config", "--unset", &moved]);
+
     // 4. A branch GitHub doesn't have: nothing fetched, and why
     let (_, ran) = bash(&env, "f4", "git fetch origin no-such-branch", &folder).await;
     let (code, stdout, stderr) = ran.unwrap();
@@ -400,7 +426,7 @@ async fn a_bots_git_fetch_from_github_goes_with_the_connected_account_into_its_s
     for never in ["add a token", "reconnect", "personal access token"] {
         assert!(!stderr.to_lowercase().contains(never), "{stderr}");
     }
-    assert_eq!(git(&folder, &["rev-parse", "refs/remotes/origin/main"]), next, "nothing changed");
+    assert_eq!(git(&folder, &["rev-parse", "refs/remotes/origin/main"]), later, "nothing changed");
     check_no_token("no read", &allowed, &stderr);
     *hub_state.want.lock().unwrap() = header.clone();
 

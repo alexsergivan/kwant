@@ -248,9 +248,10 @@ pub const PROMPT_NOTE: &str = "\n\n[Pushing to and fetching from GitHub]\n\
     sends the whole commit, lock files and big files included. Don't send code through the GitHub tools file by \
     file. Reading works the same way (git-fetch-connection): run `git fetch origin` or `git fetch origin <branch>` \
     (`-q` and `--prune` are fine), or `git pull --ff-only origin <branch>`, and kwant fetches with that account into \
-    `origin/<branch>`, even in a shallow clone; to branch from GitHub's latest main, fetch it, then \
-    `git checkout -b <new> origin/main`. Git on the server needs no login of its own: never ask the person to add \
-    a token or reconnect GitHub for a push or a fetch.";
+    `origin/<branch>`, even in a shallow clone; to branch from GitHub's latest main, run \
+    `git fetch origin main && git checkout -b <new> origin/main`. kwant doesn't run other forms (`git ls-remote`, \
+    `git fetch --all`, a plain `git pull`, a fetch piped into another command), so use these. Git on the server \
+    needs no login of its own: never ask the person to add a token or reconnect GitHub for a push or a fetch.";
 
 /// [`PROMPT_NOTE`] for `kwant_id`'s turn, or `None` (Dev mode off, or no GitHub connection).
 pub async fn prompt_note(state: &AppState, kwant_id: &str) -> Option<&'static str> {

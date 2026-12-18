@@ -2159,7 +2159,13 @@ impl Repo {
         } else {
             branches.iter().map(|b| format!("+refs/heads/{b}:refs/remotes/{remote}/{b}")).collect()
         };
-        let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance"];
+        // Rigel R2: the bot's repo config applies here, so whatever its `insteadOf` makes of the
+        // mirror's path, git may only read a path on this machine, and asks no credential helper
+        let mut args = vec![
+            "-c", "protocol.allow=never", "-c", "protocol.http.allow=never", "-c", "protocol.https.allow=never", "-c", "protocol.ssh.allow=never",
+            "-c", "protocol.git.allow=never", "-c", "protocol.ext.allow=never", "-c", "credential.helper=",
+            "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
+        ];
         if prune && branches.is_empty() {
             args.push("--prune");
         }

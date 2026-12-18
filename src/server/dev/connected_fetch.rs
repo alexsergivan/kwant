@@ -16,7 +16,8 @@
 //! line in place of git's output, as for a push ([`Fetched::bash_command`]).
 //!
 //! **When it applies:** only the pinned shapes ([`parse`]): `[cd <dir> && ...] git fetch [-q]
-//! [--prune] [<remote> [<branch>...]]` and `git pull --ff-only [-q] [<remote> [<branch>]]`, in a
+//! [--prune] [<remote> [<branch>...]]` and `git pull --ff-only [-q] [<remote> [<branch>]]`, maybe
+//! with `2>&1` and followed by more of the bot's command after `&&` or `;` (run as written), in a
 //! Dev mode space, by a bot with an active GitHub server, from a remote whose fetch address is a
 //! plain https `github.com/<owner>/<repo>` (no user or token in it, after the repo's own
 //! `insteadOf` rules), on a server whose own git has no login for github.com. Anything else runs
@@ -47,6 +48,12 @@ pub struct PinnedFetch {
     pub quiet: bool,
     /// `git pull --ff-only`: the fetch, then the bot's own `git merge --ff-only`.
     pub pull: bool,
+    /// Where the bot's shell is after its `cd`s (relative to the folder), when it had any: the
+    /// rest of its command runs there.
+    pub cd: Option<PathBuf>,
+    /// What the bot's command does after the fetch, as written, from its `&&` or `;` on (Rigel
+    /// R1: `git fetch origin main && git checkout -b x origin/main`). It runs as the bot's own.
+    pub rest: Option<String>,
 }
 
 /// A word git gets as is: no quote, `$`, glob, redirect, pipe or `&` in it.
@@ -67,20 +74,20 @@ fn branch_name(w: &str) -> Option<String> {
     ok.then(|| b.to_string())
 }
 
-/// `command` when it is one fetch kwant may run for the bot, in `folder` (the bot's folder for the
-/// turn, set by the host): `[cd <dir> && ...] [git -C <dir>] git fetch [-q|--quiet] [-p|--prune]
-/// [<remote> [<branch>...]]` or `git pull --ff-only [-q|--quiet] [<remote> [<branch>]]`, plain
-/// words only, each `cd` inside the folder (`sleep <n>`, `true` and `:` before it are dropped).
-/// `None` for anything else (another flag, a refspec, a pipe, `$`, several commands), which runs
-/// as the bot wrote it.
+/// `command` when it starts with one fetch kwant may run for the bot, in `folder` (the bot's
+/// folder for the turn, set by the host): `[cd <dir> && ...] [git -C <dir>] git fetch [-q|--quiet]
+/// [-p|--prune] [<remote> [<branch>...]] [2>&1]` or `git pull --ff-only [-q|--quiet] [<remote>
+/// [<branch>]] [2>&1]`, plain words only, each `cd` inside the folder (`sleep <n>`, `true` and `:`
+/// before it are dropped). Whatever follows the fetch's `&&` or `;` is kept as written in
+/// [`PinnedFetch::rest`]. `None` for anything else (another flag, a refspec, a pipe, `$`, `||`),
+/// which runs as the bot wrote it.
 pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
     if command.contains(['\n', '\r']) || command.len() > 1000 {
         return None;
     }
     let root = folder.canonicalize().ok()?;
-    let segments: Vec<&str> = command.split("&&").flat_map(|s| s.split(';')).map(str::trim).collect();
-    let (last, cds) = segments.split_last()?;
     let mut here = PathBuf::new();
+    let mut cd = false;
     let step = |d: &str, here: &mut PathBuf| -> Option<()> {
         if !plain(d) || d.contains(':') || super::prepush::has_parent(d) {
             return None;
@@ -88,16 +95,35 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
         *here = super::prepush::moved(Some(root.as_path()), here.as_path(), d)?;
         Some(())
     };
-    for seg in cds {
+    // The segments before the fetch are plain words, so the first `&&` or `;` after each is
+    // the shell's own (never inside quotes)
+    let mut pos = 0;
+    let (last, rest) = loop {
+        let tail = &command[pos..];
+        let cut = [tail.find("&&"), tail.find(';')].into_iter().flatten().min();
+        let seg = tail[..cut.unwrap_or(tail.len())].trim();
         let w: Vec<&str> = seg.split_whitespace().collect();
         match w.as_slice() {
             ["sleep", n] if n.chars().all(|c| c.is_ascii_digit()) => {}
             ["true" | ":"] => {}
-            ["cd", d] => step(d, &mut here)?,
+            ["cd", d] => {
+                step(d, &mut here)?;
+                cd = true;
+            }
+            ["git", ..] => {
+                let rest = cut.map(|c| tail[c..].trim()).filter(|r| !r.trim_start_matches(['&', ';']).trim().is_empty());
+                break (seg, rest.map(str::to_string));
+            }
             _ => return None,
         }
-    }
+        let c = cut?;
+        pos += c + if tail[c..].starts_with("&&") { 2 } else { 1 };
+    };
+    let shell = cd.then(|| here.clone());
     let mut w: Vec<&str> = last.split_whitespace().collect();
+    if w.last() == Some(&"2>&1") {
+        w.pop();
+    }
     if w.len() >= 3 && w[0] == "git" && w[1] == "-C" {
         step(w[2], &mut here)?;
         w.drain(1..3);
@@ -142,17 +168,21 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
             seen.push(b);
         }
     }
-    Some(PinnedFetch { dir: here, remote, branches: seen, prune, quiet, pull })
+    Some(PinnedFetch { dir: here, remote, branches: seen, prune, quiet, pull, cd: shell, rest })
 }
 
 /// What the bot is told after kwant fetched (or tried to fetch) for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Fetched {
     pub ok: bool,
     pub text: String,
-    /// A pull's merge, run by the bot's own command once the fetch went: `cd <dir> && git merge
+    /// A pull's merge, run by the bot's own command once the fetch went: `git -C <dir> merge
     /// --ff-only <ref>` (no token, no network).
     pub merge: Option<String>,
+    /// The folder the bot's `cd`s took its shell to (absolute), so the rest runs where it would.
+    pub cd: Option<PathBuf>,
+    /// The rest of the bot's command, as written ([`PinnedFetch::rest`]).
+    pub rest: Option<String>,
 }
 
 /// `s` single-quoted for `sh`, nothing in it expanded.
@@ -161,17 +191,24 @@ fn quoted(s: &str) -> String {
 }
 
 impl Fetched {
-    /// The command claude's `Bash` (or kwant's own shell) runs in place of the bot's fetch: it
-    /// prints the line (on stderr with exit 1 when nothing was fetched), then a pull's merge.
+    /// The command claude's `Bash` (or kwant's own shell) runs in place of the bot's: it prints
+    /// the line (on stderr, failing, when nothing was fetched), then a pull's merge, then the rest
+    /// of the bot's command as it wrote it, in the folder its `cd`s took it to.
     pub fn bash_command(&self) -> String {
         let line = quoted(&self.text);
-        if !self.ok {
-            return format!("printf '%s\\n' {line} >&2; exit 1");
+        let fetch = match (self.ok, &self.merge) {
+            (false, _) => format!("printf '%s\\n' {line} >&2; false"),
+            (true, Some(m)) => format!("printf '%s\\n' {line} && {m}"),
+            (true, None) => format!("printf '%s\\n' {line}"),
+        };
+        let mut out = format!("{{ {fetch}; }}");
+        if let Some(d) = &self.cd {
+            out = format!("cd {} && {out}", quoted(&d.to_string_lossy()));
         }
-        match &self.merge {
-            Some(m) => format!("printf '%s\\n' {line} && {m}"),
-            None => format!("printf '%s\\n' {line}"),
+        if let Some(r) = &self.rest {
+            out = format!("{out} {r}");
         }
+        out
     }
 }
 
@@ -207,7 +244,7 @@ pub async fn run(state: &AppState, kwant_id: &str, command: &str, folder: &Path)
         Ok(_) => tracing::info!(kwant = %kwant_id, repo = %slug, branches = p.branches.len(), "dev: fetched with the GitHub connection"),
         Err(e) => tracing::info!(kwant = %kwant_id, repo = %slug, "dev: a fetch with the GitHub connection didn't go: {e:?}"),
     }
-    Some(match fetched {
+    let told = match fetched {
         Ok(heads) => {
             let merge = p.pull.then(|| {
                 let target = match p.branches.first() {
@@ -215,17 +252,18 @@ pub async fn run(state: &AppState, kwant_id: &str, command: &str, folder: &Path)
                     None => "@{upstream}".to_string(),
                 };
                 let q = if p.quiet { " --quiet" } else { "" };
-                format!("cd {} && git merge --ff-only{q} {}", quoted(&dir.to_string_lossy()), quoted(&target))
+                format!("git -C {} merge --ff-only{q} {}", quoted(&dir.to_string_lossy()), quoted(&target))
             });
-            Fetched { ok: true, text: fetched_line(&slug, &p.remote, &heads), merge }
+            Fetched { ok: true, text: fetched_line(&slug, &p.remote, &heads), merge, ..Default::default() }
         }
-        Err(Failed::NoBranch(missing)) => Fetched { ok: false, text: no_branch(&slug, &missing), merge: None },
-        Err(Failed::Git(e)) => Fetched { ok: false, text: failed(&slug, e), merge: None },
+        Err(Failed::NoBranch(missing)) => Fetched { ok: false, text: no_branch(&slug, &missing), ..Default::default() },
+        Err(Failed::Git(e)) => Fetched { ok: false, text: failed(&slug, e), ..Default::default() },
         Err(Failed::Local(e)) => {
             tracing::warn!(kwant = %kwant_id, repo = %slug, "dev: fetched with the GitHub connection, but couldn't copy into the bot's repo: {e}");
-            Fetched { ok: false, text: format!("kwant fetched {slug} from GitHub but couldn't write it into this repo's git ({e}). Nothing in the repo changed."), merge: None }
+            Fetched { ok: false, text: format!("kwant fetched {slug} from GitHub but couldn't write it into this repo's git ({e}). Nothing in the repo changed."), ..Default::default() }
         }
-    })
+    };
+    Some(Fetched { cd: p.cd.as_ref().map(|d| root.join(d)), rest: p.rest.clone(), ..told })
 }
 
 /// Why [`fetch`] didn't go.
@@ -335,13 +373,18 @@ mod tests {
     }
 
     fn f(dir: &str, remote: &str, branches: &[&str], prune: bool, quiet: bool, pull: bool) -> Option<PinnedFetch> {
-        Some(PinnedFetch { dir: PathBuf::from(dir), remote: remote.into(), branches: branches.iter().map(|b| b.to_string()).collect(), prune, quiet, pull })
+        Some(PinnedFetch { dir: PathBuf::from(dir), remote: remote.into(), branches: branches.iter().map(|b| b.to_string()).collect(), prune, quiet, pull, cd: None, rest: None })
+    }
+
+    /// The fetch itself, without where the shell is or what follows it.
+    fn bare(p: Option<PinnedFetch>) -> Option<PinnedFetch> {
+        p.map(|p| PinnedFetch { cd: None, rest: None, ..p })
     }
 
     #[test]
     fn the_pinned_fetch_shapes_are_read() {
         let t = folder();
-        let p = |c: &str| parse(c, t.path());
+        let p = |c: &str| bare(parse(c, t.path()));
         assert_eq!(p("git fetch"), f("", "origin", &[], false, false, false));
         assert_eq!(p("git fetch origin"), f("", "origin", &[], false, false, false));
         assert_eq!(p("git fetch origin main"), f("", "origin", &["main"], false, false, false));
@@ -355,6 +398,13 @@ mod tests {
         assert_eq!(p(&abs), f("app", "origin", &["main"], false, false, false));
         assert_eq!(p("git pull --ff-only"), f("", "origin", &[], false, false, true));
         assert_eq!(p("cd app && git pull --ff-only -q origin main"), f("app", "origin", &["main"], false, true, true));
+        // Rigel R1: `2>&1`, and more of the bot's command after the fetch, kept as written
+        assert_eq!(p("git fetch origin main 2>&1"), f("", "origin", &["main"], false, false, false));
+        let full = parse("cd app && git fetch origin main 2>&1 && git checkout -b \"x;y\" origin/main; echo 'a && b'", t.path()).unwrap();
+        assert_eq!((full.cd, full.rest.as_deref()), (Some(PathBuf::from("app")), Some("&& git checkout -b \"x;y\" origin/main; echo 'a && b'")));
+        let semi = parse("git -C app fetch origin; git branch -r", t.path()).unwrap();
+        assert_eq!((semi.dir, semi.cd, semi.rest.as_deref()), (PathBuf::from("app"), None, Some("; git branch -r")));
+        assert_eq!(parse("git fetch origin main &&", t.path()).unwrap().rest, None);
     }
 
     #[test]
@@ -375,7 +425,9 @@ mod tests {
             "git fetch origin main > out.txt",
             "git fetch origin main & echo hi",
             "git fetch origin main || true",
-            "git fetch origin main && git checkout -b x origin/main",
+            "git fetch origin main 2>&1 | tail -5",
+            "git fetch origin main >/dev/null 2>&1",
+            "cd app",
             "rm -rf x && git fetch origin",
             "cd .. && git fetch origin",
             "cd /tmp && git fetch origin",
@@ -399,18 +451,31 @@ mod tests {
 
     #[test]
     fn the_stand_in_prints_the_line_then_merges_a_pull() {
-        let ok = Fetched { ok: true, text: fetched_line("demo-org/demo-app", "origin", &[("main".into(), "a".repeat(40))]), merge: None };
+        let ok = Fetched { ok: true, text: fetched_line("demo-org/demo-app", "origin", &[("main".into(), "a".repeat(40))]), ..Default::default() };
         assert_eq!(ok.text, "kwant fetched origin/main (aaaaaaa) from demo-org/demo-app with the GitHub account connected in Apps & accounts.");
-        let bad = Fetched { ok: false, text: format!("{} It's $HOME `id` \"q\"", no_read("demo-org/demo-app")), merge: None };
+        let bad = Fetched { ok: false, text: format!("{} It's $HOME `id` \"q\"", no_read("demo-org/demo-app")), ..Default::default() };
         for (sent, code) in [(&ok, 0), (&bad, 1)] {
             let out = std::process::Command::new("sh").arg("-c").arg(sent.bash_command()).output().unwrap();
             assert_eq!(out.status.code(), Some(code), "{sent:?}");
             let shown = String::from_utf8_lossy(if sent.ok { &out.stdout } else { &out.stderr }).into_owned();
             assert_eq!(shown, format!("{}\n", sent.text), "printed as is, nothing expanded");
         }
-        let pull = Fetched { ok: true, text: "x".into(), merge: Some("echo merged".into()) };
-        let out = std::process::Command::new("sh").arg("-c").arg(pull.bash_command()).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "x\nmerged\n");
+        let sh = |f: &Fetched| {
+            let out = std::process::Command::new("sh").arg("-c").arg(f.bash_command()).output().unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let pull = Fetched { ok: true, text: "x".into(), merge: Some("echo merged".into()), ..Default::default() };
+        assert_eq!(sh(&pull), (Some(0), "x\nmerged\n".into()));
+        // The rest of the bot's command runs where its `cd`s took it, after a fetch that went;
+        // after `&&` only then, after `;` either way
+        let t = tempfile::tempdir().unwrap();
+        let here = t.path().canonicalize().unwrap();
+        let then = Fetched { ok: true, text: "x".into(), cd: Some(here.clone()), rest: Some("&& pwd".into()), ..Default::default() };
+        assert_eq!(sh(&then), (Some(0), format!("x\n{}\n", here.display())));
+        let skipped = Fetched { ok: false, text: "x".into(), rest: Some("&& echo ran".into()), ..Default::default() };
+        assert_eq!(sh(&skipped), (Some(1), String::new()));
+        let anyway = Fetched { ok: false, text: "x".into(), rest: Some("; echo ran".into()), ..Default::default() };
+        assert_eq!(sh(&anyway), (Some(0), "ran\n".into()));
     }
 
     #[test]
