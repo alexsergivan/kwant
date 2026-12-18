@@ -1,0 +1,147 @@
+/* Business screen: kwant's tokens under its own theme switch (light / dark / system). */
+/* kwant's own tokens: the data-theme on .biz picks look.css's light or dark set, so the page's own theme switch still works. */
+.biz {
+  --bz-bg: var(--kw-canvas); --bz-panel: var(--kw-panel); --bz-raised: var(--kw-raised); --bz-line: var(--kw-hairline);
+  --bz-text: var(--kw-ink); --bz-muted: var(--kw-muted); --bz-accent: var(--kw-accent); --bz-accent-ink: var(--kw-on-accent);
+  --bz-warn: var(--kw-warn); --bz-ok: var(--kw-ok); --bz-tile: var(--kw-accent-soft);
+  --bz-radius: 18px;
+  container-type: inline-size;
+  container-name: biz;
+}
+.biz[data-theme='light'] { color-scheme: light; }
+.biz[data-theme='dark'] { color-scheme: dark; }
+.biz { background: var(--bz-bg); color: var(--bz-text); }
+/* Inter's friendlier set: single-storey a, open digits, straight-sided l; headings a touch tighter. */
+.biz { font-feature-settings: 'cv11', 'ss01', 'ss03', 'cv05'; -webkit-font-smoothing: antialiased; }
+.biz h1, .biz h2, .biz .font-semibold { letter-spacing: -0.012em; }
+.biz-panel { background: var(--bz-panel); border-color: var(--bz-line); }
+.biz-raised { background: var(--bz-raised); }
+.biz-line { border-color: var(--bz-line); }
+.biz-muted { color: var(--bz-muted); }
+.biz-accent { background: var(--bz-accent); color: var(--bz-accent-ink); }
+.biz-input { background: var(--bz-bg); border: 1px solid var(--bz-line); color: var(--bz-text); border-radius: .5rem; }
+.biz-input:focus { outline: 2px solid var(--bz-accent); outline-offset: 1px; }
+.biz button:focus-visible, .biz a:focus-visible, .biz [tabindex]:focus-visible, .biz select:focus-visible { outline: 2px solid var(--bz-accent); outline-offset: 2px; }
+.biz-ghost { color: var(--bz-muted); }
+.biz-ghost:hover { color: var(--bz-text); background: var(--bz-raised); }
+.biz-link { color: var(--bz-muted); }
+.biz-link:hover { color: var(--bz-text); }
+
+/* Cards and the dotted desk */
+.biz-card { background: var(--bz-panel); border: 1px solid var(--bz-line); border-radius: var(--bz-radius); box-shadow: 0 1px 0 rgb(0 0 0 / .03), 0 12px 32px -20px rgb(0 0 0 / .35); }
+.biz-dots { background-image: radial-gradient(var(--bz-line) 1px, transparent 1.2px); background-size: 22px 22px; }
+.biz-start { transition: transform .15s ease, border-color .15s ease; }
+.biz-start:hover { transform: translateY(-2px); border-color: var(--bz-accent); }
+.biz-chip-icon { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--bz-raised); color: var(--bz-muted); flex-shrink: 0; }
+
+/* The page scrolls as one: top bar, stage (desk + rail), widgets */
+.biz-scroll > * { flex-shrink: 0; }
+.biz-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 0 12px 16px; }
+.biz-top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 4px; background: var(--bz-bg); }
+.biz-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; background: var(--bz-raised); border: 1px solid var(--bz-line); font-size: var(--text-meta, .8125rem); white-space: nowrap; }
+.biz-pill-strong { background: var(--bz-accent); color: var(--bz-accent-ink); border-color: transparent; }
+.biz-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--bz-ok); }
+.biz-search { position: relative; flex: 1 1 12rem; max-width: 22rem; min-width: 9rem; }
+
+.biz-stage { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px; min-height: calc(100vh - 96px); }
+.biz-canvas { position: relative; display: flex; flex-direction: column; gap: 16px; padding: 16px; border: 1px solid var(--bz-line); border-radius: var(--bz-radius); background-color: var(--bz-panel); background-image: radial-gradient(var(--bz-line) 1px, transparent 1.2px); background-size: 22px 22px; min-width: 0; }
+.biz-canvas-meta { position: absolute; top: 14px; right: 18px; }
+.biz-canvas-grid { flex: 1; display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 520px); justify-content: center; align-items: start; gap: 20px; padding-top: 18px; }
+.biz-plan { align-self: start; }
+.biz-otto { height: clamp(360px, 52vh, 560px); }
+.biz-bubble { background: var(--bz-raised); border-radius: 14px 14px 4px 14px; padding: 8px 12px; }
+.biz-composer { border: 1px solid var(--bz-line); border-radius: 16px; background: var(--bz-bg); }
+.biz-composer:focus-within { border-color: var(--bz-accent); }
+
+/* Dock: one row of tiles the same size, labels on one line, so none sits higher than another. Hover
+   lifts and grows the tile, its neighbours a little; the label above says what the bot is doing. */
+.biz-dock { align-self: center; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 4px; row-gap: 10px; padding: 12px 16px 8px; border-radius: 26px; background: color-mix(in srgb, var(--bz-panel) 82%, transparent); backdrop-filter: blur(14px); border: 1px solid var(--bz-line); box-shadow: 0 22px 48px -26px rgb(0 0 0 / .55); max-width: 100%; }
+.biz-dock-sep { width: 1px; height: 52px; margin: 2px 6px 0; background: var(--bz-line); flex-shrink: 0; }
+.biz-dock-app { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0 2px; width: 80px; flex-shrink: 0; text-align: center; }
+.biz-icon { width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; color: white; box-shadow: 0 8px 18px -10px rgb(0 0 0 / .6); transition: transform .22s cubic-bezier(.3, 1.5, .5, 1), box-shadow .22s ease; transform-origin: 50% 100%; }
+.biz-dock-app:hover .biz-icon, .biz-dock-app:focus-visible .biz-icon { transform: translateY(-14px) scale(1.28); box-shadow: 0 18px 28px -12px rgb(0 0 0 / .6); }
+.biz-dock-app:hover + .biz-dock-app .biz-icon, .biz-dock-app:has(+ .biz-dock-app:hover) .biz-icon { transform: translateY(-5px) scale(1.1); }
+.biz-dock-app:active .biz-icon { transform: translateY(-8px) scale(1.16); transition-duration: .08s; }
+.biz-dock-label { display: block; width: 100%; height: 1.25em; line-height: 1.25; font-size: var(--text-meta, .8125rem); font-weight: 500; letter-spacing: .005em; color: var(--bz-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.biz-dock-app:hover .biz-dock-label { color: var(--bz-text); }
+.biz-dock-dot { width: 5px; height: 5px; border-radius: 999px; background: transparent; margin-top: -2px; }
+.biz-dock-app[data-state='ready'] .biz-dock-dot { background: var(--bz-muted); }
+.biz-dock-app[data-state='work'] .biz-dock-dot { background: var(--bz-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bz-ok) 25%, transparent); }
+.biz-dock-tip { position: absolute; bottom: calc(100% + 22px); left: 50%; translate: -50% 4px; padding: 4px 10px; border-radius: 8px; background: var(--bz-text); color: var(--bz-bg); font-size: var(--text-meta, .8125rem); font-weight: 500; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .15s ease, translate .15s ease; z-index: 6; }
+.biz-dock-app:hover .biz-dock-tip, .biz-dock-app:focus-visible .biz-dock-tip { opacity: 1; translate: -50% 0; }
+.biz-mini { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: white; flex-shrink: 0; }
+
+/* Dropdowns: a pill, and a rounded list under it */
+.biz-menu { position: relative; display: inline-flex; min-width: 0; }
+.biz-menu-wide { display: flex; }
+.biz-menu-wide .biz-menu-btn { width: 100%; justify-content: space-between; border: 1px solid var(--bz-line); background: var(--bz-bg); border-radius: 10px; padding: 7px 10px; max-width: none; }
+.biz-menu-btn { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 16rem; padding: 5px 10px; border-radius: 999px; color: var(--bz-text); transition: background .15s ease; }
+.biz-menu-btn:hover, .biz-menu-btn[aria-expanded='true'] { background: var(--bz-raised); }
+.biz-menu-chev { color: var(--bz-muted); transition: transform .18s ease; }
+.biz-menu-btn[aria-expanded='true'] .biz-menu-chev { transform: rotate(180deg); }
+.biz-menu-list { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: max(100%, 13rem); max-width: 22rem; max-height: min(320px, 60vh); overflow-y: auto; padding: 6px; border-radius: 14px; background: var(--bz-panel); border: 1px solid var(--bz-line); box-shadow: 0 24px 48px -20px rgb(0 0 0 / .55), 0 2px 6px -2px rgb(0 0 0 / .2); animation: biz-pop .14s ease-out; transform-origin: top left; font-weight: 400; }
+.biz-menu-list[data-align='right'] { left: auto; right: 0; transform-origin: top right; }
+.biz-menu-item { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 9px; cursor: pointer; font-size: var(--text-ui, .875rem); }
+.biz-menu-item[data-at] { background: var(--bz-raised); }
+.biz-menu-item[aria-selected='true'] { color: var(--bz-accent); font-weight: 600; }
+.biz-menu-group { padding: 8px 10px 4px; font-size: var(--text-meta, .8125rem); font-weight: 600; color: var(--bz-muted); }
+@keyframes biz-pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+
+/* Otto's window moves by its title bar */
+.biz-otto-bar { cursor: grab; touch-action: none; user-select: none; }
+.biz-otto[data-dragging] .biz-otto-bar { cursor: grabbing; }
+.biz-otto[data-moved] { position: relative; z-index: 20; box-shadow: 0 30px 60px -24px rgb(0 0 0 / .55); }
+.biz-otto[data-dragging] { transition: none; }
+.biz-otto:not([data-dragging]) { transition: transform .2s ease; }
+
+/* Right rail */
+.biz-rail { border: 1px solid var(--bz-line); border-radius: var(--bz-radius); background: var(--bz-panel); min-width: 0; position: sticky; top: 60px; align-self: stretch; max-height: calc(100vh - 72px); }
+.biz-rail-head { padding: 14px 12px; border-radius: 14px; background: var(--bz-raised); }
+.biz-rail-list { flex: 1; min-height: 0; overflow-y: auto; padding-right: 2px; }
+.biz-rail-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--bz-line); }
+.biz-sug { border: 1px solid transparent; }
+.biz-sug:hover { border-color: var(--bz-line); }
+.biz-row { transition: background .15s ease, border-color .15s ease; }
+.biz-row:hover { background: var(--bz-raised); }
+.biz-tab-on { color: var(--bz-text); font-weight: 600; }
+.biz-tab-bar { position: absolute; bottom: -1px; height: 2px; border-radius: 2px; background: var(--bz-text); }
+.biz-tab-bar[data-dir='1'] { transition: right .18s ease-out, left .34s ease-in-out; }
+.biz-tab-bar[data-dir='-1'] { transition: left .18s ease-out, right .34s ease-in-out; }
+
+/* Widgets under the desk */
+.biz-widgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.biz-widget { min-height: 210px; }
+
+.biz-otto-busy { animation: biz-bob 1.6s ease-in-out infinite; }
+@keyframes biz-bob { 50% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) {
+  .biz-otto-busy { animation: none; }
+  .biz-icon, .biz-start, .biz-tab-bar, .biz-search, .biz-otto, .biz-dock-tip { transition: none !important; }
+  .biz-menu-list { animation: none; }
+  .biz-dock-app:hover .biz-icon, .biz-dock-app:focus-visible .biz-icon, .biz-dock-app:hover + .biz-dock-app .biz-icon, .biz-dock-app:has(+ .biz-dock-app:hover) .biz-icon, .biz-start:hover { transform: none; }
+}
+
+/* Not full screen: the rail moves under the desk, then the business card above Otto's window. Sized
+   by the page's own width (the sidebar and panels take some), not the window's. */
+@container biz (max-width: 1080px) {
+  .biz-stage { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .biz-rail { position: static; max-height: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 20px; }
+  .biz-rail > :first-child { text-align: left; }
+  /* Search expand: just the icon until it's used, then the field unrolls. */
+  .biz-search { flex: 0 0 2.25rem; min-width: 0; cursor: text; transition: flex-basis .25s ease; }
+  .biz-search input::placeholder { opacity: 0; transition: opacity .15s; }
+  .biz-search:focus-within, .biz-search[data-filled] { flex: 1 1 12rem; }
+  .biz-search:focus-within input::placeholder, .biz-search[data-filled] input::placeholder { opacity: 1; }
+}
+@container biz (max-width: 760px) {
+  .biz-canvas-grid { grid-template-columns: minmax(0, 1fr); }
+  .biz-canvas { padding: 12px; }
+  .biz-otto { height: 420px; }
+  .biz-canvas-meta { display: none; }
+}
+@container biz (max-width: 480px) {
+  .biz-scroll { padding: 0 8px 12px; }
+  .biz-dock-app { width: 64px; }
+  .biz-icon { width: 44px; height: 44px; border-radius: 13px; }
+  .biz-dock-sep { height: 44px; }
+}

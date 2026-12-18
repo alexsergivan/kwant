@@ -33,6 +33,9 @@ export const PALETTE_FILES = new Set([
   'components/ideas/JarArt.tsx',
   'spaces.ts',
   'dev/fixtures.ts',
+  'business/art.ts',
+  'business/OttoMark.tsx',
+  'business/styles.ts',
 ]);
 
 function* walk(dir) {
