@@ -820,8 +820,10 @@ async fn an_update_grown_past_the_limit_is_refused_with_its_length() {
     let find = |list: Vec<kwnt::db::continuity::Memory>| list.into_iter().find(|m| m.id == note.id).unwrap();
     assert_eq!(find(state.db.list_memories(&k.id).await.unwrap()).text, note.text, "unchanged");
 
-    let fits: String = grown.chars().take(500).collect::<String>();
-    let fits = fits.trim_end().to_string();
+    // Exactly at the limit: the first 499 characters (no trailing space) plus one more
+    let fits = format!("{}.", grown.chars().take(499).collect::<String>().trim_end());
+    let fits = format!("{fits}{}", "x".repeat(500 - fits.chars().count()));
+    assert_eq!(fits.chars().count(), 500);
     let (text, err) = tool("memory_update", json!({"id": note.id, "text": fits})).await;
     assert!(!err, "{text}");
     assert_eq!(find(state.db.list_memories(&k.id).await.unwrap()).text, fits);
