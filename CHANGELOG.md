@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- Bots see the 500-character limit for saved notes up front, so they no longer retry rewrites that are too long; a note that is still too long is refused with its length and a hint to save the rest as a second note
+
 ## [Mac 0.12.22] - 2026-12-18
 
 kwant 0.12.22: smaller changes and fixes.

@@ -8,7 +8,7 @@
 use super::AppState;
 use crate::db::continuity::{
     self as store, Memory, MemoryError, SearchFilter, SearchHit, MAX_INSTRUCTIONS_CHARS,
-    MAX_SEARCH_LIMIT,
+    MAX_MEMORY_CHARS, MAX_SEARCH_LIMIT,
 };
 use crate::db::models::{Channel, Kwant, McpServer};
 use crate::drivers::events::RuntimeEvent;
@@ -1602,21 +1602,23 @@ fn memory_tools() -> Value {
         },
         {
             "name": "memory_add",
-            "description": "Save one short durable fact to remember in later chats (max 500 characters). Never save secrets. \
+            "description": format!("Save one short durable fact to remember in later chats (max {MAX_MEMORY_CHARS} characters). Never save secrets. \
                 If a note already says nearly the same thing, update that one instead. Pin a note only when it must \
-                never be forgotten (at most 10 pinned); pinned notes are always shown first.",
+                never be forgotten (at most 10 pinned); pinned notes are always shown first."),
             "inputSchema": {
                 "type": "object",
-                "properties": {"text": {"type": "string"}, "pinned": {"type": "boolean"}},
+                "properties": {"text": {"type": "string", "maxLength": MAX_MEMORY_CHARS}, "pinned": {"type": "boolean"}},
                 "required": ["text"],
             },
         },
         {
             "name": "memory_update",
-            "description": "Rewrite one of your saved notes by its id, and/or pin or unpin it with `pinned`. Notes the person wrote can't be changed, and only the person can unpin a note they pinned; ask them instead.",
+            "description": format!("Rewrite one of your saved notes by its id, and/or pin or unpin it with `pinned`. \
+                The new text replaces the whole note (max {MAX_MEMORY_CHARS} characters); to keep more, save the rest as a second note with memory_add. \
+                Notes the person wrote can't be changed, and only the person can unpin a note they pinned; ask them instead."),
             "inputSchema": {
                 "type": "object",
-                "properties": {"id": {"type": "string"}, "text": {"type": "string"}, "pinned": {"type": "boolean"}},
+                "properties": {"id": {"type": "string"}, "text": {"type": "string", "maxLength": MAX_MEMORY_CHARS}, "pinned": {"type": "boolean"}},
                 "required": ["id"],
             },
         },
@@ -3780,6 +3782,21 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str().map(String::from))
             .collect()
+    }
+
+    /// memory-limit-upfront: both note-writing tools state the limit and carry it as `maxLength`
+    /// on `text`, taken from the store's constant, so a bot sizes a rewrite before it is refused.
+    #[test]
+    fn memory_tools_state_the_note_limit_up_front() {
+        let tools = memory_tools();
+        let tool = |name: &str| tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap().clone();
+        for name in ["memory_add", "memory_update"] {
+            let t = tool(name);
+            assert_eq!(t["inputSchema"]["properties"]["text"]["maxLength"], json!(MAX_MEMORY_CHARS), "{name}");
+            let says = format!("max {MAX_MEMORY_CHARS} characters");
+            assert!(t["description"].as_str().unwrap().contains(&says), "{name}: {}", t["description"]);
+        }
+        assert!(tool("memory_update")["description"].as_str().unwrap().contains("second note with memory_add"));
     }
 
     /// #715: only a turn on an engine without file tools (an API engine) is offered the bot's

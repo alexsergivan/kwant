@@ -125,7 +125,8 @@ pub struct RunningTurn {
 #[derive(Debug, PartialEq)]
 pub enum MemoryError {
     Empty,
-    TooLong,
+    /// The cleaned text's length in characters, over [`MAX_MEMORY_CHARS`]
+    TooLong(usize),
     TooMany,
     TooManyPinned,
     /// A bot tried to unpin a note the person pinned
@@ -152,9 +153,10 @@ impl std::fmt::Display for MemoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MemoryError::Empty => write!(f, "memory text is empty"),
-            MemoryError::TooLong => write!(
+            MemoryError::TooLong(chars) => write!(
                 f,
-                "memory text is longer than {MAX_MEMORY_CHARS} characters"
+                "memory text is {chars} characters; the limit is {MAX_MEMORY_CHARS}. \
+                 Shorten it, or save the rest as a second note"
             ),
             MemoryError::TooMany => write!(
                 f,
@@ -186,8 +188,9 @@ pub fn clean_memory_text(text: &str) -> Result<String, MemoryError> {
     if text.is_empty() {
         return Err(MemoryError::Empty);
     }
-    if text.chars().count() > MAX_MEMORY_CHARS {
-        return Err(MemoryError::TooLong);
+    let chars = text.chars().count();
+    if chars > MAX_MEMORY_CHARS {
+        return Err(MemoryError::TooLong(chars));
     }
     Ok(text)
 }
@@ -1633,8 +1636,22 @@ mod tests {
         );
         assert_eq!(
             clean_memory_text(&"x".repeat(MAX_MEMORY_CHARS + 1)),
-            Err(MemoryError::TooLong)
+            Err(MemoryError::TooLong(MAX_MEMORY_CHARS + 1))
         );
+    }
+
+    /// memory-limit-upfront: the refusal names the cleaned text's real length (whitespace runs
+    /// count once, as saved) and points at a second note, so a bot knows how much to cut.
+    #[test]
+    fn too_long_names_the_length_and_a_second_note() {
+        let spaced = format!("{}   \n\n  {}", "a".repeat(400), "b".repeat(333));
+        let err = clean_memory_text(&spaced).unwrap_err();
+        assert_eq!(err, MemoryError::TooLong(734));
+        assert_eq!(
+            err.to_string(),
+            "memory text is 734 characters; the limit is 500. Shorten it, or save the rest as a second note"
+        );
+        assert!(clean_memory_text(&format!("{} {}", "a".repeat(250), "b".repeat(249))).is_ok(), "500 with the space");
     }
 
     /// routine-retry-once: a database from before `retry` keeps every run (trigger, note, rowid
