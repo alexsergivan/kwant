@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Archive, Check, Loader2, Plus, RotateCcw, Settings, X, AlertTriangle, KeyRound, Server } from 'lucide-react';
+import { Archive, Check, Loader2, Plus, RotateCcw, Settings, X, AlertTriangle, KeyRound, Server, Briefcase, Users } from 'lucide-react';
+import { markBusinessSpace, preloadBusiness } from '../business/space';
 import { NewTag } from './NewTag';
 import { inDesktopApp } from '../externalLinks';
 import { useHosted } from '../hosted';
@@ -507,6 +508,8 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
   const [color, setColor] = useState(() => firstUnusedColor(spaces));
   const [thisMachine, setThisMachine] = useState(true);
   const [addAccounts, setAddAccounts] = useState(true);
+  // A Business space opens on Otto's desk and nothing else; an ordinary one on its bots and chats.
+  const [business, setBusiness] = useState(false);
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -522,6 +525,7 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
     setError(null);
     try {
       const space = await spacesApi.create({ name: name.trim(), icon, color, this_machine_enabled: thisMachine });
+      if (business) markBusinessSpace(space.id);
       playSfx('coin');
       onCreated(space, addAccounts);
     } catch (err) {
@@ -536,6 +540,31 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
   return (
     <Dialog title="New space" subtitle="Its own bots, teams, accounts and chats. Nothing is shared with your other spaces." labelId="new-space-title" onClose={onClose} unsaved={!!name.trim()}>
       <form onSubmit={submit} className="space-y-4" noValidate>
+        <div role="group" aria-label="Kind of space" className="grid grid-cols-2 gap-2" data-space-kind>
+          {([
+            [false, Users, 'Bots and chats', 'Your own bots, teams and chats.'],
+            [true, Briefcase, 'Business', 'Only Otto’s desk: start and run a business.'],
+          ] as const).map(([biz, Icon, title, detail]) => (
+            <button
+              key={title}
+              type="button"
+              aria-pressed={business === biz}
+              onPointerEnter={biz ? () => void preloadBusiness() : undefined}
+              onClick={() => {
+                setBusiness(biz);
+                if (biz && !name.trim()) setName(spaces.some((s) => s.name.toLowerCase() === 'business') ? '' : 'Business');
+                if (biz && !spaces.some((s) => s.icon === '💼')) setIcon('💼');
+              }}
+              className={`text-left p-3 rounded-xl border transition-colors ${business === biz ? 'border-sky-500 bg-sky-500/10' : 'border-zinc-800 bg-zinc-950/60 hover:border-zinc-600'}`}
+            >
+              <span className="flex items-center gap-1.5 text-meta font-medium text-zinc-100">
+                <Icon size={14} className={business === biz ? 'text-sky-400' : 'text-zinc-500'} aria-hidden="true" /> {title}
+              </span>
+              <span className="block mt-0.5 text-meta text-zinc-500">{detail}</span>
+            </button>
+          ))}
+        </div>
+
         <div className="flex items-center gap-3">
           <SpaceTile space={preview} size={48} foil={picked} just={!!just} onJustEnd={onJustEnd} />
           <div className="flex-1 min-w-0">

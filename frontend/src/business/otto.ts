@@ -2,7 +2,7 @@
 // model each one runs on, and the businesses kept per space. Bots are ordinary kwant bots
 // (POST /api/kwants), so approvals, routines and the Inbox work for them as for any other.
 import type { Kwant } from '../components/Sidebar';
-import { FAMILIES, FAMILY_OF, encodePick, isUsable, tierOf, type EngineInfo, type Family, type Tier } from '../engines';
+import { FAMILIES, FAMILY_OF, encodePick, familyLabel, isUsable, tierOf, type EngineInfo, type Family, type Tier } from '../engines';
 import { LANG_NAME, type Lang } from './i18n';
 import { styleById, styleMenu, styleSkill } from './styles';
 import { ads, brand, idea, leads, outreach, pipeline, research, social, website } from './skills';
@@ -57,6 +57,38 @@ export function pickModel(tier: Tier, engines: EngineInfo[] | null): string {
   return 'auto';
 }
 
+/** Every model the person can run now, for the task's model menu: Claude first, then the other engines. */
+export function modelOptions(engines: EngineInfo[] | null): Array<{ value: string; label: string; family: string }> {
+  const out: Array<{ value: string; label: string; family: string }> = [];
+  for (const { id: fam } of FAMILIES)
+    for (const e of (engines ?? []).filter((x) => FAMILY_OF[x.id] === fam && isUsable(x)))
+      for (const m of e.models) {
+        const value = encodePick(fam, m.id);
+        if (!out.some((o) => o.value === value)) out.push({ value, label: m.label || m.id, family: familyLabel(fam).replace(/ \(.*\)$/, '') });
+      }
+  return out;
+}
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The model the person named in a task ("…con Opus", "use gpt-5"), when it's one they can run; else null.
+ *  The longest name that matches wins, so "sonnet 4.5" beats "sonnet". */
+export function modelInText(text: string, engines: EngineInfo[] | null): string | null {
+  const s = text.toLowerCase();
+  let best: { value: string; len: number } | null = null;
+  for (const o of modelOptions(engines)) {
+    const id = o.value.slice(o.value.indexOf('/') + 1).toLowerCase();
+    const label = o.label.toLowerCase();
+    const bare = label.replace(/^(claude|gpt|grok|mistral)\s+/, '');
+    const word = bare.split(/\s+/)[0];
+    for (const c of [id, label, bare, word.length >= 4 ? word : '']) {
+      if (!c || (best && best.len >= c.length)) continue;
+      if (new RegExp(`(^|[^a-z0-9])${esc(c)}($|[^a-z0-9])`).test(s)) best = { value: o.value, len: c.length };
+    }
+  }
+  return best?.value ?? null;
+}
+
 // ---- Businesses, kept per space in this browser ----
 
 export interface Business {
@@ -82,6 +114,8 @@ export interface BizState {
   costOk: boolean;
   /** When each bot last got a task: what "at work" counts. */
   launches: Record<string, number>;
+  /** Where the person dragged Otto's window, from its place on the desk; null where it sits. */
+  ottoPos?: { x: number; y: number } | null;
 }
 
 const EMPTY: BizState = { businesses: [], activeId: null, widgets: ['bots', 'leads', 'news', 'usage'], theme: 'system', lang: null, costOk: false, launches: {} };
@@ -179,24 +213,26 @@ export async function ensureOtto(b: Business, kwants: Kwant[], engines: EngineIn
   );
 }
 
-export async function ensureBot(fn: FnId, b: Business, kwants: Kwant[], engines: EngineInfo[] | null, lang: Lang): Promise<Kwant> {
+export async function ensureBot(fn: FnId, b: Business, kwants: Kwant[], engines: EngineInfo[] | null, lang: Lang, model?: string): Promise<Kwant> {
   const spec = SPECS[fn];
   const have = b.bots[fn] && kwants.find((k) => k.id === b.bots[fn]);
   if (have) return have;
   return createBot(
-    { name: freeName(spec.name, kwants, null), title: `${spec.title} · ${b.name}`, persona_prompt: botPersona(spec, b, lang), avatar_sprite: spec.sprite, preferred_model: pickModel(spec.tier, engines), covers: spec.covers },
+    { name: freeName(spec.name, kwants, null), title: `${spec.title} · ${b.name}`, persona_prompt: botPersona(spec, b, lang), avatar_sprite: spec.sprite, preferred_model: model || pickModel(spec.tier, engines), covers: spec.covers },
     kwants,
   );
 }
 
-/** Rewrites the website bot's style skill after the person picks another style. */
-export async function updatePersona(k: Kwant, persona: string) {
-  const { name, title, soul, avatar_sprite, preferred_model } = k;
-  await fetch(`/api/kwants/${encodeURIComponent(k.id)}`, {
+/** Saves a new style skill (website bot) or the model the person picked for a task. */
+export async function updateBot(k: Kwant, patch: { persona_prompt?: string; preferred_model?: string }) {
+  const { name, title, soul, avatar_sprite, preferred_model, persona_prompt } = k;
+  const res = await fetch(`/api/kwants/${encodeURIComponent(k.id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, title, soul: soul ?? '', avatar_sprite, preferred_model, persona_prompt: persona }),
+    body: JSON.stringify({ name, title, soul: soul ?? '', avatar_sprite, preferred_model, persona_prompt: persona_prompt ?? '', ...patch }),
   });
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? `HTTP ${res.status}`);
+  return res.json().catch(() => ({ ...k, ...patch })) as Promise<Kwant>;
 }
 
 export async function sendTo(kwantId: string, prompt: string) {

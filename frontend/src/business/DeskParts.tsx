@@ -1,13 +1,13 @@
 // The desk's parts: the business card, Otto's chat window, the right rail (status, suggested tasks,
 // activity) and the dock of tools.
 import React, { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { CircleCheck, ExternalLink, FileText, Globe, Loader2, Pencil, RefreshCw, Send, UserPlus, X } from 'lucide-react';
+import { ChevronRight, CircleCheck, GripHorizontal, RotateCcw, ExternalLink, FileText, Globe, Inbox, Loader2, Pencil, Plug, RefreshCw, Send, UserPlus, X } from 'lucide-react';
 import { MicButton, useDictation } from '../components/DictationMic';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { useMedia } from '../useMedia';
 import { TOUCH_QUERY } from '../layout';
 import { pickLabel } from '../engines';
-import { OTTO_TIER, SPECS, ensureOtto, lastMessages, sendTo, type FnId, type Msg } from './otto';
+import { OTTO_TIER, SPECS, ensureOtto, lastMessages, pickModel, sendTo, type FnId, type Msg } from './otto';
 import { OttoMark } from './OttoMark';
 import { APP_GROUPS, TIER_WORD, appOf, isFn, siteOf, suggestions, type AppId, type DeskProps } from './apps';
 
@@ -64,6 +64,58 @@ export const OttoWindow: React.FC<DeskProps> = (d) => {
     if (el) el.scrollTop = el.scrollHeight;
   }, [msgs]);
   const busy = !!otto && d.working.includes(otto.id);
+  // Drag by the title bar, anywhere on the page; kept per space. The bar stays reachable on screen.
+  const box = useRef<HTMLElement>(null);
+  const saved = d.state.ottoPos ?? null;
+  const [pos, setPos] = useState(saved);
+  useEffect(() => setPos(saved), [saved?.x, saved?.y]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ px: number; py: number; x: number; y: number; left: number; top: number; w: number } | null>(null);
+  const clamp = (x: number, y: number) => {
+    const g = drag.current;
+    if (!g) return { x, y };
+    return {
+      x: Math.min(Math.max(x, 64 - g.w - g.left), window.innerWidth - 64 - g.left),
+      y: Math.min(Math.max(y, -g.top), window.innerHeight - 48 - g.top),
+    };
+  };
+  const begin = (cx: number, cy: number) => {
+    const r = box.current!.getBoundingClientRect();
+    const cur = pos ?? { x: 0, y: 0 };
+    drag.current = { px: cx, py: cy, x: cur.x, y: cur.y, left: r.left - cur.x, top: r.top - cur.y, w: r.width };
+  };
+  const place = (p: { x: number; y: number } | null) => {
+    setPos(p);
+    d.update((s) => ({ ...s, ottoPos: p }));
+  };
+  const onDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest('a,button:not([data-grip]),input,textarea')) return;
+    e.preventDefault();
+    begin(e.clientX, e.clientY);
+    setDragging(true);
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+  const onMove = (e: React.PointerEvent) => {
+    const g = drag.current;
+    if (g) setPos(clamp(g.x + e.clientX - g.px, g.y + e.clientY - g.py));
+  };
+  const onUp = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    setDragging(false);
+    if (pos) place(pos);
+  };
+  const nudge = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 96 : 24;
+    const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+    const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    begin(0, 0);
+    const cur = pos ?? { x: 0, y: 0 };
+    place(clamp(cur.x + dx, cur.y + dy));
+    drag.current = null;
+  };
   const send = async () => {
     if (!otto || !value.trim() || sending || dict.busy) return;
     setSending(true);
@@ -77,13 +129,36 @@ export const OttoWindow: React.FC<DeskProps> = (d) => {
     }
   };
   return (
-    <section className="biz-card biz-otto flex flex-col min-h-0" aria-label={t('ottoSays')}>
-      <header className="flex items-center gap-2 px-4 py-3 border-b biz-line">
+    <section
+      ref={box}
+      className="biz-card biz-otto flex flex-col min-h-0"
+      aria-label={t('ottoSays')}
+      data-moved={pos ? '' : undefined}
+      data-dragging={dragging ? '' : undefined}
+      style={pos ? { transform: `translate(${pos.x}px, ${pos.y}px)` } : undefined}
+    >
+      <header
+        className="biz-otto-bar flex items-center gap-2 px-4 py-3 border-b biz-line"
+        title={t('moveOtto')}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onUp}
+        onDoubleClick={() => place(null)}
+      >
         <OttoMark size={30} busy={busy} />
         <div className="min-w-0 flex-1">
           <div className="font-semibold truncate">{otto?.name ?? 'Otto'}</div>
           <div className="text-meta biz-muted truncate">{otto ? `${pickLabel(otto.preferred_model, d.engines)} · ${t(TIER_WORD[OTTO_TIER])}` : t('ottoWaking')}</div>
         </div>
+        <button type="button" data-grip className="biz-ghost p-1.5 rounded-lg cursor-grab" aria-label={t('moveOtto')} title={t('moveOtto')} onKeyDown={nudge}>
+          <GripHorizontal size={15} aria-hidden="true" />
+        </button>
+        {pos && (
+          <button type="button" className="biz-ghost p-1.5 rounded-lg" aria-label={t('putBack')} title={t('putBack')} onClick={() => place(null)}>
+            <RotateCcw size={14} aria-hidden="true" />
+          </button>
+        )}
         {otto && (
           <button type="button" className="biz-ghost p-1.5 rounded-lg" title={t('fullChat')} aria-label={t('fullChat')} onClick={() => d.onOpenBot(otto.id)}>
             <ExternalLink size={15} />
@@ -180,7 +255,7 @@ export const RightRail: React.FC<DeskProps> = (d) => {
   ].sort((a, b) => b.at - a.at);
   return (
     <aside className="biz-rail flex flex-col gap-5 p-5" aria-label={t('status')}>
-      <div className="text-center">
+      <div className="biz-rail-head text-center">
         <div className="text-meta biz-muted">{d.working.length ? t('running', { n: d.working.length }) : t('noneAtWork')}</div>
         <div className="text-title font-semibold mt-0.5">{d.working.length ? t('atWork') : t('readyToWork')}</div>
       </div>
@@ -197,11 +272,15 @@ export const RightRail: React.FC<DeskProps> = (d) => {
               const a = appOf(fn);
               return (
                 <li key={fn}>
-                  <button type="button" onClick={() => d.openTool(fn)} className="biz-row w-full flex items-center gap-2.5 text-left px-2 py-2 rounded-xl">
+                  <button type="button" onClick={() => d.openTool(fn)} className="biz-row biz-sug w-full flex items-center gap-3 text-left px-2.5 py-2.5 rounded-xl">
                     <span className="biz-mini" style={{ background: a.color }} aria-hidden="true">
-                      <a.icon size={14} />
+                      <a.icon size={15} />
                     </span>
-                    <span className="text-ui">{t(`sug_${fn}` as const)}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-ui leading-snug">{t(`sug_${fn}` as const)}</span>
+                      <span className="block text-meta biz-muted truncate">{SPECS[fn].name} · {pickLabel(pickModel(SPECS[fn].tier, d.engines), d.engines)}</span>
+                    </span>
+                    <ChevronRight size={15} className="biz-muted shrink-0" aria-hidden="true" />
                   </button>
                 </li>
               );
@@ -209,7 +288,7 @@ export const RightRail: React.FC<DeskProps> = (d) => {
           </ul>
         </div>
       )}
-      <div className="min-h-0 flex flex-col">
+      <div className="biz-rail-feed min-h-0 flex-1 flex flex-col">
         <div ref={tabsRef} className="relative flex gap-4 border-b biz-line mb-2" role="tablist">
           {(['activity', 'team'] as const).map((x) => (
             <button key={x} type="button" role="tab" aria-selected={tab === x} onClick={() => setTab(x)} className={`biz-tab pb-1.5 text-ui ${tab === x ? 'biz-tab-on' : 'biz-muted'}`}>
@@ -219,7 +298,7 @@ export const RightRail: React.FC<DeskProps> = (d) => {
           {bar && <span className="biz-tab-bar" data-dir={bar.dir} style={{ left: bar.l, right: `calc(100% - ${bar.end}px)` }} aria-hidden="true" />}
         </div>
         {tab === 'activity' ? (
-          <ul className="flex flex-col gap-2.5">
+          <ul className="biz-rail-list flex flex-col gap-2.5">
             {events.map((e, i) => (
               <li key={i} className="flex items-start gap-2.5 text-meta">
                 <e.icon size={14} className="biz-muted mt-0.5 shrink-0" aria-hidden="true" />
@@ -234,7 +313,7 @@ export const RightRail: React.FC<DeskProps> = (d) => {
         ) : team.length === 0 ? (
           <p className="text-meta biz-muted">{t('noTeam')}</p>
         ) : (
-          <ul className="flex flex-col gap-1">
+          <ul className="biz-rail-list flex flex-col gap-1">
             {team.map(({ fn, k }) => (
               <li key={fn}>
                 <button type="button" onClick={() => d.onOpenBot(k!.id)} className="biz-row w-full flex items-center gap-2 text-left text-meta px-2 py-1.5 rounded-lg">
@@ -247,27 +326,49 @@ export const RightRail: React.FC<DeskProps> = (d) => {
           </ul>
         )}
       </div>
+      <div className="biz-rail-foot grid grid-cols-2 gap-2">
+        <button type="button" className="biz-pill justify-center" onClick={d.onOpenInbox}>
+          <Inbox size={14} aria-hidden="true" /> {t('appInbox')}
+        </button>
+        <button type="button" className="biz-pill justify-center" onClick={d.onOpenConnectors}>
+          <Plug size={14} aria-hidden="true" /> {t('appConnectors')}
+        </button>
+      </div>
     </aside>
   );
 };
 
-/** The dock: every tool, in groups, with its name under it. */
-export const Dock: React.FC<{ t: DeskProps['t']; query: string; onLaunch: (id: AppId) => void }> = ({ t, query, onLaunch }) => {
+/** The dock: every tool in groups, one row, the same height each. A dot under a tool whose bot is at
+ *  work, a ring when it's set up; the label above on hover says which. */
+export const Dock: React.FC<DeskProps & { query: string; onLaunch: (id: AppId) => void }> = (d) => {
+  const { t, query, onLaunch, biz } = d;
   const q = query.trim().toLowerCase();
   const groups = APP_GROUPS.map((g) => g.filter((a) => !q || t(a.label).toLowerCase().includes(q))).filter((g) => g.length);
+  const tip = (id: AppId) => {
+    if (!isFn(id)) return t(appOf(id).label);
+    const k = biz.bots[id] && d.kwants.find((x) => x.id === biz.bots[id]);
+    if (!k) return t('dockHire', { bot: SPECS[id].name });
+    return t(d.working.includes(k.id) ? 'dockAtWork' : 'dockReady', { bot: k.name });
+  };
   return (
     <nav className="biz-dock" aria-label={t('apps')}>
       {groups.map((g, i) => (
         <Fragment key={i}>
           {i > 0 && <span className="biz-dock-sep" aria-hidden="true" />}
-          {g.map((a) => (
-            <button key={a.id} type="button" onClick={() => onLaunch(a.id)} className="biz-dock-app" title={isFn(a.id) ? `${t(a.label)} · ${SPECS[a.id].name}` : t(a.label)}>
-              <span className="biz-icon" style={{ background: a.color }}>
-                <a.icon size={24} aria-hidden="true" />
-              </span>
-              <span className="text-meta leading-tight">{t(a.label)}</span>
-            </button>
-          ))}
+          {g.map((a) => {
+            const botId = isFn(a.id) ? biz.bots[a.id] : undefined;
+            const state = botId ? (d.working.includes(botId) ? 'work' : 'ready') : undefined;
+            return (
+              <button key={a.id} type="button" onClick={() => onLaunch(a.id)} className="biz-dock-app" aria-label={`${t(a.label)}: ${tip(a.id)}`} data-state={state}>
+                <span className="biz-dock-tip" aria-hidden="true">{tip(a.id)}</span>
+                <span className="biz-icon" style={{ background: a.color }}>
+                  <a.icon size={26} strokeWidth={1.9} aria-hidden="true" />
+                </span>
+                <span className="biz-dock-label">{t(a.label)}</span>
+                <span className="biz-dock-dot" aria-hidden="true" />
+              </button>
+            );
+          })}
         </Fragment>
       ))}
       {groups.length === 0 && (

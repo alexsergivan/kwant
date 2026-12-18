@@ -13,6 +13,8 @@ export interface Props {
   kwants: Kwant[];
   phone: boolean;
   onBotsAdded: (bots: Kwant[]) => void;
+  /** A bot saved with a new model or persona: replace it in the list. */
+  onBotsChanged?: (bots: Kwant[]) => void;
   onOpenBot: (id: string) => void;
   onOpenInbox: () => void;
   onOpenConnectors: () => void;

@@ -12,6 +12,7 @@ import { errText, isFn, siteOf, type AppId, type DeskProps, type Props } from '.
 import { Dock, OttoWindow, PlanCard, RightRail } from './DeskParts';
 import { TaskSheet } from './TaskSheet';
 import { Widgets } from './Widgets';
+import { Menu } from './Menu';
 import './business.css';
 
 const START: Array<{ id: StartKind; title: 'startIdea' | 'startSite' | 'startFind' | 'startFuzzy'; sub: 'startIdeaSub' | 'startSiteSub' | 'startFindSub' | 'startFuzzySub'; ph: 'ideaPh' | 'sitePh' | 'findPh' | 'fuzzyPh' }> = [
@@ -178,11 +179,7 @@ const Desk: React.FC<Omit<DeskProps, 'openTool'>> = (props) => {
     <div className="biz-scroll">
       <header className="biz-top">
         <OttoMark size={28} busy={d.working.length > 0} />
-        <select className="biz-select font-semibold" value={biz.id} onChange={(e) => update((s) => ({ ...s, activeId: e.target.value }))} aria-label={t('business')}>
-          {state.businesses.map((b) => (
-            <option key={b.id} value={b.id}>{b.name}</option>
-          ))}
-        </select>
+        <Menu strong label={t('business')} value={biz.id} onChange={(v) => update((s) => ({ ...s, activeId: v }))} items={state.businesses.map((b) => ({ value: b.id, label: b.name, hint: siteOf(b.brief)?.replace(/^https?:\/\//, '') }))} />
         {site && (
           <a href={site} target="_blank" rel="noreferrer" className="biz-pill hidden sm:inline-flex" title={t('openSite')}>
             <span className="biz-dot" aria-hidden="true" />
@@ -206,11 +203,7 @@ const Desk: React.FC<Omit<DeskProps, 'openTool'>> = (props) => {
         </div>
         <div className="flex items-center gap-1 ml-auto">
           {d.working.length > 0 && <span className="biz-pill">{t('running', { n: d.working.length })}</span>}
-          <select className="biz-select text-ui" value={d.lang} onChange={(e) => update((s) => ({ ...s, lang: e.target.value as Lang }))} aria-label={t('language')}>
-            {LANGS.map((l) => (
-              <option key={l.id} value={l.id}>{l.id.toUpperCase()}</option>
-            ))}
-          </select>
+          <Menu align="right" label={t('language')} value={d.lang} onChange={(v) => update((s) => ({ ...s, lang: v }))} items={LANGS.map((l) => ({ value: l.id, label: l.id.toUpperCase(), hint: l.label }))} />
           <button
             type="button"
             className="biz-ghost p-2 rounded-full"
@@ -233,7 +226,7 @@ const Desk: React.FC<Omit<DeskProps, 'openTool'>> = (props) => {
             <PlanCard {...d} />
             <OttoWindow {...d} />
           </div>
-          <Dock t={t} query={query} onLaunch={launch} />
+          <Dock {...d} query={query} onLaunch={launch} />
         </section>
         <RightRail {...d} />
       </div>

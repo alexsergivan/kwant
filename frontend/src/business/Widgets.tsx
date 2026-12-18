@@ -6,6 +6,7 @@ import { usageSummary, type Profile } from '../profiles';
 import type { Key, T } from './i18n';
 import { ALL_WIDGETS, type WidgetId } from './otto';
 import type { DeskProps } from './apps';
+import { Menu } from './Menu';
 
 const WIDGET_WORD: Record<WidgetId, Key> = { bots: 'wBots', leads: 'wLeads', news: 'wNews', usage: 'wUsage', approvals: 'wApprovals', site: 'wSite', campaigns: 'wCampaigns' };
 
@@ -32,11 +33,7 @@ export const Widgets: React.FC<DeskProps> = (d) => {
         >
           <div className="flex items-center gap-1 px-4 pt-3 pb-1">
             <GripVertical size={14} className="biz-muted cursor-grab shrink-0" aria-hidden="true" />
-            <select className="bg-transparent text-ui font-semibold flex-1 min-w-0" value={w} onChange={(e) => set(i, e.target.value as WidgetId)} aria-label={t('swap')}>
-              {ALL_WIDGETS.map((x) => (
-                <option key={x} value={x}>{t(WIDGET_WORD[x])}</option>
-              ))}
-            </select>
+            <Menu strong className="flex-1 min-w-0" label={t('swap')} value={w} onChange={(v) => set(i, v)} items={ALL_WIDGETS.map((x) => ({ value: x, label: t(WIDGET_WORD[x]) }))} />
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4 pt-1 text-ui">
             <Widget id={w} {...d} />

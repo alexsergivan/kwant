@@ -5,7 +5,8 @@ import { Bot, ExternalLink, Loader2, X } from 'lucide-react';
 import type { Kwant } from '../components/Sidebar';
 import { pickLabel } from '../engines';
 import { WEB_STYLES, pickStyle, styleById } from './styles';
-import { SPECS, botPersona, ensureBot, ensureOtto, pickModel, sendTo, updatePersona, type Business, type FnId } from './otto';
+import { SPECS, botPersona, ensureBot, ensureOtto, modelInText, modelOptions, pickModel, sendTo, updateBot, type Business, type FnId } from './otto';
+import { Menu } from './Menu';
 import { TIER_WORD, appOf, errText, type DeskProps } from './apps';
 
 export const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> = (d) => {
@@ -22,7 +23,12 @@ export const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> 
   const [never, setNever] = useState(false);
   const others = d.working.filter((id) => id !== biz.bots[fn]);
   const needsWarning = others.length > 0 && !d.state.costOk && !asked;
-  const model = pickModel(spec.tier, d.engines);
+  // The model: what the person picked here, else one named in the task ("…con Opus"), else the tier's pick.
+  const [picked, setPicked] = useState<string>('');
+  const named = useMemo(() => modelInText(text, d.engines), [text, d.engines]);
+  const tierModel = pickModel(spec.tier, d.engines);
+  const model = picked || named || tierModel;
+  const options = useMemo(() => modelOptions(d.engines), [d.engines]);
 
   const go = async () => {
     if (needsWarning) {
@@ -37,9 +43,15 @@ export const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> 
       const otto = await ensureOtto(biz, kwants, d.engines, d.lang);
       if (!kwants.some((k) => k.id === otto.id)) (added.push(otto), (kwants = [...kwants, otto]));
       const b2: Business = { ...biz, ottoId: otto.id, styleId: fn === 'site' ? style.id : biz.styleId };
-      const bot = await ensureBot(fn, b2, kwants, d.engines, d.lang);
+      let bot = await ensureBot(fn, b2, kwants, d.engines, d.lang, model);
       if (!kwants.some((k) => k.id === bot.id)) added.push(bot);
-      else if (fn === 'site' && biz.styleId !== style.id) await updatePersona(bot, botPersona(spec, b2, d.lang));
+      else {
+        const persona = fn === 'site' && biz.styleId !== style.id ? botPersona(spec, b2, d.lang) : undefined;
+        if (persona || bot.preferred_model !== model) {
+          bot = await updateBot(bot, { ...(persona ? { persona_prompt: persona } : {}), preferred_model: model });
+          d.onBotsChanged?.([bot]);
+        }
+      }
       const styleLine = fn === 'site' ? `\nStyle: ${style.name} (use the style skill in your instructions).` : '';
       await sendTo(bot.id, `Task from Otto for "${biz.name}":\n${text.trim() || t(appOf(fn).label)}${styleLine}`);
       if (added.length) d.onBotsAdded(added);
@@ -75,19 +87,31 @@ export const TaskSheet: React.FC<DeskProps & { fn: FnId; onClose: () => void }> 
             <label htmlFor="biz-brief" className="text-ui biz-muted">{t('briefLabel')}</label>
             <textarea id="biz-brief" className="biz-input px-3 py-2 min-h-[100px]" value={text} onChange={(e) => setText(e.target.value)} autoFocus />
             {fn === 'site' && (
-              <label className="text-ui flex flex-col gap-1">
+              <div className="text-ui flex flex-col gap-1">
                 <span className="biz-muted">{t('styleLabel')}</span>
-                <select className="biz-input px-2 py-1.5" value={styleId ?? ''} onChange={(e) => setStyleId(e.target.value || null)}>
-                  <option value="">{t('styleAuto')}: {auto.name}</option>
-                  {WEB_STYLES.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              </label>
+                <Menu
+                  label={t('styleLabel')}
+                  className="biz-menu-wide"
+                  value={styleId ?? ''}
+                  onChange={(v) => setStyleId(v || null)}
+                  items={[{ value: '', label: `${t('styleAuto')}: ${auto.name}` }, ...WEB_STYLES.map((s) => ({ value: s.id, label: s.name }))]}
+                />
+              </div>
             )}
-            <p className="text-meta biz-muted">
-              {t('modelLabel')}: {pickLabel(model, d.engines)} · {t(TIER_WORD[spec.tier])}
-            </p>
+            <div className="text-ui flex flex-col gap-1">
+              <span className="biz-muted">{t('modelLabel')}</span>
+              <Menu
+                label={t('modelLabel')}
+                className="biz-menu-wide"
+                value={picked}
+                onChange={setPicked}
+                items={[
+                  { value: '', label: named ? t('modelNamed', { m: pickLabel(named, d.engines) }) : t('modelAuto', { m: pickLabel(tierModel, d.engines) }), hint: t(TIER_WORD[spec.tier]) },
+                  ...options.map((o) => ({ value: o.value, label: o.label, group: o.family })),
+                ]}
+              />
+              <span className="text-meta biz-muted">{t('modelTip')}</span>
+            </div>
             {asked && !d.state.costOk && (
               <div className="rounded-xl p-3 text-ui border" style={{ borderColor: 'var(--bz-warn)' }} role="alert">
                 <div className="font-semibold" style={{ color: 'var(--bz-warn)' }}>{t('costTitle')}</div>
