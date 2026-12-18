@@ -430,7 +430,7 @@ export const GoalRow: React.FC<{
   return (
     <li
       aria-labelledby={`${id}-t`}
-      className={`relative min-w-0 rounded-lg border bg-zinc-900/40 px-2.5 py-1.5 ${wide ? 'sm:col-span-2 xl:col-span-3 space-y-1.5' : `flex items-center gap-2 hover:bg-zinc-900/70${draft ? ' sm:col-span-2 xl:col-span-3' : ''}`} ${CARD_EDGE[g.status] ?? 'border-zinc-800'} ${hideOnPhone ? 'max-sm:hidden' : ''}`}
+      className={`relative min-w-0 rounded-lg border bg-zinc-900/40 px-2.5 py-1.5 ${wide ? 'sm:col-span-2 xl:col-span-3 space-y-1.5' : `flex items-center gap-2 hover:bg-zinc-900/70${draft ? ' sm:col-span-2 xl:col-span-3' : ''}`} ${Object.prototype.hasOwnProperty.call(CARD_EDGE, g.status) ? CARD_EDGE[g.status] : 'border-zinc-800'} ${hideOnPhone ? 'max-sm:hidden' : ''}`}
       data-goal={g.id}
       data-status={g.status}
     >

@@ -1323,7 +1323,9 @@ export function stripSummary(goals: Goal[], now: number = Date.now()): string {
 
 const ORDER: Record<string, number> = { needs_you: 0, not_met: 1, fixing: 2, waiting: 3, draft: 4, unknown: 5, checking: 6, met: 7, paused: 8 };
 export function sortGoals(goals: Goal[]): Goal[] {
-  return [...goals].sort((a, b) => (ORDER[a.status] ?? 5) - (ORDER[b.status] ?? 5) || a.priority - b.priority || a.title.localeCompare(b.title));
+  // Own keys only: a status of `constructor` would read Object's own function and break the whole order.
+  const rank = (s: string) => (Object.prototype.hasOwnProperty.call(ORDER, s) ? ORDER[s] : 5);
+  return [...goals].sort((a, b) => rank(a.status) - rank(b.status) || a.priority - b.priority || a.title.localeCompare(b.title));
 }
 
 /** Plan v2 B.0 rule 5: cards show only for goals that want a look; the rest fold into the one-line summary. */
@@ -1430,5 +1432,9 @@ const SPEC_NAMES: Record<string, string> = {
 
 /** Every field of a check's spec, verbatim, for a draft the person approves: nothing summarised away. */
 export function specLines(spec: Record<string, unknown>): { name: string; value: string }[] {
-  return Object.entries(spec ?? {}).map(([k, v]) => ({ name: SPEC_NAMES[k] ?? humanize(k), value: typeof v === 'string' ? v : JSON.stringify(v) }));
+  // Own keys only: a bot can store any spec key, and `__proto__` would otherwise name the field with Object.prototype.
+  return Object.entries(spec ?? {}).map(([k, v]) => ({
+    name: Object.prototype.hasOwnProperty.call(SPEC_NAMES, k) ? SPEC_NAMES[k] : humanize(k),
+    value: typeof v === 'string' ? v : JSON.stringify(v),
+  }));
 }
