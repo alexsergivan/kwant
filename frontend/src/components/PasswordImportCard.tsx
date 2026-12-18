@@ -300,7 +300,7 @@ const PickStep: React.FC<{
   pickError: ImportProblem | null;
   reading: boolean;
   dragOver: boolean;
-  chooseRef: React.RefObject<HTMLButtonElement>;
+  chooseRef: React.RefObject<HTMLButtonElement | null>;
   onChoose: () => void;
   onDrag: (over: boolean) => void;
   onFile: (f: File | undefined) => void;

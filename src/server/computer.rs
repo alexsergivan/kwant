@@ -348,6 +348,14 @@ async fn approve_local_shell_with(
     if let Some(key) = &floor_grant {
         details["grant"] = key.details();
     }
+    // team-always-allow: in a team's chat its Always allow covers every bot in the team
+    let grant_team = match (floor_grant.is_some(), conversation) {
+        (true, Some(c)) => state.db.team_of_conversation(c, target_id).await.ok().flatten(),
+        _ => None,
+    };
+    if let Some((id, name)) = &grant_team {
+        details["grant_team"] = json!({"id": id, "name": name});
+    }
     // "Always this session" under smart: per bot and conversation, like claude's tools
     let remembered = conversation.filter(|_| mode == SMART && payment.is_none() && floor.is_none());
     if crate::sandbox::credentials::call_touches_kwnt_secrets(&details["arguments"], Some(cwd)) {
@@ -381,9 +389,13 @@ async fn approve_local_shell_with(
         }
     }
     if let Some(key) = &floor_grant {
-        if state.broker.is_allowed_bot_wide(target_id, key).await {
-            tracing::info!(target = %target_id, grant = %key.target, "ran a local command without a card: production step always allowed for this bot in this space");
+        let mine = state.broker.is_allowed_bot_wide(target_id, key).await;
+        if mine || state.broker.is_allowed_team_wide(target_id, key).await {
+            tracing::info!(target = %target_id, grant = %key.target, team = !mine, "ran a local command without a card: production step always allowed for this bot in this space");
             details["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
+            if !mine {
+                details["prod_floor"]["allowed_by_grant"]["scope"] = json!("team");
+            }
             let record = NewApproval { turn_id: String::new(), kwant_id: target_id.to_string(), tool_name: "execute_shell".into(), parameters: details };
             if let Err(e) = state.db.save_auto_allowed(&record).await {
                 tracing::warn!(error = %e, "could not record a production command that ran on its grant");
@@ -445,7 +457,7 @@ async fn approve_local_shell_with(
         Ok(Ok(ApprovalDecision::AllowOnce)) => true,
         Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
             if let Some(key) = &floor_grant {
-                state.broker.allow_bot_wide(target_id, key, "execute_shell").await;
+                state.broker.allow_from_card(target_id, key, "execute_shell", grant_team.as_ref().map(|(id, _)| id.as_str())).await;
             } else if let Some(conversation) = remembered {
                 state.broker.allow_for_session(target_id, conversation, "execute_shell").await;
             }

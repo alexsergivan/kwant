@@ -43,11 +43,13 @@ const TABLES: &[&str] = &[
 ];
 
 /// Columns added after the first release, as `(name, type)`: added when missing (add-only).
-const ADDED_COLUMNS: [(&str, &str); 2] = [
+const ADDED_COLUMNS: [(&str, &str); 3] = [
     // 0.9.7: the newer card of the branch that replaced a `superseded` one
     ("superseded_by", "TEXT"),
     // 0.9.7: what a `superseded` card was before (`blocked` or `failed`), for a push of its commit again
     ("superseded_status", "TEXT"),
+    // push-anyway-says-why (0.12.21): why kwant's own push of an overridden card didn't go (JSON)
+    ("push_failed", "TEXT"),
 ];
 
 /// The tables [`Database::delete_dev_mode_of_space`] clears with the rest of Dev mode.
@@ -113,6 +115,9 @@ pub struct PrepushRow {
     pub superseded_by: Option<String>,
     /// What it was before it was `superseded` (`blocked` or `failed`).
     pub superseded_status: Option<String>,
+    /// push-anyway-says-why: why kwant's own push on the person's "Push anyway" didn't go, as
+    /// JSON `{kind, text, retry}` (see `prepush::push_failed_json`); none when it went or never ran.
+    pub push_failed: Option<String>,
 }
 
 /// The person's one-time approval of a bot's push (0.9.7): Retry covers the next push of the
@@ -142,7 +147,7 @@ fn now_ms() -> i64 {
 }
 
 const COLS: &str = "id, space_id, kwant_id, folder, branch, head_sha, status, card, overridden_by, overridden_at, override_reason, tries, created_at, \
-     updated_at, superseded_by, superseded_status";
+     updated_at, superseded_by, superseded_status, push_failed";
 
 const GRANT_COLS: &str = "id, space_id, kwant_id, folder, branch, kind, card_id, granted_at, expires_at, used_at, next_card_id";
 
@@ -343,6 +348,13 @@ impl Database {
             .bind(id)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// Moves card `id`'s clock back by `ms`, for tests of a card that has waited.
+    #[doc(hidden)]
+    pub async fn age_prepush_card(&self, id: &str, ms: i64) -> Result<(), DbError> {
+        sqlx::query("UPDATE dev_prepush_cards SET updated_at = updated_at - ? WHERE id = ?").bind(ms).bind(id).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -581,6 +593,46 @@ impl Database {
         Ok(r.rows_affected() > 0)
     }
 
+    /// prepush-friction d: kwant's own push of an overridden card (on the person's press) didn't
+    /// go, so the override is back for the bot's push: `pushed` becomes `overridden` again.
+    pub async fn unuse_prepush_override(&self, id: &str) -> Result<bool, DbError> {
+        let r = sqlx::query("UPDATE dev_prepush_cards SET status = 'overridden', updated_at = ? WHERE id = ? AND status = 'pushed'")
+            .bind(now_ms())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// push-anyway-says-why: saves (or, with `None`, clears) why kwant's own push of card `id`
+    /// didn't go.
+    pub async fn set_prepush_push_failed(&self, id: &str, why: Option<&str>) -> Result<(), DbError> {
+        sqlx::query("UPDATE dev_prepush_cards SET push_failed = ?, updated_at = ? WHERE id = ?").bind(why).bind(now_ms()).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// push-anyway-says-why (d): the card of the person's Override grant still waiting on a bot's
+    /// `branch` for commit `sha`, made in a folder other than `folder` (another checkout of the
+    /// repo, such as a worktree), while that card is still `overridden`. The caller checks that the
+    /// two folders are the same repo. Newest first.
+    pub async fn live_override_elsewhere(&self, space_id: &str, kwant_id: &str, folder: &str, branch: &str, sha: &str) -> Result<Option<PrepushRow>, DbError> {
+        let cols = COLS.split(',').map(|c| format!("c.{0} AS {0}", c.trim())).collect::<Vec<_>>().join(", ");
+        Ok(sqlx::query_as(&format!(
+            "SELECT {cols} FROM dev_prepush_grants g JOIN dev_prepush_cards c ON c.id = g.card_id
+             WHERE g.space_id = ? AND g.kwant_id = ? AND g.folder != ? AND g.branch = ? AND g.kind = 'override' AND g.used_at IS NULL AND g.expires_at > ?
+               AND c.status = 'overridden' AND c.head_sha = ? AND c.branch = g.branch AND c.kwant_id = g.kwant_id
+             ORDER BY g.granted_at DESC, g.rowid DESC LIMIT 1"
+        ))
+        .bind(space_id)
+        .bind(kwant_id)
+        .bind(folder)
+        .bind(branch)
+        .bind(now_ms())
+        .bind(sha)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// A bot pushes the commit of a `pushed` card again: the card is `blocked` again (its
     /// override history stays). The card, or `None` when it wasn't `pushed`.
     pub async fn reblock_pushed_prepush_card(&self, id: &str) -> Result<Option<PrepushRow>, DbError> {
@@ -613,6 +665,15 @@ impl Database {
     /// Removes a `retried` card so its commit can get a new one. True when it was removed.
     pub async fn drop_retried_prepush_card(&self, id: &str) -> Result<bool, DbError> {
         let r = sqlx::query("DELETE FROM dev_prepush_cards WHERE id = ? AND status = 'retried'").bind(id).execute(&self.pool).await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Drops card `id` when it is `failed` and unchanged for `older_than_ms` (prepush-no-history:
+    /// kwant couldn't check it, and the bot pushes the commit again), so that push checks again.
+    /// The caller decides which failed cards may go. True when it was dropped.
+    pub async fn drop_failed_prepush_card(&self, id: &str, older_than_ms: i64) -> Result<bool, DbError> {
+        let cutoff = now_ms() - older_than_ms;
+        let r = sqlx::query("DELETE FROM dev_prepush_cards WHERE id = ? AND status = 'failed' AND updated_at <= ?").bind(id).bind(cutoff).execute(&self.pool).await?;
         Ok(r.rows_affected() > 0)
     }
 

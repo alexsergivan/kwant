@@ -318,8 +318,9 @@ const hash = (s: string) => {
 };
 
 function pickCreature(role: string, name: string): Creature {
-  // An explicitly chosen style wins over hints in the name
-  const chosen = ROLE_CREATURES[role];
+  // An explicitly chosen style wins over hints in the name. Own keys only: a look saved as `constructor` or
+  // `__proto__` would otherwise read a built-in and break the avatar; it falls back to the name rules instead.
+  const chosen = isStyleId(role) ? ROLE_CREATURES[role] : undefined;
   if (chosen) return { ...PALETTES[chosen[0]], accessory: chosen[1] };
   const norm = `${role} ${name}`.toLowerCase();
   const rules: Array<[string[], keyof typeof PALETTES, Accessory]> = [
@@ -730,7 +731,7 @@ export const isPalette = (name: string): boolean => Object.prototype.hasOwnPrope
 /** A plain guest creature (no accessory) in one of the avatar palettes; an unknown name gets cyan. */
 /** Every palette name an avatar can wear. */
 export const PALETTE_NAMES: readonly string[] = Object.keys(PALETTES);
-export const paletteCreature = (name: string): Creature => ({ ...(PALETTES[name] ?? PALETTES.cyan), accessory: 'none' });
+export const paletteCreature = (name: string): Creature => ({ ...(isPalette(name) ? PALETTES[name] : PALETTES.cyan), accessory: 'none' });
 /** The 8 creatures a guest picks on the pocket page (pa5 guest/src/dom.ts AVATARS), by id. */
 export const GUEST_CREATURES: Record<string, [string, Accessory]> = {
   antenna: ['yellow', 'antenna'],

@@ -1606,6 +1606,8 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
             super::waiting::run_due(&state, Utc::now()).await;
             hb.step(Step::WorkAhead);
             super::work_ahead::scan(&state, Utc::now(), false).await;
+            // framework-runs-itself: a Framework step that sat idle gets a turn (once a minute)
+            super::stage_engine::drive_tick(&state).await;
             hb.step(Step::IdeaJar);
             super::idea_jar::scan(&state, Utc::now(), false).await;
             hb.step(Step::Missions);

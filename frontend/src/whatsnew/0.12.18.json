@@ -1,0 +1,17 @@
+{
+  "version": "0.12.18",
+  "date": "2026-12-16",
+  "highlights": [
+    {
+      "title": "Plugins & MCPs has its own page",
+      "text": "It sits at the bottom of your space's sidebar. See what your bots can use, what needs you, and add an app in one place.",
+      "id": "plugins-page",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "On a computer, Pip's face now sits in the rail where the \"?\" was, and the Pip card in the sidebar is gone.",
+    "In Needs you, repeated watchdog alerts for a bot now show as one card, and Dismiss clears them all."
+  ]
+}

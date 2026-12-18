@@ -40,8 +40,12 @@ mod dev_post_test;
 mod dev_project_map_cards_test;
 mod dev_project_map_test;
 mod dev_stale_guard_test;
+mod dev_team_always_allow_test;
 mod dev_team_repos_test;
 mod dev_tickets_test;
 mod dev_verified_test;
 mod dev_web_guidance_test;
 mod dev_worktrees_route_test;
+
+// Group 2: usage limits
+mod limit_5_hour_wording_test;

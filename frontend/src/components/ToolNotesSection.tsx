@@ -734,7 +734,7 @@ export const ToolNotesSection: React.FC<ToolNotesSectionProps> = ({
               return (
                 <button
                   key={f}
-                  ref={(el) => (chipRefs.current[i] = el)}
+                  ref={(el) => { chipRefs.current[i] = el; }}
                   type="button"
                   role="radio"
                   aria-checked={on}

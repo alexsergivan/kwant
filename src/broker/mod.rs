@@ -292,6 +292,56 @@ impl PermissionBroker {
         self.bot_wide.lock().await.contains(&(kwant_id.to_string(), key.kind.to_string(), key.target.clone()))
     }
 
+    /// team-always-allow: remembers an "Always allow" pressed on a card in a team's chat for
+    /// every bot in that team, now and later. False when it can't be kept that way (no database,
+    /// the team is gone, `kwant_id` isn't in it, or the store failed): the caller keeps today's
+    /// grant for the one bot.
+    pub async fn allow_team_wide(&self, team_id: &str, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str) -> bool {
+        let Some(db) = self.store.get() else { return false };
+        match db.save_team_wide_allowed(team_id, kwant_id, key.kind, &key.target, tool_name).await {
+            Ok(saved) => saved,
+            Err(e) => {
+                tracing::warn!(team = %team_id, kind = key.kind, error = %e, "could not store a team-wide \"always allow\"");
+                false
+            }
+        }
+    }
+
+    /// Whether a team this bot is in now has a team-wide "Always allow" for this key. Read from the
+    /// database each time, so a bot added to the team later is covered and one taken out isn't.
+    pub async fn is_allowed_team_wide(&self, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey) -> bool {
+        let Some(db) = self.store.get() else { return false };
+        match db.team_wide_allows(kwant_id, key.kind, &key.target).await {
+            Ok(yes) => yes,
+            // Can't tell: the card asks, as without a grant
+            Err(e) => {
+                tracing::warn!(kwant = %kwant_id, kind = key.kind, error = %e, "could not read the team-wide \"always allow\" answers");
+                false
+            }
+        }
+    }
+
+    /// The "Always allow" a card offered (`key`), saved for every bot in `team` when the card was
+    /// in that team's chat, else (or when that can't be kept) for this bot in every chat. True when
+    /// it was saved team-wide. Both saves are idempotent: the route and the waiting call both make it.
+    pub async fn allow_from_card(&self, kwant_id: &str, key: &crate::mcp::risk_key::RiskKey, tool_name: &str, team: Option<&str>) -> bool {
+        if let Some(team) = team {
+            if self.allow_team_wide(team, kwant_id, key, tool_name).await {
+                return true;
+            }
+        }
+        self.allow_bot_wide(kwant_id, key, tool_name).await;
+        false
+    }
+
+    /// The person takes back one team-wide "Always allow", for every bot in the team.
+    pub async fn revoke_team_wide(&self, team_id: &str, kind: &str, value: &str) -> Result<bool, crate::db::DbError> {
+        match self.store.get() {
+            Some(db) => db.delete_team_wide_allowed(team_id, kind, value).await,
+            None => Ok(false),
+        }
+    }
+
     /// The person takes back one bot-wide "Always allow"; true when it was there.
     pub async fn revoke_bot_wide(&self, kwant_id: &str, kind: &str, value: &str) -> Result<bool, crate::db::DbError> {
         self.load_saved().await;
@@ -319,7 +369,12 @@ impl PermissionBroker {
             Some(db) => db.delete_all_always_allowed(kwant_id).await?,
             None => 0,
         };
-        Ok(in_memory.max(stored))
+        // team-always-allow: and the team-wide ones that cover it, so it asks again everywhere
+        let team = match self.store.get() {
+            Some(db) => db.delete_team_wide_allowed_for(kwant_id).await?,
+            None => 0,
+        };
+        Ok(in_memory.max(stored) + team)
     }
 
     /// Forgets a deleted bot's "always allow" answers (its stored rows go with the bot).

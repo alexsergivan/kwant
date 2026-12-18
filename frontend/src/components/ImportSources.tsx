@@ -249,7 +249,7 @@ export const entriesFromFiles = (files: ReadonlyArray<File>): PickedEntry[] =>
 export const FolderStep: React.FC<{
   plan: FolderPlan | null;
   onPicked: (entries: PickedEntry[]) => void;
-  inputRef: React.RefObject<HTMLInputElement>;
+  inputRef: React.RefObject<HTMLInputElement | null>;
   /** 415 from the server (D4). */
   unsupported: boolean;
 }> = ({ plan, onPicked, inputRef, unsupported }) => {

@@ -190,9 +190,9 @@ class ShippedFiles(unittest.TestCase):
     def test_heap_cold_start_and_first_reply_block_and_total_rss_and_the_browser_only_warn(self):
         data = json.loads((ROOT / "scripts" / "perf_budget.json").read_text())
         self.assertEqual(pb.blocking_of(data), {"cold_start_s", "first_reply_s", "idle_anon_mb", "after_reply_anon_mb", "after_search_anon_mb"})
-        # the heap limits are a few MB over main's highest median (35.8 / 36.0 / 50.0 MB on Nov 29-30), not a code-size counter
-        self.assertLessEqual(data["limits"]["idle_anon_mb"], 40)
-        self.assertLessEqual(data["limits"]["after_reply_anon_mb"], 40)
+        # the heap limits are a few MB over main's highest median (Dec 16: 39.1 MB on main 89a4f357, +3, rounded up; after search 50.0 MB on Nov 29-30), not a code-size counter
+        self.assertLessEqual(data["limits"]["idle_anon_mb"], 43)
+        self.assertLessEqual(data["limits"]["after_reply_anon_mb"], 43)
         self.assertLessEqual(data["limits"]["after_search_anon_mb"], 56)
         # Don't raise the total limits as a fix: they stay measured and printed, at the Nov 26 values
         # A2: a synced Find a tool copy may cost about 20 MB over idle, not the ~150 MB it did

@@ -155,6 +155,25 @@ export function unavailableReason(settings: ComputerSettings, mode: ComputerMode
   return settings.reasons[mode] ?? `${modeLabel(mode, settings)} isn't available on this computer.`;
 }
 
+/** The common prefix `vm_unavailable_reason` (src/sandbox/computer.rs) gives on Mac and Linux
+ *  when Docker itself is the problem: not on Windows (unsupported there regardless of Docker) and
+ *  not the in-container case (no browser service configured; Docker is already running there). */
+const DOCKER_MISSING_PREFIX = 'Docker is not installed or not running.';
+
+/** Whether a VM-unavailable reason is "install Docker", the one case #1799 gives its own short
+ *  card copy and a copyable command instead of the full prose line. */
+export const needsDocker = (reason: string | null): boolean => !!reason && reason.startsWith(DOCKER_MISSING_PREFIX);
+
+export const VM_NEEDS_DOCKER_LINE = 'VM needs Docker on this computer. Install it, or use Local.';
+
+/** Pulls the shell command out of a `needsDocker` reason, so it can be shown as its own copyable
+ *  line instead of buried mid-paragraph (#1799: it used to show as raw orange text). Returns null
+ *  if the reason's wording changes under it; the card falls back to the plain hint line then. */
+export function dockerInstallCommand(reason: string): string | null {
+  const m = reason.match(/install(?: and open Docker Desktop|\s+Docker):\s*([^]+?)(?:\s*\(then|\s*,\s*or\s)/);
+  return m ? m[1].trim() : null;
+}
+
 export interface SwitchState {
   settings: ComputerSettings | null;
   /** The mode being saved; shown as selected until the server answers. */

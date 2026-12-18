@@ -334,9 +334,10 @@ test('tab log: rows name, args, failed, seconds; 20 then Full log; a click shows
   assert.match(rows()[1].textContent, /read_file f23\.csv2\.0 s/);
   // WCAG 2.5.3: no aria-label; the name is the visible text first, then the status and time for screen readers
   assert.equal(rows()[0].getAttribute('aria-label'), null);
-  assert.match(rows()[0].textContent, /^web_search f24\.csvFailed2\.0 s, .+\. Show its reply$/);
-  assert.match(rows()[1].textContent, /^read_file f23\.csv2\.0 s, Done, .+\. Show its reply$/);
-  assert.match(rows()[1].querySelector('.sr-only').textContent, /^, Done, /);
+  // time-reads-one-way: the time is drawn "2.0 s" (aria-hidden) and said "2 seconds".
+  assert.match(rows()[0].textContent, /^web_search f24\.csvFailed2\.0 s2 seconds, .+\. Show its reply$/);
+  assert.match(rows()[1].textContent, /^read_file f23\.csv2\.0 s2 seconds, Done, .+\. Show its reply$/);
+  assert.match([...rows()[1].querySelectorAll('.sr-only')].at(-1).textContent, /^, Done, /);
   const fullBtn = host.querySelector('[data-full-log]');
   assert.equal(fullBtn.getAttribute('aria-expanded'), 'false');
   assert.match(fullBtn.textContent, /Full log \(25\)/);

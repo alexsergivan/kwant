@@ -4,8 +4,9 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowDownUp, ArrowUpCircle, ChevronDown, ChevronUp, CircleDollarSign, CircleDot, Cpu, Gauge, Hand, Loader2, Timer, Wrench, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { ArrowDownUp, ArrowUpCircle, ChevronDown, ChevronUp, CircleDollarSign, CircleDot, Cpu, Gauge, Hand, Loader2, Timer, Wrench, AlertTriangle, CheckCircle2, Check, CircleAlert, Clock } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
+import type { StatusKind, StatusLineValue } from '../statusLine';
 import { AppUpdateBannerView, ViewProps as UpdateViewProps, useUpdateView } from './AppUpdateBanner';
 import { compactTokens, formatCost, modelUsageApi } from '../modelUsage';
 import { budgetStore } from '../botBudget';
@@ -69,6 +70,8 @@ interface Props {
   turn: { turn_id: string; since?: string } | null;
   /** What the bot is doing, as workingLabel words ("reading fort-collins.csv"); null while resting. */
   action: string | null;
+  /** statusbar-reads-row: the chat header's status (App's headAttention), said by the resting action cell. */
+  status?: StatusLineValue;
   /** The running turn's steps, for Tools by name. */
   steps: readonly ActivityStep[] | null;
   engines: EngineInfo[] | null;
@@ -88,6 +91,25 @@ const ICON: Partial<Record<CellKey, LucideIcon>> = {
 
 // Cells that give way first when the bar is narrow. The bar is as wide as the chat sheet, not the window, so these
 // hide by container queries on .kw-sb (statusBar.css); the drawer always has every number.
+// statusbar-reads-row: the action cell's icon and tone per status kind, the StatusLine's own (Hand + warn for Waiting for
+// you, a muted dot for Standing by, ok for Done, bad for Stuck).
+const ACTION_ICON: Record<StatusKind, LucideIcon> = {
+  working: Loader2,
+  waiting: Hand,
+  standing: CircleDot,
+  done: Check,
+  stuck: CircleAlert,
+  resting: Clock,
+};
+const ACTION_TONE: Record<StatusKind, string> = {
+  working: 'text-working',
+  waiting: 'text-warn',
+  standing: 'text-muted',
+  done: 'text-ok',
+  stuck: 'text-bad',
+  resting: 'text-warn',
+};
+
 const NARROW: Partial<Record<CellKey, string>> = {
   tools: 'kw-sb-w-tools',
   speed: 'kw-sb-w-tools',
@@ -122,7 +144,7 @@ function useBotRun(id: string | undefined): { live: RunsOn | null; last: RunsOn 
   return { live, last };
 }
 
-export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps, engines, profiles, spaceId }) => {
+export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, status, steps, engines, profiles, spaceId }) => {
   const [open, setOpen] = useState(readOpen);
   const drawerId = useId();
   const limitId = useId();
@@ -176,7 +198,7 @@ export const StatusBar: React.FC<Props> = ({ bot, contextId, turn, action, steps
   });
 
   if (!bot && !update) return null;
-  const cells = bot ? barCells({ bot: bot.name, model, action, running, usage: rest?.other ? null : usage, elapsedMs }) : [];
+  const cells = bot ? barCells({ bot: bot.name, model, action, running, usage: rest?.other ? null : usage, elapsedMs, status }) : [];
   const waiting = running && /^waiting for/.test(action ?? '');
   // run-cost-live-bar: the limit's full detail, read with the bar on focus only (a description is never re-announced
   // as the numbers move, so the cell doesn't speak every update).
@@ -291,12 +313,14 @@ export const BarCell: React.FC<{
       </span>
     );
   if (cell.key === 'action') {
-    const Icon = !running ? CircleDot : waiting ? Hand : Loader2;
-    const tone = !running ? 'text-muted' : waiting ? 'text-warn' : 'text-working';
+    // statusbar-reads-row: the icon and tone follow the cell's kind, as the header's StatusLine draws it.
+    const kind = cell.kind ?? (!running ? 'standing' : waiting ? 'waiting' : 'working');
+    const Icon = ACTION_ICON[kind];
+    const tone = ACTION_TONE[kind];
     return (
-      <span className={`inline-flex min-w-[4.5rem] shrink items-center gap-1.5 ${tone}`}>
+      <span className={`inline-flex min-w-[4.5rem] shrink items-center gap-1.5 ${tone}`} data-kind={kind}>
         {comma}
-        <Icon size={12} aria-hidden className={`shrink-0 ${running && !waiting ? 'kw-sb-spin' : ''}`} />
+        <Icon size={12} aria-hidden className={`shrink-0 ${kind === 'working' ? 'kw-sb-spin' : ''}`} />
         <span className="truncate">{cell.text}</span>
       </span>
     );

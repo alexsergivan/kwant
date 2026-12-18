@@ -459,7 +459,8 @@ export const GOAL_STATUS: Record<GoalStatus, StatusLook> = {
 };
 
 /** Anything the server sends that this build doesn't know reads as Unknown, never as Met. */
-export const goalStatusLook = (status: string): StatusLook => GOAL_STATUS[status as GoalStatus] ?? GOAL_STATUS.unknown;
+/** Own keys only: a status of `constructor` or `__proto__` must not read a built-in off the table (#2346 N5). */
+export const goalStatusLook = (status: string): StatusLook => (Object.prototype.hasOwnProperty.call(GOAL_STATUS, status) ? GOAL_STATUS[status as GoalStatus] : GOAL_STATUS.unknown);
 
 export const MODE_OPTIONS: { value: GoalMode; label: string; hint: string }[] = [
   { value: 'watch', label: 'Just tell me', hint: 'You hear about it. Nothing else runs.' },
@@ -628,7 +629,7 @@ const NEEDS_YOU_REASONS: Record<string, string> = {
 export function needsYouText(reason: string | null | undefined): string {
   const r = (reason ?? '').trim();
   if (!r) return 'Needs you';
-  const known = NEEDS_YOU_REASONS[r.toLowerCase()];
+  const known = Object.prototype.hasOwnProperty.call(NEEDS_YOU_REASONS, r.toLowerCase()) ? NEEDS_YOU_REASONS[r.toLowerCase()] : undefined;
   if (known) return `Needs you: ${known}`;
   return /^[a-z0-9_]+$/.test(r) ? `Needs you: ${humanize(r).toLowerCase()}` : `Needs you: ${r}`;
 }
