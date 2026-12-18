@@ -564,7 +564,12 @@ pub struct LaunchTiming {
 
 impl Default for LaunchTiming {
     fn default() -> Self {
-        Self { owner: Duration::from_secs(15), start: Duration::from_secs(20), step: Duration::from_millis(250) }
+        // A cold first launch opening its debugging port raced this margin close enough to fail
+        // on CI runs where a few local Chromes started at once: green runs reached 20.5 s against
+        // a 20 s limit, and one with three concurrent starts missed it by about a second. The same
+        // contention (several bots' browsers starting together on one machine, or a slower disk)
+        // can happen for a real user too, so the margin needs real headroom, not just a CI tweak.
+        Self { owner: Duration::from_secs(15), start: Duration::from_secs(45), step: Duration::from_millis(250) }
     }
 }
 
@@ -1525,6 +1530,21 @@ mod tests {
             error,
             "kwant's Chrome closed right after starting: libnss3.so: cannot open shared object file\n\n\
              Its last lines (exit code 127):\none\ntwo\nthree"
+        );
+    }
+
+    /// 0.12.23 release CI (run 50373123411) missed the old 20 s cold-start window by about a
+    /// second with three local Chromes starting at once; green runs on the same runners already
+    /// reached 20.5 s. The real default needs headroom past that measured worst case, not just
+    /// past the happy path, since the same contention can hit a real user's machine too.
+    #[test]
+    fn cold_start_has_headroom_past_ci_s_worst_case() {
+        let default = LaunchTiming::default();
+        assert!(
+            default.start >= Duration::from_secs(45),
+            "a cold Chrome start needs real margin past the ~21 s that already missed the old \
+             20 s limit on CI: got {:?}",
+            default.start
         );
     }
 
