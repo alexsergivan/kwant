@@ -87,6 +87,9 @@ const CALLS_OK: &[(&str, &str)] = &[
     // Both only read the command text; the gate never starts git itself.
     ("server/dev/prepush.rs", "contains"),
     ("server/dev/prepush.rs", "Some"),
+    // #2369: connected git fetch reads a bot's shell command; its cheap `lower.contains("git")`
+    // pre-check only reads text, never starts git (git runs through git.rs's Repo).
+    ("server/dev/connected_fetch.rs", "contains"),
     ("server/dev/git.rs", "run"),
     ("server/dev/git.rs", "run_with"),
     ("server/dev/git.rs", "version"),
