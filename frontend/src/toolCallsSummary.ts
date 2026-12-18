@@ -19,29 +19,53 @@ export function formatToolDuration(ms: number): string | null {
 export interface ToolCallsSummary {
   /** "Used 1 tool", "Used 3 tools". */
   used: string;
-  /** The sum of the calls' known durations ("2.4 s"), or null when no call has one. */
+  /** How long the calls took ("2.4 s"): the wall time they covered when every timed call has a start, else the
+   *  sum of the known durations. Null when no call has one. */
   time: string | null;
   failed: number;
   denied: number;
 }
 
-/** What the folded header says. Only recorded numbers are summed; a call without a duration adds nothing. */
+/** Wall time covered by [start, end) intervals: overlapping calls count once, gaps between calls not at all. */
+function coveredMs(spans: Array<[number, number]>): number {
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  let covered = 0;
+  let end = -Infinity;
+  for (const [s, e] of sorted) {
+    if (e <= end) continue;
+    covered += e - Math.max(s, end);
+    end = e;
+  }
+  return covered;
+}
+
+/** What the folded header says. Only recorded numbers count; a call without a duration adds nothing.
+ *  tool-call-wall-span: when every call with a duration also has its start (`started_at`), the time is the wall
+ *  time the calls covered, so calls that ran at the same time aren't added up (calls one after another still
+ *  give their sum; the model's time between them isn't counted). Otherwise (older records) it stays the sum. */
 export function toolCallsSummary(calls: readonly RecordedToolCall[]): ToolCallsSummary {
   let total = 0;
   let known = false;
+  let spanned = true;
+  const spans: Array<[number, number]> = [];
   let failed = 0;
   let denied = 0;
   for (const c of calls) {
     if (typeof c.duration_ms === 'number' && Number.isFinite(c.duration_ms) && c.duration_ms >= 0) {
       total += c.duration_ms;
       known = true;
+      if (typeof c.started_at === 'number' && Number.isFinite(c.started_at) && c.started_at > 0) {
+        spans.push([c.started_at, c.started_at + c.duration_ms]);
+      } else {
+        spanned = false;
+      }
     }
     if (c.status === 'error') failed += 1;
     else if (c.status === 'denied') denied += 1;
   }
   return {
     used: `Used ${calls.length} ${calls.length === 1 ? 'tool' : 'tools'}`,
-    time: known ? formatToolDuration(total) : null,
+    time: known ? formatToolDuration(spanned ? coveredMs(spans) : total) : null,
     failed,
     denied,
   };

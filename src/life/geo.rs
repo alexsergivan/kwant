@@ -1100,4 +1100,18 @@ mod tests {
         assert_eq!(backoff(1).as_secs(), 600);
         assert_eq!(backoff(7).as_secs(), 3600);
     }
+
+    /// Pins Nominatim's 1 s spacing on the gate itself, not on arrival times at a stub (those jitter, so the live
+    /// test in tests/life_geo_test.rs allows one late arrival). `sleep_until` never wakes early, so three waits take
+    /// at least 2 s on any runner; a 0.8 s gate gives about 1.6 s and fails. Real time: the test takes about 2 s.
+    #[tokio::test]
+    async fn nominatim_gate_spaces_three_sends_over_two_seconds() {
+        let gates = Gates::default();
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            gates.nominatim.wait("nominatim").await.unwrap();
+        }
+        let took = t0.elapsed();
+        assert!(took >= StdDuration::from_secs(2), "3 Nominatim sends need 2 one-second slots, took {took:?}");
+    }
 }

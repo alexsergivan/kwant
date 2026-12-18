@@ -243,6 +243,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug> Io for T {}
 
 async fn tls<S: AsyncRead + AsyncWrite + Unpin>(host: &str, stream: S, accept_invalid: bool) -> Result<tokio_rustls::client::TlsStream<S>, String> {
     use tokio_rustls::rustls;
+    // rustls 0.23.49 deprecates the ring provider (no post-quantum); moving to a post-quantum provider is a separate item.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

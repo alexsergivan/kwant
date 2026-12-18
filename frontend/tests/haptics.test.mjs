@@ -169,7 +169,7 @@ test('wiring: meaningful actions buzz, typing and scrolling do not', () => {
     if (at >= 0) assert.doesNotMatch(app.slice(at, app.indexOf('break;', at)), /messageHaptic/, chunk);
   }
   // History arrives through refreshContext/hydrateFromServer, which never buzz.
-  assert.doesNotMatch(app.slice(app.indexOf('sse.onopen'), app.indexOf('sse.onmessage')), /messageHaptic/);
+  assert.doesNotMatch(app.slice(app.indexOf('const onStreamOpen = () =>'), app.indexOf('const onStreamMessage = (e: MessageEvent) =>')), /messageHaptic/);
   assert.doesNotMatch(app, /onScroll[^\n]*haptic|onChange[^\n]*haptic|onInput[^\n]*haptic/);
 
   const overlay = src('components/BrowserControlOverlay.tsx');

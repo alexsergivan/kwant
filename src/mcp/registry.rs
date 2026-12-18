@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 /// Env variables or headers, by name.
 pub type Values = BTreeMap<String, String>;
@@ -617,7 +618,9 @@ pub fn fill_template(template: &str, value: &str) -> String {
 /// Talks to the registry, with a small per-query cache.
 pub struct McpRegistry {
     base_url: String,
-    client: reqwest::Client,
+    /// Built on first use: a client loads the system TLS roots (~0.6 MB of heap), and a fresh
+    /// server may never call out (heap-growth-find, fresh-machine `idle_anon_mb`).
+    client: OnceLock<reqwest::Client>,
     cache: Mutex<HashMap<String, (Instant, Vec<RegistryEntry>)>>,
 }
 
@@ -625,13 +628,19 @@ impl McpRegistry {
     pub fn new(base_url: &str) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
-            client: reqwest::Client::builder()
+            client: OnceLock::new(),
+            cache: Mutex::default(),
+        }
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            reqwest::Client::builder()
                 .timeout(TIMEOUT)
                 .user_agent(concat!("kwnt/", env!("CARGO_PKG_VERSION")))
                 .build()
-                .unwrap_or_default(),
-            cache: Mutex::default(),
-        }
+                .unwrap_or_default()
+        })
     }
 
     /// [`REGISTRY_URL_ENV`], else the official registry.
@@ -646,7 +655,7 @@ impl McpRegistry {
 
     async fn get(&self, url: reqwest::Url) -> Result<Option<Vec<u8>>, String> {
         let unreachable = |_| "The MCP Registry couldn't be reached; try again later.".to_string();
-        let res = self.client.get(url).send().await.map_err(unreachable)?;
+        let res = self.client().get(url).send().await.map_err(unreachable)?;
         if res.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -753,6 +762,15 @@ impl McpRegistry {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// heap-growth-find: the registry client loads the TLS roots only when Find a tool searches.
+    #[test]
+    fn the_registry_client_is_built_on_the_first_query_only() {
+        let registry = McpRegistry::new("http://127.0.0.1:9");
+        assert!(registry.client.get().is_none());
+        let _ = registry.client();
+        assert!(registry.client.get().is_some());
+    }
 
     fn one(server: Value) -> RegistryEntry {
         parse_one(json!({"server": server, "_meta": {}}).to_string().as_bytes()).unwrap().unwrap()

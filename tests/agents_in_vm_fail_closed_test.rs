@@ -36,6 +36,7 @@ fn turn(folder: Option<&Path>) -> TurnInput {
         kwant: Kwant {
             prompt_mode: Default::default(),
             memory_mode: Default::default(),
+            browser_mode: Default::default(),
             space_id: kwnt::db::spaces::DEFAULT_SPACE_ID.into(),
             id: "fail-closed".into(),
             name: "Ada".into(),
