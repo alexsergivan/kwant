@@ -30,7 +30,8 @@ const m = await loadBundled(`
 `);
 
 const at = (sec) => `2026-12-07T21:40:${String(sec).padStart(2, '0')}Z`;
-const text = (html) => html.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+// time-reads-one-way: the drawn text, without a time's screen-reader twin.
+const text = (html) => html.replace(/<span class=\"sr-only\">[^<]*<\/span>/g, '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const count = (hay, needle) => hay.split(needle).length - 1;
 
 // The case from #1810: a call that failed, then the same tool again, and it worked. Ids as an API driver sends them.

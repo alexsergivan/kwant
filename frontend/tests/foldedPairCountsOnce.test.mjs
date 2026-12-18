@@ -45,7 +45,7 @@ const RIG_RAW = () => [
 test('the 28s reply reads "8 steps · 1 didn’t run · you said no to 1", over 8 rows (fails on 44bd873d)', () => {
   const a = parse(RIG_RAW());
   assert.equal(a.steps.length, 11, 'saved steps are all kept');
-  assert.equal(m.activitySummary(a), 'Worked 26:00 · 8 steps · 1 didn’t run · you said no to 1');
+  assert.equal(m.activitySummary(a), 'Worked 26 m 00 s · 8 steps · 1 didn’t run · you said no to 1');
   const html = m.saved({ activity: a, idBase: 'r1', defaultOpen: true });
   assert.equal(rows(html), 8, 'Details draws 8 rows');
   assert.match(html.replace(/<[^>]+>/g, ''), /8 steps · 1 didn’t run · you said no to 1/);
@@ -54,25 +54,25 @@ test('the 28s reply reads "8 steps · 1 didn’t run · you said no to 1", over 
 test('a run with no approvals counts as before', () => {
   const a = parse([tool('t1', 'ok', 'Read a.ts', 0, undefined, 'Read'), tool('t2', 'failed', 'Running `npm test`', 1), note('n1', 1.5), tool('t3', 'ok', 'Edit a.ts', 2, undefined, 'Edit')]);
   // 36a: the edit after the failed test run shows the bot went on, so it reads "retried".
-  assert.equal(m.activitySummary(a), 'Worked 2:30 · 3 steps · 1 retried', 'the note still doesn’t count');
+  assert.equal(m.activitySummary(a), 'Worked 2 m 30 s · 3 steps · 1 retried', 'the note still doesn’t count');
 });
 
 test('an approval with no matching command still counts once; a command and its unanswered card count once (fails on 5195ef80)', () => {
   // kwnt held the call: nobody answered, nothing ran
   const held = parse([ap('tk1', 'unanswered', 0, 'Bash', LATE)]);
-  assert.equal(m.activitySummary(held), 'Worked 0:12 · 1 step · 1 didn’t run');
+  assert.equal(m.activitySummary(held), 'Worked 12 s · 1 step · 1 didn’t run');
   // a command nobody approved and its card are one row, one step and one "didn't run" (fails on 5195ef80)
   const pair = parse([tool('t1', 'unanswered', 'Running `git push origin main`', 0, LATE), ap('tk1', 'unanswered', 0.01, 'Bash', LATE)]);
-  assert.equal(m.activitySummary(pair), 'Worked 0:30 · 1 step · 1 didn’t run');
+  assert.equal(m.activitySummary(pair), 'Worked 30 s · 1 step · 1 didn’t run');
   assert.equal(rows(m.saved({ activity: pair, idBase: 'r1', defaultOpen: true })), 1);
   // a card for another tool doesn't fold into this command
   const other = parse([ap('tk1', 'ok', 0, 'Write'), tool('t1', 'ok', 'Running `ls`', 0.2)]);
-  assert.equal(m.activitySummary(other), 'Worked 0:42 · 2 steps');
+  assert.equal(m.activitySummary(other), 'Worked 42 s · 2 steps');
 });
 
 test('dropped still adds, on top of the folded count (fails on 44bd873d)', () => {
   const a = parse([ap('tk1', 'ok', 0), tool('t1', 'ok', 'Running `npm run build`', 0.2)], 10);
-  assert.equal(m.activitySummary(a), 'Worked 0:42 · 11 steps');
+  assert.equal(m.activitySummary(a), 'Worked 42 s · 11 steps');
 });
 
 test('"didn’t run" counts the folded pair once; "you said no to" and "failed" are unchanged (fails on 5195ef80)', () => {
@@ -81,7 +81,7 @@ test('"didn’t run" counts the folded pair once; "you said no to" and "failed" 
   assert.match(s, /· 1 didn’t run ·/, 'the card and its command count once');
   assert.match(s, /you said no to 1$/);
   const failedAfterOk = parse([ap('tk1', 'ok', 0), tool('t1', 'failed', 'Running `npm test`', 0.2)]);
-  assert.equal(m.activitySummary(failedAfterOk), 'Worked 0:42 · 1 step · 1 failed');
+  assert.equal(m.activitySummary(failedAfterOk), 'Worked 42 s · 1 step · 1 failed');
 });
 
 test('live "Working · N steps" uses the same count as Details (fails on 44bd873d)', () => {
