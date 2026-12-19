@@ -28,6 +28,7 @@ import './styles/lifeSheet.css';
 import './styles/gettingStarted.css';
 import './styles/dropLayer.css';
 import './styles/statusBar.css';
+import './styles/workPath.css';
 import './styles/messages.css';
 import './styles/plugins.css';
 
