@@ -49,7 +49,8 @@ const teams = [{ id: 't1', name: 'Bakery crew', icon: 'users', lead_kwant_id: 'k
 const channels = [
   { id: 'c1', name: 'general', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
   { id: 'c2', name: 'bake-off', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
-  { id: 'c3', name: 'team-bakery-crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
+  // Team "Bakery crew"'s own chat: the server names it `team-<team name>`.
+  { id: 'c3', name: 'team-Bakery crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' },
 ];
 const pages = m.searchPages({ missionBoard: true, devDesk: true, plugins: true });
 const HIT = { message_id: 'msg1', channel_id: 'c1', channel_name: 'general', kwant_id: null, author: 'Baker', snippet: 'the <mark>board</mark> meeting', created_at: '2026-11-30T08:00:00Z' };
@@ -115,7 +116,7 @@ test('searchPages: sidebar pages only when on, every Settings tab with where it 
 test('matchPlaces: name starts first, then a word, then inside; a team chat is not a channel twice', () => {
   const g = m.matchPlaces('bak', { kwants, teams, channels, pages });
   assert.deepEqual(g.bots.map((r) => r.key), ['team-t1', 'bot-k1'], 'team and bot that start with it, team first');
-  assert.deepEqual(g.channels.map((r) => r.key), ['channel-c2'], 'team-bakery-crew is found as the team');
+  assert.deepEqual(g.channels.map((r) => r.key), ['channel-c2'], 'the team chat team-Bakery crew is found as the team');
   assert.equal(m.matchPlaces('@bak', { kwants, teams }).bots[0].key, 'team-t1', '@ is how the sidebar writes a team');
   assert.equal(m.matchPlaces('backend', { kwants }).bots[0].key, 'bot-k3', 'a role matches too');
   assert.equal(m.matchPlaces('lead', { kwants }).bots[0].key, 'bot-k2');
@@ -128,6 +129,29 @@ test('matchPlaces: name starts first, then a word, then inside; a team chat is n
   assert.equal(m.matchRank('a.b', 'xa.b'), 3, 'the term is text, never a pattern');
   const many = Array.from({ length: 9 }, (_, i) => bot(`b${i}`, `Bot ${i}`));
   assert.equal(m.matchPlaces('bot', { kwants: many }).bots.length, m.PLACE_ROWS);
+});
+
+test('an unowned team- channel is a channel; a team chat is kept out, even in other case (search-unowned-team-channel)', () => {
+  // The server names a team's chat `team-<team name>` (db/mod.rs), so team "Bakery crew" chats in "team-Bakery crew".
+  const crew = [{ id: 't1', name: 'Bakery crew', icon: 'users', lead_kwant_id: 'k1', member_kwants: ['k1'] }];
+  const lunch = { id: 'c4', name: 'team-lunch', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  const chat = { id: 'c5', name: 'team-Bakery crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  const all = [...channels, lunch, chat];
+  // No team is called lunch, so the sidebar lists team-lunch under Channels, and search finds it there.
+  assert.deepEqual(m.matchPlaces('lunch', { kwants, teams: crew, channels: all, pages }).channels.map((r) => r.key), ['channel-c4']);
+  assert.deepEqual(m.matchPlaces('@lunch', { kwants, teams: crew, channels: all }).channels.map((r) => r.key), ['channel-c4'], 'as the sidebar writes it');
+  const g = m.matchPlaces('bakery', { kwants, teams: crew, channels: all, pages });
+  assert.deepEqual(g.bots.map((r) => r.key), ['team-t1'], 'the team chat comes up as the team');
+  assert.ok(!g.channels.some((r) => r.key === 'channel-c5'), 'and not again under Channels');
+  // A team renamed by an older version kept its chat under another case; it is still that team's chat.
+  const renamed = [{ id: 't2', name: 'bakery-crew', icon: 'users', lead_kwant_id: 'k1', member_kwants: ['k1'] }];
+  const old = { id: 'c6', name: 'team-Bakery-Crew', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  assert.deepEqual(m.matchPlaces('bakery', { kwants, teams: renamed, channels: [old] }).channels, [], 'case aside');
+  // A chat carrying its team's id is that team's chat whatever its name.
+  const byId = { id: 't2', name: 'team-ovens', lead_kwant_id: 'k1', member_kwants: ['k1'], routing_mode: 'lead' };
+  assert.deepEqual(m.matchPlaces('ovens', { kwants, teams: renamed, channels: [byId] }).channels, [], 'id match');
+  // With no teams loaded no channel is a team chat, the same as the sidebar.
+  assert.deepEqual(m.matchPlaces('lunch', { kwants, channels: [lunch] }).channels.map((r) => r.key), ['channel-c4'], 'no teams');
 });
 
 test('F2: a whole name typed ranks above a longer name that starts with it, bot or team', () => {

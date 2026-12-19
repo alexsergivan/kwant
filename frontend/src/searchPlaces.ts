@@ -1,6 +1,7 @@
 // search-finds-everything (#1812): Ctrl K also finds bots, teams, channels and pages. Everything here is matched on
 // the client from lists the app already holds; no server call, no new numbers.
 import { channelLabel } from './continuity';
+import { teamOfChannel } from './teamChannel';
 import {
   APP_SETTINGS_PAGES,
   APP_SETTINGS_PAGE_LABELS,
@@ -103,9 +104,6 @@ function ranked<T>(items: T[], rank: (x: T) => number): T[] {
     .map((e) => e.x);
 }
 
-/** A team's own channel is its chat: it is found under Bots & teams, not again under Channels. */
-const isTeamChannel = (c: Channel) => c.name.startsWith('team-');
-
 export function matchPlaces(
   term: string,
   lists: { kwants: Kwant[]; teams?: Team[]; channels?: Channel[]; pages?: SearchPage[] },
@@ -128,7 +126,9 @@ export function matchPlaces(
     row.kind === 'team' ? matchRank(t, row.team.name) : row.kind === 'bot' ? (matchRank(t, row.kwant.name) === -1 ? 4 : matchRank(t, row.kwant.name)) : 9;
   const both = [...teamRows, ...botRows].map((row, i) => ({ row, i, r: byRank(row) })).sort((a, b) => a.r - b.r || a.i - b.i);
   const channels = ranked(
-    (lists.channels ?? []).filter((c) => !isTeamChannel(c)),
+    // A team's own chat is found under Bots & teams, not again under Channels. Which channel is a team's chat is
+    // kwant's own rule (teamOfChannel), so a `team-lunch` no team owns is a channel here, as in the sidebar.
+    (lists.channels ?? []).filter((c) => !teamOfChannel(lists.teams ?? [], c)),
     (c) => matchRank(t, c.name, channelLabel(c.name), c.description),
   );
   const pages = ranked(lists.pages ?? [], (p) => {
