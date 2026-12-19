@@ -8,8 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.25] - 2026-12-19
+
+kwant 0.12.25: smaller changes and fixes.
+
 ### Fixed
-- Asking a team to push or merge everything no longer starts a new piece of work or asks you what to plan; the lead just lands it, or says there's nothing left to push
+- Two check fields with similar names no longer show the same label in a draft goal. (#2389)
+- `ansible-playbook` with flags before the playbook file (`-i prod deploy.yml`) now asks like any other deploy (#2381)
+- Suggest a team tries the space's next account when the first can't run without tools, instead of failing (#2383)
+- Pasting the whole line `kwnt signin-link` prints, not just the link, now works when moving to your own server (#2384)
+- On Windows, closing kwant by force no longer leaves an engine check (such as `claude --version`) running (#2386)
+- A goal's timeline now shows the bot's report under a "the fix didn't work" line (#2390)
 
 ## [Mac 0.12.24] - 2026-12-19
 

@@ -359,11 +359,14 @@ const SHIP_TOOL_VERB_WORDS: &[&str] = &[
 ];
 
 /// Whether a value carries a git signal: a [`GIT_SIGNAL_WORDS`] or [`SHIP_TOOL_WORDS`] word, a
-/// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, `refs/`, or `HEAD`.
+/// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, both `ansible` and `playbook` anywhere
+/// (ansible-flags-still-ship: `ansible-playbook -i prod deploy.yml` puts flags before the file),
+/// `refs/`, or `HEAD`.
 fn git_signal(s: &str) -> bool {
     let w = words(s);
     w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || SHIP_TOOL_WORDS.contains(&w.as_str()))
         || w.windows(2).any(|p| SHIP_TOOL_VERB_WORDS.contains(&p[0].as_str()) && has_push_word(&p[1]))
+        || (w.iter().any(|w| w == "ansible") && w.iter().any(|w| w == "playbook"))
         || s.contains("refs/")
         || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD")
 }
@@ -1799,6 +1802,55 @@ mod tests {
         // The tools alone aren't a push: no push word, nothing to count
         for t in ["pm2 list", "pm2 logs web", "ansible-playbook site.yml --check"] {
             assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), None, "{t}");
+        }
+    }
+
+    /// ansible-flags-still-ship (Juno's n2 impl.md "Seen, not fixed"): `ansible-playbook` with a
+    /// flag between the tool and the playbook file, so `playbook` never sits right before the push word.
+    fn ansible_flag_rows() -> Vec<&'static str> {
+        vec!["ansible-playbook -i prod deploy.yml", "ansible-playbook --limit web deploy.yml", "ANSIBLE-PLAYBOOK -i inventory.ini deploy.yml --limit web"]
+    }
+
+    /// [`push_value_counts`] with [`git_signal`] as ship-tool-words-n2 left it (no ansible + playbook rule).
+    fn push_value_counts_at_n2(s: &str, strict: bool) -> bool {
+        let w = words(s);
+        let signal = w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || SHIP_TOOL_WORDS.contains(&w.as_str()))
+            || w.windows(2).any(|p| SHIP_TOOL_VERB_WORDS.contains(&p[0].as_str()) && has_push_word(&p[1]))
+            || s.contains("refs/")
+            || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD");
+        let toks: Vec<&str> = s.split_whitespace().collect();
+        has_push_word(s) && (strict || toks.len() <= 1 || signal || (toks.len() == 2 && (has_push_word(toks[0]) || toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())))))
+    }
+
+    #[test]
+    fn ansible_playbook_with_flags_needs_the_full_card() {
+        let rows = ansible_flag_rows();
+        assert_eq!(rows.len(), 3);
+        let keys = ["text", "message", "value", "content", "prompt", "body", "note", "title"];
+        for cmd in &rows {
+            // Allow once under every free-text key with the n2 rule
+            assert!(!push_value_counts_at_n2(cmd, false), "at n2: {cmd}");
+            for key in keys {
+                let d = mcp("x", "do_thing", json!({ key: cmd }));
+                assert_eq!(inline_refusal(&d), Some(PUSHES), "island: {key}: {cmd}");
+                // Telegram never read push words in arguments, before or after
+                assert_eq!(ships_or_runs(&d), None, "telegram: {key}: {cmd}");
+            }
+        }
+        // Both whole words, anywhere, in any case; one of them alone is no signal
+        assert!(git_signal("ansible-playbook -i prod") && git_signal("ANSIBLE_PLAYBOOK") && git_signal("playbook for ansible"));
+        assert!(!git_signal("ansible -i prod deploy") && !git_signal("the sales playbook") && !git_signal("ansibles playbooks"));
+        // Still a push word needed: a check run or a plain mention stays Allow once
+        for t in ["ansible-playbook site.yml --check", "ansible-playbook -i prod site.yml", "ansible all -m ping"] {
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"text": t}))), None, "{t}");
+        }
+        // ansible with a push word but no playbook, and playbook with no ansible, stay prose
+        let prose = ["the ansible role docs release on Friday", "Read the sales playbook before the release", "Not in the playbook, but we merge on Fridays"];
+        for key in ["text", "message", "value", "content", "prompt", "title", "subject"] {
+            for t in prose {
+                assert!(!push_value_counts_at_n2(t, false), "at n2: {t}");
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
         }
     }
 

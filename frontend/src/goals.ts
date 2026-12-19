@@ -762,11 +762,11 @@ export function plainQuote(v: string | null): string | null {
   return out.length ? out.join('\n') : null;
 }
 
-/** A bot's report quoted under its timeline line (investigate summary, failure excerpt). Untrusted text: show it as text only. */
+/** A bot's report quoted under its timeline line (investigate summary, fix_failed summary). A replanned line has no quote: its `previous` repeats the fix_failed quote above it. Untrusted text: show it as text only. */
 export function goalEventQuote(e: Pick<GoalEvent, 'kind' | 'detail'>): string | null {
   const d = e.detail ?? {};
   if (e.kind === 'investigated') return lookFailed(e) ? 'It stopped without a report.' : plainQuote(s(d.summary) ?? s(d.report));
-  if (e.kind === 'replanned' || e.kind === 'fix_failed') return plainQuote(s(d.excerpt) ?? s(d.reason));
+  if (e.kind === 'fix_failed') return plainQuote(s(d.summary));
   return null;
 }
 
@@ -1430,11 +1430,18 @@ const SPEC_NAMES: Record<string, string> = {
   timeout_secs: 'Time limit (seconds)',
 };
 
-/** Every field of a check's spec, verbatim, for a draft the person approves: nothing summarised away. */
-export function specLines(spec: Record<string, unknown>): { name: string; value: string }[] {
-  // Own keys only: a bot can store any spec key, and `__proto__` would otherwise name the field with Object.prototype.
-  return Object.entries(spec ?? {}).map(([k, v]) => ({
-    name: Object.prototype.hasOwnProperty.call(SPEC_NAMES, k) ? SPEC_NAMES[k] : humanize(k),
-    value: typeof v === 'string' ? v : JSON.stringify(v),
-  }));
+/** Every field of a check's spec, verbatim, for a draft the person approves: nothing summarised away.
+ *  `key` is the raw spec key (unique within one spec). Every `name` in one spec is distinct: a name that reads
+ *  "Other" or that an earlier field already uses gets its raw key added, e.g. "Value at (json_pointer)". */
+export function specLines(spec: Record<string, unknown>): { key: string; name: string; value: string }[] {
+  const used = new Set<string>();
+  return Object.entries(spec ?? {}).map(([k, v]) => {
+    // Own keys only: a bot can store any spec key, and `__proto__` would otherwise name the field with Object.prototype.
+    const base = (Object.prototype.hasOwnProperty.call(SPEC_NAMES, k) ? SPEC_NAMES[k] : humanize(k)) || 'Other';
+    const raw = k === '' ? 'no name' : k.trim() === '' ? JSON.stringify(k) : k;
+    let name = base === 'Other' || used.has(base) ? `${base} (${raw})` : base;
+    for (let n = 2; used.has(name); n++) name = `${base} (${raw}, ${n})`;
+    used.add(name);
+    return { key: k, name, value: typeof v === 'string' ? v : JSON.stringify(v) };
+  });
 }

@@ -483,16 +483,14 @@ async fn run_in(bin: &str, args: &[&str], claude_home: Option<&std::path::Path>)
         Some(home) => crate::profiles::CliEnv::for_home(crate::profiles::Engine::Claude, home).command(bin),
         None => crate::drivers::cli::cli_command(bin),
     };
-    let out = cmd
-        .args(args)
+    cmd.args(args)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| format!("Couldn't run {bin}: {e}"))?;
+        .kill_on_drop(true);
+    // Held by kwnt's helper job on Windows, so a stuck check ends with a killed kwnt.exe
+    let out = crate::helper_process::output(&mut cmd).await.map_err(|e| format!("Couldn't run {bin}: {e}"))?;
     Ok(CmdOut {
         success: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

@@ -12,7 +12,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::team_templates as tt;
 use crate::drivers::engines::{choose_model, known_models, EngineKind, Tier};
 use crate::drivers::TurnInput;
-use crate::profiles::{FailClass, ProviderFailure};
+use crate::profiles::{no_tools, FailClass, ProviderFailure};
 use crate::server::spaces::Scope;
 use crate::server::{profile_turn, AppState};
 use crate::teams::discover::{Part, Row};
@@ -239,6 +239,12 @@ async fn draft(state: &AppState, words: &str, profiles: &[LlmProfile]) -> Result
                         FailClass::Transient => other = true,
                     }
                     tracing::info!(account = %p.name, class = %f.class.as_str(), "a team draft's account refused; trying the next");
+                    break;
+                }
+                // An account whose engine can't run with no tools refuses every draft the same
+                // way: the next account may draft it. Any other failure still ends the draft.
+                Call::Failed(why) if no_tools::refused(&why) => {
+                    tracing::info!(account = %p.name, reason = %why, "a team draft's account can't run with no tools; trying the next");
                     break;
                 }
                 Call::Failed(why) => {

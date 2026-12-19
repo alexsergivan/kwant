@@ -84,6 +84,8 @@ fn short_id(prefix: &str) -> String {
 
 /// The server's base URL (scheme, host, port) and the one-time code from a pasted sign-in link:
 /// `https://host[:port]/#kwnt_token=kl1.…` (or `http://`), or a bare code with `url` beside it.
+/// The link may come with words around it (the whole line `kwnt signin-link` prints): the first
+/// whitespace-separated http(s):// token is the link.
 pub fn parse_link(link: &str, url: Option<&str>) -> Option<(String, String)> {
     let link = link.trim();
     let good_code = |c: &str| !c.is_empty() && c.len() <= 512 && !c.chars().any(|ch| ch.is_whitespace() || ch.is_control());
@@ -93,6 +95,10 @@ pub fn parse_link(link: &str, url: Option<&str>) -> Option<(String, String)> {
         }
         return Some((base_url(url?.trim())?, link.to_string()));
     }
+    let link = link.split_whitespace().find(|t| {
+        let t = t.to_ascii_lowercase();
+        t.starts_with("http://") || t.starts_with("https://")
+    })?;
     let parsed = url::Url::parse(link).ok()?;
     let code = parsed
         .fragment()
@@ -1488,6 +1494,16 @@ mod tests {
         assert_eq!(parse_link("ftp://box.example/#kwnt_token=kl1.z", None), None);
         assert_eq!(parse_link("hello there", None), None);
         assert_eq!(parse_link("", None), None);
+        // The whole line `kwnt signin-link` prints (auth.rs one_time_notice), pasted as is.
+        assert_eq!(
+            parse_link(
+                "🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): https://home-mini.tail1234.ts.net:8799/#kwnt_token=kl1.abc_DEF-1",
+                None
+            ),
+            Some(("https://home-mini.tail1234.ts.net:8799".into(), "kl1.abc_DEF-1".into()))
+        );
+        assert_eq!(parse_link("link: HTTPS://Box.example:8799/#kwnt_token=kl1.q", None), Some(("https://box.example:8799".into(), "kl1.q".into())));
+        assert_eq!(parse_link("see ftp://x/#kwnt_token=kl1.a", None), None);
     }
 
     #[test]
