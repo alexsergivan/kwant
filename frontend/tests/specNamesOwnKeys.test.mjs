@@ -3,7 +3,8 @@
 // throw React #31, so the person could not open the draft they were asked to approve. Same pattern for the goal
 // card edge (CARD_EDGE) and the list order (sortGoals ORDER), keyed by the server's free-text status.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
+import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
 
 const b = await loadBundled(`
@@ -69,4 +70,74 @@ test('a goal card whose status names a built-in keeps the plain edge', () => {
     assert.match(html, /border-zinc-800/, s);
     assert.doesNotMatch(html, /native code|object Object|function/, s);
   }
+});
+
+// spec-names-unique (Rigel #2375 QA, D1): two fields of one check could show the same name ("Value at" twice for
+// pointer + json_pointer, "Proto" for __proto__ + proto, "Other" for empty/_/__/-/space), so the person approving a
+// draft could not tell them apart, and the rows were keyed by name (React duplicate-key warning).
+const CLASHES = [
+  ['pointer + json_pointer', '{"pointer":"/a","json_pointer":"/b"}', ['Value at', 'Value at (json_pointer)']],
+  ['__proto__ + proto', '{"__proto__":"x","proto":"y"}', ['Proto', 'Proto (proto)']],
+  ['empty, _, __, -, space', '{"":"v0","_":"v1","__":"v2","-":"v3"," ":"v4"}', ['Other (no name)', 'Other (_)', 'Other (__)', 'Other (-)', 'Other (" ")']],
+];
+
+// React logs duplicate keys only in its development build and only when it reconciles (a client render), so this
+// mounts the draft detail with react-dom/client in jsdom and spies on console.error.
+let dev;
+const devRender = async (props) => {
+  if (!dev) {
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+    for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event']) {
+      Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+    }
+    after(() => dom.window.close());
+    dev = await loadBundled(`
+      export { default as React } from 'react';
+      export { createRoot } from 'react-dom/client';
+      export { flushSync } from 'react-dom';
+      export { GoalDetailBody } from './src/components/GoalsStrip';
+    `, { dev: true });
+  }
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = dev.createRoot(host);
+  const errors = [];
+  const orig = console.error;
+  console.error = (...a) => errors.push(a.map(String).join(' '));
+  try {
+    dev.flushSync(() => root.render(dev.React.createElement(dev.GoalDetailBody, { busy: false, error: null, onAction() {}, ...props })));
+  } finally {
+    console.error = orig;
+  }
+  const html = host.innerHTML;
+  dev.flushSync(() => root.unmount());
+  host.remove();
+  return { html, errors };
+};
+
+for (const [label, json, want] of CLASHES) {
+  test(`spec ${label}: every name distinct, raw keys returned, values verbatim`, () => {
+    const spec = JSON.parse(json);
+    const lines = b.specLines(spec);
+    assert.deepEqual(lines.map((l) => l.name), want);
+    assert.equal(new Set(lines.map((l) => l.name)).size, lines.length);
+    assert.deepEqual(lines.map((l) => l.key), Object.keys(spec));
+    assert.deepEqual(lines.map((l) => l.value), Object.values(spec));
+  });
+
+  test(`a draft with spec ${label} renders every field once, without a duplicate-key warning`, async () => {
+    const spec = JSON.parse(json);
+    const g = goal({ status: 'draft', checks: [{ id: 'c1', label: 'Odd names', kind: 'json', spec, required: true, freshness_minutes: null, latest: null }] });
+    const detail = b.parseGoalDetail({ goal: g, checks: g.checks, events: [], fix_tasks: [], missions: [] });
+    const { html, errors } = await devRender({ detail, names, now: NOW });
+    assert.deepEqual(errors.filter((e) => /same key|unique "key"/i.test(e)), []);
+    const dts = [...html.matchAll(/<dt[^>]*>([^<]*)<\/dt>/g)].map((m) => text(m[1]));
+    for (const n of want) assert.equal(dts.filter((d) => d === text(n.replace(/"/g, '&quot;'))).length, 1, n);
+    for (const v of Object.values(spec)) assert.ok(text(html).includes(v), v);
+  });
+}
+
+test('a known name used once stays plain', () => {
+  const lines = b.specLines(JSON.parse('{"url":"https://kwant.si","expect_status":200}'));
+  assert.deepEqual(lines.map((l) => l.name), ['Address', 'Answer code']);
 });

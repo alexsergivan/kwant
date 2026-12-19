@@ -226,7 +226,7 @@ const VerbatimCheck: React.FC<{ check: Pick<GoalCheck, 'id' | 'label' | 'kind' |
         </dd>
       </div>
       {specLines(c.spec).map((l) => (
-        <div key={l.name} className="flex flex-col sm:flex-row sm:gap-2 text-meta">
+        <div key={l.key} className="flex flex-col sm:flex-row sm:gap-2 text-meta">
           <dt className="shrink-0 text-zinc-500 sm:w-24">{l.name}</dt>
           <dd className={`min-w-0 font-mono text-zinc-100 whitespace-pre-wrap ${wrap}`}>{l.value}</dd>
         </div>
