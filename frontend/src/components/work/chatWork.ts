@@ -8,6 +8,8 @@ import { type WorkInput, parsePlan, plainLine } from './workModel';
 export interface WorkMessage {
   id: string;
   sender_role: 'user' | 'kwant' | 'system';
+  /** For a bot reply: the bot that wrote it (the plan's owner). */
+  sender_id?: string;
   text: string;
   meta?: string | null;
   created_at?: string | null;
@@ -17,6 +19,8 @@ export interface ChatWorkArgs {
   messages: readonly WorkMessage[];
   live?: LiveActivity | null;
   streaming: boolean;
+  /** The bot whose turn is running, when known (a 1:1 chat's bot). Its earlier plan carries over to this turn. */
+  liveBotId?: string;
 }
 
 /** The job's title is the person's ask that started it, one plain line (never markdown, never a link). */
@@ -27,18 +31,48 @@ function jobOf(ask: WorkMessage | undefined, end?: WorkMessage) {
   return { title, startedAt: ask.created_at ?? undefined, endedAt: end?.created_at ?? undefined };
 }
 
-export function chatWorkInput({ messages, live, streaming }: ChatWorkArgs): WorkInput {
+function askBefore(messages: readonly WorkMessage[], i: number): WorkMessage | undefined {
+  for (let j = i - 1; j >= 0; j--) if (messages[j].sender_role === 'user') return messages[j];
+  return undefined;
+}
+
+function savedPlan(m: WorkMessage) {
+  if (m.sender_role !== 'kwant' || !m.meta) return null;
+  const a = parseMetaObject(m.meta)?.activity as { plan?: unknown } | undefined;
+  return parsePlan(a?.plan);
+}
+
+/**
+ * The plan carries over (s1-contract.md §1, §4): the server sends it only on turns that change it, and it stays the
+ * bot's plan for this chat or thread until a newer one arrives. So a turn without a plan shows the same bot's newest
+ * earlier plan, under the ask that started that plan. One ChatView is one scope; the bot is the reply's sender.
+ */
+function carriedPlan(messages: readonly WorkMessage[], before: number, botId: string | undefined) {
+  if (!botId) return null;
+  for (let i = before - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.sender_role !== 'kwant' || m.sender_id !== botId) continue;
+    const plan = savedPlan(m);
+    if (plan) return { plan, ask: askBefore(messages, i), messageId: m.id };
+  }
+  return null;
+}
+
+export function chatWorkInput({ messages, live, streaming, liveBotId }: ChatWorkArgs): WorkInput {
   let lastAsk = -1;
   for (let i = messages.length - 1; i >= 0; i--)
     if (messages[i].sender_role === 'user') {
       lastAsk = i;
       break;
     }
-  if (streaming && live) {
+  if (streaming) {
+    // A running turn, also before its first event: never the previous job's "Working" under the old ask.
+    const own = parsePlan(live?.plan);
+    const carried = own ? null : carriedPlan(messages, messages.length, liveBotId);
     return {
-      job: jobOf(messages[lastAsk]),
-      plan: parsePlan(live.plan),
-      activity: live.steps,
+      job: jobOf(carried?.ask ?? messages[lastAsk]),
+      plan: own ?? carried?.plan ?? null,
+      activity: live?.steps ?? [],
       running: true,
     };
   }
@@ -47,18 +81,13 @@ export function chatWorkInput({ messages, live, streaming }: ChatWorkArgs): Work
     const m = messages[i];
     if (m.sender_role !== 'kwant' || !m.meta) continue;
     const saved = parseActivityMeta(m.meta);
-    const a = parseMetaObject(m.meta)?.activity as { plan?: unknown } | undefined;
-    const plan = parsePlan(a?.plan);
-    if (!saved && !plan) continue;
-    let ask: WorkMessage | undefined;
-    for (let j = i - 1; j >= 0; j--)
-      if (messages[j].sender_role === 'user') {
-        ask = messages[j];
-        break;
-      }
+    const own = savedPlan(m);
+    if (!saved && !own) continue;
+    const carried = own ? null : carriedPlan(messages, i, m.sender_id);
+    const ask = carried?.ask ?? askBefore(messages, i);
     return {
       job: jobOf(ask, m),
-      plan,
+      plan: own ?? carried?.plan ?? null,
       activity: saved?.steps ?? [],
       running: false,
       stopped: !!saved?.steps.some((s) => s.status === 'stopped'),

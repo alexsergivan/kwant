@@ -985,11 +985,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (!paneNarrow) setWorkSheetOpen(false);
   }, [paneNarrow]);
+  // The bot of a 1:1 chat: its earlier plan carries over to a turn that doesn't change it (s1-contract.md §4).
+  const workBotId = home?.kind === 'bot' ? home.bot?.id : undefined;
   const work = useMemo(
-    () => workView(chatWorkInput({ messages, live: liveActivity, streaming: isStreaming })),
+    () => workView(chatWorkInput({ messages, live: liveActivity, streaming: isStreaming, liveBotId: workBotId })),
     // Only while it is on screen: a hidden tab costs nothing per streamed event.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [workShown || workSheetOpen ? messages : null, workShown || workSheetOpen ? liveActivity : null, isStreaming, workShown, workSheetOpen],
+    [workShown || workSheetOpen ? messages : null, workShown || workSheetOpen ? liveActivity : null, isStreaming, workShown, workSheetOpen, workBotId],
   );
   const openWorkHere = useCallback(() => {
     if (paneNarrow) {

@@ -285,3 +285,89 @@ test('Work is the Panel’s first tab; openWork reaches a listener', () => {
   m.openWork();
   assert.equal(hits, 1);
 });
+
+// QA #2411 (Rigel, qa-pixel-s1.md) F1-F5 and Mira's must-fixes 1-4 (design-check-pixel-s1.md).
+test('F1: a turn that ended with the plan open is Paused, no Now row, the clock stops at the reply', () => {
+  const plan = M.parsePlan(midPlan);
+  const ended = { title: 'Fix the checkout total', startedAt: '2026-12-19T13:17:00.000Z', endedAt: '2026-12-19T13:32:00.000Z' };
+  const view = M.workView({ plan, job: ended, running: false });
+  assert.equal(view.state, 'paused');
+  assert.equal(view.steps.some((s) => s.status === 'now'), false, 'nothing is drawn as worked on');
+  assert.equal(M.stepLine(view), 'Paused at step 4 of 7');
+  const html = render(view);
+  assert.match(html, /data-work-chip="paused"/);
+  assert.doesNotMatch(html, /Working/);
+  assert.match(html, /Paused at step 4 of 7, \d\d:\d\d/);
+  const sub = (x) => /data-work-sub="">(.*?)<\/p>/.exec(x)[1];
+  assert.doesNotMatch(sub(html), /\d+ (h|min)\b/, 'no duration that keeps counting');
+  assert.match(html, /carry on/);
+  // Running again: Working, Now on p4.
+  assert.equal(M.workView({ plan, job: ended, running: true }).state, 'working');
+});
+
+test('F2: the plan carries over to the same bot’s next turn, saved and live; another bot’s reply does not take it', () => {
+  const planMeta = JSON.stringify({ activity: { ...fx.mid_plan.saved_reply_meta.activity, plan: midPlan } });
+  const plainMeta = JSON.stringify({ activity: { steps: [{ id: 'x1', kind: 'tool', status: 'ok', title: 'Reading README.md' }] } });
+  const base = [
+    { id: 'u1', sender_role: 'user', text: 'Fix the checkout total', created_at: '2026-12-19T13:17:00.000Z' },
+    { id: 'r1', sender_role: 'kwant', sender_id: 'b1', text: 'On it', meta: planMeta, created_at: '2026-12-19T13:32:00.000Z' },
+    { id: 'u2', sender_role: 'user', text: 'What does README say?', created_at: '2026-12-19T13:40:00.000Z' },
+  ];
+  const follow = [...base, { id: 'r2', sender_role: 'kwant', sender_id: 'b1', text: 'It says…', meta: plainMeta, created_at: '2026-12-19T13:41:00.000Z' }];
+  const saved = m.chatWorkInput({ messages: follow, streaming: false });
+  assert.equal(saved.plan?.total, 7, 'saved follow-up keeps the plan');
+  assert.equal(saved.job.title, 'Fix the checkout total', 'under the ask that started the plan');
+  const v = M.workView(saved);
+  assert.notEqual(v.state, 'no_plan');
+  assert.doesNotMatch(render(v), /didn’t write a plan/);
+  // Live follow-up, also before its first event and with thinking only.
+  for (const live of [null, { turnId: 't2', steps: [{ id: 'k', kind: 'thinking', status: 'running', title: 'Thinking' }], thinking: {} }]) {
+    const run = m.chatWorkInput({ messages: base, live, streaming: true, liveBotId: 'b1' });
+    assert.equal(run.plan?.total, 7);
+    assert.equal(M.workView(run).state, 'working');
+  }
+  // Another bot's reply after it: its own job, no borrowed plan.
+  const other = [...base, { id: 'r3', sender_role: 'kwant', sender_id: 'b2', text: 'Hi', meta: plainMeta }];
+  assert.equal(m.chatWorkInput({ messages: other, streaming: false }).plan, null);
+  // A newer plan wins over the carried one.
+  assert.equal(m.chatWorkInput({ messages: base, live: { turnId: 't', steps: [], thinking: {}, plan: fx.codex_mid_plan.plan }, streaming: true, liveBotId: 'b1' }).plan.total, M.parsePlan(fx.codex_mid_plan.plan).total);
+});
+
+test('F4: Space on a step acts like Enter', () => {
+  const shown = [];
+  const view = M.workView({ plan: M.parsePlan(midPlan), job, running: false, messageId: 'r9' });
+  const { host, done } = mount(h(m.WorkTab, { view, botName: 'Quant', botId: 'b1', onShowMessage: (id) => shown.push(id) }));
+  const row = host.querySelector('[data-work-step]');
+  row.focus();
+  const ev = new window.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+  row.dispatchEvent(ev);
+  assert.deepEqual(shown, ['r9']);
+  assert.equal(ev.defaultPrevented, true, 'the list does not scroll');
+  done();
+});
+
+test('F3: Tab and Shift+Tab stay inside the phone sheet', () => {
+  const ui = () => h('div', null, h('button', { id: 'behind' }, 'behind'), h(m.WorkSheet, { open: true, onClose() {} }, h('p', null, 'body')));
+  const { host, done } = mount(ui());
+  const close = host.querySelector('[data-work-sheet-close]');
+  assert.equal(document.activeElement, close);
+  for (const shiftKey of [false, true]) {
+    const ev = new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+    close.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, true, 'the browser never moves focus out');
+    assert.ok(host.querySelector('[data-work-sheet]').contains(document.activeElement));
+  }
+  done();
+});
+
+test('F5 and Mira 1-2: last step in progress reads Step 7 of 7; no plan has no live lines; stopped shows its time', () => {
+  const items = M.parsePlan(midPlan).items.filter((p) => p.status !== 'dropped').map((p, i, a) => ({ ...p, status: i === a.length - 1 ? 'in_progress' : 'completed' }));
+  const last = M.parsePlan({ ...midPlan, items, current: items[items.length - 1].id });
+  assert.equal(M.stepLine(M.workView({ plan: last, running: true })), `Step ${last.total} of ${last.total}`);
+  const np = M.workView({ activity: [{ id: 'a', kind: 'tool', status: 'running', title: 'Reading x' }], running: true });
+  assert.equal(np.live, undefined);
+  const stopped = M.workView({ plan: M.parsePlan(midPlan), stopped: true, job: { title: 'T', startedAt: '2026-12-19T13:17:00.000Z', endedAt: '2026-12-19T13:32:00.000Z' } });
+  const html = render(stopped);
+  assert.match(html, /You stopped it at step 4 of 7, \d\d:\d\d/);
+  assert.doesNotMatch(/data-work-sub="">(.*?)<\/p>/.exec(html)[1], /\d+ min/);
+});

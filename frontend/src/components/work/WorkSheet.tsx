@@ -3,6 +3,8 @@
 // the header button.
 import React, { useEffect, useId, useRef } from 'react';
 import { Route, X } from 'lucide-react';
+import { focusTargets } from '../../escape';
+import { trapFocusTarget } from '../../imports';
 
 export interface WorkButtonProps {
   open: boolean;
@@ -39,6 +41,7 @@ export interface WorkSheetProps {
 
 export const WorkSheet: React.FC<WorkSheetProps> = ({ open, onClose, returnFocus, children }) => {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const sheetRef = useRef<HTMLElement>(null);
   const titleId = useId();
 
   useEffect(() => {
@@ -54,21 +57,32 @@ export const WorkSheet: React.FC<WorkSheetProps> = ({ open, onClose, returnFocus
     <>
       <div aria-hidden="true" className="fixed inset-0 z-[60] bg-scrim" onClick={close} data-work-scrim="" />
       <section
+        ref={sheetRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         data-work-sheet=""
         onKeyDown={(e) => {
+          // aria-modal: Tab and Shift+Tab cycle inside the sheet, never into the chat behind the scrim.
+          if (e.key === 'Tab' && sheetRef.current) {
+            const all = focusTargets(sheetRef.current, document.activeElement);
+            const to = trapFocusTarget(all.length, all.indexOf(document.activeElement as HTMLElement), e.shiftKey);
+            if (to !== null) {
+              e.preventDefault();
+              all[to].focus();
+            }
+            return;
+          }
           // Esc inside the tab already went back to the chat (WorkTab prevents default); anywhere else it closes.
           if (e.key === 'Escape' && !e.defaultPrevented) {
             e.preventDefault();
             close();
           }
         }}
-        className="fixed inset-x-0 bottom-0 top-16 z-[61] flex flex-col bg-panel rounded-t-[var(--kw-r-lg)] shadow-panel border-t border-hairline animate-in slide-in-from-bottom-2 fade-in duration-150 motion-reduce:animate-none"
+        className="fixed inset-x-0 bottom-0 top-16 z-[61] flex flex-col bg-panel rounded-t-[var(--kw-r-lg)] shadow-panel border-t border-hairline"
       >
         <div className="pt-2 flex justify-center" aria-hidden="true">
-          <span className="h-1 w-9 rounded-full bg-hairline-strong" />
+          <span className="h-1 w-9 rounded-full bg-[var(--kw-hairline-strong)]" />
         </div>
         <div className="flex items-center justify-between pl-4 pr-1 h-14 shrink-0">
           <h2 id={titleId} className="text-body font-semibold text-ink">

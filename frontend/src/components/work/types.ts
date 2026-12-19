@@ -62,8 +62,12 @@ export interface WorkStep {
   messageId?: string;
 }
 
-/** The whole tab's state (04-states). `working` is a job with a plan; `no_plan` is one whose engine shared none. */
-export type WorkState = 'empty' | 'loading' | 'error' | 'working' | 'no_plan' | 'stopped' | 'failed' | 'finished';
+/**
+ * The whole tab's state (04-states). `working` is a job with a plan and a turn running now; `paused` is one whose
+ * turn ended with plan items left (a question, a limit, or it just stopped there); `no_plan` is one whose engine
+ * shared none.
+ */
+export type WorkState = 'empty' | 'loading' | 'error' | 'working' | 'paused' | 'no_plan' | 'stopped' | 'failed' | 'finished';
 
 export interface WorkJob {
   title: string;

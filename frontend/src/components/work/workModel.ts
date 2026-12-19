@@ -126,7 +126,8 @@ export function workView(input: WorkInput): WorkView {
       startedAt: s.started_at,
       messageId: input.messageId,
     }));
-    return { state: input.stopped ? 'stopped' : 'no_plan', job, steps, running: !!input.running, live: input.running ? liveLines(activity) : undefined };
+    // No live lines here: without a plan the path rows already are the activity steps (Mira, B4: say it once).
+    return { state: input.stopped ? 'stopped' : 'no_plan', job, steps, running: !!input.running };
   }
 
   // Given order, dropped items hidden (they are not counted either).
@@ -135,7 +136,8 @@ export function workView(input: WorkInput): WorkView {
     const base = { id: p.id, text: p.text, messageId: p.message_id ?? input.messageId };
     if (p.status === 'completed') return { ...base, status: 'done' as const };
     if (input.stopped) return { ...base, status: 'next' as const };
-    if (p.id === plan.current) return { ...base, text: input.running && p.active_text ? p.active_text : p.text, status: 'now' as const, startedAt: p.updated_at };
+    // A turn that ended with the plan open: nothing is being worked on, so no step is drawn as Now (paused).
+    if (p.id === plan.current && input.running) return { ...base, text: input.running && p.active_text ? p.active_text : p.text, status: 'now' as const, startedAt: p.updated_at };
     return { ...base, status: 'next' as const };
   });
   // No current item while a turn runs (Codex todo_list): Now comes from the live steps, never from a guessed item.
@@ -159,7 +161,9 @@ export function workView(input: WorkInput): WorkView {
       ? 'failed'
       : allDone && !input.running
         ? 'finished'
-        : 'working';
+        : input.running
+          ? 'working'
+          : 'paused';
   return {
     state,
     // Slice 1 never receives a kwant check, so holo can only show on a finished job a later slice marks checked.
@@ -177,7 +181,10 @@ export function stepCounts(view: WorkView): WorkCounts | null {
   return view.counts ?? null;
 }
 
-/** "Step 4 of 7", "7 of 7 steps", "7 steps planned", "3 steps so far", "You stopped it at step 3 of 5". */
+/**
+ * "Step 4 of 7", "7 of 7 steps", "7 steps planned", "3 steps so far", "You stopped it at step 3 of 5",
+ * "Paused at step 4 of 7". The header adds the clock for stopped and paused (WorkTab).
+ */
 export function stepLine(view: WorkView): string {
   if (view.state === 'no_plan' || (view.state === 'stopped' && !view.counts)) {
     const k = view.steps.length;
@@ -185,8 +192,10 @@ export function stepLine(view: WorkView): string {
   }
   const c = view.counts;
   if (!c) return '';
-  if (view.state === 'finished' || c.n >= c.m) return `${c.m} of ${c.m} steps`;
+  if (view.state === 'finished') return `${c.m} of ${c.m} steps`;
   if (view.state === 'stopped') return `You stopped it at step ${Math.max(c.n, 1)} of ${c.m}`;
+  if (view.state === 'paused' && c.n > 0) return `Paused at step ${Math.min(c.n, c.m)} of ${c.m}`;
+  if (c.n >= c.m) return `Step ${c.m} of ${c.m}`;
   if (c.n === 0) return `${c.m} ${c.m === 1 ? 'step' : 'steps'} planned`;
   return `Step ${c.n} of ${c.m}`;
 }

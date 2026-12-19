@@ -43,11 +43,13 @@ const minutes = (from?: string, to?: string) => {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
 
-const Sep = () => <span aria-hidden="true" className="mx-1.5 inline-block h-3 w-px bg-hairline-strong align-[-1px]" />;
+const Sep = () => <span aria-hidden="true" className="mx-1.5 inline-block h-3 w-px bg-[var(--kw-hairline-strong)] align-[-1px]" />;
 
 const StatusChip: React.FC<{ view: WorkView }> = ({ view }) => {
   const { state, job } = view;
   if (state === 'stopped') return <span className="kw-chip" data-work-chip="stopped">Stopped</span>;
+  // The turn is over but the plan isn't: say so plainly, never "Working" with a clock that keeps counting.
+  if ((state === 'paused' || state === 'failed') && !view.running) return <span className="kw-chip" data-work-chip="paused">Paused</span>;
   if (state === 'finished' || ((state === 'no_plan') && !view.running))
     return (
       <span className="kw-chip kw-chip-ok" data-work-chip="finished">
@@ -121,7 +123,8 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
       all[to].focus();
       return;
     }
-    if (e.key === 'Enter' && at) {
+    // Rows are role="button": Space acts like Enter (and doesn't scroll the list).
+    if ((e.key === 'Enter' || e.key === ' ') && at) {
       e.preventDefault();
       at.click();
       return;
@@ -150,8 +153,8 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
               <p className="kw-msg-why">kwant hit an error. The bot keeps working.</p>
               {view.error && (
                 <details className="kw-msg-more">
-                  <summary>Show details</summary>
-                  <p className="font-mono break-all">{view.error.request}</p>
+                  <summary className="py-[14px] sm:py-0">Show details</summary>
+                  <p className="font-mono [overflow-wrap:anywhere]">{view.error.request}</p>
                   <p>{view.error.status}</p>
                 </details>
               )}
@@ -176,8 +179,11 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
       );
 
     const job = view.job;
-    const started = clock(job?.startedAt);
-    const took = minutes(job?.startedAt, view.state === 'finished' || view.state === 'stopped' ? job?.endedAt : undefined);
+    // Stopped and paused say when it ended ("You stopped it at step 4 of 7, 13:32"), with no running duration.
+    const ended = view.state === 'stopped' || (view.state === 'paused' && !view.running) || (view.state === 'failed' && !view.running);
+    const started = ended ? '' : clock(job?.startedAt);
+    const took = ended ? '' : minutes(job?.startedAt, view.running ? undefined : job?.endedAt);
+    const endedAt = ended ? clock(job?.endedAt) : '';
     const line = stepLine(view);
     const hasPlan = !!view.counts;
     return (
@@ -197,10 +203,15 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
               </Sticker>
             )}
           </div>
-          {job?.title && <h2 className="text-body font-semibold text-ink">{job.title}</h2>}
-          <p className="mt-1 text-meta text-muted tabular-nums">
+          {job?.title && (
+            <h2 className="text-body font-semibold text-ink line-clamp-2 [overflow-wrap:anywhere]" title={job.title}>
+              {job.title}
+            </h2>
+          )}
+          <p className="mt-1 text-meta text-muted tabular-nums" data-work-sub="">
             {line}
-            {started && view.state !== 'stopped' && (
+            {endedAt && `, ${endedAt}`}
+            {started && (
               <>
                 <Sep />
                 started {started}
@@ -234,7 +245,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
   })();
 
   const footer =
-    view.state === 'stopped' ? (
+    view.state === 'stopped' || view.state === 'paused' ? (
       <p className="px-4 py-3 border-t border-hairline text-meta text-ink2" data-work-carry-on="">
         Say “carry on” in the chat to pick it up.
       </p>
@@ -242,8 +253,12 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
       <p className="px-4 py-2 border-t border-hairline text-meta text-muted" data-work-keys="">
         <kbd className="font-sans">↑</kbd> <kbd className="font-sans">↓</kbd> steps
         <Sep />
-        <kbd className="font-sans">Enter</kbd> show in chat
-        <Sep />
+        {view.steps.some((s) => s.messageId) && (
+          <>
+            <kbd className="font-sans">Enter</kbd> show in chat
+            <Sep />
+          </>
+        )}
         <kbd className="font-sans">Esc</kbd> back to chat
       </p>
     ) : null;
