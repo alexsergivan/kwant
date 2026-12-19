@@ -1,0 +1,287 @@
+// work-transparency slice 1 (work-transparency/design.md, s1-contract.md): the Panel's Work tab and the phone's Work
+// sheet. The model reads Lin's plan object exactly (order as given, dropped hidden, Step N of M from the plan's own
+// numbers, Codex with no current item shows Now from the live steps); every state renders (empty, loading, error,
+// no plan, stopped, a check failed, finished); holo only on a finished job kwant checked; keys Up/Down/Enter/Esc;
+// 44 px phone targets; Work is the Panel's first tab.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import axe from 'axe-core';
+import { loadBundled } from './bundle.mjs';
+
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
+const g = globalThis;
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'CustomEvent', 'KeyboardEvent', 'MouseEvent', 'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'localStorage']) {
+  if (!(k in dom.window)) continue;
+  Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
+}
+g.window.matchMedia = (q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+g.IS_REACT_ACT_ENVIRONMENT = false;
+
+const m = await loadBundled(`
+  export * as model from './src/components/work/workModel';
+  export { chatWorkInput } from './src/components/work/chatWork';
+  export { WorkTab } from './src/components/work/WorkTab';
+  export { WorkSheet, WorkButton } from './src/components/work/WorkSheet';
+  export { openWork, onOpenWork } from './src/components/work/openWork';
+  export { PANEL_TABS } from './src/components/Panel';
+  export { renderToStaticMarkup } from 'react-dom/server.browser';
+  export { createRoot } from 'react-dom/client';
+  export { flushSync } from 'react-dom';
+  export { createElement } from 'react';
+`);
+const h = m.createElement;
+const M = m.model;
+const fx = JSON.parse(readFileSync(new URL('./fixtures/workPlan.json', import.meta.url), 'utf8'));
+const midPlan = fx.mid_plan.sse_activity_event.data.plan;
+const midSteps = fx.mid_plan.sse_activity_event.data.steps ?? [];
+
+const derivedLine = (view) => {
+  const c = M.stepCounts(view);
+  return `${M.stepLine(view)}${c?.next ? ` | Next: ${c.next}` : ''}`;
+};
+
+test('mid plan: order as given, dropped hidden, Step 4 of 7 and the next pending after current', () => {
+  const plan = M.parsePlan(midPlan);
+  assert.ok(plan);
+  assert.equal(plan.total, 7);
+  assert.equal(plan.done, 3);
+  const view = M.workView({ plan, activity: midSteps, running: true });
+  assert.deepEqual(
+    view.steps.map((s) => s.id),
+    ['p1', 'p2', 'p3', 'p4', 'p5', 'p7', 'p6'],
+    'p7 stays before p6 (the bot moved it), p8 dropped is not shown',
+  );
+  assert.equal(view.steps.find((s) => s.status === 'now')?.id, 'p4');
+  assert.equal(derivedLine(view), fx.mid_plan._derived.step_line);
+  assert.equal(view.state, 'working');
+});
+
+test('a finished reply’s saved meta.activity.plan feeds the tab (the fixture marks it as the same plan object)', () => {
+  const meta = { activity: { ...fx.mid_plan.saved_reply_meta.activity, plan: midPlan } };
+  const input = m.chatWorkInput({
+    messages: [
+      { id: 'u1', sender_role: 'user', text: 'Fix the checkout total\n(SHOP-212)', created_at: '2026-12-19T13:40:00.000Z' },
+      { id: 'r1', sender_role: 'kwant', text: 'Working on it', meta: JSON.stringify(meta), created_at: '2026-12-19T14:10:00.000Z' },
+    ],
+    streaming: false,
+  });
+  assert.equal(input.plan.total, 7);
+  assert.equal(input.messageId, 'r1');
+  assert.equal(input.job.title, 'Fix the checkout total (SHOP-212)', 'one plain line');
+  const live = m.chatWorkInput({ messages: [{ id: 'u1', sender_role: 'user', text: 'Go' }], live: { turnId: 't', steps: [], thinking: {}, plan: midPlan }, streaming: true });
+  assert.equal(live.running, true);
+  assert.equal(live.plan.current, 'p4');
+});
+
+test('Codex: current is null, so Now comes from the live steps and the plan items stay as they are', () => {
+  const plan = M.parsePlan(fx.codex_mid_plan.plan);
+  const activity = [{ id: 's9', kind: 'tool', status: 'running', title: 'Editing parser.rs', started_at: '2026-12-19T14:20:01.000Z' }];
+  const view = M.workView({ plan, activity, running: true });
+  assert.equal(derivedLine(view), fx.codex_mid_plan._derived.step_line);
+  const now = view.steps.filter((s) => s.status === 'now');
+  assert.equal(now.length, 1);
+  assert.equal(now[0].id, 'live');
+  assert.equal(now[0].title, 'Editing parser.rs');
+  assert.deepEqual(
+    view.steps.filter((s) => s.id !== 'live').map((s) => s.status),
+    ['done', 'next', 'next'],
+    'no plan item is guessed as in progress',
+  );
+});
+
+test('no plan key, an unknown version or junk all read as no plan: never invented steps', () => {
+  assert.equal(M.parsePlan(undefined), null);
+  assert.equal(M.parsePlan({ ...midPlan, v: 2 }), null);
+  assert.equal(M.parsePlan({ v: 1, items: [{ id: 'x', text: '', status: 'pending' }] }), null);
+  const np = fx.no_plan.saved_reply_meta;
+  const input = m.chatWorkInput({ messages: [{ id: 'u1', sender_role: 'user', text: 'Find hotels' }, { id: 'r1', sender_role: 'kwant', text: 'ok', meta: JSON.stringify(np) }], streaming: false });
+  assert.equal(input.plan, null);
+  const view = M.workView(input);
+  assert.equal(view.state, 'no_plan');
+  assert.equal(M.stepLine(view), `${view.steps.length} steps so far`);
+  assert.equal(M.stepCounts(view), null);
+});
+
+test('masked plan text arrives masked and stays plain; the Now row reads active_text while running', () => {
+  const plan = M.parsePlan(fx.masked.plan);
+  const view = M.workView({ plan, activity: [], running: true });
+  const all = view.steps.map((s) => s.title).join(' ');
+  assert.doesNotMatch(all, /ghp_|hunter2|\/home\/oleks/);
+  assert.equal(view.steps[0].title, 'Pushing to origin');
+});
+
+test('counts: nothing started reads "M steps planned", all done reads "M of M steps"', () => {
+  const pending = { ...midPlan, current: null, items: midPlan.items.map((i) => ({ ...i, status: i.status === 'dropped' ? 'dropped' : 'pending' })) };
+  const v0 = M.workView({ plan: M.parsePlan(pending), running: false });
+  assert.equal(M.stepLine(v0), '7 steps planned');
+  const done = { ...midPlan, current: null, items: midPlan.items.map((i) => ({ ...i, status: i.status === 'dropped' ? 'dropped' : 'completed' })) };
+  const v1 = M.workView({ plan: M.parsePlan(done), running: false, job: { title: 'Ship it', checked: true } });
+  assert.equal(v1.state, 'finished');
+  assert.equal(M.stepLine(v1), '7 of 7 steps');
+});
+
+test('plan text is one plain line, capped, with no markup or links rendered', () => {
+  const plan = M.parsePlan({ v: 1, items: [{ id: 'p1', n: 1, text: '<b>Open</b>\n https://evil.example  [x](y)'.padEnd(400, 'z'), status: 'in_progress' }] });
+  assert.ok(plan.items[0].text.length <= M.TEXT_CAP);
+  const html = m.renderToStaticMarkup(h(m.WorkTab, { view: M.workView({ plan, running: true }), botName: 'Quant' }));
+  assert.doesNotMatch(html, /<a\s|<b>/);
+});
+
+// ----- rendering -----
+
+const render = (view, extra = {}) => m.renderToStaticMarkup(h(m.WorkTab, { view, botName: 'Quant', botId: 'b1', ...extra }));
+const job = { title: 'Fix the checkout total', key: 'SHOP-212', startedAt: '2026-12-19T13:40:00.000Z' };
+
+test('states: empty, loading, error, no plan, stopped, failed, finished', () => {
+  const empty = render(M.workView({}));
+  assert.match(empty, /data-work-state="empty"/);
+  assert.match(empty, /No work yet/);
+
+  const loading = render(M.workView({ loading: true }));
+  assert.match(loading, /role="status"[^>]*>Loading the work/);
+
+  const error = render(M.workView({ error: { request: 'GET /api/turns', status: '502' } }), { onRetry() {} });
+  assert.match(error, /role="alert"/);
+  assert.match(error, /Couldn’t load the work\./);
+  assert.match(error, /Try again/);
+
+  const noPlan = render(M.workView({ activity: [{ id: 's1', kind: 'tool', status: 'ok', title: 'Searching the web' }], job }));
+  assert.match(noPlan, /what comes next isn’t known/);
+  assert.doesNotMatch(noPlan, /data-work-status="next"/, 'no Next without a plan');
+
+  const plan = M.parsePlan(midPlan);
+  const stopped = render(M.workView({ plan, job, stopped: true }));
+  assert.match(stopped, /data-work-state="stopped"/);
+  assert.match(stopped, /You stopped it at step 4 of 7/);
+  assert.match(stopped, /Say “carry on” in the chat to pick it up\./);
+  assert.match(stopped, /Not started/);
+
+  const failed = render(M.workView({ plan, job, running: true, checkFailed: { stepId: 'p4', note: 'kwant ran them: 2 of 14 failed' } }));
+  assert.match(failed, /data-work-state="failed"/);
+  assert.match(failed, /2 of 14 failed/);
+
+  const working = render(M.workView({ plan, job, running: true }));
+  assert.match(working, /Step 4 of 7/);
+  assert.match(working, /It can change as the work goes\./);
+});
+
+test('holo shows only on a finished job kwant checked, never on any other state', () => {
+  const plan = M.parsePlan(midPlan);
+  const done = M.parsePlan({ ...midPlan, current: null, items: midPlan.items.map((i) => ({ ...i, status: i.status === 'dropped' ? 'dropped' : 'completed' })) });
+  const holo = /holo/;
+  assert.match(render(M.workView({ plan: done, job: { ...job, checked: true } })), holo);
+  assert.doesNotMatch(render(M.workView({ plan: done, job: { ...job, checked: false } })), holo, 'finished but not checked');
+  assert.doesNotMatch(render(M.workView({ plan, job: { ...job, checked: true }, running: true })), holo, 'working, even if marked');
+  assert.doesNotMatch(render(M.workView({ plan, job: { ...job, checked: true }, stopped: true })), holo, 'stopped');
+  assert.doesNotMatch(render(M.workView({ plan, job: { ...job, checked: true }, checkFailed: { stepId: 'p4', note: 'x' } })), holo, 'failed');
+});
+
+test('the Now row carries the bot creature; motion only behind motion-safe', () => {
+  const html = render(M.workView({ plan: M.parsePlan(midPlan), job, running: true }));
+  const now = html.slice(html.indexOf('data-work-status="now"'));
+  assert.match(now.slice(0, 1500), /<svg|<img|avatar/i);
+  for (const cls of html.match(/animate-[a-z-]+/g) ?? []) assert.ok(/motion-safe:animate|motion-reduce:animate-none/.test(html), cls);
+});
+
+test('no hard-coded hex colours in the Work components', () => {
+  for (const f of ['WorkTab.tsx', 'WorkPath.tsx', 'WorkSheet.tsx']) {
+    const src = readFileSync(new URL(`../src/components/work/${f}`, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /#[0-9a-fA-F]{3,8}\b(?![^'"`]*\})/, f);
+  }
+});
+
+// ----- DOM: keys, sheet, axe -----
+
+const mount = (el) => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = m.createRoot(host);
+  m.flushSync(() => root.render(el));
+  return { host, root, done: () => { root.unmount(); host.remove(); } };
+};
+const key = (el, k) => el.dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+
+test('keys: Up/Down move between steps, Enter shows the step’s message, Esc goes back to chat', () => {
+  const shown = [];
+  let back = 0;
+  const plan = M.parsePlan(midPlan);
+  const view = M.workView({ plan, job, running: true, messageId: 'r9' });
+  const { host, done } = mount(h(m.WorkTab, { view, botName: 'Quant', botId: 'b1', onShowMessage: (id) => shown.push(id), onBackToChat: () => back++ }));
+  const rows = () => [...host.querySelectorAll('[data-work-step]')];
+  const nowRow = rows().find((r) => r.getAttribute('data-work-status') === 'now');
+  assert.equal(nowRow.tabIndex, 0, 'roving tabindex starts on Now');
+  nowRow.focus();
+  key(nowRow, 'ArrowDown');
+  assert.equal(document.activeElement, rows()[rows().indexOf(nowRow) + 1]);
+  key(document.activeElement, 'ArrowUp');
+  key(document.activeElement, 'ArrowUp');
+  assert.equal(document.activeElement, rows()[rows().indexOf(nowRow) - 1]);
+  key(document.activeElement, 'Enter');
+  assert.deepEqual(shown, ['r9']);
+  const esc = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  document.activeElement.dispatchEvent(esc);
+  assert.equal(back, 1);
+  assert.equal(esc.defaultPrevented, true, 'the Panel and the sheet leave this Esc alone');
+  assert.match(host.innerHTML, /focus-visible:outline-focus/);
+  done();
+});
+
+test('phone sheet: a dialog with a 44 px close, Esc closes and focus returns to the Work button', () => {
+  let open = true;
+  const btn = { current: null };
+  const ui = () =>
+    h('div', null, h(m.WorkButton, { open, onClick() {}, buttonRef: btn }), h(m.WorkSheet, { open, onClose: () => (open = false), returnFocus: btn }, h('p', null, 'body')));
+  const { host, root, done } = mount(ui());
+  const sheet = host.querySelector('[data-work-sheet]');
+  assert.equal(sheet.getAttribute('role'), 'dialog');
+  assert.equal(sheet.getAttribute('aria-modal'), 'true');
+  const close = host.querySelector('[data-work-sheet-close]');
+  assert.match(close.className, /w-11 h-11/);
+  assert.match(host.querySelector('[data-work-button]').className, /w-11 h-11/);
+  assert.equal(document.activeElement, close);
+  key(close, 'Escape');
+  m.flushSync(() => root.render(ui()));
+  assert.equal(open, false);
+  assert.equal(host.querySelector('[data-work-sheet]'), null);
+  assert.equal(document.activeElement, btn.current);
+  done();
+});
+
+test('phone rows and buttons keep 44 px targets; the keys footer is desktop only', () => {
+  const view = M.workView({ plan: M.parsePlan(midPlan), job, running: true });
+  const phone = render(view, { phone: true });
+  assert.doesNotMatch(phone, /data-work-keys/);
+  assert.match(render(view), /data-work-keys/);
+  for (const row of phone.match(/<[^>]*data-work-step[^>]*>/g)) assert.match(row, /min-h-\[44px\]|min-h-11/);
+});
+
+test('axe: no violations on working, no plan, error and empty', async () => {
+  const plan = M.parsePlan(midPlan);
+  const views = [
+    M.workView({ plan, job, running: true }),
+    M.workView({ activity: [{ id: 's1', kind: 'tool', status: 'ok', title: 'Searching' }], job }),
+    M.workView({ error: { request: 'GET /api/turns', status: '502' } }),
+    M.workView({}),
+  ];
+  for (const view of views) {
+    const { host, done } = mount(h('main', null, h(m.WorkTab, { view, botName: 'Quant', botId: 'b1', onRetry() {} })));
+    const r = await axe.run(host, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } });
+    assert.deepEqual(r.violations.map((v) => `${v.id}: ${v.nodes.length}`), [], view.state);
+    done();
+  }
+});
+
+test('Work is the Panel’s first tab; openWork reaches a listener', () => {
+  assert.equal(Object.keys(m.PANEL_TABS)[0], 'work');
+  assert.equal(m.PANEL_TABS.work.label, 'Work');
+  const src = readFileSync(new URL('../src/components/ChatView.tsx', import.meta.url), 'utf8');
+  assert.match(src, /const tabs: PanelTab\[\] = \['work', 'browser', 'terminal', 'files'\]/);
+  let hits = 0;
+  const off = m.onOpenWork(() => hits++);
+  m.openWork();
+  off();
+  m.openWork();
+  assert.equal(hits, 1);
+});

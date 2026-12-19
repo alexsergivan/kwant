@@ -1,0 +1,86 @@
+// work-transparency slice 1 (design.md §2-3, Mira; decisions.md, Ada): the Work tab's data.
+// Plan items come from the bot's own plan tool (Claude TodoWrite, Codex update_plan / todo_list), kept by the server
+// in bot_plan_items (lin-data.md §3a). They are the model's own words: untrusted, plain text, never links.
+
+export type PlanStatus = 'pending' | 'in_progress' | 'completed' | 'dropped';
+
+/** One plan item as the server sends it (redacted, at most 160 characters). */
+export interface WorkPlanItem {
+  id: string;
+  /** First-seen order within the job. */
+  n: number;
+  text: string;
+  status: PlanStatus;
+  /** Present tense for the Now row ("Pushing to origin"), when the engine gave one. */
+  active_text?: string;
+  updated_at?: string;
+  /** The reply this item's turn made, when known: Enter on the step shows it in the chat. */
+  message_id?: string;
+}
+
+/** The plan object of Lin's contract v1 (s1-contract.md). Items stay in the order given; dropped ones are kept here. */
+export interface WorkPlan {
+  v: 1;
+  source?: string;
+  updatedAt?: string;
+  /** Non-dropped items. */
+  total: number;
+  done: number;
+  /** Id of the in-progress item, or null (Codex todo_list never names one). */
+  current: string | null;
+  truncated: number;
+  items: WorkPlanItem[];
+}
+
+/** "Step N of M" for the header and the strip. `n` 0 with nothing started reads "M steps planned". */
+export interface WorkCounts {
+  n: number;
+  m: number;
+  next: string | null;
+}
+
+/**
+ * How one step reads on the path. `done` is the bot's own word (a light tick); `checked` is kwant's check (a solid
+ * tick, slice 3). `yours` is a step for the person. `not_started` is a step left after the person stopped the job.
+ */
+export type WorkStepStatus = 'done' | 'checked' | 'now' | 'next' | 'failed' | 'yours' | 'not_started';
+
+export interface WorkStep {
+  id: string;
+  title: string;
+  status: WorkStepStatus;
+  /** When it ended (done) or started (now), ISO. */
+  at?: string;
+  /** One plain line under the title ("kwant ran them: 2 of 14 failed"). */
+  note?: string;
+  messageId?: string;
+}
+
+/** The whole tab's state (04-states). `working` is a job with a plan; `no_plan` is one whose engine shared none. */
+export type WorkState = 'empty' | 'loading' | 'error' | 'working' | 'no_plan' | 'stopped' | 'failed' | 'finished';
+
+export interface WorkJob {
+  title: string;
+  /** Dev mode: the ticket key ("SHOP-212"). */
+  key?: string;
+  startedAt?: string;
+  endedAt?: string;
+  /** Finished jobs only: kwant's landed check passed. The one place the Work tab may show holo. */
+  checked?: boolean;
+}
+
+export interface WorkView {
+  state: WorkState;
+  job?: WorkJob;
+  steps: WorkStep[];
+  /** The Now step's last live lines (at most two), plain text. */
+  live?: string[];
+  /** A turn is running now (the status chip reads Working). */
+  running?: boolean;
+  /** Step N of M from the plan's own numbers; absent without a plan. */
+  counts?: WorkCounts;
+  /** When the bot last changed its plan, ISO. */
+  planUpdatedAt?: string;
+  /** Error state only: what failed, for the details fold. */
+  error?: { request: string; status: string };
+}

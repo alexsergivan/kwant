@@ -37,7 +37,7 @@ import { QuestionCard } from './components/QuestionCard';
 import { HumanStepCard } from './components/HumanStepCard';
 import { StarAsk } from './components/StarAsk';
 import { starAskStore } from './starAsk';
-import { LiveActivity, appendThinking, applyActivity, parseStep, seedActivity } from './activity';
+import { LiveActivity, appendThinking, applyActivity, applyPlan, parseStep, seedActivity } from './activity';
 import { liveNamingOrder, namesToFill, workingLabel } from './workingStrip';
 import { WorkingRow, workingRows, cancelTurn, stopAllTargets } from './workingGroup';
 import { StatusBar } from './components/StatusBar';
@@ -2198,7 +2198,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             const turnId: string | undefined = typeof event.turn_id === 'string' ? event.turn_id : undefined;
             if (!step || !ctx || !turnId) break;
             const cur = activityRef.current[turnId];
-            setActivityMap({ ...activityRef.current, [turnId]: { ...applyActivity(cur, turnId, step), ctx } });
+            setActivityMap({ ...activityRef.current, [turnId]: { ...applyPlan(applyActivity(cur, turnId, step), event.data?.plan), ctx } });
             if (!(ctx in liveRef.current)) markLiveKwant(ctx, event.kwant_id);
             break;
           }

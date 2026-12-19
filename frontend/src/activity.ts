@@ -42,6 +42,8 @@ export interface LiveActivity {
   steps: ActivityStep[];
   /** Thinking streamed so far, by step id. */
   thinking: Record<string, string>;
+  /** work-transparency s1 (s1-contract.md): the turn's latest plan object, raw; a new one replaces it whole. */
+  plan?: unknown;
 }
 
 const KINDS: StepKind[] = ['thinking', 'tool', 'approval', 'human_step', 'note', 'question'];
@@ -205,6 +207,11 @@ export function applyActivity(prev: LiveActivity | undefined, turnId: string, st
   return { ...base, steps: readDenials(steps) };
 }
 
+/** work-transparency s1: an `activity` event's `data.plan` replaces the plan held for its turn (never merged). */
+export function applyPlan(live: LiveActivity, plan: unknown): LiveActivity {
+  return plan && typeof plan === 'object' ? { ...live, plan } : live;
+}
+
 /**
  * After a load or reconnect: a running turn's steps so far, from `GET /api/turns` (its `activity`,
  * shaped like `meta.activity`). Each goes through `applyActivity`, so steps that already came live
@@ -219,10 +226,12 @@ export function seedActivity(prev: LiveActivity | undefined, turnId: string, raw
     const text = step.text ?? acc.steps.find((s) => s.id === step.id)?.text;
     return text === undefined ? step : { ...step, text };
   };
-  return saved.steps.reduce<LiveActivity>(
+  const seeded = saved.steps.reduce<LiveActivity>(
     (acc, step) => applyActivity(acc, turnId, keepText(acc, step)),
     prev?.turnId === turnId ? prev : { turnId, steps: [], thinking: {} },
   );
+  // A running turn's plan so far rides the same `activity` (s1-contract.md §1, mid-turn load).
+  return applyPlan(seeded, raw && typeof raw === 'object' ? (raw as { plan?: unknown }).plan : undefined);
 }
 
 /** The thinking step text is streaming into right now, if any. */

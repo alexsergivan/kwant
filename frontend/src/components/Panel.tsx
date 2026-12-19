@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { type LucideIcon, FolderOpen, Globe, ListChecks, Maximize2, Minimize2, SquareTerminal, Wrench, X } from 'lucide-react';
+import { type LucideIcon, FolderOpen, Globe, ListChecks, Maximize2, Minimize2, Route, SquareTerminal, Wrench, X } from 'lucide-react';
 import { PANEL_MIN, PANEL_STEP, PanelTab, clampPanelWidth, panelMax, savePanelWidth, savedPanelWidth } from '../panel';
 import { playSfx } from '../audio/chiptune';
 
 export const PANEL_TABS: Record<PanelTab, { label: string; Icon: LucideIcon }> = {
+  work: { label: 'Work', Icon: Route },
   browser: { label: 'Browser', Icon: Globe },
   terminal: { label: 'Terminal', Icon: SquareTerminal },
   files: { label: 'Files', Icon: FolderOpen },

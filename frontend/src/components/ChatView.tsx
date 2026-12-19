@@ -160,6 +160,11 @@ import type { FloorResolveOpts } from '../dev/types';
 import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
+import { WorkTab } from './work/WorkTab';
+import { WorkButton, WorkSheet } from './work/WorkSheet';
+import { workView } from './work/workModel';
+import { chatWorkInput } from './work/chatWork';
+import { onOpenWork } from './work/openWork';
 import { StepsPath } from '../stepsPath';
 import { lazyPreload } from '../lazyPreload';
 import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
@@ -966,12 +971,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [teamId],
   );
   const panelTabs = useMemo<PanelTab[]>(() => {
-    const tabs: PanelTab[] = ['browser', 'terminal', 'files'];
+    const tabs: PanelTab[] = ['work', 'browser', 'terminal', 'files'];
     if (sideTasks) tabs.push('sidetasks');
     if (panelTools) tabs.push('tools');
     return tabs;
   }, [!!sideTasks, !!panelTools]);
   const panelTab = shownTab(panelView.tab, panelTabs);
+  // work-transparency slice 1: the Work tab (desktop Panel) and the phone's Work sheet read the same view.
+  const workShown = paneNarrow ? false : vmOpen && panelTab === 'work';
+  const [workSheetOpen, setWorkSheetOpen] = useState(false);
+  const workBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => setWorkSheetOpen(false), [contextKey]);
+  useEffect(() => {
+    if (!paneNarrow) setWorkSheetOpen(false);
+  }, [paneNarrow]);
+  const work = useMemo(
+    () => workView(chatWorkInput({ messages, live: liveActivity, streaming: isStreaming })),
+    // Only while it is on screen: a hidden tab costs nothing per streamed event.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [workShown || workSheetOpen ? messages : null, workShown || workSheetOpen ? liveActivity : null, isStreaming, workShown, workSheetOpen],
+  );
+  const openWorkHere = useCallback(() => {
+    if (paneNarrow) {
+      setWorkSheetOpen(true);
+      return;
+    }
+    setPanelView({ tab: 'work', logins: false });
+    if (!vmOpen) {
+      setPanelFocus((n) => n + 1);
+      toggleVm();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paneNarrow, vmOpen, setPanelView]);
+  useEffect(() => onOpenWork(openWorkHere), [openWorkHere]);
   // Anything that asks for the page (a bot opening its browser, Solve, a card's Sign in) shows Browser
   const showBrowser = useCallback(() => setPanelViewState((v) => (v.tab === 'browser' ? v : { tab: 'browser', logins: false })), []);
   useEffect(() => {
@@ -3779,6 +3811,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           )}
 
+          {/* work-transparency slice 1: the phone's Work sheet (the desktop has the Panel's Work tab) */}
+          {paneNarrow && <WorkButton open={workSheetOpen} onClick={() => setWorkSheetOpen((o) => !o)} buttonRef={workBtn} />}
           {/* No header Stop while the working strip shows (always, when a reply runs): the composer's stop square is the one Stop. */}
           {/* Sandbox VM & Live Browser Toggle Button */}
           <button
@@ -4775,11 +4809,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 : { tab: panelTab === 'terminal' ? 'terminal' : 'browser', logins: panelTab === 'browser' && panelView.logins, onView: setPanelView }
             }
           />
+        {panelTab === 'work' && (
+          <WorkTab view={work} botName={liveSpeaker} botId={headBotId} onShowMessage={jumpToToolReply} onBackToChat={focusComposer} />
+        )}
         {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} />}
         {panelTab === 'sidetasks' && sideTasks && <PanelSideTasks {...sideTasks} />}
         {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
       </Panel>
     ) : null}
+      {paneNarrow && (
+        <WorkSheet open={workSheetOpen} onClose={() => setWorkSheetOpen(false)} returnFocus={workBtn}>
+          <WorkTab
+            view={work}
+            botName={liveSpeaker}
+            botId={headBotId}
+            phone
+            onShowMessage={(id) => {
+              setWorkSheetOpen(false);
+              jumpToToolReply(id);
+            }}
+            onBackToChat={() => {
+              setWorkSheetOpen(false);
+              focusComposer();
+            }}
+          />
+        </WorkSheet>
+      )}
       {layerPhase && (
         <DropLayer
           phase={layerPhase}

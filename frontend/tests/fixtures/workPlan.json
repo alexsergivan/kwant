@@ -1,0 +1,126 @@
+{
+  "_about": "Work transparency slice 1 fixture (contract v1, s1-contract.md). Made-up bots, ids and texts. Lin, Dec 19 2026.",
+  "mid_plan": {
+    "_about": "TechLead, Claude TodoWrite, step 4 of 7. One item was dropped by the bot. Live event, then the saved reply and the mid-turn load of the same turn.",
+    "sse_activity_event": {
+      "type": "activity",
+      "turn_id": "turn_7c1e",
+      "kwant_id": "kw_techlead",
+      "context_id": "ch_dev",
+      "thread_id": "th_shop212",
+      "data": {
+        "step": {
+          "id": "s14",
+          "kind": "tool",
+          "status": "running",
+          "title": "Updating the plan",
+          "tool": "TodoWrite",
+          "call_id": "toolu_01AbC",
+          "started_at": "2026-12-19T14:09:12.380Z"
+        },
+        "plan": {
+          "v": 1,
+          "source": "todowrite",
+          "scope": { "kind": "thread", "id": "th_shop212" },
+          "updated_at": "2026-12-19T14:09:12.400Z",
+          "total": 7,
+          "done": 3,
+          "current": "p4",
+          "truncated": 0,
+          "items": [
+            { "id": "p1", "n": 1, "text": "Read the ticket SHOP-212", "active_text": "Reading the ticket", "status": "completed", "updated_at": "2026-12-19T14:03:40.010Z" },
+            { "id": "p2", "n": 2, "text": "Write the plan", "active_text": "Writing the plan", "status": "completed", "updated_at": "2026-12-19T14:05:02.220Z" },
+            { "id": "p3", "n": 3, "text": "Find the rounding bug in checkout totals", "active_text": "Finding the rounding bug", "status": "completed", "updated_at": "2026-12-19T14:08:51.900Z" },
+            { "id": "p4", "n": 4, "text": "Write the fix in checkout.rs", "active_text": "Writing the fix", "status": "in_progress", "updated_at": "2026-12-19T14:09:12.400Z" },
+            { "id": "p5", "n": 5, "text": "Run the checkout tests", "active_text": "Running the checkout tests", "status": "pending", "updated_at": "2026-12-19T14:05:02.220Z" },
+            { "id": "p7", "n": 7, "text": "Ask QA to review", "active_text": "Asking QA to review", "status": "pending", "updated_at": "2026-12-19T14:09:12.400Z" },
+            { "id": "p6", "n": 6, "text": "Open the pull request", "active_text": "Opening the pull request", "status": "pending", "updated_at": "2026-12-19T14:05:02.220Z" },
+            { "id": "p8", "n": 8, "text": "Update the old price helper", "status": "dropped", "updated_at": "2026-12-19T14:09:12.400Z" }
+          ]
+        }
+      }
+    },
+    "_note_order": "p7 sits before p6: the bot moved 'Ask QA to review' up. Render in the given order. p8 is dropped: not in total.",
+    "_derived": { "step_line": "Step 4 of 7 | Next: Run the checkout tests", "reply_meta": "7 steps planned  See plan" },
+    "saved_reply_meta": {
+      "activity": {
+        "steps": [
+          { "id": "s14", "kind": "tool", "status": "ok", "title": "Updating the plan", "tool": "TodoWrite", "call_id": "toolu_01AbC", "started_at": "2026-12-19T14:09:12.380Z", "ended_at": "2026-12-19T14:09:12.410Z", "duration_ms": 30 }
+        ],
+        "plan": "<the same plan object as data.plan above, as it stood when the turn ended>"
+      }
+    },
+    "get_api_turns_running_turn": {
+      "turn_id": "turn_7c1e",
+      "kwant_id": "kw_techlead",
+      "state": "running",
+      "activity": {
+        "steps": "<steps so far>",
+        "plan": "<the same plan object as data.plan above>"
+      }
+    }
+  },
+  "codex_mid_plan": {
+    "_about": "Codex todo_list: only pending/completed, current is null. Show Now from the live steps.",
+    "plan": {
+      "v": 1,
+      "source": "todo_list",
+      "scope": { "kind": "chat", "id": "dm_kw_builder" },
+      "updated_at": "2026-12-19T14:20:00.000Z",
+      "total": 3,
+      "done": 1,
+      "current": null,
+      "truncated": 0,
+      "items": [
+        { "id": "p1", "n": 1, "text": "Inspect the failing test", "status": "completed", "updated_at": "2026-12-19T14:19:10.000Z" },
+        { "id": "p2", "n": 2, "text": "Patch the parser", "status": "pending", "updated_at": "2026-12-19T14:18:00.000Z" },
+        { "id": "p3", "n": 3, "text": "Run cargo test", "status": "pending", "updated_at": "2026-12-19T14:18:00.000Z" }
+      ]
+    },
+    "_derived": { "step_line": "Step 1 of 3 | Next: Patch the parser" }
+  },
+  "no_plan": {
+    "_about": "Assistant on an API engine (no plan tool), or a bot that didn't use one: no plan key anywhere. Show the No plan state and the steps done so far.",
+    "sse_activity_event": {
+      "type": "activity",
+      "turn_id": "turn_a903",
+      "kwant_id": "kw_assistant",
+      "context_id": "dm_kw_assistant",
+      "data": {
+        "step": { "id": "s3", "kind": "tool", "status": "running", "title": "Searching the web for “Porto hotels near Ribeira”", "tool": "web_search", "started_at": "2026-12-19T10:21:04.000Z" }
+      }
+    },
+    "saved_reply_meta": {
+      "activity": {
+        "steps": [
+          { "id": "s1", "kind": "note", "status": "ok", "title": "This AI shares its thinking only when it returns it; otherwise you'll see what it says between steps and each tool it runs.", "started_at": "2026-12-19T10:20:58.000Z", "ended_at": "2026-12-19T10:20:58.000Z", "duration_ms": 0 },
+          { "id": "s3", "kind": "tool", "status": "ok", "title": "Searching the web for “Porto hotels near Ribeira”", "tool": "web_search", "started_at": "2026-12-19T10:21:04.000Z", "ended_at": "2026-12-19T10:21:06.000Z", "duration_ms": 2000 }
+        ]
+      }
+    }
+  },
+  "masked": {
+    "_about": "The bot wrote a token and a home path into its todos. The server masks before storing and sending. What you get:",
+    "engine_sent_for_reference_only": [
+      "Push with token ghp_EXAMPLEEXAMPLEEXAMPLE0000 to origin",
+      "Read /home/oleks/clients/acme/.env and check the keys",
+      "Set password=hunter2 in the test config"
+    ],
+    "plan": {
+      "v": 1,
+      "source": "todowrite",
+      "scope": { "kind": "thread", "id": "th_deploy" },
+      "updated_at": "2026-12-19T15:00:00.000Z",
+      "total": 3,
+      "done": 0,
+      "current": "p1",
+      "truncated": 0,
+      "items": [
+        { "id": "p1", "n": 1, "text": "Push with token [redacted] to origin", "active_text": "Pushing to origin", "status": "in_progress", "updated_at": "2026-12-19T15:00:00.000Z" },
+        { "id": "p2", "n": 2, "text": "Read ~/clients/acme/.env and check the keys", "status": "pending", "updated_at": "2026-12-19T15:00:00.000Z" },
+        { "id": "p3", "n": 3, "text": "Set password=[redacted] in the test config", "status": "pending", "updated_at": "2026-12-19T15:00:00.000Z" }
+      ]
+    },
+    "_note": "Exact mask words follow kwant's existing redaction (activity::redact + hide_home_paths); a test in the PR pins p1 and p2. Render as plain text: no links even if the text looks like a URL."
+  }
+}
