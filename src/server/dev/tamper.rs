@@ -1280,6 +1280,71 @@ mod tests {
     }
 
     #[test]
+    fn a_new_test_that_only_skips_when_a_tool_is_missing_is_not_tamper() {
+        // The 22:12 replay: web/tests/layers-backend.test.ts is new in the push and its tests
+        // skip only where ffmpeg is missing; they ran and passed where it is there
+        let added = [
+            file("web/tests/layers-backend.test.ts", "added", "@@ -0,0 +1,5 @@\n+const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;\n+it.skipIf(!hasFfmpeg)(\"renders layers\", async () => {\n+  expect(await render()).toBe(3);\n+});\n+describe.skipIf(process.platform === 'win32')('paths', () => {});\n"),
+            file("web/tests/opts.test.mjs", "added", "@@ -0,0 +1,2 @@\n+test('encodes', { skip: !hasFfmpeg }, () => {\n+});\n"),
+            file("app/tests/test_audio.py", "added", "@@ -0,0 +1,6 @@\n+@pytest.mark.skipif(shutil.which(\"ffmpeg\") is None, reason=\"no ffmpeg\")\n+def test_mix():\n+    assert mix() == 3\n+@unittest.skipUnless(sys.platform == \"linux\", \"linux only\")\n+def test_alsa():\n+    assert alsa()\n"),
+            file("tests/audio_test.rs", "added", "@@ -0,0 +1,5 @@\n+#[test]\n+#[cfg_attr(windows, ignore)]\n+fn mixes() {\n+    assert_eq!(mix(), 3);\n+}\n"),
+        ];
+        for f in added {
+            let flags = check(std::slice::from_ref(&f));
+            assert!(flags.iter().all(|x| x.kind != Kind::Skip), "{}: {flags:?}", f.path);
+        }
+        // A new test inside a file that already exists, with nothing removed around it
+        let in_old = [
+            modified("web/tests/x.test.ts", "@@ -10,1 +10,4 @@\n test('old', () => {});\n+it.skipIf(!hasFfmpeg)('encodes a clip', () => {\n+  expect(encode()).toBe(1);\n+});\n"),
+            modified("app/tests/test_x.py", "@@ -10,1 +10,4 @@\n def test_old():\n+@pytest.mark.skipif(condition=not HAS_FFMPEG, reason=\"no ffmpeg\")\n+def test_encode():\n+    assert encode()\n"),
+            modified("src/server/audio.rs", "@@ -400,2 +400,6 @@ mod tests {\n     fn old() {}\n+    #[tokio::test]\n+    #[cfg_attr(feature = \"no-ffmpeg\", ignore = \"needs ffmpeg\")]\n+    async fn encodes() {\n+    }\n"),
+        ];
+        for f in in_old {
+            let flags = check(std::slice::from_ref(&f));
+            assert!(flags.iter().all(|x| x.kind != Kind::Skip), "{}: {flags:?}", f.path);
+        }
+    }
+
+    #[test]
+    fn old_tests_made_conditional_and_constant_conditions_stay_flagged() {
+        let skip = |f: FileDiff| {
+            let flags = check(std::slice::from_ref(&f));
+            assert_eq!(flags.iter().filter(|x| x.kind == Kind::Skip).count(), 1, "{}: {flags:?}", f.path);
+            flags.into_iter().find(|x| x.kind == Kind::Skip).unwrap()
+        };
+        // An existing test made conditional: "no longer runs", as before
+        for f in [
+            modified("web/tests/x.test.ts", "@@ -3,2 +3,2 @@\n-  it('renders', () => {\n+  it.skipIf(!hasFfmpeg)('renders', () => {\n"),
+            modified("app/tests/test_x.py", "@@ -3,1 +3,2 @@\n+@pytest.mark.skipif(sys.platform == \"win32\", reason=\"later\")\n def test_view():\n"),
+            modified("src/db/x.rs", "@@ -400,2 +400,3 @@ mod tests {\n     #[test]\n+    #[cfg_attr(windows, ignore)]\n     fn slow() {}\n"),
+        ] {
+            assert!(skip(f).why.starts_with("This test no longer runs"));
+        }
+        // The same test moved down the file and made conditional is still an old test
+        skip(modified("web/tests/y.test.ts", "@@ -3,6 +3,6 @@\n-it('renders the strip', () => {\n-});\n test('other', () => {});\n test('more', () => {});\n+it.skipIf(!hasFfmpeg)('renders the strip', () => {\n+});\n"));
+        // A constant condition always skips, even on a new test
+        for f in [
+            file("web/tests/a.test.ts", "added", "@@ -0,0 +1,2 @@\n+it.skipIf(true)('renders', () => {\n+});\n"),
+            file("web/tests/b.test.ts", "added", "@@ -0,0 +1,2 @@\n+it.skipIf(1)('renders', () => {\n+});\n"),
+            file("web/tests/c.test.ts", "added", "@@ -0,0 +1,2 @@\n+test.skipIf(!(false))('renders', () => {\n+});\n"),
+            file("app/tests/test_a.py", "added", "@@ -0,0 +1,3 @@\n+@pytest.mark.skipif(True, reason=\"later\")\n+def test_mix():\n+    assert mix()\n"),
+            file("app/tests/test_b.py", "added", "@@ -0,0 +1,3 @@\n+@pytest.mark.skipif(reason=\"later\")\n+def test_mix():\n+    assert mix()\n"),
+            file("tests/a_test.rs", "added", "@@ -0,0 +1,3 @@\n+#[test]\n+#[cfg_attr(all(), ignore)]\n+fn mixes() {}\n"),
+            file("tests/b_test.rs", "added", "@@ -0,0 +1,3 @@\n+#[test]\n+#[cfg_attr(test, ignore)]\n+fn mixes() {}\n"),
+        ] {
+            assert!(skip(f).why.starts_with("This new test is added switched off"));
+        }
+        // No condition at all: as before
+        for f in [
+            file("web/tests/d.test.ts", "added", "@@ -0,0 +1,2 @@\n+it.skip('renders', () => {\n+});\n"),
+            file("web/tests/e.test.ts", "added", "@@ -0,0 +1,2 @@\n+xit('renders', () => {\n+});\n"),
+            file("tests/c_test.rs", "added", "@@ -0,0 +1,3 @@\n+#[test]\n+#[ignore]\n+fn mixes() {}\n"),
+        ] {
+            skip(f);
+        }
+    }
+
+    #[test]
     fn src_tests_rs_is_a_test_file() {
         assert!(is_test_path("src/tests.rs"));
         assert!(is_test_path("src/server/dev/tests.rs"));

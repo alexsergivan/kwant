@@ -1634,3 +1634,136 @@ async fn a_later_clear_card_of_the_branch_closes_the_bots_question_and_a_blocked
     assert_eq!(waiting_status(&env, &asked.1).await, "closed");
     assert_eq!(kwnt::server::waiting::run_due(&env.state, chrono::Utc::now()).await, 0, "no reminder goes");
 }
+
+// ---- prepush-yes (Dec 18, question 7ee558e5 and card pp_89a600e1): a team bot asked the person
+// whether a held push may go, the person said yes, and kwant did nothing with it ----
+
+/// Puts `lead` and `members` in one team in `space`.
+async fn team_of(env: &Env, space: &str, lead: &str, members: &[&str]) {
+    let team = kwnt::db::models::NewTeam {
+        name: format!("team-{lead}"),
+        description: None,
+        icon: None,
+        lead_kwant_id: lead.into(),
+        member_kwants: members.iter().map(|m| m.to_string()).collect(),
+        workspace_path: None,
+        repo_url: None,
+    };
+    env.state.db.create_team(&kwnt::db::spaces::SpaceId::new(space), &team).await.unwrap();
+}
+
+const YES_CHOICES: [&str; 3] = ["Yes, let it push and merge", "Run one more review first, then push", "Not now"];
+
+/// `kwant` asks the person `text` in its own chat, with the three choices StudioLead gave.
+async fn asks(env: &Env, kwant: &str, text: &str) -> String {
+    use kwnt::db::questions::QuestionPlace;
+    let place = QuestionPlace { kwant_id: kwant.into(), direct_kwant_id: Some(kwant.into()), ..Default::default() };
+    let choices: Vec<String> = YES_CHOICES.iter().map(|c| c.to_string()).collect();
+    env.state.db.create_question(&place, text, &choices).await.unwrap().id
+}
+
+/// The person taps choice `i` on question `id`'s card.
+async fn taps(env: &Env, id: &str, i: usize) {
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{id}/answer"), Some(json!({"choice": i}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+}
+
+async fn card_now(env: &Env, id: &str) -> kwnt::db::dev_prepush::PrepushRow {
+    env.state.db.prepush_card(id).await.unwrap().unwrap()
+}
+
+/// kwant's note on a yes in chat `context`.
+async fn yes_notes(env: &Env, context: &str) -> Vec<String> {
+    messages(env, context).await.into_iter().filter(|m| m.sender_role == "system" && m.meta.as_deref().is_some_and(|x| x.contains("prepush_yes"))).map(|m| m.text).collect()
+}
+
+#[tokio::test]
+async fn a_yes_to_a_team_bots_question_about_a_held_push_lets_that_commit_go_and_only_that_commit() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let folder = repo(&env, "yesgo");
+    // 21:56: AudioBackend's (bot a) push of feat/layers-backend is held
+    let card = blocked_card(&env, &space, &folder, "feat/layers-backend", "YESGOMARK").await;
+    let author = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let ask = format!(
+        "{author}'s push of `feat/layers-backend` is held: kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?"
+    );
+
+    // Bot b is in no team with a yet: its question, and the person's yes, change nothing
+    let q = asks(&env, &env.b, &ask).await;
+    taps(&env, &q, 0).await;
+    assert_eq!(card_now(&env, &card.id).await.status, BLOCKED, "a bot in another team");
+
+    team_of(&env, &space, &env.b, &[&env.a]).await;
+    // Not a yes: "Run one more review first, then push", "Not now", a typed "yes, but after CI"
+    for i in [1, 2] {
+        let q = asks(&env, &env.b, &ask).await;
+        taps(&env, &q, i).await;
+    }
+    let q = asks(&env, &env.b, &ask).await;
+    let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "yes, but after CI is green"}))).await;
+    assert_eq!(s.as_u16(), 200);
+    // A yes about another branch (a longer name that starts the same)
+    let q = asks(&env, &env.b, &ask.replace("feat/layers-backend", "feat/layers-backend-squash")).await;
+    taps(&env, &q, 0).await;
+    // A yes that didn't come from the person's own tap (a default, a stage answer)
+    let q = asks(&env, &env.b, &ask).await;
+    assert!(kwnt::server::questions::answer_with(&env.state, &q, YES_CHOICES[0]).await.is_some());
+    let row = card_now(&env, &card.id).await;
+    assert_eq!((row.status.as_str(), row.overridden_by.as_deref()), (BLOCKED, None), "nothing let it go: {row:?}");
+    assert!(yes_notes(&env, &env.a).await.is_empty());
+
+    // 22:12: the lead (bot b, same team) asks, and the person taps "Yes, let it push and merge"
+    let q = asks(&env, &env.b, &ask).await;
+    taps(&env, &q, 0).await;
+    let row = card_now(&env, &card.id).await;
+    // No GitHub connection here, so kwant can't send it itself: the card is overridden, exactly
+    // as after Push anyway, and the bot's own push of that commit goes
+    assert_eq!((row.status.as_str(), row.overridden_by.as_deref()), (OVERRIDDEN, Some("person")), "{row:?}");
+    let reason = row.override_reason.clone().unwrap_or_default();
+    assert!(reason.contains("\"Yes, let it push and merge\"") && reason.contains(&q), "the reason quotes the answer and the question: {reason}");
+    let push = "git push origin feat/layers-backend";
+    let pass = prepush::check_command(&env.state, &env.a, push, &folder).await.expect("the yes lets that commit go");
+    let grant = pass.grant.clone().expect("a grant, as Push anyway gives");
+    assert_eq!((grant.kind.as_str(), grant.card_id.as_str()), ("override", card.id.as_str()));
+    // Both bots hear it covers that commit only
+    let sha: String = card.head_sha.chars().take(8).collect();
+    for chat in [&env.b, &env.a] {
+        let notes = yes_notes(&env, chat).await;
+        assert_eq!(notes.len(), 1, "{chat}: {notes:?}");
+        assert!(notes[0].contains(&format!("The yes covers {sha} only; a new commit (a rebase or squash) is reviewed again.")), "{}", notes[0]);
+        assert!(notes[0].contains(&author) && notes[0].contains("feat/layers-backend"), "{}", notes[0]);
+    }
+
+    // 22:13: a rebased commit is a new commit: reviewed again, and the yes doesn't cover it
+    let _ = prepush::use_up(&env.state, &pass).await;
+    let new_sha = commit(&folder, "src/rebased.rs", "pub fn rebased() {}\n", "Rebased");
+    assert!(prepush::gate(&env.state, &env.a, push, &folder).await.is_some(), "the new commit waits for its own card");
+    let next = settled_sha(&env, &space, &new_sha).await;
+    assert_eq!((next.status.as_str(), next.overridden_by.as_deref()), (BLOCKED, None), "{next:?}");
+    assert!(prepush::check_command(&env.state, &env.a, push, &folder).await.is_err());
+}
+
+#[tokio::test]
+async fn a_yes_that_names_only_the_author_lets_its_one_held_push_go() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    team_of(&env, &space, &env.b, &[&env.a]).await;
+    let folder = repo(&env, "yesname");
+    let card = blocked_card(&env, &space, &folder, "juno-yes-name", "YESNAMEMARK").await;
+    let author = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    // Live wording of 7ee558e5: no branch, only the author and "push"
+    let q = asks(&env, &env.b, &format!("kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?")).await;
+    let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "ok"}))).await;
+    assert_eq!(s.as_u16(), 200);
+    let row = card_now(&env, &card.id).await;
+    assert_eq!(row.status, OVERRIDDEN, "{row:?}");
+    // A question about something else that names the author doesn't count
+    let folder2 = repo(&env, "yesname2");
+    let card2 = blocked_card(&env, &space, &folder2, "juno-yes-name-2", "YESNAME2MARK").await;
+    let q = asks(&env, &env.b, &format!("Should {author} rename the widgets file?")).await;
+    taps(&env, &q, 0).await;
+    assert_eq!(card_now(&env, &card2.id).await.status, BLOCKED);
+}
