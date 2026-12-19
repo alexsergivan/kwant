@@ -158,7 +158,7 @@ test('strip with a plan: line 2 "Step 4 of 7 | Next: run the checkout tests" and
   assert.match(html, /data-strip-plan=""/);
   assert.match(html, /bg-working-soft/);
   assert.match(html, /data-strip-plan-line=""><span class="tabular-nums">Step 4 of 7<\/span><span aria-hidden="true" class="mx-1.5 text-muted">\|<\/span><span class="sr-only">. <\/span>Next: run the checkout tests<\/p>/);
-  assert.match(html, /<button type="button" data-see-plan=""[^>]*class="kw-button kw-button-quiet kw-button-edge kw-button-sm[^"]*"><svg[^>]*>[\s\S]*?<\/svg><span class="">See plan<\/span><\/button>/);
+  assert.match(html, /<button type="button" data-see-plan=""[^>]*class="kw-button kw-button-quiet kw-button-edge kw-button-sm[^"]*"><svg[^>]*>[\s\S]*?<\/svg><span>See plan<\/span><\/button>/);
   assert.match(html, /data-working-elapsed=""/);
 });
 
@@ -181,6 +181,9 @@ test('strip without a plan is unchanged (36d): nothing while working, no See pla
 test('strip on a phone: See plan is a 44 px target (kw-button-sm), its name kept for screen readers', () => {
   const html = m.strip({ plan, onSeePlan: () => {}, phone: true });
   assert.match(html, /data-see-plan=""[^>]*aria-label="See TechLead(’|&#x27;)s plan"/);
+  const btn = html.slice(html.indexOf('data-see-plan'), html.indexOf('</button>', html.indexOf('data-see-plan')));
+  assert.doesNotMatch(btn, />See plan</, 'icon only on a phone, so "Step 4 of 7" keeps its room at 390 px');
+  assert.match(m.strip({ plan, onSeePlan: () => {} }), />See plan<\/span>/, 'words on desktop');
   assert.match(read('src/styles/modern.css'), /\.kw-button, \.kw-btn-primary, \.kw-btn-ghost, \.kw-button-sm \{ min-height: 44px; \}/);
 });
 
@@ -259,4 +262,8 @@ test('fixture: masked items show as the server masked them, nothing raw', () => 
   const raw = JSON.stringify(fx.masked.engine_sent_for_reference_only);
   for (const secret of raw.match(/(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|\/home\/[a-z]+)/g) ?? []) assert.ok(!html.includes(secret), secret);
   assert.match(html, /\[redacted\]|~\//);
+});
+
+test('the plan strip fills its column (w-full) so it truncates instead of running off a 390 px screen', () => {
+  assert.match(m.strip({ plan: { step: 4, total: 7, next: 'Run the checkout tests' }, onSeePlan: () => {}, phone: true }), /kws-strip-plan [^"]*\bw-full\b[^"]*\bmax-w-chat\b/);
 });

@@ -231,7 +231,7 @@ const PlanStrip: React.FC<{
   const amber = !!waitingOn;
   return (
     <div
-      className={`kws-strip kws-strip-plan mx-auto mb-2 flex min-h-14 max-w-chat items-center gap-2.5 rounded-[var(--kw-r-sm)] py-1.5 pl-3 pr-2 ring-1 ring-inset ${
+      className={`kws-strip kws-strip-plan mx-auto mb-2 flex min-h-14 w-full max-w-chat items-center gap-2.5 rounded-[var(--kw-r-sm)] py-1.5 pl-3 pr-2 ring-1 ring-inset ${
         amber ? 'bg-warn-soft ring-warn/35' : 'bg-working-soft ring-working/30'
       }`}
       data-working-strip=""
@@ -285,10 +285,12 @@ const PlanStrip: React.FC<{
           onClick={onSeePlan}
           data-see-plan=""
           aria-label={phone ? `See ${name}'s plan` : undefined}
+          title={phone ? 'See plan' : undefined}
           className="kw-button kw-button-quiet kw-button-edge kw-button-sm shrink-0 gap-1.5 text-meta font-semibold text-ink"
         >
           <Route size={14} aria-hidden="true" />
-          <span className={phone ? 'hidden min-[360px]:inline' : ''}>See plan</span>
+          {/* On a phone the button is the icon alone (labelled): at 390 px its words would squeeze "Step 4 of 7" out. */}
+          {!phone && <span>See plan</span>}
         </button>
       )}
       {onStop && (
