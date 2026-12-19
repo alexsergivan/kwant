@@ -1874,6 +1874,14 @@ fn what_counts_as_a_yes_to_a_held_push() {
     for c in ["Yes", "Yes, push it", "Push anyway", "Let it push", "Approve", "Yes, let it push and merge", "Go ahead"] {
         assert!(prepush::says_go(c, true), "tapped {c}");
     }
+    // QA F5 (Dec 19, qa/recheck2-answers-fresh.tsv): a bot's choice under a go question that is
+    // about something else, or holds a no-symbol, is not a go either
+    for c in ["Yes, on Monday", "Yes, in an hour", "Yes, next week", "Yes, with changes", "Yes, reassign it to Lin", "Yes, rewrite the test", "Yes, open a ticket", "Yes, escalate to Ada", "Yes, try a different approach", "Yes, re-run CI", "Ok, I'll decide", "Yes, pause AudioBackend", "Sure, show me the diff", "Yes, split it up", "Go ahead and rework it", "Go ahead and reassign it", "yes 👎", "yes ❌", "ok :("] {
+        assert!(!prepush::says_go(c, true), "tapped {c}");
+    }
+    for c in ["Yes, let it go", "Yes, push anyway", "OK, let it through", "Go ahead and push", "Yes, go ahead", "Sure", "yes do it", "ok, merge it", "Yes please, push it", "Yes — push it"] {
+        assert!(prepush::says_go(c, true), "tapped {c}");
+    }
     // QA N3: a filler word on its own, or a yes with a no-symbol after it, is no answer
     for a in ["and", "it", "please", "do", "let", "anyway", "merge", "push", "yes 👎", "yes ❌", "ok :(", "yes/no", "ok - no", "OK 2", "да"] {
         assert!(!prepush::says_go(a, false), "typed {a}");
