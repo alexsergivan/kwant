@@ -667,11 +667,12 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
           <>
             <span className="min-w-0">
               {/* name-once (Oleks, Dec 19): the reply header right below names the bot, so with a role the line
-                  says only the role ("Sent to the team lead"); with no role it keeps the name. A discussion keeps
+                  says only the role ("Sent to the team lead"); with no role it keeps the name. A typed title's leading capital article is lowercased mid-sentence
+                  ("Sent to the Team Lead", not "The Team Lead"; Mira's design check). A discussion keeps
                   its lead's name: several bots are in play. */}
               {isDiscuss ? 'Team discussion led by ' : 'Sent to '}
               {role && !isDiscuss ? (
-                <b className="font-semibold text-zinc-200" data-route-role="">{/^(the|a|an|your)\s/i.test(role) ? role : `the ${role}`}</b>
+                <b className="font-semibold text-zinc-200" data-route-role="">{/^(the|a|an|your)\s/i.test(role) ? role.replace(/^(The|A|An|Your)\s/, (m) => m.toLowerCase()) : `the ${role}`}</b>
               ) : (
                 <b className="font-semibold text-zinc-200">{routing.kwantName}</b>
               )}

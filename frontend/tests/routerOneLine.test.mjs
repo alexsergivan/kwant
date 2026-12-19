@@ -187,6 +187,15 @@ test('name-once: no role keeps "Sent to {name}"; a discussion keeps its lead; th
   } finally {
     lead.unmount();
   }
+  // A typed title that starts with a capital article reads mid-sentence: only that article is lowercased, the rest as typed.
+  for (const [title, want] of [['The Team Lead', 'the Team Lead'], ['A Designer', 'a Designer'], ['An Analyst', 'an Analyst'], ['Your Coach', 'your Coach'], ['the team lead', 'the team lead'], ['Theory Lead', 'the Theory Lead']]) {
+    const typed = mount(routed({ basis: 'skills', matchedTerms: ['x'], kwantTitle: title }));
+    try {
+      assert.equal(typed.host.querySelector('[data-route-role]').textContent, want, title);
+    } finally {
+      typed.unmount();
+    }
+  }
   const r = (basis, extra = {}) => m.routeLineWhy({ kwantName: 'Quant', basis, ...extra });
   assert.equal(r('ask'), 'You picked them.');
   assert.equal(r('learned'), 'You sent a message like this to them before.');
