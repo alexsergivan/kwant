@@ -802,6 +802,39 @@ mod tests {
         assert_eq!(app(&b, &f, "sh", "run_command", json!({"command": "ls", "cwd": f.to_string_lossy()})), None);
     }
 
+    /// N2 of #2324: a tool that takes a command, or runs code, is checked whatever its name, and a
+    /// `run_…`/`process_…` tool that takes neither still runs.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_tool_that_takes_a_command_or_runs_code_is_checked_whatever_its_name() {
+        let (_tmp, f) = folder();
+        let b = bmad();
+        // A command key goes by the Bash rules
+        assert!(app(&b, &f, "sh", "run", json!({"command": "echo x > orders.py"})).is_some(), "run");
+        assert!(app(&b, &f, "proc", "start_process", json!({"command": "echo x > orders.py"})).is_some(), "start_process");
+        assert!(app(&b, &f, "proc", "start_process", json!({"cmd": ["sh", "-c", "echo x > orders.py"]})).is_some(), "an argv list");
+        assert!(app(&b, &f, "proc", "launch", json!({"script": "touch orders.py"})).is_some(), "script");
+        assert!(app(&b, &f, "proc", "start_process", json!({"command": "ls", "cwd": "/tmp"})).is_some(), "another folder");
+        assert_eq!(app(&b, &f, "proc", "start_process", json!({"command": "ls -la"})), None, "the Bash rules allow it");
+        assert_eq!(app(&b, &f, "sh", "run", json!({"command": "mkdir -p _bmad-output/stories"})), None);
+        // Code run by a `run`/`eval` tool can't be read by the Bash rules: it waits
+        assert!(app(&b, &f, "py", "run_python", json!({"code": "open('orders.py','w')"})).is_some(), "run_python");
+        assert!(app(&b, &f, "py", "run_code", json!({"code": "x"})).is_some(), "run_code");
+        assert!(app(&b, &f, "js", "evaluate", json!({"code": "x"})).is_none(), "only the word eval, not evaluate");
+        assert!(app(&b, &f, "js", "eval", json!({"code": "require('fs').writeFileSync('orders.py','')"})).is_some(), "eval");
+        assert!(app(&b, &f, "py", "execute_code", json!({"code": "x"})).is_some(), "execute_code already waited");
+        // Still runs: a run_/process_ tool with neither a command nor code
+        assert_eq!(app(&b, &f, "db", "run_query", json!({"sql": "select 1"})), None, "run_query");
+        assert_eq!(app(&b, &f, "ci", "run_workflow", json!({"name": "nightly"})), None, "run_workflow");
+        assert_eq!(app(&b, &f, "ci", "run_tests", json!({})), None, "run_tests");
+        assert_eq!(app(&b, &f, "pay", "process_payment", json!({"amount": 5})), None, "process_payment");
+        assert_eq!(app(&b, &f, "browser", "browser_click", json!({"ref": "e1"})), None, "browser_click");
+        assert_eq!(app(&b, &f, "proc", "start_process", json!({"name": "dev-server"})), None, "no command, no shell word");
+        // kwant's own tools and lookups are unchanged
+        assert_eq!(app(&b, &f, crate::mcp::SELF_SERVER_NAME, "run", json!({"command": "echo x > orders.py"})), None);
+        assert_eq!(app(&b, &f, "fs", "read_file", json!({"path": "orders.py", "command": "x"})), None, "a lookup still runs");
+    }
+
     #[cfg(unix)]
     #[test]
     fn lookups_read_only_tools_and_kwants_own_tools_run_while_locked() {
