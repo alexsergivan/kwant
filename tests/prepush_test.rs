@@ -1690,7 +1690,11 @@ async fn a_yes_to_a_team_bots_question_about_a_held_push_lets_that_commit_go_and
         "{author}'s push of `feat/layers-backend` is held: kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?"
     );
 
-    // Bot b is in no team with a yet: its question, and the person's yes, change nothing
+    // Bot b is in no team with a yet (a fresh install seeds @helpers with every bot: QA B1, Dec
+    // 19), so its question, and the person's yes, change nothing
+    for t in env.state.db.list_teams(&kwnt::db::spaces::SpaceId::new(space.as_str())).await.unwrap() {
+        assert!(env.state.db.delete_team(&t.id).await.unwrap());
+    }
     let q = asks(&env, &env.b, &ask).await;
     taps(&env, &q, 0).await;
     assert_eq!(card_now(&env, &card.id).await.status, BLOCKED, "a bot in another team");
@@ -1701,9 +1705,16 @@ async fn a_yes_to_a_team_bots_question_about_a_held_push_lets_that_commit_go_and
         let q = asks(&env, &env.b, &ask).await;
         taps(&env, &q, i).await;
     }
-    let q = asks(&env, &env.b, &ask).await;
-    let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "yes, but after CI is green"}))).await;
-    assert_eq!(s.as_u16(), 200);
+    // Typed answers that start like a yes but say no or ask something back (QA B2)
+    for typed in ["yes, but after CI is green", "ok, cancel the push", "ok what is the blocker?", "yes when CI is green"] {
+        let q = asks(&env, &env.b, &ask).await;
+        let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": typed}))).await;
+        assert_eq!(s.as_u16(), 200);
+        assert_eq!(card_now(&env, &card.id).await.status, BLOCKED, "typed {typed:?}");
+    }
+    // A yes to a question about stopping the push (QA F3)
+    let q = asks(&env, &env.b, &format!("Shall I cancel {author}'s push of feat/layers-backend and delete the branch?")).await;
+    taps(&env, &q, 0).await;
     // A yes about another branch (a longer name that starts the same)
     let q = asks(&env, &env.b, &ask.replace("feat/layers-backend", "feat/layers-backend-squash")).await;
     taps(&env, &q, 0).await;
@@ -1754,8 +1765,19 @@ async fn a_yes_that_names_only_the_author_lets_its_one_held_push_go() {
     let folder = repo(&env, "yesname");
     let card = blocked_card(&env, &space, &folder, "juno-yes-name", "YESNAMEMARK").await;
     let author = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
-    // Live wording of 7ee558e5: no branch, only the author and "push"
-    let q = asks(&env, &env.b, &format!("kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?")).await;
+    // A question that names only the author and "push", but not that it is held, doesn't count
+    // (QA F3: "Should AudioBackend push back the release to Monday?")
+    for text in [
+        format!("kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?"),
+        format!("Should {author} push back the release to Monday?"),
+    ] {
+        let q = asks(&env, &env.b, &text).await;
+        let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "ok"}))).await;
+        assert_eq!(s.as_u16(), 200);
+        assert_eq!(card_now(&env, &card.id).await.status, BLOCKED, "{text}");
+    }
+    // Wording like 7ee558e5's: no branch, the author, "push" and "held"
+    let q = asks(&env, &env.b, &format!("{author}'s push is held: kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?")).await;
     let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "ok"}))).await;
     assert_eq!(s.as_u16(), 200);
     let row = card_now(&env, &card.id).await;
