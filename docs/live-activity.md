@@ -157,7 +157,10 @@ examples, is `s1-contract.md` / `s1-fixture.json` (work-transparency folder); in
   subject?, activeForm?}`, `TaskList {}` and `TaskGet {taskId}`. They need no approval, stay
   allowed while a plan is locked, and fold into the same plan with `source` `task_tools`: one
   task per call (a create adds it, an update ticks or renames it, `deleted` drops it), and only
-  `TaskList`, the whole list, drops what it leaves out. Claude's ids are read from its
+  `TaskList`, the whole list, drops what it leaves out. Each turn is a new Claude session whose
+  task list starts empty, so the turn's first task call drops what earlier turns left live (ids
+  stay; a task with the same title gets its old id back). A task past the 50-item cap counts once
+  in `truncated`. Claude's ids are read from its
   `tool_use_result` (or the result text); the `description` is never read. Unused, the tools add
   about 26 prompt tokens per model call (they are deferred: names only until the bot loads them).
 - A Claude helper's (sub-agent's) plan calls are not the bot's plan: their lines carry

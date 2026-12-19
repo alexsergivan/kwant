@@ -343,6 +343,8 @@ pub struct Plan {
     /// Items left out of the newest list because it was longer than [`MAX_ITEMS`].
     pub truncated: usize,
     pub updated_at: String,
+    /// Keys of the tasks left out past the cap this turn, so each counts once in `truncated`.
+    cut: std::collections::HashSet<String>,
 }
 
 impl Plan {
@@ -382,6 +384,7 @@ impl Plan {
         }
         let truncated = incoming.len().saturating_sub(MAX_ITEMS);
         incoming.truncate(MAX_ITEMS);
+        self.cut.clear();
         let mut changed = first_list || truncated != self.truncated;
         self.truncated = truncated;
 
@@ -448,11 +451,24 @@ impl Plan {
     /// (`TaskList`) goes through [`Plan::apply`]; otherwise the change touches only its own tasks:
     /// a new subject is added after the live items, a known one updated in place (a dropped one
     /// comes back with its id), and `drop` subjects are dropped. Same masking, cut and cap.
+    ///
+    /// The turn's first task change starts the plan afresh: kwnt starts claude as a new session
+    /// each turn and its task list starts empty, so items earlier turns left live are dropped
+    /// (their ids stay, and a task with the same title comes back with its old id).
     pub fn apply_tasks(&mut self, change: TaskChange, clean: impl Fn(&str) -> String, now: &str) -> bool {
         if change.whole {
             return self.apply(PlanList { source: TASK_SOURCE, items: change.items }, clean, now);
         }
-        let mut changed = self.source.is_none();
+        let changed_source = self.source != Some(TASK_SOURCE);
+        let mut changed = changed_source;
+        if changed_source {
+            for item in self.items.iter_mut().filter(|i| i.status != ItemStatus::Dropped) {
+                item.status = ItemStatus::Dropped;
+                item.updated_at = now.to_string();
+            }
+            self.truncated = 0;
+            self.cut.clear();
+        }
         self.source = Some(TASK_SOURCE);
         for text in change.drop {
             let key = key_of(&one_line(&clean(&text), MAX_TEXT));
@@ -481,8 +497,11 @@ impl Plan {
                 }
                 None => {
                     if self.total() >= MAX_ITEMS {
-                        self.truncated += 1;
-                        changed = true;
+                        // a task past the cap counts once, however often it is updated
+                        if self.cut.insert(key) {
+                            self.truncated += 1;
+                            changed = true;
+                        }
                         continue;
                     }
                     self.next_n += 1;
@@ -746,13 +765,12 @@ mod tests {
 
     #[test]
     fn one_task_change_keeps_the_rest_of_the_plan() {
-        // an earlier turn's items (seeded) stay: a task call isn't the whole list
-        let mut earlier = Plan::default();
-        earlier.apply(todowrite(vec![todo("Earlier step", "completed")]), same, "t0");
+        // a task call isn't the whole list: this turn's other tasks stay as they are
         let (mut board, mut plan) = (TaskBoard::default(), Plan::default());
-        plan.seed(earlier.items().to_vec());
+        create(&mut board, &mut plan, "6", "First step", "t1");
+        update(&mut board, &mut plan, "6", "pending", "in_progress", "t1");
         create(&mut board, &mut plan, "7", "New step", "t1");
-        assert_eq!(rows(&plan), vec![r("p1", "Earlier step", "completed"), r("p2", "New step", "pending")]);
+        assert_eq!(rows(&plan), vec![r("p1", "First step", "in_progress"), r("p2", "New step", "pending")]);
 
         // an update to a task this turn never saw changes nothing
         assert!(!update(&mut board, &mut plan, "3", "pending", "completed", "t2"));
@@ -762,6 +780,37 @@ mod tests {
         // TaskGet and TaskStop aren't plan changes
         assert_eq!(board.finish("TaskGet", &json!({ "taskId": "7" }), &json!({ "task": { "id": "7" } }), ""), None);
         assert!(!is_task_tool("TaskStop") && !is_task_tool("Task") && is_task_tool("TaskCreate"));
+    }
+
+    #[test]
+    fn a_new_claude_session_starts_the_task_plan_afresh() {
+        // QA F1: each turn is a new claude session with an empty task list, so what the last
+        // turn left live is dropped at this turn's first task call; ids hold
+        let mut earlier = Plan::default();
+        earlier.apply(todowrite(vec![todo("Old done", "completed"), todo("Old current", "in_progress"), todo("Old next", "pending")]), same, "t0");
+        let (mut board, mut plan) = (TaskBoard::default(), Plan::default());
+        plan.seed(earlier.items().to_vec());
+        assert!(create(&mut board, &mut plan, "1", "New step", "t1"));
+        update(&mut board, &mut plan, "1", "pending", "in_progress", "t1");
+        assert_eq!(
+            rows(&plan),
+            vec![r("p4", "New step", "in_progress"), r("p1", "Old done", "dropped"), r("p2", "Old current", "dropped"), r("p3", "Old next", "dropped")]
+        );
+        assert_eq!((plan.total(), plan.done(), plan.current().map(|i| i.id.as_str())), (1, 0, Some("p4")));
+        // the same title again comes back with its old id
+        create(&mut board, &mut plan, "2", "Old next", "t2");
+        assert_eq!(plan.items()[1].id, "p3");
+        assert_eq!(plan.total(), 2);
+
+        // QA F1b: a scope full of live items from earlier turns still shows the new tasks
+        let mut full = Plan::default();
+        full.apply(todowrite((1..=MAX_ITEMS).map(|i| todo(&format!("old {i}"), "pending")).collect()), same, "t0");
+        let (mut board, mut plan) = (TaskBoard::default(), Plan::default());
+        plan.seed(full.items().to_vec());
+        create(&mut board, &mut plan, "1", "Fresh", "t1");
+        assert_eq!((plan.total(), plan.truncated, plan.items().len()), (1, 0, MAX_ITEMS));
+        assert_eq!(plan.items()[0].text, "Fresh");
+        assert_eq!(plan.items()[0].id, format!("p{}", MAX_ITEMS + 1));
     }
 
     #[test]
@@ -802,6 +851,11 @@ mod tests {
             plan.apply_tasks(change, same, "t2");
         }
         assert_eq!(plan.total(), MAX_ITEMS);
+        assert_eq!(plan.truncated, 10);
+        // QA F2: updating a task past the cap doesn't count it again
+        let ticked = json!({ "success": true, "taskId": "60", "statusChange": { "from": "pending", "to": "completed" } });
+        let change = board.finish("TaskUpdate", &json!({ "taskId": "60", "status": "completed" }), &ticked, "").unwrap();
+        assert!(!plan.apply_tasks(change, same, "t3"));
         assert_eq!(plan.truncated, 10);
     }
 }
