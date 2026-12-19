@@ -8,6 +8,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.26] - 2026-12-19
+
+kwant 0.12.26: smaller changes and fixes.
+
+### Fixed
+- The watchdog now spots a real key written inside a placeholder when it is a UUID or has `/`, `+` or `=` in it (#2396)
+- A check result card's Passed/Failed chip is now the same height as the other chips in results (#2398)
+- While a plan waits for approval, an app tool that takes a command or runs code now follows the same rules as Bash, whatever its name; tools that take a `command` action, such as Notion's page update, also wait until the plan is approved (#2393)
+- A bot waiting on you now looks it everywhere: its face and ring match the Needs you list, and on a team's home its card says "Waiting for you" and the top line counts it as needing you. In Dev mode, a bot fixing its own held push isn't shown as waiting for you (#2400)
+- In the usage trend, a day with AI use but no reported cost now has its own brighter line that lights up when you point at it, instead of looking like a day without AI use (#2403)
+- Bots writing their own reminder wording for a gathering are now told they can use `{price}`, which stays empty when there's no price (#2406)
+- Asking a team to push or merge everything no longer starts a new piece of work or asks you what to plan; the lead just lands it, or says there's nothing left to push (#2397)
+- In This week on the Mission board, values line up across the row when a label wraps to two lines (#2407)
+
 ## [Mac 0.12.25] - 2026-12-19
 
 kwant 0.12.25: smaller changes and fixes.
