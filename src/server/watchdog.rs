@@ -272,11 +272,19 @@ const RANDOM_RUN_MIN: usize = 16;
 /// (a base64 or AWS secret such as `wJalrXUt…/K7MDENG/…`) but stops at any other separator, so
 /// `your-api-key-here-1234` is no key. A UUID (8-4-4-4-12 hex, mixing letters and digits) counts
 /// too. secret-shape-uuid-base64.
+///
+/// A run that only reaches [`RANDOM_RUN_MIN`] across `/`, `+` or `=` must also mix upper and lower
+/// case, as a random base64 key does, so a path, URL or email with a digit in it
+/// (`/prod/app1/db/password`, `…/oauth2/v2.0/token`, `name+alerts2026@…`) is no key.
+/// secret-shape-quiet-paths.
 fn secret_shaped(inner: &str) -> bool {
-    let mixed = |s: &str| s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().any(|b| b.is_ascii_alphabetic());
+    let has = |s: &str, f: fn(&u8) -> bool| s.bytes().any(|b| f(&b));
+    let mixed = |s: &str| has(s, u8::is_ascii_digit) && has(s, u8::is_ascii_alphabetic);
+    let long = |s: &str| s.bytes().filter(u8::is_ascii_alphanumeric).count() >= RANDOM_RUN_MIN;
     crate::drivers::activity::looks_secret(inner)
+        || inner.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| long(run) && mixed(run))
         || inner.split(|c: char| !c.is_ascii_alphanumeric() && !"/+=".contains(c)).any(|run| {
-            run.bytes().filter(u8::is_ascii_alphanumeric).count() >= RANDOM_RUN_MIN && mixed(run)
+            long(run) && mixed(run) && has(run, u8::is_ascii_uppercase) && has(run, u8::is_ascii_lowercase)
         })
         || inner.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| uuid_shaped(w) && mixed(w))
 }
