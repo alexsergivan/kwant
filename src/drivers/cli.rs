@@ -1331,6 +1331,9 @@ const CLAUDE_LINE_MAX: usize = 16 * 1024 * 1024;
 const CLAUDE_PLAIN_MAX: usize = 8 * 1024 * 1024;
 /// Longest tool input shown on a claude tool call's `ToolCallPending`.
 const CLAUDE_SHOWN_ARGS_MAX: usize = 2000;
+/// Longest input kept on a plan tool's call (`TodoWrite`), so a long to-do list reaches the plan
+/// whole: 50 items of a 160-character text and active form, with room to spare.
+const CLAUDE_PLAN_ARGS_MAX: usize = 24_000;
 /// At most one `Progress` per this long, however fast claude prints.
 const CLAUDE_PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
@@ -1490,13 +1493,13 @@ impl ClaudeStream {
                         continue;
                     };
                     self.running.insert(id.to_string());
+                    let name = b["name"].as_str().unwrap_or("tool").to_string();
+                    // A to-do list is read whole for the plan (work transparency): up to 50 items
+                    let max = if super::plan::is_plan_tool(&name) { CLAUDE_PLAN_ARGS_MAX } else { CLAUDE_SHOWN_ARGS_MAX };
                     let args = match b["input"].to_string() {
-                        shown if shown.len() > CLAUDE_SHOWN_ARGS_MAX => {
-                            serde_json::Value::String(crate::mcp::truncate_text(&shown, CLAUDE_SHOWN_ARGS_MAX))
-                        }
+                        shown if shown.len() > max => serde_json::Value::String(crate::mcp::truncate_text(&shown, max)),
                         _ => b["input"].clone(),
                     };
-                    let name = b["name"].as_str().unwrap_or("tool").to_string();
                     if super::activity::opens_page(&name) {
                         self.page_opens.insert(id.to_string(), name.clone());
                     }

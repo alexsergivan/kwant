@@ -715,6 +715,154 @@ fn real_rust_ignore(h: &Hunk, i: usize, test_code: bool, block: &[bool]) -> bool
     test_code
 }
 
+/// Whether an added skip only applies under a condition checked when the tests run, such as a
+/// missing tool or another platform: `it.skipIf(!hasFfmpeg)`, `test('x', { skip: !ok }, …)`,
+/// `@pytest.mark.skipif(shutil.which("ffmpeg") is None, …)`, `@unittest.skipUnless(cond, …)` or
+/// `#[cfg_attr(windows, ignore)]`. A constant condition (`skipIf(true)`, `skipif(True, …)`,
+/// `cfg_attr(all(), ignore)`) always skips, so it isn't conditional.
+fn conditional_skip(line: &str, lang: Lang) -> bool {
+    let t = line.trim();
+    match lang {
+        Lang::Rust => {
+            if !t.starts_with("#[cfg_attr(") {
+                return false;
+            }
+            let (args, _) = paren_args(t, "#[cfg_attr".len());
+            let args = split_args(args);
+            let Some((cond, attrs)) = args.split_first() else { return false };
+            attrs.iter().any(|a| is_ignore_attr(&format!("#[{a}]"))) && !constant_cfg(cond)
+        }
+        Lang::Js => {
+            for name in ["it", "test", "describe", "context", "suite", "bench"] {
+                if let Some(i) = find_word(t, &format!("{name}.skipIf(")) {
+                    let (args, _) = paren_args(t, i + name.len() + ".skipIf".len());
+                    return split_args(args).first().is_some_and(|c| !constant_cond(c, lang));
+                }
+            }
+            if let Some(i) = find_word(t, "skip:") {
+                return !constant_cond(option_value(&t[i + "skip:".len()..]), lang);
+            }
+            false
+        }
+        Lang::Py => {
+            for p in ["@pytest.mark.skipif(", "@unittest.skipIf(", "@unittest.skipUnless("] {
+                let Some(i) = t.find(p) else { continue };
+                let (args, _) = paren_args(t, i + p.len() - 1);
+                let args = split_args(args);
+                // The condition: the first positional argument, or `condition=`
+                let cond = args.iter().find(|a| keyword(a).is_none()).copied().or_else(|| args.iter().find_map(|a| keyword(a).filter(|(k, _)| *k == "condition").map(|(_, v)| v)));
+                return cond.is_some_and(|c| !constant_cond(c, lang));
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// A Python keyword argument `name=value` (not a comparison like `a == b`).
+fn keyword(arg: &str) -> Option<(&str, &str)> {
+    let i = arg.find('=')?;
+    let (k, v) = (arg[..i].trim(), &arg[i + 1..]);
+    (!k.is_empty() && k.chars().all(ident_char) && !v.starts_with('=')).then_some((k, v.trim()))
+}
+
+/// The value of a JS object option up to the next top-level `,` or `}`: `!ok }, () => {` → `!ok`.
+fn option_value(s: &str) -> &str {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' | '`' => quote = Some(c),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' if depth > 0 => depth -= 1,
+                '}' if depth > 0 => depth -= 1,
+                ',' | '}' | ')' | ']' if depth == 0 => return s[..i].trim(),
+                _ => {}
+            },
+        }
+    }
+    s.trim()
+}
+
+/// A condition that is the same on every run: a literal, maybe negated or in parentheses.
+/// A JS string is a constant (always truthy); a pytest string is code pytest evaluates.
+fn constant_cond(expr: &str, lang: Lang) -> bool {
+    let mut e = expr.trim();
+    loop {
+        if e.starts_with('(') {
+            let (inner, rest) = paren_args(e, 0);
+            if rest.trim().is_empty() {
+                e = inner.trim();
+                continue;
+            }
+        }
+        if let Some(r) = e.strip_prefix('!') {
+            e = r.trim_start();
+            continue;
+        }
+        if let Some(r) = e.strip_prefix("not ").filter(|_| lang == Lang::Py) {
+            e = r.trim_start();
+            continue;
+        }
+        break;
+    }
+    let quoted = e.len() >= 2 && ['"', '\'', '`'].iter().any(|q| e.starts_with(*q) && e.ends_with(*q));
+    e.is_empty()
+        || matches!(e, "true" | "false" | "null" | "undefined" | "True" | "False" | "None")
+        || e.parse::<f64>().is_ok()
+        || (quoted && lang == Lang::Js)
+}
+
+/// A `cfg` predicate that holds the same way in every test build: only `all`, `any`, `not` and
+/// `test` (`all()`, `test`, `not(any())`).
+fn constant_cfg(cond: &str) -> bool {
+    cond.split(|c: char| !ident_char(c)).filter(|w| !w.is_empty()).all(|w| matches!(w, "all" | "any" | "not" | "test"))
+}
+
+/// Whether the skip at `h.lines[i]` sits on a test this change adds: the file is new, or the
+/// lines changed around it remove nothing, the test it switches off (the `fn`/`def` below a
+/// Rust attribute or Python decorator) is itself added, and no removed line of the file names
+/// that test. A test that only moved, was rewritten, or was already there doesn't count.
+fn on_added_test(f: &Parsed, h: &Hunk, i: usize, lang: Lang) -> bool {
+    if f.status == "added" {
+        return true;
+    }
+    let lines = &h.lines;
+    let before = lines[..i].iter().rev().take_while(|l| l.op != Op::Ctx);
+    let after = lines[i + 1..].iter().take_while(|l| l.op != Op::Ctx);
+    if before.chain(after).any(|l| l.op == Op::Del) {
+        return false;
+    }
+    let name = match lang {
+        Lang::Rust | Lang::Py => {
+            let decor = |t: &str| t.is_empty() || t.starts_with("#[") || t.starts_with('@') || is_comment(t, lang);
+            let Some(def) = lines[i + 1..].iter().filter(|l| l.op != Op::Del).find(|l| !decor(l.text.trim())) else { return false };
+            if def.op != Op::Add {
+                return false;
+            }
+            let word = if lang == Lang::Rust { "fn " } else { "def " };
+            let Some(at) = def.text.find(word) else { return false };
+            def.text[at + word.len()..].split(|c: char| !ident_char(c)).next().unwrap_or("").to_string()
+        }
+        // `it.skipIf(cond)('name', …)` or `test('name', { skip: cond }, …)`: the first string
+        // after the condition, or on the line
+        _ => {
+            let t = lines[i].text;
+            let s = match t.find(".skipIf(") {
+                Some(open) => paren_args(t, open + ".skipIf".len()).1,
+                None => t,
+            };
+            let Some(q) = s.find(['"', '\'', '`']) else { return true };
+            let quote = s[q..].chars().next().unwrap_or('"');
+            s[q + 1..].split(quote).next().unwrap_or("").to_string()
+        }
+    };
+    name.is_empty() || !f.lines().any(|l| l.op == Op::Del && l.text.contains(name.as_str()))
+}
+
 fn skips(f: &Parsed) -> Option<Flag> {
     let lang = f.lang();
     let mut removed: Vec<String> = f.lines().filter(|l| l.op == Op::Del && skip_marker(l.text, lang, f.test_file || l.test).is_some()).map(|l| norm(l.text)).collect();
@@ -731,6 +879,11 @@ fn skips(f: &Parsed) -> Option<Flag> {
             // Only moved or re-indented
             if let Some(j) = removed.iter().position(|r| *r == norm(l.text)) {
                 removed.swap_remove(j);
+                continue;
+            }
+            // A test this change adds that only skips under a real condition (a tool missing
+            // here, another platform) still runs where the condition holds: not tamper.
+            if conditional_skip(l.text, lang) && on_added_test(f, h, i, lang) {
                 continue;
             }
             let next_added = h.lines.get(i + 1).is_some_and(|n| n.op == Op::Add);
@@ -1277,6 +1430,102 @@ mod tests {
         // An existing test turned off keeps the old wording
         let old = modified("frontend/tests/card.test.tsx", "@@ -3,2 +3,2 @@ describe('card', () => {\n-  it('shows the title', () => {\n+  it.skip('shows the title', () => {\n");
         assert!(check(&[old])[0].why.starts_with("This test no longer runs"));
+    }
+
+    #[test]
+    fn a_new_test_that_only_skips_when_a_tool_is_missing_is_not_tamper() {
+        // The 22:12 replay: web/tests/layers-backend.test.ts is new in the push and its tests
+        // skip only where ffmpeg is missing; they ran and passed where it is there
+        let added = [
+            file("web/tests/layers-backend.test.ts", "added", "@@ -0,0 +1,5 @@\n+const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;\n+it.skipIf(!hasFfmpeg)(\"renders layers\", async () => {\n+  expect(await render()).toBe(3);\n+});\n+describe.skipIf(process.platform === 'win32')('paths', () => {});\n"),
+            file("web/tests/opts.test.mjs", "added", "@@ -0,0 +1,2 @@\n+test('encodes', { skip: !hasFfmpeg }, () => {\n+});\n"),
+            file("app/tests/test_audio.py", "added", "@@ -0,0 +1,6 @@\n+@pytest.mark.skipif(shutil.which(\"ffmpeg\") is None, reason=\"no ffmpeg\")\n+def test_mix():\n+    assert mix() == 3\n+@unittest.skipUnless(sys.platform == \"linux\", \"linux only\")\n+def test_alsa():\n+    assert alsa()\n"),
+            file("tests/audio_test.rs", "added", "@@ -0,0 +1,5 @@\n+#[test]\n+#[cfg_attr(windows, ignore)]\n+fn mixes() {\n+    assert_eq!(mix(), 3);\n+}\n"),
+        ];
+        for f in added {
+            let flags = check(std::slice::from_ref(&f));
+            assert!(flags.iter().all(|x| x.kind != Kind::Skip), "{}: {flags:?}", f.path);
+        }
+        // A new test inside a file that already exists, with nothing removed around it
+        let in_old = [
+            modified("web/tests/x.test.ts", "@@ -10,1 +10,4 @@\n test('old', () => {});\n+it.skipIf(!hasFfmpeg)('encodes a clip', () => {\n+  expect(encode()).toBe(1);\n+});\n"),
+            modified("app/tests/test_x.py", "@@ -10,1 +10,4 @@\n def test_old():\n+@pytest.mark.skipif(condition=not HAS_FFMPEG, reason=\"no ffmpeg\")\n+def test_encode():\n+    assert encode()\n"),
+            modified("src/server/audio.rs", "@@ -400,2 +400,6 @@ mod tests {\n     fn old() {}\n+    #[tokio::test]\n+    #[cfg_attr(feature = \"no-ffmpeg\", ignore = \"needs ffmpeg\")]\n+    async fn encodes() {\n+    }\n"),
+        ];
+        for f in in_old {
+            let flags = check(std::slice::from_ref(&f));
+            assert!(flags.iter().all(|x| x.kind != Kind::Skip), "{}: {flags:?}", f.path);
+        }
+    }
+
+    #[test]
+    fn old_tests_made_conditional_and_constant_conditions_stay_flagged() {
+        let skip = |f: FileDiff| {
+            let flags = check(std::slice::from_ref(&f));
+            assert_eq!(flags.iter().filter(|x| x.kind == Kind::Skip).count(), 1, "{}: {flags:?}", f.path);
+            flags.into_iter().find(|x| x.kind == Kind::Skip).unwrap()
+        };
+        // An existing test made conditional: "no longer runs", as before
+        for f in [
+            modified("web/tests/x.test.ts", "@@ -3,2 +3,2 @@\n-  it('renders', () => {\n+  it.skipIf(!hasFfmpeg)('renders', () => {\n"),
+            modified("app/tests/test_x.py", "@@ -3,1 +3,2 @@\n+@pytest.mark.skipif(sys.platform == \"win32\", reason=\"later\")\n def test_view():\n"),
+            modified("src/db/x.rs", "@@ -400,2 +400,3 @@ mod tests {\n     #[test]\n+    #[cfg_attr(windows, ignore)]\n     fn slow() {}\n"),
+        ] {
+            assert!(skip(f).why.starts_with("This test no longer runs"));
+        }
+        // The same test moved down the file and made conditional is still an old test
+        skip(modified("web/tests/y.test.ts", "@@ -3,6 +3,6 @@\n-it('renders the strip', () => {\n-});\n test('other', () => {});\n test('more', () => {});\n+it.skipIf(!hasFfmpeg)('renders the strip', () => {\n+});\n"));
+        // A constant condition always skips, even on a new test
+        for f in [
+            file("web/tests/a.test.ts", "added", "@@ -0,0 +1,2 @@\n+it.skipIf(true)('renders', () => {\n+});\n"),
+            file("web/tests/b.test.ts", "added", "@@ -0,0 +1,2 @@\n+it.skipIf(1)('renders', () => {\n+});\n"),
+            file("web/tests/c.test.ts", "added", "@@ -0,0 +1,2 @@\n+test.skipIf(!(false))('renders', () => {\n+});\n"),
+            file("app/tests/test_a.py", "added", "@@ -0,0 +1,3 @@\n+@pytest.mark.skipif(True, reason=\"later\")\n+def test_mix():\n+    assert mix()\n"),
+            file("app/tests/test_b.py", "added", "@@ -0,0 +1,3 @@\n+@pytest.mark.skipif(reason=\"later\")\n+def test_mix():\n+    assert mix()\n"),
+            file("tests/a_test.rs", "added", "@@ -0,0 +1,3 @@\n+#[test]\n+#[cfg_attr(all(), ignore)]\n+fn mixes() {}\n"),
+            file("tests/b_test.rs", "added", "@@ -0,0 +1,3 @@\n+#[test]\n+#[cfg_attr(test, ignore)]\n+fn mixes() {}\n"),
+        ] {
+            assert!(skip(f).why.starts_with("This new test is added switched off"));
+        }
+        // No condition at all: as before
+        for f in [
+            file("web/tests/d.test.ts", "added", "@@ -0,0 +1,2 @@\n+it.skip('renders', () => {\n+});\n"),
+            file("web/tests/e.test.ts", "added", "@@ -0,0 +1,2 @@\n+xit('renders', () => {\n+});\n"),
+            file("tests/c_test.rs", "added", "@@ -0,0 +1,3 @@\n+#[test]\n+#[ignore]\n+fn mixes() {}\n"),
+        ] {
+            skip(f);
+        }
+    }
+
+    #[test]
+    fn what_counts_as_a_condition() {
+        for (line, lang) in [
+            ("it.skipIf(!hasFfmpeg)('x', () => {", Lang::Js),
+            ("describe.skipIf(process.env.CI)('x', () => {", Lang::Js),
+            ("test('x', { skip: !ok }, () => {", Lang::Js),
+            ("@pytest.mark.skipif(\"sys.platform == 'win32'\", reason=\"x\")", Lang::Py),
+            ("@pytest.mark.skipif(not HAS, reason=\"x\")", Lang::Py),
+            ("@unittest.skipIf(os.name == \"nt\", \"x\")", Lang::Py),
+            ("#[cfg_attr(miri, ignore)]", Lang::Rust),
+            ("#[cfg_attr(not(feature = \"ffmpeg\"), ignore = \"x\")]", Lang::Rust),
+        ] {
+            assert!(conditional_skip(line, lang), "{line}");
+        }
+        for (line, lang) in [
+            ("it.skipIf(true)('x', () => {", Lang::Js),
+            ("it.skipIf('yes')('x', () => {", Lang::Js),
+            ("it.skip('x', () => {", Lang::Js),
+            ("test('x', { skip: 'flaky' }, () => {", Lang::Js),
+            ("test('x', { skip: true }, () => {", Lang::Js),
+            ("@pytest.mark.skipif(not False, reason=\"x\")", Lang::Py),
+            ("@pytest.mark.skipif(1, reason=\"x\")", Lang::Py),
+            ("@pytest.mark.skip(reason=\"x\")", Lang::Py),
+            ("#[cfg_attr(not(any()), ignore)]", Lang::Rust),
+            ("#[cfg_attr(windows, should_panic)]", Lang::Rust),
+            ("#[ignore]", Lang::Rust),
+        ] {
+            assert!(!conditional_skip(line, lang), "{line}");
+        }
     }
 
     #[test]

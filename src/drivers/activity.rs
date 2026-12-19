@@ -105,6 +105,13 @@ pub struct ActivityLog {
     /// The arguments of each open tool step (index in `steps`), as the engine sent them, so a
     /// refusal noted without the engine's id finds its own call (28q).
     open_args: HashMap<usize, Value>,
+    /// Work transparency slice 1: the engine's own plan ([`super::plan`]), from the turn's own
+    /// plan tool calls (never a delegated or sub-agent's, which come `Scoped`).
+    plan: super::plan::Plan,
+    /// The plan's scope: `("thread", id)`, else `("chat", id)`.
+    plan_scope: Option<(&'static str, String)>,
+    /// The plan changed since [`ActivityLog::take_plan_change`] last looked.
+    plan_changed: bool,
 }
 
 /// A call kwnt refused on its own (28k), and which call that was (28q).
@@ -196,6 +203,7 @@ impl ActivityLog {
     /// and is kept on the step when it ends.
     pub fn observe(&mut self, event: &RuntimeEvent) -> Vec<Step> {
         let mut changed = Vec::new();
+        let own_call = !matches!(event, RuntimeEvent::Scoped { .. });
         match event.unscoped() {
             RuntimeEvent::ThinkingDelta(text) => {
                 if text.trim().is_empty() && self.thinking.is_none() {
@@ -232,6 +240,9 @@ impl ActivityLog {
                     self.tools.insert(id.clone(), i);
                     self.open_args.insert(i, args.clone());
                     changed.push(self.steps[i].clone());
+                }
+                if own_call {
+                    self.see_plan(name, args);
                 }
             }
             RuntimeEvent::ToolCallCompleted { id, result } => {
@@ -608,13 +619,59 @@ impl ActivityLog {
             .collect()
     }
 
-    /// What is saved on the reply as `meta.activity`.
+    /// What is saved on the reply as `meta.activity`: the steps, and the plan when the bot's own
+    /// plan tool sent one this turn (`plan`, contract v1; missing means no plan).
     pub fn to_json(&self) -> Value {
         let mut v = json!({ "steps": self.steps.iter().map(Step::to_json).collect::<Vec<_>>() });
         if self.dropped > 0 {
             v["dropped"] = json!(self.dropped);
         }
+        if let Some(plan) = self.plan_json() {
+            v["plan"] = plan;
+        }
         v
+    }
+
+    /// A plan tool call's list, masked like a step title and with home folders hidden.
+    fn see_plan(&mut self, name: &str, args: &Value) {
+        let Some(list) = super::plan::parse(name, args) else { return };
+        let secrets = &self.secrets;
+        let clean = |text: &str| hide_home_paths(&redact(text, secrets));
+        if self.plan.apply(list, clean, &now()) {
+            self.plan_changed = true;
+        }
+    }
+
+    /// Where the plan's ids hold: the turn's thread, else its chat.
+    pub fn set_plan_scope(&mut self, kind: &'static str, id: String) {
+        self.plan_scope = Some((kind, id));
+    }
+
+    pub fn plan_scope(&self) -> Option<(&'static str, String)> {
+        self.plan_scope.clone()
+    }
+
+    /// The scope's plan items from earlier turns, so their ids and ticks hold this turn.
+    pub fn seed_plan(&mut self, items: Vec<super::plan::PlanItem>) {
+        self.plan.seed(items);
+    }
+
+    pub fn plan(&self) -> &super::plan::Plan {
+        &self.plan
+    }
+
+    /// The plan as it goes out (contract v1), once the bot's own plan tool sent a list this turn.
+    pub fn plan_json(&self) -> Option<Value> {
+        let (kind, id) = self.plan_scope.as_ref().map_or(("chat", ""), |(k, id)| (*k, id.as_str()));
+        self.plan.to_json(kind, id)
+    }
+
+    /// The plan, when it changed since the last call: what goes out next to the step.
+    pub fn take_plan_change(&mut self) -> Option<Value> {
+        if !std::mem::take(&mut self.plan_changed) {
+            return None;
+        }
+        self.plan_json()
     }
 }
 

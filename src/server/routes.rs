@@ -3453,6 +3453,9 @@ async fn run_kwant_turn_inner(
         tag: tag.clone(),
         activity: super::activity::TurnActivity::start(state.event_sender.clone(), tag.clone()),
     };
+    // Work transparency: the bot's own plan keeps its ids across turns in this thread or chat.
+    // Boxed so its query doesn't grow this future's frame
+    Box::pin(event_broadcast.activity.keep_plan(state.db.clone(), target_kwant.space_id.clone())).await;
     let park_prompt = prompt.clone();
     let db = state.db.clone();
     let router = state.router.clone();
@@ -5653,7 +5656,12 @@ async fn send_chat_routed(
         _ => typed_answer,
     };
     if let Some((asker, qid)) = &asked {
-        if super::questions::answer_by_message(&state, qid, &payload.prompt).await {
+        let (answered, note) = super::questions::answer_typed(&state, qid, &payload.prompt, from_person).await;
+        // prepush-yes: the bot that asked hears what the person's yes let go
+        if let Some(note) = note {
+            payload.prompt.push_str(&note);
+        }
+        if answered {
             return Ok(Json(json!({
                 "status": "answered",
                 "user_message_id": saved_user_msg.id,

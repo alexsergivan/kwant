@@ -206,7 +206,7 @@ import {
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
-import { askAction, asksHere, closedId, markHolds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
@@ -4949,7 +4949,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   );
   // A team turn waiting on one bot's question: its teammates that already replied read "Done" (UX audit #2).
   const doneKwants = doneLines(messages, awaitingBotHere, isChannel, (id) => botOf(id, kwants));
-  const botStatus = withLimitWaits(botStatuses({ turns: Object.values(turns), awaiting: awaitingTurns, needsYou: needsYouByKwant }), h4Status);
+  // avatar-dot-matches-needs-you: the bots in the Needs you list, one set for the avatar dot and the header pill, built
+  // from the same markHolds asks as the list, so a bot's face, ring and team card say Waiting for you only when it is listed.
+  const needsYouListed = useMemo(
+    () => needsYouListedIds(awayItems, prepush.cards, devOn, openStepsByKwant(humanSteps), new Set(kwants.map((k) => k.id)), openStepsByKwant(humanSteps, true)),
+    [awayItems, prepush.cards, devOn, humanSteps, kwants],
+  );
+  const botStatus = withLimitWaits(botStatuses({ turns: Object.values(turns), awaiting: awaitingTurns, needsYou: needsYouByKwant, listed: needsYouListed }), h4Status);
 
   // Avatar moods and the background-tab signal come from the same state as the sidebar's dots.
   const needsYouNow = Object.entries(botStatus).filter(([, st]) => st === 'needs_you').map(([id]) => id);
@@ -5295,10 +5301,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // new-look-monitor B2a: the header's "N working · View" pill. Same busy lines and the same needs-you set as the
   // sidebar rows and the phone Chats "Working" section, so they agree; a bot waiting on the person is not listed.
-  const monitorNeeds = new Set([
-    ...needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant).map((r) => r.kwant_id),
-    ...needsYouNow,
-  ]);
+  // A bot fixing its own held push (Dev mode) is working, so it counts here and is not hidden as waiting on you.
+  const monitorNeeds = new Set([...needsYouListed, ...needsYouNow]);
   const runningRows = monitorRows(kwants, busyKwants, busyTitles, monitorNeeds, Object.values(turns));
   const openRunning = (r: MonitorRow<Kwant>) => {
     const t = r.turn;

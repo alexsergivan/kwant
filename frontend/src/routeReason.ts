@@ -131,12 +131,36 @@ const withoutRouter = (s: string) =>
     .trim();
 
 /**
+ * name-once (Oleks, Dec 19): the routing line's picked-why without the answerer's name. The reply header right below
+ * names the bot, so the line says why, not who again. Details keeps the named sentence (pickedLine via routeReasonText).
+ */
+function namelessPicked(r: RouteReasonInput): string | null {
+  switch (r.basis) {
+    case 'concierge':
+      return 'No specialist fits, answering generally.';
+    case 'ask':
+      return 'You picked them.';
+    case 'handback': {
+      const by = r.handedBackBy || handbackName(r.reason);
+      return by && by !== r.kwantName ? `${by} said it’s not their area.` : 'The first bot said it’s not their area.';
+    }
+    case 'learned':
+      return 'You sent a message like this to them before.';
+    case 'guide':
+      return 'This is about kwant itself.';
+    default:
+      return null;
+  }
+}
+
+/**
  * 36c router-one-line: the short why after the name on the chat's routing line. Never names the router and never
  * says it was offline (that stays in Details via routeWhyText, and in Settings). Never repeats the name with its
- * role. Null when the line already says it all.
+ * role, and (name-once) never says the answerer's name at all: the line or the reply header already does.
+ * Null when the line already says it all.
  */
 export function routeLineWhy(r: RouteReasonInput & { mode?: string }): string | null {
-  const picked = pickedLine(r);
+  const picked = namelessPicked(r);
   if (picked) return picked;
   const terms = (r.matchedTerms ?? []).filter(Boolean).slice(0, 4);
   const mentions = terms.length ? `Your message mentions ${terms.join(', ')}.` : null;
@@ -162,6 +186,8 @@ export function routeLineWhy(r: RouteReasonInput & { mode?: string }): string | 
   }
   if (r.fallback) return mentions ?? 'Words in your message matched their role.';
   const own = r.reason ? withoutRouter(r.reason) : '';
-  if (!own) return null;
+  // name-once: a server sentence that names the answerer stays in Details only.
+  const answerer = r.kwantName?.trim();
+  if (!own || (answerer && own.includes(answerer))) return null;
   return /[.!?]$/.test(own) ? own : `${own}.`;
 }
