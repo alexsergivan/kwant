@@ -2517,42 +2517,80 @@ pub async fn push_anyway(state: &AppState, row: &PrepushRow, reason: &str) -> Re
 /// the question's time is kept to the second, the card's to the millisecond.
 const ASKED_SLACK_MS: i64 = 5_000;
 
-/// Whether the person's answer `answer` lets a push go: it starts with a yes ("Yes, let it push
-/// and merge", "ok", "go ahead", "push anyway") and holds nothing back ("not now", "run one more
-/// review first, then push", "yes, but after CI").
-pub fn says_go(answer: &str) -> bool {
+/// Words of an answer or a question that stop or undo a push rather than let it go.
+const STOP_WORDS: [&str; 14] = ["cancel", "drop", "abort", "revert", "reject", "close", "delete", "discard", "never", "nope", "nah", "skip", "undo", "remove"];
+
+/// Words a typed answer may be made of and still be a plain yes (QA B2, Dec 19).
+const GO_WORDS: [&str; 17] = ["yes", "yep", "yeah", "ok", "okay", "sure", "go", "ahead", "please", "do", "push", "it", "anyway", "let", "and", "merge", "approved"];
+
+/// Whether the person's answer `answer` lets a push go. `tapped`: it is one of the question's
+/// own choices, so the bot wrote it; it counts when it starts with a yes ("Yes, let it push and
+/// merge") and holds nothing back ("Run one more review first, then push", "Not now"). Typed
+/// text counts only when every word is a go-word ("ok", "yes, push it", "go ahead") and it asks
+/// nothing back (no `?`): "ok, cancel the push", "yes when CI is green" and "ok what is the
+/// blocker?" let nothing go.
+pub fn says_go(answer: &str, tapped: bool) -> bool {
     let a = answer.trim().to_lowercase();
     let words: Vec<&str> = a.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}')).filter(|w| !w.is_empty()).collect();
     let Some(first) = words.first() else { return false };
+    if a.contains('?') {
+        return false;
+    }
+    if !tapped {
+        return words.iter().all(|w| GO_WORDS.contains(w));
+    }
     let yes = matches!(*first, "yes" | "yep" | "yeah" | "y" | "ok" | "okay" | "sure" | "approve" | "approved" | "go")
         || ["push anyway", "push it", "let it push", "let it go", "go ahead"].iter().any(|p| a.starts_with(p));
     const HOLD: [&str; 18] = ["not", "don't", "don\u{2019}t", "dont", "no", "wait", "first", "later", "review", "again", "check", "hold", "stop", "but", "unless", "after", "before", "instead"];
-    yes && !words.iter().any(|w| HOLD.contains(w))
+    yes && !words.iter().any(|w| HOLD.contains(w) || STOP_WORDS.contains(w))
 }
 
 /// Whether the question `text` asks about held card `row` (by `author`): it names the card, or
-/// it is about a push and names the card's branch ([`crate::server::waiting::names_branch`]).
-/// `by_name`: it is about a push and names only the author ("Let the push go through so
-/// AudioBackend can open the PR?"), which counts only when that author has one held card.
+/// it is about a push and names the card's branch ([`crate::server::waiting::names_branch`]; a
+/// branch with no `/`, `-` or `_` in its name, like `main`, only in backticks). `by_name`: it is
+/// about a held push ("held" or "pre-push") and names only the author ("AudioBackend's push is
+/// held. Let the push go through so AudioBackend can open the PR?"), which counts only when that
+/// author has one held card. A question about stopping the push ("Shall I cancel …'s push and
+/// delete the branch?") never counts: a yes to it is not a yes to the push.
 fn asks_about(text: &str, row: &PrepushRow, author: &str) -> (bool, bool) {
+    let lower = text.to_lowercase();
+    // The card's own branch may hold such a word (`fix/drop-old-api`)
+    let bare = match row.branch.trim() {
+        "" => lower.clone(),
+        b => lower.replace(&b.to_lowercase(), " "),
+    };
+    let words: Vec<&str> = bare.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).collect();
+    if words.iter().any(|w| STOP_WORDS.contains(w)) {
+        return (false, false);
+    }
     if text.contains(&row.id) {
         return (true, false);
     }
-    if !text.to_lowercase().contains("push") {
+    if !lower.contains("push") {
         return (false, false);
     }
-    if crate::server::waiting::names_branch(text, &row.branch) {
+    let branch = row.branch.trim();
+    let plain = !branch.contains(['/', '-', '_']);
+    let named_branch = if plain {
+        !branch.is_empty() && text.contains(&format!("`{branch}`"))
+    } else {
+        crate::server::waiting::names_branch(text, branch)
+    };
+    if named_branch {
         return (true, false);
     }
     // A question that names some other branch is about that branch, even when it names the author
     if names_a_branch(text) {
         return (false, false);
     }
-    let named = !author.trim().is_empty() && text.match_indices(author.trim()).any(|(i, m)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + m.len()..].chars().next();
-        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
-    });
+    let held = words.iter().any(|w| matches!(*w, "held" | "pre-push" | "prepush"));
+    let named = held
+        && !author.trim().is_empty()
+        && text.match_indices(author.trim()).any(|(i, m)| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + m.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        });
     (false, named)
 }
 
@@ -2575,7 +2613,9 @@ fn names_a_branch(text: &str) -> bool {
 /// `None` when the answer let nothing go. Callers pass only answers the person gave themselves,
 /// never a bot's or a default.
 pub async fn release_on_yes(state: &AppState, q: &crate::db::questions::Question, answer: &str) -> Option<String> {
-    if !says_go(answer) {
+    // A tapped choice is the bot's own wording; anything else the person typed
+    let tapped = q.choice_list().iter().any(|c| c.trim().eq_ignore_ascii_case(answer.trim()));
+    if !says_go(answer, tapped) {
         return None;
     }
     let space = state.db.space_of_kwant(&q.kwant_id).await.ok()??;
@@ -2766,6 +2806,70 @@ pub async fn retry_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn held_card(branch: &str) -> PrepushRow {
+        PrepushRow {
+            id: "pp_89a600e1".into(),
+            space_id: "s".into(),
+            kwant_id: "k".into(),
+            folder: "/f".into(),
+            branch: branch.into(),
+            head_sha: "abc".into(),
+            status: BLOCKED.into(),
+            card: None,
+            overridden_by: None,
+            overridden_at: None,
+            override_reason: None,
+            tries: 5,
+            created_at: 0,
+            updated_at: 0,
+            superseded_by: None,
+            superseded_status: None,
+            push_failed: None,
+        }
+    }
+
+    // prepush-yes QA F3 (Dec 19, qa/yes-probe-questions.out): which questions a yes may answer
+    // for held card pp_89a600e1. (named, by author's name only)
+    #[test]
+    fn which_questions_are_about_a_held_push() {
+        let layers = "feat/layers-backend";
+        let cases: [(&str, &str, &str, (bool, bool)); 26] = [
+            (layers, "AudioBackend", "AudioBackend's push of `feat/layers-backend` is held: kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?", (true, false)),
+            (layers, "AudioBackend", "AudioBackend's push is held: kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?", (false, true)),
+            // Names the author and "push", not that it is held
+            (layers, "AudioBackend", "kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?", (false, false)),
+            (layers, "AudioBackend", "Let the push of feat/layers-backend-squash go through?", (false, false)),
+            (layers, "AudioBackend", "Let the push of feat/layers-backend. go through?", (true, false)),
+            (layers, "AudioBackend", "Let the push of origin/feat/layers-backend go through?", (true, false)),
+            (layers, "AudioBackend", "Let the push of feat/layers go through for AudioBackend?", (false, false)),
+            (layers, "AudioBackend", "Card pp_89a600e1 is held. Release it?", (true, false)),
+            (layers, "AudioBackend", "Card pp_89a600e1 is held. Shall I cancel it and delete the branch?", (false, false)),
+            // Rigel's four loose questions: none counts now
+            (layers, "AudioBackend", "Should AudioBackend push back the release to Monday?", (false, false)),
+            (layers, "AudioBackend", "AudioBackend wants to push the hotfix to production now. OK?", (false, false)),
+            ("main", "AudioBackend", "The main thing: should I push the docs branch?", (false, false)),
+            (layers, "AudioBackend", "Shall I cancel AudioBackend's push of feat/layers-backend and delete the branch?", (false, false)),
+            (layers, "AudioBackend", "Should AudioBackend rename the widgets file?", (false, false)),
+            (layers, "AudioBackend", "Should AudioBackendTwo push now?", (false, false)),
+            (layers, "AudioBackend", "Should audiobackend push now?", (false, false)),
+            (layers, "AudioBackend", "AudioBackend's push is held. See https://github.com/x/y/pull/31 - let it go?", (false, true)),
+            (layers, "AudioBackend", "AudioBackend's push is held on `plan.ts:73`. Let it go?", (false, false)),
+            (layers, "AudioBackend", "AudioBackend's push is held (web/tests blocker). Let it go?", (false, false)),
+            // A branch with no `/`, `-` or `_` counts only in backticks
+            ("main", "AudioBackend", "AudioBackend's push to `main` is held. Let it go?", (true, false)),
+            ("main", "AudioBackend", "AudioBackend's push to main is held. Let it go?", (false, true)),
+            ("dev", "AudioBackend", "Should the dev team push tonight?", (false, false)),
+            (layers, "", "Let the push go through?", (false, false)),
+            (layers, "Dev", "Is the Dev push fine?", (false, false)),
+            (layers, "AudioBackend", "AudioBackend's pre-push check held it. Push anyway?", (false, true)),
+            // A stop word inside the card's own branch name doesn't count as one
+            ("fix/drop-old-api", "AudioBackend", "AudioBackend's push of fix/drop-old-api is held. Let it go?", (true, false)),
+        ];
+        for (branch, author, text, want) in cases {
+            assert_eq!(asks_about(text, &held_card(branch), author), want, "{branch} {author:?}: {text}");
+        }
+    }
 
     // prepush-bots-fix (Iris's card notes): `answers` rows carry `why` and `reviewer` so the
     // hand-off lines can say what the reviewer said, not just the verdict.
