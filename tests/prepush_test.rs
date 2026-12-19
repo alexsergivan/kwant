@@ -1816,6 +1816,10 @@ async fn a_yes_to_a_question_that_asks_to_hold_the_push_keeps_it_held() {
         // QA F6 (P3a, P3b): a plan, then a go-ahead; a different commit, then push
         format!("{author}'s push of feat/layers-backend is held. I plan to reassign the task to Lin. Go ahead?"),
         format!("{author}'s push of feat/layers-backend is held. Should {author} amend the commit and push anyway?"),
+        // QA F7: a long dash before a space; QA F8: "it" after a plan, "with" a second thing
+        format!("{author}'s push of feat/layers-backend is held \u{2014} kwant has handed the decision to you. Should {author} fix the test first?"),
+        format!("{author}'s push of feat/layers-backend is held. {author} is about to amend the commit. Let it go through?"),
+        format!("{author}'s push of feat/layers-backend is held. Let it go through with the release?"),
     ];
     for text in &opposite {
         // Tapped "Yes", then typed "Yes"
