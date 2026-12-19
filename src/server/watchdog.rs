@@ -98,9 +98,9 @@ fn env_off() -> bool {
 /// Built-in tools that only work on this computer: what they return is the bot's own files and
 /// commands, not text from outside, so it never counts as steering (a repo's tests quote the
 /// phrases), and what goes into them is never a send.
-const LOCAL_TOOLS: [&str; 16] = [
+const LOCAL_TOOLS: [&str; 20] = [
     "Read", "Glob", "Grep", "LS", "Bash", "BashOutput", "KillBash", "NotebookRead", "NotebookEdit", "TodoRead", "TodoWrite",
-    "Write", "Edit", "MultiEdit", "ToolSearch", "ExitPlanMode",
+    "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "Write", "Edit", "MultiEdit", "ToolSearch", "ExitPlanMode",
 ];
 
 /// kwnt's own MCP servers (the bot's own tools), as opposed to a connection's.

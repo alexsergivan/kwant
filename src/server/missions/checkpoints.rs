@@ -1075,8 +1075,23 @@ pub async fn after_run(state: &AppState, task: &Task) -> Option<Checkpoint> {
 // The side-effect ledger
 
 /// Claude's tools that only read or plan.
-pub const NO_EFFECT_TOOLS: [&str; 11] =
-    ["Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "TodoRead", "NotebookRead", "ToolSearch", "BashOutput", "ExitPlanMode"];
+pub const NO_EFFECT_TOOLS: [&str; 15] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "LS",
+    "WebSearch",
+    "TodoWrite",
+    "TodoRead",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "NotebookRead",
+    "ToolSearch",
+    "BashOutput",
+    "ExitPlanMode",
+];
 /// Claude's tools that write one file.
 const FILE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 

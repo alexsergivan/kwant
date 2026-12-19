@@ -491,7 +491,19 @@ mod tests {
     #[test]
     fn other_tools_run_as_usual() {
         let (_tmp, f) = folder();
-        for tool in ["Read", "Grep", "Glob", "WebFetch", "Task", "TodoWrite", "mcp__github__get_file"] {
+        for tool in [
+            "Read",
+            "Grep",
+            "Glob",
+            "WebFetch",
+            "Task",
+            "TodoWrite",
+            "TaskCreate",
+            "TaskUpdate",
+            "TaskList",
+            "TaskGet",
+            "mcp__github__get_file",
+        ] {
             assert_eq!(refusal(&kwant(), tool, &json!({"file_path": "src/app.py"}), Some(&f)), None, "{tool}");
         }
     }

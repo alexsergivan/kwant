@@ -22,6 +22,11 @@ pub const MAX_THINKING_CHARS: usize = 16_000;
 pub const MAX_TITLE: usize = 160;
 /// Longest step detail (characters).
 pub const MAX_DETAIL: usize = 500;
+/// Where a driver puts a finished task tool call's answer on its `ToolCallCompleted` result:
+/// `{"data": <claude's tool_use_result>, "text": <the result's text>}`. Read for the plan
+/// ([`super::plan::TaskBoard`]) and never broadcast ([`ActivityLog::redact_event`]).
+pub const TASK_RESULT_KEY: &str = "task_result";
+
 /// Longest reason a failed tool's live `ToolCallCompleted` event carries, cut after masking
 /// (29k). The drivers (Claude's, grok's, Codex's) send the whole reason.
 pub const LIVE_ERROR_MAX: usize = 600;
@@ -112,6 +117,10 @@ pub struct ActivityLog {
     plan_scope: Option<(&'static str, String)>,
     /// The plan changed since [`ActivityLog::take_plan_change`] last looked.
     plan_changed: bool,
+    /// Claude's task tools: the turn's tasks by Claude's id ([`super::plan::TaskBoard`]).
+    tasks: super::plan::TaskBoard,
+    /// The turn's own open task tool calls, by call id: their tool name and arguments.
+    task_calls: HashMap<String, (String, Value)>,
 }
 
 /// A call kwnt refused on its own (28k), and which call that was (28q).
@@ -243,10 +252,16 @@ impl ActivityLog {
                 }
                 if own_call {
                     self.see_plan(name, args);
+                    if super::plan::is_task_tool(name) {
+                        self.task_calls.insert(id.clone(), (name.clone(), args.clone()));
+                    }
                 }
             }
             RuntimeEvent::ToolCallCompleted { id, result } => {
                 changed.extend(self.close_thinking());
+                if let Some((name, args)) = self.task_calls.remove(id).filter(|_| own_call) {
+                    self.see_task(&name, &args, result);
+                }
                 if let Some(i) = self.tools.remove(id) {
                     let args = self.open_args.remove(&i);
                     let (status, why) = step_end(result);
@@ -526,6 +541,10 @@ impl ActivityLog {
                 if let Some(Value::String(text)) = result.get_mut("content") {
                     *text = crate::mcp::truncate_text(text, crate::mcp::RECORD_RESULT_MAX_CHARS);
                 }
+                // a task tool's answer is for the plan only: its titles go out masked there
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove(TASK_RESULT_KEY);
+                }
                 RuntimeEvent::ToolCallCompleted { id: id.clone(), result }
             }
             RuntimeEvent::Scoped { tag, event } => {
@@ -638,6 +657,23 @@ impl ActivityLog {
         let secrets = &self.secrets;
         let clean = |text: &str| hide_home_paths(&redact(text, secrets));
         if self.plan.apply(list, clean, &now()) {
+            self.plan_changed = true;
+        }
+    }
+
+    /// A finished task tool call: the driver put Claude's `tool_use_result` and the result's text
+    /// under [`TASK_RESULT_KEY`]. A failed call changes nothing.
+    fn see_task(&mut self, name: &str, args: &Value, result: &Value) {
+        if result["status"] != "ok" {
+            return;
+        }
+        let task = &result[TASK_RESULT_KEY];
+        let Some(change) = self.tasks.finish(name, args, &task["data"], task["text"].as_str().unwrap_or_default()) else {
+            return;
+        };
+        let secrets = &self.secrets;
+        let clean = |text: &str| hide_home_paths(&redact(text, secrets));
+        if self.plan.apply_tasks(change, clean, &now()) {
             self.plan_changed = true;
         }
     }
@@ -1332,7 +1368,8 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
         "browser_act" | "browser_click" | "browser_type" => ("Using the browser".into(), None),
         "ask_user" => ("Asking you a question".into(), None),
         "request_human_step" => ("Asking you to do a step in the browser".into(), arg(args, &["reason"]).map(str::to_string)),
-        "todowrite" | "todo_list" | "update_plan" => ("Updating the plan".into(), None),
+        "todowrite" | "todo_list" | "update_plan" | "taskcreate" | "taskupdate" => ("Updating the plan".into(), None),
+        "tasklist" | "taskget" => ("Checking the plan".into(), None),
         _ => {
             let shown = match server {
                 Some(s) => format!("Using {tool} ({s})"),

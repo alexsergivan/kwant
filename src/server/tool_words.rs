@@ -68,6 +68,11 @@ const VERBS: &[Verb] = &[
     // specific-step-titles: Claude Code's and Codex's other built-ins, so no step reads "using ToolSearch"
     ("toolsearch", "finding the right tool", "find the right tool", false),
     ("todowrite", "updating its to-do list", "update its to-do list", false),
+    // Claude Code 2.1's task tools (work transparency): the same to-do list, one task per call
+    ("taskcreate", "updating its to-do list", "update its to-do list", false),
+    ("taskupdate", "updating its to-do list", "update its to-do list", false),
+    ("tasklist", "checking its to-do list", "check its to-do list", false),
+    ("taskget", "checking its to-do list", "check its to-do list", false),
     ("update_plan", "updating its plan", "update its plan", false),
     ("exitplanmode", "sharing its plan", "share its plan", false),
     ("search_files", "searching the files", "search the files", false),
@@ -317,6 +322,8 @@ mod tests {
             ("Agent", None, "asking a helper"),
             ("ToolSearch", None, "finding the right tool"),
             ("TodoWrite", None, "updating its to-do list"),
+            ("TaskCreate", None, "updating its to-do list"),
+            ("TaskList", None, "checking its to-do list"),
             ("Glob", None, "looking for files"),
             ("Grep", None, "searching the files"),
             ("LS", None, "listing files"),

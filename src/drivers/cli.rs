@@ -1331,6 +1331,8 @@ const CLAUDE_LINE_MAX: usize = 16 * 1024 * 1024;
 const CLAUDE_PLAIN_MAX: usize = 8 * 1024 * 1024;
 /// Longest tool input shown on a claude tool call's `ToolCallPending`.
 const CLAUDE_SHOWN_ARGS_MAX: usize = 2000;
+/// Turns on claude's task tools (Claude Code 2.1): checked in its 2.1.353 build, Dec 19 2026.
+pub const CLAUDE_TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// Longest input kept on a plan tool's call (`TodoWrite`), so a long to-do list reaches the plan
 /// whole: 50 items of a 160-character text and active form, with room to spare.
 const CLAUDE_PLAN_ARGS_MAX: usize = 24_000;
@@ -1354,6 +1356,8 @@ struct ClaudeStream {
     /// Running tool calls that open a page in the bot's browser, by `tool_use` id: their tool
     /// name, so the page title in their answer reaches the activity step (`page_title`).
     page_opens: std::collections::HashMap<String, String>,
+    /// Running task tool calls (`TaskCreate`…), by `tool_use` id: their answer reaches the plan.
+    task_calls: std::collections::HashSet<String>,
     result_line: Option<String>,
     /// Output that isn't JSON (an older claude without `stream-json`).
     plain: String,
@@ -1495,8 +1499,17 @@ impl ClaudeStream {
                     self.running.insert(id.to_string());
                     let name = b["name"].as_str().unwrap_or("tool").to_string();
                     // A to-do list is read whole for the plan (work transparency): up to 50 items
-                    let max = if super::plan::is_plan_tool(&name) { CLAUDE_PLAN_ARGS_MAX } else { CLAUDE_SHOWN_ARGS_MAX };
+                    let plan_call = super::plan::is_plan_tool(&name) || super::plan::is_task_tool(&name);
+                    // A helper's (sub-agent's) to-do list is its own: its line names the
+                    // helper's call (`parent_tool_use_id`), and its plan calls go out with no
+                    // input, so they never replace or change the bot's plan
+                    let helper = v["parent_tool_use_id"].as_str().is_some_and(|p| !p.is_empty());
+                    let max = if plan_call { CLAUDE_PLAN_ARGS_MAX } else { CLAUDE_SHOWN_ARGS_MAX };
+                    if super::plan::is_task_tool(&name) && !helper {
+                        self.task_calls.insert(id.to_string());
+                    }
                     let args = match b["input"].to_string() {
+                        _ if plan_call && helper => serde_json::json!({}),
                         shown if shown.len() > max => serde_json::Value::String(crate::mcp::truncate_text(&shown, max)),
                         _ => b["input"].clone(),
                     };
@@ -1507,10 +1520,14 @@ impl ClaudeStream {
                 }
             }
             Some("user") => {
+                // claude's own record of a tool's answer (`tool_use_result`) is the line's, so it
+                // is read only when the line answers one call
+                let one_answer = blocks.iter().filter(|b| b["type"] == "tool_result").count() == 1;
                 for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
                     let Some(id) = b["tool_use_id"].as_str().filter(|id| self.running.remove(*id)) else {
                         continue;
                     };
+                    let task_call = self.task_calls.remove(id);
                     let result = if b["is_error"] == true {
                         // Why it failed, whole: kwnt masks it before it cuts it (29k), so a secret
                         // across the cut is masked whole
@@ -1518,10 +1535,15 @@ impl ClaudeStream {
                     } else {
                         serde_json::json!({ "status": "ok" })
                     };
-                    let result = match self.page_opens.remove(id) {
+                    let mut result = match self.page_opens.remove(id) {
                         Some(name) => super::activity::with_page_title(result, &name, &tool_result_text(&b["content"])),
                         None => result,
                     };
+                    if task_call && result["status"] == "ok" {
+                        let data = if one_answer { v["tool_use_result"].clone() } else { serde_json::Value::Null };
+                        result[super::activity::TASK_RESULT_KEY] =
+                            serde_json::json!({ "data": data, "text": tool_result_text(&b["content"]) });
+                    }
                     events.push(RuntimeEvent::ToolCallCompleted { id: id.to_string(), result });
                 }
             }
@@ -2151,6 +2173,12 @@ impl Driver for CliDriver {
                 // Each Bash call starts in the bot's folder, so a `cd` kwnt approved once doesn't
                 // carry later commands somewhere "Ask only when risky" never judged
                 cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1");
+                // Work transparency: claude's task tools (TaskCreate, TaskUpdate, TaskList,
+                // TaskGet) keep its plan one task per call, and kwnt shows it (`task_tools`).
+                // Tracking only, like TodoWrite; deferred, so the tool list grows ~26 tokens
+                if !(input.no_tools || input.mcp.as_ref().is_some_and(|c| c.kwnt_only)) {
+                    cmd.env(CLAUDE_TASK_TOOLS_ENV, "1");
+                }
                 // Skip starting the user's personal MCP servers on every chat turn
                 cmd.arg("--strict-mcp-config");
                 if in_isolated_folder {
@@ -2969,6 +2997,54 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert_eq!(old.into_stdout(), "hello\nworld\n");
     }
 
+    /// Work transparency: a real Claude Code 2.1.353 turn with the task tools on (haiku, Dec 19
+    /// 2026, trimmed to its tool lines), through the stream and the activity log. The bot's own
+    /// TaskCreate / TaskUpdate (status, rename) / TaskList / TaskGet build its plan, titles only;
+    /// its helper's TaskCreate (a line with `parent_tool_use_id`) changes nothing.
+    #[test]
+    fn claude_task_tools_reach_the_plan_and_a_helpers_do_not() {
+        let mut s = ClaudeStream::default();
+        let mut log = super::super::activity::ActivityLog::with_secrets(Vec::new());
+        for line in include_str!("../../tests/fixtures/claude_task_tools.jsonl").lines() {
+            for event in s.line(line, Instant::now()) {
+                log.observe(&event);
+            }
+        }
+        let plan = log.plan_json().expect("the task tools made a plan");
+        assert_eq!(plan["source"], "task_tools");
+        let items: Vec<(&str, &str)> = plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["text"].as_str().unwrap(), i["status"].as_str().unwrap()))
+            .collect();
+        assert_eq!(items, [("Read the brief", "completed"), ("Write the summary table", "pending"), ("Write the table", "dropped")]);
+        assert_eq!((plan["total"].as_u64(), plan["done"].as_u64()), (Some(2), Some(1)));
+        let wire = plan.to_string();
+        assert!(!wire.contains("Sub agent step"), "a helper's task isn't the bot's plan: {wire}");
+        assert!(!wire.contains("for the task"), "titles only, never the description: {wire}");
+
+        // A helper's TodoWrite (its own list) doesn't replace the bot's plan either
+        let helper = serde_json::json!({"type":"assistant","parent_tool_use_id":"toolu_helper","message":{"content":[
+            {"type":"tool_use","id":"tw_h","name":"TodoWrite","input":{"todos":[{"content":"Helper step","status":"in_progress","activeForm":"Helping"}]}}
+        ]}});
+        let events = s.line(&helper.to_string(), Instant::now());
+        let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!(args, &serde_json::json!({}));
+        for event in &events {
+            log.observe(event);
+        }
+        assert_eq!(log.plan_json().unwrap()["items"], plan["items"]);
+        // The bot's own TodoWrite still replaces it whole
+        let own = serde_json::json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[
+            {"type":"tool_use","id":"tw_o","name":"TodoWrite","input":{"todos":[{"content":"Own step","status":"pending"}]}}
+        ]}});
+        for event in s.line(&own.to_string(), Instant::now()) {
+            log.observe(&event);
+        }
+        assert!(log.plan_json().unwrap().to_string().contains("Own step"));
+    }
+
     /// grok's live tool results, through grok's parser and the driver's handler, as the turn
     /// broadcasts them: each update ends its own tool, started just before it as `c<n>`.
     async fn grok_live_results(updates: &[&str]) -> Vec<serde_json::Value> {
@@ -3548,6 +3624,23 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         }
 
         const RECORD: &str = "printf '%s\\0' \"$@\" > {dir}/argv";
+
+        /// Work transparency: a claude turn with tools turns claude's task tools on; a no-tools
+        /// claude turn and other engines don't get the variable
+        #[tokio::test]
+        async fn only_a_claude_turn_with_tools_gets_the_task_tools() {
+            let seen = "printf '%s' \"${CLAUDE_CODE_ENABLE_TODO_TOOLS:-unset}\" > {dir}/todo";
+            let todo = |fake: &Fake| std::fs::read_to_string(fake.path("todo")).unwrap();
+            let fake = Fake::new("claude", &format!("{seen}\necho '{CLAUDE_RESULT}'"));
+            fake.run(turn(false)).await.unwrap();
+            assert_eq!(todo(&fake), "1");
+            let fake = Fake::new("claude", &format!("{seen}\necho '{CLAUDE_RESULT}'"));
+            fake.run(turn(true)).await.unwrap();
+            assert_eq!(todo(&fake), "unset", "a no-tools turn has no tools to add");
+            let fake = Fake::new("grok", &format!("{seen}\n{}\n{GROK_TEXT}", grok_tools("[]")));
+            fake.run(turn(false)).await.unwrap();
+            assert_eq!(todo(&fake), "unset");
+        }
 
         /// `flag` followed by `value` somewhere in `argv`.
         fn has_pair(argv: &[String], flag: &str, value: &str) -> bool {

@@ -151,6 +151,19 @@ examples, is `s1-contract.md` / `s1-fixture.json` (work-transparency folder); in
   `meta.activity.steps` / `dropped`.
 - Codex: each changed `todo_list` arrives as its own "Updating the plan" step (`<item id>`, then
   `<item id>#1`, …), like each Claude `TodoWrite`.
+- Claude Code 2.1 (print mode) has no `TodoWrite`; kwnt starts it with
+  `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (not on a no-tools or customer turn), which gives it the task
+  tools instead: `TaskCreate {subject, description, activeForm?}`, `TaskUpdate {taskId, status?,
+  subject?, activeForm?}`, `TaskList {}` and `TaskGet {taskId}`. They need no approval, stay
+  allowed while a plan is locked, and fold into the same plan with `source` `task_tools`: one
+  task per call (a create adds it, an update ticks or renames it, `deleted` drops it), and only
+  `TaskList`, the whole list, drops what it leaves out. Claude's ids are read from its
+  `tool_use_result` (or the result text); the `description` is never read. Unused, the tools add
+  about 26 prompt tokens per model call (they are deferred: names only until the bot loads them).
+- A Claude helper's (sub-agent's) plan calls are not the bot's plan: their lines carry
+  `parent_tool_use_id`, and they go out with no input, so a helper's `TodoWrite` never replaces
+  the plan and its task calls never change it. A helper's task still lands in Claude's shared
+  task list, so it shows once the bot itself calls `TaskList`.
 
 ### Per-engine coverage
 
