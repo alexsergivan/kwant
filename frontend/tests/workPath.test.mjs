@@ -161,7 +161,7 @@ test('strip with a plan: line 2 "Step 4 of 7 | Next: run the checkout tests" and
   assert.match(html, /bg-working-soft/);
   assert.match(html, /data-strip-plan-line=""><span class="tabular-nums">Step 4 of 7<\/span><span aria-hidden="true" class="mx-1.5 text-muted">\|<\/span><span class="sr-only">. <\/span>Next: run the checkout tests<\/p>/);
   assert.match(html, /<button type="button" data-see-plan=""[^>]*class="kw-button kw-button-quiet kw-button-edge kw-button-sm[^"]*"><svg[^>]*>[\s\S]*?<\/svg><span>See plan<\/span><\/button>/);
-  assert.match(html, /data-working-elapsed=""/);
+  assert.doesNotMatch(html, /data-working-elapsed=""/, 'the scene\'s own "Working . 0:04" carries the clock');
 });
 
 test('strip with a plan while it waits on you (desktop): amber, Answer stays, See plan stays', () => {
@@ -203,10 +203,36 @@ test('strip on a phone, waiting on you: line 1 whole, Answer kept, no See plan, 
   assert.match(html, /<button[^>]*data-strip-stop=""[^>]*aria-label="Stop TechLead"[^>]*h-11 w-11/);
 });
 
-test('strip line 1: past step 1 with no live step yet it says "is working", not "is getting started" (Mira check 5)', () => {
-  assert.match(m.strip({ plan, onSeePlan: () => {} }), /data-strip-sentence="">TechLead is working<\/p>/);
-  assert.match(m.strip({ plan: { step: 1, total: 7 }, onSeePlan: () => {} }), /data-strip-sentence="">TechLead is getting started<\/p>/);
-  assert.match(m.strip({ plan: { step: 0, total: 7 }, onSeePlan: () => {} }), /is getting started/);
+// Name once (name-once/spec.md C, Oleks Dec 19): this replaces Mira's check 5 ("TechLead is working").
+const visible = (html) => html.replace(/<span class="sr-only">[^<]*<\/span>/g, '').replace(/<[^>]+>/g, ' ');
+
+test('name once: while the scene is on screen the plan strip says only where the plan is, no name, no status', () => {
+  for (const p of [plan, { step: 1, total: 7, next: 'Read the ticket' }, { step: 0, total: 7 }]) {
+    for (const phone of [false, true]) {
+      const html = m.strip({ plan: p, onSeePlan: () => {}, phone });
+      assert.match(html, /data-strip-scene=""/);
+      assert.doesNotMatch(visible(html), /TechLead|is working|getting started/, `${phone ? 'phone' : 'desktop'} step ${p.step}`);
+      assert.doesNotMatch(html, /data-strip-sentence|data-working-elapsed|kw-avatar/, 'no line 1, no clock, no second creature');
+    }
+  }
+  const html = m.strip({ plan, onSeePlan: () => {} });
+  assert.match(html, /<p class="[^"]*\btruncate\b[^"]*" role="status" aria-live="polite" data-strip-plan-line=""><span class="tabular-nums">Step 4 of 7<\/span>/);
+  // The strip keeps an accessible name; only that label carries who.
+  assert.match(html, /^<div role="group" aria-label="TechLead(’|&#x27;)s plan"/);
+  // A live tool step does not bring line 1 back either.
+  const live = { turnId: 't', thinking: {}, steps: [{ id: 'e', kind: 'tool', tool: 'Edit', status: 'running', title: 'Editing a.ts', started_at: '' }] };
+  assert.doesNotMatch(visible(m.strip({ plan, live, onSeePlan: () => {} })), /TechLead|Editing/);
+});
+
+test('name once: queued and waiting turns have no scene, so line 1 keeps its words', () => {
+  for (const phone of [false, true]) {
+    const waiting = m.strip({ plan, onSeePlan: () => {}, awaitingAnswer: true, onAnswer: () => {}, phone });
+    assert.doesNotMatch(waiting, /data-strip-scene/);
+    assert.match(waiting, /data-strip-sentence="">TechLead is waiting for your answer<\/p>/);
+    const queued = m.strip({ plan, onSeePlan: () => {}, queued: true, phone });
+    assert.doesNotMatch(queued, /data-strip-scene/);
+    assert.match(queued, /data-strip-sentence="">TechLead[^<]+<\/p>/);
+  }
 });
 
 test('strip words: last step has no "Next", whitespace in the bot\'s words collapses', () => {
@@ -334,4 +360,20 @@ test('wording: the only "kwant" in the path is the ruled "Checked by kwant" (wor
   const { findBareWording } = await import('./wording.test.mjs');
   const hits = findBareWording().filter((h) => /components\/work\/|WorkingStrip\.tsx/.test(h));
   assert.deepEqual(hits, []);
+});
+
+// --- Mira's re-check of #2409 at 1f366f07e (design-check-iris-s1.md)
+
+test('re-check fix 4: on a stopped job the green line ends at the last done step, dashed from there', () => {
+  const rails = (html) => [...html.matchAll(/data-work-rail="(\w+)"/g)].map((x) => x[1]);
+  assert.deepEqual(rails(m.path({ steps, stopped: true, now: T0 })), ['ahead', 'ahead', 'ahead', 'ahead']);
+  assert.deepEqual(rails(m.path({ steps, now: T0 })), ['done', 'ahead', 'ahead', 'ahead'], 'a running job keeps the green line into Now');
+});
+
+test('re-check fixes 1-3: ChatView gives the strip no Stop, no desktop strip for a group, See plan only when the Work tab is shut', () => {
+  const src = read('src/components/ChatView.tsx');
+  const strip = src.slice(src.indexOf('const workingStrip ='), src.indexOf('/>', src.indexOf('const workingStrip =')));
+  assert.doesNotMatch(strip, /onStop=/, 'the composer Stop is the one Stop');
+  assert.match(strip, /\(!phone && \(!stripPlan \|\| grouped\)\)/);
+  assert.match(strip, /onSeePlan=\{workShown \? undefined : openWork\}/);
 });

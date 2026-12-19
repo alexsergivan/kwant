@@ -1747,7 +1747,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Bot browser button carries "Watch". Phones (≤ 767 px) keep the strip exactly as before.
   // work-transparency slice 1 (design.md section 2 point 2): with a running plan the strip shows on desktop too, while
   // the bot works and while it waits on you, with "Step N of M | Next: ..." and See plan (the Work tab or sheet).
-  const workingStrip = askOnly || (!phone && !stripPlan) || (grouped && !stripWaitsOn) ? null : (
+  // Mira's re-check of #2409: on desktop the strip is the plan strip only, for one bot; with several bots working the
+  // group card carries them and desktop keeps no strip (B2a). The strip never gets Stop: the composer's Stop is the one.
+  const workingStrip = askOnly || (!phone && (!stripPlan || grouped)) || (grouped && !stripWaitsOn) ? null : (
     <WorkingStrip
       active={isStreaming}
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
@@ -1765,7 +1767,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       phone={phone}
       audit={liveAudit}
       plan={grouped ? null : stripPlan}
-      onSeePlan={openWork}
+      // See plan only when it would open something: not while the Work tab already shows beside the chat.
+      onSeePlan={workShown ? undefined : openWork}
     />
   );
   // Cards are last in the stream. While the person follows the chat, keep the bottom pinned when a

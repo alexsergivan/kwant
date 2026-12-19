@@ -229,47 +229,59 @@ const PlanStrip: React.FC<{
 }> = ({ name, title, sentence, plan, elapsed, waiting, waitingOn, answer, phone, onAnswer, onSeePlan, onStop }) => {
   const [where, next] = stripPlanParts(plan);
   const amber = !!waitingOn;
-  // Mira's check 5: past step 1 the bot has clearly started, so the no-activity fallback says "is working".
-  const said = plan.step > 1 && sentence === `${name} is getting started` ? `${name} is working` : sentence;
+  // Name once (name-once/spec.md C, Oleks Dec 19): while the bot works, the working scene in the stream is on screen
+  // and already says who and what ("Getting started", "Working . 0:04"). So the strip says only where the plan is:
+  // "Step 4 of 7 | Next: ..." and See plan, with no name, no creature, no sentence and no clock. Queued and waiting
+  // turns have no scene, so there line 1 keeps its words ("TechLead is waiting for your answer").
+  const scene = !waiting;
   // Mira's fix 4: on a phone the waiting strip keeps "TechLead is waiting for your answer" whole (it may wrap, never
   // cut), so See plan goes (the header's Work button opens the same sheet) and Stop is its icon alone.
   const seePlan = onSeePlan && !(phone && amber);
   const iconBtn = 'kws-hit shrink-0 inline-flex h-11 w-11 items-center justify-center rounded-md';
+  const planLine = (
+    <>
+      <span className="tabular-nums">{where}</span>
+      {next && (
+        <>
+          <span aria-hidden="true" className="mx-1.5 text-muted">|</span>
+          <span className="sr-only">. </span>
+          {next}
+        </>
+      )}
+    </>
+  );
   return (
     <div
-      className={`kws-strip kws-strip-plan mx-auto mb-2 flex min-h-14 w-full max-w-chat items-center gap-2.5 rounded-[var(--kw-r-sm)] py-1.5 pl-3 ${phone ? 'pr-1' : 'pr-2'} ring-1 ring-inset ${
+      role="group"
+      aria-label={`${name}'s plan`}
+      className={`kws-strip kws-strip-plan mx-auto mb-2 flex w-full max-w-chat items-center gap-2.5 rounded-[var(--kw-r-sm)] pl-3 ${scene ? 'min-h-11 py-0.5' : 'min-h-14 py-1.5'} ${phone ? 'pr-1' : 'pr-2'} ring-1 ring-inset ${
         amber ? 'bg-warn-soft ring-warn/35' : 'bg-working-soft ring-working/30'
       }`}
       data-working-strip=""
       data-strip-plan=""
+      data-strip-scene={scene ? '' : undefined}
       data-waiting-on={waitingOn ?? undefined}
     >
-      <span className={`shrink-0 inline-flex ${waiting ? '' : 'kw-avatar-working'}`}>
-        <ModernAvatar role={title} name={name} size={28} />
-      </span>
-      <div className="min-w-0 flex-1" role="status" aria-live="polite">
-        <p className={`text-ui font-semibold leading-5 text-ink ${phone && amber ? 'break-words' : 'truncate'}`} data-strip-sentence="">
-          {said.startsWith(name) ? (
-            <>
-              {name}
-              {said.slice(name.length)}
-            </>
-          ) : (
-            said
-          )}
+      {scene ? (
+        <p className="min-w-0 flex-1 truncate text-ui text-ink" role="status" aria-live="polite" data-strip-plan-line="">
+          {planLine}
         </p>
-        <p className="truncate text-meta text-ink2" data-strip-plan-line="">
-          <span className="tabular-nums">{where}</span>
-          {next && (
-            <>
-              <span aria-hidden="true" className="mx-1.5 text-muted">|</span>
-              <span className="sr-only">. </span>
-              {next}
-            </>
-          )}
-        </p>
-      </div>
-      {!answer && (
+      ) : (
+        <>
+          <span className="shrink-0 inline-flex">
+            <ModernAvatar role={title} name={name} size={28} />
+          </span>
+          <div className="min-w-0 flex-1" role="status" aria-live="polite">
+            <p className={`text-ui font-semibold leading-5 text-ink ${phone && amber ? 'break-words' : 'truncate'}`} data-strip-sentence="">
+              {sentence}
+            </p>
+            <p className="truncate text-meta text-ink2" data-strip-plan-line="">
+              {planLine}
+            </p>
+          </div>
+        </>
+      )}
+      {!answer && !scene && (
         <span className={`shrink-0 tabular-nums text-meta text-muted${phone ? ' hidden min-[400px]:inline' : ''}`} aria-hidden="true" data-working-elapsed="">
           {elapsed}
         </span>

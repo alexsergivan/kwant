@@ -149,7 +149,8 @@ export const WorkPath: React.FC<WorkPathProps> = ({ steps, botName, botId, live 
     const last = rest.length === 0;
     items.push(
       <li key="fold" className="kw-step-in relative">
-        {!(last && !open) && <Rail kind="done" />}
+        {/* Mira's re-check fix 4: on a stopped job the green line ends at the last done step; dashed from there. */}
+        {!(last && !open) && <Rail kind={stopped && !open ? 'ahead' : 'done'} />}
         <button
           type="button"
           data-work-step="fold"
@@ -180,7 +181,7 @@ export const WorkPath: React.FC<WorkPathProps> = ({ steps, botName, botId, live 
         const dot = shownStatus(s.status, false, s.checked);
         items.push(
           <li key={s.id} className="kw-step-in relative">
-            {!tail && <Rail kind="done" />}
+            {!tail && <Rail kind={stopped && i === done.length - 1 ? 'ahead' : 'done'} />}
             <div role="button" data-work-step={s.id} data-work-status={dot} tabIndex={-1} onClick={() => onOpenStep?.(s.id)} className={`${ROW} cursor-pointer`}>
               <span className="flex justify-center">
                 <Dot status={dot} />
