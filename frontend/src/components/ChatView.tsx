@@ -633,7 +633,8 @@ export const renderFormattedText = (text: string): React.ReactNode => {
 };
 
 /**
- * 36c router-one-line: who answers, as one quiet line. "✦ Sent to Quant, the team lead · Why · Change".
+ * 36c router-one-line: who answers, as one quiet line. "✦ Sent to the team lead · Why · Who else" (name-once: the
+ * reply header below names the bot; with no role it reads "Sent to Quant").
  * The short why shows inline from md up and behind "Why" on phones; "Change" opens the candidates in place.
  * The router's own name and its offline note never show here: Details (routeWhyText) and Settings keep them.
  */
@@ -665,9 +666,15 @@ export const LayaRoutingCard: React.FC<{ routing: RoutingState; spaceName?: stri
         ) : (
           <>
             <span className="min-w-0">
+              {/* name-once (Oleks, Dec 19): the reply header right below names the bot, so with a role the line
+                  says only the role ("Sent to the team lead"); with no role it keeps the name. A discussion keeps
+                  its lead's name: several bots are in play. */}
               {isDiscuss ? 'Team discussion led by ' : 'Sent to '}
-              <b className="font-semibold text-zinc-200">{routing.kwantName}</b>
-              {role && `, ${role}`}
+              {role && !isDiscuss ? (
+                <b className="font-semibold text-zinc-200" data-route-role="">{/^(the|a|an|your)\s/i.test(role) ? role : `the ${role}`}</b>
+              ) : (
+                <b className="font-semibold text-zinc-200">{routing.kwantName}</b>
+              )}
               {why && <span className="hidden md:inline"> · {why}</span>}
             </span>
             {why && (
@@ -4013,6 +4020,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ? discussionState.currentSpeaker
                         : streamingSpeakerName || title
                     }
+                    showName={false}
                     audit={liveAudit}
                     live={liveActivity}
                     since={liveSince}
