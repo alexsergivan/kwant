@@ -162,9 +162,12 @@ import { StepsPathChip } from './StepsPathChip';
 import type { FrameworkTeam } from './FrameworkSettings';
 import { WorkTab } from './work/WorkTab';
 import { WorkButton, WorkSheet } from './work/WorkSheet';
-import { workView } from './work/workModel';
+import { parsePlan, planCounts, workView } from './work/workModel';
 import { chatWorkInput } from './work/chatWork';
-import { onOpenWork } from './work/openWork';
+import { onOpenWork, openWork } from './work/openWork';
+import { PlannedLine } from './work/PlannedLine';
+import { savedPlanCount } from './work/savedPlan';
+import type { StripPlan } from './work/planLine';
 import { StepsPath } from '../stepsPath';
 import { lazyPreload } from '../lazyPreload';
 import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
@@ -1644,6 +1647,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   });
   // one-ask-one-reply F1: the group card takes over from the single scene with 2 or more working rows (D1).
   const grouped = showsGroup(working) && !discussionState?.inProgress;
+  // work-transparency slice 1 (Iris): the running plan's place for the strip's second line ("Step 4 of 7 | Next: ...").
+  // The live plan rides the turn's activity (data.plan, seeded from /api/turns on load); counts are the plan's own.
+  const stripPlan = useMemo<StripPlan | null>(() => {
+    if (!isStreaming) return null;
+    const plan = parsePlan(liveActivity?.plan);
+    if (!plan) return null;
+    const c = planCounts(plan);
+    return { step: c.n, total: c.m, next: c.next ?? undefined };
+  }, [isStreaming, liveActivity?.plan]);
   const stripWaitsOn = isStreaming ? waitingOn({ live: liveActivity, queued: !!queued, awaitingAnswer: !!awaitingAnswer, awaitingBrowser: !!awaitingBrowser }) : null;
   // #1278: when the live turn started, for the time on its name line. Taken once, when the row stops waiting in line,
   // so it never ticks or moves; a step that started well before that (the chat was reopened mid-turn) moves it back.
@@ -1733,7 +1745,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // new-look-monitor B2a (audit C12): desktop has no strip. The header's monitor pill and the bot's own status line
   // carry who is working; the question card in the stream and the approval pill carry "Answer", and the header's
   // Bot browser button carries "Watch". Phones (≤ 767 px) keep the strip exactly as before.
-  const workingStrip = askOnly || !phone || (grouped && !stripWaitsOn) ? null : (
+  // work-transparency slice 1 (design.md section 2 point 2): with a running plan the strip shows on desktop too, while
+  // the bot works and while it waits on you, with "Step N of M | Next: ..." and See plan (the Work tab or sheet).
+  const workingStrip = askOnly || (!phone && !stripPlan) || (grouped && !stripWaitsOn) ? null : (
     <WorkingStrip
       active={isStreaming}
       name={discussionState?.inProgress && discussionState.currentSpeaker ? discussionState.currentSpeaker : streamingSpeakerName || title}
@@ -1750,6 +1764,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       onWatch={onWatchBrowser && !vmOpen ? onWatchBrowser : undefined}
       phone={phone}
       audit={liveAudit}
+      plan={grouped ? null : stripPlan}
+      onSeePlan={openWork}
     />
   );
   // Cards are last in the stream. While the person follows the chat, keep the bottom pinned when a
@@ -2892,6 +2908,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const filesOnly = files.length > 0 && isSharedFileMessage(msg.meta);
     const isThoughtOpen = openThoughts[msg.id] ?? moreDetail;
     const savedActivity = !isUser && msg.meta ? parseActivityMeta(msg.meta) : null;
+    // work-transparency slice 1: this reply's turn wrote a plan (meta.activity.plan, contract v1): "7 steps planned  See plan".
+    const plannedCount = msg.sender_role === 'kwant' && !msg.id.startsWith('temp-') ? savedPlanCount(msg.meta) : 0;
     const outcome = replyOutcome(savedActivity?.steps);
     const ranOn = isUser ? null : ranOnLabel(msg.meta);
     // reply-details-model-name: Details names the model like the chip and the bar (per-space store, no fetch).
@@ -3201,6 +3219,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {!isUser && msg.tool_calls && !savedActivity && <ToolCallsList raw={msg.tool_calls} />}
 
           {done && <DoneCheckLine done={done} />}
+
+          {plannedCount > 0 && <PlannedLine count={plannedCount} botName={displayName} onSeePlan={openWork} />}
 
           {asksOk && (
             <ApproveRow

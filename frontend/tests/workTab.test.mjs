@@ -218,6 +218,15 @@ test('keys: Up/Down move between steps, Enter shows the step’s message, Esc go
   key(document.activeElement, 'ArrowUp');
   key(document.activeElement, 'ArrowUp');
   assert.equal(document.activeElement, rows()[rows().indexOf(nowRow) - 1]);
+  // Iris's path: the row above Now is the fold of done steps. Enter opens it (focus stays on it); Enter on a step
+  // row shows that step's message (s1-frontend-seam.md, Iris adds).
+  const fold = document.activeElement;
+  assert.equal(fold.dataset.workStep, 'fold');
+  m.flushSync(() => key(fold, 'Enter'));
+  assert.equal(fold.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(shown, [], 'the fold only opens');
+  key(document.activeElement, 'ArrowDown');
+  assert.equal(document.activeElement.dataset.workStatus, 'done');
   key(document.activeElement, 'Enter');
   assert.deepEqual(shown, ['r9']);
   const esc = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });

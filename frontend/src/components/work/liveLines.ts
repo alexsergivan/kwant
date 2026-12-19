@@ -2,7 +2,7 @@
 // read from the running turn's activity steps. They use the same safe words as the strip and the working scene
 // (workingLabel): a shell step says what it does (plainShellTitle), never the raw command, which can carry a URL's
 // query or a token. Plain text only; `code` is drawn mono, never as a link.
-import { ActivityStep, LiveActivity, isOpenStep, plainTitle } from '../../activity';
+import { type ActivityStep, isOpenStep, plainTitle } from '../../activity';
 import { plainShellTitle, readableStepTitle } from '../../toolLabel';
 
 export type WorkLiveIcon = 'edit' | 'run' | 'read' | 'web' | 'other';
@@ -45,8 +45,8 @@ export function liveLineOf(step: ActivityStep): WorkLiveLine | null {
  * The newest `max` lines of the running turn, oldest first: open steps first, then the most recent finished ones.
  * Null activity or a turn with no tool steps gives [].
  */
-export function liveLines(activity: LiveActivity | null | undefined, max = 2): WorkLiveLine[] {
-  const steps = activity?.steps ?? [];
+export function liveLines(activity: { steps?: readonly ActivityStep[] } | readonly ActivityStep[] | null | undefined, max = 2): WorkLiveLine[] {
+  const steps: readonly ActivityStep[] = (Array.isArray(activity) ? activity : (activity as { steps?: readonly ActivityStep[] } | null | undefined)?.steps) ?? [];
   const open = steps.filter(isOpenStep);
   const rest = steps.filter((s) => !isOpenStep(s));
   const picked: WorkLiveLine[] = [];
@@ -58,4 +58,9 @@ export function liveLines(activity: LiveActivity | null | undefined, max = 2): W
   // Keep the order they happened in.
   const order = new Map(steps.map((s, i) => [s.id, i]));
   return picked.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+}
+
+/** The line as plain words ("Editing parser.rs"), for a Now title made from it when the plan names no current item. */
+export function lineText(l: WorkLiveLine): string {
+  return l.code ? `${l.verb} ${l.code}` : l.verb;
 }

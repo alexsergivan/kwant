@@ -1,6 +1,7 @@
 // work-transparency slice 1 (design.md §2-3, Mira; decisions.md, Ada): the Work tab's data.
 // Plan items come from the bot's own plan tool (Claude TodoWrite, Codex update_plan / todo_list), kept by the server
 // in bot_plan_items (lin-data.md §3a). They are the model's own words: untrusted, plain text, never links.
+
 import type { WorkLiveLine } from './liveLines';
 
 export type PlanStatus = 'pending' | 'in_progress' | 'completed' | 'dropped';
@@ -41,24 +42,19 @@ export interface WorkCounts {
 }
 
 /**
- * How one step reads on the path (s1-frontend-seam.md, final seam; Iris's WorkPath reads exactly these). `done` is the
- * bot's own word (a light tick) unless `checked` (kwant's check, a solid tick; never set in slice 1). Steps left after the
- * person stopped the job stay `next` and WorkPath's `stopped` prop reads them "Not started".
+ * How one step reads on the path. `done` is the bot's own word (a light tick); `checked` is kwant's check (a solid
+ * tick, slice 3). `yours` is a step for the person. `not_started` is a step left after the person stopped the job.
  */
-export type WorkStepStatus = 'done' | 'now' | 'next' | 'failed';
+export type WorkStepStatus = 'done' | 'checked' | 'now' | 'next' | 'failed' | 'yours' | 'not_started';
 
 export interface WorkStep {
   id: string;
-  /** The bot's own words: untrusted, always drawn as plain text. */
-  text: string;
+  title: string;
   status: WorkStepStatus;
-  /** Solid tick: kwant checked it (slice 3). */
-  checked?: boolean;
-  /** When the Now step started, ISO. */
-  startedAt?: string;
-  /** One plain line under the text ("kwant ran them: 2 of 14 failed"). */
+  /** When it ended (done) or started (now), ISO. */
+  at?: string;
+  /** One plain line under the title ("kwant ran them: 2 of 14 failed"). */
   note?: string;
-  /** Enter on the step shows this reply in the chat. */
   messageId?: string;
 }
 
@@ -83,7 +79,7 @@ export interface WorkView {
   state: WorkState;
   job?: WorkJob;
   steps: WorkStep[];
-  /** The Now step's last live lines (at most two), plain text. */
+  /** The Now step's last live lines (at most two), in safe words (Iris's liveLines.ts). */
   live?: WorkLiveLine[];
   /** A turn is running now (the status chip reads Working). */
   running?: boolean;
