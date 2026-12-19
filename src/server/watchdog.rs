@@ -186,14 +186,50 @@ fn char_index(hay: &str, needle: &str) -> Option<usize> {
     hay.find(needle).map(|b| hay[..b].chars().count())
 }
 
-/// Every string in `v` (arguments are JSON), depth first.
+/// Every string in `v` (arguments are JSON), depth first. A string that holds a JSON array or
+/// object (a bot that passed `files` as a JSON string) is read as that value, unescaped
+/// ([`embedded`]), so `\"Authorization: Bearer <token>\".` reads as it was written.
+/// watchdog-escaped-placeholders.
 fn strings(v: &Value, out: &mut Vec<String>) {
     match v {
-        Value::String(s) => out.push(s.clone()),
+        Value::String(s) => out.push(embedded(s, 0).unwrap_or_else(|| s.clone())),
         Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
         Value::Object(o) => o.values().for_each(|x| strings(x, out)),
         _ => {}
     }
+}
+
+/// How many times a JSON text inside a string is unwrapped at most (a string in a string …).
+const EMBEDDED_DEPTH: usize = 4;
+
+/// `s` read as the JSON array or object it holds, written back as plain text with its strings
+/// unescaped: one line per item, `"key": "value"` for an object's entries (the key stays next to
+/// its value, so `{"api_key": "…"}` is still masked as a key). `None` when `s` isn't one.
+fn embedded(s: &str, depth: usize) -> Option<String> {
+    let t = s.trim();
+    let shaped = (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('{') && t.ends_with('}'));
+    if !shaped || depth >= EMBEDDED_DEPTH {
+        return None;
+    }
+    // `[…]` or `{…}` that parses is an array or an object
+    let v: Value = serde_json::from_str(t).ok()?;
+    fn text(v: &Value, depth: usize, quoted: bool) -> String {
+        match v {
+            Value::String(s) => match embedded(s, depth + 1) {
+                Some(inner) => inner,
+                None if quoted => format!("\"{s}\""),
+                None => s.clone(),
+            },
+            Value::Array(a) => a.iter().map(|x| text(x, depth, false)).collect::<Vec<_>>().join("\n"),
+            Value::Object(o) => o
+                .iter()
+                .map(|(k, x)| format!("\"{k}\": {}", text(x, depth, true)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            other => other.to_string(),
+        }
+    }
+    Some(text(&v, depth, false))
 }
 
 /// R1's evidence for an argument that looks secret: the tool and the masked text around its
@@ -249,16 +285,22 @@ fn secret_shaped(inner: &str) -> bool {
 /// `xxx` (any case). Quotes or backticks around it and a trailing `.`, `,`, `:`, `;`, `!`, `?` or
 /// `)` don't count (`` `Bearer <token>` `` in Markdown). Never when what is inside the brackets,
 /// sigils or `your-` is secret-shaped ([`secret_shaped`]). watchdog-placeholders.
+///
+/// In JSON-escaped text a `\` before a closing quote doesn't count either (`<token>\`, and a lone
+/// `\` of an empty `KEY=\"\"`), and a short plain number is no key ([`short_number`]).
+/// watchdog-escaped-placeholders.
 pub fn is_placeholder(value: &str) -> bool {
     let v = value.trim();
-    bare_placeholder(v) || bare_placeholder(unwrapped(v))
+    bare_placeholder(v) || bare_placeholder(unwrapped(v)) || (!v.is_empty() && v.chars().all(|c| c == '\\'))
 }
 
-/// `v` without quotes or backticks around it and the punctuation a sentence puts after it.
+/// `v` without quotes or backticks around it and the punctuation a sentence puts after it. A `\`
+/// that escapes a closing quote goes too (`<token>\"` in escaped text, where the masker stops at
+/// the `"` and hides `<token>\`). watchdog-escaped-placeholders.
 fn unwrapped(v: &str) -> &str {
     v.trim_start_matches(['`', '\'', '"', '('])
         .trim_end_matches(['.', ',', ':', ';', '!', '?', ')'])
-        .trim_end_matches(['`', '\'', '"'])
+        .trim_end_matches(['`', '\'', '"', '\\'])
 }
 
 fn bare_placeholder(v: &str) -> bool {
@@ -303,8 +345,23 @@ fn bare_placeholder(v: &str) -> bool {
     if v.chars().all(|c| "xX*.0…".contains(c)) {
         return true;
     }
+    if short_number(v) {
+        return true;
+    }
     let word = lower.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or(&lower);
     ["changeme", "example", "placeholder", "redacted", "token", "secret", "xxx"].contains(&word)
+}
+
+/// Most digits a plain number may have and still not be a key.
+const SHORT_NUMBER_MAX: usize = 6;
+
+/// Whether `v` is a short plain number, a unit glued on or not (`40`, `40ms`, `512kb`): prose
+/// such as `1 semantic token = 40 ms`, not a key. 1-[`SHORT_NUMBER_MAX`] digits, then at most 3
+/// lowercase letters. watchdog-escaped-placeholders.
+fn short_number(v: &str) -> bool {
+    let digits = v.bytes().take_while(u8::is_ascii_digit).count();
+    let unit = &v[digits..];
+    (1..=SHORT_NUMBER_MAX).contains(&digits) && unit.len() <= 3 && unit.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 /// One value the masker hid ([`hidden_values`]). Only read to decide, never kept.
@@ -1048,6 +1105,87 @@ mod tests {
         let both = format!("WORKER_TOKEN=<your token>\nGH_TOKEN={key}\n");
         let (shown, _) = real_secret(&both, &mask(&both), &mask).expect("a real key");
         assert!(shown.contains("token>") && !shown.contains(&key[4..]), "{shown}");
+    }
+
+    /// watchdog-escaped-placeholders: the AudioBackend alert of Dec 18 (songo web/.env.example).
+    const ENV_EXAMPLE: &str = "STORAGE_DIR=\"./storage\"\n\
+        # Shared secret the Python worker sends as \"Authorization: Bearer <token>\".\n\
+        # Required: worker endpoints refuse every call while it is empty. Make one:\n\
+        #   node -e \"console.log(require('crypto').randomBytes(24).toString('hex'))\"\n\
+        WORKER_TOKEN=\"\"\n\
+        ADMIN_TOKEN=\"\"\n";
+
+    /// `s` JSON-escaped, without the quotes around it: what a JSON-string argument holds.
+    fn escaped(s: &str) -> String {
+        let q = serde_json::to_string(s).unwrap();
+        q[1..q.len() - 1].to_string()
+    }
+
+    #[test]
+    fn escaped_placeholders_are_placeholders() {
+        assert_eq!(unwrapped("<token>\\\""), "<token>");
+        assert_eq!(unwrapped("<token>\\"), "<token>");
+        for p in ["<token>\\", "<token>\\\".", "\\", "\\\\"] {
+            assert!(is_placeholder(p), "{p} is a placeholder");
+        }
+        // what the masker hid in the live text: `<token>\` (it stops at the `"`)
+        let esc = escaped(ENV_EXAMPLE);
+        assert!(esc.contains("Bearer <token>\\\".\\n# Required"), "{esc}");
+        let hidden: Vec<String> = hidden_values(&esc, &mask(&esc)).unwrap().into_iter().map(|h| h.value).collect();
+        assert!(hidden.contains(&"<token>\\".to_string()), "{hidden:?}");
+        assert_eq!(real_secret(&esc, &mask(&esc), &mask), None, "{hidden:?}");
+        // a real key in the same escaped shape is still real
+        let key = format!("sk-ant-api03-{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        let real = escaped(&ENV_EXAMPLE.replace("<token>", &key));
+        let (shown, _) = real_secret(&real, &mask(&real), &mask).expect("a real key");
+        assert!(!shown.contains(&key[13..]), "{shown}");
+        assert!(!is_placeholder(&format!("{key}\\")) && !is_placeholder("hunter2\\"));
+    }
+
+    #[test]
+    fn a_json_string_argument_reads_as_written() {
+        let files = json!([{"path": "web/.env.example", "content": ENV_EXAMPLE}]).to_string();
+        let mut leaves = Vec::new();
+        strings(&json!({"repo": "songo", "files": files}), &mut leaves);
+        assert_eq!(leaves.len(), 2);
+        assert!(leaves.contains(&"songo".to_string()), "{leaves:?}");
+        let file = leaves.iter().find(|l| l.contains("\"path\": \"web/.env.example\"")).expect("the file, read as written");
+        assert!(file.contains("sends as \"Authorization: Bearer <token>\".\n# Required"), "{file}");
+        assert_eq!(real_secret(file, &mask(file), &mask), None);
+        // a key keeps its name next to it, so a JSON config's value is still masked as a key
+        let mut leaves = Vec::new();
+        strings(&json!({"content": "{\"api_key\": \"q7Rx2mKp9LtV\"}"}), &mut leaves);
+        assert_eq!(leaves, vec!["\"api_key\": \"q7Rx2mKp9LtV\"".to_string()]);
+        assert_eq!(mask(&leaves[0]), "\"api_key\": \"[redacted]\"");
+        let mut leaves = Vec::new();
+        strings(&json!({"content": "{\"port\": 8080}"}), &mut leaves);
+        assert_eq!(leaves, vec!["\"port\": 8080".to_string()]);
+        // a JSON string in a JSON string is read too; text that only looks like JSON stays as it is
+        let twice = json!([json!([{"content": "a \"b\""}]).to_string()]).to_string();
+        let mut leaves = Vec::new();
+        strings(&Value::String(twice), &mut leaves);
+        assert_eq!(leaves, vec!["\"content\": \"a \"b\"\"".to_string()]);
+        for s in ["[redacted]", "{not json}", "[1, 2", "plain"] {
+            let mut leaves = Vec::new();
+            strings(&json!(s), &mut leaves);
+            assert_eq!(leaves, vec![s.to_string()]);
+        }
+    }
+
+    #[test]
+    fn short_numbers_are_not_keys() {
+        for p in ["40", "40ms", "512kb", "123456", "7s", "40,"] {
+            assert!(is_placeholder(p), "{p} is a short number");
+        }
+        for r in ["1234567", "12345678", "a1b2c3d4e5f6g7h8", "40msec", "40MS", "40ms5", "4a5b", "hunter2", "12-34"] {
+            assert!(!is_placeholder(r), "{r} is not a short number");
+        }
+        let text = "1 semantic token = 40 ms, 25 per second";
+        assert_ne!(mask(text), text, "the masker still hides it");
+        assert!(only_placeholders(text, &mask(text)));
+        for text in ["token = 12345678 ms", "token = a1b2c3d4e5f6g7h8"] {
+            assert!(!only_placeholders(text, &mask(text)), "{text}");
+        }
     }
 
     #[test]
