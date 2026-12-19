@@ -1322,4 +1322,63 @@ mod tests {
             assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
         }
     }
+
+    /// Paths, URLs and emails joined by `/`, `+` or `=` with a digit in them are no key: a run
+    /// that only reaches [`RANDOM_RUN_MIN`] across those separators must also mix upper and lower
+    /// case, as a random base64 key does. The UUID and base64 keys above stay secret-shaped.
+    /// secret-shape-quiet-paths (Rigel's N1 on secret-shape-uuid-base64).
+    #[test]
+    fn a_path_url_or_email_joined_by_base64_separators_is_not_secret_shaped() {
+        for inner in [
+            "lookup('aws_ssm', '/prod/app1/db/password')",
+            "vault \"secret/data/app1/config\" \"token\"",
+            "projects/123456789/secrets/api-key/versions/1",
+            "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            "https://example.com/api/v2/users/1234",
+            "path/to/certs/server1/privkey.pem",
+            "s3://my-bucket/2026/keys/prod.pem",
+            "firstname.lastname+alerts2026@example.com",
+            "PROD/APP1/DB/PASSWORD/V2",
+        ] {
+            assert!(!secret_shaped(inner), "{inner}");
+        }
+        for inner in [
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "Zq7RxW2m+Kp9LtV4/nB8cY3h==",
+            "a8Kd+Zq7R/xW2m+Kp9L=",
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c",
+            "s3://bucket/a1b2c3d4e5f6a7b8c9d0",
+        ] {
+            assert!(secret_shaped(inner), "{inner}");
+        }
+    }
+
+    /// End to end: N1's template lookups, secret-manager paths, URLs and emails after a credential
+    /// name stay quiet; the UUID and base64 keys still raise. secret-shape-quiet-paths.
+    #[test]
+    fn a_path_url_or_email_placeholder_after_a_credential_name_stays_quiet() {
+        for text in [
+            "API_KEY={{ lookup('aws_ssm', '/prod/app1/db/password') }}",
+            "API_KEY={{ vault \"secret/data/app1/config\" \"token\" }}",
+            "API_KEY=<projects/123456789/secrets/api-key/versions/1>",
+            "API_KEY=<https://login.microsoftonline.com/common/oauth2/v2.0/token>",
+            "API_KEY=<https://example.com/api/v2/users/1234>",
+            "API_KEY=<path/to/certs/server1/privkey.pem>",
+            "API_KEY=<s3://my-bucket/2026/keys/prod.pem>",
+            "API_KEY=<firstname.lastname+alerts2026@example.com>",
+        ] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+        let (uuid, aws, b64) =
+            ("3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Zq7RxW2m+Kp9LtV4/nB8cY3h==");
+        for text in [
+            format!("API_KEY=<{uuid}>"),
+            format!("AWS_SECRET_ACCESS_KEY=<{aws}>"),
+            format!("API_KEY=<{b64}>"),
+            format!("API_KEY=${{{{ {b64} }}}}"),
+            format!("API_KEY=your-{b64}"),
+        ] {
+            assert!(real_secret(&text, &mask(&text), &mask).is_some(), "{text}");
+        }
+    }
 }
