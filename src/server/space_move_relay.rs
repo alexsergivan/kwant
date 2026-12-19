@@ -1488,6 +1488,16 @@ mod tests {
         assert_eq!(parse_link("ftp://box.example/#kwnt_token=kl1.z", None), None);
         assert_eq!(parse_link("hello there", None), None);
         assert_eq!(parse_link("", None), None);
+        // The whole line `kwnt signin-link` prints (auth.rs one_time_notice), pasted as is.
+        assert_eq!(
+            parse_link(
+                "🔒 To sign in from another device, open this link. It works once, for 10 minutes (keep it private): https://home-mini.tail1234.ts.net:8799/#kwnt_token=kl1.abc_DEF-1",
+                None
+            ),
+            Some(("https://home-mini.tail1234.ts.net:8799".into(), "kl1.abc_DEF-1".into()))
+        );
+        assert_eq!(parse_link("link: HTTPS://Box.example:8799/#kwnt_token=kl1.q", None), Some(("https://box.example:8799".into(), "kl1.q".into())));
+        assert_eq!(parse_link("see ftp://x/#kwnt_token=kl1.a", None), None);
     }
 
     #[test]
