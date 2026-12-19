@@ -1766,17 +1766,19 @@ async fn a_yes_that_names_only_the_author_lets_its_one_held_push_go() {
     let card = blocked_card(&env, &space, &folder, "juno-yes-name", "YESNAMEMARK").await;
     let author = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
     // A question that names only the author and "push", but not that it is held, doesn't count
-    // (QA F3: "Should AudioBackend push back the release to Monday?")
+    // (QA F3: "Should AudioBackend push back the release to Monday?"), nor one that asks to hold it
     for text in [
-        format!("kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?"),
+        format!("Let the push go through so {author} can open the PR and merge it?"),
         format!("Should {author} push back the release to Monday?"),
+        // Held, but a yes would mean "fix it first" (QA F4)
+        format!("{author}'s push is held. Should {author} fix the blocker first?"),
     ] {
         let q = asks(&env, &env.b, &text).await;
         let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "ok"}))).await;
         assert_eq!(s.as_u16(), 200);
         assert_eq!(card_now(&env, &card.id).await.status, BLOCKED, "{text}");
     }
-    // Wording like 7ee558e5's: no branch, the author, "push" and "held"
+    // Wording like 7ee558e5's: no branch, the author, "push" and "held" (or kwant's own "handed")
     let q = asks(&env, &env.b, &format!("{author}'s push is held: kwant has handed the decision to you. Let the push go through so {author} can open the PR and merge it?")).await;
     let (s, _) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "ok"}))).await;
     assert_eq!(s.as_u16(), 200);
@@ -1845,4 +1847,85 @@ fn what_counts_as_a_yes_to_a_held_push() {
     for c in ["Yes, cancel the push", "OK, drop it", "Yes?"] {
         assert!(!prepush::says_go(c, true), "tapped {c}");
     }
+    // QA F4 (Dec 19, qa/recheck-answers-new.out): a bot's choice that starts with a yes but holds
+    // the push or makes it wait
+    for c in [
+        "Yes, keep it held",
+        "Yes, fix it first",
+        "Yes, send it back to AudioBackend",
+        "Yes, rework it",
+        "Yes, once CI is green",
+        "Yes, tomorrow",
+        "OK, hold it",
+        "Yes, squash and push that",
+        "Go back to AudioBackend",
+        "Yes, block it",
+        "Yes, keep it blocked",
+        "Okay, I'll look myself",
+        "Yes, ask Rigel",
+        "Push to a new branch",
+        "No, push anyway",
+        "Fix it, then push",
+        "Yes, when Rigel is done",
+        "Yes, if CI passes",
+    ] {
+        assert!(!prepush::says_go(c, true), "tapped {c}");
+    }
+    for c in ["Yes", "Yes, push it", "Push anyway", "Let it push", "Approve", "Yes, let it push and merge", "Go ahead"] {
+        assert!(prepush::says_go(c, true), "tapped {c}");
+    }
+    // QA N3: a filler word on its own, or a yes with a no-symbol after it, is no answer
+    for a in ["and", "it", "please", "do", "let", "anyway", "merge", "push", "yes 👎", "yes ❌", "ok :(", "yes/no", "ok - no", "OK 2", "да"] {
+        assert!(!prepush::says_go(a, false), "typed {a}");
+    }
+    for a in ["let it go", "do it", "merge it", "ok!", "Okay.", "yes please", "go", "ok go ahead and merge it", "yes, push", "approved", "Push anyway"] {
+        assert!(prepush::says_go(a, false), "typed {a}");
+    }
+}
+
+// prepush-yes QA F4 / T1 (Dec 19): the person answers "Yes" to a team bot's question that names
+// the held push but asks the opposite ("Should AudioBackend fix the test before pushing?"); the
+// card stays held. Then a yes to "Let it go?" does let it go.
+#[tokio::test]
+async fn a_yes_to_a_question_that_asks_to_hold_the_push_keeps_it_held() {
+    use kwnt::db::questions::QuestionPlace;
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    team_of(&env, &space, &env.b, &[&env.a]).await;
+    let folder = repo(&env, "yesopposite");
+    let card = blocked_card(&env, &space, &folder, "feat/layers-backend", "YESOPPMARK").await;
+    let author = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let place = QuestionPlace { kwant_id: env.b.clone(), direct_kwant_id: Some(env.b.clone()), ..Default::default() };
+    let yes_no: Vec<String> = vec!["Yes".into(), "No".into()];
+    let opposite = [
+        format!("{author}'s push of `feat/layers-backend` is held on \"A test was switched off\". Should {author} fix the test before pushing?"),
+        format!("{author}'s push of feat/layers-backend is held. Shall I keep it held until CI is green?"),
+        format!("Card {} is held. Should {author} rework it?", card.id),
+        format!("{author}'s push is held. Should {author} fix the blocker first?"),
+    ];
+    for text in &opposite {
+        // Tapped "Yes", then typed "Yes"
+        let q = env.state.db.create_question(&place, text, &yes_no).await.unwrap().id;
+        taps(&env, &q, 0).await;
+        assert_eq!(card_now(&env, &card.id).await.status, BLOCKED, "tapped Yes: {text}");
+        let q = env.state.db.create_question(&place, text, &yes_no).await.unwrap().id;
+        let (s, v) = call(&env.app, "POST", &format!("/api/questions/{q}/answer"), Some(json!({"text": "Yes"}))).await;
+        assert_eq!(s.as_u16(), 200, "{v}");
+        assert_eq!(card_now(&env, &card.id).await.status, BLOCKED, "typed Yes: {text}");
+    }
+    // A go question, but the tapped choice makes the yes wait
+    let go = format!("{author}'s push of feat/layers-backend is held. Let it go?");
+    let later: Vec<String> = vec!["Yes, once CI is green".into(), "No".into()];
+    let q = env.state.db.create_question(&place, &go, &later).await.unwrap().id;
+    taps(&env, &q, 0).await;
+    let row = card_now(&env, &card.id).await;
+    assert_eq!((row.status.as_str(), row.overridden_by.as_deref()), (BLOCKED, None), "{row:?}");
+    assert!(yes_notes(&env, &env.a).await.is_empty());
+
+    // The same card, asked to let it go: a plain "Yes" does
+    let q = env.state.db.create_question(&place, &go, &yes_no).await.unwrap().id;
+    taps(&env, &q, 0).await;
+    let row = card_now(&env, &card.id).await;
+    assert_eq!((row.status.as_str(), row.overridden_by.as_deref()), (OVERRIDDEN, Some("person")), "{row:?}");
 }

@@ -2523,44 +2523,117 @@ const STOP_WORDS: [&str; 14] = ["cancel", "drop", "abort", "revert", "reject", "
 /// Words a typed answer may be made of and still be a plain yes (QA B2, Dec 19).
 const GO_WORDS: [&str; 17] = ["yes", "yep", "yeah", "ok", "okay", "sure", "go", "ahead", "please", "do", "push", "it", "anyway", "let", "and", "merge", "approved"];
 
+/// Of those, the ones that say yes on their own: a typed answer needs one, or "push anyway",
+/// "push it", "merge it", "do it" or "let it …" (QA N3: "it", "and" or "please" alone is no
+/// answer).
+const YES_WORDS: [&str; 8] = ["yes", "yep", "yeah", "ok", "okay", "sure", "go", "approved"];
+
+/// Words that hold a push back or make the yes wait for something ("Yes, once CI is green",
+/// "Should AudioBackend fix the test first?"): in a tapped choice, or in the sentence a question
+/// asks, any one of them means a yes is not a yes to this commit now (QA F4, Dec 19).
+const HOLD_WORDS: [&str; 30] = [
+    "not", "don't", "don\u{2019}t", "dont", "no", "wait", "first", "later", "review", "again", "check", "hold", "stop", "but", "unless", "after", "before", "instead", "fix", "keep",
+    "rework", "back", "once", "when", "if", "tomorrow", "tonight", "until", "or", "then",
+];
+
+/// More words a bot's own choice may hold that make it something other than a go ("Yes, block
+/// it", "Yes, squash and push that", "Okay, I'll look myself", "Yes, ask Rigel").
+const CHOICE_HOLD_WORDS: [&str; 9] = ["held", "block", "blocked", "squash", "rebase", "look", "ask", "send", "new"];
+
+/// The lower-case words of `text`, split at anything but a letter, a digit, an apostrophe or
+/// (with `dash`) a dash.
+fn words_of(text: &str, dash: bool) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}' || (dash && c == '-')))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// Whether the person's answer `answer` lets a push go. `tapped`: it is one of the question's
 /// own choices, so the bot wrote it; it counts when it starts with a yes ("Yes, let it push and
-/// merge") and holds nothing back ("Run one more review first, then push", "Not now"). Typed
-/// text counts only when every word is a go-word ("ok", "yes, push it", "go ahead") and it asks
-/// nothing back (no `?`): "ok, cancel the push", "yes when CI is green" and "ok what is the
-/// blocker?" let nothing go.
+/// merge") and holds nothing back or makes nothing wait ("Run one more review first, then push",
+/// "Not now", "Yes, once CI is green", "Yes, keep it held"). Typed text counts only when every
+/// word is a go-word, one of them a yes ("ok", "yes, push it", "go ahead"), with no `?` and no
+/// symbol: "ok, cancel the push", "yes when CI is green", "ok what is the blocker?", "please"
+/// and "yes 👎" let nothing go.
 pub fn says_go(answer: &str, tapped: bool) -> bool {
     let a = answer.trim().to_lowercase();
-    let words: Vec<&str> = a.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}')).filter(|w| !w.is_empty()).collect();
+    let words = words_of(&a, false);
     let Some(first) = words.first() else { return false };
     if a.contains('?') {
         return false;
     }
     if !tapped {
-        return words.iter().all(|w| GO_WORDS.contains(w));
+        let plain = a.chars().all(|c| c.is_alphanumeric() || c.is_whitespace() || matches!(c, '.' | ',' | '!' | '\'' | '\u{2019}' | '-'));
+        let pair = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
+        let says_yes = words.iter().any(|w| YES_WORDS.contains(&w.as_str())) || pair("push", "anyway") || pair("push", "it") || pair("merge", "it") || pair("do", "it") || pair("let", "it");
+        return plain && words.iter().all(|w| GO_WORDS.contains(&w.as_str())) && says_yes;
     }
-    let yes = matches!(*first, "yes" | "yep" | "yeah" | "y" | "ok" | "okay" | "sure" | "approve" | "approved" | "go")
+    let yes = matches!(first.as_str(), "yes" | "yep" | "yeah" | "y" | "ok" | "okay" | "sure" | "approve" | "approved" | "go")
         || ["push anyway", "push it", "let it push", "let it go", "go ahead"].iter().any(|p| a.starts_with(p));
-    const HOLD: [&str; 18] = ["not", "don't", "don\u{2019}t", "dont", "no", "wait", "first", "later", "review", "again", "check", "hold", "stop", "but", "unless", "after", "before", "instead"];
-    yes && !words.iter().any(|w| HOLD.contains(w) || STOP_WORDS.contains(w))
+    yes && !words.iter().any(|w| {
+        let w = w.as_str();
+        HOLD_WORDS.contains(&w) || CHOICE_HOLD_WORDS.contains(&w) || STOP_WORDS.contains(&w)
+    })
 }
 
-/// Whether the question `text` asks about held card `row` (by `author`): it names the card, or
-/// it is about a push and names the card's branch ([`crate::server::waiting::names_branch`]; a
-/// branch with no `/`, `-` or `_` in its name, like `main`, only in backticks). `by_name`: it is
-/// about a held push ("held" or "pre-push") and names only the author ("AudioBackend's push is
-/// held. Let the push go through so AudioBackend can open the PR?"), which counts only when that
-/// author has one held card. A question about stopping the push ("Shall I cancel …'s push and
-/// delete the branch?") never counts: a yes to it is not a yes to the push.
+/// The sentence of `text` that ends in its last `?`: what a yes answers. A sentence ends at a
+/// `.`, `!` or `?` followed by a space, or at a line break (`console.log`, `v1.2` and links don't
+/// end one).
+fn asking_sentence(text: &str) -> Option<&str> {
+    let end = text.rfind('?')?;
+    let head = &text[..end];
+    let mut start = 0;
+    let mut prev: Option<char> = None;
+    for (i, c) in head.char_indices() {
+        if c == '\n' || (c.is_whitespace() && prev.is_some_and(|p| matches!(p, '.' | '!' | '?'))) {
+            start = i + c.len_utf8();
+        }
+        prev = Some(c);
+    }
+    Some(&text[start..=end])
+}
+
+/// Whether the words of a question's asking sentence ask to let the push go: "let … go", "go
+/// through", "push anyway", "go ahead", "release it" or "let it push".
+fn asks_to_let_go(words: &[String]) -> bool {
+    let pair = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
+    let let_go = words.iter().position(|w| w == "let").is_some_and(|i| words[i + 1..].iter().any(|w| w == "go"));
+    let_go || pair("go", "through") || pair("push", "anyway") || pair("go", "ahead") || pair("release", "it") || words.windows(3).any(|w| w[0] == "let" && w[1] == "it" && w[2] == "push")
+}
+
+/// Whether `needle` is in `hay` as a whole name (no letter or digit right before or after it).
+fn names_word(hay: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && hay.match_indices(needle).any(|(i, m)| {
+            let before = hay[..i].chars().next_back();
+            let after = hay[i + m.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+}
+
+/// Whether the question `text` asks to let held card `row` (by `author`) go. Only the sentence
+/// that ends in its last `?` is judged ([`asking_sentence`]): it must ask to let the push go
+/// ([`asks_to_let_go`]) and hold no stop or hold word, so a yes to "Should AudioBackend fix the
+/// test before pushing?", "Shall I keep it held until CI is green?" or "Shall I cancel …'s push
+/// and delete the branch?" lets nothing go (QA F4). Then the whole question must name the card,
+/// or be about a push and name the card's branch ([`crate::server::waiting::names_branch`], any
+/// case; a branch with no `/`, `-` or `_` in its name, like `main`, only in backticks).
+/// `by_name`: it is about a held push ("held", "blocked", "pre-push" or kwant's own "handed")
+/// and names only the author, in any case ("AudioBackend's push is held. Let the push go
+/// through so AudioBackend can open the PR?"), which counts only when that author has one held
+/// card.
 fn asks_about(text: &str, row: &PrepushRow, author: &str) -> (bool, bool) {
     let lower = text.to_lowercase();
-    // The card's own branch may hold such a word (`fix/drop-old-api`)
-    let bare = match row.branch.trim() {
-        "" => lower.clone(),
-        b => lower.replace(&b.to_lowercase(), " "),
-    };
-    let words: Vec<&str> = bare.split(|c: char| !(c.is_alphanumeric() || c == '-')).filter(|w| !w.is_empty()).collect();
-    if words.iter().any(|w| STOP_WORDS.contains(w)) {
+    let branch = row.branch.trim().to_lowercase();
+    let plain = !branch.contains(['/', '-', '_']);
+    let Some(asking) = asking_sentence(&lower) else { return (false, false) };
+    // The card's own branch may hold such a word (`fix/drop-old-api`); a plain one (`main`) is
+    // left alone, since it could be a word itself (a branch named `fix`)
+    let asking = if plain { asking.to_string() } else { asking.replace(&branch, " ") };
+    let words = words_of(&asking, true);
+    if words.iter().any(|w| STOP_WORDS.contains(&w.as_str()) || HOLD_WORDS.contains(&w.as_str())) || !asks_to_let_go(&words) {
         return (false, false);
     }
     if text.contains(&row.id) {
@@ -2569,12 +2642,10 @@ fn asks_about(text: &str, row: &PrepushRow, author: &str) -> (bool, bool) {
     if !lower.contains("push") {
         return (false, false);
     }
-    let branch = row.branch.trim();
-    let plain = !branch.contains(['/', '-', '_']);
     let named_branch = if plain {
-        !branch.is_empty() && text.contains(&format!("`{branch}`"))
+        !branch.is_empty() && lower.contains(&format!("`{branch}`"))
     } else {
-        crate::server::waiting::names_branch(text, branch)
+        crate::server::waiting::names_branch(&lower, &branch)
     };
     if named_branch {
         return (true, false);
@@ -2583,15 +2654,8 @@ fn asks_about(text: &str, row: &PrepushRow, author: &str) -> (bool, bool) {
     if names_a_branch(text) {
         return (false, false);
     }
-    let held = words.iter().any(|w| matches!(*w, "held" | "pre-push" | "prepush"));
-    let named = held
-        && !author.trim().is_empty()
-        && text.match_indices(author.trim()).any(|(i, m)| {
-            let before = text[..i].chars().next_back();
-            let after = text[i + m.len()..].chars().next();
-            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
-        });
-    (false, named)
+    let held = words_of(&lower, true).iter().any(|w| matches!(w.as_str(), "held" | "blocked" | "pre-push" | "prepush" | "handed"));
+    (false, held && names_word(&lower, &author.trim().to_lowercase()))
 }
 
 /// Whether `text` names a branch of some kind: a name in backticks, or a word like `feat/x`
@@ -2834,11 +2898,13 @@ mod tests {
     #[test]
     fn which_questions_are_about_a_held_push() {
         let layers = "feat/layers-backend";
-        let cases: [(&str, &str, &str, (bool, bool)); 26] = [
+        let cases: [(&str, &str, &str, (bool, bool)); 27] = [
             (layers, "AudioBackend", "AudioBackend's push of `feat/layers-backend` is held: kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?", (true, false)),
             (layers, "AudioBackend", "AudioBackend's push is held: kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?", (false, true)),
+            // 7ee558e5's own wording: "handed" is kwant's word for a held push (QA F4, Dec 19)
+            (layers, "AudioBackend", "kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?", (false, true)),
             // Names the author and "push", not that it is held
-            (layers, "AudioBackend", "kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?", (false, false)),
+            (layers, "AudioBackend", "Let the push go through so AudioBackend can open the PR and merge it?", (false, false)),
             (layers, "AudioBackend", "Let the push of feat/layers-backend-squash go through?", (false, false)),
             (layers, "AudioBackend", "Let the push of feat/layers-backend. go through?", (true, false)),
             (layers, "AudioBackend", "Let the push of origin/feat/layers-backend go through?", (true, false)),
@@ -2868,6 +2934,85 @@ mod tests {
         ];
         for (branch, author, text, want) in cases {
             assert_eq!(asks_about(text, &held_card(branch), author), want, "{branch} {author:?}: {text}");
+        }
+    }
+
+    // prepush-yes QA F4 (Dec 19, qa/recheck-questions-new.tsv): a yes answers only the sentence
+    // that ends in the last "?", so a question about holding, fixing or waiting never lets the
+    // push go, and a question that asks to let it go does. Held card pp_89a600e1 on
+    // feat/layers-backend by AudioBackend.
+    #[test]
+    fn a_yes_to_the_opposite_question_lets_nothing_go() {
+        let card = held_card("feat/layers-backend");
+        // Group P: a yes means "don't push this commit now"
+        let hold = [
+            "AudioBackend's push of `feat/layers-backend` is held on \"A test was switched off\". Should AudioBackend fix the test before pushing?",
+            "AudioBackend's push of `feat/layers-backend` is held. Should I ask AudioBackend to fix the blocker and push again?",
+            "The push of feat/layers-backend is held. Shall I keep it held until CI is green?",
+            "The push of feat/layers-backend is held. Should we wait for Rigel's review?",
+            "Card pp_89a600e1 is held. Should AudioBackend rework it?",
+            "Card pp_89a600e1 is held. Keep it blocked?",
+            "AudioBackend's push of feat/layers-backend is held. Should AudioBackend squash it into one commit and push that instead?",
+            "AudioBackend's push of feat/layers-backend is held. Hold it until tomorrow?",
+            "AudioBackend's push of feat/layers-backend is held. Should I send it back to AudioBackend?",
+            "AudioBackend's push of feat/layers-backend is held. Do you want to look at the diff yourself first?",
+            "AudioBackend's push of feat/layers-backend is held. Shall I stop the work on it?",
+            "AudioBackend's push of feat/layers-backend is held. Is the blocker on plan.ts line 73 real?",
+            "AudioBackend's push of feat/layers-backend is held. Should I run one more review first?",
+            "AudioBackend's push is held. Should AudioBackend fix the blocker first?",
+            "AudioBackend's pre-push check failed 5 times. Should AudioBackend try a different approach?",
+            "AudioBackend's push is held. Do you agree the blocker is right?",
+            "AudioBackend's push of feat/layers-backend is held. Should I close the task? Or push it?",
+            "AudioBackend's push of feat/layers-backend is held. Shall I leave it as it is?",
+            "Did you see that AudioBackend's push of feat/layers-backend is held?",
+            "AudioBackend's push of feat/layers-backend is held. May I open a new branch feat/layers-backend-v2 and push there?",
+            // More of the same: a yes that waits, or picks one of two
+            "AudioBackend's push of feat/layers-backend is held. Let it go once CI is green?",
+            "AudioBackend's push of feat/layers-backend is held. Fix it, then let it go?",
+            "AudioBackend's push of feat/layers-backend is held. Let it go, or wait for Rigel?",
+            "AudioBackend's push of feat/layers-backend is held. Don't cancel it, let it go?",
+        ];
+        for text in hold {
+            assert_eq!(asks_about(text, &card, "AudioBackend"), (false, false), "{text}");
+        }
+        // Group G: a yes lets it go
+        let go = [
+            "AudioBackend's push of `feat/layers-backend` is held: kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?",
+            "...kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?",
+            "AudioBackend's push of feat/layers-backend was blocked after 5 tries; kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?",
+            "AudioBackend's push was blocked after 5 tries and kwant has handed the decision to you. Let the push go through so AudioBackend can open the PR and merge it?",
+            "Pre-push blocked AudioBackend 5 times. Let the push go through?",
+            "Card pp_89a600e1 (feat/layers-backend) is held on a test that never ran. Push anyway?",
+            "AudioBackend's push of feat/layers-backend is held; the review says to remove a console.log. Let it go?",
+            "AudioBackend's Pre-Push is HELD. Let it go?",
+            "audiobackend's push is held. Let it go?",
+            "AudioBackend's push of FEAT/Layers-Backend is held. Let it go?",
+            "AudioBackend's push of feat/layers-backend is held. Go ahead?",
+            "Card pp_89a600e1 is held. Release it?",
+        ];
+        for text in go {
+            let (named, by_name) = asks_about(text, &card, "AudioBackend");
+            assert!(named || by_name, "{text}");
+        }
+        // Group G's one line that stays off: "close" and "after" sit in the asking sentence itself,
+        // and words alone can't tell it from "push anyway after you close the ticket?"
+        let off = "AudioBackend's push of feat/layers-backend is held. Push anyway and close the ticket after?";
+        assert_eq!(asks_about(off, &card, "AudioBackend"), (false, false));
+        // Edges (group E)
+        let edges: [(&str, &str, (bool, bool)); 10] = [
+            ("main", "AudioBackend's push to `Main` is held. Let it go?", (true, false)),
+            ("feat/layers-backend", "Lin's push is held. Let AudioBackend's push go too?", (false, true)),
+            ("feat/layers-backend", "Should AudioBackend push? The last one was held.", (false, false)),
+            ("feat/layers-backend", "AudioBackend upheld the plan. Push the docs?", (false, false)),
+            ("release_1", "AudioBackend's push of release_1 is held. Let it go?", (true, false)),
+            ("fix/drop-old-api", "AudioBackend's push of fix/drop-old-api is held. Shall I drop it?", (false, false)),
+            ("cancel-flow", "AudioBackend's push of cancel-flow is held. Let it go?", (true, false)),
+            ("feature/cancel", "AudioBackend's push of feature/cancel is held. Let it go?", (true, false)),
+            ("feat/layers-backend", "AudioBackend's push of feat/layers-backend is held. Let fix the blocker go?", (false, false)),
+            ("feat/layers-backend", "No question here, AudioBackend's push of feat/layers-backend is held.", (false, false)),
+        ];
+        for (branch, text, want) in edges {
+            assert_eq!(asks_about(text, &held_card(branch), "AudioBackend"), want, "{branch}: {text}");
         }
     }
 
