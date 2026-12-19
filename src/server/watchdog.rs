@@ -462,13 +462,15 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
             let mut at = 0;
             while let Some(i) = line[at..].find('\\') {
                 let i = at + i;
-                match line.as_bytes().get(i + 1) {
-                    Some(b'"') => {
+                // step over the escaped character by its own length (it may be non-ASCII, or
+                // missing when the `\` ends the line): Rigel's QA F3
+                match line[i + 1..].chars().next() {
+                    Some('"') => {
                         value_end = end + 1 + i + 2;
                         break;
                     }
-                    Some(b'n' | b'r') => break,
-                    _ => at = i + 2,
+                    Some('n' | 'r') | None => break,
+                    Some(c) => at = i + 1 + c.len_utf8(),
                 }
             }
         } else if let Some((close, stop)) = close {
@@ -1168,6 +1170,17 @@ mod tests {
         // no escaped close on the line: the lone `\` stays, and is real
         let open = "WORKER_TOKEN=\\\"abc\\nmore";
         assert!(!only_placeholders(open, &mask(open)));
+        // Rigel's QA F3: a `\` at the end of the text or line, or before a non-ASCII letter, doesn't
+        // panic, and each is still real
+        for text in [
+            "DEPLOY_TOKEN=\\\"abc\\",
+            "DEPLOY_TOKEN=\\\"abc \\\nnext",
+            "DEPLOY_TOKEN=\\\"abc \\",
+            "DB_PASSWORD=\\\"C:\\Émile\\keys\\\"",
+            "DB_PASSWORD=\\\"x\\é\\",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_some(), "{text}");
+        }
         // what the masker hid in the live text: `<token>\` (it stops at the `"`)
         let esc = escaped(ENV_EXAMPLE);
         assert!(esc.contains("Bearer <token>\\\".\\n# Required"), "{esc}");
