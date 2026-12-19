@@ -762,11 +762,12 @@ export function plainQuote(v: string | null): string | null {
   return out.length ? out.join('\n') : null;
 }
 
-/** A bot's report quoted under its timeline line (investigate summary, failure excerpt). Untrusted text: show it as text only. */
+/** A bot's report quoted under its timeline line (investigate summary, fix_failed summary, replanned previous). Untrusted text: show it as text only. */
 export function goalEventQuote(e: Pick<GoalEvent, 'kind' | 'detail'>): string | null {
   const d = e.detail ?? {};
   if (e.kind === 'investigated') return lookFailed(e) ? 'It stopped without a report.' : plainQuote(s(d.summary) ?? s(d.report));
-  if (e.kind === 'replanned' || e.kind === 'fix_failed') return plainQuote(s(d.excerpt) ?? s(d.reason));
+  if (e.kind === 'fix_failed') return plainQuote(s(d.summary));
+  if (e.kind === 'replanned') return plainQuote(s(d.previous));
   return null;
 }
 
