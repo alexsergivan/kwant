@@ -1240,18 +1240,24 @@ const LANDING_WORDS: &[&str] = &[
     "gitlab", "yourself", "done", "finished", "pending", "remaining", "rest", "of", "left", "open", "can", "could", "pls",
     "go", "ahead", "let's", "lets", "let", "us", "right", "away", "asap", "already",
 ];
+/// Praise and sign-off a request to land work may open with: "great work! push everything to
+/// main", "lgtm, ship it". A sentence of only these (and [`RULE_FILLER`]) is no request of its own.
+const LANDING_ACKS: &[&str] = &[
+    "great", "good", "nice", "perfect", "awesome", "cool", "lgtm", "looks", "work", "job", "done", "well", "fine",
+];
 /// Longer than this, a message is more than a request to land work.
 const LANDING_MAX_WORDS: usize = 20;
 
-/// Whether `word` is `known`, or a typo of it: one edit off a word of 5+ letters, two off one of
-/// 8+ ("everythgin" is "everything").
+/// Whether `word` is `known`, or a typo of it: one edit off a word of 7+ letters, two off one of
+/// 9+ ("everythgin" is "everything"). Shorter words must match: one edit turns "these" into
+/// "theme" and "right" into "light", which are things to build ("ship the light theme").
 fn is_or_typo_of(word: &str, known: &str) -> bool {
     if word == known {
         return true;
     }
     let allowed = match known.chars().count() {
-        0..=4 => return false,
-        5..=7 => 1,
+        0..=6 => return false,
+        7..=8 => 1,
         _ => 2,
     };
     let (a, b): (Vec<char>, Vec<char>) = (word.chars().collect(), known.chars().collect());
@@ -1295,7 +1301,8 @@ pub fn landing_request(text: &str) -> bool {
     if clauses.is_empty() || clauses.iter().map(Vec::len).sum::<usize>() > LANDING_MAX_WORDS {
         return false;
     }
-    let filler = |c: &Vec<String>| c.iter().all(|w| RULE_FILLER.contains(&w.as_str()));
+    let filler =
+        |c: &Vec<String>| c.iter().all(|w| RULE_FILLER.contains(&w.as_str()) || LANDING_ACKS.contains(&w.as_str()));
     clauses.iter().any(|c| landing_clause(c)) && clauses.iter().all(|c| landing_clause(c) || filler(c))
 }
 
@@ -3374,6 +3381,10 @@ mod tests {
             "land it",
             "merge everything into main",
             "PUSH EVERYTHING TO MAIN",
+            // Rigel's N1: praise or sign-off before the request
+            "great work! push everything to main",
+            "lgtm, ship it",
+            "Looks good. Merge it.",
         ] {
             assert!(landing_request(land), "{land}");
             assert!(!standing_rule(land), "a one-off, no rule: {land}");
@@ -3399,6 +3410,11 @@ mod tests {
             "push the new pricing page live",
             "",
             "thanks!",
+            // Rigel's D2: a short word one edit off an allowed one is a thing to build
+            "ship the light theme",
+            "ship the render",
+            "ship the dark theme",
+            "great, now add a search page",
         ] {
             assert!(!landing_request(change), "{change}");
         }
@@ -3410,5 +3426,6 @@ mod tests {
         assert!(is_or_typo_of("everythgin", "everything") && is_or_typo_of("everythin", "everything"));
         assert!(!landing_request("push and remove everything"));
         assert!(!is_or_typo_of("it", "is") && !is_or_typo_of("pages", "main"));
+        assert!(!is_or_typo_of("theme", "these") && !is_or_typo_of("light", "right") && !is_or_typo_of("render", "remote"));
     }
 }

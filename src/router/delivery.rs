@@ -661,11 +661,23 @@ pub fn plan_for_turn(t: TurnPlanInput<'_>) -> Option<DeliveryPlan> {
     }
     // A question the person asked stays a question, whichever plan the turn takes (#1808)
     let question = t.person_message.is_some_and(only_asks);
-    // A request to land done work is one, whichever plan read it as a change (landing-request-no-change)
-    let landing = t.person_message.is_some_and(crate::server::stage_engine::landing_request);
+    // A request to land done work is one, whichever plan read it as a change (landing-request-no-change).
+    // Only a request: its own words read as a change, not a question ("should I push it?" reads as
+    // Explain and gets an answer, never "push or merge it as asked"), and only over a Change plan.
+    let landing = t.person_message.is_some_and(|m| {
+        !question
+            && crate::server::stage_engine::landing_request(m)
+            && keyword_plan(m, t.recent).kind == Deliverable::Change
+    });
     t.carried
         .or_else(|| t.person_message.map(|m| keyword_plan(m, t.recent)))
-        .map(|p| if landing && !p.landing { DeliveryPlan { who: p.who, ..DeliveryPlan::landing(p.source) } } else { p })
+        .map(|p| {
+            if landing && !p.landing && p.kind == Deliverable::Change {
+                DeliveryPlan { who: p.who, ..DeliveryPlan::landing(p.source) }
+            } else {
+                p
+            }
+        })
         .filter(|p| p.kind != Deliverable::Change || t.git_repo)
         .map(|p| DeliveryPlan { question: p.question || question, ..p })
 }
@@ -1186,6 +1198,38 @@ mod tests {
         let mut old = json;
         old.as_object_mut().unwrap().remove("question");
         assert!(!serde_json::from_value::<DeliveryPlan>(old).unwrap().question);
+    }
+
+    /// landing-request-no-change, Rigel's D1 at e8b77bb76: a question about landing is answered,
+    /// never told "push or merge it as asked"; only a request over a Change plan gets the landing plan.
+    #[test]
+    fn a_question_about_landing_gets_no_landing_plan() {
+        let plan = |m: &str, carried: Option<DeliveryPlan>| {
+            plan_for_turn(TurnPlanInput { person_message: Some(m), carried, git_repo: true, ..Default::default() }).unwrap()
+        };
+        let change = DeliveryPlan::for_kind(Change, PlanSource::Analyzer);
+        let explain = DeliveryPlan::for_kind(Explain, PlanSource::Analyzer);
+        for q in [
+            "should we merge all PRs?",
+            "should we push everything to main now?",
+            "should I push it?",
+            "I should push it?",
+            "must we rebase?",
+            "did you push everything to main?",
+        ] {
+            for carried in [None, Some(explain.clone()), Some(change.clone())] {
+                let p = plan(q, carried.clone());
+                assert!(!p.landing && !p.hint().contains("push or merge it as asked"), "{q} over {carried:?}: {p:?}");
+            }
+            assert_eq!(plan(q, None).kind, keyword_plan(q, &[]).kind, "{q}: the keyword plan, as on main");
+        }
+        // A request still gets it, from keywords or over the analyzer's Change; never over another kind
+        for ask in ["push everything to main", "can you push the changes to master?", "lgtm, ship it"] {
+            assert!(plan(ask, None).landing, "{ask}");
+            assert!(plan(ask, Some(change.clone())).landing, "{ask}");
+            let kept = plan(ask, Some(explain.clone()));
+            assert!(!kept.landing && kept.kind == Explain, "{ask}: {kept:?}");
+        }
     }
 
     #[test]
