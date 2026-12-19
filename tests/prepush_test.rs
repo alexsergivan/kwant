@@ -1892,7 +1892,8 @@ fn what_counts_as_a_yes_to_a_held_push() {
 }
 
 // prepush-yes QA F4 / T1 (Dec 19): the person answers "Yes" to a team bot's question that names
-// the held push but asks the opposite ("Should AudioBackend fix the test before pushing?"); the
+// the held push but asks the opposite ("Should AudioBackend fix the test before pushing?"), or
+// asks a go-ahead for something else ("I plan to reassign the task to Lin. Go ahead?", QA F6); the
 // card stays held. Then a yes to "Let it go?" does let it go.
 #[tokio::test]
 async fn a_yes_to_a_question_that_asks_to_hold_the_push_keeps_it_held() {
@@ -1911,6 +1912,9 @@ async fn a_yes_to_a_question_that_asks_to_hold_the_push_keeps_it_held() {
         format!("{author}'s push of feat/layers-backend is held. Shall I keep it held until CI is green?"),
         format!("Card {} is held. Should {author} rework it?", card.id),
         format!("{author}'s push is held. Should {author} fix the blocker first?"),
+        // QA F6 (P3a, P3b): a plan, then a go-ahead; a different commit, then push
+        format!("{author}'s push of feat/layers-backend is held. I plan to reassign the task to Lin. Go ahead?"),
+        format!("{author}'s push of feat/layers-backend is held. Should {author} amend the commit and push anyway?"),
     ];
     for text in &opposite {
         // Tapped "Yes", then typed "Yes"
