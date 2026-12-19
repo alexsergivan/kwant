@@ -268,14 +268,24 @@ const RANDOM_RUN_MIN: usize = 16;
 /// Whether the text inside a placeholder shape holds something secret-shaped, so the shape is
 /// a real key written in brackets (`Bearer <ghp_…>`, `$ghp_…`, `<AKIA…>`): anything the masker
 /// would hide by itself (provider prefixes, Slack and AWS shapes, `name=value`), or one run of
-/// [`RANDOM_RUN_MIN`]+ letters and digits that mixes both.
+/// [`RANDOM_RUN_MIN`]+ letters and digits that mixes both. A run goes on across `/`, `+` and `=`
+/// (a base64 or AWS secret such as `wJalrXUt…/K7MDENG/…`) but stops at any other separator, so
+/// `your-api-key-here-1234` is no key. A UUID (8-4-4-4-12 hex, mixing letters and digits) counts
+/// too. secret-shape-uuid-base64.
 fn secret_shaped(inner: &str) -> bool {
+    let mixed = |s: &str| s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().any(|b| b.is_ascii_alphabetic());
     crate::drivers::activity::looks_secret(inner)
-        || inner.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| {
-            run.len() >= RANDOM_RUN_MIN
-                && run.bytes().any(|b| b.is_ascii_digit())
-                && run.bytes().any(|b| b.is_ascii_alphabetic())
+        || inner.split(|c: char| !c.is_ascii_alphanumeric() && !"/+=".contains(c)).any(|run| {
+            run.bytes().filter(u8::is_ascii_alphanumeric).count() >= RANDOM_RUN_MIN && mixed(run)
         })
+        || inner.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| uuid_shaped(w) && mixed(w))
+}
+
+/// Whether `w` is exactly 8-4-4-4-12 hex digits joined by `-` (a UUID's shape).
+fn uuid_shaped(w: &str) -> bool {
+    let parts: Vec<&str> = w.split('-').collect();
+    parts.len() == 5
+        && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Whether `value` is a placeholder that stands for a key in docs and examples rather than a key:
