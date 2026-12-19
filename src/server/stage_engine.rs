@@ -1228,13 +1228,97 @@ pub fn standing_rule(text: &str) -> bool {
     clauses.iter().any(|c| rule_clause(c)) && clauses.iter().all(|c| rule_clause(c) || filler(c))
 }
 
+/// The verbs a request to land finished work uses: [`RULE_VERBS`], "land" and "ship".
+const LANDING_VERBS: &[&str] = &["land", "ship"];
+/// The other words a request to land finished work may hold: what lands ("everything", "it",
+/// "the changes", "all PRs") and where ("to main", "into master", "on GitHub"), with [`RULE_FILLER`]
+/// and [`RULE_NOUNS`]. Any other word ("the merge button", "the two settings pages", "the layers
+/// editor") makes it a request for work, so an unclear message stays a change.
+const LANDING_WORDS: &[&str] = &[
+    "and", "then", "now", "to", "into", "onto", "in", "on", "up", "the", "my", "your", "our", "everything", "it", "that",
+    "this", "these", "those", "them", "code", "work", "changes", "request", "requests", "origin", "remote", "github",
+    "gitlab", "yourself", "done", "finished", "pending", "remaining", "rest", "of", "left", "open", "can", "could", "pls",
+    "go", "ahead", "let's", "lets", "let", "us", "right", "away", "asap", "already",
+];
+/// Praise and sign-off a request to land work may open with: "great work! push everything to
+/// main", "lgtm, ship it". A sentence of only these (and [`RULE_FILLER`]) is no request of its own.
+const LANDING_ACKS: &[&str] = &[
+    "great", "good", "nice", "perfect", "awesome", "cool", "lgtm", "looks", "work", "job", "done", "well", "fine",
+];
+/// Longer than this, a message is more than a request to land work.
+const LANDING_MAX_WORDS: usize = 20;
+
+/// Whether `word` is `known`, or a typo of it: one edit off a word of 7+ letters, two off one of
+/// 9+ ("everythgin" is "everything"). Shorter words must match: one edit turns "these" into
+/// "theme" and "right" into "light", which are things to build ("ship the light theme").
+fn is_or_typo_of(word: &str, known: &str) -> bool {
+    if word == known {
+        return true;
+    }
+    let allowed = match known.chars().count() {
+        0..=6 => return false,
+        7..=8 => 1,
+        _ => 2,
+    };
+    let (a, b): (Vec<char>, Vec<char>) = (word.chars().collect(), known.chars().collect());
+    if a.len().abs_diff(b.len()) > allowed {
+        return false;
+    }
+    // Levenshtein distance, one row at a time
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut row = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            row.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(row[j] + 1));
+        }
+        prev = row;
+    }
+    prev[b.len()] <= allowed
+}
+
+/// One clause of a request to land work: a landing verb ([`RULE_VERBS`], [`LANDING_VERBS`]) and
+/// nothing but [`RULE_FILLER`], [`RULE_NOUNS`] and [`LANDING_WORDS`] (or typos of them) beside it.
+fn landing_clause(words: &[String]) -> bool {
+    let verb = |w: &str| RULE_VERBS.contains(&w) || LANDING_VERBS.contains(&w);
+    let other = |w: &str| {
+        [RULE_FILLER, RULE_NOUNS, LANDING_WORDS].iter().any(|list| list.iter().any(|k| is_or_typo_of(w, k)))
+            // a typo of a word is no typo of a change verb: "fix" stays "fix"
+            && !crate::router::delivery::CHANGE_VERBS.contains(&w)
+    };
+    words.iter().any(|w| verb(w)) && words.iter().all(|w| verb(w) || other(w))
+}
+
+/// landing-request-no-change: whether the person's `text` only asks to land work that is already
+/// done: "push everything to main", "merge everythgin to main", "ship it to main", "merge all PRs",
+/// "commit and push everything". Every sentence is one of those, or only thanks. It isn't a change
+/// to plan, though `keyword_plan` reads push and merge as change verbs: it goes to its bot as a
+/// normal turn, which lands the work or says nothing was left, and inside an open change it joins
+/// that change as before. "fix the merge button", "add a push button", "merge the two settings
+/// pages into one" and "ship the layers editor" name something to build, so they stay changes.
+pub fn landing_request(text: &str) -> bool {
+    let clauses: Vec<Vec<String>> =
+        text.split(['.', '!', '?', ';', ',', '\n']).map(rule_words).filter(|w| !w.is_empty()).collect();
+    if clauses.is_empty() || clauses.iter().map(Vec::len).sum::<usize>() > LANDING_MAX_WORDS {
+        return false;
+    }
+    let filler =
+        |c: &Vec<String>| c.iter().all(|w| RULE_FILLER.contains(&w.as_str()) || LANDING_ACKS.contains(&w.as_str()));
+    clauses.iter().any(|c| landing_clause(c)) && clauses.iter().all(|c| landing_clause(c) || filler(c))
+}
+
 /// #1785: whether the person's message `text` in team `team_id`'s chat `channel_id` starts a new
 /// change there, so its lead should get it: the team walks Framework steps, the chat has no open
 /// change of the team's (a stale one [`before_turn`] ends counts as none), and the words ask for a
-/// change as its caller reads them without a plan. A follow-up inside an open change routes as before.
+/// change as its caller reads them without a plan. A follow-up inside an open change routes as
+/// before. A standing rule ([`standing_rule`]) or a request to land done work
+/// ([`landing_request`]) starts none.
 pub(super) async fn starts_change(state: &AppState, team_id: &str, channel_id: &str, text: &str) -> bool {
     use crate::router::delivery::{keyword_plan, Deliverable};
-    if standing_rule(text) || keyword_plan(text, &[]).kind != Deliverable::Change || team_in(state, team_id, Some(channel_id), None).await.is_none() {
+    if standing_rule(text)
+        || landing_request(text)
+        || keyword_plan(text, &[]).kind != Deliverable::Change
+        || team_in(state, team_id, Some(channel_id), None).await.is_none()
+    {
         return false;
     }
     let open = state.db.open_framework_change(channel_id).await.ok().flatten().filter(|c| c.team_id == team_id);
@@ -1303,9 +1387,10 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let _one = LOCK.lock().await;
     let mut open = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id);
     // Only the person's own message in the team chat starts a change; a standing rule ("always
-    // merge your code") starts none, whatever read it as a change
+    // merge your code") or a request to land done work ("push everything to main") starts none,
+    // whatever read it as a change. An open change still takes it.
     let person = person.filter(|_| scope.channel_id.is_some() && scope.delegation_depth == 0);
-    let asks_change = asks_change && person.is_none_or(|m| !standing_rule(&m.text));
+    let asks_change = asks_change && person.is_none_or(|m| !standing_rule(&m.text) && !landing_request(&m.text));
     if let Some(msg) = person {
         if let Some(mut old) = open.take_if(|c| replaceable(c, chrono::Utc::now()) && asks_change) {
             end_change(state, &mut old, false).await;
@@ -3236,6 +3321,7 @@ mod tests {
             assert!(standing_rule(rule), "{rule}");
         }
         for request in [
+            // a one-off request to land work is no rule (landing_request reads it)
             "merge everythgin to main",
             "fix the merge button",
             "fix the login, it always fails",
@@ -3262,9 +3348,84 @@ mod tests {
         ] {
             assert!(!standing_rule(request), "{request}");
         }
-        // What the old reading said: these were changes, so the rule check is what stops them
+        // What the old reading said: these were changes, so the rule check is what stops them.
+        // landing-request-no-change: "merge everythgin to main" now starts none either (Ada
+        // reversed #2368's call); landing_request stops it.
         for (text, change) in [("always merge your code", true), ("merge everythgin to main", true), ("fix the merge button", true)] {
             assert_eq!(keyword_plan(text, &[]).kind == Deliverable::Change, change, "{text}");
         }
+        assert!(landing_request("merge everythgin to main") && !landing_request("fix the merge button"));
+    }
+
+    /// landing-request-no-change: Dec 18 23:43 "push everything to main" (and Dec 16/17 "merge
+    /// everythgin to main") opened a change with no change open. A request to land work already done
+    /// is not a change; one that names something to build, or is unclear, still is.
+    #[test]
+    fn a_request_to_land_done_work_is_not_a_change_but_building_still_is() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for land in [
+            "push everything to main",
+            "merge everythgin to main",
+            "push it",
+            "ship it to main",
+            "merge all PRs",
+            "commit and push everything",
+            "Push everything to main!",
+            "@StudioLead push everything to main",
+            "please merge the PR",
+            "can you push the changes to master?",
+            "ok, now push everything to GitHub. Thanks!",
+            "squash and merge it",
+            "go ahead and merge the open PRs",
+            "push the branch",
+            "land it",
+            "merge everything into main",
+            "PUSH EVERYTHING TO MAIN",
+            // Rigel's N1: praise or sign-off before the request
+            "great work! push everything to main",
+            "lgtm, ship it",
+            "Looks good. Merge it.",
+        ] {
+            assert!(landing_request(land), "{land}");
+            assert!(!standing_rule(land), "a one-off, no rule: {land}");
+        }
+        for change in [
+            "fix the merge button",
+            "add a push button",
+            "add a push notification",
+            "merge the two settings pages into one",
+            "ship the layers editor",
+            "push notifications to all users",
+            "push everything to main and fix the login",
+            "push everything to main. Also add a search page",
+            "merge it, then update the changelog page",
+            "deploy everything to production",
+            "push to production",
+            "remove the push button",
+            "merge failed, push it again",
+            "don't push to main",
+            "did you push everything to main?",
+            "always merge your code",
+            "make the merge button blue",
+            "push the new pricing page live",
+            "",
+            "thanks!",
+            // Rigel's D2: a short word one edit off an allowed one is a thing to build
+            "ship the light theme",
+            "ship the render",
+            "ship the dark theme",
+            "great, now add a search page",
+        ] {
+            assert!(!landing_request(change), "{change}");
+        }
+        // These read as changes to the keyword plan; landing_request is what keeps them out of the steps
+        for text in ["push everything to main", "merge all PRs", "fix the merge button"] {
+            assert_eq!(keyword_plan(text, &[]).kind, Deliverable::Change, "{text}");
+        }
+        // A typo of a word it allows, never of a change verb
+        assert!(is_or_typo_of("everythgin", "everything") && is_or_typo_of("everythin", "everything"));
+        assert!(!landing_request("push and remove everything"));
+        assert!(!is_or_typo_of("it", "is") && !is_or_typo_of("pages", "main"));
+        assert!(!is_or_typo_of("theme", "these") && !is_or_typo_of("light", "right") && !is_or_typo_of("render", "remote"));
     }
 }
