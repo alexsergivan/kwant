@@ -3,6 +3,7 @@
 //! so code that only knows the turn id (approval cards, human steps) can add a waiting step.
 
 use crate::drivers::activity::{ActivityLog, Step};
+use crate::drivers::plan::PlanItem;
 use crate::drivers::events::{RuntimeEvent, TurnTag};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -19,6 +20,9 @@ pub struct TurnActivity {
     link_step: Mutex<Option<String>>,
     /// cb5a: what the watchdog's rules look at in this turn ([`super::watchdog`]).
     watch: Mutex<super::watchdog::TurnWatch>,
+    /// Work transparency: where each change of the bot's plan is saved, in order, once
+    /// [`TurnActivity::keep_plan`] set it up (turns started elsewhere keep the plan in memory).
+    plan_sink: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<PlanItem>>>>,
 }
 
 fn turns() -> &'static Mutex<HashMap<String, Weak<TurnActivity>>> {
@@ -29,12 +33,18 @@ fn turns() -> &'static Mutex<HashMap<String, Weak<TurnActivity>>> {
 impl TurnActivity {
     /// Starts the turn's log and registers it under its turn id until it is dropped.
     pub fn start(sender: broadcast::Sender<RuntimeEvent>, tag: TurnTag) -> Arc<Self> {
+        let mut log = ActivityLog::default();
+        match &tag.thread_id {
+            Some(thread) => log.set_plan_scope("thread", thread.clone()),
+            None => log.set_plan_scope("chat", tag.context_id.clone()),
+        }
         let this = Arc::new(Self {
-            log: Mutex::new(ActivityLog::default()),
+            log: Mutex::new(log),
             sender,
             tag,
             link_step: Mutex::new(None),
             watch: Mutex::new(Default::default()),
+            plan_sink: Mutex::new(None),
         });
         let mut all = turns().lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|_, w| w.strong_count() > 0);
@@ -52,16 +62,67 @@ impl TurnActivity {
     }
 
     fn send(&self, steps: impl IntoIterator<Item = Step>) {
-        let link = self.link_step.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for mut step in steps {
-            if link.as_deref() == Some(step.id.as_str()) {
-                step.ref_id = Some(LINK_OPEN_REF.to_string());
-            }
-            let _ = self.sender.send(RuntimeEvent::Scoped {
-                tag: self.tag.clone(),
-                event: Box::new(RuntimeEvent::Activity { step: step.to_json() }),
-            });
+        for step in steps {
+            self.send_step(step, None);
         }
+    }
+
+    fn send_step(&self, mut step: Step, plan: Option<serde_json::Value>) {
+        let link = self.link_step.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if link.as_deref() == Some(step.id.as_str()) {
+            step.ref_id = Some(LINK_OPEN_REF.to_string());
+        }
+        let _ = self.sender.send(RuntimeEvent::Scoped {
+            tag: self.tag.clone(),
+            event: Box::new(RuntimeEvent::Activity { step: step.to_json(), plan }),
+        });
+    }
+
+    /// Sends `steps`; when the plan changed, it goes out with the last of them (the plan tool's
+    /// own step), or with the newest step when none changed (all steps used), and is saved.
+    fn send_with_plan(&self, mut steps: Vec<Step>, plan: Option<(serde_json::Value, Vec<PlanItem>)>) {
+        let Some((plan, items)) = plan else {
+            self.send(steps);
+            return;
+        };
+        self.save_plan(items);
+        let last = steps.pop().or_else(|| self.with_log(|log| log.steps().last().cloned()));
+        self.send(steps);
+        if let Some(step) = last {
+            self.send_step(step, Some(plan));
+        }
+    }
+
+    /// The plan's change, if any, with the items to save.
+    fn plan_change(log: &mut ActivityLog) -> Option<(serde_json::Value, Vec<PlanItem>)> {
+        log.take_plan_change().map(|plan| (plan, log.plan().items().to_vec()))
+    }
+
+    fn save_plan(&self, items: Vec<PlanItem>) {
+        if let Some(sink) = self.plan_sink.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = sink.send(items);
+        }
+    }
+
+    /// Work transparency slice 1: seeds the turn's plan with the bot's saved items in this scope
+    /// (so ids and ticks hold across turns) and saves every change of it, in order. A plan that
+    /// can't be read or saved costs only that: the turn runs on.
+    pub async fn keep_plan(&self, db: crate::db::Database, space_id: String) {
+        let Some((kind, scope_id)) = self.with_log(|log| log.plan_scope()) else { return };
+        match db.list_plan_items(&self.tag.kwant_id, kind, &scope_id).await {
+            Ok(items) => self.with_log(|log| log.seed_plan(items)),
+            Err(e) => tracing::warn!(error = ?e, "couldn't read the bot's saved plan"),
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<PlanItem>>();
+        *self.plan_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        let (kwant_id, turn_id) = (self.tag.kwant_id.clone(), self.tag.turn_id.clone());
+        tokio::spawn(async move {
+            while let Some(items) = rx.recv().await {
+                if let Err(e) = db.save_plan_items(&space_id, &kwant_id, kind, &scope_id, &turn_id, &items).await {
+                    tracing::warn!(error = ?e, "couldn't save the bot's plan");
+                }
+            }
+        });
     }
 
     /// Masks these values on every step from now on (the turn's MCP secrets).
@@ -91,16 +152,22 @@ impl TurnActivity {
     /// goes out without its last two words until the next chunk (see [`ActivityLog::relay`]).
     pub fn relay(&self, event: &RuntimeEvent) {
         self.watch_event(event);
-        let (held, steps, out) = self.with_log(|log| log.relay(event));
+        let (held, steps, out, plan) = self.with_log(|log| {
+            let (held, steps, out) = log.relay(event);
+            (held, steps, out, Self::plan_change(log))
+        });
         self.send_events(held);
-        self.send(steps);
+        self.send_with_plan(steps, plan);
         self.send_events(out);
     }
 
     pub fn observe(&self, event: &RuntimeEvent) {
         self.watch_event(event);
-        let steps = self.with_log(|log| log.observe(event));
-        self.send(steps);
+        let (steps, plan) = self.with_log(|log| {
+            let steps = log.observe(event);
+            (steps, Self::plan_change(log))
+        });
+        self.send_with_plan(steps, plan);
     }
 
     /// cb5a: notes a call or result for the watchdog; masks with the turn's secrets too.
@@ -926,11 +993,137 @@ mod tests {
     fn live_steps(rx: &mut broadcast::Receiver<RuntimeEvent>) -> Vec<Value> {
         let mut out = Vec::new();
         while let Ok(RuntimeEvent::Scoped { event, .. }) = rx.try_recv() {
-            if let RuntimeEvent::Activity { step } = *event {
+            if let RuntimeEvent::Activity { step, .. } = *event {
                 out.push(step);
             }
         }
         out
+    }
+
+    /// Each live step's id with the plan it carried, if any.
+    fn live_plans(rx: &mut broadcast::Receiver<RuntimeEvent>) -> Vec<(String, Option<Value>)> {
+        let mut out = Vec::new();
+        while let Ok(RuntimeEvent::Scoped { event, .. }) = rx.try_recv() {
+            if let RuntimeEvent::Activity { step, plan } = *event {
+                out.push((step["id"].as_str().unwrap_or_default().to_string(), plan));
+            }
+        }
+        out
+    }
+
+    fn plan_turn(id: &str, thread: Option<&str>) -> (Arc<TurnActivity>, broadcast::Receiver<RuntimeEvent>) {
+        let (tx, rx) = broadcast::channel(64);
+        let tag = TurnTag { turn_id: id.into(), kwant_id: "k".into(), context_id: "c".into(), thread_id: thread.map(str::to_string) };
+        (TurnActivity::start(tx, tag), rx)
+    }
+
+    fn todos(list: &[(&str, &str)]) -> Value {
+        let todos: Vec<Value> =
+            list.iter().map(|(text, status)| json!({"content": text, "status": status, "activeForm": format!("Doing {text}")})).collect();
+        json!({ "todos": todos })
+    }
+
+    /// Each item as "<id> <text>: <status>".
+    fn texts_and_ticks(plan: &Value) -> Vec<String> {
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| format!("{} {}: {}", i["id"].as_str().unwrap(), i["text"].as_str().unwrap(), i["status"].as_str().unwrap()))
+            .collect()
+    }
+
+    /// Work transparency slice 1: a Claude `TodoWrite` puts the plan on its own live step, only
+    /// when it changed, and on `meta.activity` and the running turn's view, so a reload shows it.
+    #[test]
+    fn a_claude_plan_goes_out_live_only_on_change_and_is_kept_on_the_reply() {
+        let (turn, mut rx) = plan_turn("turn-plan-claude", Some("th1"));
+        let first = todos(&[("Read the brief", "completed"), ("Write the table", "in_progress"), ("Open the PR", "pending")]);
+        bot_tool(&turn, "1", "TodoWrite", first.clone(), json!({"status": "ok"}));
+        bot_tool(&turn, "2", "Bash", json!({"command": "ls"}), json!({"status": "ok"}));
+        // re-sent as is: no plan goes out again
+        bot_tool(&turn, "3", "TodoWrite", first, json!({"status": "ok"}));
+        // reordered with one more tick: same ids, new ticks
+        let second = todos(&[("Write the table", "completed"), ("Read the brief", "completed"), ("Open the PR", "in_progress")]);
+        bot_tool(&turn, "4", "TodoWrite", second, json!({"status": "ok"}));
+
+        let live = live_plans(&mut rx);
+        let with_plan: Vec<(&str, &Value)> = live.iter().filter_map(|(id, p)| p.as_ref().map(|p| (id.as_str(), p))).collect();
+        assert_eq!(with_plan.len(), 2, "{live:?}");
+        assert_eq!(with_plan[0].0, "s1", "on the TodoWrite step itself");
+        assert_eq!(with_plan[1].0, "s4");
+        let (first, second) = (with_plan[0].1, with_plan[1].1);
+        assert_eq!(first["v"], 1);
+        assert_eq!(first["source"], "todowrite");
+        assert_eq!(first["scope"], json!({"kind": "thread", "id": "th1"}));
+        assert_eq!((first["total"].as_u64(), first["done"].as_u64()), (Some(3), Some(1)));
+        assert_eq!(first["current"], "p2");
+        assert_eq!(texts_and_ticks(second), ["p2 Write the table: completed", "p1 Read the brief: completed", "p3 Open the PR: in_progress"]);
+
+        let view = turn.with_log(|log| log.to_view_json());
+        assert_eq!(view["plan"], *second, "a page that loads mid-turn gets the plan");
+        let saved = turn.finish().unwrap();
+        assert_eq!(saved["plan"], *second, "meta.activity keeps the plan");
+        assert_eq!(saved["steps"].as_array().unwrap().len(), 4);
+    }
+
+    /// An engine with no plan tool (or a turn with no plan) sends and keeps no plan at all.
+    #[test]
+    fn a_turn_without_a_plan_tool_has_no_plan_key() {
+        let (turn, mut rx) = plan_turn("turn-plan-none", None);
+        bot_tool(&turn, "1", "Bash", json!({"command": "ls"}), json!({"status": "ok"}));
+        bot_tool(&turn, "2", "mcp__x__todo", json!({"todos": [{"content": "not a plan", "status": "pending"}]}), json!({"status": "ok"}));
+        assert!(live_plans(&mut rx).iter().all(|(_, p)| p.is_none()));
+        let saved = turn.finish().unwrap();
+        assert!(saved.get("plan").is_none(), "{saved}");
+        assert!(turn.with_log(|log| log.to_view_json()).get("plan").is_none());
+    }
+
+    /// A Codex `todo_list` item, read through the codex stream, ticks the same plan.
+    #[test]
+    fn a_codex_todo_list_ticks_the_plan() {
+        let (turn, mut rx) = plan_turn("turn-plan-codex", None);
+        let mut stream = crate::drivers::codex_json::CodexStream::default();
+        let line = |kind: &str, done: bool| {
+            json!({"type": kind, "item": {"id": "item_3", "type": "todo_list", "items": [
+                {"text": "Inspect", "completed": true}, {"text": "Patch", "completed": done}]}})
+            .to_string()
+        };
+        for l in [line("item.started", false), line("item.updated", true), line("item.completed", true)] {
+            for e in stream.line(&l) {
+                turn.observe(&e);
+            }
+        }
+        let plans: Vec<Value> = live_plans(&mut rx).into_iter().filter_map(|(_, p)| p).collect();
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0]["source"], "todo_list");
+        assert_eq!(plans[0]["scope"], json!({"kind": "chat", "id": "c"}));
+        assert_eq!(plans[0]["current"], Value::Null, "codex says done or not, never which one runs");
+        assert_eq!((plans[1]["done"].as_u64(), plans[1]["total"].as_u64()), (Some(2), Some(2)));
+        assert_eq!(texts_and_ticks(&plans[1]), ["p1 Inspect: completed", "p2 Patch: completed"]);
+        assert_eq!(turn.finish().unwrap()["plan"], plans[1]);
+    }
+
+    /// A secret or a home folder in a to-do never reaches the live plan or the saved one.
+    #[test]
+    fn a_secret_or_home_path_in_a_todo_is_masked() {
+        let (turn, mut rx) = plan_turn("turn-plan-masked", None);
+        turn.add_secrets(vec!["hunter2-correct-horse".into()]);
+        let token = format!("ghp_{}", "A".repeat(30));
+        let push = format!("Push with {token}");
+        let args = todos(&[
+            (push.as_str(), "in_progress"),
+            ("Log in with hunter2-correct-horse", "pending"),
+            ("Edit /home/oleks/kwant/src/main.rs", "pending"),
+        ]);
+        bot_tool(&turn, "1", "TodoWrite", args, json!({"status": "ok"}));
+        let plan = live_plans(&mut rx).into_iter().find_map(|(_, p)| p).unwrap();
+        let saved = turn.finish().unwrap();
+        for v in [&plan, &saved["plan"]] {
+            let text = v.to_string();
+            assert!(!text.contains(&token) && !text.contains("hunter2") && !text.contains("oleks"), "{text}");
+            assert!(text.contains("[redacted]") && text.contains("~/kwant/src/main.rs"), "{text}");
+        }
     }
 
     fn bot_tool(turn: &TurnActivity, id: &str, name: &str, args: Value, result: Value) {

@@ -1,12 +1,13 @@
 //! What `codex exec --json` prints on stdout, one JSON event per line, turned into events as it
 //! arrives: its reasoning summaries (`ThinkingDelta`) and each command, file change, MCP tool
-//! call, web search and plan update it starts and finishes. The reply itself still comes from
+//! call, web search and plan update it starts and finishes (each changed plan as its own
+//! `todo_list` call carrying its items, see [`CodexStream::todo_list`]). The reply itself still comes from
 //! codex's `-o` file. Errors are kept for the refusal check, since `--json` moves the final
 //! error from stderr to stdout.
 
 use super::events::RuntimeEvent;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Longest error text kept from codex's events, over all of them.
 const ERRORS_MAX: usize = 4000;
@@ -24,6 +25,11 @@ pub struct CodexStream {
     /// An item that is neither the reply, reasoning, an error nor a tool kwnt knows (a tool a
     /// later codex adds, say): counted as a tool by [`CodexStream::used_tools`].
     unknown_items: bool,
+    /// Each open `todo_list` item: the id of the plan call that shows its newest list, and how
+    /// many lists came before it.
+    todo_open: HashMap<String, (String, u32)>,
+    /// Each open `todo_list` item's newest list (`{"items": …}`), so a re-sent list is no change.
+    todo_args: HashMap<String, Value>,
 }
 
 /// The tool name and arguments an item is shown with, or `None` for items that aren't tool runs.
@@ -37,7 +43,7 @@ fn as_tool(item: &Value) -> Option<(String, Value)> {
         }
         "mcp_tool_call" => (format!("mcp__{}__{}", s("server"), s("tool")), item["arguments"].clone()),
         "web_search" => ("web_search".into(), json!({ "query": item["query"] })),
-        "todo_list" => ("todo_list".into(), json!({})),
+        "todo_list" => ("todo_list".into(), json!({ "items": item["items"] })),
         _ => return None,
     })
 }
@@ -87,6 +93,45 @@ impl CodexStream {
         }
     }
 
+    /// Codex's plan, the `todo_list` item: started with the first list, updated each time an
+    /// item ticks, completed when the turn ends. Each list that differs from the one before goes
+    /// out as a plan call of its own (`<id>`, then `<id>#1`, `<id>#2`…) carrying its items, the
+    /// way each Claude `TodoWrite` is a call: the step before it ends, and the plan reads the new
+    /// list ([`super::plan`]). A re-sent list sends nothing.
+    fn todo_list(&mut self, kind: &str, id: String, item: &Value) -> Vec<RuntimeEvent> {
+        let mut events = Vec::new();
+        if id.is_empty() || self.finished.contains(&id) {
+            return events;
+        }
+        let args = json!({ "items": item["items"] });
+        let changed = self.todo_args.get(&id) != Some(&args);
+        match self.todo_open.get(&id).cloned() {
+            None => {
+                self.running.insert(id.clone());
+                self.todo_open.insert(id.clone(), (id.clone(), 0));
+                self.todo_args.insert(id.clone(), args.clone());
+                events.push(RuntimeEvent::ToolCallPending { id: id.clone(), name: "todo_list".into(), args });
+            }
+            Some((call, n)) if changed => {
+                events.push(RuntimeEvent::ToolCallCompleted { id: call, result: json!({ "status": "ok" }) });
+                let next = format!("{id}#{}", n + 1);
+                self.todo_open.insert(id.clone(), (next.clone(), n + 1));
+                self.todo_args.insert(id.clone(), args.clone());
+                events.push(RuntimeEvent::ToolCallPending { id: next, name: "todo_list".into(), args });
+            }
+            Some(_) => {}
+        }
+        if kind == "item.completed" {
+            self.running.remove(&id);
+            self.todo_args.remove(&id);
+            if let Some((call, _)) = self.todo_open.remove(&id) {
+                events.push(RuntimeEvent::ToolCallCompleted { id: call, result: outcome(item) });
+            }
+            self.finished.insert(id);
+        }
+        events
+    }
+
     pub fn line(&mut self, line: &str) -> Vec<RuntimeEvent> {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             return Vec::new();
@@ -94,6 +139,11 @@ impl CodexStream {
         let mut events = Vec::new();
         let item = &v["item"];
         let id = item["id"].as_str().unwrap_or_default().to_string();
+        if let Some(kind @ ("item.started" | "item.updated" | "item.completed")) = v["type"].as_str() {
+            if item["type"] == "todo_list" {
+                return self.todo_list(kind, id, item);
+            }
+        }
         if matches!(v["type"].as_str(), Some("item.started" | "item.updated" | "item.completed"))
             && !matches!(item["type"].as_str(), Some("agent_message" | "reasoning" | "error"))
             && as_tool(item).is_none()
@@ -234,6 +284,69 @@ mod tests {
         assert!(!s.errors.contains("Reconnecting"), "{}", s.errors);
         assert!(s.errors.contains("unexpected status 401 Unauthorized"), "{}", s.errors);
         assert_eq!(s.errors.lines().count(), 2, "the fallback notice and the final error, once each: {}", s.errors);
+    }
+
+    /// Work transparency slice 1: codex's `todo_list` keeps its items (it used to send `{}`), and
+    /// each list that changes is a plan call of its own, so the plan ticks as codex works.
+    #[test]
+    fn codex_json_todo_list_keeps_its_items_and_each_change_is_a_call() {
+        let line = |kind: &str, a: bool, b: bool| {
+            json!({"type": kind, "item": {"id": "item_7", "type": "todo_list", "items": [
+                {"text": "Inspect the parser", "completed": a},
+                {"text": "Patch the bug", "completed": b},
+            ]}})
+            .to_string()
+        };
+        let mut s = CodexStream::default();
+        let mut events = Vec::new();
+        for l in [
+            line("item.started", false, false),
+            line("item.updated", false, false), // re-sent: no change
+            line("item.updated", true, false),
+            line("item.updated", true, true),
+            line("item.completed", true, true),
+            line("item.completed", true, true), // repeated: nothing
+        ] {
+            events.extend(s.line(&l));
+        }
+        assert_eq!(
+            kinds(&events),
+            [
+                "start item_7 todo_list",
+                "end item_7 ok",
+                "start item_7#1 todo_list",
+                "end item_7#1 ok",
+                "start item_7#2 todo_list",
+                "end item_7#2 ok",
+            ]
+        );
+        let lists: Vec<Vec<bool>> = events
+            .iter()
+            .filter_map(|e| match e {
+                RuntimeEvent::ToolCallPending { args, .. } => {
+                    Some(args["items"].as_array().unwrap().iter().map(|i| i["completed"] == true).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists, [vec![false, false], vec![true, false], vec![true, true]]);
+        let RuntimeEvent::ToolCallPending { name, args, .. } = &events[0] else { panic!() };
+        let plan = crate::drivers::plan::parse(name, args).expect("the activity observer reads the list");
+        assert_eq!(plan.items.len(), 2);
+        assert!(!s.had_effects, "a plan alone is not an effect");
+        assert!(s.used_tools());
+    }
+
+    /// A `todo_list` reported only once it's done still shows its list, once.
+    #[test]
+    fn codex_json_todo_list_seen_only_completed() {
+        let mut s = CodexStream::default();
+        let l = r#"{"type":"item.completed","item":{"id":"t","type":"todo_list","items":[{"text":"Ship it","completed":true}]}}"#;
+        let events = s.line(l);
+        assert_eq!(kinds(&events), ["start t todo_list", "end t ok"]);
+        let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!() };
+        assert_eq!(args["items"][0]["text"], "Ship it");
+        assert!(s.line(l).is_empty());
     }
 
     #[test]

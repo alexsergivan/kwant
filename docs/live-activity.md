@@ -116,6 +116,42 @@ ends. Masked:
 - Slack and AWS keys
 - whole words that look like provider keys: `sk-…`, `xai-…`, `ghp_…`/`gho_…`/`ghu_…`/`ghs_…`/`ghr_…`, `github_pat_…`, `glpat-…`, `AIza…`, `hf_…`, `npm_…`
 
+### The bot's plan: `plan` (work transparency slice 1)
+
+When the engine has its own plan tool and uses it, kwnt keeps the bot's to-do list and sends it
+next to the step: Claude's `TodoWrite`, Codex's `update_plan` and its `todo_list` item. Engines
+without a plan tool (grok, the API engines) send no `plan` at all. The full contract, with
+examples, is `s1-contract.md` / `s1-fixture.json` (work-transparency folder); in short:
+
+- live: `data.plan` on an `activity` event, **only on the event where the plan changed** (the plan
+  tool's own step). It is the whole plan; replace the turn's plan with it. A re-sent identical list
+  sends nothing.
+- after a reload: `meta.activity.plan`; mid-turn: `activity.plan` on `GET /api/turns`. Missing
+  means the bot's plan tool sent no list this turn.
+
+```json
+{ "v": 1, "source": "todowrite", "scope": { "kind": "thread", "id": "…" },
+  "updated_at": "2026-12-19T12:00:00.000Z", "total": 3, "done": 1, "current": "p2", "truncated": 0,
+  "items": [ { "id": "p1", "n": 1, "text": "Read the brief", "status": "completed", "updated_at": "…" },
+             { "id": "p2", "n": 2, "text": "Write the table", "active_text": "Writing the table",
+               "status": "in_progress", "updated_at": "…" } ] }
+```
+
+- `items` follow the bot's latest order, then the dropped ones. `status` is `pending`,
+  `in_progress`, `completed` or `dropped` (an item the bot took off its list; kept, never deleted).
+  `total` and `done` leave dropped items out; `current` is the first `in_progress` item's id, or
+  `null` (Codex's `todo_list` only says done or not).
+- ids (`p1`, `p2`, …) are stable for the same text (case and spacing aside) in this bot's thread,
+  or its chat when there is no thread, across turns: a re-sent or reordered list keeps its ids and
+  ticks. They are saved in the `bot_plan_items` table, which exports and space moves leave behind.
+- titles only: each text goes through the redaction above, home folders become `~`, it is put on
+  one line and cut at 160 characters with "…". At most 50 items; `truncated` counts the rest of an
+  over-long list. Only the turn's own plan tool counts, never a delegated turn's.
+- a client that doesn't know `plan` ignores it: older frontends read only `data.step` and
+  `meta.activity.steps` / `dropped`.
+- Codex: each changed `todo_list` arrives as its own "Updating the plan" step (`<item id>`, then
+  `<item id>#1`, …), like each Claude `TodoWrite`.
+
 ### Per-engine coverage
 
 | engine | thinking | tool steps | approvals |

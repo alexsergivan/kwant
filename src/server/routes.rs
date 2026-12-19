@@ -3453,6 +3453,9 @@ async fn run_kwant_turn_inner(
         tag: tag.clone(),
         activity: super::activity::TurnActivity::start(state.event_sender.clone(), tag.clone()),
     };
+    // Work transparency: the bot's own plan keeps its ids across turns in this thread or chat.
+    // Boxed so its query doesn't grow this future's frame
+    Box::pin(event_broadcast.activity.keep_plan(state.db.clone(), target_kwant.space_id.clone())).await;
     let park_prompt = prompt.clone();
     let db = state.db.clone();
     let router = state.router.clone();
