@@ -84,6 +84,8 @@ fn short_id(prefix: &str) -> String {
 
 /// The server's base URL (scheme, host, port) and the one-time code from a pasted sign-in link:
 /// `https://host[:port]/#kwnt_token=kl1.…` (or `http://`), or a bare code with `url` beside it.
+/// The link may come with words around it (the whole line `kwnt signin-link` prints): the first
+/// whitespace-separated http(s):// token is the link.
 pub fn parse_link(link: &str, url: Option<&str>) -> Option<(String, String)> {
     let link = link.trim();
     let good_code = |c: &str| !c.is_empty() && c.len() <= 512 && !c.chars().any(|ch| ch.is_whitespace() || ch.is_control());
@@ -93,6 +95,10 @@ pub fn parse_link(link: &str, url: Option<&str>) -> Option<(String, String)> {
         }
         return Some((base_url(url?.trim())?, link.to_string()));
     }
+    let link = link.split_whitespace().find(|t| {
+        let t = t.to_ascii_lowercase();
+        t.starts_with("http://") || t.starts_with("https://")
+    })?;
     let parsed = url::Url::parse(link).ok()?;
     let code = parsed
         .fragment()
