@@ -136,6 +136,12 @@ test('no visible text says a bare "kwant", "kwnt" or "agent"', () => {
   assert.deepEqual(findBareWording(), []);
 });
 
+test('Work tab: the only "kwant" in the path and the strip is the ruled "Checked by kwant"', () => {
+  assert.deepEqual(findBareWording().filter((h) => /components\/work\/|WorkingStrip\.tsx/.test(h)), []);
+  assert.ok('Checked by kwant'.replace(RULED_WORK, '') === '', 'RULED_WORK allows the solid-tick label');
+  assert.ok(BAD.test('kwant did it'.replace(RULED_WORK, '')), 'RULED_WORK allows nothing else');
+});
+
 test('the page title and Home Screen name say "kwant" (plain words, row 45)', () => {
   const html = readFileSync(join(root, 'index.html'), 'utf8');
   const title = html.match(/<title>([^<]*)<\/title>/)?.[1] ?? '';

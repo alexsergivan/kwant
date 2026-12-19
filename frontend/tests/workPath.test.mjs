@@ -356,10 +356,12 @@ test('rows: a click on a step calls onOpenStep (the shell shows its reply); the 
   assert.match(src, /data-work-step="fold"[\s\S]{0,200}onClick=\{\(\) => setOpen/);
 });
 
-test('wording: the only "kwant" in the path is the ruled "Checked by kwant" (wording.test RULED_WORK)', async () => {
-  const { findBareWording } = await import('./wording.test.mjs');
-  const hits = findBareWording().filter((h) => /components\/work\/|WorkingStrip\.tsx/.test(h));
-  assert.deepEqual(hits, []);
+test('wording: the only "kwant" in the path is the ruled "Checked by kwant" (wording.test.mjs owns the check)', () => {
+  // Read, not imported: importing a test file registers its tests as subtests of this one.
+  const w = read('tests/wording.test.mjs');
+  assert.match(w, /const RULED_WORK = \/\\bChecked by kwant\\b\|\\bkwant checked it\\b\/g;/);
+  assert.match(w, /\.replace\(RULED_WORK, ''\)/);
+  assert.match(w, /test\('Work tab: the only "kwant" in the path and the strip is the ruled "Checked by kwant"'/);
 });
 
 // --- Mira's re-check of #2409 at 1f366f07e (design-check-iris-s1.md)
