@@ -120,8 +120,12 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::drivers::plan::{parse, Plan};
     use serde_json::json;
+
+    /// A saved row as the tests read it back: id, n, status, turn_id, ended_at.
+    type SavedRow = (String, i64, String, Option<String>, Option<String>);
 
     fn list(items: &[(&str, &str)]) -> crate::drivers::plan::PlanList {
         let todos: Vec<_> = items.iter().map(|(c, s)| json!({"content": c, "status": s, "activeForm": c})).collect();
@@ -146,10 +150,10 @@ mod tests {
         next.seed(saved);
         next.apply(list(&[("B", "completed"), ("C", "pending")]), |t| t.to_string(), "2026-12-19T11:00:00.000Z");
         db.save_plan_items("spc", "k1", "thread", "th1", "turn2", next.items()).await.unwrap();
-        let rows: Vec<(String, i64, String, Option<String>, Option<String>)> =
+        let rows: Vec<SavedRow> =
             sqlx::query_as("SELECT id, n, status, turn_id, ended_at FROM bot_plan_items ORDER BY n").fetch_all(&db.pool).await.unwrap();
         let s = |t: &str| t.to_string();
-        let want: Vec<(String, i64, String, Option<String>, Option<String>)> = vec![
+        let want: Vec<SavedRow> = vec![
             (s("plan:k1:thread:th1:1"), 1, s("dropped"), Some(s("turn2")), Some(s("2026-12-19T10:00:00.000Z"))),
             (s("plan:k1:thread:th1:2"), 2, s("completed"), Some(s("turn2")), Some(s("2026-12-19T11:00:00.000Z"))),
             (s("plan:k1:thread:th1:3"), 3, s("pending"), Some(s("turn2")), None),
