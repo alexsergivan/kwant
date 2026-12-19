@@ -9,6 +9,7 @@ import { parseInterruption, retryTargets, type RetryTarget } from './interruptio
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
 import { plainError, plainLine, type PlainError } from './plainWords';
+import { needsYouRows } from './chatsTab';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
 export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
@@ -577,3 +578,16 @@ export const markHolds = (asks: AwayItem[], cards: readonly HoldCard[]): AwayIte
   }
   return dropped || out.some((a, i) => a !== asks[i]) ? out : asks;
 };
+
+/**
+ * avatar-dot-matches-needs-you: the bots in the Needs you list, from the same asks the list shows (markHolds in Dev
+ * mode), so a bot's face, ring and team card agree with it. A bot fixing its own held push is working, not waiting.
+ */
+export const needsYouListedIds = (
+  asks: AwayItem[],
+  cards: readonly HoldCard[],
+  devOn: boolean,
+  openSteps: Record<string, number>,
+  kwantIds: Set<string>,
+  toolsSteps: Record<string, number> = {},
+): Set<string> => new Set(needsYouRows(markHolds(asks, devOn ? cards : []), openSteps, kwantIds, toolsSteps).map((r) => r.kwant_id));
