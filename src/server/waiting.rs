@@ -167,7 +167,8 @@ pub fn waits_on_prepush_card(text: &str, branch: &str) -> bool {
     (lower.contains("pre-push") || lower.contains("prepush")) && names_branch(text, branch)
 }
 
-fn names_branch(text: &str, branch: &str) -> bool {
+/// Whether `text` names exactly `branch` (see [`waits_on_prepush_card`]).
+pub fn names_branch(text: &str, branch: &str) -> bool {
     let branch = branch.trim();
     if branch.is_empty() {
         return false;
