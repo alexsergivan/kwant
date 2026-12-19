@@ -2475,30 +2475,191 @@ pub async fn override_card(
     if reason.chars().count() < MIN_REASON_CHARS {
         return route_error(axum::http::StatusCode::BAD_REQUEST, "reason_needed", "say why in at least 10 characters");
     }
-    let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
-    match state.db.override_prepush_card(&row.id, "person", &reason).await {
-        Ok(Some(r)) => {
-            // 0.9.7: the one push the override lets go doesn't ask the person again
-            let grant = match state.db.add_prepush_grant(&r, GRANT_OVERRIDE).await {
-                Ok(g) => Some(g),
-                Err(e) => {
-                    tracing::warn!(card = %r.id, "dev: could not save the override's grant: {e}");
-                    None
-                }
-            };
-            notify(&state, &r);
-            settled_waits(&state, &r).await;
-            // prepush-friction d (Dec 16: two "push anyway" presses pushed nothing, since the
-            // grant waited for the bot to retry the exact same call): kwant sends it now
-            let r = match grant {
-                Some(g) => push_overridden(&state, r, &g).await,
-                None => r,
-            };
-            axum::Json(card_json_of(&state, &r).await).into_response()
-        }
+    match push_anyway(&state, &row, reason).await {
+        Ok(Some(r)) => axum::Json(card_json_of(&state, &r).await).into_response(),
         Ok(None) => route_error(axum::http::StatusCode::CONFLICT, "conflict", "only a blocked or failed card can be overridden"),
         Err(e) => super::routes::internal(e),
     }
+}
+
+/// The person's "Push anyway" on card `row`, with why (`reason`, clipped to
+/// [`MAX_REASON_CHARS`]): the card is overridden, a grant covers the one push of its commit from
+/// any checkout (#2333), open waits on it close, and kwant pushes that commit itself
+/// ([`push_overridden`]). The card as it is afterwards; `None` when it wasn't blocked or failed.
+pub async fn push_anyway(state: &AppState, row: &PrepushRow, reason: &str) -> Result<Option<PrepushRow>, crate::db::DbError> {
+    let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
+    let Some(r) = state.db.override_prepush_card(&row.id, "person", &reason).await? else {
+        return Ok(None);
+    };
+    // 0.9.7: the one push the override lets go doesn't ask the person again
+    let grant = match state.db.add_prepush_grant(&r, GRANT_OVERRIDE).await {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::warn!(card = %r.id, "dev: could not save the override's grant: {e}");
+            None
+        }
+    };
+    notify(state, &r);
+    settled_waits(state, &r).await;
+    // prepush-friction d (Dec 16: two "push anyway" presses pushed nothing, since the grant
+    // waited for the bot to retry the exact same call): kwant sends it now
+    Ok(Some(match grant {
+        Some(g) => push_overridden(state, r, &g).await,
+        None => r,
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// prepush-yes (Dec 18, question 7ee558e5: Oleks answered "Yes, let it push and merge" to
+// StudioLead's question about AudioBackend's held push, and nothing in kwant acted on it)
+
+/// How much later than its question a card may be and still be the one the question was about:
+/// the question's time is kept to the second, the card's to the millisecond.
+const ASKED_SLACK_MS: i64 = 5_000;
+
+/// Whether the person's answer `answer` lets a push go: it starts with a yes ("Yes, let it push
+/// and merge", "ok", "go ahead", "push anyway") and holds nothing back ("not now", "run one more
+/// review first, then push", "yes, but after CI").
+pub fn says_go(answer: &str) -> bool {
+    let a = answer.trim().to_lowercase();
+    let words: Vec<&str> = a.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '\u{2019}')).filter(|w| !w.is_empty()).collect();
+    let Some(first) = words.first() else { return false };
+    let yes = matches!(*first, "yes" | "yep" | "yeah" | "y" | "ok" | "okay" | "sure" | "approve" | "approved" | "go")
+        || ["push anyway", "push it", "let it push", "let it go", "go ahead"].iter().any(|p| a.starts_with(p));
+    const HOLD: [&str; 18] = ["not", "don't", "don\u{2019}t", "dont", "no", "wait", "first", "later", "review", "again", "check", "hold", "stop", "but", "unless", "after", "before", "instead"];
+    yes && !words.iter().any(|w| HOLD.contains(w))
+}
+
+/// Whether the question `text` asks about held card `row` (by `author`): it names the card, or
+/// it is about a push and names the card's branch ([`crate::server::waiting::names_branch`]).
+/// `by_name`: it is about a push and names only the author ("Let the push go through so
+/// AudioBackend can open the PR?"), which counts only when that author has one held card.
+fn asks_about(text: &str, row: &PrepushRow, author: &str) -> (bool, bool) {
+    if text.contains(&row.id) {
+        return (true, false);
+    }
+    if !text.to_lowercase().contains("push") {
+        return (false, false);
+    }
+    if crate::server::waiting::names_branch(text, &row.branch) {
+        return (true, false);
+    }
+    // A question that names some other branch is about that branch, even when it names the author
+    if names_a_branch(text) {
+        return (false, false);
+    }
+    let named = !author.trim().is_empty() && text.match_indices(author.trim()).any(|(i, m)| {
+        let before = text[..i].chars().next_back();
+        let after = text[i + m.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    });
+    (false, named)
+}
+
+/// Whether `text` names a branch of some kind: a name in backticks, or a word like `feat/x`
+/// (links aside).
+fn names_a_branch(text: &str) -> bool {
+    text.contains('`')
+        || text.split_whitespace().any(|w| {
+            let w = w.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '-' || c == '_' || c == '.'));
+            w.contains('/') && !w.contains("//") && w.split('/').all(|p| !p.is_empty())
+        })
+}
+
+/// The person answered question `q` with `answer`. When it is a yes to a question a bot asked
+/// about a push kwant holds (a blocked or failed card, by the asker or a bot in a team with it,
+/// made before the question, that the question names), it does exactly what "Push anyway" does
+/// for that card's commit ([`push_anyway`]), with the answer and the question as the reason. A
+/// rebase or squash is a new commit and is reviewed again. Returns the one-line note both bots
+/// get (also saved in the question's chat, and in the author's own chat when it didn't ask), or
+/// `None` when the answer let nothing go. Callers pass only answers the person gave themselves,
+/// never a bot's or a default.
+pub async fn release_on_yes(state: &AppState, q: &crate::db::questions::Question, answer: &str) -> Option<String> {
+    if !says_go(answer) {
+        return None;
+    }
+    let space = state.db.space_of_kwant(&q.kwant_id).await.ok()??;
+    // The asker, and everyone in a team with it
+    let mut mates = vec![q.kwant_id.clone()];
+    for t in state.db.list_teams(&space).await.unwrap_or_default() {
+        let members = serde_json::from_str::<Vec<String>>(&t.member_kwants).unwrap_or_default();
+        if t.lead_kwant_id == q.kwant_id || members.contains(&q.kwant_id) {
+            mates.push(t.lead_kwant_id.clone());
+            mates.extend(members);
+        }
+    }
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for id in &mates {
+        if !names.contains_key(id) {
+            let name = state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_default();
+            names.insert(id.clone(), name);
+        }
+    }
+    let asked = q.created_at.timestamp_millis() + ASKED_SLACK_MS;
+    let held: Vec<PrepushRow> = state
+        .db
+        .prepush_cards(space.as_str(), 200)
+        .await
+        .ok()?
+        .into_iter()
+        .filter(|r| (r.status == BLOCKED || r.status == PREPUSH_FAILED) && r.created_at <= asked && names.contains_key(&r.kwant_id))
+        .collect();
+    let mut named: Option<&PrepushRow> = None;
+    let mut by_name: Vec<&PrepushRow> = Vec::new();
+    // Newest first: the card for the branch's newest held commit
+    for r in &held {
+        match asks_about(&q.question, r, &names[&r.kwant_id]) {
+            (true, _) => {
+                named = Some(r);
+                break;
+            }
+            (false, true) => by_name.push(r),
+            _ => {}
+        }
+    }
+    let row = match (named, by_name.as_slice()) {
+        (Some(r), _) => r.clone(),
+        (None, [only]) => (*only).clone(),
+        _ => return None,
+    };
+    let asker = names.get(&q.kwant_id).cloned().unwrap_or_default();
+    let question: String = q.question.chars().take(600).collect();
+    let reason = format!("The person answered \"{}\" to {asker}'s question {}: \"{question}\"", answer.trim(), q.id);
+    let r = push_anyway(state, &row, &reason).await.ok()??;
+    let author = names.get(&r.kwant_id).cloned().unwrap_or_default();
+    let sha: String = r.head_sha.chars().take(8).collect();
+    let went = if r.status == PUSHED { format!("kwant pushed {sha}") } else { format!("{author}'s next push of {sha} goes") };
+    let note = format!("Yes to {asker}'s question, taken as Push anyway for {author}'s held push of {}: {went}. The yes covers {sha} only; a new commit (a rebase or squash) is reviewed again.", r.branch);
+    tracing::info!(card = %r.id, question = %q.id, "dev: the person's yes let a held push go");
+    let meta = json!({"kind": "prepush_yes", "card_id": r.id, "question_id": q.id, "sha": r.head_sha});
+    let place = |direct: Option<String>, channel: Option<String>, thread: Option<String>| {
+        (
+            crate::db::models::NewMessage {
+                channel_id: channel,
+                direct_kwant_id: direct,
+                sender_role: "system".into(),
+                sender_id: "kwnt".into(),
+                text: note.clone(),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            },
+            crate::db::models::MessageExtra { thread_id: thread, meta: Some(meta.clone()) },
+        )
+    };
+    let mut places = vec![place(q.direct_kwant_id.clone(), q.channel_id.clone(), q.thread_id.clone())];
+    if r.kwant_id != q.kwant_id {
+        places.push(place(Some(r.kwant_id.clone()), None, None));
+    }
+    for (msg, extra) in places {
+        match state.db.insert_message_with(&msg, &extra).await {
+            Ok(saved) => {
+                let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
+            }
+            Err(e) => tracing::warn!(card = %r.id, "dev: could not save the note on the person's yes: {e}"),
+        }
+    }
+    Some(note)
 }
 
 /// prepush-friction d: the person's "push anyway" on git card `row` (just `overridden`, with its

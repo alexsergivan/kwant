@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+- When you say yes to a bot's question about a push kwant held for you, the push now goes ahead for that commit, as Push anyway does (a rebased or squashed commit is still checked again); a new test that only skips when a tool is missing or on another platform no longer blocks a push as "a test was switched off"
+
 ## [Mac 0.12.24] - 2026-12-19
 
 kwant 0.12.24: smaller changes and fixes.
