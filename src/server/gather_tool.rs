@@ -367,6 +367,7 @@ mod tests {
         for f in FIELDS {
             assert!(RULES.contains(&format!("- {f}")), "{f}");
         }
+        assert!(RULES.contains("{price}"), "a bot writing its own nudges is told kwant fills {{price}}");
         for w in [
             "at most one question",
             "Should guests see who's coming",
@@ -376,7 +377,8 @@ mod tests {
             "If the day or time is missing (for a vote: when voting closes), or the day of the week and the date don't agree, ask only \
              about that, and use the defaults for the rest: names shown, anyone with the link can vote.",
             "\"Who's voting? Give me their first names and I'll show you who hasn't voted yet. Anyone with the link can vote either way.\"",
-            "with {name}, {title}, {when}, {place}, {host}, {slot} and {link} filled in.",
+            "with {name}, {title}, {when}, {place}, {host}, {slot}, {price} and {link} filled in.",
+            "{price} is empty when there's no price, and \" ({price})\" goes with its brackets.",
             "never an RFC 3339 time",
             "ask them which one they mean",
             "written now because nothing writes them later",
