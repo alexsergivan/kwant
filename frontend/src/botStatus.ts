@@ -20,6 +20,8 @@ export interface StatusInputs {
   awaiting?: ReadonlySet<string>;
   /** Open browser steps per bot. */
   needsYou?: Readonly<Record<string, number>>;
+  /** Bots in the Needs you list (a stopped or blocked item, an approval or a question), so the dot agrees with it. */
+  listed?: ReadonlySet<string>;
   /** false when no account works here; null or undefined while that is still unknown. */
   canRun?: boolean | null;
 }
@@ -39,7 +41,7 @@ const rank = (s: BotStatus) => STATUS_PRIORITY.indexOf(s);
 const higher = (a: BotStatus | undefined, b: BotStatus): BotStatus => (a && rank(a) <= rank(b) ? a : b);
 
 /** Status for every bot that has turns or open steps; bots not listed are idle. */
-export function botStatuses({ turns, awaiting, needsYou = {} }: StatusInputs): Record<string, BotStatus> {
+export function botStatuses({ turns, awaiting, needsYou = {}, listed }: StatusInputs): Record<string, BotStatus> {
   const out: Record<string, BotStatus> = {};
   for (const t of turns) {
     if (!t?.kwant_id) continue;
@@ -47,6 +49,7 @@ export function botStatuses({ turns, awaiting, needsYou = {} }: StatusInputs): R
     out[t.kwant_id] = higher(out[t.kwant_id], s);
   }
   for (const [id, n] of Object.entries(needsYou)) if (n > 0) out[id] = 'needs_you';
+  for (const id of listed ?? []) out[id] = 'needs_you';
   return out;
 }
 

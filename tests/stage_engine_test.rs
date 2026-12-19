@@ -1444,10 +1444,11 @@ async fn with_always_allow_on_merging_the_step_says_to_merge() {
 }
 
 /// Dec 18 07:47: "always merge your code" opened a new Superpowers change whose Plan step asked
-/// "Which feature should the plan cover?". A standing rule starts no change; a request to merge
-/// still does.
+/// "Which feature should the plan cover?". A standing rule starts no change.
+/// landing-request-no-change (Dec 18 23:43): neither does "merge everythgin to main" (Ada reversed
+/// #2368's call): it asks to land work already done.
 #[tokio::test]
-async fn always_merge_your_code_is_a_rule_and_merge_everything_to_main_is_a_change() {
+async fn always_merge_your_code_is_a_rule_and_merge_everything_to_main_is_no_change() {
     let env = setup().await;
     let bots = coding_pack("Ar");
     let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
@@ -1462,12 +1463,78 @@ async fn always_merge_your_code_is_a_rule_and_merge_everything_to_main_is_a_chan
         assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
     }
 
-    behave("ArLead", "Plan: merge the open branches into main.");
-    let got = who_gets(&env, &team_id, &channel, "merge everythgin to main", &names).await;
-    assert_eq!(got, ["ArLead"], "the request goes to the lead");
+    behave("ArLead", "Nothing to push: main is at 7fd5f7b.");
+    who_gets(&env, &team_id, &channel, "merge everythgin to main", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "a request to land done work starts no change");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+    }
+}
+
+/// The bots' replies in `channel` and the delivery plan each was given ([`delivery_plan::META_KEY`]).
+async fn reply_plans(env: &Env, channel: &str) -> Vec<(String, Value)> {
+    let plan = |m: &Message| {
+        let meta: Value = m.meta.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        meta[kwnt::server::delivery_plan::META_KEY].clone()
+    };
+    messages(env, channel).await.iter().filter(|m| m.sender_role == "kwant").map(|m| (m.text.clone(), plan(m))).collect()
+}
+
+/// landing-request-no-change, the replay of team-song-studio on Dec 18: at 23:43 "push everything
+/// to main" came with no change open and opened change 22881b7e; StudioLead's right answer
+/// (nothing to push, main at 7fd5f7b) was marked missing its PR link, and a continuation took the
+/// change's Plan step and asked the person which thing to plan. Now it opens no change, starts no
+/// step, and its plan has no link to check, so no continuation. With a change open (19:14) it
+/// still joins it, and "fix the merge button" is still a change.
+#[tokio::test]
+async fn push_everything_to_main_opens_no_change_and_joins_an_open_one() {
+    let env = setup().await;
+    let bots = coding_pack("Lr");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "lr-land", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    // A git project, so the turn has a delivery plan to check
+    std::fs::create_dir_all(team_folder(&env, "lr-land").join(".git")).unwrap();
+    let nothing = "There was nothing left to push: everything is already on GitHub main at 7fd5f7b.";
+    for n in &names {
+        behave(n, nothing);
+    }
+
+    let got = who_gets(&env, &team_id, &channel, "push everything to main", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "no change opens: {got:?}");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+        assert!(prompts_of(n).iter().all(|p| !p.contains("The reply was missing")), "{n} got no continuation");
+    }
+    let replies = reply_plans(&env, &channel).await;
+    assert_eq!(replies.len(), 1, "one reply, no continuation: {replies:?}");
+    let (text, plan) = &replies[0];
+    assert_eq!(text, nothing);
+    assert_eq!((plan["kind"].as_str(), plan["landing"].as_bool()), (Some("change"), Some(true)), "{plan}");
+    assert!(plan["show"].as_array().is_some_and(|s| !s.iter().any(|x| x == "link")), "no link to check: {plan}");
+    let asked = got.first().expect("a bot's turn");
+    assert!(prompts_of(asked).last().is_some_and(|p| p.contains("Landing work that is already done")), "the landing hint");
+
+    // A real request still opens a change, and "push everything to main" then joins it
+    behave("LrLead", "Plan: give the merge button its label back.");
+    let got = who_gets(&env, &team_id, &channel, "fix the merge button", &names).await;
+    assert_eq!(got, ["LrLead"], "the request goes to the lead");
     let list = changes(&env, &team_id).await;
-    assert_eq!(list.len(), 1, "a request to merge is a change: {list:?}");
-    assert!(step_prompts("ArLead").first().is_some_and(|p| p.contains("[Framework step]")), "the lead starts the steps");
+    assert_eq!(list.len(), 1, "fix the merge button is a change: {list:?}");
+    assert!(list[0]["closed_at"].is_null(), "the change is open");
+    let steps_before = step_prompts("LrLead").len();
+    assert!(steps_before >= 1, "the lead starts the steps");
+
+    // As at 19:14 Dec 18: the lead, inside the open change, is told to push; it keeps the change
+    behave("LrLead", "Pushed the branch; the PR is open.");
+    let got = who_gets(&env, &team_id, &channel, "@LrLead push everything to main", &names).await;
+    assert_eq!(got, ["LrLead"]);
+    let after = changes(&env, &team_id).await;
+    assert_eq!(after.len(), 1, "no second change: {after:?}");
+    assert_eq!(after[0]["change_id"], list[0]["change_id"], "the same change");
+    assert!(after[0]["closed_at"].is_null(), "still open: {}", after[0]);
+    assert!(step_prompts("LrLead").len() > steps_before, "the lead's turn is in the open change's step");
 }
 
 /// The open waits `kwant` has in `channel`.
