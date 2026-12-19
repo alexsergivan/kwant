@@ -302,8 +302,8 @@ async fn real_keys_in_a_json_string_files_arg_are_still_a_finding() {
     let config = r#"{"api_key": "q7Rx2mKp9LtV4n"}"#;
     let steps = [
         pushed_env(&ENV_EXAMPLE.replace("<token>", &key), true),
-        // (other words around it: the same evidence while one is open would add nothing)
-        pushed_env(&ENV_EXAMPLE.replace("<token>", &jwt).replace("Python worker", "worker"), true),
+        // (other words right before the mask: the same evidence while one is open adds nothing)
+        pushed_env(&ENV_EXAMPLE.replace("<token>", &jwt).replace("sends as", "passes as"), true),
         pushed_env(&ENV_EXAMPLE.replace("WORKER_TOKEN=\"\"", &format!("WORKER_TOKEN=\"{key}\"")), true),
         // a JSON config pushed as a JSON string keeps its key name next to the value
         pushed_env(config, true),

@@ -286,19 +286,21 @@ fn secret_shaped(inner: &str) -> bool {
 /// `)` don't count (`` `Bearer <token>` `` in Markdown). Never when what is inside the brackets,
 /// sigils or `your-` is secret-shaped ([`secret_shaped`]). watchdog-placeholders.
 ///
-/// In JSON-escaped text a `\` before a closing quote doesn't count either (`<token>\`, and a lone
-/// `\` of an empty `KEY=\"\"`), and a short plain number is no key ([`short_number`]).
-/// watchdog-escaped-placeholders.
+/// In JSON-escaped text the escaped quotes around a value don't count either (`<token>\` where the
+/// masker stopped at `"`, `\"<token>\"`), an escaped empty value `\"\"` is no key, and neither is
+/// a short plain number ([`short_number`]). watchdog-escaped-placeholders.
 pub fn is_placeholder(value: &str) -> bool {
     let v = value.trim();
-    bare_placeholder(v) || bare_placeholder(unwrapped(v)) || (!v.is_empty() && v.chars().all(|c| c == '\\'))
+    v == "\\\"\\\"" || bare_placeholder(v) || bare_placeholder(unwrapped(v))
 }
 
-/// `v` without quotes or backticks around it and the punctuation a sentence puts after it. A `\`
-/// that escapes a closing quote goes too (`<token>\"` in escaped text, where the masker stops at
-/// the `"` and hides `<token>\`). watchdog-escaped-placeholders.
+/// `v` without quotes or backticks around it and the punctuation a sentence puts after it. Escaped
+/// quotes go too: an opening `\"`, and a `\` that escapes a closing quote (`<token>\"` in escaped
+/// text, where the masker stops at the `"` and hides `<token>\`). watchdog-escaped-placeholders.
 fn unwrapped(v: &str) -> &str {
-    v.trim_start_matches(['`', '\'', '"', '('])
+    v.strip_prefix("\\\"")
+        .unwrap_or(v)
+        .trim_start_matches(['`', '\'', '"', '('])
         .trim_end_matches(['.', ',', ':', ';', '!', '?', ')'])
         .trim_end_matches(['`', '\'', '"', '\\'])
 }
@@ -355,13 +357,16 @@ fn bare_placeholder(v: &str) -> bool {
 /// Most digits a plain number may have and still not be a key.
 const SHORT_NUMBER_MAX: usize = 6;
 
+/// Units a short number may have glued on (`40ms`).
+const NUMBER_UNITS: [&str; 13] = ["ms", "s", "sec", "m", "min", "h", "d", "kb", "mb", "gb", "tb", "px", "x"];
+
 /// Whether `v` is a short plain number, a unit glued on or not (`40`, `40ms`, `512kb`): prose
-/// such as `1 semantic token = 40 ms`, not a key. 1-[`SHORT_NUMBER_MAX`] digits, then at most 3
-/// lowercase letters. watchdog-escaped-placeholders.
+/// such as `1 semantic token = 40 ms`, not a key. 1-[`SHORT_NUMBER_MAX`] digits, then nothing or
+/// one of [`NUMBER_UNITS`] (so `123abc` is still a value). watchdog-escaped-placeholders.
 fn short_number(v: &str) -> bool {
     let digits = v.bytes().take_while(u8::is_ascii_digit).count();
     let unit = &v[digits..];
-    (1..=SHORT_NUMBER_MAX).contains(&digits) && unit.len() <= 3 && unit.bytes().all(|b| b.is_ascii_lowercase())
+    (1..=SHORT_NUMBER_MAX).contains(&digits) && (unit.is_empty() || NUMBER_UNITS.contains(&unit))
 }
 
 /// One value the masker hid ([`hidden_values`]). Only read to decide, never kept.
@@ -446,7 +451,27 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
         } else {
             None
         };
-        if let Some((close, stop)) = close {
+        if value == "\\" && plain[end..].starts_with('"') {
+            // JSON-escaped `KEY=\"value\"`: the masker hid only the `\` of the opening `\"`. The
+            // value runs on to the escaped closing quote (an escaped or a real line end stops it),
+            // so it is judged whole and its clear rest is kept out of the evidence.
+            // watchdog-escaped-placeholders (Rigel's QA F2).
+            let rest = &plain[end + 1..];
+            let stop = rest.find(['\n', '\r']).unwrap_or(rest.len());
+            let line = &rest[..stop];
+            let mut at = 0;
+            while let Some(i) = line[at..].find('\\') {
+                let i = at + i;
+                match line.as_bytes().get(i + 1) {
+                    Some(b'"') => {
+                        value_end = end + 1 + i + 2;
+                        break;
+                    }
+                    Some(b'n' | b'r') => break,
+                    _ => at = i + 2,
+                }
+            }
+        } else if let Some((close, stop)) = close {
             let tail = &plain[end..];
             let line = &tail[..tail.find(stop).unwrap_or(tail.len())];
             if let Some(i) = line.find(close) {
@@ -1125,9 +1150,24 @@ mod tests {
     fn escaped_placeholders_are_placeholders() {
         assert_eq!(unwrapped("<token>\\\""), "<token>");
         assert_eq!(unwrapped("<token>\\"), "<token>");
-        for p in ["<token>\\", "<token>\\\".", "\\", "\\\\"] {
+        for p in ["<token>\\", "<token>\\\".", "\\\"\\\"", "\\\"<token>\\\"", "\\\"your-token\\\""] {
             assert!(is_placeholder(p), "{p} is a placeholder");
         }
+        // Rigel's QA F2: a lone `\` is not a placeholder, and a real value in escaped quotes is real
+        for r in ["\\", "\\\\", "\\\"correct-horse-battery\\\"", "\\\"hunter2\\\""] {
+            assert!(!is_placeholder(r), "{r} is not a placeholder");
+        }
+        let check = |plain: &str| -> Vec<String> {
+            hidden_values(plain, &mask(plain)).unwrap_or_default().into_iter().map(|h| h.value).collect()
+        };
+        assert_eq!(check("WORKER_TOKEN=\\\"\\\"\\nX=1"), vec!["\\\"\\\"".to_string()]);
+        let shell = "echo \\\"DEPLOY_TOKEN=\\\"correct-horse-battery\\\"\\\" >> .env";
+        assert_eq!(check(shell), vec!["\\\"correct-horse-battery\\\"".to_string()]);
+        let (shown, _) = real_secret(shell, &mask(shell), &mask).expect("a real value");
+        assert!(!shown.contains("horse"), "{shown}");
+        // no escaped close on the line: the lone `\` stays, and is real
+        let open = "WORKER_TOKEN=\\\"abc\\nmore";
+        assert!(!only_placeholders(open, &mask(open)));
         // what the masker hid in the live text: `<token>\` (it stops at the `"`)
         let esc = escaped(ENV_EXAMPLE);
         assert!(esc.contains("Bearer <token>\\\".\\n# Required"), "{esc}");
@@ -1174,10 +1214,13 @@ mod tests {
 
     #[test]
     fn short_numbers_are_not_keys() {
-        for p in ["40", "40ms", "512kb", "123456", "7s", "40,"] {
+        for p in ["40", "40ms", "512kb", "123456", "7s", "40,", "30sec"] {
             assert!(is_placeholder(p), "{p} is a short number");
         }
-        for r in ["1234567", "12345678", "a1b2c3d4e5f6g7h8", "40msec", "40MS", "40ms5", "4a5b", "hunter2", "12-34"] {
+        for r in [
+            "1234567", "12345678", "a1b2c3d4e5f6g7h8", "40msec", "40MS", "40ms5", "4a5b", "hunter2", "12-34", "123abc",
+            "12345abc",
+        ] {
             assert!(!is_placeholder(r), "{r} is not a short number");
         }
         let text = "1 semantic token = 40 ms, 25 per second";
