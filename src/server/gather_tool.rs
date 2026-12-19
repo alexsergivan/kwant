@@ -109,7 +109,8 @@ event_at. Left out, it is event_at: answers close when the event starts.
 link can still answer.
 - show_names (optional, default true): whether guests see each other's names and answers. With false, only the person sees who's coming.
 - templates (optional): the nudges the person copies, written now because nothing writes them later. Keys: maybe, not_paid, moved_up, \
-not_answered; each up to 300 characters, with {name}, {title}, {when}, {place}, {host}, {slot} and {link} filled in. Left out, kwant's own are used.
+not_answered; each up to 300 characters, with {name}, {title}, {when}, {place}, {host}, {slot}, {price} and {link} filled in. \
+{price} is empty when there's no price, and \" ({price})\" goes with its brackets. Left out, kwant's own are used.
 
 Rules:
 - Ask the person at most one question before you call. If the day or time is missing (for a vote: when voting closes), or the day \
