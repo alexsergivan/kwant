@@ -100,3 +100,22 @@ test('with the AutoFix tile (6 columns at lg) every "This week" label wraps to 2
   const subs = [...html.matchAll(/<dd class="text-meta[^"]*">/g)].map((m) => m[0]);
   assert.ok(subs.length >= 1 && subs.every((s) => /truncate/.test(s)), 'the sub lines keep their one-line truncate');
 });
+
+test('from lg up every "This week" label reserves two lines, so the values line up across the row (this-week-values-line-up)', () => {
+  const insights = {
+    verified_7d: 4, false_success_7d: 1, needs_you_now: 2, blocked_now: 1, blocked_minutes_7d: 95, interventions_7d: 0,
+    tokens_7d: 120000, tokens_per_verified_7d: 30000,
+  };
+  for (const [extra, cols] of [[{ autofix_7d: { attempts: 3, succeeded: 2, tokens: 8000 }, failures_by_class_7d: {} }, 6], [{}, 5]]) {
+    const html = b.insightsHtml({ insights: { ...insights, ...extra }, needsYou: 2 });
+    assert.match(html, new RegExp(`lg:grid-cols-${cols}`));
+    const dts = [...html.matchAll(/<dt class="([^"]*)">([^<]*)<\/dt>/g)];
+    assert.equal(dts.length, cols, html);
+    for (const [, cls, label] of dts) {
+      const tokens = cls.split(/\s+/);
+      assert.ok(tokens.includes('lg:min-h-[calc(var(--kw-lh-meta)*2)]'), `"${label}" reserves two meta lines from lg up: ${cls}`);
+      assert.ok(!tokens.some((t) => /^(sm:|md:)?min-h-/.test(t)), `"${label}": nothing reserved below lg`);
+      assert.ok(tokens.includes('line-clamp-2') && tokens.includes('break-words'), `"${label}" keeps its 2-line wrap`);
+    }
+  }
+});
