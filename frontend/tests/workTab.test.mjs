@@ -112,14 +112,14 @@ test('masked plan text arrives masked and stays plain; the Now row reads active_
   assert.equal(view.steps[0].text, 'Pushing to origin');
 });
 
-test('counts: nothing started reads "M steps planned", all done reads "M of M steps"', () => {
+test('counts: nothing started reads "M steps planned", all done reads "Last job: M of M steps done"', () => {
   const pending = { ...midPlan, current: null, items: midPlan.items.map((i) => ({ ...i, status: i.status === 'dropped' ? 'dropped' : 'pending' })) };
   const v0 = M.workView({ plan: M.parsePlan(pending), running: false });
   assert.equal(M.stepLine(v0), '7 steps planned');
   const done = { ...midPlan, current: null, items: midPlan.items.map((i) => ({ ...i, status: i.status === 'dropped' ? 'dropped' : 'completed' })) };
   const v1 = M.workView({ plan: M.parsePlan(done), running: false, job: { title: 'Ship it', checked: true } });
   assert.equal(v1.state, 'finished');
-  assert.equal(M.stepLine(v1), '7 of 7 steps');
+  assert.equal(M.stepLine(v1), 'Last job: 7 of 7 steps done');
 });
 
 test('plan text is one plain line, capped, with no markup or links rendered', () => {
@@ -370,4 +370,88 @@ test('F5 and Mira 1-2: last step in progress reads Step 7 of 7; no plan has no l
   const html = render(stopped);
   assert.match(html, /You stopped it at step 4 of 7, \d\d:\d\d/);
   assert.doesNotMatch(/data-work-sub="">(.*?)<\/p>/.exec(html)[1], /\d+ min/);
+});
+
+test('F2 by name: a saved reply that names its bot, and a running follow-up whose bot id is a different string, both read the plan', () => {
+  const planMeta = JSON.stringify({ activity: { ...fx.mid_plan.saved_reply_meta.activity, plan: midPlan } });
+  const plainMeta = JSON.stringify({ activity: { steps: [{ id: 'x1', kind: 'tool', status: 'ok', title: 'Reading README.md' }] } });
+  // Saved replies carry the bot's NAME; the 1:1 chat knows its bot by an id that is not that name.
+  const base = [
+    { id: 'u1', sender_role: 'user', text: 'Fix the checkout total', created_at: '2026-12-19T13:17:00.000Z' },
+    { id: 'r1', sender_role: 'kwant', sender_id: 'Quant', text: 'On it', meta: planMeta, created_at: '2026-12-19T13:32:00.000Z' },
+    { id: 'u2', sender_role: 'user', text: 'What does README say?', created_at: '2026-12-19T13:40:00.000Z' },
+  ];
+  const ids = { liveBotId: '7b2657fd-54d1-465b-ab37-5269eb1ed456', liveBotName: 'Quant' };
+  for (const live of [null, { turnId: 't2', steps: [{ id: 'k', kind: 'tool', status: 'running', title: 'Reading README.md' }], thinking: {} }]) {
+    const run = m.chatWorkInput({ messages: base, live, streaming: true, ...ids });
+    assert.equal(run.plan?.total, 7, 'running follow-up keeps the plan (matched on the name)');
+    const v = M.workView(run);
+    assert.equal(v.state, 'working');
+    assert.doesNotMatch(render(v), /didn’t write a plan/);
+    // The clock is this turn's own: from the follow-up's ask, never from the plan's older ask.
+    assert.equal(run.job.startedAt, '2026-12-19T13:40:00.000Z');
+    assert.equal(run.job.title, 'Fix the checkout total');
+  }
+  // Room: only the speaker's name is known while it runs.
+  assert.equal(m.chatWorkInput({ messages: base, streaming: true, liveBotName: 'Quant' }).plan?.total, 7);
+  // Saved follow-up: one reply holds the id, the earlier one the name; the chat's bot ties them together.
+  const mixed = [...base, { id: 'r2', sender_role: 'kwant', sender_id: ids.liveBotId, text: 'It says…', meta: plainMeta, created_at: '2026-12-19T13:41:00.000Z' }];
+  assert.equal(m.chatWorkInput({ messages: mixed, streaming: false, ...ids }).plan?.total, 7);
+  // Another bot by name never borrows it.
+  assert.equal(m.chatWorkInput({ messages: base, streaming: true, liveBotId: 'b2', liveBotName: 'Other' }).plan, null);
+});
+
+test('F12: a finished plan is the last job, never the current one; a new job starts empty until it sends its own plan', () => {
+  const done = { ...midPlan, current: null, items: midPlan.items.map((i) => ({ ...i, status: i.status === 'dropped' ? 'dropped' : 'completed' })) };
+  const doneMeta = JSON.stringify({ activity: { steps: [{ id: 'd1', kind: 'tool', status: 'ok', title: 'Running the tests' }], plan: done } });
+  const plainMeta = JSON.stringify({ activity: { steps: [{ id: 'x1', kind: 'tool', status: 'ok', title: 'Searching the web' }] } });
+  const base = [
+    { id: 'u1', sender_role: 'user', text: 'Fix the checkout total', created_at: '2026-12-18T09:00:00.000Z' },
+    { id: 'r1', sender_role: 'kwant', sender_id: 'b1', text: 'Done', meta: doneMeta, created_at: '2026-12-18T09:10:00.000Z' },
+  ];
+  // No turn running: the finished plan reads as the last job, a static "finished … ago", no clock, no Working.
+  const lastIn = m.chatWorkInput({ messages: base, streaming: false, liveBotId: 'b1' });
+  const lastView = M.workView(lastIn);
+  assert.equal(lastView.state, 'finished');
+  const html = m.renderToStaticMarkup(h(m.WorkTab, { view: lastView, botName: 'Quant', botId: 'b1' }));
+  const sub = /data-work-sub="">(.*?)<\/p>/.exec(html)[1];
+  assert.match(sub, /^Last job: 7 of 7 steps done, finished \d+ (h|days) ago$/);
+  assert.doesNotMatch(sub, /started|\d+ min\b/);
+  assert.doesNotMatch(html, /data-work-chip="working"/);
+
+  // A new, unrelated question afterwards: its own job, never the old plan.
+  const next = [...base, { id: 'u2', sender_role: 'user', text: 'Find a hotel in Lisbon', created_at: '2026-12-19T14:00:00.000Z' }];
+  for (const live of [null, { turnId: 't2', steps: [], thinking: {} }]) {
+    const run = m.chatWorkInput({ messages: next, live, streaming: true, liveBotId: 'b1', liveBotName: 'Quant' });
+    assert.equal(run.plan, null, 'a finished plan never carries');
+    assert.equal(run.job.title, 'Find a hotel in Lisbon');
+    assert.equal(M.workView(run).state, 'empty', 'starts empty until it sends a plan');
+  }
+  const answered = [...next, { id: 'r2', sender_role: 'kwant', sender_id: 'b1', text: 'Here', meta: plainMeta, created_at: '2026-12-19T14:09:00.000Z' }];
+  const saved = m.chatWorkInput({ messages: answered, streaming: false, liveBotId: 'b1' });
+  assert.equal(saved.plan, null);
+  assert.equal(saved.job.title, 'Find a hotel in Lisbon');
+  assert.equal(saved.job.startedAt, '2026-12-19T14:00:00.000Z', 'never counted from yesterday’s ask');
+  assert.doesNotMatch(m.renderToStaticMarkup(h(m.WorkTab, { view: M.workView(saved), botName: 'Quant', botId: 'b1' })), /Fix the checkout total|\d+ h \d+ min/);
+});
+
+test('Mira A: a job stopped with no plan reads "You stopped it after 3 steps"; the stopped step is not Done', () => {
+  const activity = [
+    { id: 'a1', kind: 'tool', status: 'ok', title: 'Reading booking.com' },
+    { id: 'a2', kind: 'tool', status: 'ok', title: 'Listing hotels' },
+    { id: 'a3', kind: 'tool', status: 'stopped', title: 'Comparing 6 hotels' },
+  ];
+  const view = M.workView({ activity, stopped: true, job: { title: 'Find a hotel', startedAt: '2026-12-19T14:00:00.000Z', endedAt: '2026-12-19T14:19:00.000Z' } });
+  assert.equal(view.state, 'stopped');
+  assert.equal(M.stepLine(view), 'You stopped it after 3 steps');
+  const stoppedStep = view.steps.find((s) => s.id === 'a3');
+  assert.notEqual(stoppedStep.status, 'done');
+  assert.equal(stoppedStep.note, 'Stopped here');
+  const html = render(view);
+  assert.match(html, /You stopped it after 3 steps, \d\d:\d\d/);
+  assert.match(html, /data-work-step="a3" data-work-status="next"/);
+  assert.doesNotMatch(html, /Done, bot says: <\/span><span[^>]*>Comparing 6 hotels/);
+  assert.match(html, /Stopped here/);
+  assert.doesNotMatch(html, /Not started/, 'a no-plan row never reads Not started');
+  assert.match(html, /carry on/);
 });

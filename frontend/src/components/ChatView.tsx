@@ -987,11 +987,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [paneNarrow]);
   // The bot of a 1:1 chat: its earlier plan carries over to a turn that doesn't change it (s1-contract.md §4).
   const workBotId = home?.kind === 'bot' ? home.bot?.id : undefined;
+  // Replies may name their bot by name rather than id, and a room's live turn only has the speaker's name (F2).
+  const workBotName = streamingSpeakerName || (home?.kind === 'bot' ? home.bot?.name : undefined);
   const work = useMemo(
-    () => workView(chatWorkInput({ messages, live: liveActivity, streaming: isStreaming, liveBotId: workBotId })),
+    () => workView(chatWorkInput({ messages, live: liveActivity, streaming: isStreaming, liveBotId: workBotId, liveBotName: workBotName })),
     // Only while it is on screen: a hidden tab costs nothing per streamed event.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [workShown || workSheetOpen ? messages : null, workShown || workSheetOpen ? liveActivity : null, isStreaming, workShown, workSheetOpen, workBotId],
+    [workShown || workSheetOpen ? messages : null, workShown || workSheetOpen ? liveActivity : null, isStreaming, workShown, workSheetOpen, workBotId, workBotName],
   );
   const openWorkHere = useCallback(() => {
     if (paneNarrow) {

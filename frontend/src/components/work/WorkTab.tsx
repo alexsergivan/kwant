@@ -43,6 +43,18 @@ const minutes = (from?: string, to?: string) => {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
 
+/** "just now", "12 min ago", "29 h ago", "3 days ago": static, worked out once per render, never a running clock. */
+export const agoText = (iso?: string, now = Date.now()) => {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(t)) return '';
+  const m = Math.max(0, Math.floor((now - t) / 60000));
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.floor(h / 24)} days ago`;
+};
+
 const Sep = () => <span aria-hidden="true" className="mx-1.5 inline-block h-3 w-px bg-[var(--kw-hairline-strong)] align-[-1px]" />;
 
 const StatusChip: React.FC<{ view: WorkView }> = ({ view }) => {
@@ -181,9 +193,11 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
     const job = view.job;
     // Stopped and paused say when it ended ("You stopped it at step 4 of 7, 13:32"), with no running duration.
     const ended = view.state === 'stopped' || (view.state === 'paused' && !view.running) || (view.state === 'failed' && !view.running);
-    const started = ended ? '' : clock(job?.startedAt);
-    const took = ended ? '' : minutes(job?.startedAt, view.running ? undefined : job?.endedAt);
-    const endedAt = ended ? clock(job?.endedAt) : '';
+    // The last job (no turn running): "Last job: 5 of 5 steps done, finished 29 h ago", no start and no duration (F12).
+    const last = view.state === 'finished';
+    const started = ended || last ? '' : clock(job?.startedAt);
+    const took = ended || last ? '' : minutes(job?.startedAt, view.running ? undefined : job?.endedAt);
+    const endedAt = ended ? clock(job?.endedAt) : last && agoText(job?.endedAt) ? `finished ${agoText(job?.endedAt)}` : '';
     const line = stepLine(view);
     const hasPlan = !!view.counts;
     return (
@@ -231,7 +245,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
             <span>{botName} didn’t write a plan for this job, so what comes next isn’t known. Steps show as it works.</span>
           </p>
         )}
-        <WorkPath steps={view.steps} botName={botName} botId={botId ?? botName} live={view.live} stopped={view.state === 'stopped'} onOpenStep={openStep} />
+        <WorkPath steps={view.steps} botName={botName} botId={botId ?? botName} live={view.live} stopped={view.state === 'stopped' && hasPlan} onOpenStep={openStep} />
         {hasPlan && view.state !== 'stopped' && (
           <div className="px-4 pb-4 pl-[54px] text-meta text-muted flex flex-col gap-1" data-work-plan-note="">
             <p>

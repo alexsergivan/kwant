@@ -122,7 +122,9 @@ export function workView(input: WorkInput): WorkView {
     const steps: WorkStep[] = shown.map((s) => ({
       id: s.id,
       text: plainLine(s.title),
-      status: s.status === 'running' || s.status === 'waiting' ? (input.running ? 'now' : 'done') : s.status === 'failed' ? 'failed' : 'done',
+      status: s.status === 'running' || s.status === 'waiting' ? (input.running ? 'now' : 'done') : s.status === 'failed' ? 'failed' : s.status === 'stopped' ? 'next' : 'done',
+      // The step the person stopped was not finished: never a Done tick (Mira A.2, B1).
+      ...(s.status === 'stopped' ? { note: 'Stopped here' } : {}),
       startedAt: s.started_at,
       messageId: input.messageId,
     }));
@@ -182,17 +184,23 @@ export function stepCounts(view: WorkView): WorkCounts | null {
 }
 
 /**
- * "Step 4 of 7", "7 of 7 steps", "7 steps planned", "3 steps so far", "You stopped it at step 3 of 5",
- * "Paused at step 4 of 7". The header adds the clock for stopped and paused (WorkTab).
+ * "Step 4 of 7", "Last job: 7 of 7 steps done", "7 steps planned", "3 steps so far", "You stopped it at step 3 of 5",
+ * "You stopped it after 3 steps", "Paused at step 4 of 7". The header adds the clock for stopped and paused, and
+ * "finished 29 h ago" for the last job (WorkTab).
  */
 export function stepLine(view: WorkView): string {
-  if (view.state === 'no_plan' || (view.state === 'stopped' && !view.counts)) {
+  if (view.state === 'stopped' && !view.counts) {
+    const k = view.steps.length;
+    return `You stopped it after ${k} ${k === 1 ? 'step' : 'steps'}`;
+  }
+  if (view.state === 'no_plan') {
     const k = view.steps.length;
     return `${k} ${k === 1 ? 'step' : 'steps'} so far`;
   }
   const c = view.counts;
   if (!c) return '';
-  if (view.state === 'finished') return `${c.m} of ${c.m} steps`;
+  // No turn runs: the last job, quietly, never the current one (F12). WorkTab adds "finished 29 h ago".
+  if (view.state === 'finished') return `Last job: ${c.m} of ${c.m} steps done`;
   if (view.state === 'stopped') return `You stopped it at step ${Math.max(c.n, 1)} of ${c.m}`;
   if (view.state === 'paused' && c.n > 0) return `Paused at step ${Math.min(c.n, c.m)} of ${c.m}`;
   if (c.n >= c.m) return `Step ${c.m} of ${c.m}`;
