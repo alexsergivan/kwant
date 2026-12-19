@@ -2,7 +2,7 @@
 // fold into one line ("3 done | read the ticket, wrote the plan, found the bug"), the Now step is raised with the bot's
 // creature on its dot and its last live lines, then the Next steps on a dashed line with hollow dots.
 //
-// Trust: a light tick is the bot's word; a solid tick (status 'checked') means kwant checked it. Slice 1 has no checks,
+// Trust: a light tick is the bot's word; a solid tick (`checked: true`) means kwant checked it. Slice 1 has no checks,
 // so every tick is light. Plan text is the model's own words: drawn as React text, never as HTML, never auto-linked.
 // No holo anywhere in the path. The shell (Pixel's WorkTab) owns the keyboard: every focusable row here is one
 // element with data-work-step, tabIndex -1 and the focus ring, and this component handles no keys. Enter in the shell
@@ -13,7 +13,7 @@
 // 2 px line through the dot column's centre from a dot to the next one: solid soft green below done steps, dashed
 // --kw-hairline-strong from Now down to the last step ahead (none below the last).
 import React, { useState } from 'react';
-import { Check, ChevronDown, FilePen, FileText, Globe, Hand, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import { Check, ChevronDown, FilePen, FileText, Globe, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { ModernAvatar } from '../ModernAvatar';
 import type { WorkStep, WorkStepStatus } from './types';
 import type { WorkLiveIcon, WorkLiveLine } from './liveLines';
@@ -44,8 +44,8 @@ const LIVE_ICON: Record<WorkLiveIcon, LucideIcon | null> = { edit: FilePen, run:
 const lowerFirst = (t: string) => (t && !/^[A-Z]{2}/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t);
 
 /** "read the ticket, wrote the plan, found the bug": the plan's own words, first letter lowered. */
-export function foldSummary(done: readonly { title: string }[]): string {
-  return done.map((s) => lowerFirst(s.title.trim())).filter(Boolean).join(', ');
+export function foldSummary(done: readonly { text: string }[]): string {
+  return done.map((s) => lowerFirst(s.text.trim())).filter(Boolean).join(', ');
 }
 
 /** Whole minutes since `at`, as the mockup's "6 min"; null when unknown. Under a minute reads "just now". */
@@ -59,25 +59,28 @@ export function nowFor(at: string | undefined, now: number): string | null {
   return `${h} h ${min % 60} min`;
 }
 
-/** What a dot is when drawn: a stopped job has no Now, and its steps left are not started. */
-export function shownStatus(status: WorkStepStatus, stopped: boolean): WorkStepStatus {
+/** How a dot is drawn: a step's status, plus kwant's solid tick and a stopped job's steps left. */
+export type DotStatus = WorkStepStatus | 'checked' | 'not_started';
+
+/** What a dot is when drawn: a done step kwant checked is solid; a stopped job has no Now, its steps left are not started. */
+export function shownStatus(status: WorkStepStatus, stopped = false, checked = false): DotStatus {
+  if (status === 'done' && checked) return 'checked';
   if (stopped && (status === 'now' || status === 'next')) return 'not_started';
   return status;
 }
 
 /** The words a screen reader hears for a dot, since colour is never the only signal. */
-export const STEP_WORDS: Record<WorkStepStatus, string> = {
+export const STEP_WORDS: Record<DotStatus, string> = {
   done: 'Done, bot says',
   checked: 'Checked by kwant',
   now: 'Now',
   next: 'Next',
   failed: 'Failed',
-  yours: 'Yours',
   not_started: 'Not started',
 };
 
-export function dotWord(status: WorkStepStatus, stopped = false): string {
-  return STEP_WORDS[shownStatus(status, stopped)];
+export function dotWord(status: WorkStepStatus, stopped = false, checked = false): string {
+  return STEP_WORDS[shownStatus(status, stopped, checked)];
 }
 
 type RailKind = 'done' | 'ahead';
@@ -98,7 +101,7 @@ const Rail: React.FC<{ kind: RailKind; avatar?: boolean }> = ({ kind, avatar }) 
 
 const DOT = 'relative z-[1] mt-[5px] inline-flex h-[18px] w-[18px] items-center justify-center rounded-full';
 
-const Dot: React.FC<{ status: WorkStepStatus }> = ({ status }) => {
+const Dot: React.FC<{ status: DotStatus }> = ({ status }) => {
   if (status === 'done' || status === 'checked')
     return (
       <span aria-hidden="true" data-work-dot={status} className={`${DOT} ${status === 'checked' ? 'bg-ok text-panel' : 'bg-ok-soft text-ok ring-[1.5px] ring-inset ring-ok'}`}>
@@ -109,12 +112,6 @@ const Dot: React.FC<{ status: WorkStepStatus }> = ({ status }) => {
     return (
       <span aria-hidden="true" data-work-dot="failed" className={`${DOT} bg-panel text-bad ring-[1.5px] ring-inset ring-bad`}>
         <X size={11} strokeWidth={3} />
-      </span>
-    );
-  if (status === 'yours')
-    return (
-      <span aria-hidden="true" data-work-dot="yours" className={`${DOT} bg-panel text-warn ring-[1.5px] ring-inset ring-warn`}>
-        <Hand size={10} />
       </span>
     );
   return <span aria-hidden="true" data-work-dot={status} className={`${DOT} bg-panel ring-[1.5px] ring-inset ring-hairline-strong`} />;
@@ -141,14 +138,14 @@ const LiveLineRow: React.FC<{ line: WorkLiveLine }> = ({ line }) => {
 export const WorkPath: React.FC<WorkPathProps> = ({ steps, botName, botId, live = [], stopped = false, now, onOpenStep }) => {
   const [open, setOpen] = useState(false);
   const clock = now ?? Date.now();
-  // Done (and checked) steps fold, wherever they sit before the steps ahead; failed steps stay in their own rows.
-  const isDone = (s: WorkStep) => s.status === 'done' || s.status === 'checked';
+  // Done steps (checked or not) fold, wherever they sit before the steps ahead; failed steps stay in their own rows.
+  const isDone = (s: WorkStep) => s.status === 'done';
   const done = steps.filter(isDone);
   const rest = steps.filter((s) => !isDone(s));
   const items: React.ReactNode[] = [];
 
   if (done.length) {
-    const allChecked = done.every((s) => s.status === 'checked');
+    const allChecked = done.every((s) => !!s.checked);
     const last = rest.length === 0;
     items.push(
       <li key="fold" className="kw-step-in relative">
@@ -180,17 +177,18 @@ export const WorkPath: React.FC<WorkPathProps> = ({ steps, botName, botId, live 
     if (open) {
       done.forEach((s, i) => {
         const tail = i === done.length - 1 && rest.length === 0;
+        const dot = shownStatus(s.status, false, s.checked);
         items.push(
           <li key={s.id} className="kw-step-in relative">
             {!tail && <Rail kind="done" />}
-            <div role="button" data-work-step={s.id} data-work-status={s.status} tabIndex={-1} onClick={() => onOpenStep?.(s.id)} className={`${ROW} cursor-pointer`}>
+            <div role="button" data-work-step={s.id} data-work-status={dot} tabIndex={-1} onClick={() => onOpenStep?.(s.id)} className={`${ROW} cursor-pointer`}>
               <span className="flex justify-center">
-                <Dot status={s.status} />
+                <Dot status={dot} />
               </span>
               <span className={BODY}>
                 <span className="block text-ui text-ink2">
-                  <span className="sr-only">{dotWord(s.status)}: </span>
-                  <span className="break-words">{s.title}</span>
+                  <span className="sr-only">{STEP_WORDS[dot]}: </span>
+                  <span className="break-words">{s.text}</span>
                 </span>
                 {s.note && <span className="block text-meta text-muted">{s.note}</span>}
               </span>
@@ -206,7 +204,7 @@ export const WorkPath: React.FC<WorkPathProps> = ({ steps, botName, botId, live 
     // From Now on (and below a failed step) the rail is dashed.
     const status = shownStatus(s.status, stopped);
     if (status === 'now') {
-      const since = nowFor(s.at, clock);
+      const since = nowFor(s.startedAt, clock);
       items.push(
         <li
           key={s.id}
@@ -231,7 +229,7 @@ export const WorkPath: React.FC<WorkPathProps> = ({ steps, botName, botId, live 
             <span className={BODY}>
               <span className="block text-ui text-ink">
                 <span className="sr-only">{dotWord('now')}: </span>
-                <span className="break-words">{s.title}</span>
+                <span className="break-words">{s.text}</span>
               </span>
               <span className="block text-meta text-muted tabular-nums">
                 {botName}
@@ -268,8 +266,8 @@ export const WorkPath: React.FC<WorkPathProps> = ({ steps, botName, botId, live 
           </span>
           <span className={BODY}>
             <span className={`block text-ui ${status === 'next' ? 'text-ink2' : 'text-ink'}`}>
-              <span className="sr-only">{dotWord(status)}: </span>
-              <span className="break-words">{s.title}</span>
+              <span className="sr-only">{STEP_WORDS[status]}: </span>
+              <span className="break-words">{s.text}</span>
             </span>
             {sub && <span className="block text-meta text-muted">{sub}</span>}
           </span>
