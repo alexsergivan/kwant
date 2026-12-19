@@ -81,6 +81,7 @@ const VERBS: &[Verb] = &[
     ("killbash", "stopping a running command", "stop a running command", false),
     ("use_skill", "using a skill", "use a skill", false),
     ("watch_video", "watching a video", "watch a video", false),
+    ("make_video", "making a video", "make a video", false),
 ];
 
 /// Claude's own built-in names and the key they read as (toolLabel.ts `BUILT_IN_ALIASES`). Only
