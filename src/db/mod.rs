@@ -31,6 +31,7 @@ pub mod parked;
 pub mod waiting;
 pub mod decisions;
 pub mod delivery_notes;
+pub mod plan_items;
 pub mod ideas;
 pub mod work_ahead;
 pub mod api_context;
@@ -300,6 +301,7 @@ impl Database {
         db.migrate_waiting().await?;
         db.migrate_decisions().await?;
         db.migrate_delivery_notes().await?;
+        db.migrate_plan_items().await?;
         db.migrate_work_ahead().await?;
         db.migrate_ideas().await?;
         db.migrate_api_context().await?;

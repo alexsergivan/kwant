@@ -81,6 +81,14 @@ test('verification: summary line, each check’s status as text, and an expandab
   assert.match(m.html.verification, /HTTP 200 in 182 ms/);
 });
 
+test('verification: each status chip is a plain kw-chip with the shared padding, never slimmer', () => {
+  const chips = [...m.html.verification.matchAll(/<span class="([^"]*\bkw-chip\b[^"]*)">(Passed|Failed|Error|Pending)<\/span>/g)];
+  assert.ok(chips.length >= 2, 'the fixture renders at least a passed and a failed chip');
+  for (const [, cls, word] of chips) {
+    assert.doesNotMatch(cls, /\bpy-/, `the ${word} chip keeps .kw-chip's own vertical padding`);
+  }
+});
+
 test('files: name, type and size are shown; a table and a text preview render, an image never guesses a url', () => {
   assert.match(m.html.files, /redirects\.csv/);
   assert.match(m.html.files, /text\/csv/);

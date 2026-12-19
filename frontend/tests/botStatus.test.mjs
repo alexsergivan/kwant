@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
+import { readFileSync } from 'node:fs';
 import { loadBundled } from './bundle.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
@@ -18,6 +19,7 @@ const s = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ModernAvatar } from './src/components/ModernAvatar';
   export * from './src/botStatus';
+  export { needsYouListedIds } from './src/askHere';
   export { turnStarted, turnEnded } from './src/kwantActivity';
   export const avatar = (p) => renderToStaticMarkup(React.createElement(ModernAvatar, p));
   // Mounted for real, so the avatar follows the live turn store.
@@ -72,6 +74,32 @@ test('an open browser step is Needs you even without a tracked turn', () => {
   assert.equal(st.a, 'needs_you');
   assert.equal(st.b, 'needs_you');
   assert.equal(st.c, undefined);
+});
+
+test('a bot in the Needs you list shows Waiting for you on its face, ring and team card (avatar-dot-matches-needs-you)', () => {
+  // A solo bot's plain Blocked: reply or a stopped away item has no paused turn, but it is in the list.
+  assert.equal(s.botStatuses({ turns: [], listed: new Set(['a']) }).a, 'needs_you');
+  assert.equal(s.botStatuses({ turns: [run('r', 'a')], listed: new Set(['a']) }).a, 'needs_you');
+  assert.equal(s.botStatuses({ turns: [run('r', 'b')], listed: new Set(['a']) }).b, 'working');
+  assert.equal(s.statusOf('a', s.botStatuses({ turns: [], listed: new Set(['a']) }), false), 'needs_you');
+});
+
+test('a bot fixing its own held push in Dev mode is not Waiting for you; App builds the set that way (avatar-dot-matches-needs-you)', () => {
+  // A solo bot's Blocked: reply about a push held by a pre-push card. With fixing: true the bot owns the fix (#2156).
+  const card = (fixing) => ({ id: 'pp_1f0c2a7e', kwant_id: 'quant', branch: 'feat/held-thing', status: 'blocked', updated_at: 2, fixing });
+  const said = 'Blocked: the push of feat/held-thing is held by pre-push card pp_1f0c2a7e.';
+  const asks = [{ kind: 'stopped', id: 'w1', kwant_id: 'quant', kwant_name: 'Quant', title: said, summary: said, status: 'open',
+    timestamp: '2026-12-07T11:07:00Z', link: { thread_id: null, channel_id: null, direct_kwant_id: 'quant' }, message_id: 'm1', retry: null }];
+  const ids = new Set(['quant', 'milo']);
+  const statusWith = (cards, devOn) => s.statusOf('quant', s.botStatuses({ turns: [], listed: s.needsYouListedIds(asks, cards, devOn, {}, ids) }), true);
+  assert.equal(statusWith([card(true)], true), 'available', 'Dev on, bot fixing: Standing by, like the list');
+  assert.equal(statusWith([card(true)], false), 'needs_you', 'Dev off, same Blocked: reply: Waiting for you');
+  assert.equal(statusWith([card(false)], true), 'needs_you', 'card handed to the person: Waiting for you');
+  // App.tsx feeds the dot from this helper, with Dev mode and its pre-push cards.
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /const needsYouListed = useMemo\(\s*\(\) => needsYouListedIds\(awayItems, prepush\.cards, devOn,/);
+  assert.match(app, /\[awayItems, prepush\.cards, devOn, humanSteps, kwants\]/);
+  assert.match(app, /botStatuses\(\{[^}]*listed: needsYouListed \}\)/);
 });
 
 test('priority order is Needs you > Working > Queued > Can\'t run > Available', () => {

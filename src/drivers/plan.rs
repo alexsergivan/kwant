@@ -1,0 +1,461 @@
+//! Work transparency slice 1: the engine's own work plan, kept. Claude's `TodoWrite` and Codex's
+//! `update_plan` / `todo_list` send the bot's whole to-do list on every change; kwnt turns each list
+//! into [`PlanItem`]s with ids that stay put while the list is re-sent, reordered or ticked.
+//!
+//! Titles only: an item's text is the bot's own one-line to-do, masked like a step title
+//! ([`super::activity::redact`] and [`super::activity::hide_home_paths`]) and cut to [`MAX_TEXT`]
+//! characters. No thinking text and no tool arguments beyond the list itself are kept.
+//!
+//! Ids: an item is matched to the scope's earlier items by its normalized text (trimmed, spaces
+//! collapsed, lowercased, after masking). A match keeps its `n`, so `p<n>` is stable; a new text
+//! gets the next `n`. An item missing from the newest list becomes `dropped`, never deleted. A
+//! scope keeps at most [`MAX_ITEMS`]: dropped items go first, oldest first; items past the cap in
+//! an over-long list are counted in `truncated`.
+//!
+//! "completed" is the bot's own word. Nothing here checks that the work was done.
+//!
+//! The wire shape is `s1-contract.md` (v1): see [`Plan::to_json`].
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+/// Most items kept per scope, dropped ones included.
+pub const MAX_ITEMS: usize = 50;
+/// Longest item text, in characters, cut after masking.
+pub const MAX_TEXT: usize = 160;
+/// The plan's wire version.
+pub const VERSION: u32 = 1;
+
+/// Where an item stands, by the bot's own account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    Pending,
+    InProgress,
+    Completed,
+    /// It was in the plan and the newest list left it out.
+    Dropped,
+}
+
+impl ItemStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Dropped => "dropped",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Self::Pending,
+            "in_progress" => Self::InProgress,
+            "completed" => Self::Completed,
+            "dropped" => Self::Dropped,
+            _ => return None,
+        })
+    }
+
+    /// An engine's status word: the three the plan tools use, and near spellings. Anything else
+    /// reads as pending, so an unknown word never ticks an item.
+    fn from_engine(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+            "in_progress" | "active" | "doing" | "running" => Self::InProgress,
+            "completed" | "complete" | "done" | "finished" => Self::Completed,
+            _ => Self::Pending,
+        }
+    }
+}
+
+/// One item of a plan.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlanItem {
+    /// `p<n>`: stable within the bot's scope.
+    pub id: String,
+    /// First-seen order within the scope, from 1.
+    pub n: u32,
+    pub text: String,
+    /// Claude's `activeForm` ("Running the tests"), masked and cut like `text`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_text: Option<String>,
+    pub status: ItemStatus,
+    pub updated_at: String,
+}
+
+impl PlanItem {
+    /// The normalized text items are matched by.
+    pub fn key(&self) -> String {
+        key_of(&self.text)
+    }
+}
+
+/// An item as an engine sent it, before masking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Incoming {
+    pub text: String,
+    pub active_text: Option<String>,
+    pub status: ItemStatus,
+}
+
+/// A plan tool call's whole list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanList {
+    /// "todowrite", "update_plan" or "todo_list".
+    pub source: &'static str,
+    pub items: Vec<Incoming>,
+}
+
+/// Whether `name` is an engine's own plan tool, whose arguments [`parse`] reads.
+pub fn is_plan_tool(name: &str) -> bool {
+    source_of(name).is_some()
+}
+
+fn source_of(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "todowrite" => Some("todowrite"),
+        "update_plan" => Some("update_plan"),
+        "todo_list" => Some("todo_list"),
+        _ => None,
+    }
+}
+
+/// The list a plan tool call sends: Claude `TodoWrite {todos:[{content,status,activeForm}]}`,
+/// Codex `update_plan {plan:[{step,status}]}` and the Codex `todo_list` item
+/// `{items:[{text,completed}]}`. `None` for any other tool, and for arguments that aren't that
+/// shape (a driver that cut long arguments to a string, say).
+pub fn parse(name: &str, args: &Value) -> Option<PlanList> {
+    let source = source_of(name)?;
+    let text = |v: &Value, k: &str| v[k].as_str().map(str::to_string);
+    let items: Vec<Incoming> = match source {
+        "todowrite" => args["todos"]
+            .as_array()?
+            .iter()
+            .filter_map(|t| {
+                Some(Incoming {
+                    text: text(t, "content")?,
+                    active_text: text(t, "activeForm"),
+                    status: ItemStatus::from_engine(t["status"].as_str().unwrap_or_default()),
+                })
+            })
+            .collect(),
+        "update_plan" => args["plan"]
+            .as_array()?
+            .iter()
+            .filter_map(|t| {
+                Some(Incoming {
+                    text: text(t, "step")?,
+                    active_text: None,
+                    status: ItemStatus::from_engine(t["status"].as_str().unwrap_or_default()),
+                })
+            })
+            .collect(),
+        _ => args["items"]
+            .as_array()?
+            .iter()
+            .filter_map(|t| {
+                Some(Incoming {
+                    text: text(t, "text")?,
+                    active_text: None,
+                    // Codex marks nothing in progress: only done or not
+                    status: if t["completed"] == true { ItemStatus::Completed } else { ItemStatus::Pending },
+                })
+            })
+            .collect(),
+    };
+    Some(PlanList { source, items })
+}
+
+/// Trimmed, spaces collapsed, lowercased.
+pub fn key_of(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// At most `max` characters, with `…` when cut, spaces collapsed to one line.
+fn one_line(text: &str, max: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max {
+        return text;
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+/// One bot's plan in one scope (a thread, else a chat).
+#[derive(Debug, Default, Clone)]
+pub struct Plan {
+    /// The plan tool that sent the newest list this turn; `None` until one did.
+    pub source: Option<&'static str>,
+    /// Live items in the engine's newest order, then dropped ones by `n`.
+    items: Vec<PlanItem>,
+    next_n: u32,
+    /// Items left out of the newest list because it was longer than [`MAX_ITEMS`].
+    pub truncated: usize,
+    pub updated_at: String,
+}
+
+impl Plan {
+    /// The scope's items from earlier turns, so their ids hold. Not shown until this turn sends a
+    /// list of its own ([`Plan::touched`]).
+    pub fn seed(&mut self, mut items: Vec<PlanItem>) {
+        items.sort_by_key(|i| (i.status == ItemStatus::Dropped, i.n));
+        self.next_n = items.iter().map(|i| i.n).max().unwrap_or(0).max(self.next_n);
+        self.items = items;
+    }
+
+    /// Whether a plan tool sent a list this turn.
+    pub fn touched(&self) -> bool {
+        self.source.is_some()
+    }
+
+    pub fn items(&self) -> &[PlanItem] {
+        &self.items
+    }
+
+    /// Takes the newest whole list, already masked (`clean` masks one text). Returns whether
+    /// anything a person would see changed: an item added, dropped, ticked, reworded in case,
+    /// given another active text, or moved. A re-sent identical list changes nothing.
+    pub fn apply(&mut self, list: PlanList, clean: impl Fn(&str) -> String, now: &str) -> bool {
+        let first_list = self.source.is_none();
+        self.source = Some(list.source);
+        let mut seen = std::collections::HashSet::new();
+        let mut incoming: Vec<(String, Incoming)> = Vec::new();
+        for item in list.items {
+            let text = one_line(&clean(&item.text), MAX_TEXT);
+            let key = key_of(&text);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            let active_text = item.active_text.map(|a| one_line(&clean(&a), MAX_TEXT)).filter(|a| !a.is_empty());
+            incoming.push((key, Incoming { text, active_text, status: item.status }));
+        }
+        let truncated = incoming.len().saturating_sub(MAX_ITEMS);
+        incoming.truncate(MAX_ITEMS);
+        let mut changed = first_list || truncated != self.truncated;
+        self.truncated = truncated;
+
+        let old_order: Vec<String> =
+            self.items.iter().filter(|i| i.status != ItemStatus::Dropped).map(|i| i.id.clone()).collect();
+        let mut old: Vec<Option<PlanItem>> = std::mem::take(&mut self.items).into_iter().map(Some).collect();
+        let mut live = Vec::with_capacity(incoming.len());
+        for (key, item) in incoming {
+            let found = old.iter().position(|o| o.as_ref().is_some_and(|o| o.key() == key));
+            let next = match found.and_then(|at| old[at].take()) {
+                Some(mut kept) => {
+                    if kept.text != item.text || kept.active_text != item.active_text || kept.status != item.status {
+                        kept.text = item.text;
+                        kept.active_text = item.active_text;
+                        kept.status = item.status;
+                        kept.updated_at = now.to_string();
+                        changed = true;
+                    }
+                    kept
+                }
+                None => {
+                    self.next_n += 1;
+                    changed = true;
+                    PlanItem {
+                        id: format!("p{}", self.next_n),
+                        n: self.next_n,
+                        text: item.text,
+                        active_text: item.active_text,
+                        status: item.status,
+                        updated_at: now.to_string(),
+                    }
+                }
+            };
+            live.push(next);
+        }
+        let mut dropped: Vec<PlanItem> = old
+            .into_iter()
+            .flatten()
+            .map(|mut gone| {
+                if gone.status != ItemStatus::Dropped {
+                    gone.status = ItemStatus::Dropped;
+                    gone.updated_at = now.to_string();
+                    changed = true;
+                }
+                gone
+            })
+            .collect();
+        dropped.sort_by_key(|i| i.n);
+        // the cap: the oldest dropped items make room
+        let room = MAX_ITEMS.saturating_sub(live.len());
+        if dropped.len() > room {
+            dropped.drain(..dropped.len() - room);
+        }
+        changed |= live.iter().map(|i| &i.id).ne(old_order.iter());
+        self.items = live;
+        self.items.extend(dropped);
+        if changed {
+            self.updated_at = now.to_string();
+        }
+        changed
+    }
+
+    /// Items not dropped.
+    pub fn total(&self) -> usize {
+        self.items.iter().filter(|i| i.status != ItemStatus::Dropped).count()
+    }
+
+    pub fn done(&self) -> usize {
+        self.items.iter().filter(|i| i.status == ItemStatus::Completed).count()
+    }
+
+    /// The first item in progress.
+    pub fn current(&self) -> Option<&PlanItem> {
+        self.items.iter().find(|i| i.status == ItemStatus::InProgress)
+    }
+
+    /// The plan on the wire (contract v1): `{v, source, scope, updated_at, total, done, current,
+    /// truncated, items}`. `None` until a plan tool sent a list this turn.
+    pub fn to_json(&self, scope_kind: &str, scope_id: &str) -> Option<Value> {
+        let source = self.source?;
+        Some(json!({
+            "v": VERSION,
+            "source": source,
+            "scope": { "kind": scope_kind, "id": scope_id },
+            "updated_at": self.updated_at,
+            "total": self.total(),
+            "done": self.done(),
+            "current": self.current().map(|i| i.id.clone()),
+            "truncated": self.truncated,
+            "items": self.items,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn todo(content: &str, status: &str) -> Value {
+        json!({ "content": content, "status": status, "activeForm": format!("Doing {content}") })
+    }
+
+    fn todowrite(todos: Vec<Value>) -> PlanList {
+        parse("TodoWrite", &json!({ "todos": todos })).unwrap()
+    }
+
+    fn same(t: &str) -> String {
+        t.to_string()
+    }
+
+    fn r(id: &str, text: &str, status: &'static str) -> (String, String, &'static str) {
+        (id.to_string(), text.to_string(), status)
+    }
+
+    fn rows(plan: &Plan) -> Vec<(String, String, &'static str)> {
+        plan.items().iter().map(|i| (i.id.clone(), i.text.clone(), i.status.as_str())).collect()
+    }
+
+    #[test]
+    fn claude_todowrite_is_read_with_its_active_form() {
+        let list = todowrite(vec![todo("Read the ticket", "completed"), todo("Write the fix", "in_progress"), todo("Run tests", "pending")]);
+        assert_eq!(list.source, "todowrite");
+        let mut plan = Plan::default();
+        assert!(plan.apply(list, same, "t1"));
+        let v = plan.to_json("thread", "th1").unwrap();
+        assert_eq!(v["v"], 1);
+        assert_eq!(v["source"], "todowrite");
+        assert_eq!(v["scope"], json!({"kind": "thread", "id": "th1"}));
+        assert_eq!((v["total"].as_u64(), v["done"].as_u64()), (Some(3), Some(1)));
+        assert_eq!(v["current"], "p2");
+        assert_eq!(v["items"][1], json!({"id": "p2", "n": 2, "text": "Write the fix", "active_text": "Doing Write the fix", "status": "in_progress", "updated_at": "t1"}));
+    }
+
+    #[test]
+    fn codex_shapes_are_read_and_codex_marks_nothing_in_progress() {
+        let list = parse("todo_list", &json!({"items": [{"text": "Inspect", "completed": true}, {"text": "Patch", "completed": false}]})).unwrap();
+        let mut plan = Plan::default();
+        plan.apply(list, same, "t1");
+        assert_eq!(rows(&plan), vec![r("p1", "Inspect", "completed"), r("p2", "Patch", "pending")]);
+        assert_eq!(plan.to_json("chat", "c").unwrap()["current"], Value::Null);
+        assert!(plan.items().iter().all(|i| i.active_text.is_none()));
+
+        let list = parse("update_plan", &json!({"explanation": "x", "plan": [{"step": "A", "status": "completed"}, {"step": "B", "status": "in_progress"}]})).unwrap();
+        assert_eq!(list.source, "update_plan");
+        assert_eq!(list.items[1].status, ItemStatus::InProgress);
+    }
+
+    #[test]
+    fn other_tools_and_other_shapes_are_no_plan() {
+        assert!(parse("Bash", &json!({"todos": []})).is_none());
+        assert!(parse("todo_list", &json!({})).is_none(), "the old empty todo_list args");
+        assert!(parse("TodoWrite", &Value::String("{\"todos\":[… (cut)".into())).is_none());
+        assert!(!is_plan_tool("TaskCreate"), "Claude's Task tools aren't read in slice 1");
+        assert!(is_plan_tool("TodoWrite") && is_plan_tool("update_plan") && is_plan_tool("todo_list"));
+    }
+
+    #[test]
+    fn a_resent_or_reordered_list_keeps_ids_and_ticks() {
+        let mut plan = Plan::default();
+        plan.apply(todowrite(vec![todo("A", "completed"), todo("B", "in_progress"), todo("C", "pending")]), same, "t1");
+        assert!(!plan.apply(todowrite(vec![todo("A", "completed"), todo("B", "in_progress"), todo("C", "pending")]), same, "t2"), "same list: nothing to send");
+        assert_eq!(plan.updated_at, "t1");
+        // reordered, re-spaced and re-cased: same ids, same ticks
+        assert!(plan.apply(todowrite(vec![todo("c", "pending"), todo("  A ", "completed"), todo("B", "in_progress")]), same, "t3"));
+        assert_eq!(rows(&plan), vec![r("p3", "c", "pending"), r("p1", "A", "completed"), r("p2", "B", "in_progress")]);
+        assert_eq!(plan.items()[1].updated_at, "t1", "untouched item keeps its time");
+    }
+
+    #[test]
+    fn a_missing_item_is_dropped_not_deleted_and_comes_back_with_its_id() {
+        let mut plan = Plan::default();
+        plan.apply(todowrite(vec![todo("A", "pending"), todo("B", "pending")]), same, "t1");
+        plan.apply(todowrite(vec![todo("B", "in_progress"), todo("New", "pending")]), same, "t2");
+        assert_eq!(rows(&plan), vec![r("p2", "B", "in_progress"), r("p3", "New", "pending"), r("p1", "A", "dropped")]);
+        assert_eq!(plan.total(), 2);
+        plan.apply(todowrite(vec![todo("A", "pending"), todo("B", "in_progress")]), same, "t3");
+        assert_eq!(plan.items()[0].id, "p1");
+        assert_eq!(plan.items()[0].status, ItemStatus::Pending);
+    }
+
+    #[test]
+    fn seeded_items_keep_their_ids_across_turns() {
+        let mut first = Plan::default();
+        first.apply(todowrite(vec![todo("A", "completed"), todo("B", "pending")]), same, "t1");
+        let mut next = Plan::default();
+        next.seed(first.items().to_vec());
+        assert!(next.to_json("chat", "c").is_none(), "seeded but not sent this turn: no plan");
+        next.apply(todowrite(vec![todo("B", "in_progress"), todo("C", "pending")]), same, "t2");
+        assert_eq!(rows(&next), vec![r("p2", "B", "in_progress"), r("p3", "C", "pending"), r("p1", "A", "dropped")]);
+    }
+
+    #[test]
+    fn texts_are_masked_cut_and_kept_on_one_line() {
+        let mut plan = Plan::default();
+        let long = "x".repeat(400);
+        plan.apply(todowrite(vec![todo(&long, "pending"), todo("a\n  secret", "pending")]), |t| t.replace("secret", "[redacted]"), "t1");
+        assert_eq!(plan.items()[0].text.chars().count(), MAX_TEXT);
+        assert!(plan.items()[0].text.ends_with('…'));
+        assert_eq!(plan.items()[1].text, "a [redacted]");
+        assert_eq!(plan.items()[1].active_text.as_deref(), Some("Doing a [redacted]"));
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_dropped_first_and_counts_an_over_long_list() {
+        let mut plan = Plan::default();
+        let first: Vec<Value> = (1..=40).map(|i| todo(&format!("old {i}"), "pending")).collect();
+        plan.apply(todowrite(first), same, "t1");
+        let second: Vec<Value> = (1..=30).map(|i| todo(&format!("new {i}"), "pending")).collect();
+        plan.apply(todowrite(second), same, "t2");
+        assert_eq!(plan.items().len(), MAX_ITEMS);
+        let dropped: Vec<u32> = plan.items().iter().filter(|i| i.status == ItemStatus::Dropped).map(|i| i.n).collect();
+        assert_eq!(dropped, (21..=40).collect::<Vec<u32>>(), "old 1..20 made room");
+
+        let huge: Vec<Value> = (1..=60).map(|i| todo(&format!("huge {i}"), "pending")).collect();
+        let mut plan = Plan::default();
+        plan.apply(todowrite(huge), same, "t1");
+        assert_eq!(plan.items().len(), MAX_ITEMS);
+        assert_eq!(plan.truncated, 10);
+        assert_eq!(plan.to_json("chat", "c").unwrap()["truncated"], 10);
+    }
+
+    #[test]
+    fn duplicate_and_empty_texts_count_once() {
+        let mut plan = Plan::default();
+        plan.apply(todowrite(vec![todo("A", "pending"), todo("a", "completed"), todo("   ", "pending")]), same, "t1");
+        assert_eq!(rows(&plan), vec![r("p1", "A", "pending")]);
+    }
+}

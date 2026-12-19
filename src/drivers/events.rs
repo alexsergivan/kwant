@@ -191,8 +191,14 @@ pub enum RuntimeEvent {
     /// A step of a running turn started or changed (thinking, a tool run, a wait for an approval
     /// or for the person). Only sent inside a turn (`Scoped`); `step` is the whole step, so a
     /// client replaces the one with the same `id`. See [`crate::drivers::activity::Step`].
+    /// `plan` (work transparency slice 1, `s1-contract.md`) is the bot's whole plan, only on the
+    /// event where it changed; it replaces the turn's plan. A client that doesn't know it ignores it.
     #[serde(rename = "activity", alias = "Activity")]
-    Activity { step: Value },
+    Activity {
+        step: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<Value>,
+    },
     /// A bot asked the person to do a step in the browser (sign in, solve a CAPTCHA), or the
     /// step was done, declined or cancelled; `step` is the whole record. See
     /// `crate::db::human_steps`.

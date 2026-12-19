@@ -78,7 +78,7 @@ export const Verification: React.FC<RendererProps<VerificationBlock>> = ({ block
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="text-meta font-medium text-zinc-100 [overflow-wrap:anywhere]">{check.label}</span>
-                  <span className={`${STATUS_PILL[check.status]} py-px`}>{STATUS_TEXT[check.status]}</span>
+                  <span className={STATUS_PILL[check.status]}>{STATUS_TEXT[check.status]}</span>
                   <span className="text-meta text-zinc-400">{check.kind}</span>
                 </div>
                 {when && (
