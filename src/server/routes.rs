@@ -5656,7 +5656,12 @@ async fn send_chat_routed(
         _ => typed_answer,
     };
     if let Some((asker, qid)) = &asked {
-        if super::questions::answer_by_message(&state, qid, &payload.prompt).await {
+        let (answered, note) = super::questions::answer_typed(&state, qid, &payload.prompt, from_person).await;
+        // prepush-yes: the bot that asked hears what the person's yes let go
+        if let Some(note) = note {
+            payload.prompt.push_str(&note);
+        }
+        if answered {
             return Ok(Json(json!({
                 "status": "answered",
                 "user_message_id": saved_user_msg.id,
