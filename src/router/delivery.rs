@@ -90,6 +90,11 @@ pub struct DeliveryPlan {
     /// no PR or branch to link" in a second reply. Set by [`plan_for_turn`]; carried plans keep it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub question: bool,
+    /// landing-request-no-change: the person's words only asked to land work already done ("push
+    /// everything to main"), so the plan is [`DeliveryPlan::landing`]: no PR link to check and no
+    /// continuation. Set by [`plan_for_turn`]; carried plans keep it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landing: bool,
 }
 
 fn firm_by_default() -> bool {
@@ -108,7 +113,24 @@ impl DeliveryPlan {
             Deliverable::Explain | Deliverable::Other => (vec![Show::Text], &[]),
         };
         let done_when = done_when.iter().map(|s| s.to_string()).collect();
-        Self { kind, show, who: Vec::new(), done_when, source, firm: true, question: false }
+        Self { kind, show, who: Vec::new(), done_when, source, firm: true, question: false, landing: false }
+    }
+
+    /// landing-request-no-change: the plan for a request to land work already done ("push
+    /// everything to main"). Still a [`Deliverable::Change`] (it needs a git project), but with
+    /// nothing for the delivery check to verify: the reply names what landed or says nothing was
+    /// left, and a reply with no PR link (there was none to open) gets no continuation.
+    pub fn landing(source: PlanSource) -> Self {
+        Self {
+            kind: Deliverable::Change,
+            show: vec![Show::Text],
+            who: Vec::new(),
+            done_when: vec![LANDED_DONE.into()],
+            source,
+            firm: true,
+            question: false,
+            landing: true,
+        }
     }
 
     /// The plan for a change to something the person looks at (a button, the styling, a page):
@@ -122,6 +144,7 @@ impl DeliveryPlan {
             source,
             firm: true,
             question: false,
+            landing: false,
         }
     }
 
@@ -138,6 +161,9 @@ impl DeliveryPlan {
                 would change and a rough effort, and a mockup of each rendered in the browser with the project's real CSS, \
                 screenshotted and shared in the chat. End with one recommendation and one choice card for which to build.",
             Deliverable::Visual => "Something to see: render it and share the image in the chat, every time; describing it isn't enough.",
+            Deliverable::Change if self.landing => "Landing work that is already done: push or merge it as asked, with \
+                nothing new to plan or build and no new PR to open for it. Say which commit, PR or sha is now on the branch, \
+                or plainly that nothing was left to push.",
             // A change to something they look at, whichever planner said so
             Deliverable::Change if self.wants_picture() => "A change to something the person looks at: screenshot it before \
                 you change it, make the change on a branch, run the checks, open the PR and screenshot it after. Share both \
@@ -158,6 +184,9 @@ impl DeliveryPlan {
         line
     }
 }
+
+/// What a request to land done work is done by ([`DeliveryPlan::landing`]).
+pub const LANDED_DONE: &str = "the reply names the commit, PR or sha now on the branch, or says nothing was left to push";
 
 /// The check a visible change adds.
 pub const BEFORE_AFTER_DONE: &str = "a before and after screenshot is shared in the chat";
@@ -632,8 +661,11 @@ pub fn plan_for_turn(t: TurnPlanInput<'_>) -> Option<DeliveryPlan> {
     }
     // A question the person asked stays a question, whichever plan the turn takes (#1808)
     let question = t.person_message.is_some_and(only_asks);
+    // A request to land done work is one, whichever plan read it as a change (landing-request-no-change)
+    let landing = t.person_message.is_some_and(crate::server::stage_engine::landing_request);
     t.carried
         .or_else(|| t.person_message.map(|m| keyword_plan(m, t.recent)))
+        .map(|p| if landing && !p.landing { DeliveryPlan { who: p.who, ..DeliveryPlan::landing(p.source) } } else { p })
         .filter(|p| p.kind != Deliverable::Change || t.git_repo)
         .map(|p| DeliveryPlan { question: p.question || question, ..p })
 }
@@ -1237,6 +1269,7 @@ mod tests {
             source: PlanSource::Analyzer,
             firm: true,
             question: false,
+            landing: false,
         };
         let hint = analyzer.hint();
         assert!(hint.contains("Show in the chat: a link (the PR or page), an image. Done when: the branch is pushed."), "{hint}");

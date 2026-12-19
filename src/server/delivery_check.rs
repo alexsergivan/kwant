@@ -1636,6 +1636,46 @@ mod tests {
         assert!(NOTHING.with_earlier(&mut delivery).edited);
     }
 
+    /// landing-request-no-change, the replay of Dec 18 23:43: "push everything to main", the lead ran
+    /// git (an edit to this check) and answered "nothing to push, main at 7fd5f7b" with no PR link.
+    /// Before, the keyword plan's missing link continued the turn into the change's Plan step. Now
+    /// the turn's plan is a landing plan, whichever planner read it (keywords or the analyzer's
+    /// Change with a PR link), and the answer is delivered: nothing missing, no continuation.
+    #[test]
+    fn nothing_to_push_is_delivered_for_a_landing_request() {
+        use crate::router::delivery::{keyword_plan, plan_for_turn, PlanSource, TurnPlanInput};
+        let reply = "There was nothing left to push: everything is already on GitHub main at 7fd5f7b.";
+        let ran_git = Seen { edited: true, ran_tools: true, ..NOTHING };
+        // What 0.12.23 did: the keyword plan wanted the PR link, so the turn was continued
+        let old = Expect::from_plan(&keyword_plan("push everything to main", &[])).expect("a change to check");
+        assert!(check(reply, Some(&old), false, &ran_git).continue_with.is_some(), "the bug: a continuation");
+
+        let analyzer = DeliveryPlan::for_kind(Deliverable::Change, PlanSource::Analyzer);
+        for carried in [None, Some(analyzer)] {
+            let input = TurnPlanInput { person_message: Some("push everything to main"), carried, git_repo: true, ..Default::default() };
+            let plan = plan_for_turn(input).expect("a plan");
+            assert!(plan.landing && plan.kind == Deliverable::Change && !plan.show.contains(&Show::Link), "{plan:?}");
+            assert!(plan.firm && !plan.question, "{plan:?}");
+            assert!(plan.hint().contains("Landing work that is already done") && !plan.hint().contains("open the PR and"), "{}", plan.hint());
+            let expect = Expect::from_plan(&plan);
+            assert_eq!(expect, None, "nothing for the check to ask for");
+            for said in [reply, "Merged #42; main is at 9c1d2e3.", "Done."] {
+                let v = check(said, expect.as_ref(), false, &ran_git);
+                assert_eq!((v.continue_with.as_deref(), v.missing.as_slice()), (None, &[][..]), "{said}");
+            }
+            // The plan round-trips through the reply's meta and a continuation's carried plan
+            let back: DeliveryPlan = serde_json::from_value(serde_json::to_value(&plan).unwrap()).unwrap();
+            assert_eq!(back, plan);
+        }
+        // A real change keeps its PR link, and an old saved plan with no `landing` reads as none
+        let fix = plan_for_turn(TurnPlanInput { person_message: Some("fix the merge button"), git_repo: true, ..Default::default() }).unwrap();
+        assert!(!fix.landing && fix.show.contains(&Show::Link), "{fix:?}");
+        let saved = json!({"kind": "change", "show": ["link"], "done_when": [], "source": "keywords"});
+        assert!(!serde_json::from_value::<DeliveryPlan>(saved).unwrap().landing);
+        // Without a git project there is no plan, as for any change
+        assert_eq!(plan_for_turn(TurnPlanInput { person_message: Some("push everything to main"), ..Default::default() }), None);
+    }
+
     /// one-ask-one-reply (#1808): a plan that came from a question is never continued for a link,
     /// even after an edit.
     #[test]
@@ -1825,6 +1865,7 @@ mod tests {
             source: crate::router::delivery::PlanSource::Analyzer,
             firm: true,
             question: false,
+            landing: false,
         }
     }
 
