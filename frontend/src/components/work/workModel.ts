@@ -122,7 +122,9 @@ export function workView(input: WorkInput): WorkView {
     const steps: WorkStep[] = shown.map((s) => ({
       id: s.id,
       text: plainLine(s.title),
-      status: s.status === 'running' || s.status === 'waiting' ? (input.running ? 'now' : 'done') : s.status === 'failed' ? 'failed' : 'done',
+      status: s.status === 'running' || s.status === 'waiting' ? (input.running ? 'now' : 'done') : s.status === 'failed' ? 'failed' : s.status === 'stopped' ? 'next' : 'done',
+      // The step the person stopped was not finished: never a Done tick (Mira A.2, B1).
+      ...(s.status === 'stopped' ? { note: 'Stopped here' } : {}),
       startedAt: s.started_at,
       messageId: input.messageId,
     }));
@@ -136,7 +138,8 @@ export function workView(input: WorkInput): WorkView {
     const base = { id: p.id, text: p.text, messageId: p.message_id ?? input.messageId };
     if (p.status === 'completed') return { ...base, status: 'done' as const };
     if (input.stopped) return { ...base, status: 'next' as const };
-    if (p.id === plan.current) return { ...base, text: input.running && p.active_text ? p.active_text : p.text, status: 'now' as const, startedAt: p.updated_at };
+    // A turn that ended with the plan open: nothing is being worked on, so no step is drawn as Now (paused).
+    if (p.id === plan.current && input.running) return { ...base, text: input.running && p.active_text ? p.active_text : p.text, status: 'now' as const, startedAt: p.updated_at };
     return { ...base, status: 'next' as const };
   });
   // No current item while a turn runs (Codex todo_list): Now comes from the live steps, never from a guessed item.

@@ -346,7 +346,7 @@ test('F4: Space on a step acts like Enter', () => {
   const shown = [];
   const view = M.workView({ plan: M.parsePlan(midPlan), job, running: false, messageId: 'r9' });
   const { host, done } = mount(h(m.WorkTab, { view, botName: 'Quant', botId: 'b1', onShowMessage: (id) => shown.push(id) }));
-  const row = host.querySelector('[data-work-step]');
+  const row = host.querySelector('[data-work-step]:not([data-work-step="fold"])');
   row.focus();
   const ev = new window.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
   row.dispatchEvent(ev);

@@ -15,7 +15,7 @@ export const PlannedLine: React.FC<{ count: number; botName: string; onSeePlan: 
       <button
         type="button"
         onClick={onSeePlan}
-        aria-label={`See ${botName}'s plan`}
+        aria-label={`See plan from ${botName}`}
         data-see-plan="reply"
         className="kws-hit ml-1 rounded-md px-1 font-semibold text-accent-ink hover:underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--kw-focus)]"
       >

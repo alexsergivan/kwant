@@ -183,7 +183,7 @@ test('strip without a plan is unchanged (36d): nothing while working, no See pla
 test('strip on a phone, working: See plan and Stop are icon-only 44 x 44, labelled (Mira fix 4)', () => {
   const html = m.strip({ plan, onSeePlan: () => {}, onStop: () => {}, phone: true });
   const tag = (attr) => html.match(new RegExp(`<button[^>]*${attr}[^>]*>`))[0];
-  assert.match(tag('data-see-plan=""'), /aria-label="See TechLead(’|&#x27;)s plan"/);
+  assert.match(tag('data-see-plan=""'), /aria-label="See plan from TechLead"/);
   assert.match(tag('data-see-plan=""'), /\bh-11 w-11\b/);
   assert.match(tag('data-strip-stop=""'), /aria-label="Stop TechLead"/);
   assert.match(tag('data-strip-stop=""'), /\bh-11 w-11\b/);
@@ -248,7 +248,7 @@ test('strip words: last step has no "Next", whitespace in the bot\'s words colla
 test('reply meta line: "7 steps planned  See plan", one plain line, no card', () => {
   const html = m.planned({ count: 7 });
   assert.match(html, /^<p class="mt-1.5 flex[^"]*text-meta text-muted" data-reply-planned="">/);
-  assert.match(html, /<span class="tabular-nums">7 steps planned<\/span><button type="button" aria-label="See TechLead(’|&#x27;)s plan" data-see-plan="reply"[^>]*>See plan<\/button>/);
+  assert.match(html, /<span class="tabular-nums">7 steps planned<\/span><button type="button" aria-label="See plan from TechLead" data-see-plan="reply"[^>]*>See plan<\/button>/);
   assert.equal(m.planned({ count: 0 }), '');
   assert.equal(m.plannedLabel(1), '1 step planned');
 });

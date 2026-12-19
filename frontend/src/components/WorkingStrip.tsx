@@ -304,7 +304,7 @@ const PlanStrip: React.FC<{
             type="button"
             onClick={onSeePlan}
             data-see-plan=""
-            aria-label={`See ${name}'s plan`}
+            aria-label={`See plan from ${name}`}
             title="See plan"
             className={`${iconBtn} text-ink hover:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--kw-focus)]`}
           >
