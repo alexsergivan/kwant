@@ -1,5 +1,6 @@
 // work-transparency slice 1: turn plan items and the turn's activity into what the Work tab shows. Pure, no React.
 import type { ActivityStep } from '../../activity';
+import { liveLines as liveLinesOf, type WorkLiveLine } from './liveLines';
 import type { PlanStatus, WorkCounts, WorkJob, WorkPlan, WorkPlanItem, WorkState, WorkStep, WorkView } from './types';
 
 const PLAN_STATUSES: PlanStatus[] = ['pending', 'in_progress', 'completed', 'dropped'];
@@ -99,10 +100,13 @@ export interface WorkInput {
 
 const isLive = (s: ActivityStep) => s.kind !== 'thinking' && s.kind !== 'approval' && s.kind !== 'question';
 
-/** The Now step's live lines: the newest two tool or note titles of a running turn, plain text. */
-export function liveLines(activity: readonly ActivityStep[] | null | undefined): string[] {
-  return (activity ?? []).filter(isLive).slice(-2).map((s) => plainLine(s.title)).filter(Boolean);
+/** The Now step's live lines (Iris's liveLines.ts: safe words, never a raw command), newest two, oldest first. */
+export function liveLines(activity: readonly ActivityStep[] | null | undefined): WorkLiveLine[] {
+  return liveLinesOf({ turnId: '', steps: [...(activity ?? [])], thinking: {} });
 }
+
+/** One live line as one plain line of text ("Editing parser.rs"). */
+export const liveText = (l: WorkLiveLine) => (l.code ? `${l.verb} ${l.code}` : l.verb);
 
 export function workView(input: WorkInput): WorkView {
   if (input.loading) return { state: 'loading', steps: [] };
@@ -117,9 +121,9 @@ export function workView(input: WorkInput): WorkView {
     const shown = activity.filter(isLive).slice(-NO_PLAN_STEPS);
     const steps: WorkStep[] = shown.map((s) => ({
       id: s.id,
-      title: plainLine(s.title),
+      text: plainLine(s.title),
       status: s.status === 'running' || s.status === 'waiting' ? (input.running ? 'now' : 'done') : s.status === 'failed' ? 'failed' : 'done',
-      at: s.ended_at ?? s.started_at,
+      startedAt: s.started_at,
       messageId: input.messageId,
     }));
     return { state: input.stopped ? 'stopped' : 'no_plan', job, steps, running: !!input.running, live: input.running ? liveLines(activity) : undefined };
@@ -128,17 +132,17 @@ export function workView(input: WorkInput): WorkView {
   // Given order, dropped items hidden (they are not counted either).
   const items = plan.items.filter((p) => p.status !== 'dropped');
   const steps: WorkStep[] = items.map((p) => {
-    const base = { id: p.id, title: p.text, at: p.updated_at, messageId: p.message_id ?? input.messageId };
+    const base = { id: p.id, text: p.text, messageId: p.message_id ?? input.messageId };
     if (p.status === 'completed') return { ...base, status: 'done' as const };
-    if (input.stopped) return { ...base, status: 'not_started' as const, note: 'Not started' };
-    if (p.id === plan.current) return { ...base, title: input.running && p.active_text ? p.active_text : p.text, status: 'now' as const };
+    if (input.stopped) return { ...base, status: 'next' as const };
+    if (p.id === plan.current) return { ...base, text: input.running && p.active_text ? p.active_text : p.text, status: 'now' as const, startedAt: p.updated_at };
     return { ...base, status: 'next' as const };
   });
   // No current item while a turn runs (Codex todo_list): Now comes from the live steps, never from a guessed item.
   const live = input.running ? liveLines(activity) : [];
   if (input.running && !input.stopped && !plan.current && live.length) {
     const firstOpen = steps.findIndex((s) => s.status === 'next');
-    const now: WorkStep = { id: 'live', title: live[live.length - 1], status: 'now', messageId: input.messageId };
+    const now: WorkStep = { id: 'live', text: liveText(live[live.length - 1]), status: 'now', messageId: input.messageId };
     steps.splice(firstOpen >= 0 ? firstOpen : steps.length, 0, now);
   }
   if (input.checkFailed) {

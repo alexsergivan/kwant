@@ -220,7 +220,7 @@ export const WorkTab: React.FC<WorkTabProps> = ({ view, botName, botId, onShowMe
             <span>{botName} didn’t write a plan for this job, so what comes next isn’t known. Steps show as it works.</span>
           </p>
         )}
-        <WorkPath steps={view.steps} botName={botName} botId={botId} live={view.live} stopped={view.state === 'stopped'} onOpenStep={openStep} />
+        <WorkPath steps={view.steps} botName={botName} botId={botId ?? botName} live={view.live} stopped={view.state === 'stopped'} onOpenStep={openStep} />
         {hasPlan && view.state !== 'stopped' && (
           <div className="px-4 pb-4 pl-[54px] text-meta text-muted flex flex-col gap-1" data-work-plan-note="">
             <p>

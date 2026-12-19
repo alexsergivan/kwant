@@ -83,7 +83,7 @@ test('Codex: current is null, so Now comes from the live steps and the plan item
   const now = view.steps.filter((s) => s.status === 'now');
   assert.equal(now.length, 1);
   assert.equal(now[0].id, 'live');
-  assert.equal(now[0].title, 'Editing parser.rs');
+  assert.equal(now[0].text, 'Editing parser.rs');
   assert.deepEqual(
     view.steps.filter((s) => s.id !== 'live').map((s) => s.status),
     ['done', 'next', 'next'],
@@ -107,9 +107,9 @@ test('no plan key, an unknown version or junk all read as no plan: never invente
 test('masked plan text arrives masked and stays plain; the Now row reads active_text while running', () => {
   const plan = M.parsePlan(fx.masked.plan);
   const view = M.workView({ plan, activity: [], running: true });
-  const all = view.steps.map((s) => s.title).join(' ');
+  const all = view.steps.map((s) => s.text).join(' ');
   assert.doesNotMatch(all, /ghp_|hunter2|\/home\/oleks/);
-  assert.equal(view.steps[0].title, 'Pushing to origin');
+  assert.equal(view.steps[0].text, 'Pushing to origin');
 });
 
 test('counts: nothing started reads "M steps planned", all done reads "M of M steps"', () => {
