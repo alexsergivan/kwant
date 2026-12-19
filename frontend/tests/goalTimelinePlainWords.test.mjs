@@ -140,9 +140,10 @@ test('g: a quoted report has no markdown and only its first paragraph', () => {
   assert.equal(b.goalEventQuote({ kind: 'investigated', detail: { summary: '# Investigation report\n\n## What is failing\n\nThe shop answers 502.\nSince 7:38.\n\nMore.' } }), 'Investigation report\nWhat is failing\nThe shop answers 502.\nSince 7:38.');
 });
 
-test('fix_failed and replanned quote the fields the server writes (summary, previous)', () => {
+test('fix_failed quotes the summary the server writes; replanned shows no quote', () => {
   assert.equal(b.goalEventQuote({ kind: 'fix_failed', detail: { summary: 'Tests failed again.' } }), 'Tests failed again.');
-  assert.equal(b.goalEventQuote({ kind: 'replanned', detail: { previous: 'Checked the wrong port.' } }), 'Checked the wrong port.');
+  // The server copies the last fix_failed summary into `previous` (Rigel, Mira): quoting it would repeat the line above.
+  assert.equal(b.goalEventQuote({ kind: 'replanned', detail: { previous: 'Checked the wrong port.' } }), null);
   assert.equal(b.goalEventQuote({ kind: 'replanned', detail: { previous: null } }), null);
 });
 
