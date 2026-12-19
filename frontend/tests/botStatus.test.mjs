@@ -74,6 +74,14 @@ test('an open browser step is Needs you even without a tracked turn', () => {
   assert.equal(st.c, undefined);
 });
 
+test('a bot listed in Needs you is Needs you, so the dot agrees with the list (avatar-dot-matches-needs-you)', () => {
+  // A solo bot's plain Blocked: reply or a stopped away item has no paused turn, but it is in the list.
+  assert.equal(s.botStatuses({ turns: [], listed: new Set(['a']) }).a, 'needs_you');
+  assert.equal(s.botStatuses({ turns: [run('r', 'a')], listed: new Set(['a']) }).a, 'needs_you');
+  assert.equal(s.botStatuses({ turns: [run('r', 'b')], listed: new Set(['a']) }).b, 'working');
+  assert.equal(s.statusOf('a', s.botStatuses({ turns: [], listed: new Set(['a']) }), false), 'needs_you');
+});
+
 test('priority order is Needs you > Working > Queued > Can\'t run > Available', () => {
   assert.deepEqual([...s.STATUS_PRIORITY], ['needs_you', 'working', 'queued', 'cant_run', 'available']);
 });

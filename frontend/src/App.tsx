@@ -4949,7 +4949,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   );
   // A team turn waiting on one bot's question: its teammates that already replied read "Done" (UX audit #2).
   const doneKwants = doneLines(messages, awaitingBotHere, isChannel, (id) => botOf(id, kwants));
-  const botStatus = withLimitWaits(botStatuses({ turns: Object.values(turns), awaiting: awaitingTurns, needsYou: needsYouByKwant }), h4Status);
+  // avatar-dot-matches-needs-you: the bots in the Needs you list, one set for the avatar dot and the header pill,
+  // so a bot listed there (a solo bot's plain Blocked: reply, a stopped item) never shows a green Available dot.
+  const needsYouListed = useMemo(
+    () => new Set(needsYouRows(awayItems, openStepsByKwant(humanSteps), new Set(kwants.map((k) => k.id)), openStepsByKwant(humanSteps, true)).map((r) => r.kwant_id)),
+    [awayItems, humanSteps, kwants],
+  );
+  const botStatus = withLimitWaits(botStatuses({ turns: Object.values(turns), awaiting: awaitingTurns, needsYou: needsYouByKwant, listed: needsYouListed }), h4Status);
 
   // Avatar moods and the background-tab signal come from the same state as the sidebar's dots.
   const needsYouNow = Object.entries(botStatus).filter(([, st]) => st === 'needs_you').map(([id]) => id);
@@ -5295,10 +5301,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
 
   // new-look-monitor B2a: the header's "N working · View" pill. Same busy lines and the same needs-you set as the
   // sidebar rows and the phone Chats "Working" section, so they agree; a bot waiting on the person is not listed.
-  const monitorNeeds = new Set([
-    ...needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant).map((r) => r.kwant_id),
-    ...needsYouNow,
-  ]);
+  const monitorNeeds = new Set([...needsYouListed, ...needsYouNow]);
   const runningRows = monitorRows(kwants, busyKwants, busyTitles, monitorNeeds, Object.values(turns));
   const openRunning = (r: MonitorRow<Kwant>) => {
     const t = r.turn;
