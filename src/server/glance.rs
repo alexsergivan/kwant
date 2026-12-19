@@ -359,11 +359,14 @@ const SHIP_TOOL_VERB_WORDS: &[&str] = &[
 ];
 
 /// Whether a value carries a git signal: a [`GIT_SIGNAL_WORDS`] or [`SHIP_TOOL_WORDS`] word, a
-/// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, `refs/`, or `HEAD`.
+/// [`SHIP_TOOL_VERB_WORDS`] word right before a push word, both `ansible` and `playbook` anywhere
+/// (ansible-flags-still-ship: `ansible-playbook -i prod deploy.yml` puts flags before the file),
+/// `refs/`, or `HEAD`.
 fn git_signal(s: &str) -> bool {
     let w = words(s);
     w.iter().any(|w| GIT_SIGNAL_WORDS.contains(&w.as_str()) || SHIP_TOOL_WORDS.contains(&w.as_str()))
         || w.windows(2).any(|p| SHIP_TOOL_VERB_WORDS.contains(&p[0].as_str()) && has_push_word(&p[1]))
+        || (w.iter().any(|w| w == "ansible") && w.iter().any(|w| w == "playbook"))
         || s.contains("refs/")
         || s.split(|c: char| !c.is_alphanumeric()).any(|t| t == "HEAD")
 }
