@@ -3634,7 +3634,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let fake = Fake::new("claude", &format!("{seen}\necho '{CLAUDE_RESULT}'"));
             fake.run(turn(false)).await.unwrap();
             assert_eq!(todo(&fake), "1");
-            let fake = Fake::new("claude", &format!("{seen}\necho '{CLAUDE_RESULT}'"));
+            let fake = Fake::new("claude", &format!("{seen}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'"));
             fake.run(turn(true)).await.unwrap();
             assert_eq!(todo(&fake), "unset", "a no-tools turn has no tools to add");
             let fake = Fake::new("grok", &format!("{seen}\n{}\n{GROK_TEXT}", grok_tools("[]")));

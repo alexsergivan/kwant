@@ -198,7 +198,7 @@ impl Task {
 
 /// One finished task tool call's change to the plan, before masking.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct TaskChange {
+pub struct BoardChange {
     /// `TaskList`: `items` is the whole list, and the plan drops what it leaves out.
     pub whole: bool,
     /// Tasks added or changed (or, when `whole`, all of them).
@@ -225,7 +225,7 @@ impl TaskBoard {
     ///   `#1 [completed] <subject>` per line.
     ///
     /// The description is never read: titles only. `None` when the plan doesn't change.
-    pub fn finish(&mut self, name: &str, input: &Value, data: &Value, text: &str) -> Option<TaskChange> {
+    pub fn finish(&mut self, name: &str, input: &Value, data: &Value, text: &str) -> Option<BoardChange> {
         let s = |v: &Value| v.as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
         let id_of = |v: &Value| s(v).or_else(|| v.as_u64().map(|n| n.to_string()));
         match name {
@@ -236,7 +236,7 @@ impl TaskBoard {
                 let task = Task { id, subject, active_form: s(&input["activeForm"]), status: ItemStatus::Pending };
                 let items = vec![task.incoming()];
                 self.tasks.push(task);
-                Some(TaskChange { items, ..TaskChange::default() })
+                Some(BoardChange { items, ..BoardChange::default() })
             }
             "TaskUpdate" => {
                 if data["success"] == false {
@@ -247,9 +247,9 @@ impl TaskBoard {
                 let status = s(&input["status"]);
                 if status.as_deref() == Some("deleted") {
                     let gone = self.tasks.remove(at);
-                    return Some(TaskChange { drop: vec![gone.subject], ..TaskChange::default() });
+                    return Some(BoardChange { drop: vec![gone.subject], ..BoardChange::default() });
                 }
-                let mut change = TaskChange::default();
+                let mut change = BoardChange::default();
                 let task = &mut self.tasks[at];
                 if let Some(subject) = s(&input["subject"]) {
                     let old = std::mem::replace(&mut task.subject, subject);
@@ -285,7 +285,7 @@ impl TaskBoard {
                         Task { id, subject, active_form, status }
                     })
                     .collect();
-                Some(TaskChange { whole: true, items: self.tasks.iter().map(Task::incoming).collect(), drop: Vec::new() })
+                Some(BoardChange { whole: true, items: self.tasks.iter().map(Task::incoming).collect(), drop: Vec::new() })
             }
             _ => None,
         }
@@ -455,7 +455,7 @@ impl Plan {
     /// The turn's first task change starts the plan afresh: kwnt starts claude as a new session
     /// each turn and its task list starts empty, so items earlier turns left live are dropped
     /// (their ids stay, and a task with the same title comes back with its old id).
-    pub fn apply_tasks(&mut self, change: TaskChange, clean: impl Fn(&str) -> String, now: &str) -> bool {
+    pub fn apply_tasks(&mut self, change: BoardChange, clean: impl Fn(&str) -> String, now: &str) -> bool {
         if change.whole {
             return self.apply(PlanList { source: TASK_SOURCE, items: change.items }, clean, now);
         }
