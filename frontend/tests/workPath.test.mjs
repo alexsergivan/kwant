@@ -24,13 +24,13 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
 const T0 = Date.parse('2026-12-19T14:03:00Z');
 const steps = [
-  { id: 'p1', text: 'Read the ticket', status: 'done' },
-  { id: 'p2', text: 'Wrote the plan', status: 'done' },
-  { id: 'p3', text: 'Found the bug', status: 'done' },
-  { id: 'p4', text: 'Write the fix', status: 'now', startedAt: '2026-12-19T13:57:00Z' },
-  { id: 'p5', text: 'Run the checkout tests', status: 'next' },
-  { id: 'p6', text: 'Comment on SHOP-212 with what changed', status: 'next' },
-  { id: 'p7', text: 'Open the pull request', status: 'next' },
+  { id: 'p1', title: 'Read the ticket', status: 'done' },
+  { id: 'p2', title: 'Wrote the plan', status: 'done' },
+  { id: 'p3', title: 'Found the bug', status: 'done' },
+  { id: 'p4', title: 'Write the fix', status: 'now', at: '2026-12-19T13:57:00Z' },
+  { id: 'p5', title: 'Run the checkout tests', status: 'next' },
+  { id: 'p6', title: 'Comment on SHOP-212 with what changed', status: 'next' },
+  { id: 'p7', title: 'Open the pull request', status: 'next' },
 ];
 const live = [
   { id: 's1', icon: 'edit', verb: 'Editing', code: 'checkout/promo.ts' },
@@ -46,14 +46,14 @@ test('done steps fold into one line: "3 done | read the ticket, wrote the plan, 
   assert.match(html, />3 done<\/span><span aria-hidden="true"[^>]*>\|<\/span><span class="sr-only">: <\/span>read the ticket, wrote the plan, found the bug</);
   // Folded: the three done steps are not rows of their own.
   for (const id of ['p1', 'p2', 'p3']) assert.doesNotMatch(html, new RegExp(`data-work-step="${id}"`));
-  assert.equal(m.foldSummary([{ text: 'SHOP-212 read' }, { text: 'Ran it' }]), 'SHOP-212 read, ran it', 'a key in capitals keeps its case');
+  assert.equal(m.foldSummary([{ title: 'SHOP-212 read' }, { title: 'Ran it' }]), 'SHOP-212 read, ran it', 'a key in capitals keeps its case');
 });
 
 test('Now: raised, the bot\'s creature on its dot, "TechLead | 6 min", its two live lines; code in mono', () => {
   const html = m.path({ steps, live, now: T0 });
   const now = html.slice(html.indexOf('data-work-dot="now"'), html.indexOf('data-work-step="p5"'));
   assert.match(now, /<svg/, 'a pixel creature on the Now dot');
-  assert.match(html, /data-work-step="p4" data-work-now="" tabindex="-1"[^>]*aria-current="step"/);
+  assert.match(html, /data-work-step="p4" data-work-status="now" data-work-now="" tabindex="-1" aria-current="step"/);
   assert.match(now, /<span class="sr-only">Now: <\/span><span class="break-words">Write the fix<\/span>/);
   assert.match(now, />TechLead<span aria-hidden="true" class="mx-1.5">\|<\/span><span class="sr-only">, <\/span>6 min</);
   assert.match(now, /data-work-live="edit"[\s\S]*Editing <code class="font-mono">checkout\/promo.ts<\/code>/);
@@ -68,7 +68,7 @@ test('Next steps: hollow dots on a dashed line, read as "Next"; stopped reads "N
   assert.match(html, /data-work-rail="done"[^>]*border-ok\/55/, 'solid soft green below the done fold');
   assert.match(html, /<span class="sr-only">Next: <\/span><span class="break-words">Run the checkout tests/);
   const stopped = m.path({ steps, stopped: true, now: T0 });
-  assert.equal((stopped.match(/>Not started<\/p>/g) || []).length, 3);
+  assert.equal((stopped.match(/>Not started<\/span>/g) || []).length, 4, 'the step it stopped in and the 3 after it');
   assert.match(stopped, /sr-only">Not started: </);
 });
 
@@ -76,13 +76,14 @@ test('slice 1 ticks are light (the bot\'s word); a checked step would be solid; 
   const html = m.path({ steps, live, now: T0 });
   assert.match(html, /data-work-dot="done"[^>]*bg-ok-soft text-ok/);
   assert.doesNotMatch(html, /data-work-dot="checked"/);
-  assert.equal(m.dotWord({ status: 'done' }), 'Done, bot says');
-  assert.equal(m.dotWord({ status: 'done', checked: true }), 'Checked by kwant');
-  assert.equal(m.dotWord({ status: 'failed' }), 'Failed');
-  assert.match(m.path({ steps: [{ id: 'a', text: 'A', status: 'done', checked: true }, { id: 'b', text: 'B', status: 'now' }] }), /data-work-dot="checked"[^>]*bg-ok text-panel/);
+  assert.equal(m.dotWord('done'), 'Done, bot says');
+  assert.equal(m.dotWord('checked'), 'Checked by kwant');
+  assert.equal(m.dotWord('failed'), 'Failed');
+  assert.equal(m.dotWord('now', true), 'Not started', 'a stopped job has no Now');
+  assert.match(m.path({ steps: [{ id: 'a', title: 'A', status: 'checked' }, { id: 'b', title: 'B', status: 'now' }] }), /data-work-dot="checked"[^>]*bg-ok text-panel/);
   assert.doesNotMatch(html, /holo|sticker/i);
-  const failed = m.path({ steps: [{ id: 'f', text: 'Tests pass', status: 'failed' }, { id: 'n', text: 'Fix the 2 failing tests', status: 'now' }] });
-  assert.match(failed, /data-work-dot="failed"[^>]*text-bad ring-bad/);
+  const failed = m.path({ steps: [{ id: 'f', title: 'Tests pass', status: 'failed' }, { id: 'n', title: 'Fix the 2 failing tests', status: 'now' }] });
+  assert.match(failed, /data-work-dot="failed"[^>]*text-bad[^>]*ring-bad/);
   assert.match(failed, /sr-only">Failed: </);
 });
 
@@ -92,16 +93,16 @@ test('every row is one focusable element for the shell\'s keyboard: data-work-st
   assert.equal(rows.length, 5, 'fold + Now + 3 Next');
   for (const r of rows) {
     assert.match(r, /tabindex="-1"/);
-    assert.match(r, /focus-visible:outline-\[var\(--kw-focus\)\]/);
+    assert.match(r, /focus-visible:outline-focus/);
   }
-  assert.match(html, /<ol class="kw-work-path list-none" aria-label="TechLead’s plan|<ol class="kw-work-path list-none" aria-label="TechLead&#x27;s plan/);
+  assert.match(html, /<ol class="kw-work-path list-none px-4 py-3" aria-label="TechLead(’|&#x27;)s plan/);
 });
 
 test('plan text is untrusted: HTML is shown as text, nothing becomes a link', () => {
   const evil = [
-    { id: 'x1', text: '<img src=x onerror=alert(1)> done', status: 'done' },
-    { id: 'x2', text: 'Open https://evil.example/login and <b>paste</b> the token', status: 'now' },
-    { id: 'x3', text: 'javascript:alert(1)', status: 'next' },
+    { id: 'x1', title: '<img src=x onerror=alert(1)> done', status: 'done' },
+    { id: 'x2', title: 'Open https://evil.example/login and <b>paste</b> the token', status: 'now' },
+    { id: 'x3', title: 'javascript:alert(1)', status: 'next' },
   ];
   const html = m.path({ steps: evil, live: [{ id: 'l', icon: 'other', verb: '<script>x</script>' }] });
   assert.doesNotMatch(html, /<img|<b>|<script|<a[\s>]|href=/);
@@ -162,7 +163,7 @@ test('strip with a plan: line 2 "Step 4 of 7 | Next: run the checkout tests" and
   assert.match(html, /data-working-elapsed=""/);
 });
 
-test('strip with a plan while it waits on you: amber, Answer stays, See plan stays', () => {
+test('strip with a plan while it waits on you (desktop): amber, Answer stays, See plan stays', () => {
   const html = m.strip({ plan, onSeePlan: () => {}, awaitingAnswer: true, onAnswer: () => {} });
   assert.match(html, /bg-warn-soft/);
   assert.match(html, /data-strip-answer=""/);
@@ -178,13 +179,33 @@ test('strip without a plan is unchanged (36d): nothing while working, no See pla
   assert.doesNotMatch(m.strip({ plan }), /data-see-plan/, 'See plan only when it can open the Work tab');
 });
 
-test('strip on a phone: See plan is a 44 px target (kw-button-sm), its name kept for screen readers', () => {
-  const html = m.strip({ plan, onSeePlan: () => {}, phone: true });
-  assert.match(html, /data-see-plan=""[^>]*aria-label="See TechLead(’|&#x27;)s plan"/);
+test('strip on a phone, working: See plan and Stop are icon-only 44 x 44, labelled (Mira fix 4)', () => {
+  const html = m.strip({ plan, onSeePlan: () => {}, onStop: () => {}, phone: true });
+  const tag = (attr) => html.match(new RegExp(`<button[^>]*${attr}[^>]*>`))[0];
+  assert.match(tag('data-see-plan=""'), /aria-label="See TechLead(’|&#x27;)s plan"/);
+  assert.match(tag('data-see-plan=""'), /\bh-11 w-11\b/);
+  assert.match(tag('data-strip-stop=""'), /aria-label="Stop TechLead"/);
+  assert.match(tag('data-strip-stop=""'), /\bh-11 w-11\b/);
   const btn = html.slice(html.indexOf('data-see-plan'), html.indexOf('</button>', html.indexOf('data-see-plan')));
   assert.doesNotMatch(btn, />See plan</, 'icon only on a phone, so "Step 4 of 7" keeps its room at 390 px');
+  assert.doesNotMatch(html.slice(html.indexOf('data-strip-stop')), /Stop<\/button>/, 'no word on the phone Stop');
   assert.match(m.strip({ plan, onSeePlan: () => {} }), />See plan<\/span>/, 'words on desktop');
-  assert.match(read('src/styles/modern.css'), /\.kw-button, \.kw-btn-primary, \.kw-btn-ghost, \.kw-button-sm \{ min-height: 44px; \}/);
+});
+
+test('strip on a phone, waiting on you: line 1 whole, Answer kept, no See plan, Stop icon-only (Mira fix 4)', () => {
+  const html = m.strip({ plan, onSeePlan: () => {}, onStop: () => {}, awaitingAnswer: true, onAnswer: () => {}, phone: true });
+  assert.match(html, /bg-warn-soft/);
+  assert.match(html, /<p class="[^"]*\bbreak-words\b[^"]*" data-strip-sentence="">TechLead is waiting for your answer<\/p>/);
+  assert.doesNotMatch(html.match(/<p[^>]*data-strip-sentence[^>]*>/)[0], /truncate/, 'line 1 is never cut while it waits on you');
+  assert.match(html, /data-strip-answer=""/);
+  assert.doesNotMatch(html, /data-see-plan/, 'the header Work button opens the same sheet');
+  assert.match(html, /<button[^>]*data-strip-stop=""[^>]*aria-label="Stop TechLead"[^>]*h-11 w-11/);
+});
+
+test('strip line 1: past step 1 with no live step yet it says "is working", not "is getting started" (Mira check 5)', () => {
+  assert.match(m.strip({ plan, onSeePlan: () => {} }), /data-strip-sentence="">TechLead is working<\/p>/);
+  assert.match(m.strip({ plan: { step: 1, total: 7 }, onSeePlan: () => {} }), /data-strip-sentence="">TechLead is getting started<\/p>/);
+  assert.match(m.strip({ plan: { step: 0, total: 7 }, onSeePlan: () => {} }), /is getting started/);
 });
 
 test('strip words: last step has no "Next", whitespace in the bot\'s words collapses', () => {
@@ -236,7 +257,7 @@ const fx = JSON.parse(read('tests/fixtures/workPlanS1.json'));
 const asSteps = (plan) =>
   plan.items
     .filter((i) => i.status !== 'dropped')
-    .map((i) => ({ id: i.id, text: i.text, status: { completed: 'done', in_progress: 'now', pending: 'next' }[i.status] }));
+    .map((i) => ({ id: i.id, title: i.text, status: { completed: 'done', in_progress: 'now', pending: 'next' }[i.status] }));
 
 test('fixture: the saved reply says "7 steps planned"; a turn with no plan says nothing', () => {
   // The fixture's saved meta holds a placeholder string for the plan ("the same plan object as data.plan above"):
@@ -266,4 +287,50 @@ test('fixture: masked items show as the server masked them, nothing raw', () => 
 
 test('the plan strip fills its column (w-full) so it truncates instead of running off a 390 px screen', () => {
   assert.match(m.strip({ plan: { step: 4, total: 7, next: 'Run the checkout tests' }, onSeePlan: () => {}, phone: true }), /kws-strip-plan [^"]*\bw-full\b[^"]*\bmax-w-chat\b/);
+});
+
+// --- Mira's design check of #2409 (design-check-iris-s1.md)
+
+test('fix 1: a stopped job shows no working Now row: no fill, no creature, no clock, no live lines', () => {
+  const html = m.path({ steps, live, stopped: true, now: T0 });
+  assert.doesNotMatch(html, /data-work-now|data-work-status="now"|data-work-dot="now"|before:bg-working-soft|<svg[^>]*kw-avatar/);
+  assert.doesNotMatch(html, /6 min|data-work-live/);
+  assert.match(html, /data-work-step="p4" data-work-status="not_started"/);
+  assert.match(html, /data-work-dot="not_started"[^>]*ring-hairline-strong/);
+  assert.match(html, /sr-only">Not started: <\/span><span class="break-words">Write the fix<\/span><\/span><span class="block text-meta text-muted">Not started</);
+  // Pixel's model already turns the steps left into not_started with the note: drawn once, not twice.
+  const fromModel = m.path({ steps: steps.map((x) => (x.status === 'done' ? x : { ...x, status: 'not_started', note: 'Not started' })), stopped: true });
+  assert.equal((fromModel.match(/>Not started<\/span>/g) || []).length, 4);
+});
+
+test('fix 2: the dashed rail runs from Now through every Next dot, none below the last', () => {
+  const html = m.path({ steps, live, now: T0 });
+  const rails = [...html.matchAll(/data-work-rail="(\w+)"/g)].map((x) => x[1]);
+  // fold (done) -> Now, Now -> p5, p5 -> p6, p6 -> p7; the last step has none.
+  assert.deepEqual(rails, ['done', 'ahead', 'ahead', 'ahead']);
+  const p7 = html.slice(html.lastIndexOf('<li', html.indexOf('data-work-step="p7"')));
+  assert.doesNotMatch(p7, /data-work-rail/);
+  // It spans past the row's bottom by the next row's padding + dot offset, so it reaches the next dot.
+  for (const r of html.match(/<span[^>]*data-work-rail="ahead"[^>]*>/g)) assert.match(r, /left-\[13px\][^"]*border-l-2[^"]*-bottom-\[12px\] max-\[639px\]:-bottom-\[14px\][^"]*border-dashed border-hairline-strong/);
+});
+
+test('fix 3: rows are 40 px desktop / 44 px phone for one line (7 / 9 px padding, body 4 px down, 28 px dot column, gap 10)', () => {
+  const html = m.path({ steps, live, now: T0 });
+  const rows = html.match(/<(?:div|button)[^>]*data-work-step="[^"]+"[^>]*>/g);
+  for (const r of rows) {
+    assert.match(r, /grid-cols-\[28px_minmax\(0,1fr\)\] gap-x-\[10px\] py-\[7px\]/);
+    assert.match(r, /min-h-\[40px\] max-\[639px\]:py-\[9px\] max-\[639px\]:min-h-\[44px\]/);
+  }
+});
+
+test('rows: a click on a step calls onOpenStep (the shell shows its reply); the fold only opens', () => {
+  const src = read('src/components/work/WorkPath.tsx');
+  assert.match(src, /onClick=\{\(\) => onOpenStep\?\.\(s\.id\)\}/);
+  assert.match(src, /data-work-step="fold"[\s\S]{0,200}onClick=\{\(\) => setOpen/);
+});
+
+test('wording: the only "kwant" in the path is the ruled "Checked by kwant" (wording.test RULED_WORK)', async () => {
+  const { findBareWording } = await import('./wording.test.mjs');
+  const hits = findBareWording().filter((h) => /components\/work\/|WorkingStrip\.tsx/.test(h));
+  assert.deepEqual(hits, []);
 });

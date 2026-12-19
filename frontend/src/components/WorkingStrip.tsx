@@ -229,9 +229,15 @@ const PlanStrip: React.FC<{
 }> = ({ name, title, sentence, plan, elapsed, waiting, waitingOn, answer, phone, onAnswer, onSeePlan, onStop }) => {
   const [where, next] = stripPlanParts(plan);
   const amber = !!waitingOn;
+  // Mira's check 5: past step 1 the bot has clearly started, so the no-activity fallback says "is working".
+  const said = plan.step > 1 && sentence === `${name} is getting started` ? `${name} is working` : sentence;
+  // Mira's fix 4: on a phone the waiting strip keeps "TechLead is waiting for your answer" whole (it may wrap, never
+  // cut), so See plan goes (the header's Work button opens the same sheet) and Stop is its icon alone.
+  const seePlan = onSeePlan && !(phone && amber);
+  const iconBtn = 'kws-hit shrink-0 inline-flex h-11 w-11 items-center justify-center rounded-md';
   return (
     <div
-      className={`kws-strip kws-strip-plan mx-auto mb-2 flex min-h-14 w-full max-w-chat items-center gap-2.5 rounded-[var(--kw-r-sm)] py-1.5 pl-3 pr-2 ring-1 ring-inset ${
+      className={`kws-strip kws-strip-plan mx-auto mb-2 flex min-h-14 w-full max-w-chat items-center gap-2.5 rounded-[var(--kw-r-sm)] py-1.5 pl-3 ${phone ? 'pr-1' : 'pr-2'} ring-1 ring-inset ${
         amber ? 'bg-warn-soft ring-warn/35' : 'bg-working-soft ring-working/30'
       }`}
       data-working-strip=""
@@ -242,14 +248,14 @@ const PlanStrip: React.FC<{
         <ModernAvatar role={title} name={name} size={28} />
       </span>
       <div className="min-w-0 flex-1" role="status" aria-live="polite">
-        <p className="truncate text-ui font-semibold leading-5 text-ink">
-          {sentence.startsWith(name) ? (
+        <p className={`text-ui font-semibold leading-5 text-ink ${phone && amber ? 'break-words' : 'truncate'}`} data-strip-sentence="">
+          {said.startsWith(name) ? (
             <>
               {name}
-              {sentence.slice(name.length)}
+              {said.slice(name.length)}
             </>
           ) : (
-            sentence
+            said
           )}
         </p>
         <p className="truncate text-meta text-ink2" data-strip-plan-line="">
@@ -279,31 +285,50 @@ const PlanStrip: React.FC<{
           <ArrowUp size={12} aria-hidden="true" />
         </button>
       )}
-      {onSeePlan && (
-        <button
-          type="button"
-          onClick={onSeePlan}
-          data-see-plan=""
-          aria-label={phone ? `See ${name}'s plan` : undefined}
-          title={phone ? 'See plan' : undefined}
-          className="kw-button kw-button-quiet kw-button-edge kw-button-sm shrink-0 gap-1.5 text-meta font-semibold text-ink"
-        >
-          <Route size={14} aria-hidden="true" />
-          {/* On a phone the button is the icon alone (labelled): at 390 px its words would squeeze "Step 4 of 7" out. */}
-          {!phone && <span>See plan</span>}
-        </button>
-      )}
-      {onStop && (
-        <button
-          type="button"
-          onClick={onStop}
-          title="Stop"
-          className="kws-hit shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-medium text-ink2 hover:bg-ink/[0.06] hover:text-ink transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--kw-focus)]"
-        >
-          <Square size={10} className="fill-current" aria-hidden="true" />
-          Stop
-        </button>
-      )}
+      {seePlan &&
+        (phone ? (
+          // Icon alone on a phone, 44 x 44, labelled: its words would squeeze "Step 4 of 7" out at 390 px.
+          <button
+            type="button"
+            onClick={onSeePlan}
+            data-see-plan=""
+            aria-label={`See ${name}'s plan`}
+            title="See plan"
+            className={`${iconBtn} text-ink hover:bg-ink/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--kw-focus)]`}
+          >
+            <Route size={16} aria-hidden="true" />
+          </button>
+        ) : (
+          <button type="button" onClick={onSeePlan} data-see-plan="" className="kw-button kw-button-quiet kw-button-edge kw-button-sm shrink-0 gap-1.5 text-meta font-semibold text-ink">
+            <Route size={14} aria-hidden="true" />
+            <span>See plan</span>
+          </button>
+        ))}
+      {onStop &&
+        (phone ? (
+          <button
+            type="button"
+            onClick={onStop}
+            data-strip-stop=""
+            aria-label={`Stop ${name}`}
+            title="Stop"
+            className={`${iconBtn} text-ink2 hover:bg-ink/[0.06] hover:text-ink transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--kw-focus)]`}
+          >
+            <Square size={12} className="fill-current" aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onStop}
+            data-strip-stop=""
+            aria-label={`Stop ${name}`}
+            title="Stop"
+            className="kws-hit shrink-0 inline-flex h-7 items-center gap-1 rounded-md px-2 text-meta font-medium text-ink2 hover:bg-ink/[0.06] hover:text-ink transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--kw-focus)]"
+          >
+            <Square size={10} className="fill-current" aria-hidden="true" />
+            Stop
+          </button>
+        ))}
     </div>
   );
 };
