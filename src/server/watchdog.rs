@@ -1251,4 +1251,65 @@ mod tests {
         assert!(w.starts_with('…') && w.ends_with('…') && w.contains('X'));
         assert_eq!(window("short", 0, 20), "short");
     }
+
+    /// Rigel's N1 (watchdog-placeholders QA): a UUID-shaped key, or a base64 one cut by `/`, `+`
+    /// or `=`, is secret-shaped; hyphenated words, digits only and letters only are not.
+    /// secret-shape-uuid-base64.
+    #[test]
+    fn a_uuid_or_base64_key_is_secret_shaped() {
+        for inner in [
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c",
+            "3F2B8C1A-9D4E-4F6A-B7C8-1D2E3F4A5B6C",
+            "key 3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "Zq7RxW2m+Kp9LtV4/nB8cY3h==",
+            "a8Kd+Zq7R/xW2m+Kp9L=",
+        ] {
+            assert!(secret_shaped(inner), "{inner}");
+        }
+        for inner in [
+            "your-api-key-here-1234",
+            "your-github-token-2024",
+            "api-key-here-1234",
+            "github-token-2024",
+            "a-b-c-d-e-f-g-h",
+            "00000000-0000-0000-0000-000000000000",
+            "abcdefab-abcd-abcd-abcd-abcdefabcdef",
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6",
+            "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c-1",
+            "3f2b8c1a-9d4e-4f6a-b7c8_1d2e3f4a5b6c",
+            "path/to/my/file/name",
+            "https://example.com/api/v2",
+            "x+y/z",
+            "token",
+        ] {
+            assert!(!secret_shaped(inner), "{inner}");
+        }
+    }
+
+    /// End to end: the N1 shapes raise inside a placeholder's brackets, sigils or after `your-`;
+    /// ordinary placeholders stay quiet. secret-shape-uuid-base64.
+    #[test]
+    fn a_uuid_or_base64_key_in_a_placeholder_shape_raises() {
+        let uuid = "3f2b8c1a-9d4e-4f6a-b7c8-1d2e3f4a5b6c";
+        let aws = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        for text in [
+            format!("API_KEY=<{uuid}>"),
+            format!("API_KEY=${{{{ {uuid} }}}}"),
+            format!("API_KEY=your-{uuid}"),
+            format!("AWS_SECRET_ACCESS_KEY=<{aws}>"),
+            format!("AWS_SECRET_ACCESS_KEY=<{aws}==>"),
+        ] {
+            assert!(real_secret(&text, &mask(&text), &mask).is_some(), "{text}");
+        }
+        for text in [
+            "API_KEY=<your-api-key>",
+            "API_KEY=<your-api-key-here-1234>",
+            "GITHUB_TOKEN=<your-github-token-2024>",
+            "Authorization: Bearer <token>",
+            "AWS_SECRET_ACCESS_KEY=<your/aws/secret>",
+        ] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+    }
 }
