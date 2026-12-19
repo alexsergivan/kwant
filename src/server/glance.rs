@@ -312,10 +312,45 @@ fn has_run_key(v: &Value) -> bool {
     any_key(v, &|k, _| is_run_key(k))
 }
 
-/// Whether `text` holds a [`PUSH_FAMILY`] word as a whole word ([`words`]).
+/// Whether `text` holds a [`PUSH_FAMILY`] word as a whole word ([`words`]). Exact: tool names and
+/// argument keys read this one, so `add_tags`, a `tags` key or a `released_at` key keep Allow once.
 fn has_push_word(text: &str) -> bool {
     let words = words(text);
     PUSH_FAMILY.iter().any(|phrase| words.windows(phrase.len()).any(|w| w.iter().zip(phrase.iter()).all(|(a, b)| a == b)))
+}
+
+/// Whether `word` is `base` or `base` with one English inflection (push-words-inflected): `s`, or
+/// `es` after `s`/`sh`/`ch`/`x`/`z` (`releases`, `pushes`); `d` after a final `e`, else `ed`
+/// (`merged`, `deployed`); `ing`, dropping a final `e` (`releasing`, `merging`); and a doubled
+/// final consonant where English doubles it, after one vowel (`tagged`, `tagging`). Not an open
+/// prefix: `merger`, `tagline`, `publisher`, `pushy`, `pushd` and `deployment` stay other words.
+fn inflects(word: &str, base: &str) -> bool {
+    if word == base {
+        return true;
+    }
+    if let Some(stem) = base.strip_suffix('e') {
+        return matches!(word.strip_prefix(base), Some("s" | "d")) || word.strip_prefix(stem) == Some("ing");
+    }
+    let Some(rest) = word.strip_prefix(base) else { return false };
+    let vowel = |c: char| "aeiou".contains(c);
+    if let [.., a, b, c] = base.chars().collect::<Vec<_>>()[..] {
+        if !vowel(a) && vowel(b) && !vowel(c) && !"wxy".contains(c) {
+            return rest == "s" || matches!(rest.strip_prefix(c), Some("ed" | "ing"));
+        }
+    }
+    let sibilant = ["s", "sh", "ch", "x", "z"].iter().any(|e| base.ends_with(e));
+    rest == if sibilant { "es" } else { "s" } || rest == "ed" || rest == "ing"
+}
+
+/// [`has_push_word`] where the last word of a [`PUSH_FAMILY`] phrase may also be inflected
+/// ([`inflects`]): `heroku releases`, `git pushed`, `send packs`. Only [`push_value_counts`] reads
+/// it, for argument values.
+fn has_push_word_form(text: &str) -> bool {
+    let words = words(text);
+    PUSH_FAMILY.iter().any(|phrase| {
+        let Some((last, head)) = phrase.split_last() else { return false };
+        words.windows(phrase.len()).any(|w| w.iter().zip(head.iter()).all(|(a, b)| a == b) && inflects(&w[head.len()], last))
+    })
 }
 
 /// Whole words of an argument key that make its value a git thing or a mode, so a push word in it
@@ -385,15 +420,21 @@ fn strict_key(k: &str) -> bool {
 /// first (`Push it`, `merge main`) or the other word has a digit (`v1 TAG`); or any length with a
 /// [`git_signal`] (`push to origin main`). "Our press release", "press release" and "Release
 /// notes for 0.9" don't count.
+///
+/// push-words-inflected: an inflected push word ([`has_push_word_form`]) counts like its base word
+/// under a strict key, with a git signal (`heroku releases`, `git pushed the branch`) or next to a
+/// version (`tagged v1.2`), but not alone or first of two words, where it is a status or a caption
+/// (`merged`, `Released yesterday`) rather than an order.
 fn push_value_counts(s: &str, strict: bool) -> bool {
-    if !has_push_word(s) {
+    let exact = has_push_word(s);
+    if !exact && !has_push_word_form(s) {
         return false;
     }
     let toks: Vec<&str> = s.split_whitespace().collect();
     strict
-        || toks.len() <= 1
         || git_signal(s)
-        || (toks.len() == 2 && (has_push_word(toks[0]) || toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit()))))
+        || (toks.len() == 2 && toks.iter().any(|t| t.chars().any(|c| c.is_ascii_digit())))
+        || (exact && (toks.len() <= 1 || (toks.len() == 2 && has_push_word(toks[0]))))
 }
 
 /// Step 1 of [`inline_refusal`] on the arguments (21b): a push word in a key, at any depth, when the
