@@ -2746,12 +2746,12 @@ fn asks_about(text: &str, row: &PrepushRow, author: &str) -> (bool, bool) {
     // QA F8: "it", "that one" or a bare verb ("Push it anyway?", "Can AudioBackend push anyway?")
     // is the held push only right after the sentence that says it is held. After "AudioBackend
     // is about to amend the commit." or "Lin's hotfix on main is ready too." it is that other
-    // thing, so it lets nothing go. An ask that names the push itself ("the push", "this commit",
-    // "AudioBackend's push", the card's branch) needs no such sentence.
+    // thing, so it lets nothing go. An ask that names the push itself ("the push", "this push",
+    // "AudioBackend's push", the card's branch) needs no such sentence. "That …" and "… commit"
+    // need it too (QA F9: "about to amend the commit. Let the commit go through?" is that commit).
     let names_push = (!plain && raw.contains(&branch))
         || words.windows(2).any(|w| {
-            matches!(w[1].as_str(), "push" | "commit")
-                && (matches!(w[0].as_str(), "the" | "this" | "that" | "its" | "your" | "my" | "our") || w[0].ends_with("'s") || w[0].ends_with("\u{2019}s"))
+            w[1] == "push" && (matches!(w[0].as_str(), "the" | "this") || w[0].ends_with("'s") || w[0].ends_with("\u{2019}s"))
         });
     if !names_push {
         let said = before.trim_end();
@@ -3432,6 +3432,41 @@ mod tests {
         // Safe side: a verb or "it" after an unrelated sentence stays quiet even when it was meant
         let text = format!("{held}The blocker looks like a false alarm to me. Push it anyway?");
         assert_eq!(asks_about(&text, &card, "AudioBackend"), (false, false));
+    }
+
+    // QA F9 (re-check 5): "the commit", "that commit" or "that push" after a sentence about
+    // another commit or push is that other one. Only "the push", "this push", "<author>'s push"
+    // and the card's branch name the held push after any sentence; "that …" and "… commit" need
+    // the held sentence right before the ask. Accepted limit (Ada, Dec 19): "Go ahead with the
+    // push?" or "AudioBackend's push" after such a sentence still counts.
+    #[test]
+    fn the_commit_after_another_commit_lets_nothing_go() {
+        let card = held_card("feat/layers-backend");
+        let held = "AudioBackend's push of feat/layers-backend is held. ";
+        let quiet = [
+            "AudioBackend is about to amend the commit. Let the commit go through?",
+            "Lin has a second commit ready on the same branch. Let that commit go through?",
+            "I'll squash the two commits into one. Let the commit go through?",
+            "The reviewer wants a new commit. Let that commit go through?",
+            "AudioBackend will push a fixed commit in a minute. Let that push go through?",
+            "AudioBackend has a second push waiting on main. Let that push go through?",
+            "I asked AudioBackend for a new commit. Let AudioBackend's commit go through?",
+            "The fix for the blocker is in a second commit. Can I let this commit go through?",
+        ];
+        for ask in quiet {
+            let text = format!("{held}{ask}");
+            assert_eq!(asks_about(&text, &card, "AudioBackend"), (false, false), "{text}");
+        }
+        let go = [
+            "The blocker looks like a false alarm to me. Let this push go through?",
+            "The blocker looks like a false alarm to me. Let AudioBackend's push go through?",
+            "Let that commit go through?",
+            "Can I let this commit go through?",
+        ];
+        for ask in go {
+            let text = format!("{held}{ask}");
+            assert_eq!(asks_about(&text, &card, "AudioBackend"), (true, false), "{text}");
+        }
     }
 
     // QA F7 (re-check 4): a character wider than one byte right before a space (a long dash, a
