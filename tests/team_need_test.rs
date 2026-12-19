@@ -245,13 +245,15 @@ async fn the_words_are_checked_before_any_call() {
     assert!(invocations_with("tfw_long").is_empty());
 }
 
-/// Two claude accounts of the space's own, both signed in: Work first, then Personal; This machine
-/// is off, so a draft runs on these two in that order. Returns Work's home (`CLAUDE_CONFIG_DIR`).
+/// Two claude accounts of the space's own, both signed in: Work first, then Personal; Work is the
+/// default (the default can't be switched off), so This machine can be off and a draft runs on
+/// these two in that order. Returns Work's home (`CLAUDE_CONFIG_DIR`).
 async fn work_then_personal(e: &Env) -> std::path::PathBuf {
     claude_ready(e);
     let mut work_home = None;
     for (name, priority) in [("Work", 1), ("Personal", 2)] {
-        let (s, p) = call(&e.app, "POST", "/api/profiles", Some(json!({ "engine": "claude", "name": name, "kind": "cli_home", "priority": priority }))).await;
+        let body = json!({ "engine": "claude", "name": name, "kind": "cli_home", "priority": priority, "is_default": name == "Work" });
+        let (s, p) = call(&e.app, "POST", "/api/profiles", Some(body)).await;
         assert!(s.is_success(), "{p}");
         e.state.profiles.set_status(p["id"].as_str().unwrap(), ProfileStatus { signed_in: Some(true), account_label: None });
         if name == "Work" {
