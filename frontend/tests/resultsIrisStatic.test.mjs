@@ -32,6 +32,7 @@ const m = await loadBundled(`
     verification: renderToStaticMarkup(React.createElement(Verification, props('verification'))),
     files: renderToStaticMarkup(React.createElement(Files, props('files'))),
   };
+  export const verificationChecks = FIXTURES.verification.results.blocks[0].checks.map((c) => c.status);
 `);
 
 test('every renderer is a bare block tagged with its own type and block id, nothing more', () => {
@@ -82,8 +83,15 @@ test('verification: summary line, each check’s status as text, and an expandab
 });
 
 test('verification: each status chip is a plain kw-chip with the shared padding, never slimmer', () => {
-  const chips = [...m.html.verification.matchAll(/<span class="([^"]*\bkw-chip\b[^"]*)">(Passed|Failed|Error|Pending)<\/span>/g)];
-  assert.ok(chips.length >= 2, 'the fixture renders at least a passed and a failed chip');
+  // Any attributes, in any order: a chip that gains a data-* or title must still be found, never skipped.
+  const chips = [...m.html.verification.matchAll(/<span\b[^>]*?\sclass="([^"]*\bkw-chip\b[^"]*)"[^>]*>(Passed|Failed|Error|Pending)<\/span>/g)];
+  assert.equal(m.verificationChecks.length, 4, 'the fixture has 4 checks');
+  assert.equal(chips.length, m.verificationChecks.length, 'one status chip per check, every one of them looked at');
+  assert.deepEqual(
+    chips.map(([, , word]) => word.toLowerCase()),
+    m.verificationChecks,
+    'the chips are the checks, in order: passed, passed, failed, pending',
+  );
   for (const [, cls, word] of chips) {
     assert.doesNotMatch(cls, /\bpy-/, `the ${word} chip keeps .kw-chip's own vertical padding`);
   }

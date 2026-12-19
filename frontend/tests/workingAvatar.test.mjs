@@ -140,3 +140,43 @@ test('36d design-check fixes: even dots, steady phone card, bright name in C, 13
   assert.match(css, /\.kw-wa-card\[data-phone\] \.kw-wa-meta \{ min-height: 44px; \}/);
   assert.match(css, /\.kw-wa-card\[data-phone\] \.kw-wa-open,\n\.kw-wa-card\[data-phone\] \.kw-wa-meta \[data-watch-button\] \{ font-size: var\(--kw-fs-ui\);/);
 });
+
+// name-once (Oleks, Dec 19; name-once/spec.md A): the reply header right above names the bot, so the live bubble's
+// scene says only what is happening. The polite region keeps the full sentence with the name; the animation is untouched.
+test('name-once: showName false drops the name from line 1, keeps it in the polite region, and keeps the scene as is', () => {
+  const svg = (html) => html.match(/<svg class="kw-wa-scene"[\s\S]*?<\/svg>/)[0];
+  const meta = (html) => html.match(/data-scene-meta="">[\s\S]*?<\/div>/)[0];
+  const start = scene('StudioLead', { showName: false });
+  assert.match(start, /data-scene-line="">Getting started<\/p>/);
+  assert.match(start, /data-scene-said="">StudioLead is getting started\.<\/p>/, 'screen readers still hear who');
+  assert.equal((start.match(/StudioLead/g) ?? []).length, 1, 'the name only in the polite region');
+  const named = scene('StudioLead');
+  assert.match(named, /data-scene-line=""><span class="font-medium text-zinc-50">StudioLead<\/span> is getting started<\/p>/, 'default: today’s words');
+  assert.equal(svg(start), svg(named), 'the creature, laptop and keyframe classes are the same markup');
+  assert.equal(meta(start), meta(named), 'the "Working · 0:04" row and Steps toggle are the same');
+
+  const live = { turnId: 't1', thinking: {}, steps: [{ id: 's2', kind: 'tool', status: 'running', title: 'Running `ssh root@203.0.113.66 ls state/`', started_at: '2026-11-25T00:00:03Z' }] };
+  const shell = scene('Quant', { live, showName: false });
+  assert.match(shell, /data-scene-line="">Listing files in state on <span class="font-medium text-zinc-50">203\.0\.113\.66<\/span><\/p>/, 'the host stays bright');
+  assert.match(shell, /data-scene-said="">Quant is listing files in state on 203\.0\.113\.66\.<\/p>/);
+  assert.equal(svg(shell), svg(scene('Quant', { live })));
+  assert.match(scene('Writer', { writing: true, showName: false }), /data-scene-line="">Writing the reply<\/p>/);
+  assert.match(scene('Writer', { live: { turnId: 't', thinking: {}, steps: [{ id: 'a', kind: 'tool', status: 'ok', title: 'Reading `a.md`', started_at: '2026-11-25T00:00:00Z' }] }, showName: false }), /data-scene-line="">Working on it<\/p>/);
+});
+
+test('name-once: an audit turn shows its short line on desktop too without the name; the region keeps the full line', () => {
+  const line = 'Builder is double-checking Scout’s work: the totals changed.';
+  const html = scene('Builder', { showName: false, audit: { line, short: 'Double-checking “Weekly report”' } });
+  assert.match(html, /data-scene-line="">Double-checking “Weekly report”<\/p>/);
+  assert.match(html, /data-scene-said="">Builder is double-checking Scout’s work: the totals changed\.\.?<\/p>/);
+  // No short line: the full line loses only its leading name.
+  assert.match(scene('Builder', { showName: false, audit: { line } }), /data-scene-line="">Double-checking Scout’s work: the totals changed\.<\/p>/);
+  // A line that starts with someone else (a rebuttal names the owner) is said as it is.
+  assert.match(scene('Builder', { showName: false, audit: { line: 'Answering Scout’s double-check of the task.' } }), /data-scene-line="">Answering Scout’s double-check of the task\.<\/p>/);
+});
+
+test('name-once: ChatView’s live bubble passes showName={false}; the reply header above it names the bot', () => {
+  assert.match(chat, /<WorkingAvatar\s+name=\{[\s\S]*?\}\s+showName=\{false\}\s+audit=\{liveAudit\}/);
+  assert.equal((chat.match(/showName=\{false\}/g) ?? []).length, 1, 'only the live bubble');
+  assert.match(tsx, /showName = true \}\) => \{/, 'default true: other places keep today’s words');
+});

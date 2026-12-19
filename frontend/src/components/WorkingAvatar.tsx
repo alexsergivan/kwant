@@ -48,11 +48,20 @@ export interface WorkingAvatarProps {
   children?: React.ReactNode;
   /** live-steps-keep-open: the turn's Steps toggle as ChatView keeps it, so it outlives this scene. */
   keep?: LiveStepsKeep;
+  /**
+   * name-once (Oleks, Dec 19): false where the reply header right above already names the bot (the live bubble).
+   * Line 1 then says only what is happening ("Getting started", "Running tests on shop.example.com"); the polite
+   * region keeps the full sentence with the name, so a screen reader still hears who. Default true: a place with no
+   * header above keeps today's words.
+   */
+  showName?: boolean;
 }
+
+const cap = (t: string) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 
 const Dot = () => <span className="text-zinc-500" aria-hidden="true">·</span>;
 
-export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live, since, writing = false, phone = false, footer, lead, who, onWatch, idBase, children, keep }) => {
+export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live, since, writing = false, phone = false, footer, lead, who, onWatch, idBase, children, keep, showName = true }) => {
   // Same role and name as the row's avatar, so the bot at the laptop is the bot in the portrait.
   const c = useCreatureFor(name, name);
   const { open, toggle, ref: toggleRef } = useLiveStepsToggle(keep);
@@ -72,28 +81,38 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
   const glyph = line.command && steps.some(isOpenStep);
   const stepsName = `Steps, ${work}${retried ? `, ${retried} retried` : ''}`;
   // 16b: on a phone an audit shows its short line ("Double-checking “Weekly report”"); the region says the full one.
+  // name-once: without the name (showName false) the short line is used on desktop too.
+  const subject = `${name} is `;
   const sentence = line.audit ? (
-    phone && audit?.short ? (
+    (phone || !showName) && audit?.short ? (
       audit.short
     ) : line.text.startsWith(name) ? (
-      // Mira's 36d fix 3: the bot's name is bright in C as in A and B.
-      <>
-        <span className="font-medium text-zinc-50">{name}</span>
-        {line.text.slice(name.length)}
-      </>
+      showName ? (
+        // Mira's 36d fix 3: the bot's name is bright in C as in A and B.
+        <>
+          <span className="font-medium text-zinc-50">{name}</span>
+          {line.text.slice(name.length)}
+        </>
+      ) : line.text.startsWith(subject) ? (
+        cap(line.text.slice(subject.length))
+      ) : (
+        line.text
+      )
     ) : (
       line.text
     )
   ) : (
     <>
-      <span className="font-medium text-zinc-50">{name}</span>
+      {showName && <span className="font-medium text-zinc-50">{name}</span>}
       {line.host ? (
         <>
-          {line.text.slice(name.length, line.text.length - line.host.length)}
+          {showName ? line.text.slice(name.length, line.text.length - line.host.length) : cap(line.text.slice(subject.length, line.text.length - line.host.length))}
           <span className="font-medium text-zinc-50">{line.host}</span>
         </>
-      ) : (
+      ) : showName ? (
         line.text.slice(name.length)
+      ) : (
+        cap(line.text.slice(subject.length))
       )}
     </>
   );
