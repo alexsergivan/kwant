@@ -1854,6 +1854,90 @@ mod tests {
         }
     }
 
+    /// push-words-inflected (Juno's ship-tool-words-n1 qa.md "Seen, not fixed"): `heroku releases`
+    /// was Allow once because [`has_push_word`] only matched `release` exactly. In a value, the last
+    /// word of a [`PUSH_FAMILY`] phrase now also counts with one English inflection.
+    fn inflected_ship_rows() -> Vec<&'static str> {
+        vec![
+            "heroku releases",
+            "heroku releases --app web",
+            "git pushed the branch",
+            "the branch was merged by git",
+            "docker pushed the image",
+            "npm published 2 packages",
+            "kubectl deploying now",
+            "tagged v1.2",
+            "Released 2.0",
+        ]
+    }
+
+    #[test]
+    fn inflected_push_words_count_where_the_base_word_does() {
+        let rows = inflected_ship_rows();
+        assert_eq!(rows.len(), 9);
+        for cmd in &rows {
+            assert!(push_value_counts(cmd, false), "{cmd}");
+            for key in ["text", "message", "value", "content", "prompt", "title"] {
+                let d = mcp("x", "do_thing", json!({ key: cmd }));
+                assert_eq!(inline_refusal(&d), Some(PUSHES), "island: {key}: {cmd}");
+                // Telegram never read push words in arguments, before or after
+                assert_eq!(ships_or_runs(&d), None, "telegram: {key}: {cmd}");
+            }
+        }
+        // Every form of every last word, under a strict key and as an argv item
+        let forms = [
+            "pushes", "pushed", "pushing", "merges", "merged", "merging", "publishes", "published", "publishing", //
+            "releases", "released", "releasing", "deploys", "deployed", "deploying", "tags", "tagged", "tagging", //
+            "send packs", "send-packing", "receive packed", "PUSHED", "gitPushed", "Deploying",
+        ];
+        for f in forms {
+            assert!(push_value_counts(f, true), "{f}");
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"action": f}))), Some(PUSHES), "action: {f}");
+            assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({"items": ["heroku", f]}))), Some(PUSHES), "argv: {f}");
+        }
+        // A sentence with no signal counts like its base word: under a strict key, not as prose
+        for (t, base) in [("after it merges main", "after it merge main"), ("we're releasing 2.1", "we're release 2.1")] {
+            assert!(push_value_counts(t, true), "{t}");
+            assert_eq!(push_value_counts(t, false), push_value_counts(base, false), "{t}");
+        }
+    }
+
+    #[test]
+    fn push_word_look_alikes_and_statuses_keep_allow_once() {
+        // Not an inflection: other words that start like a push word, even under a strict key
+        let look_alikes = [
+            "tagline", "merger", "publisher", "pushy", "pushd", "Pushkin", "deployment", "deployments", "releaser", "tagger", //
+            "taged", "pushs", "pushd /tmp", "mergeing", "releaseing", "deployes", "publishs",
+        ];
+        for w in look_alikes {
+            assert!(!push_value_counts(w, true), "{w}");
+            assert!(!push_value_counts(&format!("git {w}"), false), "git {w}");
+        }
+        // Prose, captions and statuses: an inflected word alone or first of two words is a state, not an order
+        let prose = [
+            "the release notes are ready",
+            "deployment notes",
+            "heroku logs --tail",
+            "kubectl get deployments",
+            "we merged the two lists",
+            "Released yesterday",
+            "Merged PRs",
+            "merged",
+            "Published",
+            "after it merges main",
+        ];
+        for key in ["text", "message", "value", "content", "prompt", "title", "status", "state"] {
+            for t in prose {
+                assert_eq!(inline_refusal(&mcp("x", "do_thing", json!({ key: t }))), None, "island: {key}: {t}");
+            }
+        }
+        // Names and keys stay exact: a `tags` key, an `add_tags` tool, a read filtered to merged ones
+        assert_eq!(inline_refusal(&mcp("notes", "save_note", json!({"title": "x", "tags": ["a", "b"]}))), None);
+        assert_eq!(inline_refusal(&mcp("notes", "add_tags", json!({"id": 1, "names": ["a"]}))), None);
+        assert_eq!(inline_refusal(&mcp("blog", "save_draft", json!({"released_at": "2026-01-01", "published": false}))), None);
+        assert_eq!(inline_refusal(&mcp("gitlab", "list_merge_requests", json!({"state": "merged"}))), None);
+    }
+
     #[test]
     fn prose_with_an_everyday_ship_tool_name_keeps_allow_once() {
         let rows = [
