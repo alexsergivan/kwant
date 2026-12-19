@@ -183,6 +183,8 @@ pub fn refusal(lock: &PlanLock, tool: &str, input: &Value, folder: Option<&Path>
 const GIT_WORDS: &[&str] = &["commit", "push", "merge", "rebase", "revert", "checkout", "restore", "stash", "cherry", "pull", "clone"];
 /// App tool name words that run a command: its `command` (or `cmd`, `script`) goes by the Bash rules.
 const SHELL_WORDS: &[&str] = &["bash", "shell", "sh", "zsh", "terminal", "exec", "execute", "command", "cmd", "script", "ssh"];
+/// App tool name words that, with a `code` argument, run code: never while locked.
+const RUN_CODE_WORDS: &[&str] = &["run", "eval"];
 /// App tool name words that change a file or folder: every path it names must be a planning path.
 const FILE_WORDS: &[&str] = &[
     "write", "edit", "create", "delete", "remove", "rm", "move", "mv", "rename", "replace", "insert", "append", "mkdir",
@@ -208,9 +210,10 @@ const CWD_KEYS: &[&str] = &["cwd", "workdir", "working_directory", "workingDirec
 ///    command or file word below, runs;
 /// 2. one that commits, pushes or merges (`git_commit`, `push_files`, kwant's `github__push`) waits;
 /// 3. kwant's own tools (posting, asking, teammates) run;
-/// 4. one that runs a command (`execute_shell`, `run_command`, `bash`) goes by the Bash rules
-///    ([`bash_allowed`]) in the bot's folder, and waits when it names another folder, an argv list
-///    or no command;
+/// 4. one that runs a command (`execute_shell`, `run_command`, `bash`), or takes one in a
+///    `command`/`cmd`/`script` argument whatever its name (`run`, `start_process`), goes by the Bash
+///    rules ([`bash_allowed`]) in the bot's folder, and waits when it names another folder, an argv
+///    list or no command; a `run`/`eval` tool with a `code` argument (`run_python`) waits;
 /// 5. one that changes files (`write_file`, `edit_file`, `create_directory`, `move_file`) runs only
 ///    when every path it names is a planning path, and a patch (`apply_patch`) always waits, since
 ///    its paths sit inside its text;
@@ -229,7 +232,9 @@ pub fn mcp_refusal(lock: &PlanLock, server: &str, tool: &str, read_only: bool, i
     if server == crate::mcp::SELF_SERVER_NAME || server == crate::mcp::RESERVED_SERVER_NAME {
         return None;
     }
-    if has(SHELL_WORDS) {
+    // A tool that takes a command runs it, whatever its name (`run`, `start_process`)
+    let takes_command = COMMAND_KEYS.iter().any(|k| matches!(input.get(*k), Some(Value::String(_) | Value::Array(_))));
+    if has(SHELL_WORDS) || takes_command {
         let moved = CWD_KEYS.iter().filter_map(|k| input.get(*k)).any(|v| match (v.as_str(), folder) {
             (Some(dir), Some(f)) => !same_folder(f, dir),
             _ => true,
@@ -239,6 +244,10 @@ pub fn mcp_refusal(lock: &PlanLock, server: &str, tool: &str, read_only: bool, i
             Some(c) if !moved && bash_allowed(lock, folder, c) => None,
             _ => refused,
         };
+    }
+    // Code the Bash rules can't read (`run_python`, `run_code`, `eval`)
+    if has(RUN_CODE_WORDS) && input.get("code").is_some() {
+        return refused;
     }
     if words.iter().any(|w| w == "patch") {
         return refused;
@@ -800,6 +809,39 @@ mod tests {
         assert!(app(&b, &f, "sh", "run_command", json!({})).is_some());
         assert!(app(&b, &f, "sh", "run_command", json!({"command": "ls", "cwd": "/tmp"})).is_some(), "another folder waits");
         assert_eq!(app(&b, &f, "sh", "run_command", json!({"command": "ls", "cwd": f.to_string_lossy()})), None);
+    }
+
+    /// N2 of #2324: a tool that takes a command, or runs code, is checked whatever its name, and a
+    /// `run_…`/`process_…` tool that takes neither still runs.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_tool_that_takes_a_command_or_runs_code_is_checked_whatever_its_name() {
+        let (_tmp, f) = folder();
+        let b = bmad();
+        // A command key goes by the Bash rules
+        assert!(app(&b, &f, "sh", "run", json!({"command": "echo x > orders.py"})).is_some(), "run");
+        assert!(app(&b, &f, "proc", "start_process", json!({"command": "echo x > orders.py"})).is_some(), "start_process");
+        assert!(app(&b, &f, "proc", "start_process", json!({"cmd": ["sh", "-c", "echo x > orders.py"]})).is_some(), "an argv list");
+        assert!(app(&b, &f, "proc", "launch", json!({"script": "touch orders.py"})).is_some(), "script");
+        assert!(app(&b, &f, "proc", "start_process", json!({"command": "ls", "cwd": "/tmp"})).is_some(), "another folder");
+        assert_eq!(app(&b, &f, "proc", "start_process", json!({"command": "ls -la"})), None, "the Bash rules allow it");
+        assert_eq!(app(&b, &f, "sh", "run", json!({"command": "mkdir -p _bmad-output/stories"})), None);
+        // Code run by a `run`/`eval` tool can't be read by the Bash rules: it waits
+        assert!(app(&b, &f, "py", "run_python", json!({"code": "open('orders.py','w')"})).is_some(), "run_python");
+        assert!(app(&b, &f, "py", "run_code", json!({"code": "x"})).is_some(), "run_code");
+        assert!(app(&b, &f, "js", "evaluate", json!({"code": "x"})).is_none(), "only the word eval, not evaluate");
+        assert!(app(&b, &f, "js", "eval", json!({"code": "require('fs').writeFileSync('orders.py','')"})).is_some(), "eval");
+        assert!(app(&b, &f, "py", "execute_code", json!({"code": "x"})).is_some(), "execute_code already waited");
+        // Still runs: a run_/process_ tool with neither a command nor code
+        assert_eq!(app(&b, &f, "db", "run_query", json!({"sql": "select 1"})), None, "run_query");
+        assert_eq!(app(&b, &f, "ci", "run_workflow", json!({"name": "nightly"})), None, "run_workflow");
+        assert_eq!(app(&b, &f, "ci", "run_tests", json!({})), None, "run_tests");
+        assert_eq!(app(&b, &f, "pay", "process_payment", json!({"amount": 5})), None, "process_payment");
+        assert_eq!(app(&b, &f, "browser", "browser_click", json!({"ref": "e1"})), None, "browser_click");
+        assert_eq!(app(&b, &f, "proc", "start_process", json!({"name": "dev-server"})), None, "no command, no shell word");
+        // kwant's own tools and lookups are unchanged
+        assert_eq!(app(&b, &f, crate::mcp::SELF_SERVER_NAME, "run", json!({"command": "echo x > orders.py"})), None);
+        assert_eq!(app(&b, &f, "fs", "read_file", json!({"path": "orders.py", "command": "x"})), None, "a lookup still runs");
     }
 
     #[cfg(unix)]
