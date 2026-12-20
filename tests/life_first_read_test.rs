@@ -198,8 +198,17 @@ fn counting_reader(env: &Env) -> (Arc<CountingCall>, Arc<dyn LifeReader>) {
     (call, reader)
 }
 
+/// Bounds a wait on code under test, so a regression fails by name instead of hanging the job
+/// (nextest's ci profile reports slow tests but never kills them).
+async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    match tokio::time::timeout(std::time::Duration::from_secs(60), f).await {
+        Ok(v) => v,
+        Err(_) => panic!("timed out after 60 s waiting for {what}"),
+    }
+}
+
 async fn run(env: &Env, stub: Arc<Stub>, reader: Arc<dyn LifeReader>, limits: Limits) -> first_read::Preview {
-    match first_read::run(&env.state, &space(), stub, reader, limits).await {
+    match within("the first read", first_read::run(&env.state, &space(), stub, reader, limits)).await {
         Ok(p) => p,
         Err(e) => panic!("the first read didn't run: {e:?}"),
     }
@@ -383,12 +392,12 @@ async fn second_first_read_is_409() {
         let (state, stub, reader) = (env.state.clone(), stub.clone(), reader.clone());
         tokio::spawn(async move { first_read::run(&state, &SpaceId::new(SPACE), stub, reader, long()).await })
     };
-    stub.entered.notified().await;
+    within("the source to start reading", stub.entered.notified()).await;
 
     let (s, v) = call(&env.app, "POST", "/api/life/onboarding/first-read", None).await;
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
     assert_eq!(v["code"], "running", "{v}");
-    assert!(matches!(first_read::run(&env.state, &space(), stub.clone(), reader.clone(), long()).await, Err(Refused::Running)));
+    assert!(matches!(within("the second first read", first_read::run(&env.state, &space(), stub.clone(), reader.clone(), long())).await, Err(Refused::Running)));
     // Another space is not held
     let (s, v) = call(&env.app, "POST", "/api/spaces", Some(json!({"name": "Other"}))).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
@@ -396,7 +405,7 @@ async fn second_first_read_is_409() {
     assert!(env.state.db.life_first_read_begin(&other).is_some());
 
     stub.release.notify_one();
-    first.await.unwrap().expect("the first run answers");
+    within("the first run to finish", first).await.unwrap().expect("the first run answers");
     until_free(&env).await;
     let (s, v) = call(&env.app, "POST", "/api/life/onboarding/first-read", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -440,13 +449,13 @@ async fn forget_during_first_read_leaves_nothing() {
         tokio::spawn(async move { first_read::run(&state, &SpaceId::new(SPACE), stub, reader, long()).await })
     };
     // Mid-sync: one signal is in, the source is still reading
-    stub.entered.notified().await;
+    within("the source to start reading", stub.entered.notified()).await;
     assert_eq!(count(&env, "SELECT COUNT(*) FROM life_moments WHERE space_id = ?").await, 1);
 
     let (s, v) = call(&env.app, "DELETE", "/api/spaces/spc_default/life/data", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     stub.release.notify_one();
-    let p = first.await.unwrap().expect("the run answers");
+    let p = within("the run to finish", first).await.unwrap().expect("the run answers");
     until_free(&env).await;
 
     {
