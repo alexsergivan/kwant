@@ -210,6 +210,7 @@ import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPu
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereText, waitsText, chatWaits, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
+import { loadOpenedAt, saveOpenedAt } from './openedAt';
 import { attentionStatus, busyStatus, cardLines, headStatusLine } from './statusLine';
 import { monitorRows, type MonitorRow } from './monitor';
 import { WorkingMonitor } from './components/WorkingMonitor';
@@ -925,8 +926,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return next.size === prev.size ? prev : next;
     });
   }, [awayList, awayDone]);
-  /** H5: when the person last opened each bot's chat (a finished item older than that is read). */
-  const [openedAt, setOpenedAt] = useState<Record<string, number>>({});
+  /** H5: when the person last opened each bot's chat (a finished item older than that is read). Kept in this browser
+   * per space, so a reload doesn't bring back Done items already opened (the component remounts for every space). */
+  const [openedAt, setOpenedAt] = useState<Record<string, number>>(() => loadOpenedAt(space.id));
+  useEffect(() => saveOpenedAt(space.id, openedAt), [space.id, openedAt]);
   // H4 (#499): each bot's status from the server; null on an older server (today's lines stay).
   const [h4Status, setH4Status] = useState<Record<string, H4Status> | null>(null);
   // H3: messages the server held instead of starting a turn (a stuck bot, or one waiting on you).
