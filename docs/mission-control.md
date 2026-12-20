@@ -1374,7 +1374,11 @@ trigger on start), so the Life branch is gone; even before that it can't open, b
 never writes a `life_about:` permit. About facts then stay in the ledger as ordinary person-accepted
 space facts (that build can't forget them and doesn't refuse promote, expire or resolve on them).
 `life_about` and `life_spaces.wrote_location` stay and are ignored; going forward again re-applies
-the Life bodies and forget works on the rows left.
+the Life bodies and forget works on the rows left. **That build shows those facts to every bot,
+outsider turns included** (a guest, a Telegram customer, a Santa maker): in the team-knowledge block
+and through `fact_search` and `fact_get`, since it has neither the outsider flag nor the About check
+in `bot_may_see`. So before rolling back a release that holds real About data, the person forgets
+About you first (Forget my Life data, or each key), which purges those facts while G1b still runs.
 
 **Known limits.** Taint is per turn and coarse: a tool call that was asked about and then denied still
 taints, and a bot can save text it read in an earlier turn from a clean one, or re-add a removed
