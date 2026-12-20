@@ -914,9 +914,15 @@ async fn a_send_back_after_the_results_keeps_one_clipped_line_and_the_card_shows
     assert!(!lines.iter().any(|l| l.contains("the rest is fine")), "never the whole reply: {lines:?}");
 
     // The send-back reopens the hand-off and its re-run emits its own updates, which carry the
-    // stored verdict too: the review's own one is the one emitted while it was still completed
-    let seen: Vec<Value> = updates.lock().unwrap().iter().filter(|u| u["status"] == json!("completed")).cloned().collect();
-    assert_eq!(seen.len(), 1, "one delegation_updated carries the verdict: {seen:?}");
+    // stored verdict too, and the re-run can finish ("completed" again, with a new result card)
+    // before this check. The review's own update is the one about the card that was reviewed.
+    let all: Vec<Value> = updates.lock().unwrap().clone();
+    let seen: Vec<Value> = all.iter().filter(|u| u["status"] == json!("completed") && u["result_message_id"] == json!(result_card)).cloned().collect();
+    assert_eq!(seen.len(), 1, "one delegation_updated carries the verdict: {all:?}");
+    // The re-run's updates still name the old card, so its new result card shows no verdict
+    for u in all.iter().filter(|u| u["result_message_id"] != json!(result_card)) {
+        assert_eq!(u["review_message_id"], json!(result_card), "the verdict stays about the card that was sent back: {u:?}");
+    }
     assert_eq!(seen[0]["review_verdict"], json!("sent_back"));
     assert_eq!(seen[0]["review_note"], json!("It lists no GPU memory."));
     assert_eq!(seen[0]["review_message_id"], json!(result_card), "about the result card that was sent back");
