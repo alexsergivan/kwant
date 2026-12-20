@@ -89,6 +89,7 @@ pub mod life_runner;
 pub mod life_switch;
 pub mod life_reads;
 pub mod life_sources;
+pub mod life_people;
 pub mod life_today;
 pub mod memory_tidy;
 pub mod channel_reads;
