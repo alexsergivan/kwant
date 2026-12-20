@@ -14,7 +14,8 @@ export interface WorkButtonProps {
   buttonRef?: React.Ref<HTMLButtonElement>;
 }
 
-/** The phone header's 44 x 44 Work button (lucide route). */
+/** The phone header's Work button (lucide route): 44 px tall, at least 44 wide, and a visible "Work" caption under the
+ *  icon like its neighbours Edit and Browser (work-tab-labels N2). */
 export const WorkButton: React.FC<WorkButtonProps> = ({ open, onClick, buttonRef }) => (
   <button
     ref={buttonRef}
@@ -25,9 +26,12 @@ export const WorkButton: React.FC<WorkButtonProps> = ({ open, onClick, buttonRef
     aria-expanded={open}
     title="Work: what the bot is doing and what comes next"
     data-work-button=""
-    className="kw-head-btn w-11 h-11 shrink-0 inline-flex items-center justify-center rounded-lg text-ink2 hover:text-ink hover:bg-ink/[0.06] transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+    className="kw-head-btn h-11 min-w-11 shrink-0 flex items-center justify-center gap-1.5 max-sm:flex-col max-sm:gap-0.5 px-2.5 max-sm:px-1 rounded-lg text-meta font-medium text-zinc-200 bg-ink/[0.04] hover:bg-ink/[0.09] hover:text-zinc-50 border border-hairline-strong transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
   >
-    <Route size={20} aria-hidden="true" />
+    <Route size={12} className="text-zinc-400" aria-hidden="true" />
+    <span className="max-sm:leading-3" data-head-caption="">
+      Work
+    </span>
   </button>
 );
 

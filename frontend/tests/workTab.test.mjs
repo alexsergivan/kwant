@@ -248,7 +248,12 @@ test('phone sheet: a dialog with a 44 px close, Esc closes and focus returns to 
   assert.equal(sheet.getAttribute('aria-modal'), 'true');
   const close = host.querySelector('[data-work-sheet-close]');
   assert.match(close.className, /w-11 h-11/);
-  assert.match(host.querySelector('[data-work-button]').className, /w-11 h-11/);
+  // work-tab-labels N2: 44 px tall, at least 44 wide, and a visible "Work" caption like Edit and Browser beside it.
+  const workBtn = host.querySelector('[data-work-button]');
+  assert.match(workBtn.className, /\bh-11 min-w-11\b/);
+  assert.equal(workBtn.textContent, 'Work', 'the label shows, not only the icon');
+  assert.equal(workBtn.getAttribute('aria-label'), 'Work', 'the accessible name is the visible word');
+  assert.ok(workBtn.querySelector('[data-head-caption]'), 'the caption uses the header captions hook');
   assert.equal(document.activeElement, close);
   key(close, 'Escape');
   m.flushSync(() => root.render(ui()));

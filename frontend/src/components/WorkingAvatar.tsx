@@ -79,7 +79,10 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
   const hasList = steps.length > 0 || !!footer;
   const cell = phone ? 2 : 3;
   const glyph = line.command && steps.some(isOpenStep);
-  const stepsName = `Steps, ${work}${retried ? `, ${retried} retried` : ''}`;
+  // work-tab-labels N1: this counts tool calls, not plan steps; the strip's "Step 4 of 7" above it counts the plan.
+  // Same word as the status bar's Tools section ("9 calls").
+  const calls = `${work} ${work === 1 ? 'call' : 'calls'}`;
+  const stepsName = `${calls}${retried ? `, ${retried} retried` : ''}`;
   // 16b: on a phone an audit shows its short line ("Double-checking “Weekly report”"); the region says the full one.
   // name-once: without the name (showName false) the short line is used on desktop too.
   const subject = `${name} is `;
@@ -171,7 +174,7 @@ export const WorkingAvatar: React.FC<WorkingAvatarProps> = ({ name, audit, live,
                 data-scene-steps=""
                 className={`${phone ? 'min-h-11' : 'min-h-7'} -mx-2 inline-flex items-center gap-2 rounded-md px-2 text-zinc-300 hover:bg-surface-overlay hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink`}
               >
-                <span>Steps {work}</span>
+                <span>{calls}</span>
                 {retried > 0 && (
                   <>
                     <Dot />
