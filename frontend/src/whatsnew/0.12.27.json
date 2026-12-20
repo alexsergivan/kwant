@@ -1,0 +1,27 @@
+{
+  "version": "0.12.27",
+  "date": "2026-12-20",
+  "highlights": [
+    {
+      "id": "work-tab",
+      "title": "See the bot's plan as it works",
+      "text": "The new Work tab shows what the bot has done, what it is doing now and what comes next. It works for Claude and Codex bots.",
+      "image": null,
+      "open": null
+    },
+    {
+      "id": "work-path",
+      "title": "Know which step the bot is on",
+      "text": "While a bot works through a plan, the strip above the box you type in shows its step and what comes next. See plan opens the whole list.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "Saying yes when a bot asks to let a held push through now lets it go, and a test that skips without a tool no longer blocks it.",
+    "While a bot works, its name shows once, in the reply header. The lines below it say what it is doing.",
+    "The watchdog no longer flags a lower-case path, URL or email in a placeholder as a secret leaving.",
+    "Search now finds a channel whose name starts with team- when no team owns it, just as the sidebar shows it.",
+    "The check before a push now also notices words like pushed, releasing, merged or tagged, and asks first."
+  ]
+}

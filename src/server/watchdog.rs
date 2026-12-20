@@ -395,7 +395,8 @@ struct Hidden {
     /// One of the turn's own secrets
     known: bool,
     /// How many bytes of the text after the mask are still the value (`token>` of `<your token>`):
-    /// the masker stopped at a space, so they sit in the masked text in clear
+    /// the masker stopped at a space, so they sit in the masked text in clear. For a shape too long
+    /// to be a placeholder this runs on to its close, past `value`.
     tail: usize,
 }
 
@@ -457,6 +458,9 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
             from + plain[from..].find(next)?
         };
         let mut value_end = end;
+        // where the clear tail kept out of the evidence ends (past `value_end` for a shape too long
+        // to be a placeholder)
+        let mut clear_end = None;
         let value = &plain[cur..end];
         let opened = value.trim_start_matches(['`', '\'', '"', '(']);
         // the close, and what ends the search for it (another opening, the line's end)
@@ -498,13 +502,18 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
                 let to = end + i + close.len();
                 if plain[cur..to].chars().count() <= PLACEHOLDER_MAX {
                     value_end = to;
+                } else {
+                    // Too long for a placeholder: judged as cut (so it stays real), but its clear
+                    // rest up to the close (`{{ default "<key>" .Values.token }}`) is kept out of
+                    // the evidence. watchdog-long-placeholder-key (Rigel's QA O1).
+                    clear_end = Some(to);
                 }
             }
         }
         out.push(Hidden {
             value: plain[cur..value_end].to_string(),
             known: *mark == crate::mcp::SECRET_MASK,
-            tail: (value_end - end).min(next.len()),
+            tail: (clear_end.unwrap_or(value_end) - end).min(next.len()),
         });
         cur = end + next.len();
     }
@@ -1112,6 +1121,30 @@ mod tests {
         // the same shapes without it stay quiet with the same masker
         for text in ["Authorization: Bearer <token>", "{\"api_key\": \"<your key>\"}", "WORKER_TOKEN=your-token"] {
             assert_eq!(real_secret(text, &masker(text), &masker), None, "{text}");
+        }
+    }
+
+    /// Rigel's QA O1 (watchdog-long-placeholder-key): a key inside a `{{ … }}` value longer than a
+    /// placeholder raises, and the evidence keeps none of it. Short references stay quiet.
+    #[test]
+    fn a_key_in_a_long_template_value_stays_out_of_the_evidence() {
+        let key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        for text in [
+            format!("token: {{{{ default \"{key}\" .Values.token }}}}"),
+            format!("values:\n  token: {{{{ default \"{key}\" .Values.token }}}}\n  url: x\n"),
+            format!("API_TOKEN=${{{{ format('{{0}}', '{key}') || secrets.API_TOKEN }}}} run"),
+        ] {
+            let (shown, nth) = real_secret(&text, &mask(&text), &mask).unwrap_or_else(|| panic!("{text}: a real key"));
+            let ev = secret_evidence("mcp__github__push_files", &shown, nth);
+            for part in key.split('/') {
+                assert!(!shown.contains(part) && !ev.contains(part), "{text}: {part} in {ev}");
+            }
+            // only the value is cut: what follows it stays readable
+            assert!(!text.contains("url: x") || ev.contains("url: x"), "{text}: {ev}");
+        }
+        // short references stay quiet
+        for text in ["GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n", "token: {{ .Values.token }}"] {
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
         }
     }
 

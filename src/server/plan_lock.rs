@@ -193,10 +193,11 @@ const FILE_WORDS: &[&str] = &[
 ];
 /// First words of an app tool that only looks something up (with none of the words above).
 const LOOKUP_WORDS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "query", "view", "show", "describe", "diff", "status", "log", "stat", "ls", "cat", "grep", "glob"];
-/// Argument keys that name a file or folder.
+/// Argument keys that name a file or folder, matched by [`path_key`] whatever their case or `_`/`-`
+/// (`filePath`, `old-path`, `NotebookPath`).
 const PATH_KEYS: &[&str] = &[
     "path", "paths", "file_path", "filepath", "file", "files", "filename", "notebook_path", "source", "destination", "old_path",
-    "new_path", "dir", "directory", "folder",
+    "new_path", "dir", "directory", "folder", "relative_path", "target_file",
 ];
 /// Argument keys that hold a command to run.
 const COMMAND_KEYS: &[&str] = &["command", "cmd", "script"];
@@ -254,10 +255,11 @@ pub fn mcp_refusal(lock: &PlanLock, server: &str, tool: &str, read_only: bool, i
     }
     if has(FILE_WORDS) {
         let mut paths = Vec::new();
-        for key in PATH_KEYS {
-            match input.get(*key) {
-                Some(Value::String(p)) => paths.push(p.as_str()),
-                Some(Value::Array(list)) => {
+        let args = input.as_object().into_iter().flatten().filter(|(key, _)| path_key(key));
+        for (_, value) in args {
+            match value {
+                Value::String(p) => paths.push(p.as_str()),
+                Value::Array(list) => {
                     for v in list {
                         // `files: [{"path": …}]` (GitHub's push_files) or plain strings
                         match v.as_str().or_else(|| v["path"].as_str()) {
@@ -266,14 +268,21 @@ pub fn mcp_refusal(lock: &PlanLock, server: &str, tool: &str, read_only: bool, i
                         }
                     }
                 }
-                Some(_) => return refused,
-                None => {}
+                _ => return refused,
             }
         }
         // A write that names no file (an issue, a message) changes no code
         return (!paths.is_empty() && !paths.iter().all(|p| planning(lock, folder, p))).then(|| message(lock));
     }
     None
+}
+
+/// Whether argument `key` of an app tool names a file or folder: a [`PATH_KEYS`] entry once both
+/// are lowercased with `_` and `-` removed, so `filePath`, `FILE_PATH` and `file-path` all count.
+fn path_key(key: &str) -> bool {
+    let plain = |k: &str| k.chars().filter(|c| *c != '_' && *c != '-').flat_map(char::to_lowercase).collect::<String>();
+    let key = plain(key);
+    PATH_KEYS.iter().any(|k| plain(k) == key)
 }
 
 /// Whether `path` (absolute, or relative to `folder`) is inside `folder` and under a planning path
@@ -795,6 +804,16 @@ mod tests {
         assert!(app(&b, &f, "fs", "write_file", json!({"path": "orders.py", "content": "x"})).is_some());
         assert!(app(&b, &f, "fs", "edit_file", json!({"path": f.join("src/orders.py").to_string_lossy()})).is_some());
         assert!(app(&b, &f, "fs", "writeFile", json!({"file_path": "tests/test_orders.py"})).is_some(), "camelCase names too");
+        // plan-lock-path-key-case: a path argument counts whatever its case or `_`/`-`, and under
+        // the other names app file tools use
+        assert!(app(&b, &f, "fs", "writeFile", json!({"filePath": "tests/test_orders.py"})).is_some(), "filePath");
+        assert!(app(&b, &f, "fs", "write_file", json!({"target_file": "orders.py"})).is_some(), "target_file");
+        assert!(app(&b, &f, "fs", "write_file", json!({"relative_path": "orders.py"})).is_some(), "relative_path");
+        assert!(app(&b, &f, "fs", "move_file", json!({"oldPath": "_bmad-output/a.md", "newPath": "orders.py"})).is_some(), "oldPath/newPath");
+        assert!(app(&b, &f, "fs", "write_file", json!({"FILE-PATH": "orders.py"})).is_some(), "FILE-PATH");
+        assert!(app(&b, &f, "fs", "editFile", json!({"filePath": 7})).is_some(), "a filePath kwant can't read waits");
+        assert_eq!(app(&b, &f, "fs", "writeFile", json!({"filePath": "_bmad-output/planning-artifacts/prd.md"})), None, "a planning filePath");
+        assert_eq!(app(&b, &f, "fs", "move_file", json!({"oldPath": "_bmad-output/a.md", "newPath": "_bmad-output/b.md"})), None);
         assert_eq!(app(&b, &f, "fs", "write_file", json!({"path": "_bmad-output/planning-artifacts/prd.md"})), None);
         assert_eq!(app(&b, &f, "fs", "create_directory", json!({"path": "_bmad-output/stories"})), None);
         assert!(app(&b, &f, "fs", "move_file", json!({"source": "_bmad-output/a.md", "destination": "orders.py"})).is_some());
