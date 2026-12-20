@@ -290,13 +290,6 @@ async fn about_block_absent_on_guest_and_customer_turns() {
 
     for tag in ["g1b_out_guest", "g1b_out_santa", "g1b_out_cust"] {
         let p = prompt_with(&format!("REPLYTAG:{tag}"));
-        // `home` also fills the install's `location` (spec §2.2), which main's [Current date]
-        // block names on every turn, outsiders' included. Only those two lines may name it.
-        let p: String = p
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("The person is in ") && !l.trim_start().starts_with("Give measurements in "))
-            .collect::<Vec<_>>()
-            .join("\n");
         for s in secret {
             assert!(!p.contains(s), "{tag}'s prompt has {s:?}: {p}");
         }
@@ -567,12 +560,15 @@ async fn about_purge_never_touches_bot_or_team_facts() {
     let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fact_events").fetch_one(&db).await.unwrap();
 
     put_ok(&env, json!({"home": "Ljubljana"})).await;
+    assert!(!about_facts(&db).await.is_empty(), "the About fact exists");
     forget(&env, "home").await;
+    assert!(about_facts(&db).await.is_empty(), "the About fact is gone");
     assert_eq!(other_facts(&db).await, before);
     put_ok(&env, json!({"home": "Ljubljana"})).await;
+    assert!(!about_facts(&db).await.is_empty(), "the About fact exists");
     forget_all(&env).await;
+    assert!(about_facts(&db).await.is_empty(), "the About fact is gone");
     assert_eq!(other_facts(&db).await, before);
-    assert!(about_facts(&db).await.is_empty());
     let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fact_events").fetch_one(&db).await.unwrap();
     assert_eq!(after, events, "only the About facts' own events went");
 }
@@ -887,12 +883,17 @@ async fn about_match_is_glob_not_like() {
         .unwrap();
     }
     put_ok(&env, json!({"home": "Ljubljana"})).await;
+    assert!(!about_facts(&db).await.is_empty(), "the About fact exists");
     let p = turn(&env, &env.a, "g1b_glob").await;
     for (_, _, statement) in decoys {
         assert!(p.contains(&format!("] {statement}")), "the team block lists {statement}: {p}");
     }
     forget(&env, "home").await;
+    assert!(about_facts(&db).await.is_empty(), "the About fact is gone");
+    put_ok(&env, json!({"home": "Ljubljana"})).await;
+    assert!(!about_facts(&db).await.is_empty(), "the About fact exists");
     forget_all(&env).await;
+    assert!(about_facts(&db).await.is_empty(), "the About fact is gone");
     for (id, _, _) in decoys {
         assert_eq!(count(&db, "SELECT COUNT(*) FROM knowledge_facts WHERE id = ?", id).await, 1, "{id} survives");
     }

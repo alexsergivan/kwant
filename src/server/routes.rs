@@ -4043,7 +4043,15 @@ async fn run_kwant_turn_inner(
             mcp: mcp_ctx.clone(),
             continuity,
             skills,
-            person: super::bot_actions::person_place(&state.db).await,
+            // kwant Life G1b: a guest, a customer or a Santa maker gets the person's time zone for
+            // the date, never their city (`location`, which About you's `home` may fill)
+            person: {
+                let mut place = super::bot_actions::person_place(&state.db).await;
+                if super::outsider_turns::is_outsider(&opts) {
+                    place.location = None;
+                }
+                place
+            },
             store: Some(state.db.clone()),
             no_tools,
             read_only,
