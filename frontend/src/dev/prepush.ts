@@ -121,6 +121,11 @@ export interface PrepushCard {
   answers: PrepushAnswer[];
   no_change: boolean;
   diffstat: { files: number; add: number; del: number } | null;
+  /**
+   * prepush-card-says-how-compared: how kwant compared the push with its base (`merge_base`, `base_tip` or `all_files`)
+   * and the server's plain sentence when it couldn't use the merge base. Absent on an older server or a card without it.
+   */
+  compared_with?: { how?: string; note?: string };
   checks: PrepushCheck[];
   blockers: PrepushFinding[];
   override: { by: string | null; reason: string; at: number | null } | null;
@@ -238,6 +243,19 @@ function diffstat(v: unknown): PrepushCard['diffstat'] {
   return { files, add, del };
 }
 
+function comparedWith(v: unknown): PrepushCard['compared_with'] {
+  if (!isObj(v)) return undefined;
+  const how = str(v.how, 40) ?? undefined;
+  const note = str(v.note, 400) ?? undefined;
+  return how || note ? { ...(how ? { how } : {}), ...(note ? { note } : {}) } : undefined;
+}
+
+/** The server's note on how the push was compared, only when it wasn't against the merge base: the normal card says nothing. */
+export function comparedNote(c: PrepushCard): { how: string; note: string } | null {
+  const cw = c.compared_with;
+  return cw?.how && cw.how !== 'merge_base' && cw.note ? { how: cw.how, note: cw.note } : null;
+}
+
 function grant(v: unknown): PrepushGrant | null {
   if (!isObj(v)) return null;
   const kind = v.kind === 'retry' || v.kind === 'override' ? v.kind : null;
@@ -283,6 +301,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
   const pick = (k: string): unknown => (k in raw ? raw[k] : inner ? inner[k] : undefined);
   const fixing = typeof pick('fixing') === 'boolean' ? (pick('fixing') as boolean) : null;
   const held = status === 'blocked' || status === 'failed';
+  const compared = comparedWith(pick('compared_with'));
   return {
     id,
     space_id: str(raw.space_id, 120),
@@ -300,6 +319,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     answers: arr(pick('answers')).map(answer).filter((a): a is PrepushAnswer => !!a).slice(0, 20),
     no_change: raw.no_change === true,
     diffstat: diffstat(raw.diffstat),
+    ...(compared ? { compared_with: compared } : {}),
     checks,
     blockers: arr(raw.blockers).map(pfinding).filter((f): f is PrepushFinding => !!f),
     override: ov ? { by: str(ov.by, 80), reason: str(ov.reason, MAX_REASON) ?? '', at: num(ov.at) } : null,

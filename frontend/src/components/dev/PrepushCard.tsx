@@ -32,6 +32,7 @@ import {
   STATE_WORD,
   canOverride,
   clearedParts,
+  comparedNote,
   foldLine,
   foldable,
   footer,
@@ -604,6 +605,8 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
   // while kwant re-runs it (P7) the block is calm news, and only after the hand-off (P4) is it red.
   const couldnt = !form && showsCouldntRun(card);
   const moved = !form && phase === 'P1' ? elsewhereWhy(card) : null;
+  // prepush-card-says-how-compared: the server's one sentence when it couldn't compare against the merge base
+  const compared = comparedNote(card);
   const anyway = (cls: string) =>
     onOverride && (
       <button type="button" className={cls} disabled={busy !== null} ref={opener} onClick={openForm}>
@@ -652,6 +655,11 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
               </span>
             )}
           </p>
+          {compared && (
+            <p data-prepush-compared={compared.how} className="mt-1 text-meta text-zinc-400 [overflow-wrap:anywhere]">
+              {compared.note}
+            </p>
+          )}
         </div>
         {chip && (
           <span data-prepush-chip aria-live={couldnt || moved ? undefined : 'polite'} className={`${CHIP[chip.tone]} shrink-0 max-[420px]:order-last max-[420px]:ml-10`}>
