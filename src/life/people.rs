@@ -91,7 +91,7 @@ pub async fn sync_now(state: &AppState, space: &SpaceId) -> Result<(), DbError> 
     let source = ensure_source(state, space).await?;
     // Read again: the etag is the last sync's
     let row = state.db.life_source(space.as_str(), &source.id).await?.unwrap_or(source);
-    crate::life::sources::sync(state, &row).await;
+    crate::life::sources::sync(state, &row, &crate::life::sources::SyncCtx::background()).await;
     Ok(())
 }
 

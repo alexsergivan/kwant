@@ -17,8 +17,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Shared by every clone of the [`Database`], like `dev_mode::DevOn`.
 #[derive(Debug, Default)]
 pub struct LifeOn {
-    on: AtomicBool,
-    writes: tokio::sync::Mutex<()>,
+    pub(super) on: AtomicBool,
+    /// Held by every writer of the switch (and by onboarding's hello → on, `super::life_onboarding`).
+    pub(super) writes: tokio::sync::Mutex<()>,
+    /// The spaces whose first read is running (onboarding spec §6: one at a time per space).
+    first_reads: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+/// Holds a space's first read: the space is free again when the last clone is dropped (the
+/// route's own run and every sync it left running detached).
+#[derive(Debug)]
+pub struct FirstReadHeld {
+    life_on: std::sync::Arc<LifeOn>,
+    space: String,
+}
+
+impl Drop for FirstReadHeld {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.life_on.first_reads.lock() {
+            running.remove(&self.space);
+        }
+    }
 }
 
 /// One space's Life switch and settings, as `GET /api/spaces/:id/life` returns them.
@@ -147,6 +166,20 @@ impl Database {
 
     async fn write_life_settings(&self, space: &SpaceId, s: &LifeSettings, kinds: &[(MomentKind, bool)]) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        self.write_life_settings_in(&mut tx, space, s, kinds).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// [`Self::set_life_settings`]'s writes inside the caller's transaction (onboarding turns Life
+    /// on together with its own row). The caller holds `life_on.writes` and refreshes the flag.
+    pub(super) async fn write_life_settings_in(
+        &self,
+        tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+        space: &SpaceId,
+        s: &LifeSettings,
+        kinds: &[(MomentKind, bool)],
+    ) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO life_spaces (id, space_id, on_, quiet_max, quiet_from, quiet_to, geo_on, prep_bot, updated_at, my_birthday) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -164,7 +197,7 @@ impl Database {
         .bind(&s.prep_bot)
         .bind(Utc::now())
         .bind(&s.my_birthday)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         for (kind, on) in kinds {
             sqlx::query(
@@ -175,11 +208,20 @@ impl Database {
             .bind(space.as_str())
             .bind(kind.as_str())
             .bind(!on)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
-        tx.commit().await?;
         Ok(())
+    }
+
+    /// Starts `space`'s first read, or `None` while one is running there. Held until the returned
+    /// value is dropped; [`Database`] clones share it.
+    pub fn life_first_read_begin(&self, space: &SpaceId) -> Option<std::sync::Arc<FirstReadHeld>> {
+        let mut running = self.life_on.first_reads.lock().ok()?;
+        if !running.insert(space.as_str().to_string()) {
+            return None;
+        }
+        Some(std::sync::Arc::new(FirstReadHeld { life_on: self.life_on.clone(), space: space.as_str().to_string() }))
     }
 
     /// The ids of the space's Life sources: their secrets are in the vault under these names.
@@ -213,6 +255,9 @@ impl Database {
             ("life_people", Some(&mut forgot.people)),
             ("life_sources", Some(&mut forgot.sources)),
             ("life_kind_prefs", Some(&mut forgot.kind_prefs)),
+            // Onboarding G1a: "Get to know you" starts over at hello. Each later slice adds its own
+            // table here when it lands (onboarding spec §1.2)
+            ("life_onboarding", None),
             ("life_spaces", None),
         ] {
             let n = sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ?")).bind(space.as_str()).execute(&mut *tx).await?.rows_affected();

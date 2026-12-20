@@ -113,7 +113,8 @@ async fn sync_now(State(state): State<AppState>, RawQuery(raw): RawQuery, Path(i
         Ok(_) => return source_err(SourceError::NotFound),
         Err(e) => return source_err(e.into()),
     };
-    let s = sources::sync(&state, &row).await;
+    // The person's "Sync now" keeps background reads: person reads have no daily cap of their own
+    let s = sources::sync(&state, &row, &sources::SyncCtx::background()).await;
     Json(json!({"status": s.status, "signals": s.signals, "error": s.error})).into_response()
 }
 

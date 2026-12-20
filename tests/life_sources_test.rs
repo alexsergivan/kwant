@@ -456,7 +456,7 @@ async fn old_binary_ignores_new_kinds() {
     assert_eq!(kinds, vec!["ics", "people"], "only a kind kwant reads is ever due");
 
     for row in rows.iter().filter(|r| r.kind != "ics") {
-        let synced = sources::sync(&e.state, row).await;
+        let synced = sources::sync(&e.state, row, &sources::SyncCtx::background()).await;
         assert_eq!((synced.status, synced.signals, synced.error.clone()), ("ok", 0, None), "{}: a sync reads nothing", row.kind);
     }
     let p = raw_pool(&e.state.config.data_dir).await;
