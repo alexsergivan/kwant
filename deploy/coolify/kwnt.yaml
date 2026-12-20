@@ -7,7 +7,7 @@
 
 services:
   kwnt:
-    image: "ghcr.io/alexsergivan/kwnt:0.12.28"
+    image: "ghcr.io/alexsergivan/kwnt:0.12.29"
     init: true
     environment:
       - SERVICE_URL_KWNT_8799
