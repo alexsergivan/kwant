@@ -1073,3 +1073,47 @@ test('structure row: not run (no node, other languages) is dim and hidden on pho
   assert.ok(old, 'a card from before the structure check has no structure row and still parses');
   assert.equal(old.checks.some((k) => k.key === 'structure'), false);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// prepush-card-says-how-compared: the server's compared_with.note, drawn once when kwant couldn't use the merge base
+
+const ALL_FILES_NOTE = "main isn't in this folder, and the repo's origin couldn't be reached, so every file in the push was checked.";
+const TIP_NOTE = 'This push shares no history with main, so every file that differs from main was checked.';
+const withCompared = (raw, cw) => ({ ...raw, card: { ...raw.card, compared_with: cw } });
+const esc = (s) => s.replace(/'/g, '&#x27;');
+// Full cards (a clear card seen live, before it folds): the one-line cards have no header to put the note under.
+const FULL = [[fx.PP_BLOCKED, {}], [fx.PP_NEEDS_YOU, {}], [fx.PP_CLEAR, { live: true }], [fx.PP_OVERRIDDEN, {}], [fx.PP_FAILED, {}]];
+
+test('compared with: an all_files or base_tip card parses the note and draws it once under the branch line', () => {
+  const all = card(withCompared(fx.PP_BLOCKED, { how: 'all_files', note: ALL_FILES_NOTE }));
+  assert.equal(all.compared_with?.how, 'all_files');
+  assert.equal(all.compared_with?.note, ALL_FILES_NOTE);
+  const out = html(m.PrepushCard, { card: all, bot: 'Pixel' });
+  assert.equal(out.split(esc(ALL_FILES_NOTE)).length - 1, 1, 'the note is said once');
+  assert.match(out, /<p data-prepush-compared="all_files" class="[^"]*text-meta text-zinc-400[^"]*">/);
+  const header = out.slice(out.indexOf('<header'), out.indexOf('</header>'));
+  assert.ok(header.indexOf('dv-branch') > 0 && header.indexOf('dv-branch') < header.indexOf('data-prepush-compared'), 'under the branch and diffstat line, inside the header');
+  for (const [raw, props] of FULL) {
+    const tip = html(m.PrepushCard, { card: card(withCompared(raw, { how: 'base_tip', note: TIP_NOTE })), bot: 'Pixel', ...props });
+    assert.equal(tip.split(TIP_NOTE).length - 1, 1, raw.id);
+    assert.match(tip, /data-prepush-compared="base_tip"/, raw.id);
+  }
+});
+
+test('compared with: a merge_base card, or one with no compared_with, renders exactly as before', () => {
+  for (const [raw, props] of [...FULL, [fx.PP_CLEAR, {}], [fx.PP_CHECKING, {}]]) {
+    const before = html(m.PrepushCard, { card: card(raw), bot: 'Pixel', ...props });
+    assert.doesNotMatch(before, /data-prepush-compared/);
+    for (const cw of [{ how: 'merge_base', note: null }, { how: 'merge_base', note: "Compared with main as the repo's origin has it." }]) {
+      assert.equal(html(m.PrepushCard, { card: card(withCompared(raw, cw)), bot: 'Pixel', ...props }), before, `${raw.id} ${cw.note ? 'merge_base + note' : 'merge_base'}`);
+    }
+  }
+});
+
+test('compared with: no how, a non-string note or junk draws nothing and never throws', () => {
+  const before = html(m.PrepushCard, { card: card(fx.PP_BLOCKED), bot: 'Pixel' });
+  for (const cw of [{ note: ALL_FILES_NOTE }, { how: 'all_files', note: 42 }, { how: 'all_files' }, { how: 7, note: ALL_FILES_NOTE }, { how: 'all_files', note: '   ' }, 'all_files', null, []]) {
+    const c = card(withCompared(fx.PP_BLOCKED, cw));
+    assert.equal(html(m.PrepushCard, { card: c, bot: 'Pixel' }), before, JSON.stringify(cw));
+  }
+});
