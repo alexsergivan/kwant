@@ -1573,8 +1573,11 @@ async fn continue_lead(
     // The cards of the batch are reviewed in a turn of their own that sees only each brief and
     // result (fresh eyes). A card still waiting after it gets its one reminder from the sweep, after
     // [`REVIEW_GRACE`](super::missions::listener::REVIEW_GRACE), never in the same second (0.9.59:
-    // the reminder ran straight after and the lead posted the same reply twice or three times)
-    review_turn_as(state, batch, ReviewKind::AfterResults).await;
+    // the reminder ran straight after and the lead posted the same reply twice or three times).
+    // A results turn that failed left no summary in the chat, so its review line is the only word
+    // there and is kept whole, as for a missed card (#2440 QA F2)
+    let kind = if outcome.is_ok() { ReviewKind::AfterResults } else { ReviewKind::Missed };
+    review_turn_as(state, batch, kind).await;
     if let Ok(reply) = outcome {
         let mut spoken = vec![lead.id.clone()];
         spoken.extend(batch.iter().map(|b| b.specialist_kwant_id.clone()));
@@ -1730,21 +1733,62 @@ pub const REVIEW_LINE_CHARS: usize = 240;
 
 impl AfterResults {
     /// What of the turn's `reply` is saved to the chat: nothing when every card it was asked about
-    /// passed in this turn, else the reply's first sentence.
+    /// passed in this turn, else [`review_line`].
     pub(super) async fn chat_line(&self, state: &AppState, reply: &str) -> Option<String> {
         let mut all_passed = !self.delegation_ids.is_empty();
+        let mut sent_back = Vec::new();
         for id in &self.delegation_ids {
             let d = state.db.get_delegation(id).await.ok().flatten();
-            let passed = d.is_some_and(|d| d.review_verdict.as_deref() == Some("passed") && d.reviewed_at.is_some_and(|at| at >= self.since));
-            all_passed &= passed;
+            let Some(d) = d.filter(|d| d.reviewed_at.is_some_and(|at| at >= self.since)) else {
+                all_passed = false;
+                continue;
+            };
+            match d.review_verdict.as_deref() {
+                Some("passed") => {}
+                Some("sent_back") => {
+                    all_passed = false;
+                    let who = name_of(state, &d.specialist_kwant_id).await;
+                    sent_back.push(SentBack { who, title: d.title.clone(), note: d.review_note.clone().unwrap_or_default() });
+                }
+                _ => all_passed = false,
+            }
         }
         if all_passed {
             return None;
         }
-        let line = first_sentence(reply, REVIEW_LINE_CHARS);
-        // An empty reply is the turn's own failure, said where it is checked
-        Some(if line.is_empty() { reply.to_string() } else { line })
+        Some(review_line(reply, self.delegation_ids.len(), &sent_back))
     }
+}
+
+/// A card a review turn sent back, as stored on its hand-off.
+pub struct SentBack {
+    /// The teammate the work goes back to.
+    pub who: String,
+    /// The hand-off's title.
+    pub title: String,
+    /// The lead's note (already its first sentence, see [`note_review`]).
+    pub note: String,
+}
+
+/// The chat line of a review after the results turn that didn't pass every card it was asked
+/// about. For one card it is the reply's first sentence. For a batch with a send-back it is built
+/// from the stored verdicts, one sentence pair per card sent back: the lead writes a sentence per
+/// card there, and the first is often a pass ("I passed X's lookup. I sent Y's draft back: …" was
+/// kept as "I passed X's lookup.", #2440 QA F1). Otherwise (cards not reviewed) the reply's first
+/// sentence. An empty reply is the turn's own failure, said where it is checked.
+pub fn review_line(reply: &str, asked: usize, sent_back: &[SentBack]) -> String {
+    if asked > 1 && !sent_back.is_empty() {
+        return sent_back
+            .iter()
+            .map(|s| {
+                let head = format!("Sent “{}” back to {}.", clip(&s.title, 80), s.who);
+                if s.note.trim().is_empty() { head } else { format!("{head} {}", s.note.trim()) }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    let line = first_sentence(reply, REVIEW_LINE_CHARS);
+    if line.is_empty() { reply.to_string() } else { line }
 }
 
 /// The first sentence of `text` (its first non-empty line, up to the first `.`, `!` or `?` that a
@@ -2862,7 +2906,7 @@ mod clip_noted_tests {
 
 #[cfg(test)]
 mod review_line_tests {
-    use super::first_sentence;
+    use super::{first_sentence, review_line, SentBack};
 
     /// review-verdict-on-card: a send-back's chat line and a card's note are their first sentence.
     #[test]
@@ -2880,5 +2924,34 @@ mod review_line_tests {
         assert_eq!(clipped.chars().count(), 160);
         assert!(clipped.ends_with('…'));
         assert_eq!(first_sentence("", 160), "");
+    }
+
+    /// #2440 QA F1: in a batch the lead writes one sentence per card, so a pass first would hide
+    /// the send-back; the line is built from the stored verdict instead. One card keeps the reply's
+    /// first sentence, and so does a batch where nothing was sent back (a card not reviewed).
+    #[test]
+    fn a_mixed_batch_line_names_the_card_sent_back() {
+        let reply = "I passed YuEResearcher's hardware lookup. I sent LyricWriter's draft back: it has no chorus.";
+        let draft = SentBack { who: "LyricWriter".into(), title: "Song draft".into(), note: "It has no chorus.".into() };
+        assert_eq!(review_line(reply, 2, std::slice::from_ref(&draft)), "Sent “Song draft” back to LyricWriter. It has no chorus.");
+        // Numbered or bulleted replies, whose first "sentence" is "1." or the first bullet
+        assert_eq!(review_line("1. Passed the lookup. 2. Sent the draft back.", 2, std::slice::from_ref(&draft)), "Sent “Song draft” back to LyricWriter. It has no chorus.");
+        assert_eq!(review_line("- Lookup: pass\n- Draft: back, no chorus", 2, std::slice::from_ref(&draft)), "Sent “Song draft” back to LyricWriter. It has no chorus.");
+        // Two sent back: both named; an empty note leaves the first sentence alone
+        let art = SentBack { who: "Painter".into(), title: "Cover".into(), note: " ".into() };
+        assert_eq!(
+            review_line(reply, 3, &[draft, art]),
+            "Sent “Song draft” back to LyricWriter. It has no chorus. Sent “Cover” back to Painter."
+        );
+        // A long title is clipped
+        let long = SentBack { who: "W".into(), title: "t".repeat(200), note: String::new() };
+        assert_eq!(review_line(reply, 2, &[long]).chars().count(), "Sent “” back to W.".chars().count() + 80);
+        // One card: the reply's first sentence, as before
+        let one = SentBack { who: "W".into(), title: "Lookup".into(), note: "No GPU memory.".into() };
+        assert_eq!(review_line("I sent the lookup back: no GPU memory. The rest is fine.", 1, &[one]), "I sent the lookup back: no GPU memory.");
+        // Nothing sent back (a card not reviewed): the reply's first sentence
+        assert_eq!(review_line("I passed the lookup. The draft can wait.", 2, &[]), "I passed the lookup.");
+        // An empty reply stays empty
+        assert_eq!(review_line("", 1, &[]), "");
     }
 }

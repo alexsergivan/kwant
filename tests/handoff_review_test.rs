@@ -43,6 +43,8 @@ case "$last" in
   *"finished the task you delegated"*ONEREPLYMARK*) out='ONERESULTS: the invoices are sorted, next I file them.' ;;
   *VERDICTPASS*"Review each one now"*) out='I passed the hardware lookup VERDICTPASS. PR #36 is merged on main, and the docs list GPU memory. I still need to know which GPU you have.' ;;
   *VERDICTFAIL*"Review each one now"*) out='I sent the hardware lookup back VERDICTFAIL: it lists no GPU memory. PR #36 is merged, and the rest is fine.' ;;
+  *RESULTSFAIL*"Review each one now"*) out='I passed the hardware lookup RESULTSFAIL. PR #36 is merged, and the docs list GPU memory.' ;;
+  *"finished the task you delegated"*RESULTSFAIL*) out='' ;;
   *MISSEDPASS*"Review each one now"*) out='I passed the key rotation MISSEDPASS. Both keys are new, and the old ones are revoked.' ;;
   *"finished the task you delegated"*VERDICT*) out='VERDICTSUMMARY: the lookup is in. Which GPU do you have?' ;;
 esac
@@ -965,5 +967,25 @@ async fn a_review_turn_for_a_missed_card_keeps_its_whole_line() {
     let lines = lead_lines(&env).await;
     assert_eq!(lines, vec!["I passed the key rotation MISSEDPASS. Both keys are new, and the old ones are revoked.".to_string()]);
     let d = env.state.db.get_delegation(&d.id).await.unwrap().unwrap();
+    assert_eq!(d.review_verdict.as_deref(), Some("passed"));
+}
+
+/// #2440 QA F2: when the lead's results turn failed (here an empty reply, #1807), the chat has no
+/// summary, so the review turn after it is saved whole like a missed card's, even for a pass.
+#[tokio::test]
+async fn a_review_after_a_failed_results_turn_keeps_its_whole_line() {
+    let env = setup().await;
+    let ends = lead_turn_ends(&env);
+    let (did, task, hold) = finished_with_held_review(&env, "RESULTSFAIL", "Hardware lookup").await;
+    let ev = result_evidence(&env, &task.id).await;
+    let (out, err) = review(&env, &env.lead, &task.id, "pass", &ev, "PR #36 is merged.").await;
+    assert!(!err, "{out}");
+    std::fs::write(&hold, "go").unwrap();
+    wait_for("the review turn's end", || async { ends.lock().unwrap().iter().any(|(_, r, _)| r.contains("RESULTSFAIL")) }).await;
+    settle().await;
+    let lines = lead_lines(&env).await;
+    let whole = "I passed the hardware lookup RESULTSFAIL. PR #36 is merged, and the docs list GPU memory.";
+    assert!(lines.iter().any(|l| l == whole), "the review line is saved whole: {lines:?}");
+    let d = env.state.db.get_delegation(&did).await.unwrap().unwrap();
     assert_eq!(d.review_verdict.as_deref(), Some("passed"));
 }
