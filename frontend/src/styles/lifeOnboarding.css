@@ -93,18 +93,47 @@
 @keyframes kw-m-bub { from { opacity: 0; transform: scale(0.6); } to { opacity: 1; transform: none; } }
 @keyframes kw-m-fade { from { opacity: 0; } to { opacity: 1; } }
 
+/* m-found (G1k): step 6, "Here's what I found", at least one real thing. Mood "finished": the shipped sparkle frames
+   at 0 / 60 / 120 ms, one hop on frame 2. The done ring (.ring-done, the only foil in onboarding) lands with frame 3. */
+.kw-ob-buddy.m-found .kw-avatar-body { animation: kw-m-found-hop 180ms step-end both; }
+.kw-ob-buddy.m-found .kw-mood-f2 { animation: kw-m-after 60ms step-end both; }
+.kw-ob-buddy.m-found .kw-mood-f3 { animation: kw-m-after 120ms step-end both; }
+.kw-ob-buddy.m-found.ring-done::after { animation: kw-m-after 120ms step-end both; }
+@keyframes kw-m-found-hop { 0% { transform: none; } 33.333% { transform: translateY(-1px); } 100% { transform: none; } }
+.kw-ob-buddy.m-found ~ .kw-ob-say { --kw-say-delay: 180ms; }
+
+/* m-calm (G1k): step 6 found nothing yet, or one source didn't answer. One look around, then the rest face. */
+.kw-ob-buddy.m-calm .kw-life-glanceL { animation: kw-m-calm-l 1200ms step-end both; }
+.kw-ob-buddy.m-calm .kw-life-glanceR { animation: kw-m-calm-r 1200ms step-end both; }
+.kw-ob-buddy.m-calm .kw-face-eyes { animation: kw-m-after 1200ms step-end both; }
+@keyframes kw-m-calm-l { 0% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes kw-m-calm-r { 0% { opacity: 0; } 50% { opacity: 1; } 100% { opacity: 0; } }
+
+/* The done ring: a foil hairline around the host (Mira's onboard.css .buddy.ring-done). Still under reduced motion. */
+.kw-ob-buddy.ring-done::after { content: ''; position: absolute; inset: -4.5px; border-radius: calc(var(--kw-r-md) + 4px);
+  padding: 2.5px; background: var(--kw-holo-foil); pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.kw-ob-buddy.ring-done .kw-mood { top: -9px; right: -9px; }
+
+/* Step 6 reading rows (.scan): the row's lettermark lifts 2 px while its spinner turns; still under reduced motion. */
+.kw-ob-scan .kw-ob-lm { transition: transform 160ms var(--kw-ease-out); }
+.kw-ob-scan .kw-ob-rd:has(.kw-ob-spin) .kw-ob-lm { transform: translateY(-2px); }
+@media (prefers-reduced-motion: reduce) { .kw-ob-scan .kw-ob-lm { transition: none; transform: none !important; } }
+:root[data-motion='reduce'] .kw-ob-scan .kw-ob-lm { transition: none; transform: none !important; }
+
 /* ---------- reduced motion ----------
    Lumi's still frames are "happy face, still" for m-wave/m-happy. In the app the life frames are display:none under
    reduce (modern.css, both the OS setting and data-motion), so here the host keeps the rest face for every moment:
    nothing moves, and the face is never blank. The bubble shows at once; a tile swaps in with an 80 ms fade. */
 @media (prefers-reduced-motion: reduce) {
-  .kw-ob-buddy[class*="m-"] *, .kw-ob-say, .kw-ob-app.flip-out, .kw-ob-app.flip *, .kw-ob-bub.pop *, .kw-ob-bub.pop-out { animation: none !important; transition: none !important; }
+  .kw-ob-buddy[class*="m-"] *, .kw-ob-buddy.ring-done::after, .kw-ob-say, .kw-ob-app.flip-out, .kw-ob-app.flip *, .kw-ob-bub.pop *, .kw-ob-bub.pop-out { animation: none !important; transition: none !important; }
   .kw-ob-buddy[class*="m-"] .kw-life { opacity: 0; }
   .kw-ob-buddy[class*="m-"] :is(.kw-face-eyes, .kw-face-mouth, .kw-tw-hide) { opacity: 1; }
   .kw-ob-buddy.m-think .kw-mood-dot { opacity: 0.8; }
   .kw-ob-app.flip { animation: kw-m-fade 80ms linear both !important; }
 }
-:root[data-motion='reduce'] :is(.kw-ob-buddy[class*="m-"] *, .kw-ob-say, .kw-ob-app.flip-out, .kw-ob-app.flip *, .kw-ob-bub.pop *, .kw-ob-bub.pop-out) { animation: none !important; transition: none !important; }
+:root[data-motion='reduce'] :is(.kw-ob-buddy[class*="m-"] *, .kw-ob-buddy.ring-done::after, .kw-ob-say, .kw-ob-app.flip-out, .kw-ob-app.flip *, .kw-ob-bub.pop *, .kw-ob-bub.pop-out) { animation: none !important; transition: none !important; }
 :root[data-motion='reduce'] .kw-ob-buddy[class*="m-"] .kw-life { opacity: 0; }
 :root[data-motion='reduce'] .kw-ob-buddy[class*="m-"] :is(.kw-face-eyes, .kw-face-mouth, .kw-tw-hide) { opacity: 1; }
 :root[data-motion='reduce'] .kw-ob-buddy.m-think .kw-mood-dot { opacity: 0.8; }

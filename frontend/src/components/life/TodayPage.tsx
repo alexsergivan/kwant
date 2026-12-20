@@ -33,6 +33,8 @@ import {
 } from '../../life/today';
 import { onboardingSource, showResume, showStart, type Onboarding } from '../../life/onboarding';
 import { GetToKnowYou } from './onboarding/GetToKnowYou';
+import { FoundStep } from './onboarding/FoundStep';
+import { openAboutYouNext } from '../../life/aboutYou';
 import { ResumeChip, StartCard, hideResume, resumeHidden } from './onboarding/Entry';
 
 export interface TodayPageProps {
@@ -64,6 +66,8 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
   // Get to know you (G1j): the start card on an empty Today, the resume chip after Later, or the flow itself.
   const [ob, setOb] = useState<Onboarding | null>(null);
   const [flow, setFlow] = useState(false);
+  // What step 6 asked for on its way out (a try chip into the box, or Settings › Life › About you).
+  const afterFlow = useRef<(() => void) | null>(null);
   const [chipHidden, setChipHidden] = useState(() => resumeHidden(spaceId));
   useEffect(() => {
     let live = true;
@@ -154,7 +158,34 @@ export function TodayPage({ spaceId, phone, onOpenMenu, onOpenSettings, onTell, 
           setOb(o);
           setFlow(false);
           fetchToday(true);
+          if (afterFlow.current) {
+            const then = afterFlow.current;
+            afterFlow.current = null;
+            window.setTimeout(then, 0);
+          }
         }}
+        renderFound={({ onDone, headingRef, ob: shown, setPrimaryLabel }) => (
+          <FoundStep
+            spaceId={spaceId}
+            phone={phone}
+            headingRef={headingRef}
+            tiles={shown.tiles}
+            setPrimaryLabel={setPrimaryLabel}
+            onSeeAll={
+              onOpenSettings
+                ? () => {
+                    openAboutYouNext();
+                    afterFlow.current = onOpenSettings;
+                    onDone();
+                  }
+                : undefined
+            }
+            onTry={(text) => {
+              afterFlow.current = () => fill(text);
+              onDone();
+            }}
+          />
+        )}
       />
     );
   }

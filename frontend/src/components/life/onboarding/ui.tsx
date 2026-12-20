@@ -6,20 +6,22 @@ import { ModernAvatar } from '../../ModernAvatar';
 import { AvatarMood } from '../../AvatarMood';
 import { CircleAlert } from 'lucide-react';
 
-export type Moment = 'rest' | 'wave' | 'listen' | 'think' | 'happy';
+export type Moment = 'rest' | 'wave' | 'listen' | 'think' | 'happy' | 'found' | 'calm';
 
-/** kwant, hosting. 64 px beside the bubble, 112 px centred on Hello (phone; 96 desktop). */
-export function Host({ moment, size }: { moment: Moment; size: number }) {
+/** kwant, hosting. 64 px beside the bubble, 112 px centred on Hello (phone; 96 desktop). `ring` is the done ring on
+ *  "Here's what I found" (G1k, Lumi's call 5): the only foil in onboarding, and only when a real thing came in. */
+export function Host({ moment, size, ring }: { moment: Moment; size: number; ring?: boolean }) {
   const art = Math.round(size * 0.78);
+  const mood = moment === 'think' ? 'thinking' : moment === 'found' ? 'finished' : null;
   return (
     <span
       aria-hidden="true"
       data-moment={moment}
-      className={`kw-ob-buddy ${moment === 'rest' ? '' : `m-${moment}`} relative inline-grid shrink-0 place-items-center bg-raised ring-1 ring-hairline-strong ${size >= 96 ? 'rounded-[34px]' : 'rounded-[var(--kw-r-md)]'}`}
+      className={`kw-ob-buddy ${moment === 'rest' ? '' : `m-${moment}`} ${ring ? 'ring-done' : ''} relative inline-grid shrink-0 place-items-center bg-raised ring-1 ring-hairline-strong ${size >= 96 ? 'rounded-[34px]' : 'rounded-[var(--kw-r-md)]'}`}
       style={{ width: size, height: size }}
     >
-      <ModernAvatar role="brand" name="kwant" size={art} mood={moment === 'think' ? 'thinking' : 'idle'} face="mood" lineKind="none" frames modelBadge={false} />
-      {moment === 'think' ? <AvatarMood mood="thinking" size={art} /> : null}
+      <ModernAvatar role="brand" name="kwant" size={art} mood={mood ?? 'idle'} face="mood" lineKind="none" frames modelBadge={false} />
+      {mood ? <AvatarMood mood={mood} size={art} /> : null}
     </span>
   );
 }
@@ -39,14 +41,14 @@ export function useMoment(base: Moment): [Moment, (m: Moment, ms?: number) => vo
 }
 
 /** The host beside a speech bubble that carries the step's question (h1, focused when the step opens). */
-export const Talk = forwardRef<HTMLHeadingElement, { moment: Moment; title: string; sub?: string; center?: boolean; phone: boolean }>(function Talk(
-  { moment, title, sub, center, phone },
+export const Talk = forwardRef<HTMLHeadingElement, { moment: Moment; title: string; sub?: string; center?: boolean; phone: boolean; ring?: boolean }>(function Talk(
+  { moment, title, sub, center, phone, ring },
   ref,
 ) {
   const size = center ? (phone ? 112 : 96) : phone ? 56 : 64;
   return (
     <div className={`kw-ob-talk flex ${center ? 'center flex-col items-center gap-4 pt-4 text-center' : 'items-end gap-3.5'}`}>
-      <Host moment={moment} size={size} />
+      <Host moment={moment} size={size} ring={ring} />
       <div role="group" aria-label="kwant says" className={`kw-ob-say kw-ob-bubble min-w-0 flex-1 bg-raised px-3.5 py-3 ring-1 ring-inset ring-hairline-strong ${center ? 'self-stretch' : ''}`}>
         <h1 ref={ref} tabIndex={-1} className={`font-semibold text-ink outline-none [text-wrap:balance] ${phone ? 'text-title' : 'text-display'}`}>
           {title}

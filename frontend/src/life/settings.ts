@@ -132,9 +132,12 @@ export const lifeSettingsSource = {
     await call<unknown>(`/api/life/tell?space=${enc(space)}`, 'POST', { text });
   },
   /** S2: `{forgot: {…counts}, on: false}`. Afterwards Life is off with default settings; 423 `vault_locked` deletes nothing. */
-  async forget(space: string): Promise<{ on: boolean }> {
-    const r = await call<{ on?: unknown } | undefined>(`/api/spaces/${enc(space)}/life/data`, 'DELETE');
-    return { on: r?.on === true };
+  async forget(space: string): Promise<{ on: boolean; composio_left?: string[] }> {
+    const r = await call<{ on?: unknown; composio_left?: unknown; forgot?: { composio_left?: unknown } } | undefined>(`/api/spaces/${enc(space)}/life/data`, 'DELETE');
+    // Spec §8.3: `Forgot.composio_left`, the apps whose sign-in Composio still keeps.
+    const left = r?.forgot?.composio_left ?? r?.composio_left;
+    const kept = Array.isArray(left) ? left.filter((x): x is string => typeof x === 'string' && /^[a-z0-9_]{1,40}$/.test(x)) : [];
+    return kept.length ? { on: r?.on === true, composio_left: kept } : { on: r?.on === true };
   },
 };
 

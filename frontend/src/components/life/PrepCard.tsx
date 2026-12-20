@@ -84,7 +84,7 @@ export const LINE_ICONS: Record<string, Icon> = {
 /** F5: the three L1b kinds (spec §13.3) share the person's own Done and the Not sure rules below. */
 const L1B = new Set<Card['kind']>(['renewal', 'return_by', 'parked']);
 
-const KIND_ICON: Record<Card['kind'], Icon> = {
+export const KIND_ICON: Record<Card['kind'], Icon> = {
   trip: Plane,
   birthday_mine: Cake,
   birthday_theirs: Gift,
