@@ -5302,7 +5302,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // new-look-monitor B2a: the header's "N working · View" pill. Same busy lines and the same needs-you set as the
   // sidebar rows and the phone Chats "Working" section, so they agree; a bot waiting on the person is not listed.
   // A bot fixing its own held push (Dev mode) is working, so it counts here and is not hidden as waiting on you.
-  const monitorNeeds = new Set([...needsYouListed, ...needsYouNow]);
+  const monitorNeeds = new Set([
+    ...needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant).map((r) => r.kwant_id),
+    ...needsYouNow,
+  ]);
   const runningRows = monitorRows(kwants, busyKwants, busyTitles, monitorNeeds, Object.values(turns));
   const openRunning = (r: MonitorRow<Kwant>) => {
     const t = r.turn;
