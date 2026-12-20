@@ -1676,6 +1676,21 @@ mod tests {
         assert_eq!(plan_for_turn(TurnPlanInput { person_message: Some("push everything to main"), ..Default::default() }), None);
     }
 
+    /// landing-open-the-pr: "commit the changes and open the PR" got the landing plan ("no new PR to
+    /// open"), so the bot pushed only and the person got no PR and no link card. It is a change
+    /// again; "merge all open PRs" keeps the landing plan.
+    #[test]
+    fn asking_to_open_the_pr_gets_the_change_plan_with_its_link() {
+        use crate::router::delivery::{plan_for_turn, TurnPlanInput};
+        for ask in ["commit the changes and open the PR", "push it and open the PR"] {
+            let plan = plan_for_turn(TurnPlanInput { person_message: Some(ask), git_repo: true, ..Default::default() }).expect("a plan");
+            assert!(!plan.landing && plan.kind == Deliverable::Change && plan.show.contains(&Show::Link), "{ask}: {plan:?}");
+            assert!(plan.hint().contains("open the PR") && !plan.hint().contains("no new PR to open"), "{ask}: {}", plan.hint());
+        }
+        let land = plan_for_turn(TurnPlanInput { person_message: Some("merge all open PRs"), git_repo: true, ..Default::default() }).unwrap();
+        assert!(land.landing && !land.show.contains(&Show::Link), "{land:?}");
+    }
+
     /// one-ask-one-reply (#1808): a plan that came from a question is never continued for a link,
     /// even after an edit.
     #[test]

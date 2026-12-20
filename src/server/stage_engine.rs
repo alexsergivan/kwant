@@ -3428,4 +3428,32 @@ mod tests {
         assert!(!is_or_typo_of("it", "is") && !is_or_typo_of("pages", "main"));
         assert!(!is_or_typo_of("theme", "these") && !is_or_typo_of("light", "right") && !is_or_typo_of("render", "remote"));
     }
+
+    /// landing-open-the-pr (Rigel's N3 in landing-request-no-change/qa.md): "commit the changes and
+    /// open the PR" read as a landing request ("open" is allowed for "merge all open PRs"), so the
+    /// bot was told there was no new PR to open and pushed only. "open" as a verb asks for new work.
+    #[test]
+    fn asking_to_open_a_pr_is_no_landing_request() {
+        use crate::router::delivery::{keyword_plan, Deliverable};
+        for change in [
+            "commit the changes and open the PR",
+            "push it and open the PR",
+            "merge it then open a pull request",
+            "open the PR",
+            "commit and open PR",
+            "push the branch and open PRs",
+            "Commit everything, then open the PR.",
+            "open the PR and push it",
+            "push it to open a PR",
+        ] {
+            assert!(!landing_request(change), "{change}");
+            if change != "open the PR" {
+                assert_eq!(keyword_plan(change, &[]).kind, Deliverable::Change, "{change}");
+            }
+        }
+        // "open" naming the PRs to land stays a landing request
+        for land in ["merge all open PRs", "go ahead and merge the open PRs", "merge my open PRs", "merge open PRs"] {
+            assert!(landing_request(land), "{land}");
+        }
+    }
 }
