@@ -53,6 +53,12 @@ const CONNECT_TIMEOUT_SECS: i64 = 15;
 /// setup. Short enough that a person adding a key barely notices it.
 #[cfg(not(test))]
 const CONNECT_RECHECK_DELAY: Duration = Duration::from_millis(1500);
+
+/// A Composio tool name: `GMAIL_FETCH_EMAILS` (upper case, digits, `_`).
+pub fn valid_tool_slug(slug: &str) -> bool {
+    !slug.is_empty() && slug.len() <= 128 && slug.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
 #[cfg(test)]
 const CONNECT_RECHECK_DELAY: Duration = Duration::from_millis(10);
 /// Most apps one `list` call asks about.
