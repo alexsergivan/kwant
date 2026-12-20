@@ -351,6 +351,65 @@ async fn g_r_07_a_failed_fix_replans_after_the_cooldown_then_stops_at_two_attemp
     assert!(told <= 3, "never more than three notices: {told}");
 }
 
+/// The `previous` a replan logged, and the acceptance of its Investigate task.
+async fn replan_quote(e: &Env, g: &Goal, l: &kwnt::db::goal_missions::GoalLink) -> (Value, String) {
+    let ev = e.state.db.goal_events(&g.id, 50).await.unwrap().into_iter().find(|x| x.kind == "replanned").expect("replanned");
+    (ev.detail_value()["previous"].clone(), task(e, &l.investigate_task_id).await.acceptance)
+}
+
+#[tokio::test]
+async fn g_r_07b_the_next_attempt_quotes_this_incidents_failed_fix() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    break_logged(&e, &g.id).await;
+    let t0 = now();
+    tick_at(&e.state, t0).await;
+    let l1 = open_link(&e, &g.id).await;
+    investigated(&e, &l1).await;
+    fail(&e, &l1.fix_task_id).await;
+    tick_at(&e.state, t0 + MIN).await;
+    tick_at(&e.state, t0 + 12 * MIN).await;
+    let l2 = open_link(&e, &g.id).await;
+    assert_eq!(l2.attempt, 2);
+    let (previous, acceptance) = replan_quote(&e, &g, &l2).await;
+    assert_eq!(previous, json!("the fix ended failed"));
+    assert!(acceptance.contains("The last attempt did not work") && acceptance.contains("the fix ended failed"), "{acceptance}");
+}
+
+#[tokio::test]
+async fn g_r_07c_the_next_attempt_never_quotes_an_older_incidents_failed_fix() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "fix").await;
+    // An older incident: its fix failed, then the goal recovered on its own
+    break_logged(&e, &g.id).await;
+    let t0 = now();
+    tick_at(&e.state, t0).await;
+    let l1 = open_link(&e, &g.id).await;
+    investigated(&e, &l1).await;
+    fail(&e, &l1.fix_task_id).await;
+    tick_at(&e.state, t0 + MIN).await;
+    assert!(kinds(&e, &g.id).await.contains(&"fix_failed".to_string()));
+    mend_logged(&e, &g.id).await;
+    tick_at(&e.state, t0 + 2 * MIN).await;
+    // A new incident: its first look fails, so it never reaches a fix
+    break_logged(&e, &g.id).await;
+    let t1 = now() + 3 * MIN;
+    tick_at(&e.state, t1).await;
+    let l2 = open_link(&e, &g.id).await;
+    assert_eq!(l2.attempt, 1, "a new incident starts at attempt 1");
+    fail(&e, &l2.investigate_task_id).await;
+    tick_at(&e.state, t1 + MIN).await;
+    tick_at(&e.state, t1 + 12 * MIN).await;
+    let l3 = open_link(&e, &g.id).await;
+    assert_eq!(l3.attempt, 2);
+    let (previous, acceptance) = replan_quote(&e, &g, &l3).await;
+    assert!(!acceptance.contains("the fix ended failed"), "the older incident's failed fix is a false lead: {acceptance}");
+    assert_ne!(previous, json!("the fix ended failed"));
+    // What it hears is this incident's own failed look
+    assert_eq!(previous, json!("the investigation ended failed"));
+    assert!(acceptance.contains("the investigation ended failed"), "{acceptance}");
+}
+
 #[tokio::test]
 async fn g_r_09_the_daily_cap_stops_a_goal_that_keeps_breaking() {
     let e = setup().await;
