@@ -397,11 +397,12 @@ export const removedToast = (folder: string, project: string) => ({ title: `${fo
 export const readPartlyOf = (m: ProjectMap, folder: string): string[] | null =>
   m.read_partly && Object.prototype.hasOwnProperty.call(m.read_partly, folder) ? m.read_partly[folder] : null;
 
-const READ_PARTLY_WHY: Record<string, string> = { time: 'listing stops after a time limit', paths: 'it has more files than kwant lists' };
-/** The muted line under a linked folder read only in part (map-tab-says-read-partly; words for Mira's check). */
-export function readPartlyLine(folder: string, limits: string[]): string {
+const READ_PARTLY_WHY: Record<string, string> = { time: 'listing stopped after a time limit', paths: 'it has more files than kwant lists' };
+/** The muted line under a linked folder read only in part (map-tab-says-read-partly; Mira's words, design-check.md).
+ *  The folder's name is already in the head above it; a limit this app doesn't know yet gets the plain sentence. */
+export function readPartlyLine(limits: string[]): string {
   const why = [...new Set(limits)].flatMap((l) => (READ_PARTLY_WHY[l] ? [READ_PARTLY_WHY[l]] : []));
-  return `${folder} is large, so only part of it was read${why.length ? ` (${why.join(', and ')})` : ''}.`;
+  return `Only part of this folder was read${why.length ? ` (${why.join(', and ')})` : ''}, so some of its files and links may be missing.`;
 }
 
 /** The linked region's one line until a drawing has read the folder (wording to check with Mira). */
@@ -557,7 +558,7 @@ export function layoutMap(m: ProjectMap): MapLayout {
     const fr = span(parts).rows;
     // A folder read only in part says so under its head; its parts move down by that line (none on a missing folder).
     const limits = f.exists ? readPartlyOf(m, f.id) : null;
-    const partly = limits ? readPartlyLine(f.name, limits) : null;
+    const partly = limits ? readPartlyLine(limits) : null;
     const extra = partly ? readPartlyH(partly, regionW) : 0;
     const h = !f.exists ? L.LINK_MISSING_H : (parts.length ? L.PADT + fr * L.BH + (fr - 1) * L.RG + L.PADB : L.LINK_EMPTY_H) + extra;
     for (const p of parts) boxes.set(p.id, { id: p.id, x: L.PADX + p.rank * (L.BW + L.CG), y: y + L.PADT + extra + p.order * (L.BH + L.RG), w: L.BW, h: L.BH });

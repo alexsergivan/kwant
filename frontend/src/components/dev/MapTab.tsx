@@ -1016,7 +1016,7 @@ const PhoneCanvas: React.FC<{ map: ProjectMap; shown: Shown; sel: Sel; workOf: W
           const limits = f.exists ? readPartlyOf(map, f.id) : null;
           return (
             <div key={f.id} className="kw-dm-ph-region mt-3" data-linked="" data-missing={f.exists ? undefined : ''}>
-              <LinkedHead folder={f} empty={f.exists && !fr.length} partly={limits ? readPartlyLine(f.name, limits) : null} link={link} phone />
+              <LinkedHead folder={f} empty={f.exists && !fr.length} partly={limits ? readPartlyLine(limits) : null} link={link} phone />
               {fr.length > 0 && (
                 <div className="space-y-3 mt-3">
                   {fr.map((r, i) => (

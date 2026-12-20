@@ -683,12 +683,13 @@ test('parseMap reads read_partly per linked folder; a map without it, or with a 
   }
 });
 
-test('readPartlyLine says the folder is large and only part was read, with the reason from limits', () => {
-  assert.equal(map.readPartlyLine('engine-core', ['time']), 'engine-core is large, so only part of it was read (listing stops after a time limit).');
-  assert.equal(map.readPartlyLine('web-ui', ['paths']), 'web-ui is large, so only part of it was read (it has more files than kwant lists).');
-  assert.equal(map.readPartlyLine('web-ui', ['time', 'paths']), 'web-ui is large, so only part of it was read (listing stops after a time limit, and it has more files than kwant lists).');
+test('readPartlyLine says only part of the folder was read and what may be missing, with the reason from limits', () => {
+  const tail = ', so some of its files and links may be missing.';
+  assert.equal(map.readPartlyLine(['time']), `Only part of this folder was read (listing stopped after a time limit)${tail}`);
+  assert.equal(map.readPartlyLine(['paths']), `Only part of this folder was read (it has more files than kwant lists)${tail}`);
+  assert.equal(map.readPartlyLine(['time', 'paths']), `Only part of this folder was read (listing stopped after a time limit, and it has more files than kwant lists)${tail}`);
   // A limit this app doesn't know yet (Juno's "tree") still gets the plain line.
-  assert.equal(map.readPartlyLine('web-ui', ['tree']), 'web-ui is large, so only part of it was read.');
+  assert.equal(map.readPartlyLine(['tree']), `Only part of this folder was read${tail}`);
 });
 
 test('a linked folder read only in part shows one muted line under its head, and its parts move down to make room', async () => {
@@ -702,7 +703,7 @@ test('a linked folder read only in part shows one muted line under its head, and
   assert.equal(lines.length, 1, 'only the linked folder gets a line');
   assert.equal(lines[0].dataset.mapReadPartly, 'engine-core');
   assert.ok(host.querySelector('[data-map-linked="engine-core"]').contains(lines[0]), 'the line sits in the folder head');
-  assert.equal(text(lines[0]), map.readPartlyLine('engine-core', ['time']));
+  assert.equal(text(lines[0]), map.readPartlyLine(['time']));
   const top = parseFloat(host.querySelector('[data-map-part="book"]').style.top);
   assert.ok(top > plainTop, 'its parts start under the line');
   assert.equal(parseFloat(host.querySelector('.kw-dm-region[data-linked]').style.height) - plainH, top - plainTop, 'the region grows by the same amount');
@@ -712,5 +713,5 @@ test('phone: the read-partly line shows under the linked folder head', async () 
   const host = await panel(withReadPartly([{ folder_id: 'engine-core', limits: ['paths'] }]), { phone: true });
   const line = host.querySelector('.kw-dm-ph-region [data-map-read-partly="engine-core"]');
   assert.ok(line);
-  assert.equal(text(line), map.readPartlyLine('engine-core', ['paths']));
+  assert.equal(text(line), map.readPartlyLine(['paths']));
 });
