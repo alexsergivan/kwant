@@ -120,6 +120,40 @@ pub struct Delegation {
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<DateTime<Utc>>,
+    /// The lead's last review of the hand-off's card (`task_review`): "passed" or "sent_back".
+    /// Shown on the result card it is about ([`Delegation::review_message_id`]) instead of a
+    /// second lead message in the chat (review-verdict-on-card, Dec 20 2026).
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_verdict: Option<String>,
+    /// The first sentence of the lead's review note, at most [`REVIEW_NOTE_CHARS`] characters.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
+    /// The lead's name when it reviewed.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_by: Option<String>,
+    /// The `delegation_result` message the review is about: a send-back runs the same hand-off
+    /// again, whose next result card is reviewed in turn.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_message_id: Option<String>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<DateTime<Utc>>,
+}
+
+/// How long a review note on a result card may be (its first sentence, clipped).
+pub const REVIEW_NOTE_CHARS: usize = 160;
+
+/// A lead's review of a hand-off, as stored on the delegation (see [`Delegation::review_verdict`]).
+#[derive(Debug, Clone)]
+pub struct DelegationReview {
+    /// "passed" or "sent_back".
+    pub verdict: String,
+    pub note: String,
+    pub by: String,
 }
 
 /// The delegation's columns plus its pending usage-limit retry (see `Delegation::retry_at`).
@@ -226,6 +260,10 @@ impl Database {
         let _ = sqlx::query("ALTER TABLE delegations ADD COLUMN lead_turn_id TEXT;")
             .execute(&self.pool)
             .await;
+        // review-verdict-on-card: the lead's review shows on the result card
+        for col in ["review_verdict TEXT", "review_note TEXT", "review_by TEXT", "review_message_id TEXT", "reviewed_at TIMESTAMP"] {
+            let _ = sqlx::query(&format!("ALTER TABLE delegations ADD COLUMN {col};")).execute(&self.pool).await;
+        }
         // Continue in a new chat from here (0.9.10): where a chat was continued from
         let _ = sqlx::query("ALTER TABLE threads ADD COLUMN forked_from_context TEXT;")
             .execute(&self.pool)
@@ -558,6 +596,11 @@ impl Database {
             relayed_from_delegation_id: None,
             lead_turn_id: None,
             retry_at: None,
+            review_verdict: None,
+            review_note: None,
+            review_by: None,
+            review_message_id: None,
+            reviewed_at: None,
         };
         sqlx::query(
             "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_channel_id, origin_kwant_id, \
@@ -785,6 +828,22 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    /// Stores the lead's review of `id`, about the result card it has now (`result_message_id`).
+    pub async fn set_delegation_review(&self, id: &str, review: &DelegationReview) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE delegations SET review_verdict = ?, review_note = ?, review_by = ?, review_message_id = result_message_id, \
+             reviewed_at = ? WHERE id = ?",
+        )
+        .bind(&review.verdict)
+        .bind(&review.note)
+        .bind(&review.by)
+        .bind(Utc::now())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub async fn set_delegation_result_message(&self, id: &str, message_id: &str) -> Result<(), DbError> {
