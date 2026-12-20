@@ -663,9 +663,10 @@ impl Database {
         Ok(true)
     }
 
-    /// Moves a row, its cards and its project map to another key (a migrated github.com key whose
-    /// repo is on a GitHub Enterprise host). A map left at the new key by a repo removed before
-    /// is replaced. False when the new key is taken or the old one is gone.
+    /// Moves a row, its cards, its project map and its linked folders to another key (a migrated
+    /// github.com key whose repo is on a GitHub Enterprise host). A map or linked folders left at
+    /// the new key by a repo removed before are replaced. False when the new key is taken or the
+    /// old one is gone.
     pub async fn rekey_dev_repo(&self, space_id: &str, from: &str, to: &str, host: &str) -> Result<bool, DbError> {
         let mut tx = self.begin_write().await?;
         let taken: Option<(String,)> = sqlx::query_as("SELECT key FROM dev_repos WHERE space_id = ? AND key = ?").bind(space_id).bind(to).fetch_optional(&mut *tx).await?;
@@ -680,6 +681,9 @@ impl Database {
         sqlx::query("UPDATE OR IGNORE dev_cards SET repo = ?3, rev = rev + 1 WHERE space_id = ?1 AND repo = ?2").bind(space_id).bind(from).bind(to).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM dev_project_maps WHERE space_id = ? AND repo_key = ?").bind(space_id).bind(to).execute(&mut *tx).await?;
         sqlx::query("UPDATE dev_project_maps SET repo_key = ?3 WHERE space_id = ?1 AND repo_key = ?2").bind(space_id).bind(from).bind(to).execute(&mut *tx).await?;
+        // The map's parts name these folders by id: they move with it, and orphans at the new key go
+        sqlx::query("DELETE FROM dev_linked_folders WHERE space_id = ? AND repo_key = ?").bind(space_id).bind(to).execute(&mut *tx).await?;
+        sqlx::query("UPDATE dev_linked_folders SET repo_key = ?3 WHERE space_id = ?1 AND repo_key = ?2").bind(space_id).bind(from).bind(to).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(true)
     }
