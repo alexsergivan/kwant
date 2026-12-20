@@ -207,6 +207,21 @@ const withBranch = (text: string, branch: string): React.ReactNode => {
   );
 };
 
+/**
+ * prepush-card-says-how-compared: the server's note word for word; a `name` it quotes in backticks (scan::as_data_up_to)
+ * is drawn as code, like the branch elsewhere on the card, instead of showing the backticks.
+ */
+const withCode = (text: string): React.ReactNode =>
+  text.split(/`([^`\n]+)`/).map((part, i) =>
+    i % 2 ? (
+      <code key={i} className="dv-sha dv-sha-wrap">
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  );
+
 /** The reviewer's verdict on one answer: a plain chip and its one line why. */
 const Verdict: React.FC<{ a: PrepushAnswer }> = ({ a }) => {
   const v = verdictWords(a);
@@ -657,7 +672,7 @@ export const PrepushCard: React.FC<PrepushCardProps> = ({
           </p>
           {compared && (
             <p data-prepush-compared={compared.how} className="mt-1 text-meta text-zinc-400 [overflow-wrap:anywhere]">
-              {compared.note}
+              {withCode(compared.note)}
             </p>
           )}
         </div>
