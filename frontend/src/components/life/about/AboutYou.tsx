@@ -30,7 +30,7 @@ import {
   personLine,
   sortAbout,
 } from '../../../life/aboutYou';
-import { AboutList, PersonEditor, RowShell, UndoToast, useForgetUndo } from './AboutRows';
+import { AboutList, PersonEditor, RowShell, SourceChip, UndoToast, useForgetUndo } from './AboutRows';
 import { BadMsg, Host, Tick } from '../onboarding/ui';
 
 /** The round initial avatars of step 3 (token tints only). */
@@ -338,8 +338,8 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
     ));
 
   return (
-    <div className="grid gap-6 pb-24" data-about-you>
-      <header className="flex items-center gap-3.5">
+    <div className="grid gap-6 pb-24 lg:grid-cols-2 lg:items-start lg:gap-x-8" data-about-you>
+      <header className="flex items-center gap-3.5 lg:col-span-2">
         <Host moment="rest" size={phone ? 48 : 56} />
         <div className="min-w-0">
           <h2 className="text-title font-semibold text-ink">{ABOUT_HEAD}</h2>
@@ -347,6 +347,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
         </div>
       </header>
 
+      <div className="grid min-w-0 gap-6">
       <Group title={GROUP_YOU} id="you">
         {facts.kind === 'loading' ? (
           <Loading what="you" />
@@ -381,9 +382,10 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
                   <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-sunken text-ink2">
                     <Users size={18} />
                   </span>
-                  <span className="min-w-0 flex-1 text-body text-ink">
-                    {fileBirthdays ? `${fileBirthdays} ${fileBirthdays === 1 ? 'birthday' : 'birthdays'}` : `${fromFile.length} ${fromFile.length === 1 ? 'person' : 'people'}`}
-                    <span className="text-ink2"> · From your contacts file</span>
+                  <span className="grid min-w-0 flex-1 justify-items-start gap-1 text-body text-ink">
+                    <span>{fileBirthdays ? `${fileBirthdays} ${fileBirthdays === 1 ? 'birthday' : 'birthdays'}` : `${fromFile.length} ${fromFile.length === 1 ? 'person' : 'people'}`}</span>
+                    {/* In a button, so the chip skips its "Why do I know this?" prefix: the name reads "23 birthdays, From your contacts file, Show". */}
+                    <SourceChip text="From your contacts file" why={false} />
                   </span>
                   <span className="inline-flex items-center gap-1 text-ui font-semibold text-accent-ink">
                     {showContacts ? 'Hide' : 'Show'}
@@ -401,6 +403,9 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
         )}
       </Group>
 
+      </div>
+
+      <div className="grid min-w-0 gap-6">
       <Group title={GROUP_APPS} id="apps">
         <ComposioLeft left={left} />
         {apps.kind === 'loading' ? (
@@ -469,6 +474,7 @@ export function AboutYou({ spaceId, phone }: AboutYouProps) {
           ) : null}
         </div>
       </Group>
+      </div>
 
       <UndoToast shown={undo.shown} err={undo.err} onUndo={undo.undo} />
     </div>

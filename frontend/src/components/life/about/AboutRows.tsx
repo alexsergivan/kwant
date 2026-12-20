@@ -27,11 +27,11 @@ export const fieldCls =
 const iconBtn = 'kw-focus grid h-11 w-11 shrink-0 place-items-center rounded-[var(--kw-r-sm)] text-muted hover:bg-sunken hover:text-ink';
 
 /** The source chip: where kwant learned it ("You told me", "From your calendar"). Words, never a guess. */
-export function SourceChip({ text }: { text: string }) {
+export function SourceChip({ text, why = true }: { text: string; why?: boolean }) {
   return (
     <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-sunken px-2.5 py-0.5 text-meta text-ink2 ring-1 ring-inset ring-hairline" data-source-chip>
       <Info size={12} aria-hidden="true" className="shrink-0 text-muted" />
-      <span className="sr-only">Why do I know this? </span>
+      {why ? <span className="sr-only">Why do I know this? </span> : null}
       <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
     </span>
   );
