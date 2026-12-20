@@ -966,6 +966,37 @@ pub async fn use_up(state: &AppState, pass: &Pass) -> Option<String> {
     None
 }
 
+/// override-back-on-bot-push-failed: kwant's own push for the bot (`sent`, after [`use_up`]) didn't
+/// go (GitHub said no, no write access, unreachable, timed out), so each override `pass` used is
+/// back for the bot's retry (`pushed` becomes `overridden` again), as on the person's press
+/// ([`push_overridden`]), with the person's Override grant the approver used for it. Nothing when
+/// the push went, or when kwant didn't send it (`None`: the bot's own command ran). An override
+/// another push has moved on from isn't touched ([`Database::unuse_prepush_override`] only turns
+/// `pushed` back).
+///
+/// [`Database::unuse_prepush_override`]: crate::db::Database::unuse_prepush_override
+pub async fn give_back(state: &AppState, pass: &Pass, sent: Option<&super::connected_push::Sent>) {
+    if !sent.is_some_and(|s| !s.ok) {
+        return;
+    }
+    for id in &pass.overrides {
+        match state.db.unuse_prepush_override(id).await {
+            Ok(true) => {
+                if let Some(grant) = pass.grant.as_ref().filter(|g| g.kind == GRANT_OVERRIDE && &g.card_id == id) {
+                    if let Err(e) = state.db.unuse_prepush_grant(&grant.id, id).await {
+                        tracing::warn!(card = %id, "dev: could not give the override's grant back after kwant's push for the bot didn't go: {e}");
+                    }
+                }
+                if let Ok(Some(r)) = state.db.prepush_card(id).await {
+                    notify(state, &r);
+                }
+            }
+            Ok(false) => {}
+            Err(e) => tracing::warn!(card = %id, "dev: could not give the override back after kwant's push for the bot didn't go: {e}"),
+        }
+    }
+}
+
 /// prepush-friction c: the longest a push call waits for its card's checks (the fresh-eyes review
 /// takes 80-180 s) before it answers with "still checking".
 pub const HOLD_LIMIT: Duration = Duration::from_secs(4 * 60);

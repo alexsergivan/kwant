@@ -8795,6 +8795,8 @@ pub async fn execute_tool(
             Some(push) => super::dev::connected_push::send(state, team_id.unwrap_or("default"), push).await,
             None => None,
         };
+        // override-back-on-bot-push-failed: a push that didn't go leaves the override for the retry
+        super::dev::prepush::give_back(state, &pass, sent.as_ref()).await;
         // git-fetch-connection: a pinned fetch from GitHub goes with the bot's GitHub connection
         // too, and the command that runs only prints how it went (and merges a pull)
         let fetched = match (&pass.push, &sent) {

@@ -1885,6 +1885,8 @@ pub async fn permission_endpoint(
                                 Some(push) => super::dev::connected_push::send(&state, &session.kwant_id, push).await,
                                 None => None,
                             };
+                            // override-back-on-bot-push-failed: a push that didn't go leaves the override for the retry
+                            super::dev::prepush::give_back(&state, &pass, sent.as_ref()).await;
                             // git-fetch-connection: a pinned fetch from GitHub is fetched by kwant with the
                             // connection, and the bot's command only prints how it went
                             let fetched = match (&pass.push, tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {

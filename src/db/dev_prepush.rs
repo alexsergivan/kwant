@@ -318,6 +318,17 @@ impl Database {
         Ok(r.rows_affected() > 0)
     }
 
+    /// override-back-on-bot-push-failed: grant `id`, used for the push of card `card_id` that then
+    /// didn't go, is unused again (its expiry stands). False when it wasn't used for that card.
+    pub async fn unuse_prepush_grant(&self, id: &str, card_id: &str) -> Result<bool, DbError> {
+        let r = sqlx::query("UPDATE dev_prepush_grants SET used_at = NULL WHERE id = ? AND next_card_id = ? AND used_at IS NOT NULL")
+            .bind(id)
+            .bind(card_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
     /// The newest grant of a card: the one the person pressed on it, or the one that followed the
     /// bot's push to it.
     pub async fn prepush_grant_of_card(&self, card_id: &str) -> Result<Option<PrepushGrantRow>, DbError> {
