@@ -3,7 +3,7 @@
 // (/api/turns) after a refresh, keeping the #1278 drift guard (a start under 30 s earlier never moves it).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { loadBundled } from './bundle.mjs';
 
 globalThis.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} };
@@ -279,4 +279,33 @@ test('App.tsx opens the event stream through keepStreamOpen, not a bare EventSou
   assert.match(app, /keepStreamOpen\(\{/);
   assert.match(app, /onSignedOut: \(\) => window\.dispatchEvent\(new Event\(UNAUTHORIZED_EVENT\)\)/);
   assert.doesNotMatch(app, /sse\.onerror =/);
+});
+
+// N8 (all-spaces-stream-reopens): the other-spaces notification stream (Shell.tsx) and the live browser picture
+// (SandboxViewer.tsx) opened a bare EventSource, which a browser drops for good after a proxy's 502 while kwant
+// restarts. Every stream in the app is opened inside keepStreamOpen's `open`, so it comes back in about 1 s.
+test('every EventSource in the app is opened inside keepStreamOpen, so a proxy 502 never stops a stream for good', () => {
+  const read = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8');
+  const walk = (dir) =>
+    readdirSync(new URL(`../src/${dir}`, import.meta.url), { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(`${dir}${e.name}/`) : /\.tsx?$/.test(e.name) ? [`${dir}${e.name}`] : [],
+    );
+  const bare = [];
+  for (const path of walk('')) {
+    const src = read(path);
+    for (const m of src.matchAll(/new EventSource\(/g)) {
+      const start = src.lastIndexOf('keepStreamOpen({', m.index);
+      const before = start < 0 ? '' : src.slice(start, m.index);
+      if (start < 0 || before.length > 160 || !/^keepStreamOpen\(\{\s*open: \(\) => \{\s*(const \w+ = )?$/.test(before)) {
+        bare.push(`${path}:${src.slice(0, m.index).split('\n').length}`);
+      }
+    }
+  }
+  assert.deepEqual(bare, [], `bare EventSource (not inside keepStreamOpen's open): ${bare.join(', ')}`);
+  for (const path of ['Shell.tsx', 'components/SandboxViewer.tsx']) {
+    const src = read(path);
+    assert.match(src, /keepStreamOpen\(\{\s*open: \(\) => \{\s*const sse = new EventSource\(/, `${path} opens its stream through keepStreamOpen`);
+    assert.match(src, /\.dispose\(\)/, `${path} disposes the kept stream on cleanup`);
+    assert.doesNotMatch(src, /sse\.close\(\)/, `${path} no longer closes a bare stream`);
+  }
 });
