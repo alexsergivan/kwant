@@ -1683,12 +1683,14 @@ async fn local_tip(repo: &Repo, base: &str) -> Option<String> {
     None
 }
 
-/// The header kwant fetches `url` with: the bot's GitHub connection for github.com (unless the
-/// server's own git already has a login there), else the host's forge connection in Loose ends,
-/// else none (a public repo).
+/// The header kwant fetches `url` with: the bot's GitHub connection for github.com, else the
+/// host's forge connection in Loose ends, else none (a public repo). The server's own login
+/// doesn't stop the connection here, as it does a push (prepush-fetch-uses-bot-login): this fetch
+/// runs with `GIT_CONFIG_NOSYSTEM`, so it never reads the system config where macOS keeps git's
+/// keychain helper, and a fetch only reads, with a token the bot already holds.
 async fn fetch_auth(state: &AppState, kwant_id: &str, url: &str) -> Option<super::git::Auth> {
     let host = super::repo::parse_remote(url).map(|(h, _)| h)?;
-    if host.eq_ignore_ascii_case("github.com") && !super::git::server_has_login(url).await {
+    if host.eq_ignore_ascii_case("github.com") {
         if let Some(token) = super::connected_push::github_token(&state.db, kwant_id).await {
             if let Some(a) = super::git::Auth::header(url, super::connected_push::basic(&token)) {
                 return Some(a);

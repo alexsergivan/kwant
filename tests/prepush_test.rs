@@ -1408,6 +1408,77 @@ async fn a_folder_without_origin_main_fetches_it_and_a_remote_without_it_checks_
     assert_eq!(invocations_with("TRUNKMARK").len(), 1, "the fresh-eyes review ran");
 }
 
+/// [`served_origin`] `name` with a two-commit branch `branch` off main, and the bot's folder: a
+/// one-commit-deep clone of that branch whose origin is the served address. Returns the folder,
+/// the address, main's tip and the pushed commit.
+fn shallow_push(env: &Env, name: &str, branch: &str, mark: &str) -> (std::path::PathBuf, String, String, String) {
+    let (origin, url, main) = served_origin(env, name);
+    git(&origin, &["checkout", "-q", "-b", branch]);
+    commit(&origin, "src/one.rs", &format!("{}pub fn one() -> u32 {{ 1 }}\n", clean_review(mark)), "Part one");
+    let sha = commit(&origin, "src/two.rs", "pub fn two() -> u32 { 2 }\n", "Part two");
+    git(&origin, &["checkout", "-q", "main"]);
+    let folder = clone_into(env, &origin, name, &["--depth", "1", "--branch", branch]);
+    git(&folder, &["remote", "set-url", "origin", &url]);
+    (folder, url, main, sha)
+}
+
+// prepush-fetch-uses-bot-login (Rigel's D3 on prepush-no-history, 0.12.29): on a Mac the system
+// git config holds the keychain helper, so `server_has_login` said yes and `fetch_auth` gave the
+// base fetch no header. That fetch runs with GIT_CONFIG_NOSYSTEM, so it never saw the helper: a
+// private repo didn't fetch, and the card listed every file. A fetch only reads, so it now goes
+// with the bot's GitHub connection whatever the server's git has; a push still leaves it alone.
+#[tokio::test]
+async fn prepush_fetch_uses_bot_login_even_when_the_server_git_has_one() {
+    let env = setup().await;
+    let space = space_of_a(&env).await;
+    env.state.db.put_dev_mode(&space, true, "demo-org/login-app", "main", None, None).await.unwrap();
+
+    // No GitHub connection: the base is fetched with no header, as before (a public repo)
+    let (folder, url, main, sha) = shallow_push(&env, "login-public-app", "juno-login-public", "LOGINPUBMARK");
+    kwnt::server::dev::git::server_login_for_test(&url);
+    assert!(kwnt::server::dev::git::server_has_login(&url).await, "the test seam: the server's git has a login here");
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-login-public").await;
+    let card = card_of(&row);
+    assert_eq!((row.status.as_str(), row.head_sha.as_str()), (CLEAR, sha.as_str()), "{card}");
+    assert_eq!((card["compared_with"]["how"].as_str(), card["base_sha"].as_str()), (Some("merge_base"), Some(main.as_str())), "{card}");
+    assert_eq!(kwnt::server::dev::git::base_fetch_auth_for_test(&url), Some(None), "no connection: no header");
+
+    // The bot's GitHub connection (Apps & accounts): the fetch goes with it, though the server's
+    // git has a login (red before the fix: no header, so a private repo never fetched)
+    let token = format!("{}{}", ["github", "_pat_"].concat(), "F3tchT0k3n".repeat(6));
+    let github = kwnt::db::models::McpServer {
+        id: String::new(),
+        name: "github".into(),
+        transport: "http".into(),
+        command: None,
+        args: vec![],
+        url: Some("https://api.githubcopilot.com/mcp/".into()),
+        env: std::collections::BTreeMap::new(),
+        headers: std::collections::BTreeMap::from([("Authorization".to_string(), format!("Bearer {token}"))]),
+        enabled: true,
+        timeout_secs: 30,
+        created_at: None,
+    };
+    env.state.db.create_mcp_server(&kwnt::db::spaces::SpaceId::new(&space), &github).await.unwrap();
+    let (folder, url, main, sha) = shallow_push(&env, "login-private-app", "juno-login-private", "LOGINPRIVMARK");
+    kwnt::server::dev::git::server_login_for_test(&url);
+    assert!(prepush::gate(&env.state, &env.a, "git push", &folder).await.is_some());
+    let row = settled(&env, &space, "juno-login-private").await;
+    let card = card_of(&row);
+    let header = format!("Authorization: Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}")));
+    assert_eq!(kwnt::server::dev::git::base_fetch_auth_for_test(&url), Some(Some(header)), "the base is fetched with the bot's GitHub connection");
+    assert_eq!((row.status.as_str(), row.head_sha.as_str()), (CLEAR, sha.as_str()), "{card}");
+    assert_eq!((card["compared_with"]["how"].as_str(), card["base_sha"].as_str()), (Some("merge_base"), Some(main.as_str())), "{card}");
+    assert_eq!(card["diffstat"]["files"], 2, "only the push's own files: {card}");
+    assert!(!card.to_string().contains(&token), "the token is never on the card");
+
+    // A push is unchanged: the server's own login signs it, so kwant leaves it to that git
+    let push = prepush::PinnedPush { dir: folder.clone(), remote: "origin".into(), sha: sha.clone(), branch: "juno-login-private".into() };
+    let sent = kwnt::server::dev::connected_push::try_send(&env.state, &env.a, &push).await;
+    assert_eq!(sent.err(), Some(kwnt::server::dev::connected_push::NotSent::ServerLogin));
+}
+
 #[tokio::test]
 async fn an_orphan_branch_is_checked_against_the_base_tip() {
     let env = setup().await;

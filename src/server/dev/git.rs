@@ -1146,7 +1146,7 @@ pub fn is_linked_clone(data_dir: &Path, space: &str, dir: &Path) -> bool {
 /// still checked by [`remote_url`] first, so this machine's own hosts are refused as in production.
 #[cfg(feature = "test-seams")]
 mod test_sources {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use std::sync::{LazyLock, Mutex};
 
@@ -1159,6 +1159,27 @@ mod test_sources {
 
     pub fn put(url: &str, from: PathBuf, cap: Option<u64>) {
         SOURCES.lock().unwrap_or_else(|e| e.into_inner()).insert(url.to_string(), (from, cap));
+    }
+
+    /// Addresses [`super::server_has_login`] answers yes for (prepush-fetch-uses-bot-login).
+    static LOGINS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    /// The header each [`super::Repo::fetch_base`] of a served address was handed, by address.
+    static BASE_AUTH: LazyLock<Mutex<HashMap<String, Option<String>>>> = LazyLock::new(Default::default);
+
+    pub fn add_login(url: &str) {
+        LOGINS.lock().unwrap_or_else(|e| e.into_inner()).insert(url.to_string());
+    }
+
+    pub fn has_login(url: &str) -> bool {
+        LOGINS.lock().unwrap_or_else(|e| e.into_inner()).contains(url)
+    }
+
+    pub fn saw_auth(url: &str, auth: Option<String>) {
+        BASE_AUTH.lock().unwrap_or_else(|e| e.into_inner()).insert(url.to_string(), auth);
+    }
+
+    pub fn auth_seen(url: &str) -> Option<Option<String>> {
+        BASE_AUTH.lock().unwrap_or_else(|e| e.into_inner()).get(url).cloned()
     }
 }
 
@@ -2013,6 +2034,7 @@ impl Repo {
             if remote_url(url).as_deref() != Some(url) {
                 return Err(GitError::Refused);
             }
+            test_sources::saw_auth(url, auth.map(|a| a.value.to_string()));
             let from = from.to_str().ok_or(GitError::Refused)?.to_string();
             let one = |b: &str| {
                 let spec = format!("+refs/heads/{b}:refs/heads/{b}");
@@ -2066,6 +2088,20 @@ impl Repo {
 #[cfg(feature = "test-seams")]
 pub fn serve_base_for_test(url: &str, from: &Path) {
     test_sources::put(url, from.to_path_buf(), None);
+}
+
+/// Test-only: the header (`Authorization: ...`) the last [`Repo::fetch_base`] of served `url` was
+/// handed: `None` if it was never fetched, `Some(None)` if it was fetched with none (`test-seams`).
+#[cfg(feature = "test-seams")]
+pub fn base_fetch_auth_for_test(url: &str) -> Option<Option<String>> {
+    test_sources::auth_seen(url)
+}
+
+/// Test-only: [`server_has_login`] says yes for `url`, as on a Mac whose system git config has
+/// the keychain helper with a login for it (`test-seams`).
+#[cfg(feature = "test-seams")]
+pub fn server_login_for_test(url: &str) {
+    test_sources::add_login(url);
 }
 
 /// [`check_remote`] with this server's resolver and git, for a push's address.
@@ -2197,6 +2233,10 @@ impl Drop for PushDir {
 /// for a non-empty `password=` and dropped (wiped), never kept or logged. A push to such a remote
 /// runs as the bot wrote it, the way it always has.
 pub async fn server_has_login(url: &str) -> bool {
+    #[cfg(feature = "test-seams")]
+    if test_sources::has_login(url) {
+        return true;
+    }
     has_login_with("git", url).await
 }
 
