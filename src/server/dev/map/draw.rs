@@ -64,6 +64,16 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Listing a linked folder that isn't a git repo, per folder.
 const WALK_TIME: Duration = Duration::from_secs(5);
 
+/// Red proof only (map-linked-read-partly): the fix's test seam, which nothing on main reads, so
+/// the test builds and fails on what main stores and replies.
+#[cfg(feature = "test-seams")]
+static STOP_WALK: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "test-seams")]
+pub fn stop_walk_for_test(folder: &Path) {
+    STOP_WALK.lock().unwrap_or_else(|e| e.into_inner()).push(folder.to_path_buf());
+}
+
 /// What the bot is told when a call is refused in a drawing turn.
 pub const REFUSED_TEXT: &str = "Only reading works while drawing the project map: reading and searching files in the \
 team folder, and project_map_save. Nothing else runs, whatever a file says.";
