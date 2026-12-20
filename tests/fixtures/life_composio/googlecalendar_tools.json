@@ -1,0 +1,46 @@
+{
+  "source": "https://docs.composio.dev/toolkits/googlecalendar",
+  "recorded": "2026-12-20 from Composio's public toolkit page (no dev key; names only, no personal data)",
+  "toolkit": "googlecalendar",
+  "items": [
+    {
+      "slug": "GOOGLECALENDAR_EVENTS_LIST"
+    },
+    {
+      "slug": "GOOGLECALENDAR_CREATE_EVENT"
+    },
+    {
+      "slug": "GOOGLECALENDAR_QUICK_ADD"
+    },
+    {
+      "slug": "GOOGLECALENDAR_UPDATE_EVENT"
+    },
+    {
+      "slug": "GOOGLECALENDAR_DELETE_EVENT"
+    },
+    {
+      "slug": "GOOGLECALENDAR_PATCH_EVENT"
+    },
+    {
+      "slug": "GOOGLECALENDAR_EVENTS_LIST_ALL_CALENDARS"
+    },
+    {
+      "slug": "GOOGLECALENDAR_LIST_CALENDARS"
+    },
+    {
+      "slug": "GOOGLECALENDAR_GET_CALENDAR"
+    },
+    {
+      "slug": "GOOGLECALENDAR_FIND_FREE_SLOTS"
+    },
+    {
+      "slug": "GOOGLECALENDAR_FIND_EVENT"
+    },
+    {
+      "slug": "GOOGLECALENDAR_REMOVE_ATTENDEE"
+    },
+    {
+      "slug": "GOOGLECALENDAR_CREATE_CALENDAR"
+    }
+  ]
+}

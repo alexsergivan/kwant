@@ -895,6 +895,13 @@ pub async fn import(State(state): State<AppState>, Query(q): Query<ImportQuery>,
     if state.config.hosted {
         super::hosted::strip_moved_space(&mut rows, keys.opened.as_mut());
     }
+    // Life spec §5.1 (N1d): a moved-in connection that carries kwant Life's key refuses the whole
+    // move, so nothing is imported and the person sees why
+    if let Some(opened) = keys.opened.as_ref() {
+        if let Err(clash) = crate::life::key_guard::refuse_life_key_in_sealed(&state, &opened.connections).await {
+            return error(StatusCode::UNPROCESSABLE_ENTITY, clash.code(), clash.message());
+        }
+    }
     let not_written = match state.db.import_moved_space_with_keys(&new, &rows, &plan, keys.opened.as_ref()).await {
         Ok(why) => why,
         Err(MoveInError::NameClash) => return name_clash(&name),
