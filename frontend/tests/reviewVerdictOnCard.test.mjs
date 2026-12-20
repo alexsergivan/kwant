@@ -148,3 +148,24 @@ test('it wraps at 390 px: no nowrap or fixed width on the line', async () => {
   assert.match(line.querySelector('p').className, /min-w-0/);
   assert.match(line.querySelector('p').className, /overflow-wrap:anywhere/);
 });
+
+// Rigel N1 (qa.md, Dec 20 04:07): the review lands 20-40 s after the hand-off completes. A phone that slept
+// through that delegation_updated must refetch it on reconnect, or the card never shows "Checked by".
+test('delegationsToRefresh: a finished hand-off still waiting for its review is refetched for 10 minutes', () => {
+  const now = Date.parse('2026-12-20T04:10:00Z');
+  const done = (ended, extra = {}) => ({ status: 'completed', result_message_id: 'm1', review_verdict: null, ended_at: ended, ...extra });
+  const held = {
+    fresh: done('2026-12-20T04:09:20Z'),
+    edge: done('2026-12-20T04:00:00Z'),
+    old: done('2026-12-20T03:59:59Z'),
+    reviewed: done('2026-12-20T04:09:20Z', { review_verdict: 'passed' }),
+    noresult: done('2026-12-20T04:09:20Z', { result_message_id: null }),
+    failed: done('2026-12-20T04:09:20Z', { status: 'failed' }),
+    noend: done(null),
+    badend: done('not a date'),
+    run: { status: 'running' },
+  };
+  assert.deepEqual(th.delegationsToRefresh(held, [], now), ['edge', 'fresh', 'run']);
+  assert.equal(th.awaitsReview(undefined, now), false);
+  assert.equal(th.REVIEW_WAIT_MS, 600000);
+});

@@ -414,16 +414,37 @@ export function writingBadge(badge: Badge | null, writing: boolean): Badge | nul
 export const isOpenDelegation = (d: Pick<Delegation, 'status'> | null | undefined): boolean =>
   !!d && (d.status === 'queued' || d.status === 'running');
 
+/** How long after a hand-off finishes its lead's review may still land (it comes 20-40 s later). */
+export const REVIEW_WAIT_MS = 10 * 60 * 1000;
+
+/**
+ * Whether a finished hand-off's card may still be waiting for its review line: completed with a result,
+ * no verdict yet, and ended within REVIEW_WAIT_MS of `now`. A missing or bad ended_at counts as no.
+ */
+export function awaitsReview(
+  d: Pick<Delegation, 'status' | 'result_message_id' | 'review_verdict' | 'ended_at'> | null | undefined,
+  now: number,
+): boolean {
+  if (!d || d.status !== 'completed' || !d.result_message_id || d.review_verdict) return false;
+  const ended = d.ended_at ? Date.parse(d.ended_at) : NaN;
+  return Number.isFinite(ended) && now - ended <= REVIEW_WAIT_MS;
+}
+
 /**
  * After the live stream drops and comes back, the hand-offs whose cards may have missed an update:
- * every open one held, plus ones a chat note named whose first fetch never landed. Sorted, no repeats.
+ * every open one held, finished ones whose review may have landed meanwhile (awaitsReview), plus ones a
+ * chat note named whose first fetch never landed. Sorted, no repeats.
  */
 export function delegationsToRefresh(
-  held: Record<string, Pick<Delegation, 'status'> | undefined>,
+  held: Record<string, Pick<Delegation, 'status'> & Partial<Pick<Delegation, 'result_message_id' | 'review_verdict' | 'ended_at'>> | undefined>,
   named: Iterable<string> = [],
+  now: number = Date.now(),
 ): string[] {
   const ids = new Set<string>();
-  for (const [id, d] of Object.entries(held)) if (isOpenDelegation(d)) ids.add(id);
+  for (const [id, d] of Object.entries(held)) {
+    if (isOpenDelegation(d)) ids.add(id);
+    else if (d && awaitsReview({ result_message_id: null, review_verdict: null, ended_at: null, ...d }, now)) ids.add(id);
+  }
   // Array.from, not for…of or spread: the node tests transpile to ES5, where those skip a Set.
   for (const id of Array.from(named)) if (!held[id]) ids.add(id);
   return Array.from(ids).sort();
