@@ -703,6 +703,57 @@ async fn a_linked_folders_own_manifests_reach_the_map_and_only_its_parts_use_the
     assert_eq!((ec["can_add"].clone(), ec["why_not"].clone()), (json!(false), json!(linked::MISSING)));
 }
 
+// map-linked-read-partly ------------------------------------------------------------------------
+
+/// Presses Draw and saves `args`: the save's reply.
+async fn saved(w: &World, args: &Value) -> String {
+    let (status, body) = w.press().await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let thread = w.thread();
+    let (line, is_error) = draw::call(&w.state, &thread, draw::SAVE_TOOL, args).await;
+    assert!(!is_error, "{line}");
+    draw::after_turn(&w.state, &thread, None).await;
+    line
+}
+
+#[tokio::test]
+async fn a_linked_folder_read_only_partly_is_named_on_the_map_and_in_the_reply() {
+    let w = World::new("you/linked-partly").await;
+    drawn(&w).await;
+    let tmp = w.tmp();
+    // engine-core: a plain folder; web-ui: a small git repo
+    let engine = tmp.join("engine-core");
+    write(&engine, "Cargo.toml", "[package]\nname = \"engine-core\"\n");
+    write(&engine, "src/lib.rs", "pub fn core() {}\n");
+    let web = tmp.join("web-ui");
+    write(&web, "package.json", "{\"dependencies\": {\"react\": \"^18\"}}\n");
+    git(&web, &["init", "-q", "-b", "main"]);
+    git(&web, &["add", "-A"]);
+    git(&web, &["commit", "-q", "-m", "Start"]);
+    for f in [&engine, &web] {
+        let (status, body) = w.add(json!({"path": f.display().to_string()}), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let args = map_args(json!([]));
+
+    // Both read in full: the map lists none, and the reply is its one line
+    let line = saved(&w, &args).await;
+    assert!(line.starts_with("Saved the map: ") && !line.contains('\n'), "{line}");
+    assert_eq!(w.get().await["map"]["read_partly"], json!([]));
+
+    // engine-core's listing runs out of time (as a huge folder's does after 5 seconds)
+    draw::stop_walk_for_test(&engine);
+    let line = saved(&w, &args).await;
+    let map = w.get().await["map"].clone();
+    assert_eq!(map["read_partly"], json!([{"folder_id": "engine-core", "limits": ["time"]}]), "web-ui was read in full");
+    let (first, rest) = line.split_once('\n').unwrap_or_else(|| panic!("no line names engine-core: {line}"));
+    assert!(first.starts_with("Saved the map: "), "{line}");
+    assert_eq!(
+        rest,
+        "engine-core is large, so kwant read only part of it (it stops listing after 5 seconds); some of its files and links may be missing."
+    );
+}
+
 /// What kwnt answers claude's permission prompt for `tool` in a turn whose linked folders are
 /// `linked`: `(allowed, message)`.
 async fn ask(w: &World, linked_dirs: Vec<std::path::PathBuf>, tool: &str, input: Value) -> (bool, String) {
