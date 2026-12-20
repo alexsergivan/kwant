@@ -22,6 +22,18 @@ export interface Delegation {
   ended_at: string | null;
   /** While a usage limit holds the hand-off: when kwnt retries it (ISO). Absent otherwise. */
   retry_at?: string | null;
+  /**
+   * review-verdict-on-card: the lead's last fresh-eyes check of the hand-off (`task_review`), "passed" or
+   * "sent_back"; absent until it lands. A send-back re-runs the same hand-off and the next review overwrites these.
+   */
+  review_verdict?: string | null;
+  /** The first sentence of the lead's note, clipped by kwnt to 160 characters (ends in "…" when clipped). */
+  review_note?: string | null;
+  /** The lead's name when it reviewed. */
+  review_by?: string | null;
+  /** The `delegation_result` message the review is about; only that card shows it. */
+  review_message_id?: string | null;
+  reviewed_at?: string | null;
 }
 
 export interface ActiveTurn {
@@ -467,6 +479,31 @@ export interface DelegationMeta {
   title: string;
   /** 32m: the last account switch in the teammate's run (result messages only; from #975). */
   failover?: DelegationFailover;
+}
+
+/**
+ * review-verdict-on-card: the lead's fresh-eyes check of a teammate's result, from the live Delegation's
+ * `review_*` fields. `verdict` is "passed" or "sent_back"; `note` is already clipped by kwnt; `by` is the lead's name.
+ */
+export interface DelegationReview {
+  verdict: 'passed' | 'sent_back';
+  note: string;
+  by: string;
+}
+
+/**
+ * The review a result card shows: only when the live record's verdict is "passed" or "sent_back" and it is about
+ * this very message (`review_message_id`). Anything else is none, so the card shows as before.
+ */
+export function delegationReview(
+  live: Pick<Delegation, 'review_verdict' | 'review_note' | 'review_by' | 'review_message_id'> | null | undefined,
+  messageId: string,
+): DelegationReview | null {
+  if (!live || !messageId || live.review_message_id !== messageId) return null;
+  const v = live.review_verdict;
+  if (v !== 'passed' && v !== 'sent_back') return null;
+  const str = (x: unknown) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : '');
+  return { verdict: v, note: str(live.review_note), by: str(live.review_by) };
 }
 
 /** 32m: `meta.failover` on a `delegation_result`: the teammate ran out of usage or was signed out and switched account. */

@@ -183,6 +183,13 @@ async fn start(config: Config) -> Kwant {
 
 const BOT: &str = "Quill";
 
+/// The most messages a chat may hold when a turn reads it and still be sent without a summary
+/// call: 20 (`drivers/api.rs` `HISTORY_WINDOW`), less one for the line "kwant's own tools didn't
+/// start", which every turn here posts (this test runs no tools server). That line is saved while
+/// the driver reads the chat, so a turn sees it or not by timing (hosted-budget-test-steady:
+/// 5 of 60 and 2 of 40 runs saw it, CI 50562547179); a chat of 20 then makes a 2nd call.
+const ONE_CALL_MESSAGES: usize = 19;
+
 impl Kwant {
     async fn bot(&self, model: &str) -> String {
         let (s, v) = call(
@@ -223,6 +230,10 @@ impl Kwant {
 
     /// `count` earlier messages of the chat, the person and the bot in turn, each `chars` long
     /// and starting with its marker `M00 `, `M01 `, …
+    ///
+    /// A test that means its turn to make one call keeps the chat at most [`ONE_CALL_MESSAGES`]
+    /// long, so the summary call (more than 20 unsummarised messages, `drivers/api.rs`
+    /// `HISTORY_WINDOW`) never joins it.
     async fn conversation(&self, kwant_id: &str, count: usize, chars: usize) {
         for i in 0..count {
             let (role, sender) = if i % 2 == 0 { ("user", "user") } else { ("kwant", BOT) };
@@ -323,7 +334,10 @@ async fn a_light_month_folds_sooner() {
     let kwant = start(config(tmp.path(), true, &url)).await;
     let bot = kwant.bot("auto").await;
     kwant.turn(&bot, "hi").await;
-    kwant.conversation(&bot, 16, 8_000).await;
+    // 12 of ~10.7k characters (~37k tokens): "hi", its line, its answer, these and the prompt
+    // read as 16, clear of the summary call even with this turn's own line
+    kwant.conversation(&bot, 12, 10_700).await;
+    const _: () = assert!(3 + 12 + 1 < ONE_CALL_MESSAGES);
 
     kwant.turn(&bot, "Normal month").await;
     assert!(gw.calls().last().unwrap().contains("M00 "), "a normal month folded a 37k conversation");
@@ -361,10 +375,14 @@ async fn a_self_run_kwant_sends_its_conversation_as_before() {
     .await;
     assert!(s.is_success(), "{s} {v}");
     let bot = kwant.bot("custom").await;
-    kwant.conversation(&bot, 19, 20_000).await;
+    // ~387k characters, past what the hosted budget sends (and past the stub's limit), in 15
+    // messages: with the prompt they read as 16, clear of the summary call
+    kwant.conversation(&bot, 15, 25_800).await;
+    const _: () = assert!(15 + 1 < ONE_CALL_MESSAGES);
 
     kwant.turn(&bot, "What did we agree?").await;
     let calls = gw.calls();
     assert_eq!(calls.len(), 1, "a self-run kwant retried or refused");
-    assert!(calls[0].contains("M00 ") && calls[0].contains("M18 "), "a self-run kwant folded its conversation");
+    assert!(calls[0].contains("M00 ") && calls[0].contains("M14 "), "a self-run kwant folded its conversation");
+    assert!(estimate(&calls[0]) > GATEWAY_LIMIT, "the conversation was too short to be refused");
 }

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { ArrowRightLeft, CheckCircle2, Clock, ExternalLink, Hand, Loader2, Repeat, Square, XCircle, AlertTriangle } from 'lucide-react';
+import { ArrowRightLeft, CheckCircle2, ShieldCheck, Undo2, Clock, ExternalLink, Hand, Loader2, Repeat, Square, XCircle, AlertTriangle } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ModernAvatar } from './ModernAvatar';
-import { Delegation, DelegationMeta, DelegationStatus, DelegationWaiting, delegationRetryAt, delegationStatusLine, failoverText, isOpenDelegation } from '../threads';
+import { Sticker } from './Sticker';
+import { Delegation, DelegationMeta, DelegationReview, DelegationStatus, DelegationWaiting, delegationReview, delegationRetryAt, delegationStatusLine, failoverText, isOpenDelegation } from '../threads';
 import { usageResetTime } from '../profiles';
 
 export interface DelegationCardProps {
@@ -41,6 +42,41 @@ const waitingTone = { ...tone.queued, icon: <Hand size={13} aria-hidden="true" /
 const limitTone = { ...tone.queued, icon: <Clock size={13} aria-hidden="true" /> };
 
 /**
+ * review-verdict-on-card: the lead's fresh-eyes check under the result card's status, instead of a second
+ * chat message. A pass earned the card's one holo sticker; a send-back stays a plain amber chip.
+ */
+const ReviewLine: React.FC<{ review: DelegationReview; leadId?: string }> = ({ review, leadId }) => {
+  const pass = review.verdict === 'passed';
+  const verdict = pass ? 'passed' : 'sent back';
+  return (
+    <div data-review-verdict={review.verdict} className="basis-full flex items-start gap-2 min-w-0 mt-1">
+      {review.by && (
+        <ModernAvatar role={review.by} name={review.by} size={18} kwantId={leadId} className="flex-shrink-0 mt-px" />
+      )}
+      <p className="min-w-0 flex-1 text-meta text-zinc-400 leading-snug [overflow-wrap:anywhere]">
+        <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-1 align-middle">
+          <span>
+            Checked{review.by ? <> by <span className="text-zinc-200">{review.by}</span></> : null}
+            <span className="sr-only">: {verdict}.{review.note ? " " : ""}</span>
+          </span>
+          {pass ? (
+            <Sticker tone="holo" size="sm" icon={<ShieldCheck size={10} aria-hidden="true" />} className="pointer-events-none">
+              <span aria-hidden="true">Passed</span>
+            </Sticker>
+          ) : (
+            <span aria-hidden="true" className="kw-chip kw-chip-warn inline-flex items-center gap-1">
+              <Undo2 size={10} aria-hidden="true" />
+              Sent back
+            </span>
+          )}
+        </span>
+        {review.note && <span data-review-note className="block mt-0.5">{review.note}</span>}
+      </p>
+    </div>
+  );
+};
+
+/**
  * A delegation in the lead's chat: who got the task, its live status, a link to the specialist's
  * thread and Stop while it runs. The result card also shows the specialist's answer.
  */
@@ -71,6 +107,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
   // 32m: only a finished result says it ran on another account; started, stalled, failed and stopped cards never do.
   const failover = isResult && status === 'completed' && meta.failover ? meta.failover : null;
   const failoverLabel = failover ? failoverText(meta.specialist_name, failover) : '';
+  const review = isResult ? delegationReview(live, messageId) : null;
 
   const stop = async () => {
     setStopping(true);
@@ -117,6 +154,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
             {t.icon}
             <span className="min-w-0 break-words">{line}</span>
           </p>
+          {review && <ReviewLine review={review} leadId={live?.lead_kwant_id ?? meta.lead_id} />}
         </div>
 
         {isResult ? (

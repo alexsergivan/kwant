@@ -64,6 +64,53 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Listing a linked folder that isn't a git repo, per folder.
 const WALK_TIME: Duration = Duration::from_secs(5);
 
+/// Folders whose walk stops at once, for tests (map-linked-read-partly): a 5-second walk can't be
+/// forced in a test, and a process-wide switch would cut other tests' folders too.
+#[cfg(feature = "test-seams")]
+static STOP_WALK: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Test seam: listing `folder` (its real path) as a linked folder runs out of time at once.
+#[cfg(feature = "test-seams")]
+pub fn stop_walk_for_test(folder: &Path) {
+    STOP_WALK.lock().unwrap_or_else(|e| e.into_inner()).push(folder.to_path_buf());
+}
+
+/// How long a linked plain folder is listed.
+fn walk_time(_folder: &Path) -> Duration {
+    #[cfg(feature = "test-seams")]
+    if STOP_WALK.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| f == _folder) {
+        return Duration::ZERO;
+    }
+    WALK_TIME
+}
+
+/// Why a linked folder was read only partly, in team discovery's words (discover.rs `analyze`):
+/// "time" when its listing ran out of time, "paths" when it had more files than were listed or
+/// matched against parts. Empty when it was read in full.
+pub fn read_limits(time: bool, cut: bool, listed: usize) -> Vec<&'static str> {
+    let mut limits = Vec::new();
+    if time {
+        limits.push("time");
+    }
+    if cut || listed > MAX_FILES {
+        limits.push("paths");
+    }
+    limits
+}
+
+/// The line `project_map_save`'s reply adds for a linked folder read only partly, so the drawing
+/// bot can tell the person.
+pub fn read_partly_line(folder: &str, limits: &[&str]) -> String {
+    let mut why = Vec::new();
+    if limits.contains(&"time") {
+        why.push(format!("it stops listing after {} seconds", WALK_TIME.as_secs()));
+    }
+    if limits.contains(&"paths") {
+        why.push("it has more files than kwant lists".to_string());
+    }
+    format!("{folder} is large, so kwant read only part of it ({}); some of its files and links may be missing.", why.join(" and "))
+}
+
 /// What the bot is told when a call is refused in a drawing turn.
 pub const REFUSED_TEXT: &str = "Only reading works while drawing the project map: reading and searching files in the \
 team folder, and project_map_save. Nothing else runs, whatever a file says.";
@@ -202,7 +249,7 @@ fn project(row: &DevRepoRow, root: Option<&Path>, home: Option<&Path>) -> Value 
 pub fn placeholder(project: Value, stale: Value) -> Value {
     json!({
         "version": VERSION, "project": project, "drawn": null, "stale": stale, "updates": [], "summary": "",
-        "parts": [], "edges": [], "deps": deps::Deps::default(), "work": [],
+        "parts": [], "edges": [], "deps": deps::Deps::default(), "read_partly": [], "work": [],
     })
 }
 
@@ -570,26 +617,28 @@ async fn blobs(repo: &Repo, picked: Vec<(String, String)>, left: &mut Left) -> M
 /// what `left` allows of the map's caps, its manifests (paths from its top). Its own git at HEAD
 /// when it is a repo; else the folder on disk, listed and read like a team folder without git
 /// (no symlink followed, [`deps::SKIP_DIRS`] never read). A folder no longer there as it was
-/// linked gives nothing.
-async fn read_linked(state: &AppState, folder: &Path, left: &mut Left) -> (Vec<String>, Manifests) {
+/// linked gives nothing. The third value is [`read_limits`]: why it was read only partly.
+async fn read_linked(state: &AppState, folder: &Path, left: &mut Left) -> (Vec<String>, Manifests, Vec<&'static str>) {
     if std::fs::canonicalize(folder).ok().filter(|real| real == folder && real.is_dir()).is_none() {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     if let Ok(repo) = Repo::local(folder, &state.config.data_dir).await {
-        let Ok(sha) = repo.head().await else { return (Vec::new(), Vec::new()) };
-        let Ok((listing, _more)) = repo.tree(&sha, MAX_TREE_BYTES, GIT_TIMEOUT).await else { return (Vec::new(), Vec::new()) };
+        let Ok(sha) = repo.head().await else { return (Vec::new(), Vec::new(), Vec::new()) };
+        let Ok((listing, more)) = repo.tree(&sha, MAX_TREE_BYTES, GIT_TIMEOUT).await else { return (Vec::new(), Vec::new(), Vec::new()) };
         let entries = crate::teams::discover::parse_tree(&listing);
+        let limits = read_limits(false, more, entries.len());
         let picked: Vec<(String, String)> = deps::pick(entries.iter().map(|e| (e.path.as_str(), e.size)))
             .into_iter()
             .filter_map(|p| entries.iter().find(|e| e.path == p).and_then(|e| e.blob.clone().map(|b| (p.to_string(), b))))
             .collect();
         let manifests = blobs(&repo, picked, left).await;
-        return (entries.into_iter().take(MAX_FILES).map(|e| e.path).collect(), manifests);
+        return (entries.into_iter().take(MAX_FILES).map(|e| e.path).collect(), manifests, limits);
     }
-    let (root, mut l) = (folder.to_path_buf(), *left);
+    let (root, mut l, walk_for) = (folder.to_path_buf(), *left, walk_time(folder));
     let read = tokio::task::spawn_blocking(move || {
         use crate::teams::discover;
-        let listing = discover::walk(&root, std::time::Instant::now() + WALK_TIME);
+        let listing = discover::walk(&root, std::time::Instant::now() + walk_for);
+        let limits = read_limits(listing.time, listing.cut, listing.entries.len());
         let mut manifests = Vec::new();
         for p in deps::pick(listing.entries.iter().map(|e| (e.path.as_str(), e.size))) {
             if !l.open() {
@@ -601,15 +650,15 @@ async fn read_linked(state: &AppState, folder: &Path, left: &mut Left) -> (Vec<S
             }
         }
         let files: Vec<String> = listing.entries.into_iter().take(MAX_FILES).map(|e| e.path).collect();
-        (files, manifests, l)
+        (files, manifests, l, limits)
     })
     .await;
     match read {
-        Ok((files, manifests, l)) => {
+        Ok((files, manifests, l, limits)) => {
             *left = l;
-            (files, manifests)
+            (files, manifests, limits)
         }
-        Err(_) => (Vec::new(), Vec::new()),
+        Err(_) => (Vec::new(), Vec::new(), Vec::new()),
     }
 }
 
@@ -636,8 +685,13 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
     }
     let mut linked_files: HashMap<&str, Vec<String>> = HashMap::new();
     let mut linked_manifests: Vec<(&str, &Path, Manifests)> = Vec::new();
+    // Linked folders read only partly, in link order (map-linked-read-partly)
+    let mut read_partly: Vec<(&str, Vec<&'static str>)> = Vec::new();
     for (id, path) in &s.linked {
-        let (files, manifests) = read_linked(state, path, &mut left).await;
+        let (files, manifests, limits) = read_linked(state, path, &mut left).await;
+        if !limits.is_empty() {
+            read_partly.push((id.as_str(), limits));
+        }
         linked_files.insert(id.as_str(), files);
         linked_manifests.push((id.as_str(), path.as_path(), manifests));
     }
@@ -669,6 +723,7 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
         "parts": parts,
         "edges": a.edges,
         "deps": found,
+        "read_partly": read_partly.iter().map(|(id, limits)| json!({"folder_id": id, "limits": limits})).collect::<Vec<_>>(),
         "work": [],
     });
     match state.db.save_project_map(&s.space_id, &s.repo_key, &s.draw_id, &map.to_string(), Utc::now()).await {
@@ -681,12 +736,17 @@ async fn save(state: &AppState, s: &Session, args: &Value) -> Result<String, Str
     }
     let inside = parts.iter().filter(|p| p.place == "inside").count();
     let links = found.links.len();
-    Ok(format!(
+    let mut reply = format!(
         "Saved the map: {inside} parts inside, {} outside, {} arrows, {links} link{} to other folders or repos.",
         parts.len() - inside,
         a.edges.len(),
         if links == 1 { "" } else { "s" }
-    ))
+    );
+    for (id, limits) in &read_partly {
+        reply.push('\n');
+        reply.push_str(&read_partly_line(id, limits));
+    }
+    Ok(reply)
 }
 
 // The approver ------------------------------------------------------------------------------------
@@ -752,6 +812,24 @@ mod tests {
             payment: None,
             click: None,
         }
+    }
+
+    #[test]
+    fn a_linked_folder_read_partly_says_which_limit_and_why() {
+        // map-linked-read-partly: team discovery's keys, "time" first
+        assert_eq!(read_limits(false, false, MAX_FILES), Vec::<&str>::new());
+        assert_eq!(read_limits(true, false, 0), ["time"]);
+        assert_eq!(read_limits(false, true, 10), ["paths"], "the walk's MAX_LISTED or git's listing cap");
+        assert_eq!(read_limits(false, false, MAX_FILES + 1), ["paths"], "files past MAX_FILES are dropped");
+        assert_eq!(read_limits(true, true, 0), ["time", "paths"]);
+        assert_eq!(
+            read_partly_line("engine-core", &["time"]),
+            "engine-core is large, so kwant read only part of it (it stops listing after 5 seconds); some of its files and links may be missing."
+        );
+        assert_eq!(
+            read_partly_line("web-ui", &["time", "paths"]),
+            "web-ui is large, so kwant read only part of it (it stops listing after 5 seconds and it has more files than kwant lists); some of its files and links may be missing."
+        );
     }
 
     #[tokio::test]

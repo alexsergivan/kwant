@@ -2419,6 +2419,10 @@ pub(super) struct TurnOpts {
     /// The turn sends no `turn_finished` notification when it ends (the caller notifies, see
     /// [`super::missions::runner`]).
     pub(super) quiet_finish: bool,
+    /// The lead's review turn right after its results turn: its reply is saved only for a card
+    /// sent back (or not reviewed), clipped to its first sentence (see
+    /// [`super::delegation::AfterResults`]).
+    pub(super) after_results_review: Option<super::delegation::AfterResults>,
     /// A team lead's turn whose @mentions may hand work on after it ends: its push waits for
     /// those hand-offs (see [`super::mention_push`]).
     pub(super) mention_push: Option<super::mention_push::Slot>,
@@ -4842,13 +4846,19 @@ async fn run_kwant_turn_inner(
             }
 
             let mut reply_text = output.text.clone();
-            let saved = match &opts.discussion {
+            // review-verdict-on-card: a review after the results turn speaks only for a send-back
+            let review_line = match &opts.after_results_review {
+                Some(review) if !opts.unsaved => Some(review.chat_line(state, &output.text).await),
+                _ => None,
+            };
+            let saved = match (&opts.discussion, review_line) {
                 _ if opts.unsaved => None,
-                None => Some((
+                (_, Some(line)) => line.map(|text| (text, with_notices(opts.label.clone().or(output.reasoning)))),
+                (None, None) => Some((
                     output.text.clone(),
                     with_notices(opts.label.clone().or(output.reasoning)),
                 )),
-                Some(question_label) => match discussion::parse_reply(&output.text) {
+                (Some(question_label), None) => match discussion::parse_reply(&output.text) {
                     discussion::Reply::Pass => None,
                     discussion::Reply::AskUser(q) => match question_label {
                         Some(label) => Some((q, with_notices(Some(label.clone())))),

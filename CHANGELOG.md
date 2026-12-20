@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.27] - 2026-12-20
+
+kwant 0.12.27: a Work tab that shows the bot's plan as it works.
+
+### Added
+- A Work tab, first in the Panel and a full-height sheet on the phone, shows the bot's own plan: what is done, what it is doing now and what comes next, "Step N of M", and an honest line when the bot wrote no plan (#2411)
+- While a bot works through a plan, the strip above the composer says which step it is on and what comes next ("Step 4 of 7 | Next: run the checkout tests") with a See plan button, and a reply that had a plan says how many steps were planned (#2409)
+- A bot's own plan now travels with its activity: Claude's to-do list and Codex's plan reach the chat live, stay after a reload and keep their ticks across turns, titles only and masked like steps; Codex plan updates no longer arrive empty (#2410)
+- Claude bots that keep a task list (TaskCreate, TaskUpdate, TaskList) now show that plan too, the same way as TodoWrite and Codex, titles only and masked; a helper's own list never replaces the bot's (#2412)
+
+### Changed
+- While a bot works, its name shows once: the reply header says who, and the working scene and the "Sent to" line say what ("Getting started", "Sent to the team lead"). Screen readers still hear the name (#2414)
+
+### Fixed
+- When a bot asks whether to let a push kwant held go through and you say yes, the push now goes ahead for that commit, as Push anyway does (a rebased or squashed commit is still checked again); a new test that only skips when a tool is missing or on another platform no longer blocks a push (#2402)
+- The watchdog no longer flags a lower-case path, URL or email written in a placeholder after a credential name as a secret leaving (#2416)
+- Search (Ctrl K) now finds a channel whose name starts with team- when no team owns it, as the sidebar lists it; a team's own chat still shows only under Bots & teams (#2419)
+- The pre-push check now notices push words in other forms in a command's arguments, such as `heroku releases` or text saying a branch was pushed, merged or tagged, and asks before it runs, as `heroku release` already did (#2421)
+
 ## [Mac 0.12.26] - 2026-12-19
 
 kwant 0.12.26: smaller changes and fixes.

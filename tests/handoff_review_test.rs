@@ -41,6 +41,19 @@ case "$last" in
   *HOLDMARK*"Review each one now"*) out='The count looks right.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?' ;;
   *ONEREPLYMARK*"Review each one now"*) out='Pass ONEREVIEW: the invoices are sorted.' ;;
   *"finished the task you delegated"*ONEREPLYMARK*) out='ONERESULTS: the invoices are sorted, next I file them.' ;;
+  *VERDICTPASS*"Review each one now"*) out='I passed the hardware lookup VERDICTPASS. PR #36 is merged on main, and the docs list GPU memory. I still need to know which GPU you have.' ;;
+  *VERDICTFAIL*"Review each one now"*) out='I sent the hardware lookup back VERDICTFAIL: it lists no GPU memory. PR #36 is merged, and the rest is fine.' ;;
+  *MISSEDPASS*"Review each one now"*) out='I passed the key rotation MISSEDPASS. Both keys are new, and the old ones are revoked.' ;;
+  *"finished the task you delegated"*VERDICT*) out='VERDICTSUMMARY: the lookup is in. Which GPU do you have?' ;;
+esac
+# review-verdict-on-card: a review turn waits for REVIEWWAIT:<file>, so the test can make the lead's
+# task_review call while the turn runs, as a real lead does before its reply. The brief (with the
+# marker) comes before "Review each one now" in the review prompt (delegation.rs review_turn_as)
+case "$last" in
+  *REVIEWWAIT:*"Review each one now"*)
+    hold=$(printf '%s\n' "$last" | sed -n 's/.*REVIEWWAIT:\([^ ]*\).*/\1/p' | head -n 1)
+    i=0
+    while [ ! -f "$hold" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done ;;
 esac
 # #1480: the model provider answers a teammate's hand-off turn with a 400 (Claude flags is_error)
 case "$last" in
@@ -786,4 +799,171 @@ async fn a_hand_off_that_ends_in_a_provider_error_fails_and_is_never_verified() 
     assert!(failed[0].text.contains("API Error: 400"), "{}", failed[0].text);
     settle().await;
     assert_eq!(review_asks_for(&t.id), 0, "nobody is asked to review a failed hand-off");
+}
+
+/// The lead's own messages in its chat (not the hand-off cards kwnt posts there).
+async fn lead_lines(env: &Env) -> Vec<String> {
+    let name = env.state.db.get_kwant(&env.lead).await.unwrap().unwrap().name;
+    let chat = env.state.db.list_messages(&env.lead, 100).await.unwrap();
+    chat.iter()
+        .filter(|m| m.sender_role == "kwant" && m.sender_id == name)
+        .filter(|m| !m.meta.as_deref().unwrap_or("").contains("\"delegation_"))
+        .map(|m| m.text.clone())
+        .collect()
+}
+
+/// `delegation_updated` events for `delegation_id` that carry a review verdict, from now on.
+fn review_updates(env: &Env, delegation_id: &str) -> Arc<Mutex<Vec<Value>>> {
+    use kwnt::drivers::events::RuntimeEvent;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut rx = env.state.event_sender.subscribe();
+    let (want, out) = (delegation_id.to_string(), seen.clone());
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(e) => {
+                    if let RuntimeEvent::DelegationUpdated { delegation } = e.unscoped() {
+                        if delegation["id"] == json!(want) && delegation.get("review_verdict").is_some() {
+                            out.lock().unwrap().push(delegation.clone());
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => panic!("missed {n} events"),
+                Err(_) => return,
+            }
+        }
+    });
+    seen
+}
+
+/// A hand-off whose lead review turn waits for the test (see REVIEWWAIT): (delegation id, card,
+/// the file that lets the review turn reply). The title carries `marker` too: the lead's results
+/// turn sees the title and the result, not the brief, and answers VERDICTSUMMARY only for it.
+async fn finished_with_held_review(env: &Env, marker: &str, title: &str) -> (String, Task, PathBuf) {
+    let hold = tempfile::tempdir().unwrap().keep().join("review");
+    let (did, task) = finished(env, &format!("Look up the hardware {marker} REVIEWWAIT:{} ", hold.display()), &format!("{title} {marker}")).await;
+    wait_for("the lead's review turn", || async { !prompts_with(&["Review each one now", marker, &task.id]).is_empty() }).await;
+    (did, task, hold)
+}
+
+/// review-verdict-on-card, the Dec 19 shape (StudioLead, 18:26:47 summary + question, then 18:27:07
+/// "I passed YuEResearcher's hardware lookup. PR #36 is merged …"): the teammate finishes, the
+/// lead's results turn replies, its review turn passes the card with a note. The chat gets the
+/// summary only; the verdict and note go on the hand-off, with one `delegation_updated`.
+#[tokio::test]
+async fn a_passing_review_after_the_results_goes_on_the_card_not_in_the_chat() {
+    let env = setup().await;
+    let ends = lead_turn_ends(&env);
+    let lead_name = env.state.db.get_kwant(&env.lead).await.unwrap().unwrap().name;
+    let (did, task, hold) = finished_with_held_review(&env, "VERDICTPASS", "Hardware lookup").await;
+    let updates = review_updates(&env, &did);
+    let result_card = env.state.db.get_delegation(&did).await.unwrap().unwrap().result_message_id;
+    assert!(result_card.is_some(), "the result card is posted before the review");
+    let ev = result_evidence(&env, &task.id).await;
+    let note = "PR #36 is merged on main, and docs/hardware.md lists GPU memory per card. I still need the person's GPU model.";
+    let (out, err) = review(&env, &env.lead, &task.id, "pass", &ev, note).await;
+    assert!(!err, "{out}");
+    std::fs::write(&hold, "go").unwrap();
+    wait_for("the review turn's end", || async { ends.lock().unwrap().iter().any(|(_, r, _)| r.contains("VERDICTPASS")) }).await;
+    settle().await;
+
+    let lines = lead_lines(&env).await;
+    assert_eq!(lines.len(), 1, "exactly one lead message, the summary: {lines:?}");
+    assert!(lines[0].contains("VERDICTSUMMARY"), "{lines:?}");
+    assert_eq!(card_state(&env, &did).await, "verified");
+
+    let d = env.state.db.get_delegation(&did).await.unwrap().unwrap();
+    assert_eq!(d.review_verdict.as_deref(), Some("passed"));
+    assert_eq!(d.review_note.as_deref(), Some("PR #36 is merged on main, and docs/hardware.md lists GPU memory per card."), "the note's first sentence");
+    assert_eq!(d.review_by.as_deref(), Some(lead_name.as_str()));
+    assert_eq!(d.review_message_id, result_card, "about the result card");
+    assert!(d.reviewed_at.is_some());
+    let seen = updates.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "one delegation_updated carries the verdict: {seen:?}");
+    assert_eq!(seen[0]["review_verdict"], json!("passed"));
+    assert_eq!(seen[0]["review_note"], json!(d.review_note));
+    assert_eq!(seen[0]["review_by"], json!(lead_name));
+    assert_eq!(seen[0]["review_message_id"], json!(result_card));
+    // GET shows it too, so a reloaded chat's card has it
+    let (s, v) = call(&env.app, "GET", &format!("/api/delegations/{did}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let got = if v.get("delegation").is_some() { &v["delegation"] } else { &v };
+    assert_eq!(got["review_verdict"], json!("passed"), "{v}");
+}
+
+/// The same shape with a send-back: the chat gets one line, clipped to its first sentence, after
+/// the summary, and the result card that was sent back shows the verdict.
+#[tokio::test]
+async fn a_send_back_after_the_results_keeps_one_clipped_line_and_the_card_shows_it() {
+    let env = setup().await;
+    let ends = lead_turn_ends(&env);
+    let (did, task, hold) = finished_with_held_review(&env, "VERDICTFAIL", "Hardware lookup").await;
+    let updates = review_updates(&env, &did);
+    let result_card = env.state.db.get_delegation(&did).await.unwrap().unwrap().result_message_id;
+    let (out, err) = review(&env, &env.lead, &task.id, "fail", &[], "It lists no GPU memory. Add the VRAM of each card.").await;
+    assert!(!err, "{out}");
+    std::fs::write(&hold, "go").unwrap();
+    wait_for("the review turn's end", || async { ends.lock().unwrap().iter().any(|(_, r, _)| r.contains("VERDICTFAIL")) }).await;
+    wait_for("the review line", || async { lead_lines(&env).await.iter().any(|l| l.contains("VERDICTFAIL")) }).await;
+
+    // The send-back runs the hand-off again, whose own results and review turns follow: only the
+    // first summary and the line right after it are this review's
+    let lines = lead_lines(&env).await;
+    assert!(lines[0].contains("VERDICTSUMMARY"), "the summary first: {lines:?}");
+    assert_eq!(lines[1], "I sent the hardware lookup back VERDICTFAIL: it lists no GPU memory.", "one line, its first sentence: {lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("the rest is fine")), "never the whole reply: {lines:?}");
+
+    // The send-back reopens the hand-off and its re-run emits its own updates, which carry the
+    // stored verdict too, and the re-run can finish ("completed" again, with a new result card)
+    // before this check. The review's own update is the one about the card that was reviewed.
+    let all: Vec<Value> = updates.lock().unwrap().clone();
+    let seen: Vec<Value> = all.iter().filter(|u| u["status"] == json!("completed") && u["result_message_id"] == json!(result_card)).cloned().collect();
+    assert_eq!(seen.len(), 1, "one delegation_updated carries the verdict: {all:?}");
+    // The re-run's updates still name the old card, so its new result card shows no verdict
+    for u in all.iter().filter(|u| u["result_message_id"] != json!(result_card)) {
+        assert_eq!(u["review_message_id"], json!(result_card), "the verdict stays about the card that was sent back: {u:?}");
+    }
+    assert_eq!(seen[0]["review_verdict"], json!("sent_back"));
+    assert_eq!(seen[0]["review_note"], json!("It lists no GPU memory."));
+    assert_eq!(seen[0]["review_message_id"], json!(result_card), "about the result card that was sent back");
+}
+
+/// Unchanged: a review turn for a card whose lead never heard the result (here a restart; a
+/// blocked card is the same turn) has no summary before it, so its line is saved whole, pass or
+/// not. The verdict still goes on the hand-off.
+#[tokio::test]
+async fn a_review_turn_for_a_missed_card_keeps_its_whole_line() {
+    let env = setup().await;
+    let ends = lead_turn_ends(&env);
+    let lead = env.state.db.get_kwant(&env.lead).await.unwrap().unwrap();
+    let hold = tempfile::tempdir().unwrap().keep().join("review");
+    let new = kwnt::db::threads::NewDelegation {
+        lead_kwant_id: env.lead.clone(),
+        specialist_kwant_id: env.specialist.clone(),
+        origin_channel_id: None,
+        origin_kwant_id: Some(lead.id.clone()),
+        origin_thread_id: None,
+        team_id: None,
+        task: format!("Rotate the keys MISSEDPASS REVIEWWAIT:{} ", hold.display()),
+        title: "Key rotation".into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    };
+    let (_, d) = env.state.db.create_delegation(&new).await.unwrap();
+    assert!(env.state.db.finish_delegation(&d.id, "completed", None, None).await.unwrap());
+    missions::listener::on_delegation(&env.state, &d.id).await;
+    let t = card(&env, &d.id).await.unwrap();
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    wait_for("the lead's review turn", || async { !prompts_with(&["its card is waiting for your review", "MISSEDPASS", &t.id]).is_empty() }).await;
+    let ev = result_evidence(&env, &t.id).await;
+    let (out, err) = review(&env, &env.lead, &t.id, "pass", &ev, "Both keys are new.").await;
+    assert!(!err, "{out}");
+    std::fs::write(&hold, "go").unwrap();
+    wait_for("the review turn's end", || async { ends.lock().unwrap().iter().any(|(_, r, _)| r.contains("MISSEDPASS")) }).await;
+    settle().await;
+    let lines = lead_lines(&env).await;
+    assert_eq!(lines, vec!["I passed the key rotation MISSEDPASS. Both keys are new, and the old ones are revoked.".to_string()]);
+    let d = env.state.db.get_delegation(&d.id).await.unwrap().unwrap();
+    assert_eq!(d.review_verdict.as_deref(), Some("passed"));
 }

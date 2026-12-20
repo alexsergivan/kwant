@@ -523,6 +523,7 @@
       }
     ]
   },
+  "read_partly": [],
   "work": [
     {
       "part_id": "web",

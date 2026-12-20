@@ -1574,7 +1574,7 @@ async fn continue_lead(
     // result (fresh eyes). A card still waiting after it gets its one reminder from the sweep, after
     // [`REVIEW_GRACE`](super::missions::listener::REVIEW_GRACE), never in the same second (0.9.59:
     // the reminder ran straight after and the lead posted the same reply twice or three times)
-    review_turn(state, batch, false).await;
+    review_turn_as(state, batch, ReviewKind::AfterResults).await;
     if let Ok(reply) = outcome {
         let mut spoken = vec![lead.id.clone()];
         spoken.extend(batch.iter().map(|b| b.specialist_kwant_id.clone()));
@@ -1634,6 +1634,25 @@ fn lead_turn_runs<'a>(state: &AppState, batch: impl Iterator<Item = &'a Delegati
 /// turn), and as the one reminder, which the sweep sends after its grace time. Cards no longer waiting in Review are left out; nothing runs
 /// when none is.
 pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool) {
+    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await
+}
+
+/// Which review turn runs (see [`review_turn`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReviewKind {
+    /// Right after the lead's results turn, which already told the chat about the results: its
+    /// verdict goes on the result cards, and the chat hears it only for a send-back (see
+    /// [`AfterResults`]).
+    AfterResults,
+    /// For a card whose lead wasn't resumed with the result (blocked card, restart): its line is
+    /// the only word in the chat, so it is saved as it is.
+    Missed,
+    /// The one reminder: saved as it is, too.
+    Reminder,
+}
+
+async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) {
+    let reminder = kind == ReviewKind::Reminder;
     let Some(d) = batch.first() else { return };
     let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return };
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
@@ -1643,6 +1662,7 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
     };
     let mut cards = String::new();
     let mut titles = Vec::new();
+    let mut asked = Vec::new();
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         // Logs the ask, so it counts towards the limit even if the turn below fails
@@ -1655,6 +1675,7 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
             crate::drivers::peer_message(&who, &result)
         ));
         titles.push(format!("“{}”", b.title));
+        asked.push(b.id.clone());
     }
     if titles.is_empty() {
         return;
@@ -1665,9 +1686,15 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
         (false, 1) => format!("A task you handed out ({}) is finished, and its card is waiting for your review.", titles[0]),
         (false, _) => format!("{} tasks you handed out are finished, and their cards are waiting for your review.", titles.len()),
     };
+    // After the results turn the chat already has the lead's summary: the reply is one sentence,
+    // which the chat sees only for a send-back
+    let reply_ask = match kind {
+        ReviewKind::AfterResults => "Then reply with one short sentence: what you decided and why.",
+        _ => "Then reply with one short line for the chat: what you decided and why.",
+    };
     let prompt = format!(
-        "{opening}\n\n{cards}{FRESH_REVIEW}Review each one now with task_review. Then reply with one short line for the \
-        chat: what you decided and why. Don't hand anything on by @mention in this reply."
+        "{opening}\n\n{cards}{FRESH_REVIEW}Review each one now with task_review. {reply_ask} Don't hand anything on by \
+        @mention in this reply."
     );
     // Fresh eyes (B1): the turn gets the brief and the result above and nothing else, not the
     // chat, the teammate's thread or the lead's own notes
@@ -1678,8 +1705,79 @@ pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool)
     opts.quiet_finish = true;
     // Like the lead's report turn: past the hold limit it doesn't wait for the turn that handed out
     opts.beside_running = lead_turn_runs(state, batch.iter());
+    if kind == ReviewKind::AfterResults {
+        opts.after_results_review = Some(AfterResults { delegation_ids: asked, since: Utc::now() });
+    }
     if let Err(e) = try_kwant_turn(&scope, &lead, prompt, opts).await {
         tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed");
+    }
+}
+
+/// The review turn right after a lead's results turn (review-verdict-on-card, Dec 20 2026: after
+/// every finished hand-off the person got the lead's summary and then, 20-40 s later, a second lead
+/// message from this turn, "I passed …", mostly repeating the summary). Its verdicts are on the
+/// result cards (see [`note_review`]); its reply is saved only when a card was sent back or not
+/// reviewed, as one line clipped to its first sentence.
+pub(super) struct AfterResults {
+    /// The hand-offs the turn was asked to review.
+    pub(super) delegation_ids: Vec<String>,
+    /// When the turn started: only a review made since counts.
+    pub(super) since: DateTime<Utc>,
+}
+
+/// How long the chat line of a review turn that sent a card back may be.
+pub const REVIEW_LINE_CHARS: usize = 240;
+
+impl AfterResults {
+    /// What of the turn's `reply` is saved to the chat: nothing when every card it was asked about
+    /// passed in this turn, else the reply's first sentence.
+    pub(super) async fn chat_line(&self, state: &AppState, reply: &str) -> Option<String> {
+        let mut all_passed = !self.delegation_ids.is_empty();
+        for id in &self.delegation_ids {
+            let d = state.db.get_delegation(id).await.ok().flatten();
+            let passed = d.is_some_and(|d| d.review_verdict.as_deref() == Some("passed") && d.reviewed_at.is_some_and(|at| at >= self.since));
+            all_passed &= passed;
+        }
+        if all_passed {
+            return None;
+        }
+        let line = first_sentence(reply, REVIEW_LINE_CHARS);
+        // An empty reply is the turn's own failure, said where it is checked
+        Some(if line.is_empty() { reply.to_string() } else { line })
+    }
+}
+
+/// The first sentence of `text` (its first non-empty line, up to the first `.`, `!` or `?` that a
+/// space or the line's end follows), clipped to `max` characters.
+pub fn first_sentence(text: &str, max: usize) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let chars: Vec<char> = line.chars().collect();
+    let mut end = chars.len();
+    for (i, c) in chars.iter().enumerate() {
+        if matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace()) {
+            end = i + 1;
+            break;
+        }
+    }
+    let sentence: String = chars[..end].iter().collect();
+    clip(sentence.trim_end(), max)
+}
+
+/// Stores a lead's `task_review` of hand-off `delegation_id`'s card on the hand-off, for its result
+/// card, and tells open chats (one `delegation_updated`).
+pub async fn note_review(state: &AppState, delegation_id: &str, passed: bool, note: &str) {
+    let Ok(Some(d)) = state.db.get_delegation(delegation_id).await else { return };
+    let by = name_of(state, &d.lead_kwant_id).await;
+    let review = crate::db::threads::DelegationReview {
+        verdict: if passed { "passed" } else { "sent_back" }.into(),
+        note: first_sentence(note, crate::db::threads::REVIEW_NOTE_CHARS),
+        by,
+    };
+    if let Err(e) = state.db.set_delegation_review(delegation_id, &review).await {
+        return tracing::warn!(delegation = %delegation_id, error = %e, "could not store the lead's review on the hand-off");
+    }
+    if let Ok(Some(d)) = state.db.get_delegation(delegation_id).await {
+        emit_delegation(state, &d);
     }
 }
 
@@ -2759,5 +2857,28 @@ mod clip_noted_tests {
         let short = "a whole result";
         assert_eq!(clip_noted(short, 3000, "x"), short);
         assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
+    }
+}
+
+#[cfg(test)]
+mod review_line_tests {
+    use super::first_sentence;
+
+    /// review-verdict-on-card: a send-back's chat line and a card's note are their first sentence.
+    #[test]
+    fn a_review_line_is_its_first_sentence() {
+        let dec19 = "I passed YuEResearcher's hardware lookup. PR #36 is merged on main, and docs/gpu.md lists GPU memory.";
+        assert_eq!(first_sentence(dec19, 240), "I passed YuEResearcher's hardware lookup.");
+        // A dot inside a version, a path or a number doesn't end it
+        assert_eq!(first_sentence("Sent back: v0.12.26 lacks docs/gpu.md! The rest is fine.", 240), "Sent back: v0.12.26 lacks docs/gpu.md!");
+        // The first line that says something; no sentence end means the whole line
+        assert_eq!(first_sentence("\n\n  Passed, the counts match\nmore", 240), "Passed, the counts match");
+        assert_eq!(first_sentence("Is it right? Yes.", 240), "Is it right?");
+        // Clipped to the limit with an ellipsis, in characters
+        let long = "ä".repeat(300);
+        let clipped = first_sentence(&long, 160);
+        assert_eq!(clipped.chars().count(), 160);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(first_sentence("", 160), "");
     }
 }
