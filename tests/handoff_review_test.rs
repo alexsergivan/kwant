@@ -47,9 +47,10 @@ case "$last" in
   *"finished the task you delegated"*VERDICT*) out='VERDICTSUMMARY: the lookup is in. Which GPU do you have?' ;;
 esac
 # review-verdict-on-card: a review turn waits for REVIEWWAIT:<file>, so the test can make the lead's
-# task_review call while the turn runs, as a real lead does before its reply
+# task_review call while the turn runs, as a real lead does before its reply. The brief (with the
+# marker) comes before "Review each one now" in the review prompt (delegation.rs review_turn_as)
 case "$last" in
-  *"Review each one now"*REVIEWWAIT:*)
+  *REVIEWWAIT:*"Review each one now"*)
     hold=$(printf '%s\n' "$last" | sed -n 's/.*REVIEWWAIT:\([^ ]*\).*/\1/p' | head -n 1)
     i=0
     while [ ! -f "$hold" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done ;;
@@ -836,10 +837,11 @@ fn review_updates(env: &Env, delegation_id: &str) -> Arc<Mutex<Vec<Value>>> {
 }
 
 /// A hand-off whose lead review turn waits for the test (see REVIEWWAIT): (delegation id, card,
-/// the file that lets the review turn reply).
+/// the file that lets the review turn reply). The title carries `marker` too: the lead's results
+/// turn sees the title and the result, not the brief, and answers VERDICTSUMMARY only for it.
 async fn finished_with_held_review(env: &Env, marker: &str, title: &str) -> (String, Task, PathBuf) {
     let hold = tempfile::tempdir().unwrap().keep().join("review");
-    let (did, task) = finished(env, &format!("Look up the hardware {marker} REVIEWWAIT:{} ", hold.display()), title).await;
+    let (did, task) = finished(env, &format!("Look up the hardware {marker} REVIEWWAIT:{} ", hold.display()), &format!("{title} {marker}")).await;
     wait_for("the lead's review turn", || async { !prompts_with(&["Review each one now", marker, &task.id]).is_empty() }).await;
     (did, task, hold)
 }
@@ -911,7 +913,9 @@ async fn a_send_back_after_the_results_keeps_one_clipped_line_and_the_card_shows
     assert_eq!(lines[1], "I sent the hardware lookup back VERDICTFAIL: it lists no GPU memory.", "one line, its first sentence: {lines:?}");
     assert!(!lines.iter().any(|l| l.contains("the rest is fine")), "never the whole reply: {lines:?}");
 
-    let seen = updates.lock().unwrap().clone();
+    // The send-back reopens the hand-off and its re-run emits its own updates, which carry the
+    // stored verdict too: the review's own one is the one emitted while it was still completed
+    let seen: Vec<Value> = updates.lock().unwrap().iter().filter(|u| u["status"] == json!("completed")).cloned().collect();
     assert_eq!(seen.len(), 1, "one delegation_updated carries the verdict: {seen:?}");
     assert_eq!(seen[0]["review_verdict"], json!("sent_back"));
     assert_eq!(seen[0]["review_note"], json!("It lists no GPU memory."));
