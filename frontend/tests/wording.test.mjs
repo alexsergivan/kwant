@@ -109,6 +109,11 @@ const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 // group is "kwant says". Ruled as these phrases, nothing wider.
 const RULED_ONBOARD = /\bHi, I’m kwant\b|\b[Ss]tays? in your kwant\b|\b[Kk]ept in your kwant’s vault\b|\bPick the pages kwant may read\b|^kwant says$|\bOn kwant Cloud\b/g;
 
+// kwant Life About you (G1k; Mira's autonomy/kwant-life/onboarding/design/design.md, "What I know about you (10)", and
+// onboarding spec §8.3): the page says what kwant knows, Forget everything says kwant stops knowing it, and the Composio
+// line names "kwant Life" as the app whose Gmail stays at composio.dev. Ruled as these phrases, nothing wider.
+const RULED_ABOUT = /\bEverything kwant knows about you\b|\bkwant and your bots stop knowing it\b|\bRemove kwant Life’s(?= |$)/g;
+
 export function findBareWording() {
   const hits = [];
   for (const file of files(src)) {
@@ -120,7 +125,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_ONBOARD, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_ONBOARD, '').replace(RULED_ABOUT, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
