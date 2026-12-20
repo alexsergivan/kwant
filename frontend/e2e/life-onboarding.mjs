@@ -135,7 +135,10 @@ async function serve(page, m) {
       return json(200, answer(m));
     }
     if (p === '/api/life/about') {
-      if (method === 'GET') return json(200, { facts: m.about });
+      if (method === 'GET') {
+        if (m.aboutDelay) await new Promise((r) => setTimeout(r, m.aboutDelay));
+        return json(200, { facts: m.about });
+      }
       if (body.home && body.apply_everywhere === undefined) return json(200, { location_differs: 'Berlin' });
       // As G1b's about.rs: work_hours is exactly {from, to, days} (deny_unknown_fields) and comes back as one string.
       const w = body.work_hours;
@@ -192,6 +195,15 @@ const pw = await import(process.env.PW_CORE || 'playwright-core');
 const browser = await pw.chromium.launch({ executablePath: process.env.CHROMIUM || undefined, args: ['--no-sandbox'] });
 const problems = [];
 const fail = (cfg, msg) => problems.push(`${cfg.name}: ${msg}`);
+/** Polls `read` until `ok(value)` or `ms` pass, and hands back the last value: for state that arrives from the server. */
+const until = async (read, ok, ms = 4000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await read();
+    if (ok(v) || Date.now() > end) return v;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
 const expect = (cfg, ok, msg) => {
   if (!ok) fail(cfg, msg);
   return ok;
@@ -460,8 +472,9 @@ async function hours(cfg) {
   };
   try {
     await toYou();
+    // The You step shows the 9–18 default until GET /api/life/about answers, so wait for the saved value, don't sample it.
     const row = page.locator('[data-ob-work]');
-    expect(cfg, (await row.getAttribute('data-ob-work')) === 'told', 'a saved 09:00-18:00 mon–fri does not show as told');
+    expect(cfg, (await until(() => row.getAttribute('data-ob-work'), (v) => v === 'told')) === 'told', 'a saved 09:00-18:00 mon–fri does not show as told');
     await page.getByRole('button', { name: /Change work hours/ }).click();
     expect(cfg, (await page.getByText('Work hours, Monday to Friday').count()) === 1, 'saved days do not read as Monday to Friday');
     await page.locator('[data-ob-work="edit"] input[type=time]').first().fill('08:30');
@@ -471,12 +484,21 @@ async function hours(cfg) {
     const put = m.calls.find((c) => c.p === '/api/life/about' && c.method === 'PUT' && c.body?.work_hours);
     expect(cfg, JSON.stringify(put?.body.work_hours) === JSON.stringify({ from: '08:30', to: '18:00', days: ['mon', 'tue', 'wed', 'thu', 'fri'] }), `work_hours sent ${JSON.stringify(put?.body)}`);
     expect(cfg, m.about.find((f) => f.key === 'work_hours')?.value === '08:30-18:00 mon,tue,wed,thu,fri', `server kept ${JSON.stringify(m.about)}`);
-    // Back on Today and in again: the new hours read back from the server's string.
+    // Back on Today and in again: the new hours read back from the server's string. About answers slowly this time and
+    // home is typed before it does: the late answer fills the hours but keeps what was typed.
     m.step = 'you';
+    m.aboutDelay = 1000;
     await page.goto(`${origin}/?theme=${cfg.theme}`);
     await toYou();
-    const label = await page.getByRole('button', { name: /Change work hours/ }).getAttribute('aria-label');
-    expect(cfg, /8:30/.test(label) && (await page.locator('[data-ob-work]').getAttribute('data-ob-work')) === 'told', `after a reload work hours read ${label}`);
+    const homeBox = page.getByLabel('Where’s home?');
+    await homeBox.fill('Ljubljana');
+    const readBack = async () => ({
+      label: await page.getByRole('button', { name: /Change work hours/ }).getAttribute('aria-label'),
+      state: await page.locator('[data-ob-work]').getAttribute('data-ob-work'),
+    });
+    const back = await until(readBack, (v) => /8:30/.test(v.label) && v.state === 'told');
+    expect(cfg, /8:30/.test(back.label) && back.state === 'told', `after a reload work hours read ${back.label} (${back.state})`);
+    expect(cfg, (await homeBox.inputValue()) === 'Ljubljana', `a late About answer replaced the typed home with "${await homeBox.inputValue()}"`);
   } finally {
     await ctx.close();
   }

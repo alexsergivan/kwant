@@ -131,6 +131,8 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
   const [ask, setAsk] = useState<string | null>(null);
   const [askBusy, setAskBusy] = useState(false);
   const saved = useRef<{ name: string; home: string; focus: Focus | null; work: Work | null }>({ name: '', home: '', focus: null, work: null });
+  // What the person changed before About answered: a late answer fills only the fields they haven't touched.
+  const touched = useRef<{ name?: boolean; home?: boolean; focus?: boolean; work?: boolean }>({});
   const ids = { name: useId(), home: useId(), from: useId(), to: useId() };
 
   useEffect(() => {
@@ -144,10 +146,10 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
         const f = FOCUS.some((x) => x.key === get('focus')) || get('focus') === 'everything' ? (get('focus') as Focus) : null;
         const w = parseWorkHours(get('work_hours'));
         saved.current = { name: n, home: h, focus: f, work: w };
-        if (n) setName(n);
-        setHome(h);
-        setFocus(f);
-        if (w) {
+        if (n && !touched.current.name) setName(n);
+        if (!touched.current.home) setHome(h);
+        if (!touched.current.focus) setFocus(f);
+        if (w && !touched.current.work) {
           setWork(w);
           setWorkTold(true);
         }
@@ -216,7 +218,19 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
         <label htmlFor={ids.name} className={labelCls}>
           What should I call you?
         </label>
-        <input id={ids.name} className={inputCls} value={name} maxLength={NAME_MAX} autoComplete="given-name" onChange={(e) => setName(e.target.value)} onFocus={listen} onBlur={(e) => left(e.target.value)} />
+        <input
+          id={ids.name}
+          className={inputCls}
+          value={name}
+          maxLength={NAME_MAX}
+          autoComplete="given-name"
+          onChange={(e) => {
+            touched.current.name = true;
+            setName(e.target.value);
+          }}
+          onFocus={listen}
+          onBlur={(e) => left(e.target.value)}
+        />
       </div>
       <div className={sectionCls}>
         <label htmlFor={ids.home} className={labelCls}>
@@ -231,6 +245,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
           placeholder="Your city"
           aria-describedby={`${ids.home}-hint`}
           onChange={(e) => {
+            touched.current.home = true;
             setHome(e.target.value);
             setAsk(null);
           }}
@@ -271,6 +286,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
             e.preventDefault();
             const at = FOCUS.findIndex((x) => x.key === focus);
             const next = FOCUS[(at + step + FOCUS.length) % FOCUS.length];
+            touched.current.focus = true;
             setFocus(next.key as Focus);
             (e.currentTarget.querySelector(`[data-focus-key="${next.key}"]`) as HTMLElement | null)?.focus();
           }}
@@ -285,6 +301,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
               on={focus === f.key}
               icon={FOCUS_ICON[f.key]}
               onClick={() => {
+                touched.current.focus = true;
                 setFocus(focus === f.key ? null : (f.key as Focus));
                 play('happy', 600);
               }}
@@ -302,6 +319,7 @@ export function YouStep({ spaceId, phone, headingRef, setSaver, advance, default
           onSubmit={(e) => {
             e.preventDefault();
             if (draftWork.from >= draftWork.to) return;
+            touched.current.work = true;
             setWork(draftWork);
             setWorkTold(true);
             setEditWork(false);
